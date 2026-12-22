@@ -109,7 +109,8 @@ where
 
     fn complete_tick(&mut self, time: i64, produced: Produced) -> Result<Produced, ExecutionError> {
         Graph::order_matrix(
-            &self.nodes[self.root],
+            self.nodes,
+            self.root,
             produced,
             &mut self.states,
             self.run.control,
@@ -573,7 +574,8 @@ where
                 let ast = owner.nodes[child].ast;
                 if owner.nodes[parent.node].children[0] == child {
                     Graph::order_matrix(
-                        &owner.nodes[child],
+                        owner.nodes,
+                        child,
                         produced,
                         &mut owner.states[..parent.node],
                         owner.run.control,

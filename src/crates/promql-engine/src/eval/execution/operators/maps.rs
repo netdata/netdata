@@ -743,6 +743,12 @@ impl Map {
         }
     }
 
+    /// Whether Go rewrites the rows of the input matrix in place. It collects the rows of every
+    /// other map again, step by step.
+    pub(super) fn keeps_matrix(self) -> bool {
+        matches!(self, Self::Negate | Self::Labels(_))
+    }
+
     pub(super) fn needs_tick_diagnostics(self) -> bool {
         // A left-hand scalar trim can reject both floats and histograms with different messages.
         matches!(

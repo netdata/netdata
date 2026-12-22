@@ -871,11 +871,13 @@ where
                             let cleanup =
                                 !nested && index == *root && compiled.options.delayed_name_removal;
                             let one_step = one_step(scope.prepared, map_grid, node);
+                            let first = FirstMembers::new(&node.order, account);
                             if let Some(descriptors) = descriptor_nodes[index].as_deref() {
                                 RuntimeState::Aggregate(group::AggregateState::new(
                                     node.ast,
                                     node.fixed,
                                     one_step,
+                                    first,
                                     cleanup,
                                     descriptors,
                                     membership_nodes[index]
@@ -885,7 +887,7 @@ where
                                 )?)
                             } else {
                                 RuntimeState::ComputedAggregate(group::ComputedAggregateState::new(
-                                    node.ast, node.fixed, one_step, account,
+                                    node.ast, node.fixed, one_step, first, account,
                                 ))
                             }
                         }
@@ -906,6 +908,7 @@ where
                                 rows,
                                 node.fixed,
                                 one_step(scope.prepared, map_grid, node),
+                                FirstMembers::new(&node.order, account),
                                 control,
                                 account,
                                 &compiled.expression,
@@ -1226,14 +1229,18 @@ where
         self.local_labels(ordinal, control, account)
     }
 
-    pub(in crate::eval::execution) fn matrix_ordinal(&self, ordinal: usize) -> usize {
-        self.nodes[self.root]
-            .first_seen
-            .as_ref()
-            .map_or(ordinal, |order| {
-                let order = order.borrow();
-                order.ranks.get(ordinal).copied().unwrap_or(ordinal)
-            })
+    /// Whether rows arrive at the consumer of this graph in the order of Go's matrix.
+    pub(in crate::eval::execution) fn emits_matrix_order(&self) -> bool {
+        matches!(
+            self.nodes[Graph::order_source(self.nodes, self.root)].order,
+            MatrixOrder::Emitted | MatrixOrder::FirstSeen(_)
+        )
+    }
+
+    /// A number that sorts the rows of this graph as Go's matrix does.
+    pub(in crate::eval::execution) fn matrix_key(&self, ordinal: usize) -> usize {
+        debug_assert!(!self.emits_matrix_order());
+        Graph::matrix_key(self.nodes, &self.states, self.root, ordinal, 0)
     }
 
     pub(in crate::eval::execution) fn cardinality(&self) -> usize {

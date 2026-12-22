@@ -13,7 +13,7 @@
    "example": null
   },
   "N11": {
-   "description": "The order of the groups of an aggregation evaluated over several steps. Prometheus numbers the groups once per evaluation, each at its first input series that has a point anywhere on the grid; a series with no point on the grid does not place its group. The engine places each group at its first stored series, also one with no point. The order shows where a consumer depends on it: which groups limitk keeps (also without ties), which tied groups topk and bottomk keep, the row order of an instant result read from a subquery, and the low bits of a parent sum, avg, stddev or stdvar. This holds when the aggregation's input is a selector; over a function or a binary operation Prometheus's own order changes from run to run (class R). A one-step evaluation has the same order in both.",
+   "description": "The order of the groups of an aggregation evaluated over several steps. Prometheus numbers the groups once per evaluation, each at its first input series that has a point anywhere on the grid; a series with no point on the grid does not place its group. The engine places each group at its first stored series, also one with no point. Over the rows of a subquery, in a range query, it places each group at its first row with a point so far, so a group moves when an earlier row gets its first point at a later step. The order shows where a consumer depends on it: which groups limitk keeps (also without ties), which tied groups topk and bottomk keep, and the low bits of a parent sum, avg, stddev or stdvar. This holds when the aggregation's input is a selector; over a function or a binary operation Prometheus's own order changes from run to run (class R). A one-step evaluation has the same order in both, and so has a subquery in an instant query.",
    "example": "topk(1, avg by(job)(m)) as a range query, where the first stored series of job y has no point on the grid"
   },
   "N5": {
@@ -928,6 +928,12 @@
     "mapped-fold-rate-metadata:raw-empty:sum_over_time: without(id):0:range-gt-right-aggregate"
    ]
   },
+  "subquery_matrix": {
+   "N11": [
+    "subquery-order-0007",
+    "subquery-order-0547"
+   ]
+  },
   "temporal_quantile": {
    "E4": [
     "temporal-quantile:fault-parameter-warning:server-default:0:0",
@@ -1320,10 +1326,6 @@
     "topk:iterator-fault-topk-scalar(p):upstream-tests:0:3"
    ],
    "N11": [
-    "topk:multistep-group-order-subquery:server-default:0:0",
-    "topk:multistep-group-order-subquery:server-default:1:0",
-    "topk:multistep-group-order-subquery:upstream-tests:0:0",
-    "topk:multistep-group-order-subquery:upstream-tests:1:0",
     "topk:multistep-group-order-sum:server-default:0:0",
     "topk:multistep-group-order-sum:server-default:0:1",
     "topk:multistep-group-order-sum:upstream-tests:0:0",

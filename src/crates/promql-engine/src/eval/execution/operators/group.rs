@@ -1078,10 +1078,8 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q, FoldSeed> {
                 }
             }
             row.absorb(&work_row);
-            if effect.is_some()
-                && let Some(presence) = &mut aggregate.presence
-            {
-                presence.reach(membership.group);
+            if effect.is_some() {
+                aggregate.reach(membership.group, || ordinal);
             }
             // The complete selector and its duplicate check precede a reduction diagnostic.
             if let Some(result) = effect {
@@ -2386,7 +2384,7 @@ where
                     // histogram and the suffix together until the child has completed.
                     if let Some(parent) = aggregate.as_deref_mut() {
                         if matches!(value.value.as_ref(), SampleValueRef::Float(_)) {
-                            parent.add(source, &value.value, drop_name, run, row)?;
+                            parent.add(source, || source, &value.value, drop_name, run, row)?;
                             return Ok(reached);
                         }
                         aggregate = None;
@@ -2465,6 +2463,7 @@ pub(super) struct AggregateState<'d, 'r> {
     root: NodeId,
     fixed: bool,
     presence: Option<FirstPresent>,
+    pub(super) first: super::graph::FirstMembers,
     pub(super) collisions: Option<super::graph::CollisionState>,
     pub(super) output: Option<super::graph::TickVector>,
 }
@@ -2478,6 +2477,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         root: NodeId,
         fixed: bool,
         one_step: bool,
+        first: super::graph::FirstMembers,
         cleanup: bool,
         descriptors: &'d [GroupDescriptor],
         membership: &'d Memberships<'r>,
@@ -2518,6 +2518,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
             root,
             fixed,
             presence: one_step.then(|| FirstPresent::new(run.account)),
+            first,
             collisions,
             output: None,
         })
@@ -2527,22 +2528,24 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         self.descriptors.len()
     }
 
-    fn reach(&mut self, group: usize) {
+    fn reach(&mut self, group: usize, key: impl FnOnce() -> usize) {
         if let Some(presence) = &mut self.presence {
             presence.reach(group);
         }
+        self.first.reach(group, key);
     }
 
     fn add(
         &mut self,
         ordinal: usize,
+        key: impl FnOnce() -> usize,
         value: &OwnedValue,
         drop_name: bool,
         run: &mut FoldRun<'_>,
         row: &Row,
     ) -> Result<(), ExecutionError> {
         let member = self.membership.at(ordinal);
-        self.reach(member.group);
+        self.reach(member.group, key);
         let annotation = self.groups[member.group].add_with(
             self.operator,
             value,
@@ -2555,17 +2558,20 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         Ok(())
     }
 
+    /// `key` gives a member's place in the input matrix from its position and ordinal.
     pub(super) fn evaluate(
         &mut self,
         input: &super::graph::TickVector,
+        key: impl Fn(usize, usize) -> usize,
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut Row,
     ) -> Result<&mut super::graph::TickVector, ExecutionError> {
         self.evaluate_with(time, run, |aggregate, run| {
-            for sample in &input.samples {
+            for (position, sample) in input.samples.iter().enumerate() {
                 aggregate.add(
                     sample.ordinal,
+                    || key(position, sample.ordinal),
                     sample.value.owned(),
                     sample.drop_name,
                     run,
@@ -2699,6 +2705,7 @@ pub(super) struct ComputedAggregateState {
     root: NodeId,
     fixed: bool,
     one_step: bool,
+    pub(super) first: super::graph::FirstMembers,
     fixed_complete: bool,
 }
 
@@ -2711,6 +2718,7 @@ impl ComputedAggregateState {
         root: NodeId,
         fixed: bool,
         one_step: bool,
+        first: super::graph::FirstMembers,
         account: &QueryAccounting,
     ) -> Self {
         Self {
@@ -2721,6 +2729,7 @@ impl ComputedAggregateState {
             root,
             fixed,
             one_step,
+            first,
             fixed_complete: false,
         }
     }
@@ -2763,6 +2772,7 @@ impl ComputedAggregateState {
     pub(super) fn evaluate(
         &mut self,
         input: &super::graph::TickVector,
+        key: impl Fn(usize, usize) -> usize,
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut Row,
@@ -2778,14 +2788,16 @@ impl ComputedAggregateState {
             self.root,
             false,
             self.one_step,
+            self.first.take(),
             false,
             &self.descriptors,
             &self.membership,
             run,
         )?;
         tick.output = self.output.take();
-        let result = tick.evaluate(input, time, run, row).map(|_| ());
+        let result = tick.evaluate(input, key, time, run, row).map(|_| ());
         self.output = tick.output.take();
+        self.first = tick.first.take();
         result?;
         self.fixed_complete = self.fixed;
         Ok(())

@@ -4293,6 +4293,146 @@ fn absent_over_time_of_a_subquery_accepts_rows_that_differ_only_in_their_name() 
 }
 
 #[test]
+fn a_range_function_reads_the_rows_of_a_subquery_in_the_order_of_its_matrix() {
+    // Go completes the matrix of a subquery before a range function walks it. A selector, a
+    // range function and a rewrite in place leave storage order (engine.go:1888, 2316), an
+    // aggregation the order of each group's first member with a point (1651). Expected values:
+    // Prometheus v0.315.0 through the conformance oracle, except for `abs`, whose map has no
+    // order in Go: first seen, first placed.
+    fn after<const SECONDS: i64>(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + SECONDS) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(1.0),
+        }
+    }
+    let samples: [fn(usize) -> Sample; 4] = [after::<9>, after::<3>, after::<1>, after::<2>];
+    let provider = |page| {
+        let mut provider = FixtureProvider::new(5, page, 4);
+        for (index, series) in provider.series.iter_mut().enumerate() {
+            series.labels = vec![
+                (b"__name__".to_vec(), b"m".to_vec()),
+                (
+                    b"g".to_vec(),
+                    if index % 2 == 0 {
+                        b"two".to_vec()
+                    } else {
+                        b"one".to_vec()
+                    },
+                ),
+                (b"z".to_vec(), index.to_string().into_bytes()),
+            ];
+            series.source.sample = samples[index];
+        }
+        provider
+    };
+    let options = EngineOptions {
+        parser: crate::frontend::ast::ParserOptions {
+            experimental_functions: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let instant = QueryRequest::Instant { time_ms: 5000 };
+    let over_time = range(3000, 5000, 1000);
+    let cases: &[(&str, QueryRequest, &[&str])] = &[
+        ("last_over_time(m[5s:1s])", instant, &["1", "2", "3"]),
+        ("deriv(m[5s:1s])", instant, &["1", "2", "3"]),
+        (
+            "quantile_over_time(scalar(vector(0.5)), m[5s:1s])",
+            instant,
+            &["1", "2", "3"],
+        ),
+        ("sort(last_over_time(m[5s:1s]))", instant, &["1", "2", "3"]),
+        ("limitk(1, last_over_time(m[5s:1s]))", instant, &["1"]),
+        ("topk(1, last_over_time((-m)[5s:1s]))", instant, &["1"]),
+        (
+            "limitk(1, sum_over_time((rate(m[2s]))[5s:1s]))",
+            instant,
+            &["1"],
+        ),
+        (
+            "limitk(1, last_over_time((last_over_time(m[1s:1s]))[5s:1s]))",
+            instant,
+            &["1"],
+        ),
+        ("last_over_time((abs(m))[5s:1s])", instant, &["2", "3", "1"]),
+        (
+            "last_over_time((abs(last_over_time(m[1s])))[5s:1s])",
+            instant,
+            &["2", "3", "1"],
+        ),
+        (
+            "last_over_time((-abs(rate(m[2s])))[5s:1s])",
+            instant,
+            &["2", "3", "1"],
+        ),
+        (
+            "last_over_time((sum by (g) (m))[5s:1s])",
+            instant,
+            &["one", "two"],
+        ),
+        (
+            "last_over_time((-sum by (g) (last_over_time(m[1s])))[5s:1s])",
+            instant,
+            &["one", "two"],
+        ),
+        (
+            "last_over_time((max by (g) (sum by (g, z) (m)))[5s:1s])",
+            instant,
+            &["one", "two"],
+        ),
+        (
+            "last_over_time((quantile by (g) (0.5, m))[5s:1s])",
+            instant,
+            &["one", "two"],
+        ),
+        (
+            "last_over_time((group by (g) (last_over_time(m[1s:1s])))[5s:1s])",
+            instant,
+            &["one", "two"],
+        ),
+        ("limitk(1, last_over_time(m[5s:1s]))", over_time, &["1"]),
+        (
+            "topk(1, group by (g) (last_over_time(m[5s:1s])))",
+            over_time,
+            &["one"],
+        ),
+    ];
+    let control = Control::default();
+    let engine = Engine::default();
+    for page in [1, 17, 1024] {
+        for delayed_name_removal in [false, true] {
+            for &(expression, request, expected) in cases {
+                let query = engine
+                    .compile(
+                        expression.as_bytes(),
+                        EngineOptions {
+                            delayed_name_removal,
+                            ..options
+                        },
+                        &control,
+                    )
+                    .unwrap();
+                let members = provider(page);
+                let (answer, _, account) = collect_with_account(&query, &members, request);
+                let rows: Vec<_> = answer
+                    .series
+                    .iter()
+                    .map(|series| {
+                        let label = series.labels.0.last().expect("row label");
+                        String::from_utf8(label.value.to_vec()).unwrap()
+                    })
+                    .collect();
+                assert_eq!(rows, expected, "{expression}/{page}/{delayed_name_removal}");
+                drop(answer);
+                account.snapshot().assert_memory_released();
+            }
+        }
+    }
+}
+
+#[test]
 fn computed_windows_keep_fixed_and_offset_membership_on_the_prepared_grid() {
     let control = Control::default();
     let engine = Engine::default();

@@ -129,6 +129,7 @@ pub(super) struct State {
     fixed: bool,
     // Go's evaluator for this node has one timestamp: groups follow the present inputs.
     one_step: bool,
+    pub(super) first: super::graph::FirstMembers,
     fixed_complete: bool,
 }
 
@@ -155,6 +156,7 @@ impl State {
         rows: AccountedVec<crate::plan::descriptors::Descriptor>,
         fixed: bool,
         one_step: bool,
+        first: super::graph::FirstMembers,
         control: &Control,
         account: &QueryAccounting,
         expression: &ParsedExpression,
@@ -212,6 +214,7 @@ impl State {
             output: Some(TickVector::with_capacity(0, count, account)),
             fixed,
             one_step,
+            first,
             fixed_complete: false,
         })
     }
@@ -348,6 +351,7 @@ impl State {
         &mut self,
         node: NodeId,
         input: Option<&TickVector>,
+        key: impl Fn(usize, usize) -> usize,
         time: i64,
         run: &mut FoldRun<'_>,
     ) -> Result<&mut TickVector, ExecutionError> {
@@ -378,6 +382,11 @@ impl State {
         if let Some(input) = input {
             for (position, sample) in input.samples.iter().enumerate() {
                 self.positions[sample.ordinal] = position;
+                if let Kind::Quantile { plan, .. } = &self.kind {
+                    self.first.reach(plan.input_group(sample.ordinal), || {
+                        key(position, sample.ordinal)
+                    });
+                }
             }
         }
         let options = self.options(time, run);

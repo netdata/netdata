@@ -184,6 +184,22 @@ of the repository.
 - **Rule.** Where pinned Prometheus builds an intermediate result by iterating a Go map, the engine uses
   first-insertion order: a key takes its place at its first productive step. Explicit sorts, direct instant results
   and the provider's series order keep their own order.
+- **The rows of a subquery.** Prometheus completes the matrix of a subquery before a range function walks it
+  ([engine.go:2316](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L2316)).
+  The engine creates a row when a series gets its first point, so it sorts the rows into the order of that matrix.
+  The order depends on the expression below the subquery:
+
+  | Expression over several steps | Order of its matrix |
+  |---|---|
+  | Selector, range function of stored series | storage order ([1888](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L1888), [2316](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L2316)) |
+  | Range function of a subquery | order of the rows of that subquery |
+  | Unary minus, `label_replace`, `label_join` | order of the operand |
+  | `sum`, `quantile` and the other aggregations with one result for each group | each group at its first member that has a point ([1651](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L1651)) |
+  | All other functions, binary operators, `topk`, `limitk`, `count_values`, `info` | Go map: first seen, first placed |
+
+  A grid of one step keeps the order in which the expression returns its rows. In a range query the engine does
+  not know which series get their first point at a later step, so there the place of a group can still change
+  (class `N11` of `known_differences.json`).
 
 | Prometheus boundary | Map iteration in the pinned source |
 |---|---|
@@ -200,7 +216,8 @@ of the repository.
   [small-map insertion](https://github.com/golang/go/blob/go1.27.1/src/internal/runtime/maps/map.go#L556),
   [iterator start](https://github.com/golang/go/blob/go1.27.1/src/internal/runtime/maps/table.go#L751),
   [slot traversal](https://github.com/golang/go/blob/go1.27.1/src/internal/runtime/maps/table.go#L886)).
-- **Code.** Range evaluation: `FirstSeen` (`operators/graph/mod.rs`). Groups of a one-step aggregation: the
+- **Code.** Range evaluation: `FirstSeen` (`operators/graph/mod.rs`). Rows of a subquery: `MatrixOrder`
+  (`operators/graph/mod.rs`) and `SubqueryState::arrange` (`operators/subquery.rs`). Groups of a one-step aggregation: the
   presence order of `operators/group.rs` and `functions/aggregate/topk.rs` (`follow_presence`). Count by value:
   `finish_in_order` (`functions/aggregate/count_values.rs`).
 - **Pinned by:**
@@ -208,7 +225,9 @@ of the repository.
     read all four maps in first-insertion order (`netdata_nesting.py`, `REPLACEMENTS`). The answers of the
     unmodified oracle are counted, not judged;
   - `mapped_range_order_is_deterministic_but_instant_and_fixed_order_are_preserved` and
-    `one_step_aggregations_order_groups_by_their_first_present_series`.
+    `one_step_aggregations_order_groups_by_their_first_present_series`;
+  - `a_range_function_reads_the_rows_of_a_subquery_in_the_order_of_its_matrix` and the case list
+    `subquery_matrix`, for the rows of a subquery.
 - **Not pinned.** For a map larger than one group, nothing shows that first-insertion order is an order unmodified
   Go can produce: Go seeds each map and walks hashed groups. No test checks it.
 

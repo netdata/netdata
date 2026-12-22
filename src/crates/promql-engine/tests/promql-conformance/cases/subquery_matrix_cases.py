@@ -1,4 +1,4 @@
-"""The matrix that a subquery hands to a range function: which grids hold no step or no data."""
+"""The matrix that a subquery hands to a range function: which grids hold no step or no data, and the order of its rows."""
 
 from copy import deepcopy
 
@@ -84,4 +84,42 @@ def fixed_grid_cases():
                     if clock[1] is None and text.startswith(("abs", "m +", "topk")):
                         continue        # Go collects these rows in a map: an instant answer has no fixed order
                     _case("fixed", output, owner.format(text, span), "upstream-tests", clock, records)
+    return output
+
+
+def order_cases():
+    """A range function answers in the order of the matrix, not in the order in which series got their first point."""
+    def line(first, value):
+        return [(t * 1000, value, "float") for t in range(first, 21)]
+
+    # In storage order the first points come at 8s, 3s, 5s, 0s, 12s; a5 has no point before the last window.
+    starts = {"a1": (8, "g1"), "a2": (3, "g2"), "a3": (5, "g1"), "a4": (0, "g2"), "a5": (12, "g3"), "a6": (19, "g2")}
+    records = [series({"__name__": "m", "a": a, "g": g}, line(first, 1)) for a, (first, g) in starts.items()]
+    records += [series({"__name__": "n", "a": a, "g": g}, line(0, 1)) for a, (_, g) in starts.items()]
+    # Each input keeps the order of stored series, or is evaluated on one step. Go's maps have no part in it.
+    inputs = [
+        "m", "-m", "last_over_time(m[1s])", "rate(m[2s])", "-count_over_time(m[2s])", "m smoothed", "m offset 1s",
+        "sum by (g) (m)", "-sum by (g) (m)", "max by (g) (sum by (a, g) (m))", "count by (g) (last_over_time(m[2s]))",
+        "quantile by (g) (0.5, m)", "count by (g) (max_over_time(m[2s:1s]))", "last_over_time(m[2s:1s])",
+        "-last_over_time(m[2s:1s])", "last_over_time((sum by (g) (m))[2s:1s])",
+        "count_over_time(last_over_time(m[2s:1s])[2s:1s])", 'label_replace(m, "b", "$1", "a", "(.*)")',
+        'label_join(last_over_time(m[1s]), "b", "-", "a", "g")', "sort_desc(m @ 12)", "topk(3, m @ 12)",
+    ]
+    calls = ["last_over_time({}[15s:1s])", "count_over_time({}[15s:1s])", "deriv({}[15s:1s])",
+             "quantile_over_time(scalar(vector(0.5)), {}[15s:1s])", "last_over_time({}[9s:3s] offset 1s)",
+             "last_over_time({}[15s:1s] @ 14)", "last_over_time({}[4s:4s])"]
+    owners = ["{}", "limitk(1, {})", "sort(0 * {})", "-{}", "topk(1, 0 * {})", "topk(1, group by (g) ({}))",
+              "n * on (g) {}", "last_over_time({}[1s:1s])"]
+    output = []
+    for text in inputs:
+        for call in calls:
+            for owner in owners:
+                query = owner.format(call.format(f"({text})"))
+                _case("order", output, query, "upstream-tests", (14_000, None), records)
+                # A range answer is sorted by its labels, and a map collects the products of a range.
+                in_range = owner != "{}" and owner != "-{}" and "0 *" not in owner
+                if "group by" in owner:     # class N11: the engine learns late where a group belongs
+                    in_range = text in ("m", "sum by (g) (m)") and call == calls[0]
+                if in_range:
+                    _case("order", output, query, "server-default", (6000, 16_000), records)
     return output

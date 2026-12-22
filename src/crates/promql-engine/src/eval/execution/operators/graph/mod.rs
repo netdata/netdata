@@ -390,13 +390,72 @@ impl FirstSeen {
     }
 }
 
+/// The least place in the input matrix of a member that has reached each group so far.
+pub(super) struct FirstMembers(Option<AccountedVec<usize>>);
+
+impl FirstMembers {
+    fn new(order: &MatrixOrder, account: &QueryAccounting) -> Self {
+        Self(
+            matches!(order, MatrixOrder::Groups(order) if *order != GroupOrder::Descriptors)
+                .then(|| AccountedVec::new(account, MemoryKind::Workspace)),
+        )
+    }
+
+    pub(super) fn take(&mut self) -> Self {
+        Self(self.0.take())
+    }
+
+    pub(super) fn reach(&mut self, group: usize, key: impl FnOnce() -> usize) {
+        if let Some(first) = &mut self.0 {
+            if first.len() <= group {
+                first.resize(group + 1, usize::MAX);
+            }
+            first[group] = first[group].min(key());
+        }
+    }
+
+    fn key(&self, group: usize) -> usize {
+        self.0
+            .as_ref()
+            .and_then(|first| first.get(group).copied())
+            .unwrap_or(group)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupOrder {
+    /// The input's ordinals follow storage, and so do the descriptors.
+    Descriptors,
+    /// A subquery reads the place of each group's first member.
+    Tracked,
+    /// The input's ordinals follow the first points of a subquery's rows. The node's own vector
+    /// is sorted by the first members.
+    Sorted,
+}
+
+/// Where the rows of a node stand in the matrix that Go builds for its whole grid.
+enum MatrixOrder {
+    /// As the node emits them: its grid has one step, or nothing reads the order.
+    Emitted,
+    /// `rangeEval` and `aggregationK` collect rows in a map: first seen, first placed.
+    FirstSeen(AccountedBox<std::cell::RefCell<FirstSeen>>),
+    /// A rewrite in place keeps the rows of its input.
+    Input,
+    /// A selector and a range function walk the stored series. The ordinals follow them.
+    Storage,
+    /// A range function walks the rows of its subquery.
+    Subquery,
+    /// `rangeEvalAgg` numbers groups by their first member in the input matrix.
+    Groups(GroupOrder),
+}
+
 struct Node<'q> {
     ast: NodeId,
     children: AccountedVec<usize>,
     metadata: Option<usize>,
     operation: Operation,
     name_policy: NamePolicy,
-    first_seen: Option<AccountedBox<std::cell::RefCell<FirstSeen>>>,
+    order: MatrixOrder,
     projection: LabelProjection,
     fixed: bool,
     prepare_label: bool,
@@ -2259,7 +2318,9 @@ impl<'q> Graph<'q> {
         account: &QueryAccounting,
     ) {
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-        for (index, node) in self.nodes.iter_mut().enumerate() {
+        for index in 0..self.nodes.len() {
+            let (inputs, rest) = self.nodes.split_at_mut(index);
+            let node = &mut rest[0];
             // HTTP range output is label-sorted. Only intermediate matrices need insertion ranks.
             if index == self.root && !nested {
                 continue;
@@ -2267,47 +2328,163 @@ impl<'q> Graph<'q> {
             if one_step(prepared, &self.map_grid, node) {
                 continue;
             }
-            let assembled = match &node.operation {
-                Operation::Map(MapOperator::Value(Map::Negate | Map::Labels(_))) => false,
-                Operation::Map(_) | Operation::Info | Operation::Binary => true,
-                Operation::Rule => {
-                    crate::functions::aggregate::topk::is_selection(
-                        &query.expression.arena[node.ast].expression,
-                    ) || crate::functions::aggregate::count_values::is_count(
-                        &query.expression.arena[node.ast].expression,
-                    )
-                }
-                Operation::Selector(selector) => selector
-                    .direct
-                    .as_ref()
-                    .is_some_and(|s| matches!(s.kind, DirectKind::Clock)),
-                _ => false,
+            let groups = || {
+                let input = Self::order_source(inputs, node.children[0]);
+                MatrixOrder::Groups(match inputs[input].order {
+                    MatrixOrder::Subquery | MatrixOrder::Groups(GroupOrder::Sorted) => {
+                        GroupOrder::Sorted
+                    }
+                    _ => GroupOrder::Descriptors,
+                })
             };
-            if assembled {
-                node.first_seen = Some(AccountedBox::new(
+            let rule = &query.expression.arena[node.ast].expression;
+            // A leaf also applies the functions and scalar operators fused with it.
+            let collects = node
+                .operation
+                .storage_input()
+                .is_some_and(|plan| !plan.maps.iter().all(|map| map.keeps_matrix()));
+            node.order = match &node.operation {
+                Operation::Map(MapOperator::Value(map)) if map.keeps_matrix() => MatrixOrder::Input,
+                Operation::Selector(selector)
+                    if !collects
+                        && !selector
+                            .direct
+                            .as_ref()
+                            .is_some_and(|s| matches!(s.kind, DirectKind::Clock)) =>
+                {
+                    MatrixOrder::Storage
+                }
+                Operation::Window(spec) if spec.computed => MatrixOrder::Subquery,
+                Operation::Window(_) | Operation::Stored(_) if !collects => MatrixOrder::Storage,
+                Operation::Aggregate => groups(),
+                Operation::Rule
+                    if !crate::functions::aggregate::topk::is_selection(rule)
+                        && !crate::functions::aggregate::count_values::is_count(rule) =>
+                {
+                    groups()
+                }
+                Operation::Selector(_)
+                | Operation::Window(_)
+                | Operation::Stored(_)
+                | Operation::Rule
+                | Operation::Map(_)
+                | Operation::Info
+                | Operation::Binary => MatrixOrder::FirstSeen(AccountedBox::new(
                     std::cell::RefCell::new(FirstSeen {
                         count: 0,
                         ranks: AccountedVec::new(account, MemoryKind::Workspace),
                     }),
                     &workspace,
-                ));
+                )),
+                // At most one row, or the rows of another graph.
+                Operation::Subquery
+                | Operation::Absence(_)
+                | Operation::Scalar(_)
+                | Operation::ToScalar
+                | Operation::ToVector
+                | Operation::Empty => MatrixOrder::Emitted,
+            };
+        }
+    }
+
+    /// Keeps the place of each group whose order a subquery over this graph reads.
+    fn track_group_order(&mut self) {
+        let mut index = self.root;
+        loop {
+            match &mut self.nodes[index].order {
+                MatrixOrder::Groups(order @ GroupOrder::Descriptors) => {
+                    *order = GroupOrder::Tracked;
+                }
+                MatrixOrder::Groups(_) | MatrixOrder::Input => {}
+                _ => return,
             }
+            index = self.nodes[index].children[0];
+        }
+    }
+
+    /// The node that decides the order of the rows of `index`.
+    fn order_source(nodes: &[Node<'_>], mut index: usize) -> usize {
+        while matches!(nodes[index].order, MatrixOrder::Input) {
+            index = nodes[index].children[0];
+        }
+        index
+    }
+
+    /// A number that sorts the rows of `index` as Go's matrix does. `position`: the row's place
+    /// in the node's vector.
+    fn matrix_key<Q: QueryProvider>(
+        nodes: &[Node<'_>],
+        states: &[RuntimeState<'_, '_, '_, Q>],
+        index: usize,
+        ordinal: usize,
+        position: usize,
+    ) -> usize {
+        let index = Self::order_source(nodes, index);
+        match &nodes[index].order {
+            MatrixOrder::Emitted => position,
+            MatrixOrder::FirstSeen(order) => {
+                let order = order.borrow();
+                order.ranks.get(ordinal).copied().unwrap_or(ordinal)
+            }
+            MatrixOrder::Input => unreachable!("resolved matrix order"),
+            MatrixOrder::Storage => ordinal,
+            MatrixOrder::Subquery => match &states[nodes[index].children[0]] {
+                RuntimeState::Subquery(source) => source.window_key(ordinal),
+                _ => unreachable!("computed window requires subquery input"),
+            },
+            MatrixOrder::Groups(_) => match &states[index] {
+                RuntimeState::Aggregate(state) => state.first.key(ordinal),
+                RuntimeState::ComputedAggregate(state) => state.first.key(ordinal),
+                RuntimeState::Rule(state) => state.first.key(ordinal),
+                _ => unreachable!("group order"),
+            },
         }
     }
 
     fn order_matrix<Q: QueryProvider>(
-        node: &Node<'_>,
+        nodes: &[Node<'_>],
+        index: usize,
         produced: Produced,
         states: &mut [RuntimeState<'_, '_, '_, Q>],
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
-        if let Some(order) = &node.first_seen
-            && let Produced::Vector(owner) = produced
-        {
-            order
-                .borrow_mut()
-                .arrange(states[owner].output_mut(), control, account)?;
+        let Produced::Vector(owner) = produced else {
+            return Ok(());
+        };
+        match &nodes[index].order {
+            MatrixOrder::FirstSeen(order) => {
+                order
+                    .borrow_mut()
+                    .arrange(states[owner].output_mut(), control, account)?;
+            }
+            MatrixOrder::Groups(GroupOrder::Sorted) => {
+                let mut output = states[owner].take_output();
+                let key =
+                    |sample: &TickSample| Self::matrix_key(nodes, states, index, sample.ordinal, 0);
+                let result = (|| {
+                    let mut previous = 0;
+                    let mut sorted = true;
+                    for sample in &output.samples {
+                        control.check()?;
+                        let key = key(sample);
+                        sorted &= previous <= key;
+                        previous = key;
+                    }
+                    if !sorted {
+                        crate::support::heap_sort::sort(
+                            &mut output.samples,
+                            control,
+                            account,
+                            |a, b| key(a).cmp(&key(b)),
+                        )?;
+                    }
+                    Ok::<_, Interrupted>(())
+                })();
+                states[owner].restore_output(output);
+                result?;
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -2486,7 +2663,7 @@ impl<'q> Graph<'q> {
             };
             nodes.push(Node {
                 name_policy: NamePolicy::Keep,
-                first_seen: None,
+                order: MatrixOrder::Emitted,
                 ast: parameter,
                 children: child_nodes(&[], account),
                 metadata: None,
@@ -2517,7 +2694,7 @@ impl<'q> Graph<'q> {
                 };
                 nodes.push(Node {
                     name_policy: NamePolicy::Keep,
-                    first_seen: None,
+                    order: MatrixOrder::Emitted,
                     ast: *parameter,
                     children: child_nodes(&[], account),
                     metadata: None,
@@ -2570,7 +2747,7 @@ impl<'q> Graph<'q> {
                 ));
         nodes.push(Node {
             name_policy: NamePolicy::Keep,
-            first_seen: None,
+            order: MatrixOrder::Emitted,
             ast,
             children,
             metadata: None,
@@ -3265,7 +3442,7 @@ impl<'q> Graph<'q> {
         let mut nodes = AccountedVec::new(account, MemoryKind::Workspace);
         nodes.push(Node {
             name_policy: NamePolicy::Keep,
-            first_seen: None,
+            order: MatrixOrder::Emitted,
             ast: selector,
             children: child_nodes(&[], account),
             metadata: None,
@@ -3292,7 +3469,7 @@ impl<'q> Graph<'q> {
             let fixed_node = fixed && prepared.flags().invariants[ast.0];
             nodes.push(Node {
                 name_policy: NamePolicy::Keep,
-                first_seen: None,
+                order: MatrixOrder::Emitted,
                 ast,
                 children: child_nodes(&[0], account),
                 metadata: None,
@@ -3342,7 +3519,7 @@ impl<'q> Graph<'q> {
                 let ast = spec.parameter;
                 nodes.push(Node {
                     name_policy: NamePolicy::Keep,
-                    first_seen: None,
+                    order: MatrixOrder::Emitted,
                     ast,
                     children: child_nodes(&[], account),
                     metadata: None,
@@ -3369,7 +3546,7 @@ impl<'q> Graph<'q> {
                 .then_some(map_grid.start_ms);
             nodes.push(Node {
                 name_policy: NamePolicy::Keep,
-                first_seen: None,
+                order: MatrixOrder::Emitted,
                 ast: aggregate,
                 children,
                 metadata: None,
@@ -3397,7 +3574,7 @@ impl<'q> Graph<'q> {
         if let Some(argument) = absence {
             nodes.push(Node {
                 name_policy: NamePolicy::Keep,
-                first_seen: None,
+                order: MatrixOrder::Emitted,
                 ast: root_ast,
                 children: child_nodes(&[parent], account),
                 metadata: None,
@@ -3645,7 +3822,7 @@ impl<'q> Graph<'q> {
         let mut nodes = AccountedVec::new(account, MemoryKind::Workspace);
         nodes.push(Node {
             name_policy: NamePolicy::Keep,
-            first_seen: None,
+            order: MatrixOrder::Emitted,
             ast: root_ast,
             children: child_nodes(&[], account),
             metadata: None,
@@ -3843,7 +4020,11 @@ impl<'q> Graph<'q> {
                     };
                     state.evaluate_selector(selector, &spec.plan, time, run, row)?;
                 } else {
-                    state.evaluate(inputs[owner].output(), time, run, row)?;
+                    let child = nodes[index].children[0];
+                    let key = |position, ordinal| {
+                        Self::matrix_key(nodes, inputs, child, ordinal, position)
+                    };
+                    state.evaluate(inputs[owner].output(), key, time, run, row)?;
                 }
                 Ok(Produced::Vector(index))
             }
@@ -3851,7 +4032,10 @@ impl<'q> Graph<'q> {
                 let Produced::Vector(owner) = input.expect("computed aggregate input") else {
                     unreachable!("aggregate requires vector input")
                 };
-                state.evaluate(inputs[owner].output(), time, run, row)?;
+                let child = nodes[index].children[0];
+                let key =
+                    |position, ordinal| Self::matrix_key(nodes, inputs, child, ordinal, position);
+                state.evaluate(inputs[owner].output(), key, time, run, row)?;
                 Ok(Produced::Vector(index))
             }
             (Operation::Rule, RuntimeState::Rule(state)) => {
@@ -3862,7 +4046,10 @@ impl<'q> Graph<'q> {
                     }
                     None => None,
                 };
-                state.evaluate(nodes[index].ast, input, time, run)?;
+                let key = |position, ordinal| {
+                    Self::matrix_key(nodes, inputs, nodes[index].children[0], ordinal, position)
+                };
+                state.evaluate(nodes[index].ast, input, key, time, run)?;
                 Ok(Produced::Vector(index))
             }
             (Operation::Map(MapOperator::HistogramCall(_)), RuntimeState::Histogram(state)) => {
@@ -5091,6 +5278,11 @@ impl<'q> Graph<'q> {
             let nested = index + 1 < count;
             chain.bind_name_policies(children, compiled, nested);
             chain.bind_matrix_order(scope.prepared, compiled, nested, account);
+            if let Some(subquery) = &chain.subquery
+                && subquery.ring_capacity.is_some()
+            {
+                children[subquery.child].track_group_order();
+            }
         }
         let mut sync_order = AccountedVec::new(account, MemoryKind::Workspace);
         let mut result = Self::prepare_resources(

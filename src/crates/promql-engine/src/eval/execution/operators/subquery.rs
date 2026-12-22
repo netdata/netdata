@@ -461,6 +461,9 @@ pub(super) struct SubqueryState {
     identities: crate::support::position_index::PositionIndex,
     hashes: AccountedVec<u64>,
     values: AccountedVec<Option<InnerValue>>,
+    // The rows sorted as Go's matrix, by `keys`; both stay empty when rows are made in that order.
+    order: AccountedVec<usize>,
+    keys: AccountedVec<usize>,
     output: Option<super::graph::TickVector>,
 }
 
@@ -498,6 +501,8 @@ impl SubqueryState {
             identities: crate::support::position_index::PositionIndex::new(account),
             hashes: AccountedVec::new(account, MemoryKind::Workspace),
             values: AccountedVec::new(account, MemoryKind::Workspace),
+            order: AccountedVec::new(account, MemoryKind::Workspace),
+            keys: AccountedVec::new(account, MemoryKind::Workspace),
             output: Some(super::graph::TickVector::with_capacity(0, 0, account)),
         })
     }
@@ -657,6 +662,59 @@ impl SubqueryState {
         if let Some(names) = &mut self.window_names {
             names.bind(ring, drop_name);
         }
+    }
+
+    /// Go's range function walks a matrix that is complete before the first outer step
+    /// (engine.go:2316). A row is made here when its series has a first point, which is that
+    /// order only below an operator that collects its rows in a map.
+    fn arrange<Q: QueryProvider>(
+        &mut self,
+        runs: &graph_run::Runs<'_, '_, Q>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        let child = runs[self.child].as_ref().expect("subquery producer");
+        if child.emits_matrix_order() {
+            return Ok(());
+        }
+        self.keys.clear();
+        self.order.clear();
+        let mut sorted = true;
+        for row in &*self.rows {
+            control.check()?;
+            let key = child.matrix_key(row.representative);
+            sorted &= self.keys.last().is_none_or(|&last| last <= key);
+            self.keys.push(key);
+        }
+        if !sorted {
+            for ring in 0..self.rows.len() {
+                self.order.push(ring);
+            }
+            let keys = &self.keys;
+            crate::support::heap_sort::sort(&mut self.order, control, account, |&a, &b| {
+                (keys[a], a).cmp(&(keys[b], b))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The row at `position` of the matrix, and the number that sorts it there.
+    fn row_at(&self, position: usize) -> (usize, usize) {
+        let ring = self.order.get(position).copied().unwrap_or(position);
+        (ring, self.row_key(ring))
+    }
+
+    fn row_key(&self, ring: usize) -> usize {
+        self.keys.get(ring).copied().unwrap_or(ring)
+    }
+
+    /// The matrix key of a window output's row.
+    pub(super) fn window_key(&self, ordinal: usize) -> usize {
+        self.row_key(
+            self.window_names
+                .as_ref()
+                .map_or(ordinal, |names| names.rows[ordinal].0),
+        )
     }
 
     pub(super) fn window_len(&self, projection: LabelProjection) -> usize {
@@ -834,10 +892,6 @@ impl SubqueryState {
         };
         child.restore_output(owner, vector);
         result
-    }
-
-    pub(super) fn rows(&mut self) -> &mut [TypedRow] {
-        &mut self.rows
     }
 
     pub(super) fn computed_labels(
@@ -1075,8 +1129,10 @@ impl ComputedWindowState {
         let mut output = self.output.take().expect("computed window output");
         output.samples.clear();
         let final_tick = fixed || time == plan.last;
-        let rows = source.rows();
-        for ordinal in 0..rows.len() {
+        source.arrange(runs, run.control, run.account)?;
+        for position in 0..source.rows.len() {
+            let (ordinal, _) = source.row_at(position);
+            let rows = &mut source.rows;
             let typed = &mut rows[ordinal];
             let (mut result, units, released, release_from) = match &mut typed.window {
                 WindowState::Fold(fold) => {
@@ -1266,12 +1322,10 @@ impl ComputedWindowState {
         let physical = clock.end(time);
         let mut output = self.output.take().expect("computed numeric output");
         output.samples.clear();
-        for ordinal in 0..source.rows.len() {
+        source.arrange(runs, run.control, run.account)?;
+        for position in 0..source.rows.len() {
+            let (ordinal, order) = source.row_at(position);
             let typed = &mut source.rows[ordinal];
-            let order = runs[source.child]
-                .as_ref()
-                .expect("subquery producer")
-                .matrix_ordinal(typed.representative);
             if !run.visit_range_member(order) {
                 continue;
             }
