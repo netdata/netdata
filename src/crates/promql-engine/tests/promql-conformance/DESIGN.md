@@ -494,7 +494,7 @@ of the repository.
 | Field | Meaning | Compared with Prometheus |
 |---|---|---|
 | `total_queryable_samples` | Prometheus's `totalQueryableSamples`: the samples of the query's windows, a sample once in each window that holds it | yes, exactly, for every passing successful case |
-| `samples_read` | Prometheus's `samplesRead`: the samples that the query needs, a sample once for all overlapping windows (see below) | yes, exactly, in the same cases |
+| `samples_read` | Prometheus's `samplesRead`: the samples that the query needs, a sample once for all overlapping windows (see below) | yes, exactly, in the same cases; one form of `info()` can differ (see below) |
 | `peak_samples` | the peak of simultaneously owned sample units: a float is 1, a native histogram `floor((176 + 8 × slice lengths) / 16)`, as pinned Go AMD64's `FloatHistogram.Size` | no: the engine's own definition |
 
 - **Where.** `Samples` and `weight` (`base/statistics.rs`); the counts in `base/accounting/mod.rs`. The harness
@@ -519,6 +519,11 @@ of the repository.
     outer step does not hold the inner step, the samples do not count (`MergeSamplesReadFromSubquery`,
     `util/stats/query_stats.go`; `OuterWindows`, `operators/subquery.rs`). The engine finds this out once for each
     inner step and keeps it in `QueryAccounting::reads_unused`.
+  - The exception: `info()` below a subquery with `@`, such as `predict_linear(info(m)[3s:1s] @ 8, 2)`. Prometheus reads
+    the info series up to the last step of the subquery, also after the time range of the query, because the select
+    hints of `info()` replace that range (`infoSelectHints`, `promql/info.go`). The engine reads no sample outside the
+    time range of the query, so it counts fewer. No window uses these steps, so the values are equal; but where
+    an info series has a histogram there, Prometheus returns an error and the engine an answer. Not pinned by a test.
   - Pinned by `samples_read_counts_a_selected_sample_at_each_step_and_a_window_sample_once` and
     `samples_read_leaves_out_the_subquery_steps_between_two_windows` (`eval/execution/tests/statistics.rs`), with the
     figures of Prometheus, and by each case list. `fresh_ranked_windows_count_the_first_digit_on_delivery` and

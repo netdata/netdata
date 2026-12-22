@@ -1002,6 +1002,23 @@ fn samples_read_leaves_out_the_subquery_steps_between_two_windows() {
                 0,
                 3,
             ),
+            // Three subqueries deep, a step that any of the outer two does not use counts for none.
+            (
+                "sum_over_time(sum_over_time(predict_linear(p[2s:1s] @ 7, 1)[2s:1s])[2s:1s])",
+                6000,
+                10000,
+                4000,
+                4,
+                6,
+            ),
+            (
+                "quantile_over_time(scalar(p), sum_over_time(predict_linear(p[2s:1s] @ 5, 1)[3s:1s] @ 7)[2s:1s] @ 7)",
+                4000,
+                8000,
+                4000,
+                6,
+                2,
+            ),
         ],
     );
 }
