@@ -664,37 +664,31 @@ int journalfile_close(struct rrdengine_journalfile *journalfile, struct rrdengin
     return journalfile_v1_close(journalfile, datafile);
 }
 
-int journalfile_unlink(struct rrdengine_journalfile *journalfile)
+void journalfile_unlink(struct rrdengine_journalfile *journalfile)
 {
     struct rrdengine_datafile *datafile = journalfile->datafile;
-    struct rrdengine_instance *ctx = datafile_ctx(datafile);
-    int ret;
 
     char path[RRDENG_PATH_MAX];
     journalfile_v1_generate_path(datafile, path, sizeof(path));
 
-    ret = rrdeng_file_deletion_schedule(ctx, path, 0, false);
-
-    return ret;
+    rrdeng_file_deletion_schedule(datafile_ctx(datafile), path, 0, false);
 }
 
 // The deletion queue tolerates a missing file: a journal v2 does not always exist next to its v1.
-int journalfile_v2_unlink(struct rrdengine_journalfile *journalfile, size_t journal_v2_bytes)
+void journalfile_v2_unlink(struct rrdengine_journalfile *journalfile, size_t journal_v2_bytes)
 {
     struct rrdengine_datafile *datafile = journalfile->datafile;
-    struct rrdengine_instance *ctx = datafile_ctx(datafile);
 
     char path[RRDENG_PATH_MAX];
     journalfile_v2_generate_path(datafile, path, sizeof(path));
 
-    return rrdeng_file_deletion_schedule(ctx, path, journal_v2_bytes, false);
+    rrdeng_file_deletion_schedule(datafile_ctx(datafile), path, journal_v2_bytes, false);
 }
 
-uint8_t journalfile_destroy_unsafe(struct rrdengine_journalfile *journalfile, struct rrdengine_datafile *datafile,
-                                   size_t journal_v2_bytes)
+void journalfile_destroy_unsafe(struct rrdengine_journalfile *journalfile, struct rrdengine_datafile *datafile,
+                                size_t journal_v2_bytes)
 {
     struct rrdengine_instance *ctx = datafile_ctx(datafile);
-    int ret;
     char path[RRDENG_PATH_MAX];
     char path_v2[RRDENG_PATH_MAX];
     size_t journal_v1_bytes = journalfile_accounted_size_get(journalfile);
@@ -709,17 +703,8 @@ uint8_t journalfile_destroy_unsafe(struct rrdengine_journalfile *journalfile, st
 
     // Now safe to schedule deletion; the queue owns copied paths and updates
     // accounting only after the filesystem operation completes.
-    uint8_t deleted = 0;
-
-    ret = rrdeng_file_deletion_schedule(ctx, path_v2, journal_v2_bytes, false);
-    if (ret == 0)
-        deleted |= JOURNALFILE_DELETED_V2;
-
-    ret = rrdeng_file_deletion_schedule(ctx, path, journal_v1_bytes, false);
-    if (ret == 0)
-        deleted |= JOURNALFILE_DELETED_V1;
-
-    return deleted;
+    rrdeng_file_deletion_schedule(ctx, path_v2, journal_v2_bytes, false);
+    rrdeng_file_deletion_schedule(ctx, path, journal_v1_bytes, false);
 }
 
 int journalfile_create(struct rrdengine_journalfile *journalfile, struct rrdengine_datafile *datafile)
@@ -1513,21 +1498,6 @@ int journalfile_v2_load(struct rrdengine_instance *ctx, struct rrdengine_journal
         journal_v1_file_size = (uint32_t)statbuf.st_size;
 
     journalfile_v2_generate_path(datafile, path_v2, sizeof(path_v2));
-
-    // fileno is always numeric (parsed via sscanf %u from directory entries),
-    // so path_v2 is structurally guaranteed to be inside dbfiles_path.
-    // We keep the strnlen bound to detect a genuinely malformed dbfiles_path
-    // (empty or not null-terminated), but the strncmp prefix check is omitted:
-    // it adds no security benefit and silently returns 1 on any path mismatch
-    // (including Windows separator variants), which destroys the data/journal
-    // pair when combined with an absent v1 journal on modern installations.
-    const char *dbpath = datafile_ctx(datafile)->config.dbfiles_path;
-    size_t dbpath_len = strnlen(dbpath, sizeof(((struct rrdengine_instance *)0)->config.dbfiles_path));
-    if (dbpath_len == 0 ||
-        dbpath_len >= sizeof(((struct rrdengine_instance *)0)->config.dbfiles_path)) {
-        netdata_log_error("DBENGINE: dbfiles_path is empty or not null-terminated");
-        return 1;
-    }
 
     fd = open(path_v2, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
