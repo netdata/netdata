@@ -164,7 +164,7 @@ where
         lookahead: None,
         terminal: false,
         stopped: false,
-        recovery_shifts: 0,
+        recovering: false,
         last_closing: 0,
         arena: Arena::new_in(work.context),
         errors: work.buffer(),
@@ -178,10 +178,6 @@ where
     }
 }
 
-/// The value of `Parser::recovery_shifts` right after a syntax error. Until Go's generated parser
-/// accepts a token again, it drops the tokens that do not fit without another error.
-const RECOVERED: u8 = 3;
-
 struct Parser<'a, 'w, C> {
     work: Work<'w>,
     input: &'a [u8],
@@ -191,8 +187,9 @@ struct Parser<'a, 'w, C> {
     /// The input ended before a token fitted after a syntax error. Go's parser returns at once, and
     /// no construct that is still open reports an error of its own.
     stopped: bool,
-    /// `RECOVERED` less the tokens accepted since the last syntax error.
-    recovery_shifts: u8,
+    /// No token was accepted since the last syntax error. Go's generated parser drops the tokens that
+    /// do not fit then, without another error.
+    recovering: bool,
     last_closing: usize,
     arena: Arena,
     errors: AccountedVec<ParseError>,
@@ -297,7 +294,7 @@ where
         self.peek()?;
         let item = self.lookahead.take().unwrap();
         if !matches!(item.kind, EOF | ERROR) {
-            self.recovery_shifts = self.recovery_shifts.saturating_sub(1);
+            self.recovering = false;
         }
         Ok(item)
     }
@@ -526,7 +523,7 @@ where
 
     fn grouping(&mut self) -> Result<Grouping, Interrupted> {
         if self.expect(LEFT_PAREN, "grouping opts", "\"(\"")?.is_none() {
-            self.recovery_shifts = RECOVERED;
+            self.recovering = true;
             return Ok(None);
         }
         let mut labels = self.work.buffer();
@@ -591,7 +588,7 @@ where
     }
 
     fn recover_to(&mut self, kinds: &[TokenKind]) -> Result<bool, Interrupted> {
-        self.recovery_shifts = RECOVERED;
+        self.recovering = true;
         loop {
             if kinds.contains(&self.peek()?.kind) {
                 return Ok(true);
@@ -612,10 +609,12 @@ where
         Ok(!self.stopped)
     }
 
+    /// None after an error: a syntax error, or a regex that does not compile.
     fn matcher(&mut self) -> Result<Option<Matcher>, Interrupted> {
         let label = self.peek()?;
         if !matches!(label.kind, IDENTIFIER | STRING) {
             self.unexpected("label matching", "identifier or \"}\"")?;
+            self.recovering = true;
             return Ok(None);
         }
         self.take()?;
@@ -640,11 +639,13 @@ where
             NEQ_REGEX => MatchType::NotRegex,
             _ => {
                 self.unexpected("label matching", "label matching operator")?;
+                self.recovering = true;
                 return Ok(None);
             }
         };
         self.take()?;
         let Some(item) = self.expect(STRING, "label matching", "string")? else {
+            self.recovering = true;
             return Ok(None);
         };
         let value = self.unquote(&item)?;
@@ -683,26 +684,17 @@ where
         loop {
             self.work.step(1)?;
             let matcher = self.matcher()?;
-            let recovered = matcher.is_none();
             matchers.push(matcher);
-            if recovered && !self.recover_to(&[COMMA, RIGHT_BRACE])? {
+            if !self.recovering && !matches!(self.peek()?.kind, COMMA | RIGHT_BRACE) {
+                self.unexpected("label matching", "\",\" or \"}\"")?;
+                self.recovering = true;
+            }
+            if self.recovering && !self.recover_to(&[COMMA, RIGHT_BRACE])? {
                 return Ok(None);
             }
-            if self.accept(COMMA)?.is_some() {
-                if let Some(close) = self.accept(RIGHT_BRACE)? {
-                    return Ok(Some((matchers, close.span.end)));
-                }
-            } else if let Some(close) = self.accept(RIGHT_BRACE)? {
+            self.accept(COMMA)?;
+            if let Some(close) = self.accept(RIGHT_BRACE)? {
                 return Ok(Some((matchers, close.span.end)));
-            } else {
-                self.unexpected("label matching", "\",\" or \"}\"")?;
-                if !self.recover_to(&[COMMA, RIGHT_BRACE])? {
-                    return Ok(None);
-                }
-                if let Some(close) = self.accept(RIGHT_BRACE)? {
-                    return Ok(Some((matchers, close.span.end)));
-                }
-                self.take()?;
             }
         }
     }
@@ -739,6 +731,24 @@ where
             }),
             span,
         )))
+    }
+
+    /// The end that Go gives an aggregation after it has read the next token. The text before that
+    /// token decides, also inside a comment (`findPrevRightParen`).
+    fn end_before_next(&mut self) -> Result<usize, Interrupted> {
+        let next = self.peek()?.span.start;
+        if self.input.get(next) == Some(&b')') {
+            let spaces = self.input[..next]
+                .iter()
+                .rev()
+                .take_while(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+                .count();
+            self.work.step(spaces)?;
+            if self.input[..next - spaces].last() == Some(&b')') {
+                return Ok(next - spaces);
+            }
+        }
+        Ok(self.last_closing)
     }
 
     /// None: the next token does not fit, and the caller reports it.
@@ -862,14 +872,12 @@ where
             } => {
                 let mut end = close;
                 if open {
-                    let next = self.peek()?.kind;
-                    if matches!(next, BY | WITHOUT) {
+                    end = if matches!(self.peek()?.kind, BY | WITHOUT) {
                         (grouping, without) = self.aggregate_grouping()?;
-                    }
-                    // Go has read the next token here, and looks back only from a parenthesis.
-                    if next != RIGHT_PAREN {
-                        end = self.last_closing;
-                    }
+                        self.last_closing
+                    } else {
+                        self.end_before_next()?
+                    };
                 }
                 let span = Span {
                     start: item.span.start,
@@ -996,7 +1004,7 @@ where
             if self.expect(LEFT_PAREN, "@", "timestamp")?.is_none()
                 || self.expect(RIGHT_PAREN, "@", "timestamp")?.is_none()
             {
-                self.recovery_shifts = RECOVERED;
+                self.recovering = true;
                 return Ok(());
             }
             (None, Some(first.kind))
@@ -1009,7 +1017,7 @@ where
             let item = self.peek()?;
             if !matches!(item.kind, NUMBER | DURATION) {
                 self.unexpected("@", "timestamp")?;
-                self.recovery_shifts = RECOVERED;
+                self.recovering = true;
                 return Ok(());
             }
             self.take()?;
@@ -1215,7 +1223,7 @@ where
             self.recover_to(&[EOF, ERROR])?;
             return Ok(false);
         };
-        self.recovery_shifts = RECOVERED;
+        self.recovering = true;
         frames.truncate(index + 1);
         match frames.pop().unwrap() {
             Frame::Range { left, .. } | Frame::RangeStep { left, .. } | Frame::Offset(left) => {
@@ -1323,9 +1331,7 @@ where
                             {
                                 let open = !matches!(next, BY | WITHOUT);
                                 let (grouping, without) = self.aggregate_grouping()?;
-                                if self.recovery_shifts == RECOVERED
-                                    && !self.recover_to(&[LEFT_PAREN])?
-                                {
+                                if self.recovering && !self.recover_to(&[LEFT_PAREN])? {
                                     failed = true;
                                     break;
                                 }
@@ -1400,7 +1406,7 @@ where
                                 frames.push(Frame::Parse(0, Mode::Duration));
                             }
                         }
-                        _ if self.recovery_shifts == RECOVERED => {
+                        _ if self.recovering => {
                             if !self.discard()? {
                                 failed = true;
                                 break;
@@ -1484,7 +1490,7 @@ where
                 Frame::Paren(open, mode) => {
                     let child = values.pop().unwrap();
                     let Some(close) = self.accept(RIGHT_PAREN)? else {
-                        if self.recovery_shifts != RECOVERED {
+                        if !self.recovering {
                             if self.recover(&mut frames, &mut values)? {
                                 continue;
                             }
@@ -1576,9 +1582,7 @@ where
                     mode,
                 } => {
                     arguments.push(values.pop().unwrap());
-                    if self.recovery_shifts == RECOVERED
-                        && !self.recover_to(&[COMMA, RIGHT_PAREN])?
-                    {
+                    if self.recovering && !self.recover_to(&[COMMA, RIGHT_PAREN])? {
                         failed = true;
                         break;
                     }
@@ -1667,7 +1671,7 @@ where
                         values.push(self.finish_range(left, opening, range, close)?);
                     } else {
                         self.unexpected("subquery or range", "\":\" or \"]\"")?;
-                        self.recovery_shifts = RECOVERED;
+                        self.recovering = true;
                         values.push(left);
                     }
                 }
@@ -1676,7 +1680,7 @@ where
                     if let Some(close) = self.expect(RIGHT_BRACKET, "subquery selector", "\"]\"")? {
                         values.push(self.subquery(left, range, Some(step), close.span.end));
                     } else {
-                        self.recovery_shifts = RECOVERED;
+                        self.recovering = true;
                         values.push(left);
                     }
                 }
@@ -1689,7 +1693,7 @@ where
         }
         let root = if failed { None } else { values.pop() };
         if root.is_some() && !matches!(self.peek()?.kind, EOF | ERROR) {
-            if self.recovery_shifts != RECOVERED {
+            if !self.recovering {
                 self.unexpected("", "")?;
             }
             self.recover_to(&[EOF, ERROR])?;
@@ -2135,6 +2139,132 @@ mod tests {
                     9,
                     10,
                     r#"unexpected identifier "m" in offset, expected number, duration, step(), or range()"#,
+                )],
+            ),
+            (
+                "topk(m) by (1",
+                &[
+                    (
+                        12,
+                        13,
+                        r#"unexpected number "1" in grouping opts, expected label"#,
+                    ),
+                    (13, 13, "unclosed left parenthesis"),
+                ],
+            ),
+            (
+                "m @ start m",
+                &[(
+                    10,
+                    11,
+                    r#"unexpected identifier "m" in @, expected timestamp"#,
+                )],
+            ),
+            (
+                "sum(m by",
+                &[
+                    (6, 8, "unexpected <by> in aggregation"),
+                    (0, 0, "no arguments for aggregate expression provided"),
+                    (8, 8, "unclosed left parenthesis"),
+                ],
+            ),
+            (
+                "m[1m:2 1",
+                &[
+                    (
+                        7,
+                        8,
+                        r#"unexpected number "1" in subquery selector, expected "]""#,
+                    ),
+                    (8, 8, "unclosed left bracket"),
+                ],
+            ),
+            (
+                "m + on group_left",
+                &[
+                    (
+                        7,
+                        17,
+                        r#"unexpected <group_left> in grouping opts, expected "(""#,
+                    ),
+                    (
+                        17,
+                        17,
+                        r#"unexpected end of input in grouping opts, expected "(""#,
+                    ),
+                ],
+            ),
+            (
+                "(m @ start 1 + )",
+                &[
+                    (11, 12, r#"unexpected number "1" in @, expected timestamp"#),
+                    (15, 16, r#"unexpected ")""#),
+                ],
+            ),
+            (
+                "m + on ,",
+                &[(7, 8, r#"unexpected "," in grouping opts, expected "(""#)],
+            ),
+            (
+                "sum by (without) (m)",
+                &[(
+                    8,
+                    15,
+                    "unexpected <without> in grouping opts, expected label",
+                )],
+            ),
+            (
+                "m + on (without) n",
+                &[(
+                    8,
+                    15,
+                    "unexpected <without> in grouping opts, expected label",
+                )],
+            ),
+            (
+                r#"m{a="b" "c",}"#,
+                &[(
+                    8,
+                    11,
+                    r#"unexpected string "\"c\"" in label matching, expected "," or "}""#,
+                )],
+            ),
+            (
+                r#"{a=~"(" b}"#,
+                &[
+                    (1, 7, "error parsing regexp: missing closing ): `(`"),
+                    (
+                        8,
+                        9,
+                        r#"unexpected identifier "b" in label matching, expected "," or "}""#,
+                    ),
+                ],
+            ),
+            (
+                "quantile(m)))",
+                &[
+                    (12, 13, "unexpected right parenthesis ')'"),
+                    (
+                        0,
+                        12,
+                        "wrong number of arguments for aggregate expression provided, expected 2, got 1",
+                    ),
+                ],
+            ),
+            (
+                "(quantile(m) #)\n)",
+                &[(
+                    1,
+                    15,
+                    "wrong number of arguments for aggregate expression provided, expected 2, got 1",
+                )],
+            ),
+            (
+                "(quantile(m) # c\n)",
+                &[(
+                    1,
+                    18,
+                    "wrong number of arguments for aggregate expression provided, expected 2, got 1",
                 )],
             ),
         ];

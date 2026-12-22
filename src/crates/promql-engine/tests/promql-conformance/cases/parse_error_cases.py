@@ -34,6 +34,20 @@ QUERIES = (
     'topk(1, sum(m m), n)',
     'sum(sum(m m) m)',
     'm offset m offset 5m',
+    'topk(m) by (1',
+    'm @ start m',
+    'sum(m by',
+    'm[1m:2 1',
+    'm + on group_left',
+    '(m @ start 1 + )',
+    'm + on ,',
+    'sum by (without) (m)',
+    'm + on (without) n',
+    'm{a="b" "c",}',
+    '{a=~"(" b}',
+    'quantile(m)))',
+    '(quantile(m) #)\n)',
+    '(quantile(m) # c\n)',
 )
 
 

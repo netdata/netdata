@@ -140,9 +140,9 @@ of the repository.
   - Strings and labels keep their raw bytes; nothing converts them to UTF-8. Pinned by
     `byte_escapes_preserve_non_utf8_and_nul`; the harness compares bytes (`test_byte_strings_are_exact`).
   - After a syntax error it recovers as the parser that goyacc generates for pinned Go: the same rule takes the
-    error, the same tokens are dropped, and an error within three tokens of the previous one is silent (`recover`,
-    `RECOVERED`). So the complete list of errors is equal, not only the first. Pinned by `parse_error` and
-    `a_syntax_error_recovers_as_the_generated_parser_of_go_does`.
+    error, the same tokens are dropped, and tokens that do not fit are dropped without another error until one is
+    accepted (`recover`, `recovering`). Not only the first error is equal, but the complete list with its positions.
+    Pinned by `parse_error` and `a_syntax_error_recovers_as_the_generated_parser_of_go_does`.
   - Pinned by: `upstream_lexer`, `upstream_parser`, `parser_cases`, `literals`, `float_literals`;
     `deep_parse_counts_retained_slots_and_releases_transient_frames`.
 - **Regex.** The crate owns Go-compatible syntax, byte and Unicode handling, captures, replacement expansion and the

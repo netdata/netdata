@@ -175,7 +175,7 @@ impl TokenKind {
             )
     }
     pub const fn is_grouping_label(self) -> bool {
-        self.is_metric_identifier()
+        self.is_metric_identifier() && !matches!(self, Self::WITHOUT)
             || matches!(
                 self,
                 Self::BOOL
