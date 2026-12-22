@@ -20,12 +20,10 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Monitors jobs activity, priority and available workers. It collects summary and function-specific statistics.
+          Monitors running and waiting jobs, job priorities and available workers in Gearman.
         method_description: |
-          This collector connects to a Gearman instance via TCP socket and executes the following commands:
-
-          - status
-          - priority-status
+          Each poll sends the `status` and `prioritystatus` commands to the Gearman server over TCP.
+          The collector subtracts running jobs from the total for each function to find how many jobs are waiting.
       supported_platforms:
         include: []
         exclude: []
@@ -35,9 +33,17 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            By default, it detects Gearman instances running on localhost that are listening on port 4730.
+            Netdata automatically creates a job when either of these service discovery rules matches.
+
+            - The local listener rule in `go.d/sd/net_listeners.conf` matches port `4730` or the process name `gearmand`.
+            - The Docker rule in `go.d/sd/docker.conf` matches a `*/gearmand` image, with or without a tag, on container port `4730`.
         limits:
-          description: ""
+          description: |
+            Use function names that stay distinct when Netdata replaces whitespace, dots and backslashes
+            with underscores and removes single quotes. For example, `app.one`, `app\one` and `app_one` share a chart ID.
+
+            When names collide, Netdata logs a warning and charts only the first function it discovers.
+            If that function disappears, another can take its place. All functions count toward server totals.
         performance_impact:
           description: ""
     setup:
@@ -48,43 +54,39 @@ modules:
           name: go.d/gearman.conf
         options:
           description: |
-            The following options can be defined globally: update_every, autodetection_retry.
+            You can set `update_every` and `autodetection_retry` globally.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection interval (seconds).
+              description: Data collection interval, measured in seconds.
               default_value: 1
               required: false
-              group: Collection
             - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
+              description: Recheck interval in seconds. Zero means no recheck will be scheduled.
               default_value: 0
               required: false
-              group: Collection
+              detailed_description: |
+                File jobs default to no retries. The Dynamic Configuration form sets the retry interval to 60 seconds.
 
             - name: address
-              description: Gearman server address (`IP:PORT`).
-              default_value: 127.0.0.1:11211
+              description: The IP address and port where the Gearman service listens for connections.
+              default_value: 127.0.0.1:4730
               required: true
-              group: Target
             - name: timeout
-              description: Connection, read, write, and name resolution timeout (seconds).
+              description: Timeout for establishing a connection and communication (reading and writing) in seconds.
               default_value: 1
               required: false
-              group: Target
 
             - name: vnode
               description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
-              group: Virtual Node
             - name: ha
               description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
               default_value: ""
               required: false
-              group: Virtual Node
               detailed_description: |
                 A job is identified by the host and port of `address`.
         examples:
@@ -139,11 +141,11 @@ modules:
                 - name: high
                 - name: normal
                 - name: low
-        - name: global
-          description: "These metrics refer to the Function (task)."
+        - name: function
+          description: "Each function that Gearman reports with statistics has its own charts."
           labels:
             - name: function_name
-              description: Function name.
+              description: Gearman function name with whitespace replaced by underscores.
           metrics:
             - name: gearman.function_queued_jobs_activity
               description: Function Jobs Activity

@@ -1,0 +1,89 @@
+version: v1
+context_namespace: gearman
+
+# Keep the server chart IDs and the existing chart order.
+groups:
+  - family: jobs
+    metrics:
+      - jobs_running
+      - jobs_waiting
+      - priority_high
+      - priority_normal
+      - priority_low
+    charts:
+      - id: queued_jobs_by_activity
+        context: queued_jobs_activity
+        title: Jobs Activity
+        units: jobs
+        type: stacked
+        dimensions:
+          - selector: jobs_running
+            name: running
+          - selector: jobs_waiting
+            name: waiting
+      - id: queued_jobs_by_priority
+        context: queued_jobs_priority
+        title: Jobs Priority
+        units: jobs
+        type: stacked
+        priority: 70001
+        dimensions:
+          - selector: priority_high
+            name: high
+          - selector: priority_normal
+            name: normal
+          - selector: priority_low
+            name: low
+
+  - chart_defaults:
+      instances:
+        by_labels: [function_name]
+    groups:
+      - family: fn jobs
+        metrics:
+          - function_jobs_running
+          - function_jobs_waiting
+          - function_priority_high
+          - function_priority_normal
+          - function_priority_low
+        charts:
+          - context: function_queued_jobs_activity
+            title: Function Jobs Activity
+            units: jobs
+            type: stacked
+            priority: 70002
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: function_jobs_running
+                name: running
+              - selector: function_jobs_waiting
+                name: waiting
+          - context: function_queued_jobs_priority
+            title: Function Jobs Priority
+            units: jobs
+            type: stacked
+            priority: 70003
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: function_priority_high
+                name: high
+              - selector: function_priority_normal
+                name: normal
+              - selector: function_priority_low
+                name: low
+
+      - family: fn workers
+        metrics:
+          - function_workers_available
+        charts:
+          - context: function_workers
+            title: Function Workers
+            units: workers
+            priority: 70004
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: function_workers_available
+                name: available
