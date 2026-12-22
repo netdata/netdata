@@ -659,7 +659,7 @@ static const char *untrusted_directory_reason(const char *dir, size_t *bad_len) 
             if (access(component, W_OK) == 0)
                 return "is writable by the calling user";
 
-            // EPERM: the directory is immutable; only root can clear the flag of a directory the caller does not own
+            // an immutable directory fails with EPERM; only root can clear the flag of one the caller does not own
             if (errno != EACCES && errno != EROFS && errno != EPERM)
                 return "cannot be checked for write access";
 
