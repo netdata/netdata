@@ -7,7 +7,7 @@ package litespeed
 import (
 	"context"
 	_ "embed"
-	"errors"
+	"fmt"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -23,7 +23,7 @@ func init() {
 	collectorapi.Register("litespeed", collectorapi.Creator{
 		JobConfigSchema: configSchema,
 		Defaults: collectorapi.Defaults{
-			UpdateEvery: 10, // The .rtreport files are generated per worker, and updated every 10 seconds.
+			UpdateEvery: 10, // LiteSpeed Web Server rewrites its reports every 10 seconds.
 		},
 		CreateV2: func() collectorapi.CollectorV2 { return New() },
 		Config:   func() any { return &Config{} },
@@ -38,13 +38,8 @@ func New() *Collector {
 		},
 		checkDir: true,
 		store:    store,
-		report:   newReportGauge(store),
+		totals:   newTotalsGauge(store),
 	}
-}
-
-type Config struct {
-	UpdateEvery int    `yaml:"update_every,omitempty" json:"update_every"`
-	ReportsDir  string `yaml:"reports_dir" json:"reports_dir"`
 }
 
 type Collector struct {
@@ -54,36 +49,35 @@ type Collector struct {
 	checkDir bool
 
 	store  metrix.CollectorStore
-	report metrix.SnapshotMeasureSetGauge
+	totals metrix.SnapshotMeasureSetGauge
 }
 
 func (c *Collector) Configuration() any {
 	return c.Config
 }
 
+func (c *Collector) MetricStore() metrix.CollectorStore {
+	return c.store
+}
+
+func (c *Collector) ChartTemplateYAML() string {
+	return chartTemplateYAML
+}
+
 func (c *Collector) Init(context.Context) error {
-	if c.ReportsDir == "" {
-		return errors.New("reports_dir is required")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.collect(ctx)
+	_, err := c.sumReports(ctx)
 	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	totals, err := c.collect(ctx)
-	if err != nil {
-		return err
-	}
-	c.report.ObservePoint(metrix.MeasureSetPoint{Values: totals[:]})
-	return nil
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {}
-
-func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
-
-func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
