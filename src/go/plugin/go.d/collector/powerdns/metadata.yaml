@@ -239,8 +239,8 @@ modules:
               dimensions:
                 - name: query-cache-hit
                 - name: query-cache-miss
-                - name: packetcache-hit
-                - name: packetcache-miss
+                - name: packet-cache-hit
+                - name: packet-cache-miss
             - name: powerdns.cache_size
               description: Cache Size
               unit: entries

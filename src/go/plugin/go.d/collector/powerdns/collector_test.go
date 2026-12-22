@@ -12,314 +12,281 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataVer430statistics, _   = os.ReadFile("testdata/v4.3.0/statistics.json")
-	dataRecursorStatistics, _ = os.ReadFile("testdata/recursor/statistics.json")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON":         dataConfigJSON,
-		"dataConfigYAML":         dataConfigYAML,
-		"dataVer430statistics":   dataVer430statistics,
-		"dataRecursorStatistics": dataRecursorStatistics,
-	} {
-		require.NotNil(t, data, name)
-	}
+func TestCollector_ConfigurationSerialize(t *testing.T) {
+	configJSON, err := os.ReadFile("testdata/config.json")
+	require.NoError(t, err)
+	configYAML, err := os.ReadFile("testdata/config.yaml")
+	require.NoError(t, err)
+	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
 }
 
-func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+func TestCollector_Artifacts(t *testing.T) {
+	c := New()
+	metadata, err := os.ReadFile("metadata.yaml")
+	require.NoError(t, err)
+	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, c.ChartTemplateYAML(), nil)
+	// DynCfg enables retries by default. File jobs must opt in.
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["powerdns"], c.Config, "autodetection_retry")
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		config   Config
-		wantFail bool
+		prepare func(*Collector)
+		wantErr bool
 	}{
-		"success on default config": {
-			config: New().Config,
+		"default config": {},
+		"missing URL": {
+			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: true,
 		},
-		"fails on unset URL": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
+		"URL without scheme": {
+			prepare: func(c *Collector) { c.URL = "127.0.0.1:8081" },
+			wantErr: true,
 		},
-		"fails on invalid TLSCA": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{
-						URL: "http://127.0.0.1:38001",
-					},
-					ClientConfig: web.ClientConfig{
-						TLSConfig: tlscfg.TLSConfig{TLSCA: "testdata/tls"},
-					},
-				},
-			},
+		"invalid TLS CA": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: true,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+			c := New()
+			if test.prepare != nil {
+				test.prepare(c)
 			}
+			err := c.Init(t.Context())
+			if test.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+			c.Cleanup(t.Context())
 		})
 	}
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepare  func() (collr *Collector, cleanup func())
-		wantFail bool
-	}{
-		"success on valid response v4.3.0": {
-			prepare: preparePowerDNSAuthoritativeNSV430,
-		},
-		"fails on response from PowerDNS Recursor": {
-			wantFail: true,
-			prepare:  preparePowerDNSAuthoritativeNSRecursorData,
-		},
-		"fails on 404 response": {
-			wantFail: true,
-			prepare:  preparePowerDNSAuthoritativeNS404,
-		},
-		"fails on connection refused": {
-			wantFail: true,
-			prepare:  preparePowerDNSAuthoritativeNSConnectionRefused,
-		},
-		"fails on response with invalid data": {
-			wantFail: true,
-			prepare:  preparePowerDNSAuthoritativeNSInvalidData,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare()
-			defer cleanup()
-			require.NoError(t, collr.Init(context.Background()))
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	collr := New()
-	require.NoError(t, collr.Init(context.Background()))
-	assert.NotNil(t, collr.Charts())
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	assert.NotPanics(t, func() { New().Cleanup(context.Background()) })
+	c := New()
+	c.Cleanup(t.Context())
+	require.NoError(t, c.Init(t.Context()))
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
 }
 
 func TestCollector_Collect(t *testing.T) {
+	data, err := os.ReadFile("testdata/v4.3.0/statistics.json")
+	require.NoError(t, err)
+	c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/api/v1/servers/localhost/statistics", r.URL.RequestURI())
+		_, _ = w.Write(data)
+	})
+
+	require.NoError(t, c.Check(t.Context()))
+	assert.Empty(t, c.MetricStore().Read().HostScopes())
+	got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+	require.NoError(t, err)
+	// All charted StatisticItems in this fixture have the value "1".
+	require.NotEmpty(t, got)
+	for name, value := range got {
+		assert.Equal(t, 1.0, value, name)
+	}
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+}
+
+func TestCollector_CheckAndCollectErrors(t *testing.T) {
+	recursor, err := os.ReadFile("testdata/recursor/statistics.json")
+	require.NoError(t, err)
+
 	tests := map[string]struct {
-		prepare       func() (collr *Collector, cleanup func())
-		wantCollected map[string]int64
+		body    string
+		status  int
+		closed  bool
+		wantErr string
 	}{
-		"success on valid response v4.3.0": {
-			prepare: preparePowerDNSAuthoritativeNSV430,
-			wantCollected: map[string]int64{
-				"corrupt-packets":                1,
-				"cpu-iowait":                     513,
-				"cpu-steal":                      1,
-				"deferred-cache-inserts":         1,
-				"deferred-cache-lookup":          1,
-				"deferred-packetcache-inserts":   1,
-				"deferred-packetcache-lookup":    1,
-				"dnsupdate-answers":              1,
-				"dnsupdate-changes":              1,
-				"dnsupdate-queries":              1,
-				"dnsupdate-refused":              1,
-				"fd-usage":                       23,
-				"incoming-notifications":         1,
-				"key-cache-size":                 1,
-				"latency":                        1,
-				"meta-cache-size":                1,
-				"open-tcp-connections":           1,
-				"overload-drops":                 1,
-				"packetcache-hit":                1,
-				"packetcache-miss":               1,
-				"packetcache-size":               1,
-				"qsize-q":                        1,
-				"query-cache-hit":                1,
-				"query-cache-miss":               1,
-				"query-cache-size":               1,
-				"rd-queries":                     1,
-				"real-memory-usage":              164507648,
-				"recursing-answers":              1,
-				"recursing-questions":            1,
-				"recursion-unanswered":           1,
-				"ring-logmessages-capacity":      10000,
-				"ring-logmessages-size":          10,
-				"ring-noerror-queries-capacity":  10000,
-				"ring-noerror-queries-size":      1,
-				"ring-nxdomain-queries-capacity": 10000,
-				"ring-nxdomain-queries-size":     1,
-				"ring-queries-capacity":          10000,
-				"ring-queries-size":              1,
-				"ring-remotes-capacity":          10000,
-				"ring-remotes-corrupt-capacity":  10000,
-				"ring-remotes-corrupt-size":      1,
-				"ring-remotes-size":              1,
-				"ring-remotes-unauth-capacity":   10000,
-				"ring-remotes-unauth-size":       1,
-				"ring-servfail-queries-capacity": 10000,
-				"ring-servfail-queries-size":     1,
-				"ring-unauth-queries-capacity":   10000,
-				"ring-unauth-queries-size":       1,
-				"security-status":                1,
-				"servfail-packets":               1,
-				"signature-cache-size":           1,
-				"signatures":                     1,
-				"sys-msec":                       128,
-				"tcp-answers":                    1,
-				"tcp-answers-bytes":              1,
-				"tcp-queries":                    1,
-				"tcp4-answers":                   1,
-				"tcp4-answers-bytes":             1,
-				"tcp4-queries":                   1,
-				"tcp6-answers":                   1,
-				"tcp6-answers-bytes":             1,
-				"tcp6-queries":                   1,
-				"timedout-packets":               1,
-				"udp-answers":                    1,
-				"udp-answers-bytes":              1,
-				"udp-do-queries":                 1,
-				"udp-in-errors":                  1,
-				"udp-noport-errors":              1,
-				"udp-queries":                    1,
-				"udp-recvbuf-errors":             1,
-				"udp-sndbuf-errors":              1,
-				"udp4-answers":                   1,
-				"udp4-answers-bytes":             1,
-				"udp4-queries":                   1,
-				"udp6-answers":                   1,
-				"udp6-answers-bytes":             1,
-				"udp6-queries":                   1,
-				"uptime":                         207,
-				"user-msec":                      56,
-			},
+		"recursor": {
+			body:    string(recursor),
+			wantErr: "PowerDNS Authoritative Server",
 		},
-		"fails on response from PowerDNS Recursor": {
-			prepare: preparePowerDNSAuthoritativeNSRecursorData,
+		"recursor marker after shared statistic": {
+			body: `[{"name":"latency","type":"StatisticItem","value":"35"},
+				{"name":"tcp-questions","type":"StatisticItem","value":"0"}]`,
+			wantErr: "PowerDNS Authoritative Server",
 		},
-		"fails on 404 response": {
-			prepare: preparePowerDNSAuthoritativeNS404,
+		"other recursor marker": {
+			body:    `[{"name":"over-capacity-drops","type":"StatisticItem","value":"0"}]`,
+			wantErr: "PowerDNS Authoritative Server",
 		},
-		"fails on connection refused": {
-			prepare: preparePowerDNSAuthoritativeNSConnectionRefused,
+		"empty response": {
+			body:    "[]",
+			wantErr: "no metrics",
 		},
-		"fails on response with invalid data": {
-			prepare: preparePowerDNSAuthoritativeNSInvalidData,
+		"no integer statistics": {
+			body: `[{"name":"latency","type":"StatisticItem","value":"1.5"},
+				{"name":"udp-queries","type":"StatisticItem","value":12},
+				{"name":"tcp-queries","type":"StatisticItem","value":"9223372036854775808"},
+				{"name":"query-cache-hit","type":"MapStatisticItem","value":"10"}]`,
+			wantErr: "no metrics",
 		},
+		"invalid JSON":       {body: "invalid", wantErr: "parsing response"},
+		"not found":          {status: http.StatusNotFound, wantErr: "404"},
+		"connection refused": {closed: true, wantErr: "HTTP request"},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare()
-			defer cleanup()
-			require.NoError(t, collr.Init(context.Background()))
-
-			mx := collr.Collect(context.Background())
-
-			assert.Equal(t, test.wantCollected, mx)
-			if len(test.wantCollected) > 0 {
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+			var handler http.HandlerFunc
+			if !test.closed {
+				handler = func(w http.ResponseWriter, _ *http.Request) {
+					if test.status != 0 {
+						w.WriteHeader(test.status)
+					}
+					_, _ = w.Write([]byte(test.body))
+				}
 			}
+			c := newTestCollector(t, handler)
+			assert.ErrorContains(t, c.Check(t.Context()), test.wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
+			assert.Empty(t, c.MetricStore().Read(metrix.ReadRaw()).HostScopes())
 		})
 	}
 }
 
-func preparePowerDNSAuthoritativeNSV430() (*Collector, func()) {
-	srv := preparePowerDNSAuthoritativeNSEndpoint()
-	collr := New()
-	collr.URL = srv.URL
+func TestCollector_CollectRecovery(t *testing.T) {
+	const uncharted = `[{"name":"uptime","type":"StatisticItem","value":"83"}]`
+	responses := make(chan string, 4)
+	responses <- uncharted
+	responses <- `[{"name":"latency","type":"StatisticItem","value":"17"}]`
+	responses <- uncharted
+	responses <- `[{"name":"latency","type":"StatisticItem","value":"23"}]`
+	close(responses)
+	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(<-responses))
+	})
 
-	return collr, srv.Close
+	// Detection recognizes valid statistics even if none of them can update a chart.
+	require.NoError(t, c.Check(t.Context()))
+	key := `statistics_latency{measure_field="latency"}`
+	first, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+	require.NoError(t, err)
+	require.Equal(t, 17.0, first[key])
+
+	_, err = collecttest.CollectScalarSeries(c)
+	require.ErrorContains(t, err, "no metrics")
+	reader := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
+	assert.Equal(t, metrix.CollectStatusFailed, reader.CollectMeta().LastAttemptStatus)
+	value, ok := reader.Value("statistics_latency", metrix.Labels{
+		metrix.MeasureSetFieldLabel: "latency",
+	})
+	require.True(t, ok)
+	assert.Equal(t, first[key], value)
+
+	got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+	require.NoError(t, err)
+	assert.Equal(t, 23.0, got[key])
 }
 
-func preparePowerDNSAuthoritativeNSRecursorData() (*Collector, func()) {
-	srv := preparePowerDNSRecursorEndpoint()
-	collr := New()
-	collr.URL = srv.URL
-
-	return collr, srv.Close
-}
-
-func preparePowerDNSAuthoritativeNSInvalidData() (*Collector, func()) {
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-
-	return collr, srv.Close
-}
-
-func preparePowerDNSAuthoritativeNS404() (*Collector, func()) {
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}))
-	collr := New()
-	collr.URL = srv.URL
-
-	return collr, srv.Close
-}
-
-func preparePowerDNSAuthoritativeNSConnectionRefused() (*Collector, func()) {
-	collr := New()
-	collr.URL = "http://127.0.0.1:38001"
-
-	return collr, func() {}
-}
-
-func preparePowerDNSAuthoritativeNSEndpoint() *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case urlPathLocalStatistics:
-				_, _ = w.Write(dataVer430statistics)
+func TestCollector_PartialStatistics(t *testing.T) {
+	full, err := os.ReadFile("testdata/v4.3.0/statistics.json")
+	require.NoError(t, err)
+	partial := []byte(`[
+		{"name":"udp-queries","type":"StatisticItem","value":"77"},
+		{"name":"udp-queries","type":"StatisticItem","value":"0"},
+		{"name":"udp-queries","type":"StatisticItem","value":"bad"},
+		{"name":"latency","type":"StatisticItem","value":5},
+		{"name":"tcp-questions","type":"StatisticItem","value":"bad"},
+		{"name":"over-capacity-drops","type":"RingStatisticItem","value":"4"},
+		{"name":"uptime","type":"StatisticItem","value":"83"}
+	]`)
+	responses := make(chan []byte, 1)
+	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case body := <-responses:
+			_, _ = w.Write(body)
+		default:
+			t.Error("unexpected request")
+		}
+	})
+	engine := collecttest.NewChartEngine(t, c)
+	first := true
+	poll := func(body []byte) (gaps []string, values []int64) {
+		t.Helper()
+		responses <- body
+		for _, action := range collecttest.CollectPlan(t, c, engine).Actions {
+			switch a := action.(type) {
+			case chartengine.CreateChartAction, chartengine.CreateDimensionAction:
+				require.True(t, first, "late definition: %v", a)
+			case chartengine.UpdateChartAction:
+				for _, v := range a.Values {
+					if v.IsEmpty {
+						gaps = append(gaps, a.ChartID+"/"+v.Name)
+					} else {
+						values = append(values, v.Int64)
+					}
+				}
 			default:
-				w.WriteHeader(http.StatusNotFound)
+				t.Fatalf("unexpected chart change %T", a)
 			}
-		}))
+		}
+		first = false
+		return gaps, values
+	}
+
+	// A partial first poll must already define every dimension, with only the real zero measured.
+	firstGaps, values := poll(partial)
+	require.NotEmpty(t, firstGaps)
+	assert.Equal(t, []int64{0}, values)
+	gaps, measured := poll(full)
+	assert.Empty(t, gaps)
+	assert.Len(t, measured, len(firstGaps)+len(values))
+
+	// Keep the partial response past both chart and store expiry, then recover in place.
+	for range 12 {
+		gaps, values = poll(partial)
+		assert.ElementsMatch(t, firstGaps, gaps)
+		assert.Equal(t, []int64{0}, values)
+	}
+	gaps, values = poll(full)
+	assert.Empty(t, gaps)
+	assert.ElementsMatch(t, measured, values)
 }
 
-func preparePowerDNSRecursorEndpoint() *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case urlPathLocalStatistics:
-				_, _ = w.Write(dataRecursorStatistics)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
+func TestCollector_CanceledRequest(t *testing.T) {
+	c := newTestCollector(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected request after cancellation")
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	defer cycle.AbortCycle()
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
+}
+
+func newTestCollector(t *testing.T, handler http.HandlerFunc) *Collector {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	if handler == nil {
+		srv.Close()
+	} else {
+		t.Cleanup(srv.Close)
+	}
+	c := New()
+	c.URL = srv.URL
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
 }

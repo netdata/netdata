@@ -1,0 +1,87 @@
+version: v1
+context_namespace: powerdns
+
+# Preserve chart history and order. Missing statistics leave gaps in these fixed charts.
+groups:
+  - family: questions
+    metrics:
+      - statistics_udp-queries
+      - statistics_tcp-queries
+      - statistics_udp-answers
+      - statistics_tcp-answers
+    charts:
+      - id: questions_in
+        context: questions_in
+        title: Incoming questions
+        units: questions/s
+        algorithm: incremental
+        dimensions:
+          - selector: statistics_udp-queries
+            name: udp
+          - selector: statistics_tcp-queries
+            name: tcp
+      - id: questions_out
+        context: questions_out
+        title: Outgoing questions
+        units: questions/s
+        algorithm: incremental
+        priority: 70001
+        dimensions:
+          - selector: statistics_udp-answers
+            name: udp
+          - selector: statistics_tcp-answers
+            name: tcp
+
+  - family: cache
+    metrics:
+      - statistics_query-cache-hit
+      - statistics_query-cache-miss
+      - statistics_packetcache-hit
+      - statistics_packetcache-miss
+      - statistics_query-cache-size
+      - statistics_packetcache-size
+      - statistics_key-cache-size
+      - statistics_meta-cache-size
+    charts:
+      - id: cache_usage
+        context: cache_usage
+        title: Cache Usage
+        units: events/s
+        algorithm: incremental
+        priority: 70002
+        dimensions:
+          - selector: statistics_query-cache-hit
+            name: query-cache-hit
+          - selector: statistics_query-cache-miss
+            name: query-cache-miss
+          - selector: statistics_packetcache-hit
+            name: packet-cache-hit
+          - selector: statistics_packetcache-miss
+            name: packet-cache-miss
+      - id: cache_size
+        context: cache_size
+        title: Cache Size
+        units: entries
+        priority: 70003
+        dimensions:
+          - selector: statistics_query-cache-size
+            name: query-cache
+          - selector: statistics_packetcache-size
+            name: packet-cache
+          - selector: statistics_key-cache-size
+            name: key-cache
+          - selector: statistics_meta-cache-size
+            name: meta-cache
+
+  - family: latency
+    metrics:
+      - statistics_latency
+    charts:
+      - id: latency
+        context: latency
+        title: Answer latency
+        units: microseconds
+        priority: 70004
+        dimensions:
+          - selector: statistics_latency
+            name: latency

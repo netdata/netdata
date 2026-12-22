@@ -5,63 +5,62 @@ package powerdns
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-const (
-	urlPathLocalStatistics = "/api/v1/servers/localhost/statistics"
-)
+const urlPathLocalStatistics = "/api/v1/servers/localhost/statistics"
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	statistics, err := c.scrapeStatistics(ctx)
+// A nil destination probes for any valid statistic, including uncharted ones.
+func (c *Collector) readStatistics(ctx context.Context, values map[string]metrix.SampleValue) error {
+	stats, err := c.scrapeStatistics(ctx)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("fetch PowerDNS statistics: %w", err)
 	}
 
-	collected := make(map[string]int64)
-
-	c.collectStatistics(collected, statistics)
-
-	if !isPowerDNSAuthoritativeNSMetrics(collected) {
-		return nil, errors.New("returned metrics aren't PowerDNS Authoritative Server metrics")
-	}
-
-	return collected, nil
-}
-
-func isPowerDNSAuthoritativeNSMetrics(collected map[string]int64) bool {
-	// PowerDNS Recursor has same endpoint and returns data in the same format.
-	_, ok1 := collected["over-capacity-drops"]
-	_, ok2 := collected["tcp-questions"]
-	return !ok1 && !ok2
-}
-
-func (c *Collector) collectStatistics(collected map[string]int64, statistics statisticMetrics) {
-	for _, s := range statistics {
-		// https://doc.powerdns.com/authoritative/http-api/statistics.html#statisticitem
+	var found bool
+	for _, s := range stats {
 		if s.Type != "StatisticItem" {
 			continue
 		}
-
 		value, ok := s.Value.(string)
 		if !ok {
-			c.Debugf("%s value (%v) unexpected type: want=string, got=%T.", s.Name, s.Value, s.Value)
+			c.Debugf("ignoring non-string statistic %q", s.Name)
 			continue
 		}
-
 		v, err := strconv.ParseInt(value, 10, 64)
 		if err != nil {
-			c.Debugf("%s value (%v) parse error: %v", s.Name, s.Value, err)
+			c.Debugf("ignoring non-integer statistic %q", s.Name)
 			continue
 		}
 
-		collected[s.Name] = v
+		// Recursor uses the same endpoint and can return these markers after shared statistics.
+		if s.Name == "over-capacity-drops" || s.Name == "tcp-questions" {
+			return errors.New("returned metrics aren't PowerDNS Authoritative Server metrics")
+		}
+
+		if values == nil {
+			found = true
+			continue
+		}
+		if _, ok := values[s.Name]; ok {
+			values[s.Name] = float64(v)
+			found = true
+		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !found {
+		return errors.New("no metrics collected")
+	}
+	return nil
 }
 
-func (c *Collector) scrapeStatistics(ctx context.Context) ([]statisticMetric, error) {
+func (c *Collector) scrapeStatistics(ctx context.Context) (statisticMetrics, error) {
 	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathLocalStatistics)
 	if err != nil {
 		return nil, err
@@ -71,6 +70,5 @@ func (c *Collector) scrapeStatistics(ctx context.Context) ([]statisticMetric, er
 	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &stats); err != nil {
 		return nil, err
 	}
-
 	return stats, nil
 }
