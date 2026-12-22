@@ -15,6 +15,9 @@ functions:
     disabled: yes
     timeout: 20
     limit: 1000
+  running_queries:
+    disabled: yes
+    timeout: 25
   error_info:
     disabled: no
     session_name: "netdata_errors"

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package mssql
+// Package waitcategory groups SQL Server wait types into the categories that charts and Functions show.
+package waitcategory
 
-// waitTypeCategories maps wait types to the categories of the wait_category label.
-var waitTypeCategories = map[string]string{
+var byWaitType = map[string]string{
 	"ASYNC_IO_COMPLETION":              "Other Disk IO",
 	"ASYNC_NETWORK_IO":                 "Network IO",
 	"BACKUPIO":                         "Other Disk IO",
@@ -307,8 +307,9 @@ var waitTypeCategories = map[string]string{
 	"XACT_SNAPSHOT":                                "Transaction",
 }
 
-func waitCategory(waitType string) string {
-	if category, ok := waitTypeCategories[waitType]; ok {
+// Of returns the category of a wait type.
+func Of(waitType string) string {
+	if category, ok := byWaitType[waitType]; ok {
 		return category
 	}
 	return "OTHER"

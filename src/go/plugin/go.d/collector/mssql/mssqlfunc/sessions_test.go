@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package mssqlfunc
+
+import (
+	"database/sql/driver"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// serverNow is the time of the fixture server, two hours ahead of UTC.
+var serverNow = time.Date(2026, 12, 22, 12, 0, 0, 0, time.FixedZone("", 2*60*60))
+
+// localAgo is a datetime of the server: its local time without a time zone, which the driver reads as UTC.
+func localAgo(d time.Duration) time.Time {
+	t := serverNow.Add(-d)
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+}
+
+// sessionFixture is what a server answers. The driver values are in the order of the statements.
+type sessionFixture struct {
+	waits        [][]driver.Value
+	requests     [][]driver.Value
+	transactions [][]driver.Value
+	sessions     [][]driver.Value
+}
+
+type fixtureRequest struct {
+	id, request   int
+	status        string
+	command       string
+	handle        []byte
+	start, end    int
+	blockedBy     any
+	waitType      any
+	waitMs        int
+	resource      string
+	transactions  int
+	cpuMs         int
+	logicalReads  int
+	writes        int
+	started       time.Duration // before serverNow
+	isolation     int
+	queryHash     any
+	databaseID    int
+	ownConnection bool
+}
+
+func (r fixtureRequest) values() []driver.Value {
+	own := 0
+	if r.ownConnection {
+		own = 1
+	}
+	return []driver.Value{
+		own, serverNow, r.id, r.request, localAgo(r.started), r.status, r.command, r.handle,
+		r.start, r.end, r.databaseID, r.blockedBy, r.waitType, r.waitMs, r.resource,
+		r.transactions, r.cpuMs, r.logicalReads, r.writes, r.isolation, r.queryHash,
+	}
+}
+
+func fixtureSession(id int, user bool, app string, transactions int) []driver.Value {
+	return []driver.Value{
+		id, user, "login of " + app, "host of " + app, app, localAgo(time.Hour), localAgo(time.Minute),
+		7, transactions, 2, serverNow,
+	}
+}
+
+func rowsOf(columns int, values [][]driver.Value) *sqlmock.Rows {
+	rows := sqlmock.NewRows(strings.Split(strings.Repeat("c,", columns-1)+"c", ","))
+	for _, v := range values {
+		rows.AddRow(v...)
+	}
+	return rows
+}
+
+func (f sessionFixture) expect(mock sqlmock.Sqlmock) {
+	own := fixtureRequest{
+		id:            99,
+		status:        "running",
+		command:       "SELECT",
+		ownConnection: true,
+	}
+	mock.ExpectQuery("dm_os_waiting_tasks").WillReturnRows(rowsOf(6, f.waits))
+	mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(21, append(f.requests, own.values())))
+	mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(2, f.transactions))
+	mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(11, f.sessions))
+}
+
+func TestSessionReader_ReadSessions(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	lockWait := func(d time.Duration, resource string) sessionWait {
+		return sessionWait{
+			waitType: "LCK_M_X",
+			time:     d,
+			resource: resource,
+		}
+	}
+	sessionFixture{
+		waits: [][]driver.Value{
+			{57, 0, 60, "LCK_M_X", 4000, "keylock a"},
+			{57, 0, 12, "LCK_M_X", 5000, "keylock b"},
+			{57, 0, 12, "LCK_M_X", 3000, "keylock c"},
+		},
+		requests: [][]driver.Value{
+			fixtureRequest{
+				id:       5,
+				status:   "background",
+				command:  "CHECKPOINT",
+				waitType: "CHECKPOINT_QUEUE",
+				waitMs:   10,
+			}.values(),
+			fixtureRequest{
+				id:        12,
+				status:    "suspended",
+				command:   "BRKR TASK",
+				blockedBy: 60,
+				waitType:  "LCK_M_X",
+				waitMs:    6000,
+				resource:  "KEY: x",
+			}.values(),
+			fixtureRequest{
+				id:           57,
+				status:       "suspended",
+				command:      "SELECT",
+				handle:       []byte{2, 0xab},
+				start:        10,
+				end:          30,
+				blockedBy:    0,
+				waitType:     "CXCONSUMER",
+				waitMs:       5001,
+				transactions: 1,
+				cpuMs:        1500,
+				logicalReads: 20,
+				writes:       3,
+				started:      8 * time.Second,
+				isolation:    2,
+				queryHash:    "0x0102",
+				databaseID:   7,
+			}.values(),
+			fixtureRequest{
+				id:        58,
+				status:    "running",
+				command:   "SELECT",
+				blockedBy: 58,
+				started:   -time.Millisecond,
+			}.values(),
+			fixtureRequest{
+				id:      59,
+				status:  "running",
+				command: "SELECT",
+			}.values(),
+		},
+		transactions: [][]driver.Value{
+			{57, localAgo(9 * time.Second)},
+			{61, localAgo(30 * time.Minute)},
+			{62, localAgo(time.Second)},
+			{7, localAgo(time.Second)},
+		},
+		sessions: [][]driver.Value{
+			fixtureSession(5, false, "system", 0),
+			fixtureSession(7, false, "idle system", 1),
+			fixtureSession(12, false, "broker", 0),
+			fixtureSession(57, true, "report", 1),
+			fixtureSession(58, true, "self", 0),
+			// 59 ended after its request was read.
+			fixtureSession(60, true, "applock", 0),
+			fixtureSession(61, true, "forgotten", 1),
+			fixtureSession(62, true, "committed meanwhile", 0),
+		},
+	}.expect(mock)
+
+	rows, err := sessionReader{
+		db: db,
+	}.readSessions(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// The times of a session are the same in every fixture row.
+	want := []*sessionRow{
+		{
+			sessionID:    12,
+			status:       "suspended",
+			command:      "BRKR TASK",
+			requestStart: serverNow,
+			hasDuration:  true,
+			wait:         lockWait(6*time.Second, "KEY: x"),
+			blockers:     []sessionBlocker{{60, lockWait(6*time.Second, "KEY: x")}},
+			login:        "login of broker",
+			host:         "host of broker",
+			application:  "broker",
+			loginTime:    serverNow.Add(-time.Hour),
+		},
+		{
+			sessionID:    57,
+			userProcess:  true,
+			status:       "suspended",
+			command:      "SELECT",
+			requestStart: serverNow.Add(-8 * time.Second),
+			duration:     8 * time.Second,
+			hasDuration:  true,
+			wait:         lockWait(5*time.Second, "keylock b"),
+			blockers: []sessionBlocker{
+				{12, lockWait(5*time.Second, "keylock b")},
+				{60, lockWait(4*time.Second, "keylock a")},
+			},
+			cpuTime:          1500 * time.Millisecond,
+			logicalReads:     20,
+			writes:           3,
+			isolationLevel:   2,
+			queryHash:        "0x0102",
+			login:            "login of report",
+			host:             "host of report",
+			application:      "report",
+			loginTime:        serverNow.Add(-time.Hour),
+			databaseID:       7,
+			openTransactions: 1,
+			transactionStart: serverNow.Add(-9 * time.Second),
+			textKey: sessionTextKey{
+				handle: "02ab",
+				start:  6,
+				length: 11,
+			},
+		},
+		{
+			sessionID:    58,
+			userProcess:  true,
+			status:       "running",
+			command:      "SELECT",
+			requestStart: serverNow.Add(time.Millisecond),
+			hasDuration:  true,
+			blockers:     []sessionBlocker{},
+			login:        "login of self",
+			host:         "host of self",
+			application:  "self",
+			loginTime:    serverNow.Add(-time.Hour),
+		},
+		{
+			sessionID:      60,
+			idle:           true,
+			userProcess:    true,
+			status:         "sleeping",
+			duration:       time.Minute,
+			hasDuration:    true,
+			isolationLevel: 2,
+			login:          "login of applock",
+			host:           "host of applock",
+			application:    "applock",
+			loginTime:      serverNow.Add(-time.Hour),
+			databaseID:     7,
+		},
+		{
+			sessionID:        61,
+			idle:             true,
+			userProcess:      true,
+			status:           "sleeping",
+			duration:         time.Minute,
+			hasDuration:      true,
+			isolationLevel:   2,
+			login:            "login of forgotten",
+			host:             "host of forgotten",
+			application:      "forgotten",
+			loginTime:        serverNow.Add(-time.Hour),
+			databaseID:       7,
+			openTransactions: 1,
+			transactionStart: serverNow.Add(-30 * time.Minute),
+		},
+	}
+	assert.Equal(t, want, rows)
+}
+
+func TestOrderBlockers(t *testing.T) {
+	wait := func(name string, d time.Duration) sessionWait {
+		return sessionWait{
+			waitType: name,
+			time:     d,
+		}
+	}
+	own := wait("OWN", time.Second)
+	tests := map[string]struct {
+		reported int
+		waits    []sessionBlocker
+		want     []sessionBlocker
+	}{
+		"not blocked": {
+			want: []sessionBlocker{},
+		},
+		"the reported blocker comes before a longer wait": {
+			reported: 60,
+			waits:    []sessionBlocker{{61, wait("A", 9*time.Second)}, {60, wait("B", time.Second)}},
+			want:     []sessionBlocker{{60, own}, {61, wait("A", 9*time.Second)}},
+		},
+		"the longest wait comes first when none is reported": {
+			waits: []sessionBlocker{
+				{61, wait("A", time.Second)},
+				{62, wait("B", 3*time.Second)},
+				{61, wait("C", 2*time.Second)},
+			},
+			want: []sessionBlocker{{62, wait("B", 3*time.Second)}, {61, wait("C", 2*time.Second)}},
+		},
+		"equal waits are ordered by session": {
+			waits: []sessionBlocker{{62, wait("A", time.Second)}, {61, wait("B", time.Second)}},
+			want:  []sessionBlocker{{61, wait("B", time.Second)}, {62, wait("A", time.Second)}},
+		},
+		"a session that can be named comes before one that cannot": {
+			reported: -5,
+			waits:    []sessionBlocker{{-4, wait("A", 9*time.Second)}, {61, wait("B", time.Second)}},
+			want:     []sessionBlocker{{61, wait("B", time.Second)}, {-5, own}, {-4, wait("A", 9*time.Second)}},
+		},
+		"its own session does not block it": {
+			reported: 57,
+			waits:    []sessionBlocker{{57, wait("A", time.Second)}},
+			want:     []sessionBlocker{},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := orderBlockers(&sessionRow{
+				sessionID: 57,
+				blockers:  []sessionBlocker{{test.reported, own}},
+			}, test.waits)
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
+func TestNewSessionTextKey(t *testing.T) {
+	const whole = maxQueryTextLength + 1
+	tests := map[string]struct {
+		handle     []byte
+		start, end int
+		want       sessionTextKey
+	}{
+		"no handle":              {},
+		"handle of zeros":        {handle: make([]byte, 20)},
+		"whole text":             {handle: []byte{1}, end: -1, want: sessionTextKey{"01", 1, whole}},
+		"no offsets":             {handle: []byte{1}, want: sessionTextKey{"01", 1, whole}},
+		"offsets not known":      {handle: []byte{1}, start: -1, end: -1, want: sessionTextKey{"01", 1, whole}},
+		"first statement":        {handle: []byte{1}, end: 18, want: sessionTextKey{"01", 1, 10}},
+		"statement in between":   {handle: []byte{1}, start: 20, end: 38, want: sessionTextKey{"01", 11, 10}},
+		"last statement":         {handle: []byte{1}, start: 20, end: -1, want: sessionTextKey{"01", 11, whole}},
+		"statement that is long": {handle: []byte{1}, start: 20, end: 1_000_000, want: sessionTextKey{"01", 11, whole}},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, test.want, newSessionTextKey(test.handle, test.start, test.end))
+		})
+	}
+}
+
+func TestSessionReader_ReadTexts(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	// One text more than a batch takes, a text that two rows share, and a row without text.
+	var rows []*sessionRow
+	for i := range sessionTextBatch + 1 {
+		rows = append(rows, &sessionRow{
+			textKey: newSessionTextKey([]byte{byte(i + 1)}, 0, 0),
+		})
+	}
+	shared := &sessionRow{
+		textKey: rows[1].textKey,
+	}
+	none := &sessionRow{}
+	rows = append(rows, shared, none)
+
+	first := make([]driver.Value, 0, 3*sessionTextBatch)
+	second := []driver.Value{"33", 1, maxQueryTextLength + 1}
+	for i := range sessionTextBatch {
+		first = append(first, rows[i].textKey.handle, 1, maxQueryTextLength+1)
+		if i > 0 {
+			second = append(second, "", 0, 0)
+		}
+	}
+	mock.ExpectQuery("dm_exec_sql_text").WithArgs(first...).WillReturnRows(rowsOf(3, [][]driver.Value{
+		{0, true, nil},
+		{1, false, "  SELECT 1;\n"},
+		{2, false, strings.Repeat("x", maxQueryTextLength+1)},
+	}))
+	mock.ExpectQuery("dm_exec_sql_text").WithArgs(second...).WillReturnRows(rowsOf(3, [][]driver.Value{
+		{0, false, "SELECT 2"},
+	}))
+
+	require.NoError(t, sessionReader{
+		db: db,
+	}.readTexts(t.Context(), rows))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	assert.True(t, rows[0].textEncrypted)
+	assert.Empty(t, rows[0].text)
+	assert.Equal(t, "SELECT 1;", rows[1].text)
+	assert.Equal(t, "SELECT 1;", shared.text)
+	assert.Equal(t, strings.Repeat("x", maxQueryTextLength-3)+"...", rows[2].text)
+	assert.Empty(t, rows[3].text, "a text that the server dropped")
+	assert.Equal(t, "SELECT 2", rows[sessionTextBatch].text)
+	assert.Empty(t, none.text)
+}

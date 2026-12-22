@@ -110,7 +110,7 @@ func (f *funcQueryHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 	}
 
 	timeout := r.cfg.queryHistoryTimeout()
-	return r.runFunction(ctx, timeout, func(queryCtx context.Context) *funcapi.FunctionResponse {
+	return r.runFunction(ctx, r.deps.DB(), timeout, func(queryCtx context.Context) *funcapi.FunctionResponse {
 		cols, err := f.availableColumns(queryCtx)
 		if err != nil {
 			return f.errorResponse(queryCtx, timeout, err)
@@ -227,7 +227,7 @@ func (f *funcQueryHistory) errorResponse(
 		return funcapi.UnavailableResponse(err.Error())
 	case errors.Is(err, errQueryStoreNotEnabled):
 		return funcapi.UnavailableResponse(err.Error() + ". Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;")
-	case isDeadlockPermissionError(err):
+	case isPermissionError(err):
 		return funcapi.ErrorResponse(403, "%s", f.permissionMessage())
 	default:
 		return funcapi.ErrorResponse(500, "failed to read Query Store: %v", err)

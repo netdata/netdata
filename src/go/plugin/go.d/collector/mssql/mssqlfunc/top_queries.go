@@ -62,7 +62,7 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]fun
 	case topQueriesMethodID:
 		paramsCtx, cancel := context.WithTimeout(ctx, f.router.cfg.topQueriesTimeout().value)
 		defer cancel()
-		if err := f.router.deps.EnsureServerInfo(paramsCtx); err != nil {
+		if err := f.router.deps.EnsureServerInfo(paramsCtx, f.router.deps.DB()); err != nil {
 			// Handle owns the final 499/500/504 response classification.
 			return nil, nil
 		}
@@ -77,7 +77,7 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 	switch method {
 	case topQueriesMethodID:
 		r := f.router
-		return r.runFunction(ctx, r.cfg.topQueriesTimeout(), func(queryCtx context.Context) *funcapi.FunctionResponse {
+		return r.runFunction(ctx, r.deps.DB(), r.cfg.topQueriesTimeout(), func(queryCtx context.Context) *funcapi.FunctionResponse {
 			return f.collectData(queryCtx, params.Column(paramSort))
 		})
 	default:
@@ -120,7 +120,7 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 		if response := timeout.contextError(ctx, err); response != nil {
 			return response
 		}
-		if isDeadlockPermissionError(err) {
+		if isPermissionError(err) {
 			return funcapi.ErrorResponse(403, "%s", f.router.topQueriesPermissionMessage())
 		}
 		if errors.Is(err, errTopQueriesNoSource) {
@@ -148,7 +148,7 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 		if response := timeout.contextError(ctx, err); response != nil {
 			return response
 		}
-		if isDeadlockPermissionError(err) {
+		if isPermissionError(err) {
 			return funcapi.ErrorResponse(403, "%s", f.router.topQueriesPermissionMessage())
 		}
 		colIDs := make([]string, len(cols))

@@ -4,9 +4,10 @@ package mssql
 
 import (
 	"context"
-	"database/sql"
 	"strconv"
 	"strings"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 )
 
 const engineEditionAzureSQLDatabase = 5
@@ -25,7 +26,7 @@ type serverInfo struct {
 // ensureServerInfo reads the server properties through db unless they are already known.
 // Metrics and Functions share them. Both may query before either stores the result, which
 // is harmless because they read the same instance.
-func (c *Collector) ensureServerInfo(ctx context.Context, db *sql.DB) error {
+func (c *Collector) ensureServerInfo(ctx context.Context, db mssqlfunc.Queryer) error {
 	if c.serverInfo.Load() != nil {
 		return nil
 	}

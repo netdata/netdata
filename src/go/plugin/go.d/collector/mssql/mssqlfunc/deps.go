@@ -8,7 +8,7 @@ import (
 	"database/sql"
 )
 
-// Queryer exposes reads through the collector-owned Function connection pool.
+// Queryer exposes reads through a collector-owned connection pool.
 type Queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -20,12 +20,15 @@ type ServerInfo struct {
 	AzureSQLDatabase bool
 }
 
-// Deps provides the Function pool and the server information shared with metric collection.
-// DB returns nil before initialization. EnsureServerInfo uses the supplied context to load
-// missing information; ServerInfo returns a synchronized snapshot of the current values.
+// Deps provides the Function pools and the server information shared with metric collection.
+// DB serves the Functions that can run for long; SessionDB serves the short reads of what
+// sessions do now, so that a long Function never delays them. Both return nil before
+// initialization. EnsureServerInfo uses the supplied context and pool to load missing
+// information; ServerInfo returns a synchronized snapshot of the current values.
 // The collector owns connection lifetime; Functions never open or close a pool.
 type Deps interface {
 	DB() Queryer
+	SessionDB() Queryer
 	ServerInfo() ServerInfo
-	EnsureServerInfo(context.Context) error
+	EnsureServerInfo(context.Context, Queryer) error
 }

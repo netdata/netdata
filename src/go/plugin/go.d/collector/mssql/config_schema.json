@@ -282,6 +282,26 @@
               }
             }
           },
+          "running_queries": {
+            "title": "Running queries",
+            "description": "Lists what runs on the server now, and which session blocks which.",
+            "type": "object",
+            "properties": {
+              "disabled": {
+                "title": "Disabled",
+                "description": "Turns off the `running-queries` Function.",
+                "type": "boolean",
+                "default": false
+              },
+              "timeout": {
+                "title": "Timeout",
+                "description": "Query timeout for `running-queries` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.",
+                "type": "number",
+                "minimum": 0,
+                "default": 30
+              }
+            }
+          },
           "deadlock_info": {
             "title": "Deadlock info",
             "description": "Shows the most recent deadlock and the sessions that took part in it.",
@@ -439,6 +459,11 @@
         },
         "limit": {
           "ui:help": "When more queries ran in the selected timeframe, the Function returns those that rank highest by the selected sort column."
+        }
+      },
+      "running_queries": {
+        "disabled": {
+          "ui:help": "The Function returns raw query text, which can contain personal or business data, and the login and host name of each session. Turn it off where people who can open the dashboard must not see them."
         }
       },
       "deadlock_info": {
