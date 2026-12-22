@@ -7,26 +7,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
-
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	stats, err := c.getStats(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	mx := stm.ToMap(stats)
-
-	if len(mx) == 0 {
-		return nil, errors.New("no stats")
-	}
-
-	c.once.Do(func() { c.adjustCharts(mx) })
-
-	return mx, nil
-}
 
 func (c *Collector) getStats(ctx context.Context) (*riakStats, error) {
 	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
@@ -39,13 +21,20 @@ func (c *Collector) getStats(ctx context.Context) (*riakStats, error) {
 		return nil, err
 	}
 
+	if stats == (riakStats{}) {
+		return nil, errors.New("no stats")
+	}
+
+	if c.metrics.stats == nil {
+		c.metrics = newCollectorMetrics(c.store, &stats)
+	}
 	return &stats, nil
 }
 
 func (c *Collector) client() *web.Client {
 	return web.DoHTTP(c.httpClient).OnNokCode(func(resp *http.Response) (bool, error) {
 		if resp.StatusCode == http.StatusNotFound {
-			return false, errors.New("riak_kv_stat is not enabled)")
+			return false, errors.New("riak_kv_stat is not enabled")
 		}
 		return false, nil
 	})

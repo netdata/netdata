@@ -1,0 +1,518 @@
+version: v1
+context_namespace: riak
+
+# Keep the existing chart IDs and priorities for chart history and ordering.
+# Snapshot fields carry gaps, so throughput charts set the rate algorithm explicitly.
+groups:
+  - family: throughput
+    metrics:
+      - stats_node_gets_total
+      - stats_node_puts_total
+      - stats_vnode_counter_update_total
+      - stats_vnode_set_update_total
+      - stats_vnode_map_update_total
+      - stats_search_query_throughput_count
+      - stats_search_index_throughput_count
+      - stats_consistent_gets_total
+      - stats_consistent_puts_total
+    charts:
+      - id: kv_node_operations
+        context: kv.throughput
+        title: Reads & writes coordinated by this node
+        units: operations/s
+        algorithm: incremental
+        dimensions:
+          - selector: stats_node_gets_total
+            name: gets
+          - selector: stats_node_puts_total
+            name: puts
+      - id: dt_vnode_updates
+        context: dt.vnode_updates
+        title: Update operations coordinated by local vnodes by data type
+        units: operations/s
+        priority: 70001
+        algorithm: incremental
+        dimensions:
+          - selector: stats_vnode_counter_update_total
+            name: counters
+          - selector: stats_vnode_set_update_total
+            name: sets
+          - selector: stats_vnode_map_update_total
+            name: maps
+      - id: search_queries
+        context: search
+        title: Search queries on the node
+        units: queries/s
+        priority: 70002
+        algorithm: incremental
+        dimensions:
+          - selector: stats_search_query_throughput_count
+            name: queries
+      - id: search_documents
+        context: search.documents
+        title: Documents indexed by search
+        units: documents/s
+        priority: 70003
+        algorithm: incremental
+        dimensions:
+          - selector: stats_search_index_throughput_count
+            name: indexed
+      - id: consistent_operations
+        context: consistent.operations
+        title: Consistent node operations
+        units: operations/s
+        priority: 70004
+        algorithm: incremental
+        dimensions:
+          - selector: stats_consistent_gets_total
+            name: gets
+          - selector: stats_consistent_puts_total
+            name: puts
+
+  - family: latency
+    metrics:
+      - stats_node_get_fsm_time_mean
+      - stats_node_get_fsm_time_median
+      - stats_node_get_fsm_time_95
+      - stats_node_get_fsm_time_99
+      - stats_node_get_fsm_time_100
+      - stats_node_put_fsm_time_mean
+      - stats_node_put_fsm_time_median
+      - stats_node_put_fsm_time_95
+      - stats_node_put_fsm_time_99
+      - stats_node_put_fsm_time_100
+      - stats_object_counter_merge_time_mean
+      - stats_object_counter_merge_time_median
+      - stats_object_counter_merge_time_95
+      - stats_object_counter_merge_time_99
+      - stats_object_counter_merge_time_100
+      - stats_object_set_merge_time_mean
+      - stats_object_set_merge_time_median
+      - stats_object_set_merge_time_95
+      - stats_object_set_merge_time_99
+      - stats_object_set_merge_time_100
+      - stats_object_map_merge_time_mean
+      - stats_object_map_merge_time_median
+      - stats_object_map_merge_time_95
+      - stats_object_map_merge_time_99
+      - stats_object_map_merge_time_100
+      - stats_search_query_latency_median
+      - stats_search_query_latency_min
+      - stats_search_query_latency_95
+      - stats_search_query_latency_99
+      - stats_search_query_latency_999
+      - stats_search_query_latency_max
+      - stats_search_index_latency_median
+      - stats_search_index_latency_min
+      - stats_search_index_latency_95
+      - stats_search_index_latency_99
+      - stats_search_index_latency_999
+      - stats_search_index_latency_max
+      - stats_consistent_get_time_mean
+      - stats_consistent_get_time_median
+      - stats_consistent_get_time_95
+      - stats_consistent_get_time_99
+      - stats_consistent_get_time_100
+      - stats_consistent_put_time_mean
+      - stats_consistent_put_time_median
+      - stats_consistent_put_time_95
+      - stats_consistent_put_time_99
+      - stats_consistent_put_time_100
+    charts:
+      - id: kv_latency_get
+        context: kv.latency.get
+        title: Time between reception of a client GET request and subsequent response to client
+        units: ms
+        priority: 70005
+        dimensions:
+          - selector: stats_node_get_fsm_time_mean
+            name: mean
+            options:
+              divisor: 1000
+          - selector: stats_node_get_fsm_time_median
+            name: median
+            options:
+              divisor: 1000
+          - selector: stats_node_get_fsm_time_95
+            name: "95"
+            options:
+              divisor: 1000
+          - selector: stats_node_get_fsm_time_99
+            name: "99"
+            options:
+              divisor: 1000
+          - selector: stats_node_get_fsm_time_100
+            name: "100"
+            options:
+              divisor: 1000
+      - id: kv_latency_put
+        context: kv.latency.put
+        title: Time between reception of a client PUT request and subsequent response to client
+        units: ms
+        priority: 70006
+        dimensions:
+          - selector: stats_node_put_fsm_time_mean
+            name: mean
+            options:
+              divisor: 1000
+          - selector: stats_node_put_fsm_time_median
+            name: median
+            options:
+              divisor: 1000
+          - selector: stats_node_put_fsm_time_95
+            name: "95"
+            options:
+              divisor: 1000
+          - selector: stats_node_put_fsm_time_99
+            name: "99"
+            options:
+              divisor: 1000
+          - selector: stats_node_put_fsm_time_100
+            name: "100"
+            options:
+              divisor: 1000
+      - id: dt_latency_counter
+        context: dt.latency.counter_merge
+        title: Time it takes to perform an Update Counter operation
+        units: ms
+        priority: 70007
+        dimensions:
+          - selector: stats_object_counter_merge_time_mean
+            name: mean
+            options:
+              divisor: 1000
+          - selector: stats_object_counter_merge_time_median
+            name: median
+            options:
+              divisor: 1000
+          - selector: stats_object_counter_merge_time_95
+            name: "95"
+            options:
+              divisor: 1000
+          - selector: stats_object_counter_merge_time_99
+            name: "99"
+            options:
+              divisor: 1000
+          - selector: stats_object_counter_merge_time_100
+            name: "100"
+            options:
+              divisor: 1000
+      - id: dt_latency_set
+        context: dt.latency.set_merge
+        title: Time it takes to perform an Update Set operation
+        units: ms
+        priority: 70008
+        dimensions:
+          - selector: stats_object_set_merge_time_mean
+            name: mean
+            options:
+              divisor: 1000
+          - selector: stats_object_set_merge_time_median
+            name: median
+            options:
+              divisor: 1000
+          - selector: stats_object_set_merge_time_95
+            name: "95"
+            options:
+              divisor: 1000
+          - selector: stats_object_set_merge_time_99
+            name: "99"
+            options:
+              divisor: 1000
+          - selector: stats_object_set_merge_time_100
+            name: "100"
+            options:
+              divisor: 1000
+      - id: dt_latency_map
+        context: dt.latency.map_merge
+        title: Time it takes to perform an Update Map operation
+        units: ms
+        priority: 70009
+        dimensions:
+          - selector: stats_object_map_merge_time_mean
+            name: mean
+            options:
+              divisor: 1000
+          - selector: stats_object_map_merge_time_median
+            name: median
+            options:
+              divisor: 1000
+          - selector: stats_object_map_merge_time_95
+            name: "95"
+            options:
+              divisor: 1000
+          - selector: stats_object_map_merge_time_99
+            name: "99"
+            options:
+              divisor: 1000
+          - selector: stats_object_map_merge_time_100
+            name: "100"
+            options:
+              divisor: 1000
+      - id: search_latency_query
+        context: search.latency.query
+        title: Search query latency
+        units: ms
+        priority: 70010
+        dimensions:
+          - selector: stats_search_query_latency_median
+            name: median
+            options:
+              divisor: 1000
+          - selector: stats_search_query_latency_min
+            name: min
+            options:
+              divisor: 1000
+          - selector: stats_search_query_latency_95
+            name: "95"
+            options:
+              divisor: 1000
+          - selector: stats_search_query_latency_99
+            name: "99"
+            options:
+              divisor: 1000
+          - selector: stats_search_query_latency_999
+            name: "999"
+            options:
+              divisor: 1000
+          - selector: stats_search_query_latency_max
+            name: max
+            options:
+              divisor: 1000
+      - id: search_latency_index
+        context: search.latency.index
+        title: Time it takes Search to index a new document
+        units: ms
+        priority: 70011
+        dimensions:
+          - selector: stats_search_index_latency_median
+            name: median
+            options:
+              divisor: 1000
+          - selector: stats_search_index_latency_min
+            name: min
+            options:
+              divisor: 1000
+          - selector: stats_search_index_latency_95
+            name: "95"
+            options:
+              divisor: 1000
+          - selector: stats_search_index_latency_99
+            name: "99"
+            options:
+              divisor: 1000
+          - selector: stats_search_index_latency_999
+            name: "999"
+            options:
+              divisor: 1000
+          - selector: stats_search_index_latency_max
+            name: max
+            options:
+              divisor: 1000
+      - id: consistent_latency_get
+        context: consistent.latency.get
+        title: Strongly consistent read latency
+        units: ms
+        priority: 70012
+        dimensions:
+          - selector: stats_consistent_get_time_mean
+            name: mean
+            options:
+              divisor: 1000
+          - selector: stats_consistent_get_time_median
+            name: median
+            options:
+              divisor: 1000
+          - selector: stats_consistent_get_time_95
+            name: "95"
+            options:
+              divisor: 1000
+          - selector: stats_consistent_get_time_99
+            name: "99"
+            options:
+              divisor: 1000
+          - selector: stats_consistent_get_time_100
+            name: "100"
+            options:
+              divisor: 1000
+      - id: consistent_latency_put
+        context: consistent.latency.put
+        title: Strongly consistent write latency
+        units: ms
+        priority: 70013
+        dimensions:
+          - selector: stats_consistent_put_time_mean
+            name: mean
+            options:
+              divisor: 1000
+          - selector: stats_consistent_put_time_median
+            name: median
+            options:
+              divisor: 1000
+          - selector: stats_consistent_put_time_95
+            name: "95"
+            options:
+              divisor: 1000
+          - selector: stats_consistent_put_time_99
+            name: "99"
+            options:
+              divisor: 1000
+          - selector: stats_consistent_put_time_100
+            name: "100"
+            options:
+              divisor: 1000
+
+  - family: vm
+    metrics:
+      - stats_sys_process_count
+      - stats_memory_processes
+      - stats_memory_processes_used
+    charts:
+      - id: vm_processes_count
+        context: vm.processes.count
+        title: Total processes running in the Erlang VM
+        units: processes
+        priority: 70014
+        dimensions:
+          - selector: stats_sys_process_count
+            name: processes
+      - id: vm_processes
+        context: vm.processes.memory
+        title: Memory allocated & used by Erlang processes
+        units: bytes
+        priority: 70015
+        dimensions:
+          - selector: stats_memory_processes
+            name: allocated
+          - selector: stats_memory_processes_used
+            name: used
+
+  - family: load
+    metrics:
+      - stats_node_get_fsm_siblings_mean
+      - stats_node_get_fsm_siblings_median
+      - stats_node_get_fsm_siblings_95
+      - stats_node_get_fsm_siblings_99
+      - stats_node_get_fsm_siblings_100
+      - stats_node_get_fsm_objsize_mean
+      - stats_node_get_fsm_objsize_median
+      - stats_node_get_fsm_objsize_95
+      - stats_node_get_fsm_objsize_99
+      - stats_node_get_fsm_objsize_100
+      - stats_riak_search_vnodeq_mean
+      - stats_riak_search_vnodeq_median
+      - stats_riak_search_vnodeq_95
+      - stats_riak_search_vnodeq_99
+      - stats_riak_search_vnodeq_100
+      - stats_search_index_fail_count
+      - stats_search_index_bad_entry_count
+      - stats_search_index_extract_fail_count
+      - stats_pbc_active
+      - stats_read_repairs
+      - stats_node_get_fsm_active
+      - stats_node_put_fsm_active
+      - stats_index_fsm_active
+      - stats_list_fsm_active
+      - stats_node_get_fsm_rejected
+      - stats_node_put_fsm_rejected
+    charts:
+      - id: kv_siblings_encountered_get
+        context: kv.siblings_encountered.get
+        title: Siblings encountered during GET operations by this node during the past minute
+        units: siblings
+        priority: 70016
+        dimensions:
+          - selector: stats_node_get_fsm_siblings_mean
+            name: mean
+          - selector: stats_node_get_fsm_siblings_median
+            name: median
+          - selector: stats_node_get_fsm_siblings_95
+            name: "95"
+          - selector: stats_node_get_fsm_siblings_99
+            name: "99"
+          - selector: stats_node_get_fsm_siblings_100
+            name: "100"
+      - id: kv_objsize_get
+        context: kv.objsize.get
+        title: Object size encountered by this node during the past minute
+        units: bytes
+        priority: 70017
+        dimensions:
+          - selector: stats_node_get_fsm_objsize_mean
+            name: mean
+          - selector: stats_node_get_fsm_objsize_median
+            name: median
+          - selector: stats_node_get_fsm_objsize_95
+            name: "95"
+          - selector: stats_node_get_fsm_objsize_99
+            name: "99"
+          - selector: stats_node_get_fsm_objsize_100
+            name: "100"
+      - id: search_vnodeq_size
+        context: search.vnodeq_size
+        title: Unprocessed messages in the vnode message queues of Search in the past minute
+        units: messages
+        priority: 70018
+        dimensions:
+          - selector: stats_riak_search_vnodeq_mean
+            name: mean
+          - selector: stats_riak_search_vnodeq_median
+            name: median
+          - selector: stats_riak_search_vnodeq_95
+            name: "95"
+          - selector: stats_riak_search_vnodeq_99
+            name: "99"
+          - selector: stats_riak_search_vnodeq_100
+            name: "100"
+      - id: search_index_errors
+        context: search.index.errors
+        title: Errors encountered by Search
+        units: errors
+        priority: 70019
+        dimensions:
+          - selector: stats_search_index_fail_count
+            name: index_fail
+          - selector: stats_search_index_bad_entry_count
+            name: bad_entry
+          - selector: stats_search_index_extract_fail_count
+            name: extract_fail
+      - id: core_pbc
+        context: core.protobuf_connections
+        title: Protocol buffer connections by status
+        units: connections
+        priority: 70020
+        dimensions:
+          - selector: stats_pbc_active
+            name: active
+      - id: core_repairs
+        context: core.repairs
+        title: Number of repair operations this node has coordinated
+        units: repairs
+        priority: 70021
+        dimensions:
+          - selector: stats_read_repairs
+            name: read
+      - id: core_fsm_active
+        context: core.fsm_active
+        title: Active finite state machines by kind
+        units: fsms
+        priority: 70022
+        dimensions:
+          - selector: stats_node_get_fsm_active
+            name: get
+          - selector: stats_node_put_fsm_active
+            name: put
+          - selector: stats_index_fsm_active
+            name: secondary_index
+          - selector: stats_list_fsm_active
+            name: list_keys
+      - id: core_fsm_rejected
+        context: core.fsm_rejected
+        title: Finite state machines being rejected by Sidejobs overload protection
+        units: fsms
+        priority: 70023
+        dimensions:
+          - selector: stats_node_get_fsm_rejected
+            name: get
+          - selector: stats_node_put_fsm_rejected
+            name: put
