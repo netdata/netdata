@@ -4895,10 +4895,9 @@ impl<'q> Graph<'q> {
             });
             return Ok(());
         }
-        // A label call above a computed matrix can still read or replace a marked metric name.
-        let defer_cleanup = compiled.options.delayed_name_removal
-            && (nodes[index].name_policy == NamePolicy::LastProductive
-                || Self::maps_computed_window(nodes, index));
+        // Go marks a removed name and drops the reserved labels in its final cleanup: until then a
+        // label call or `info` above can still read them, and a label call can take the mark back.
+        let defer_cleanup = compiled.options.delayed_name_removal;
         // Go drops a name at once without delayed removal, also one a label call wrote after an
         // earlier drop (engine.go 3497-3503); an equal projection does not cover that name.
         let drops_written_name = !compiled.options.delayed_name_removal

@@ -171,6 +171,13 @@ of the repository.
   `copied_group_keys_keep_named_metadata_empty_values_and_source_order` (`by` keeps `__name__` only when named,
   `without` drops it, source order, raw empty values).
 
+### Labels that go at the end of the query
+
+- **Rule.** With delayed name removal, a function marks a row, and the row keeps its name, `__type__` and `__unit__`
+  until the end of the query. A label function and `info()` above can still read them. `label_replace` and
+  `label_join` with the target `__name__` take the mark back (`Graph::rebind_map`, `operators/graph/mod.rs`).
+- **Pinned by** `a_label_call_reads_what_the_last_cleanup_will_drop` and the `output_label` cases `late-cleanup:*`.
+
 ### Go AMD64 arithmetic on every target
 
 - **Rule.** On every target the engine computes what pinned Go computes on linux/amd64, including the fused

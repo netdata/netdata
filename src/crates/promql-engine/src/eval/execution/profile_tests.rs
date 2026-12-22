@@ -387,3 +387,64 @@ fn a_smoothed_instant_selector_stands_below_every_parent() {
         ),
     ]);
 }
+
+#[test]
+fn a_label_call_reads_what_the_last_cleanup_will_drop() {
+    check(&[
+        (
+            r#"label_join(sort(abs(m)), "__name__", "")"#,
+            INSTANT,
+            true,
+            &[
+                r#"{__type__="counter",a="x"} 10@10s"#,
+                r#"{__type__="gauge",a="x"} 20@10s"#,
+            ],
+            Some(2),
+        ),
+        (
+            r#"label_join(sort(abs(m)), "c", "-", "__name__", "__type__")"#,
+            INSTANT,
+            true,
+            &[
+                r#"{a="x",c="m-counter"} 10@10s"#,
+                r#"{a="x",c="m-gauge"} 20@10s"#,
+            ],
+            Some(2),
+        ),
+        (
+            r#"label_join(sort(m > bool 1), "__name__", "")"#,
+            INSTANT,
+            true,
+            &[
+                r#"{__type__="counter",a="x"} 1@10s"#,
+                r#"{__type__="gauge",a="x"} 1@10s"#,
+            ],
+            Some(2),
+        ),
+        (
+            r#"label_join(sort(abs(m)), "c", "-", "__name__", "__type__")"#,
+            RANGE,
+            true,
+            &[
+                r#"{a="x",c="m-counter"} 8@8s 9@9s 10@10s"#,
+                r#"{a="x",c="m-gauge"} 16@8s 18@9s 20@10s"#,
+                "PromQL warning: sort is ineffective for range queries since results are always ordered by labels (1:12)",
+            ],
+            Some(6),
+        ),
+        (
+            r#"info(abs(info(-target_info)), {region="us", __name__!="v"})"#,
+            INSTANT,
+            true,
+            &[r#"{instance="i",job="j",region="eu"} 10@10s"#],
+            Some(1),
+        ),
+        (
+            r#"label_join(sort(abs(m{__type__="gauge"})), "c", "-", "__type__")"#,
+            INSTANT,
+            false,
+            &[r#"{a="x"} 20@10s"#],
+            Some(1),
+        ),
+    ]);
+}
