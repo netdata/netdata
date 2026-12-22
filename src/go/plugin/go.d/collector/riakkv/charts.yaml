@@ -2,6 +2,7 @@ version: v1
 context_namespace: riak
 
 # Keep the existing chart IDs and default order.
+# The Search charts never expire: when Riak 2 starts, it returns their statistics some seconds after the others.
 groups:
   - family: throughput
     metrics:
@@ -41,6 +42,8 @@ groups:
         title: Search queries on the node
         units: queries/s
         priority: 70002
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: search_query_throughput_count
             name: queries
@@ -49,6 +52,8 @@ groups:
         title: Documents indexed by search
         units: documents/s
         priority: 70003
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: search_index_throughput_count
             name: indexed
@@ -248,6 +253,8 @@ groups:
         title: Search query latency
         units: ms
         priority: 70010
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: search_query_latency_median
             name: median
@@ -278,6 +285,8 @@ groups:
         title: Time it takes Search to index a new document
         units: ms
         priority: 70011
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: search_index_latency_median
             name: median
@@ -463,6 +472,8 @@ groups:
         title: Errors encountered by Search
         units: errors
         priority: 70019
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: search_index_fail_count
             name: index_fail

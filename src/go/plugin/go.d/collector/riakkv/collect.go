@@ -22,8 +22,12 @@ func (c *Collector) collectStats(ctx context.Context) (map[string]metrix.SampleV
 
 	stats := make(map[string]metrix.SampleValue, len(c.metrics))
 	for name := range c.metrics {
-		if value, ok := response[name].(float64); ok {
+		switch value := response[name].(type) {
+		case nil:
+		case float64:
 			stats[name] = value
+		default:
+			c.Debugf("skipping statistic %s: %v is not a number", name, value)
 		}
 	}
 	if len(stats) == 0 {

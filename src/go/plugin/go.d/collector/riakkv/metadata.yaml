@@ -104,7 +104,9 @@ modules:
                  ssl.cacertfile = /etc/riak/cacertfile.pem
                  ```
 
-              2. Add the user, and allow it to log in with a password from the address of Netdata. The user needs no grants. Run this on one node of the cluster:
+                 The certificate must contain the host name or IP address that you use in `url`.
+
+              2. Add the user, and allow it to log in with a password from the address of Netdata. The user needs no grants. The password must not contain `:`, because Riak answers such a login with HTTP 500. Run this on one node of the cluster:
 
                  ```bash
                  riak admin security add-user netdata password=YOUR_PASSWORD
@@ -293,7 +295,7 @@ modules:
               If Riak listens only on `127.0.0.1` and Netdata runs elsewhere, follow Prerequisites. If Riak starts later than Netdata, also set `autodetection_retry`.
           - error: "error on HTTP request to '`url`': Get \"`url`\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
             cause: |
-              Riak did not answer within `timeout`. The message can also contain `net/http: request canceled`, or end after `context deadline exceeded`.
+              Riak did not answer within `timeout`. The message can also contain `net/http: request canceled` or `i/o timeout`, or end after `context deadline exceeded`.
 
               - The address is wrong, or a firewall drops the requests.
               - `url` has the Protocol Buffers port of Riak, by default 8087, instead of the HTTP port.
@@ -324,7 +326,7 @@ modules:
             cause: |
               The request has no login or a wrong one:
 
-              - Riak KV 3.4 or later has Riak security turned on, and the job has no `username` and `password`, or they are wrong. The job that service discovery creates sends no login.
+              - Riak KV 3.4 or later has Riak security turned on, and the job has no `username` and `password`, or they are wrong.
               - Riak has the user, but no `password` source for the address that Netdata connects from.
               - A reverse proxy in front of Riak requires a login.
 
@@ -338,11 +340,11 @@ modules:
               ```
           - error: "Riak requires HTTPS for this request (HTTP 426 Upgrade Required): GET '`url`' returned HTTP status code: 426"
             cause: |
-              Riak KV 3.4 or later has Riak security turned on. It then serves its statistics only over HTTPS, but `url` starts with `http://`.
+              Riak KV 3.4 or later has Riak security turned on. By default, it then serves its statistics only over HTTPS, but `url` starts with `http://`. The job that service discovery creates always uses plain HTTP.
 
               A job that uses a secret reference logs the message only up to `(HTTP 426 Upgrade Required)`.
             fix: |
-              Set `url` to the address in `listener.https.internal` of `riak.conf`, for example `https://127.0.0.1:8096/stats`, and set `username` and `password`. See Prerequisites.
+              Set `url` to the address in `listener.https.internal` of `riak.conf`, for example `https://127.0.0.1:8096/stats`, and set `username` and `password`. See Prerequisites. If service discovery created the job, add a job named `local` with these options to `go.d/riakkv.conf`; it replaces the discovered job.
           - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
             cause: |
               Riak, or a reverse proxy in front of it, uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
@@ -350,9 +352,9 @@ modules:
               Set `tls_ca` to the certificate of the authority that signed the certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of Riak.
           - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
             cause: |
-              `url` has an IP address that the certificate does not contain as a subject alternative name (SAN).
+              `url` has an IP address that the certificate does not contain as a subject alternative name (SAN). For a host name, the message ends with `certificate is valid for ..., not ...`.
             fix: |
-              Add the IP address to the certificate as a SAN, or use a host name in `url` that the certificate contains as a SAN. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of Riak.
+              Use an address in `url` that the certificate contains as a SAN, or add the address to the certificate. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of Riak.
           - error: "error on HTTP request to '`url`': Get \"`url`\": net/http: HTTP/1.x transport connection broken: malformed HTTP response \"`bytes`\""
             cause: |
               `url` starts with `http://`, but the port serves HTTPS.
@@ -373,6 +375,11 @@ modules:
               The value of `url` has no scheme, for example `127.0.0.1:8098/stats`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
             fix: |
               Start `url` with `http://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:8098/stats`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`, once. Better, remove the user name and password from `url`, and set `username` and `password` instead.
           - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
             cause: |
               The value of `url` does not start with `http://` or `https://`, for example `localhost:8098/stats`.
@@ -404,7 +411,9 @@ modules:
       description: |
         The latency, object size, sibling, and message queue charts summarize the last minute. Their dimensions `95`, `99`, and `999` are the 95th, 99th, and 99.9th percentiles, and `100` is the largest value.
 
-        A chart has a gap while Riak returns no number for a statistic, for example because it is turned off with `riak admin stat disable` (`riak-admin stat disable` in Riak KV 2).
+        The number of read repairs also covers the last minute. The Search errors are totals since Riak started.
+
+        A dimension has a gap while Riak returns no number for its statistic, for example because it is turned off with `riak admin stat disable` (`riak-admin stat disable` in Riak KV 2). A chart without any value is removed after five collections, except the Search charts, and returns with its next value.
       availability: []
       scopes:
         - name: global

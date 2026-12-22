@@ -190,6 +190,25 @@ func TestCollector_LateStatistic(t *testing.T) {
 	assert.ElementsMatch(t, []int64{5, 7}, values)
 }
 
+func TestCollector_SearchChartsSurviveRestart(t *testing.T) {
+	withSearch := readFile(t, "testdata/v2.2.3/stats-search.json")
+	withoutSearch := readFile(t, "testdata/v2.2.3/stats.json")
+
+	response := withSearch
+	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(response) })
+	engine := collecttest.NewChartEngine(t, c)
+	collecttest.CollectPlan(t, c, engine)
+
+	// More polls than the default expiry of a chart.
+	response = withoutSearch
+	for range 7 {
+		for _, action := range collecttest.CollectPlan(t, c, engine).Actions {
+			_, removed := action.(chartengine.RemoveChartAction)
+			assert.False(t, removed, "%+v", action)
+		}
+	}
+}
+
 func TestCollector_Errors(t *testing.T) {
 	const (
 		noStats       = "the response has no Riak KV statistics"
