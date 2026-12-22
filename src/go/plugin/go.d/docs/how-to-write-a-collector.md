@@ -497,6 +497,11 @@ falls back to the installed Agent's configuration directories, so without `-c` i
 runs its jobs of the module. `-c` replaces only the user directory: a file it lacks (`go.d.conf`,
 `go.d/<name>.conf`) is still read from the installed Agent's stock directory.
 
+Keep at least one standard stream attached to a terminal so go.d automatically enables discovered jobs.
+With all three streams redirected, the plugin expects the Agent to enable jobs and can exit when stdin closes.
+If GNU `timeout` suspends the plugin while it reads the terminal, build the binary first and run
+`timeout --foreground 15s ./go.d.plugin -m <name> -d -c ./plugin/go.d/config` from `src/go`.
+
 When the collector uses concurrency or Functions, also run:
 
 ```bash
