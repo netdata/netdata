@@ -12,32 +12,31 @@ import (
 )
 
 /*
-Documentation (v4.4): https://kb.isc.org/docs/en/isc-dhcp-44-manual-pages-dhcpdleases
+Lease file format: https://kb.isc.org/docs/en/isc-dhcp-44-manual-pages-dhcpdleases
 
-DHCPv4 prepare declaration:
-  prepare ip-address {
+dhcpd appends a new declaration every time a lease changes, so the last declaration of an address is the current one.
+A DHCPv4 server and a DHCPv6 server are separate dhcpd processes, each with its own lease file.
+
+DHCPv4 leases:
+  lease ip-address {
     statements...
   }
 
-DHCPv6 prepare declaration:
-  ia_ta IAID_DUID {
+DHCPv6 leases (non-temporary and temporary addresses):
+  ia-na IAID_DUID {
     cltt date;
     iaaddr ipv6-address {
       statements...
     }
   }
-  ia_na IAID_DUID {
+  ia-ta IAID_DUID {
     cltt date;
     iaaddr ipv6-address {
       statements...
     }
   }
-  ia_pd IAID_DUID {
-    cltt date;
-    iaprefix ipv6-address/prefix-length {
-      statements...
-    }
-  }
+
+Delegated DHCPv6 prefixes (ia-pd with iaprefix) are not counted.
 */
 
 type leaseEntry struct {

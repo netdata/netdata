@@ -11,8 +11,13 @@ modules:
           - data-collection.networking
         icon_filename: isc.png
       keywords:
-        - dhcpd
+        - isc dhcp
         - dhcp
+        - dhcpv6
+        - dhcpd
+        - isc-dhcp-server
+        - dhcp leases
+        - dhcpd.leases
       info_provided_to_referring_integrations:
         description: ""
       related_resources:
@@ -21,13 +26,23 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors ISC DHCP lease usage by reading the DHCP client lease database (dhcpd.leases).
-        method_description: ""
+          Monitor active ISC DHCP leases and the utilization of your address pools.
+
+          You define the pools, each with a name and its addresses. For every pool you see the number of active leases and the percentage of its addresses they take, so you notice a pool filling up before clients stop getting addresses. One more chart shows all active leases of the server, including those outside your pools. IPv4 and IPv6 leases are supported.
+        method_description: |
+          The collector reads the lease file of the ISC DHCP server (`dhcpd.leases`) on the Netdata host. It does not connect to the server and does not read its configuration, `dhcpd.conf`. It checks the file on every collection and reads it again when it has changed.
+
+          An address counts while the server lists its lease as `active`. Leases in other states, such as `free`, `expired`, `abandoned` or `backup`, do not count.
       default_behavior:
         auto_detection:
           description: ""
         limits:
-          description: ""
+          description: |
+            - The pools come from the job configuration. When you change a `range` in `dhcpd.conf`, update the job too.
+            - Hosts with a `fixed-address` in `dhcpd.conf` are not counted: the server does not write them to the lease file.
+            - Delegated IPv6 prefixes are not counted, only IPv6 addresses.
+            - Utilization stays at 0% for a very large IPv6 pool, such as a `/64` subnet. Use the active leases chart there.
+            - When the lease file cannot be read, that collection leaves a gap in all charts of the job.
         performance_impact:
           description: ""
       additional_permissions:
@@ -49,58 +64,121 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: leases_path
-              description: Path to DHCP client lease database.
+              description: Absolute path of the lease file that the ISC DHCP server writes.
               default_value: /var/lib/dhcp/dhcpd.leases
               required: false
               group: Target
+              detailed_description: |
+                The path depends on the package of the server:
+
+                | Package | DHCPv4 | DHCPv6 |
+                |---|---|---|
+                | Debian, Ubuntu | `/var/lib/dhcp/dhcpd.leases` | `/var/lib/dhcp/dhcpd6.leases` |
+                | Red Hat Enterprise Linux and derivatives | `/var/lib/dhcpd/dhcpd.leases` | `/var/lib/dhcpd/dhcpd6.leases` |
+
+                A `lease-file-name` or `dhcpv6-lease-file-name` statement in the server configuration, or the `-lf` option of `dhcpd`, sets another path.
             - name: pools
-              description: DHCP IP pools to monitor.
+              description: Address pools to monitor. Each pool gets its own charts.
+              default_value: ""
+              required: true
+              group: Target
+            - name: pools[].name
+              description: Name that identifies the pool in charts and alerts. It must be different for each pool of the job.
+              default_value: ""
+              required: true
+              group: Target
+            - name: pools[].networks
+              description: "Addresses of the pool: IPv4 or IPv6 addresses, ranges and subnets, separated by spaces."
               default_value: ""
               required: true
               group: Target
               detailed_description: |
-                List of IP pools to monitor.
+                Use the addresses of the `range` statements in `dhcpd.conf`. With the whole subnet instead, utilization also counts the addresses that the server never leases, and a full pool can stay far below 100%.
 
-                - IP range syntax: see [supported formats](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/pkg/iprange#supported-formats).
-                - Syntax:
+                | Format | IPv4 | IPv6 |
+                |---|---|---|
+                | Address | `192.0.2.10` | `2001:db8::10` |
+                | Range | `192.0.2.100-192.0.2.200` | `2001:db8::100-2001:db8::1ff` |
+                | Subnet | `192.0.2.0/24` or `192.0.2.0/255.255.255.0` | `2001:db8::/112` |
 
-                ```yaml
-                pools:
-                  - name: "POOL_NAME1"
-                    networks: "SPACE SEPARATED LIST OF IP RANGES"
-                  - name: "POOL_NAME2"
-                    networks: "SPACE SEPARATED LIST OF IP RANGES"
-                ```
+                A range includes its first and last address. A subnet leaves out its first and last address, except the smallest ones: `/31` and `/32` for IPv4, `/127` and `/128` for IPv6. Do not list the same address twice in one pool, for example a subnet and a range inside it: it would count twice in the pool size.
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial lease file check when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it if the lease file can appear after Netdata starts. Without retries, a job whose lease file is missing when Netdata starts stays off until you restart Netdata.
         examples:
           folding:
             title: Config
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: The DHCPv4 server of a Debian or Ubuntu host with two pools.
               config: |
                 jobs:
-                  - name: local
+                  - name: dhcpv4
+                    leases_path: /var/lib/dhcp/dhcpd.leases
                     pools:
-                      - name: lan
-                        networks: "192.168.0.0/24 192.168.1.0/24 192.168.2.0/24"
+                      - name: office
+                        networks: 192.0.2.100-192.0.2.200
                       - name: wifi
-                        networks: "10.0.0.0/24"
+                        networks: 198.51.100.10-198.51.100.250
+            - name: Pool with several ranges
+              description: A pool whose addresses are in more than one `range` statement of `dhcpd.conf`.
+              config: |
+                jobs:
+                  - name: dhcpv4
+                    leases_path: /var/lib/dhcp/dhcpd.leases
+                    pools:
+                      - name: office
+                        networks: 192.0.2.10-192.0.2.99 192.0.2.150-192.0.2.250
+            - name: DHCPv4 and DHCPv6
+              description: ISC DHCP runs a separate server for each protocol, with its own lease file, so each one needs its own job.
+              config: |
+                jobs:
+                  - name: dhcpv4
+                    leases_path: /var/lib/dhcp/dhcpd.leases
+                    pools:
+                      - name: office
+                        networks: 192.0.2.100-192.0.2.200
+
+                  - name: dhcpv6
+                    leases_path: /var/lib/dhcp/dhcpd6.leases
+                    pools:
+                      - name: office
+                        networks: 2001:db8::100-2001:db8::1ff
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "read lease file: stat `path`: no such file or directory"
+            cause: There is no file at `leases_path`. The server keeps its lease file at another path, or does not run on this host. While the job runs, the error means that the lease file was removed; the charts have a gap until it is back.
+            fix: Set `leases_path` to the lease file of the server. The option's description lists the paths of common packages. If the file is created after Netdata starts, set `autodetection_retry`.
+          - error: "read lease file: open `path`: permission denied"
+            cause: The `netdata` user cannot read the lease file. The Debian and Red Hat packages keep it readable by everyone, so its permissions were changed.
+            fix: Allow the `netdata` user to read the lease file. Check with `sudo -u netdata head -n 1` followed by the path.
+          - error: "read lease file: stat `path`: permission denied"
+            cause: The `netdata` user cannot enter a directory on the path of the lease file.
+            fix: Give the `netdata` user the execute (search) permission on each directory of the path. `namei -l` followed by the path shows the permissions of each one.
+          - error: "config validation: pools is not set"
+            cause: The job has no pools. The collector does not read them from `dhcpd.conf`.
+            fix: Add at least one pool with `name` and `networks`.
+          - error: "config validation: pool `name`: networks: parsing `value`: invalid IP range syntax"
+            cause: A part of `networks` is not an address, a range or a subnet. The rest of the message says why.
+            fix: Correct that part. The description of `pools[].networks` lists the formats. Separate the parts with spaces, not with commas, and write a range without spaces around `-`.
+          - error: "config validation: pool names `name1` and `name2` produce the same chart ID"
+            cause: Two pools have the same name, or their names differ only in spaces, dots and underscores.
+            fix: Rename one of the pools, or move it to another job.
+          - error: A pool has no active leases, but Active Leases Total is above zero
+            cause: The leased addresses are outside the `networks` of the pool.
+            fix: Compare `networks` with the `range` statements in `dhcpd.conf`, and with the addresses on the `lease` lines of the lease file.
     metrics:
       folding:
         title: Metrics
@@ -109,7 +187,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: These metrics refer to all leases in the lease file of the job.
           labels: []
           metrics:
             - name: isc_dhcpd.active_leases_total
@@ -119,10 +197,10 @@ modules:
               dimensions:
                 - name: active
         - name: DHCP pool
-          description: These metrics refer to each configured DHCP pool.
+          description: These metrics refer to one address pool of the job configuration.
           labels:
             - name: dhcp_pool_name
-              description: The DHCP pool name defined in the collector configuration.
+              description: Name of the pool, from the `name` option of the pool.
           metrics:
             - name: isc_dhcpd.dhcp_pool_utilization
               description: DHCP Pool Utilization

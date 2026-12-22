@@ -24,15 +24,16 @@ func TestArtifacts(t *testing.T) {
 	health, err := os.ReadFile(healthPath)
 	require.NoError(t, err)
 
-	c := New()
-	tpl := c.ChartTemplateYAML()
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["isc_dhcpd"], c.Config)
-	collecttest.AssertChartTemplateSchema(t, tpl)
-	collecttest.NewChartEngine(t, c)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, tpl, nil)
-	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, tpl)
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
+	collecttest.NewChartEngine(t, New())
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, chartTemplateYAML)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 
-	// The health template spells the chart's percent unit as "%".
+	// The alert spells the chart's percent unit as "%".
 	alerts := collecttest.ParseHealthAlerts(health)
 	for i := range alerts {
 		if alerts[i].Units == "%" {
@@ -43,11 +44,16 @@ func TestArtifacts(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, collecttest.CheckHealthAlertsMatchMetadataMetrics(alerts, module.Metrics,
 		collecttest.HealthAlertsCheck{
-			ChartTemplate: tpl,
+			ChartTemplate: chartTemplateYAML,
 		}))
 }
 
-// Compare what the alert sees after chart scaling with the occupied fraction of each configured pool.
+func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["isc_dhcpd"], New().Config)
+}
+
+// The alert reads the utilization after the chart scales it, so compare that value with the occupied share of each pool.
+// The pool names also check that names which look alike keep separate charts.
 func TestCollector_PoolUtilizationChartsArePercent(t *testing.T) {
 	c := New()
 	c.LeasesPath = "testdata/dhcpd.leases_ipv4"
@@ -63,28 +69,30 @@ func TestCollector_PoolUtilizationChartsArePercent(t *testing.T) {
 	require.NoError(t, err)
 	alerts := collecttest.ParseHealthAlerts(health)
 	require.NotEmpty(t, alerts)
+
 	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
-	pools := make(map[string]string)
-	scale := make(map[string]float64)
+	poolByChart := make(map[string]string)
+	scaleByChart := make(map[string]float64)
 	got := make(map[string]float64)
 	for _, action := range plan.Actions {
 		switch a := action.(type) {
 		case chartengine.CreateChartAction:
 			if a.Meta.Context == alerts[0].On {
-				pools[a.ChartID] = a.Labels["dhcp_pool_name"]
+				poolByChart[a.ChartID] = a.Labels["dhcp_pool_name"]
 			}
 		case chartengine.CreateDimensionAction:
-			scale[a.ChartID] = float64(a.Multiplier) / float64(a.Divisor)
+			scaleByChart[a.ChartID] = float64(a.Multiplier) / float64(a.Divisor)
 		case chartengine.UpdateChartAction:
-			if name, ok := pools[a.ChartID]; ok {
+			if pool, ok := poolByChart[a.ChartID]; ok {
 				for _, v := range a.Values {
 					require.False(t, v.IsEmpty)
-					got[name] = float64(v.Int64) * scale[a.ChartID]
+					got[pool] = float64(v.Int64) * scaleByChart[a.ChartID]
 				}
 			}
 		}
 	}
-	// The IPv4 CIDRs exclude network and broadcast addresses. Explicit ranges include both ends.
+
+	// A subnet leaves out its network and broadcast addresses, a range includes both ends.
 	want := map[string]float64{"office.lan": 200.0 / 126, "office wifi": 100.0 / 254, "lab/a": 50, "lab_a": 0}
 	assert.InDeltaMapValues(t, want, got, 0.01)
 }

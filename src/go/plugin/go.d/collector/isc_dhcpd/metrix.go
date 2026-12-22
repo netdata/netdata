@@ -19,27 +19,18 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 	}
 }
 
-type poolMetrics struct {
+type poolGauges struct {
 	activeLeases metrix.SnapshotGauge
 	utilization  metrix.SnapshotGauge
 }
 
-func (m collectorMetrics) newPoolMetrics(name string) poolMetrics {
+func (m collectorMetrics) newPoolGauges(name string) poolGauges {
 	meter := m.meter.WithLabels(metrix.Label{
 		Key:   "dhcp_pool_name",
 		Value: name,
 	})
-	return poolMetrics{
+	return poolGauges{
 		activeLeases: meter.Gauge("dhcp_pool_active_leases"),
 		utilization:  meter.Gauge("dhcp_pool_utilization"),
-	}
-}
-
-// Even when the file is unchanged, snapshot gauges need an observation each cycle.
-func (c *Collector) writeMetrics() {
-	c.metrics.activeLeases.Observe(float64(c.activeLeases))
-	for _, pool := range c.pools {
-		pool.metrics.activeLeases.Observe(float64(pool.activeLeases))
-		pool.metrics.utilization.Observe(float64(pool.utilization))
 	}
 }

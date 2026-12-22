@@ -11,9 +11,10 @@ import (
 
 type (
 	Config struct {
-		UpdateEvery int          `yaml:"update_every,omitempty" json:"update_every"`
-		LeasesPath  string       `yaml:"leases_path"            json:"leases_path"`
-		Pools       []PoolConfig `yaml:"pools"                  json:"pools"`
+		UpdateEvery        int          `yaml:"update_every,omitempty"        json:"update_every"`
+		AutoDetectionRetry int          `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
+		LeasesPath         string       `yaml:"leases_path"                   json:"leases_path"`
+		Pools              []PoolConfig `yaml:"pools"                         json:"pools"`
 	}
 	PoolConfig struct {
 		Name     string `yaml:"name"     json:"name"`
@@ -22,18 +23,18 @@ type (
 )
 
 func (c *Collector) validateConfig() error {
-	if c.Config.LeasesPath == "" {
-		return errors.New("'leases_path' parameter not set")
+	if c.LeasesPath == "" {
+		return errors.New("leases_path is not set")
 	}
-	if len(c.Config.Pools) == 0 {
-		return errors.New("'pools' parameter not set")
+	if len(c.Pools) == 0 {
+		return errors.New("pools is not set")
 	}
-	for i, cfg := range c.Config.Pools {
+	for i, cfg := range c.Pools {
 		if cfg.Name == "" {
-			return fmt.Errorf("'pools[%d]->pool.name' parameter not set", i+1)
+			return fmt.Errorf("pool %d: name is not set", i+1)
 		}
 		if cfg.Networks == "" {
-			return fmt.Errorf("'pools[%d]->pool.networks' parameter not set", i+1)
+			return fmt.Errorf("pool %q: networks is not set", cfg.Name)
 		}
 	}
 	return nil

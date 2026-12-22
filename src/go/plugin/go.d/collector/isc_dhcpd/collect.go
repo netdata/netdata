@@ -10,71 +10,72 @@ import (
 	"os"
 )
 
-// dhcpd appends lease updates and periodically replaces the whole database.
-// Check and Collect share the counts from the last complete read.
-func (c *Collector) refreshLeases(ctx context.Context) error {
+func (c *Collector) collect(ctx context.Context) error {
+	if err := c.refreshCounts(ctx); err != nil {
+		return err
+	}
+
+	c.writeMetrics()
+
+	return nil
+}
+
+// refreshCounts counts the active leases again when the lease file has changed since the last count.
+func (c *Collector) refreshCounts(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+
 	fi, err := os.Stat(c.LeasesPath)
 	if err != nil {
-		return fmt.Errorf("stat lease database: %w", err)
+		return fmt.Errorf("read lease file: %w", err)
 	}
-	prev := c.leasesFile
-	if prev != nil && prev.ModTime().Equal(fi.ModTime()) && prev.Size() == fi.Size() && os.SameFile(prev, fi) {
-		return ctx.Err()
+	if c.countedFile != nil && isUnchanged(c.countedFile, fi) {
+		return nil
 	}
 
-	c.leasesFile = nil
 	leases, err := parseDHCPdLeasesFile(c.LeasesPath)
 	if err != nil {
-		return fmt.Errorf("read lease database: %w", err)
+		return fmt.Errorf("read lease file: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// Filter only after parsing: the last declaration for an address wins, even if inactive.
-	active := removeInactiveLeases(leases)
-	c.Debugf("found total/active %d/%d leases ('%s')", len(leases), len(active), c.LeasesPath)
 
-	c.activeLeases = len(active)
+	c.countActiveLeases(leases)
+	c.countedFile = fi
+
+	c.Debugf("counted %d active of %d leases in '%s'", c.activeLeases, len(leases), c.LeasesPath)
+
+	return nil
+}
+
+// isUnchanged also compares the size and the identity of the file, because file modification times are coarse: dhcpd
+// appends every lease update to the file, and from time to time replaces it with a new file of the current leases.
+func isUnchanged(counted, current os.FileInfo) bool {
+	return counted.ModTime().Equal(current.ModTime()) &&
+		counted.Size() == current.Size() &&
+		os.SameFile(counted, current)
+}
+
+// countActiveLeases counts a lease in every pool that contains its address, and in the total also when no pool does.
+func (c *Collector) countActiveLeases(leases []leaseEntry) {
+	c.activeLeases = 0
 	for i := range c.pools {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		c.pools[i].updateUsage(active)
+		c.pools[i].activeLeases = 0
 	}
-	c.leasesFile = fi
-	return ctx.Err()
-}
 
-func (pool *ipPool) updateUsage(leases []leaseEntry) {
-	pool.activeLeases = 0
 	for _, l := range leases {
-		if pool.addresses.Contains(l.addr) {
-			pool.activeLeases++
+		if l.bindingState != "active" {
+			continue
+		}
+		c.activeLeases++
+		for i := range c.pools {
+			if c.pools[i].addresses.Contains(l.addr) {
+				c.pools[i].activeLeases++
+			}
 		}
 	}
-	pool.utilization = int64(pool.utilizationPercent() * 100)
-}
 
-func (pool *ipPool) utilizationPercent() float64 {
-	size := pool.addresses.Size()
-	if pool.activeLeases == 0 || !size.IsInt64() {
-		return 0
+	for i := range c.pools {
+		p := &c.pools[i]
+		p.utilization = int64(p.utilizationPercent() * 100)
 	}
-	if size.Int64() == 0 {
-		return 100
-	}
-	return float64(pool.activeLeases) / float64(size.Int64()) * 100
-}
-
-func removeInactiveLeases(leases []leaseEntry) (active []leaseEntry) {
-	active = leases[:0]
-	for _, l := range leases {
-		if l.bindingState == "active" {
-			active = append(active, l)
-		}
-	}
-	return active
 }
