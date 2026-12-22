@@ -639,6 +639,16 @@ fn a_histogram_call_over_a_fixed_window_runs_once() {
 }
 
 #[test]
+fn a_fixed_label_call_that_joins_a_float_and_a_histogram_fails_without_annotations() {
+    let source = r#"label_replace(rate({__name__=~"h|n"}[2s] @ 9), "__name__", "c", "", "")"#;
+    let expected = &["error: unexpected number of samples"];
+    check(&[
+        (source, INSTANT, true, expected, None),
+        (source, RANGE, true, expected, None),
+    ]);
+}
+
+#[test]
 fn an_empty_label_name_fails_where_a_row_loses_its_name() {
     // The row must have a value. A range function drops the labels before it reads its window.
     check(&[

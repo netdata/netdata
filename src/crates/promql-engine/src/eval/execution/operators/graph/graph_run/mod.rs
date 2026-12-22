@@ -2332,6 +2332,12 @@ where
         // A failure inside the invariant expression precedes replication and its logical credits.
         self.finish_operators(runs)?;
         self.finish_work(runs, !(invariant_merge && cleanup_duplicate))?;
+        // Go fails before the fixed expression returns its annotations.
+        if matches!(&self.states[self.root], RuntimeState::Map(state)
+            if state.invariant_error(MatrixConsumer::RootInvariant))
+        {
+            return Err(EvaluationError::Invalid("unexpected number of samples").into());
+        }
         *completed_body = delayed;
         if let Some(failure) = cleanup_failure {
             return Err(failure);
@@ -2340,11 +2346,6 @@ where
             return Err(
                 EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET).into(),
             );
-        }
-        if matches!(&self.states[self.root], RuntimeState::Map(state)
-            if state.invariant_error(MatrixConsumer::RootInvariant))
-        {
-            return Err(EvaluationError::Invalid("unexpected number of samples").into());
         }
         if let Some(marks) = provisional {
             let (control, account) = (self.run.control, self.run.account);

@@ -116,6 +116,8 @@ UPSTREAM = [
     ("histogram-quantiles-of-a-fixed-window-count-its-samples",
      'histogram_quantiles(last_over_time(b[1s] @ 9), "q", 1)', BUCKETS, RANGE),
     ("equal-quantiles-of-mixed-samples-warn-before-the-error", 'histogram_quantiles(h @ 10, "q", 0, 0)', MIXED, RANGE),
+    ("error-of-a-fixed-label-function-has-no-annotations", 'label_replace(rate(h[2s] @ 10), "a", "z", "", "")', MIXED,
+     INSTANT),
     ("info-of-info-with-a-negative-name-matcher", 'info(abs(info(-b_info)), {os="linux",__name__!="target_info"})',
      floats('b_info{i="a",os="z"} 1@10'), INSTANT),
 ]
