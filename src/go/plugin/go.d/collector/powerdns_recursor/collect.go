@@ -5,60 +5,46 @@ package powerdns_recursor
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"strconv"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
-const urlPathLocalStatistics = "/api/v1/servers/localhost/statistics"
+var errNoStatistics = errors.New("the response has no PowerDNS Recursor statistics")
 
-func (c *Collector) readStatistics(ctx context.Context) (map[string]metrix.SampleValue, error) {
-	stats, err := c.scrapeStatistics(ctx)
+// requiredStatistics identify PowerDNS Recursor. The Authoritative Server and DNSdist serve their own statistics at the
+// same path, and neither has both of these.
+var requiredStatistics = []string{"over-capacity-drops", "tcp-questions"}
+
+// collectStatistics returns the value of every charted statistic by name. A statistic that PowerDNS Recursor did not
+// return, or returned without an integer value, stays NaN.
+func (c *Collector) collectStatistics(ctx context.Context) (map[string]metrix.SampleValue, error) {
+	items, err := c.fetchStatistics(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("fetch PowerDNS Recursor statistics: %w", err)
+		return nil, err
 	}
 
 	values := newStatisticValues()
-	for _, s := range stats {
-		if _, ok := values[s.Name]; !ok || s.Type != "StatisticItem" {
+	for _, item := range items {
+		if _, charted := values[item.Name]; !charted || item.Type != itemTypeSingleValue {
 			continue
 		}
 
-		value, ok := s.Value.(string)
-		if !ok {
-			c.Debugf("ignoring non-string statistic %q", s.Name)
-			continue
-		}
-		v, err := strconv.ParseInt(value, 10, 64)
+		text, _ := item.Value.(string)
+		value, err := strconv.ParseInt(text, 10, 64)
 		if err != nil {
-			c.Debugf("ignoring non-integer statistic %q", s.Name)
+			c.Debugf("statistic '%s' has no integer value: %v", item.Name, item.Value)
 			continue
 		}
-		values[s.Name] = float64(v)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+		values[item.Name] = metrix.SampleValue(value)
 	}
 
-	// Authoritative Server exposes the same endpoint. Both Recursor markers must be valid, even if zero.
-	if math.IsNaN(values["over-capacity-drops"]) || math.IsNaN(values["tcp-questions"]) {
-		return nil, errors.New("returned metrics aren't PowerDNS Recursor metrics")
+	for _, name := range requiredStatistics {
+		if math.IsNaN(values[name]) {
+			return nil, dyncfg.NewPublicError(errNoStatistics.Error(), errNoStatistics)
+		}
 	}
 	return values, nil
-}
-
-func (c *Collector) scrapeStatistics(ctx context.Context) (statisticMetrics, error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathLocalStatistics)
-	if err != nil {
-		return nil, err
-	}
-
-	var stats statisticMetrics
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &stats); err != nil {
-		return nil, err
-	}
-	return stats, nil
 }

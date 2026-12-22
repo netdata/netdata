@@ -1,7 +1,7 @@
 version: v1
 context_namespace: powerdns_recursor
 
-# Keep the original chart IDs and display order.
+# Keep the existing chart IDs and default order.
 groups:
   - family: questions
     metrics:

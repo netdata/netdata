@@ -8,48 +8,54 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-// Only charted StatisticItems are part of the snapshot.
-var statisticFields = []metrix.MeasureFieldSpec{
-	{Name: "questions"},
-	{Name: "tcp-questions"},
-	{Name: "ipv6-questions"},
-	{Name: "all-outqueries"},
-	{Name: "tcp-outqueries"},
-	{Name: "ipv6-outqueries"},
-	{Name: "throttled-outqueries"},
-	{Name: "answers0-1"},
-	{Name: "answers1-10"},
-	{Name: "answers10-100"},
-	{Name: "answers100-1000"},
-	{Name: "answers-slow"},
-	{Name: "outgoing-timeouts"},
-	{Name: "outgoing4-timeouts"},
-	{Name: "outgoing6-timeouts"},
-	{Name: "over-capacity-drops"},
-	{Name: "query-pipe-full-drops"},
-	{Name: "too-old-drops"},
-	{Name: "truncated-drops"},
-	{Name: "empty-queries"},
-	{Name: "cache-hits"},
-	{Name: "cache-misses"},
-	{Name: "packetcache-hits"},
-	{Name: "packetcache-misses"},
-	{Name: "cache-entries"},
-	{Name: "packetcache-entries"},
-	{Name: "negcache-entries"},
+// chartedStatistics are the PowerDNS Recursor statistics that the charts show, by their names in the API
+// (https://doc.powerdns.com/recursor/metrics.html).
+var chartedStatistics = []string{
+	"questions",
+	"tcp-questions",
+	"ipv6-questions",
+	"all-outqueries",
+	"tcp-outqueries",
+	"ipv6-outqueries",
+	"throttled-outqueries",
+	"answers0-1",
+	"answers1-10",
+	"answers10-100",
+	"answers100-1000",
+	"answers-slow",
+	"outgoing-timeouts",
+	"outgoing4-timeouts",
+	"outgoing6-timeouts",
+	"over-capacity-drops",
+	"query-pipe-full-drops",
+	"too-old-drops",
+	"truncated-drops",
+	"empty-queries",
+	"cache-hits",
+	"cache-misses",
+	"packetcache-hits",
+	"packetcache-misses",
+	"cache-entries",
+	"packetcache-entries",
+	"negcache-entries",
 }
 
-// Snapshot gauge fields support gaps even on the first poll. The template marks
-// cumulative statistics as incremental so the Agent still computes their rates.
-func newStatistics(store metrix.CollectorStore) metrix.SnapshotMeasureSetGauge {
-	meter := store.Write().SnapshotMeter("")
-	return meter.MeasureSetGauge("statistics", metrix.WithMeasureSetFields(statisticFields...))
+// newStatisticsMetric returns a measure set of gauges with a field per charted statistic. Unlike counters, they can
+// carry a gap for a statistic that PowerDNS Recursor did not return, also on the first poll. The template turns the
+// cumulative statistics into rates (incremental algorithm).
+func newStatisticsMetric(store metrix.CollectorStore) metrix.SnapshotMeasureSetGauge {
+	fields := make([]metrix.MeasureFieldSpec, len(chartedStatistics))
+	for i, name := range chartedStatistics {
+		fields[i].Name = name
+	}
+	return store.Write().SnapshotMeter("").MeasureSetGauge("statistics", metrix.WithMeasureSetFields(fields...))
 }
 
+// newStatisticValues returns NaN, a gap, for every charted statistic.
 func newStatisticValues() map[string]metrix.SampleValue {
-	values := make(map[string]metrix.SampleValue, len(statisticFields))
-	for _, field := range statisticFields {
-		values[field.Name] = math.NaN()
+	values := make(map[string]metrix.SampleValue, len(chartedStatistics))
+	for _, name := range chartedStatistics {
+		values[name] = math.NaN()
 	}
 	return values
 }
