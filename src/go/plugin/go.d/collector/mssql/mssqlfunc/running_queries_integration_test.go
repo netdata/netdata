@@ -83,6 +83,56 @@ func TestIntegration_RunningQueries(t *testing.T) {
 		assert.Less(t, rows.position("middle"), rows.position("leaf"))
 	})
 
+	t.Run("the waiter starts another request between reads", func(t *testing.T) {
+		root, waiter := lab.open(t, "root"), lab.open(t, "waiter")
+		root.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 1")
+		waiter.start("UPDATE dbo.t SET v = 2 WHERE id = 1")
+		lab.waitBlocked(t, waiter)
+
+		rows := lab.callBefore(t, querySessionRequests, func() {
+			root.exec("ROLLBACK")
+			lab.eventually(t, "SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE session_id = @id AND status = 'sleeping'", waiter)
+			waiter.start("WAITFOR DELAY '00:01:00'")
+			lab.waitForDelay(t, waiter)
+		})
+		require.Contains(t, rows.byApp, "waiter")
+		assert.Equal(t, "WAITFOR", rows.byApp["waiter"]["Wait Type"])
+		assert.Nil(t, rows.byApp["waiter"]["Blocked By"])
+		assert.NotContains(t, rows.byApp, "root")
+	})
+
+	t.Run("a blocker starts work after the request read", func(t *testing.T) {
+		root, waiter := lab.open(t, "root"), lab.open(t, "waiter")
+		root.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 1")
+		waiter.start("UPDATE dbo.t SET v = 2 WHERE id = 1")
+		lab.waitBlocked(t, waiter)
+
+		rows := lab.callBefore(t, querySessionInfo, func() {
+			root.start("SELECT 1 AS earlier_statement; WAITFOR DELAY '00:01:00'")
+			lab.waitForDelay(t, root)
+		})
+		row := rows.byApp["root"]
+		require.NotNil(t, row)
+		assert.Equal(t, "running", row["Status"])
+		assert.Equal(t, 1, row["Blocked Sessions"])
+		assert.NotNil(t, row["Request Start"])
+		assert.Nil(t, row["Query"])
+		assert.Nil(t, row["CPU Time"])
+	})
+
+	t.Run("a sleeping session runs another batch before the text lookup", func(t *testing.T) {
+		root := lab.open(t, "root")
+		root.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 1")
+		rows := lab.callBefore(t, querySessionConnections, func() {
+			root.exec("WAITFOR DELAY '00:00:00.050'; SELECT 2 AS later_statement")
+		})
+		row := rows.byApp["root"]
+		require.NotNil(t, row)
+		assert.Equal(t, "sleeping", row["Status"])
+		assert.NotEmpty(t, row["Client Address"])
+		assert.Nil(t, row["Query"])
+	})
+
 	t.Run("idle session that blocks nobody", func(t *testing.T) {
 		inTran, idle := lab.open(t, "in-transaction"), lab.open(t, "only-idle")
 		inTran.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 1")
@@ -454,6 +504,12 @@ func (l *sessionLab) waitBlocked(t *testing.T, session *labSession) {
 WHERE session_id = @id AND blocking_session_id <> session_id AND wait_type LIKE 'LCK%'`, session)
 }
 
+func (l *sessionLab) waitForDelay(t *testing.T, session *labSession) {
+	t.Helper()
+	l.eventually(t, `SELECT COUNT(*) FROM sys.dm_exec_requests
+WHERE session_id = @id AND wait_type = 'WAITFOR'`, session)
+}
+
 type labSession struct {
 	t    *testing.T
 	ctx  context.Context
@@ -564,6 +620,30 @@ func (l *sessionLab) call(t *testing.T, sort string) *labRows {
 	t.Helper()
 	response := l.callAs(t, l.admin, sort)
 	require.Equal(t, 200, response.Status, response.Message)
+	return newLabRows(t, response)
+}
+
+// Pause the real reader once at a statement boundary while another connection changes state.
+type beforeRead struct {
+	Queryer
+	statement string
+	run       func()
+}
+
+func (b *beforeRead) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if query == b.statement && b.run != nil {
+		b.run()
+		b.run = nil
+	}
+	return b.Queryer.QueryContext(ctx, query, args...)
+}
+
+func (l *sessionLab) callBefore(t *testing.T, statement string, run func()) *labRows {
+	t.Helper()
+	db := &beforeRead{Queryer: l.admin, statement: statement, run: run}
+	response := l.callAs(t, db, "")
+	require.Equal(t, 200, response.Status, response.Message)
+	require.Nil(t, db.run, "reader did not reach the expected statement")
 	return newLabRows(t, response)
 }
 

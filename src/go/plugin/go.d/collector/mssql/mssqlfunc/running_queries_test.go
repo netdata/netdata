@@ -76,7 +76,7 @@ func TestRunningQueries_MetadataDocumentsFunction(t *testing.T) {
 		PublicName: funcapi.FunctionName("mssql", config),
 		Parameters: config.RequiredParams,
 		Columns:    columns,
-	}}, false))
+	}}, true))
 }
 
 func TestRunningQueries_Response(t *testing.T) {
@@ -112,7 +112,7 @@ func TestRunningQueries_Response(t *testing.T) {
 				databaseID: 8,
 			}.values(),
 		},
-		transactions: [][]driver.Value{{57, localAgo(6 * time.Second)}, {60, localAgo(10 * time.Second)}},
+		transactions: [][]driver.Value{{57, localAgo(6 * time.Second), localAgo(time.Hour)}, {60, localAgo(10 * time.Second), localAgo(time.Hour)}},
 		sessions: [][]driver.Value{
 			fixtureSession(57, true, "shop", 2),
 			fixtureSession(58, true, "backup", 0),
@@ -120,10 +120,10 @@ func TestRunningQueries_Response(t *testing.T) {
 		},
 	}.expect(mock)
 	mock.ExpectQuery("sys.databases").WillReturnRows(rowsOf(2, [][]driver.Value{{7, "orders"}}))
-	mock.ExpectQuery("dm_exec_connections").WillReturnRows(rowsOf(3, [][]driver.Value{
-		{57, "192.0.2.1", []byte{9}},
-		{60, "192.0.2.2", []byte{3, 1}},
-		{60, "192.0.2.9", []byte{4, 1}},
+	mock.ExpectQuery("dm_exec_connections").WillReturnRows(rowsOf(6, [][]driver.Value{
+		{57, "192.0.2.1", []byte{9}, localAgo(time.Hour), fixtureLastStart("sleeping"), localAgo(time.Minute)},
+		{60, "192.0.2.2", []byte{3, 1}, localAgo(time.Hour), fixtureLastStart("sleeping"), localAgo(time.Minute)},
+		{60, "192.0.2.9", []byte{4, 1}, localAgo(time.Hour), fixtureLastStart("sleeping"), localAgo(time.Minute)},
 	}))
 	mock.ExpectQuery("dm_exec_sql_text").WillReturnRows(rowsOf(3, [][]driver.Value{
 		{0, false, "SELECT 1"},
@@ -183,6 +183,7 @@ func TestRunningQueries_Sort(t *testing.T) {
 	request := func(id, blockedSessions int, duration, wait, cpu time.Duration, reads int64) *sessionRow {
 		row := &sessionRow{
 			sessionID:       id,
+			session:         &sessionInfo{},
 			duration:        duration,
 			hasDuration:     true,
 			cpuTime:         cpu,
@@ -260,15 +261,15 @@ func TestRunningQueries_RowLimit(t *testing.T) {
 		requestRows = append(requestRows, request.values())
 		sessions = append(sessions, fixtureSession(firstID+i, true, "app", 0))
 	}
-	mock.ExpectQuery("dm_os_waiting_tasks").WillReturnRows(rowsOf(6, nil))
-	mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(21, requestRows))
-	mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(2, nil))
+	mock.ExpectQuery("dm_os_waiting_tasks").WillReturnRows(rowsOf(10, nil))
+	mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(25, requestRows))
+	mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(3, nil))
 	for batch := range slices.Chunk(sessions, sessionIDBatch) {
 		mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(13, batch))
 	}
 	mock.ExpectQuery("sys.databases").WillReturnRows(rowsOf(2, nil))
 	for range runningQueriesLimit / sessionIDBatch {
-		mock.ExpectQuery("dm_exec_connections").WillReturnRows(rowsOf(3, nil))
+		mock.ExpectQuery("dm_exec_connections").WillReturnRows(rowsOf(6, nil))
 	}
 
 	response := callRunningQueries(t.Context(), &testDeps{
@@ -356,14 +357,14 @@ func TestRunningQueries_Errors(t *testing.T) {
 				Timeout: confopt.Duration(10 * time.Millisecond),
 			},
 			prepare: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery("dm_os_waiting_tasks").WillDelayFor(5 * time.Second).WillReturnRows(rowsOf(6, nil))
+				m.ExpectQuery("dm_os_waiting_tasks").WillDelayFor(5 * time.Second).WillReturnRows(rowsOf(10, nil))
 			},
 			status:  504,
 			message: "running_queries query timed out: the Function timeout is 10ms (functions.running_queries.timeout)",
 		},
 		"other error": {
 			prepare: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery("dm_os_waiting_tasks").WillReturnRows(rowsOf(6, nil))
+				m.ExpectQuery("dm_os_waiting_tasks").WillReturnRows(rowsOf(10, nil))
 				m.ExpectQuery("dm_exec_requests").WillReturnError(errors.New("connection reset"))
 			},
 			status:  500,
@@ -401,4 +402,104 @@ func TestRunningQueries_Errors(t *testing.T) {
 		assert.Equal(t, 503, response.Status)
 		assert.Equal(t, "running-queries function has been disabled in configuration", response.Message)
 	})
+}
+
+// A waiter can finish between DMV reads and its session can immediately submit another request 0.
+func TestRunningQueries_StaleWait(t *testing.T) {
+	const age = 10 * time.Millisecond
+	tests := map[string]struct {
+		started          time.Duration
+		request          int
+		connection, task byte
+	}{
+		"earlier request":                              {9 * time.Second, 0, 1, 2},
+		"different request on the same connection":     {age, 1, 1, 2},
+		"connection changed in the same datetime tick": {age, 0, 3, 2},
+		"task changed in the same datetime tick":       {age, 0, 1, 3},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			req := fixtureRequest{
+				id: 57, status: "running", command: "SELECT", started: age,
+				connection: []byte{1}, task: []byte{2},
+			}
+			sessionFixture{
+				waits: [][]driver.Value{{
+					57, test.request, 60, "LCK_M_X", 8000, "lock", localAgo(test.started),
+					[]byte{test.connection}, []byte{test.task}, localAgo(time.Hour),
+				}},
+				requests: [][]driver.Value{req.values()},
+				sessions: [][]driver.Value{
+					fixtureSessionStatus(57, true, "running", "worker", 0),
+					fixtureSession(60, true, "previous holder", 0),
+				},
+			}.expect(mock)
+			mock.ExpectQuery("sys.databases").WillReturnRows(rowsOf(2, nil))
+			mock.ExpectQuery("dm_exec_connections").WillReturnRows(rowsOf(6, nil))
+
+			response := callRunningQueries(t.Context(), &testDeps{db: db}, RunningQueriesConfig{}, "")
+			require.Equal(t, 200, response.Status, response.Message)
+			require.NoError(t, mock.ExpectationsWereMet())
+			data := response.Data.([][]any)
+			require.Len(t, data, 1)
+			for _, name := range []string{"Blocked By", "Wait Type", "Wait Time", "Parent"} {
+				assert.Nil(t, data[0][response.Columns[name].(map[string]any)["index"].(int)], name)
+			}
+		})
+	}
+}
+
+func TestRunningQueries_ReassignedSession(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	replacement := fixtureSession(57, true, "replacement", 0)
+	replacement[6] = localAgo(-5 * time.Millisecond)
+	replacement[12] = serverNow.Add(10 * time.Millisecond)
+	sessionFixture{
+		requests: [][]driver.Value{fixtureRequest{id: 57, status: "running", command: "SELECT", started: 8 * time.Second}.values()},
+		sessions: [][]driver.Value{replacement},
+	}.expect(mock)
+	response := callRunningQueries(t.Context(), &testDeps{db: db}, RunningQueriesConfig{}, "")
+	require.Equal(t, 200, response.Status, response.Message)
+	require.NoError(t, mock.ExpectationsWereMet())
+	assert.Empty(t, response.Data)
+}
+
+func TestRunningQueries_BlockerResumed(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	blocker := fixtureSessionStatus(63, true, "running", "holder", 1)
+	blocker[7] = localAgo(-5 * time.Millisecond)
+	blocker[12] = serverNow.Add(10 * time.Millisecond)
+	sessionFixture{
+		requests: [][]driver.Value{
+			fixtureRequest{
+				id: 57, status: "suspended", command: "UPDATE", started: time.Second,
+				waitType: "LCK_M_X", waitMs: 950, blockedBy: 63,
+			}.values(),
+		},
+		transactions: [][]driver.Value{{63, localAgo(time.Minute), localAgo(time.Hour)}},
+		sessions:     [][]driver.Value{fixtureSessionStatus(57, true, "running", "worker", 0), blocker},
+	}.expect(mock)
+	mock.ExpectQuery("sys.databases").WillReturnRows(rowsOf(2, nil))
+	mock.ExpectQuery("dm_exec_connections").WillReturnRows(rowsOf(6, [][]driver.Value{
+		{63, "192.0.2.1", []byte{2, 1}, localAgo(time.Hour), blocker[7], blocker[8]},
+	}))
+	response := callRunningQueries(t.Context(), &testDeps{db: db}, RunningQueriesConfig{}, "")
+	require.Equal(t, 200, response.Status, response.Message)
+	require.NoError(t, mock.ExpectationsWereMet())
+	data := response.Data.([][]any)
+	require.Len(t, data, 2)
+	cell := func(name string) any { return data[0][response.Columns[name].(map[string]any)["index"].(int)] }
+	assert.Equal(t, 63, cell("Session"))
+	assert.Equal(t, "running", cell("Status"))
+	assert.Nil(t, cell("Query"))
+	assert.Equal(t, int64(5), cell("Duration"))
+	assert.Equal(t, serverNow.Add(5*time.Millisecond).UnixMilli(), cell("Request Start"))
+	assert.Nil(t, cell("CPU Time"))
 }

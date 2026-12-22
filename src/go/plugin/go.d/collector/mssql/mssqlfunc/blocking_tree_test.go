@@ -3,11 +3,15 @@
 package mssqlfunc
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // blockedRow is the row of a request that waits for the listed sessions, the first one being its parent.
@@ -26,8 +30,9 @@ func blockedRow(sessionID, requestID int, blockers ...int) *sessionRow {
 
 func idleRow(sessionID int) *sessionRow {
 	return &sessionRow{
-		sessionID: sessionID,
-		idle:      true,
+		sessionID:   sessionID,
+		sessionOnly: true,
+		session:     &sessionInfo{status: "sleeping"},
 	}
 }
 
@@ -131,6 +136,15 @@ func TestLinkBlockingTree(t *testing.T) {
 				"60":   {"", 2},
 			},
 		},
+		"another request of the same session appears below it": {
+			rows: []*sessionRow{blockedRow(51, 0, 60), blockedRow(51, 1, 52), blockedRow(52, 0, 51), idleRow(60)},
+			want: map[string]node{
+				"51:0": {"60", 1},
+				"51:1": {"52:0", 0},
+				"52:0": {"51:0", 1},
+				"60":   {"", 2},
+			},
+		},
 		"requests of one session count once": {
 			rows: []*sessionRow{blockedRow(51, 0, 60), blockedRow(51, 1, 60), idleRow(60)},
 			want: map[string]node{
@@ -143,7 +157,8 @@ func TestLinkBlockingTree(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			linkBlockingTree(test.rows)
+			_, err := linkBlockingTree(t.Context(), test.rows)
+			require.NoError(t, err)
 			got := make(map[string]node)
 			for _, row := range test.rows {
 				n := node{
@@ -213,6 +228,21 @@ func TestBlockingTree_LimitRows(t *testing.T) {
 			limit: 3,
 			want:  "51:0 52:0 60",
 		},
+		"row and blockers fit the full limit but not the remaining space": {
+			rows: []*sessionRow{
+				idleRow(51), idleRow(52), blockedRow(53, 0, 55, 56), idleRow(54), idleRow(55), idleRow(56),
+			},
+			limit: 4,
+			want:  "51 52 54 55",
+		},
+		"an earlier fallback hid additional blockers of a kept parent": {
+			rows: []*sessionRow{
+				blockedRow(51, 0, 52, 55, 56, 57), idleRow(52), blockedRow(53, 0, 51, 55, 56),
+				idleRow(54), idleRow(55), idleRow(56), idleRow(57),
+			},
+			limit: 4,
+			want:  "51:0 52 53:0 54",
+		},
 		"a cycle is kept whole": {
 			rows:  []*sessionRow{blockedRow(51, 0, 52), blockedRow(70, 0), blockedRow(52, 0, 51)},
 			limit: 2,
@@ -224,12 +254,14 @@ func TestBlockingTree_LimitRows(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ordered := slices.Clone(test.rows)
 			slices.SortFunc(ordered, compareSessionRows)
-			tree := linkBlockingTree(ordered)
+			tree, err := linkBlockingTree(t.Context(), ordered)
+			require.NoError(t, err)
 			counts := make(map[*sessionRow]int)
 			for _, row := range test.rows {
 				counts[row] = row.blockedSessions
 			}
-			got := tree.limitRows(test.rows, test.limit)
+			got, err := tree.limitRows(t.Context(), test.rows, test.limit)
+			require.NoError(t, err)
 			assert.Equal(t, test.want, rowIDs(got))
 			for _, row := range got {
 				assert.Equal(
@@ -239,6 +271,44 @@ func TestBlockingTree_LimitRows(t *testing.T) {
 					"the limit must not change the count of %s",
 					runningQueryRowID(row),
 				)
+			}
+		})
+	}
+}
+
+func TestBlockingTree_Canceled(t *testing.T) {
+	rows := []*sessionRow{blockedRow(51, 0, 52), idleRow(52)}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := linkBlockingTree(ctx, rows)
+	require.ErrorIs(t, err, context.Canceled)
+
+	tree, err := linkBlockingTree(t.Context(), rows)
+	require.NoError(t, err)
+	for _, limit := range []int{1, 2} {
+		_, err := tree.limitRows(ctx, rows, limit)
+		require.ErrorIs(t, err, context.Canceled)
+	}
+}
+
+func BenchmarkBlockingTree_DeepChain(b *testing.B) {
+	for _, n := range []int{500, 1000, 2000, 4000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			for b.Loop() {
+				rows := make([]*sessionRow, n)
+				rows[0] = idleRow(51)
+				for i := 1; i < n; i++ {
+					rows[i] = blockedRow(51+i, 0, 50+i)
+					rows[i].wait = sessionWait{waitType: "LCK_M_X", time: time.Duration(i) * time.Second}
+				}
+				tree, err := linkBlockingTree(b.Context(), rows)
+				if err != nil {
+					b.Fatal(err)
+				}
+				sortRunningQueries(rows, runningQueriesSortColumn("waitTime"))
+				if _, err := tree.limitRows(b.Context(), rows, runningQueriesLimit); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}

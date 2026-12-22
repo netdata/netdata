@@ -95,12 +95,12 @@ modules:
             - The redo rate of an availability database is SQL Server's average over the time it has spent redoing since
               startup, not the rate right now.
             - `top-queries` returns at most `functions.top_queries.limit` query patterns (500) from the last
-              `functions.top_queries.time_window_days` days (7), with query text cut at 4096 characters. `error-info`
+              `functions.top_queries.time_window_days` days (7), with query text cut at 4096 UTF-8 bytes. `error-info`
               returns at most the same number of rows. `deadlock-info` returns only the most recent deadlock.
             - `query-history` shows totals per query, not single executions, and only what Query Store recorded and still
               keeps (30 days by default). It returns at most `functions.query_history.limit` queries (500).
-            - `running-queries` returns at most 500 rows. The sessions that block a listed one are among them, unless more
-              than 500 sessions block it.
+            - `running-queries` returns at most 500 rows, including blockers. When a row and all its blockers exceed
+              that limit, only its parent chain is required to fit.
         performance_impact:
           description: |
             Negligible on the Agent host. On the monitored instance, each collection runs about 20 to 30 lightweight
@@ -770,9 +770,16 @@ modules:
 
             The plan cache has no standard deviation, memory, log or tempdb columns, and leaves the join and sort columns
             empty. Columns also follow the SQL Server version. System databases are left out, and query text is cut at 4096
-            characters. Query Store is not read from databases that are offline, held in single-user mode, or on an Always
-            On secondary that the login cannot read.
+            UTF-8 bytes. Query Store skips databases that are offline, held in single-user mode, or on an Always On
+            secondary that the login cannot read.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the SQL Server collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
               description: The column that ranks the queries; the highest are returned, up to `functions.top_queries.limit`. The choices follow the statistics source and the SQL Server version.
@@ -796,7 +803,7 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "Text of the query, cut at 4096 characters. It can contain literal values."
+                description: "Text of the query, cut at 4096 UTF-8 bytes. It can contain literal values."
               - name: Database
                 type: string
                 unit: ""
@@ -1166,8 +1173,15 @@ modules:
               finished both before and after it is listed, because Query Store does not tell whether it also did in between.
             - Single executions, their parameter values and the user who ran them are not recorded.
 
-            System databases are left out, and query text is cut at 4096 characters. Columns follow the SQL Server version.
+            System databases are left out, and query text is cut at 4096 UTF-8 bytes. Columns follow the SQL Server version.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the SQL Server collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
               description: The column that ranks the queries; the highest are returned, up to `functions.query_history.limit`. The choices follow the SQL Server version.
@@ -1200,7 +1214,7 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "Text of the query, cut at 4096 characters. It can contain literal values."
+                description: "Text of the query, cut at 4096 UTF-8 bytes. It can contain literal values."
               - name: Database
                 type: string
                 unit: ""
@@ -1535,12 +1549,23 @@ modules:
               `Blocked Sessions` counts it only there, so the others can show 0.
             - Sessions are nested in the default order only. Every other order is a flat list, where `Blocked By` still
               names the blockers.
-            - A session can appear without its blocker when the blocking ends while the server is being read.
+            - The Function reads several system views in sequence. A blocker can disappear between reads. If it starts
+              a request after the request list was read, its status and last request start are shown, but its query and
+              request counters are empty. If an idle session runs another batch during the lookup, its text is omitted.
+            - Query text is limited to 4096 UTF-8 bytes, including the trailing `...` when shortened.
             - The Function leaves out its own session. Netdata's metric queries can be listed while they run.
 
-            It returns at most 500 rows. The sessions that block a listed one are among them, unless more than 500 sessions
-            block it. For queries that have finished, see [Query History](#query-history).
+            The 500-row limit includes each row and its direct and indirect blockers. If that group exceeds 500 rows,
+            only the chain of parents needs to fit. A row is skipped if its group does not fit in the remaining space.
+            For queries that have finished, see [Query History](#query-history).
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the SQL Server collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
               description: The order of the rows, highest first. Rows with equal values come longest first.
@@ -1560,7 +1585,7 @@ modules:
                 - id: logicalReads
                   name: Most logical reads
           returns:
-            description: One row per running request, or per session when it is idle. Empty when nothing runs.
+            description: One row per sampled request, or one per listed session with no sampled request.
             columns:
               - name: Session
                 type: integer
@@ -1593,7 +1618,7 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "The statement that runs now, cut at 4096 characters. For an idle session, the last text it ran, which may not be the statement that took the lock. For a request without text, its command. The text of a procedure is not available while the procedure is being changed."
+                description: "The statement that runs now, cut at 4096 UTF-8 bytes. For an idle session, the last text it ran, which may not be the statement that took the lock. For a request without text, its command. The text of a procedure is not available while the procedure is being changed."
               - name: Database
                 type: string
                 unit: ""
@@ -1622,7 +1647,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Session and request ID, or only the session ID for an idle session."
+                description: "Session and request ID, or only the session ID when no request was sampled."
               - name: Parent
                 type: string
                 unit: ""
@@ -1657,7 +1682,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Transaction isolation level of the request or the idle session."
+                description: "Transaction isolation level of the request or session."
               - name: Transaction Start
                 type: timestamp
                 unit: ""
@@ -1667,7 +1692,7 @@ modules:
                 type: timestamp
                 unit: ""
                 visibility: hidden
-                description: "When the request started."
+                description: "When the request started. For a blocker that resumed between reads, the last request start reported by the session."
               - name: Login Time
                 type: timestamp
                 unit: ""
@@ -1684,9 +1709,17 @@ modules:
                 visibility: hidden
                 description: "Hash that queries with the same logic share. Top Queries and Query History show it too."
           performance: |
-            A few small reads of in-memory system views per request, on a connection of its own: usually a few milliseconds in total, and tens of milliseconds when hundreds of sessions run queries or hold transactions. Idle connections add almost nothing. Limited by `functions.running_queries.timeout`.
+            A few small reads of in-memory system views per request, on a connection of its own: usually a few milliseconds in total, and tens of milliseconds when hundreds of sessions run queries or hold transactions. Idle connections add no rows or text lookups unless they block another session or hold a transaction. Limited by `functions.running_queries.timeout`.
           security: |
             Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. Restrict access to authorized people, or turn the Function off with `functions.running_queries.disabled`.
+          prerequisites:
+            list:
+              - title: Check the connection settings for an Always On secondary
+                description: |
+                  If an Always On secondary accepts only read-intent connections, set both `database` and
+                  `applicationintent=ReadOnly` in the DSN. Choose a readable database on the replica you monitor.
+                  Without read intent, [SQL Server can limit request visibility](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-requests-transact-sql#permissions)
+                  even with the server grant.
           availability: |
             Needs SQL Server 2012 or later, or Azure SQL Managed Instance, and no more than the grants of the monitoring login. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned off, and HTTP 504 when the server does not answer within `functions.running_queries.timeout`, for example because blocked requests use all its worker threads.
           require_cloud: true
@@ -1699,8 +1732,15 @@ modules:
 
             It reads the `system_health` Extended Events session, which SQL Server runs by default. Only the latest
             deadlock is shown, and old ones disappear as the session's files roll over. Query text and wait resources are
-            cut at 4096 characters.
-          parameters: []
+            cut at 4096 UTF-8 bytes.
+          parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the SQL Server collection job.
+              required: false
+              default: First available job
+              options: []
           returns:
             description: One row per process in the latest deadlock. Empty when no deadlock is on record.
             columns:
@@ -1736,7 +1776,7 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "Text of the query the process ran, cut at 4096 characters."
+                description: "Text of the query the process ran, cut at 4096 UTF-8 bytes."
               - name: Lock Mode
                 type: string
                 unit: ""
@@ -1769,7 +1809,14 @@ modules:
             It reads an Extended Events session that an administrator creates once, as described in the prerequisites.
             Until then it falls back to the built-in `system_health` session, which records only some errors. The `Source`
             column shows which session answered.
-          parameters: []
+          parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the SQL Server collection job.
+              required: false
+              default: First available job
+              options: []
           returns:
             description: One row per error event, newest first, up to `functions.top_queries.limit` rows.
             columns:

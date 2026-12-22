@@ -2,79 +2,138 @@
 
 package mssqlfunc
 
+import (
+	"context"
+	"maps"
+)
+
 // blockingTree resolves the sessions that rows wait for to the rows of those sessions.
 type blockingTree struct {
-	bySession map[int]*sessionRow
+	bySession map[int]*blockingNode
 }
 
-// linkBlockingTree sets the parent of every row and counts the sessions below it. rows are
-// ordered by session and request.
-func linkBlockingTree(rows []*sessionRow) blockingTree {
-	tree := blockingTree{
-		bySession: make(map[int]*sessionRow),
-	}
-	for _, row := range rows {
+type blockingNode struct {
+	row      *sessionRow
+	parent   *blockingNode
+	pending  int // children still to count, -1 once this node is counted
+	sessions map[int]struct{}
+}
+
+// linkBlockingTree sets parents and counts distinct sessions below each row. Rows are in
+// session and request order, which also decides which row becomes the root of a cycle.
+func linkBlockingTree(ctx context.Context, rows []*sessionRow) (blockingTree, error) {
+	tree := blockingTree{bySession: make(map[int]*blockingNode, len(rows))}
+	nodes := make([]blockingNode, len(rows))
+	for i, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return blockingTree{}, err
+		}
+		nodes[i].row = row
 		// Of several requests of one session, the one that waits itself continues the chain.
 		current := tree.bySession[row.sessionID]
-		if current == nil || (current.parentSessionID() == 0 && row.parentSessionID() != 0) {
-			tree.bySession[row.sessionID] = row
+		if current == nil || (current.row.parentSessionID() == 0 && row.parentSessionID() != 0) {
+			tree.bySession[row.sessionID] = &nodes[i]
 		}
 	}
-	for _, row := range rows {
-		row.parent = tree.bySession[row.parentSessionID()]
+	for i, row := range rows {
+		if parent := tree.bySession[row.parentSessionID()]; parent != nil {
+			row.parent = parent.row
+			nodes[i].parent = parent
+			parent.pending++
+		}
 	}
-	for _, row := range rows {
-		cutCycle(row)
+	for i := range nodes {
+		if err := countFromLeaf(ctx, &nodes[i]); err != nil {
+			return blockingTree{}, err
+		}
 	}
-
-	// The rows of a session follow each other, so the last session that an ancestor counted
-	// tells whether another request of this one is already in its count.
-	counted := make(map[*sessionRow]int)
-	for _, row := range rows {
-		for ancestor := row.parent; ancestor != nil; ancestor = ancestor.parent {
-			if ancestor.sessionID != row.sessionID && counted[ancestor] != row.sessionID {
-				counted[ancestor] = row.sessionID
-				ancestor.blockedSessions++
+	// Only cycles remain. Cutting one edge creates a leaf. Finish that cycle now
+	// so no other member is made a root.
+	for i := range nodes {
+		node := &nodes[i]
+		if node.pending > 0 {
+			parent := node.parent
+			node.parent, node.row.parent = nil, nil
+			parent.pending--
+			if err := countFromLeaf(ctx, parent); err != nil {
+				return blockingTree{}, err
 			}
 		}
 	}
-	return tree
+	return tree, ctx.Err()
 }
 
-// cutCycle makes row a root when following the parents leads back to it. Sessions block each
-// other in a circle until SQL Server ends a deadlock, and a circle has no root to draw.
-func cutCycle(row *sessionRow) {
-	seen := make(map[*sessionRow]bool)
-	for ancestor := row.parent; ancestor != nil && !seen[ancestor]; ancestor = ancestor.parent {
-		if ancestor == row {
-			row.parent = nil
-			return
+// Count each row once, as soon as its last child is counted. Move the smaller set
+// into the larger one so a long chain passes a single set up to its root.
+func countFromLeaf(ctx context.Context, node *blockingNode) error {
+	for node != nil && node.pending == 0 {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		seen[ancestor] = true
+		node.pending = -1
+		id := node.row.sessionID
+		// Another request of the same session may be further down the tree.
+		node.row.blockedSessions = len(node.sessions)
+		if _, own := node.sessions[id]; own {
+			node.row.blockedSessions--
+		}
+		parent := node.parent
+		if parent != nil {
+			if len(parent.sessions) < len(node.sessions) {
+				parent.sessions, node.sessions = node.sessions, parent.sessions
+			}
+			if parent.sessions == nil {
+				parent.sessions = make(map[int]struct{})
+			}
+			maps.Copy(parent.sessions, node.sessions)
+			parent.sessions[id] = struct{}{}
+			parent.pending--
+		}
+		node.sessions = nil
+		node = parent
 	}
+	return nil
 }
 
-// limitRows keeps the first rows that fit the limit. A row brings every session that blocks it,
-// directly or not. When those alone are more than the limit, it brings only the ones above it in
-// the tree, so that it is not missing itself.
-func (t blockingTree) limitRows(rows []*sessionRow, limit int) []*sessionRow {
+// limitRows keeps the first rows that fit together with their blockers, in the requested order.
+func (t blockingTree) limitRows(ctx context.Context, rows []*sessionRow, limit int) ([]*sessionRow, error) {
 	if len(rows) <= limit {
-		return rows
+		return rows, ctx.Err()
 	}
-	keep := make(map[*sessionRow]bool)
+	keep := make(map[*sessionRow]bool, limit)
+	seen := make(map[*sessionRow]bool, limit)
+	group := make([]*sessionRow, 0, limit+1)
 	for _, row := range rows {
-		if len(keep) == limit {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		remaining := limit - len(keep)
+		if remaining == 0 {
 			break
 		}
 		if keep[row] {
 			continue
 		}
-		group := t.withBlockers(row, keep)
-		if len(keep)+len(group) > limit && len(t.withBlockers(row, nil)) > limit {
-			group = withParents(row, keep)
+
+		// Even the fallback needs all parents. Reject overlong chains before
+		// searching the graph of additional blockers.
+		group = group[:0]
+		for p := row; p != nil && !keep[p] && len(group) <= remaining; p = p.parent {
+			group = append(group, p)
 		}
-		if len(keep)+len(group) > limit {
+		if len(group) > remaining {
 			continue
+		}
+		parents := group
+		group = t.withBlockers(ctx, parents, seen, keep, remaining)
+		if len(group) > remaining {
+			// Fall back to parents only if the row and all its blockers could
+			// never fit, even in an empty result. A kept parent may itself
+			// have been included without its additional blockers.
+			if len(keep) > 0 && len(t.withBlockers(ctx, parents, seen, nil, limit)) <= limit {
+				continue
+			}
+			group = parents
 		}
 		for _, member := range group {
 			keep[member] = true
@@ -87,33 +146,29 @@ func (t blockingTree) limitRows(rows []*sessionRow, limit int) []*sessionRow {
 			limited = append(limited, row)
 		}
 	}
-	return limited
+	return limited, ctx.Err()
 }
 
-// withBlockers returns row and its direct and indirect blockers, without those in keep.
-func (t blockingTree) withBlockers(row *sessionRow, keep map[*sessionRow]bool) []*sessionRow {
-	group := []*sessionRow{row}
-	seen := map[*sessionRow]bool{
-		row: true,
+// withBlockers extends group with missing blockers, stopping at the first row over budget.
+func (t blockingTree) withBlockers(
+	ctx context.Context, group []*sessionRow, seen, keep map[*sessionRow]bool, budget int,
+) []*sessionRow {
+	clear(seen)
+	for _, row := range group {
+		seen[row] = true
 	}
-	for i := 0; i < len(group); i++ {
+	for i := 0; i < len(group) && ctx.Err() == nil; i++ {
 		for _, blocker := range group[i].blockers {
 			next := t.bySession[blocker.sessionID]
-			if next == nil || seen[next] || keep[next] {
+			if next == nil || seen[next.row] || keep[next.row] {
 				continue
 			}
-			seen[next] = true
-			group = append(group, next)
+			seen[next.row] = true
+			group = append(group, next.row)
+			if len(group) > budget {
+				return group
+			}
 		}
-	}
-	return group
-}
-
-// withParents returns row and the rows above it, without those in keep.
-func withParents(row *sessionRow, keep map[*sessionRow]bool) []*sessionRow {
-	group := []*sessionRow{row}
-	for ancestor := row.parent; ancestor != nil && !keep[ancestor]; ancestor = ancestor.parent {
-		group = append(group, ancestor)
 	}
 	return group
 }

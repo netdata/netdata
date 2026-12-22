@@ -118,7 +118,7 @@ var runningQueriesColumns = slices.Concat(shown(
 		ColumnMeta: funcapi.ColumnMeta{
 			Name: "Query",
 			Tooltip: "The statement that runs now. For an idle session, the last text it ran, which may not be the " +
-				"statement that took the lock. The command, for a request without text.",
+				"statement that took the lock. The command for a request without text. Empty if a blocker resumed between reads.",
 			Type:      funcapi.FieldTypeString,
 			Transform: funcapi.FieldTransformSQL,
 			Sort:      funcapi.FieldSortAscending,
@@ -137,17 +137,17 @@ var runningQueriesColumns = slices.Concat(shown(
 	textColumn(
 		"Application",
 		"Application name from the connection string",
-		func(r *sessionRow) string { return r.application },
+		func(r *sessionRow) string { return r.session.application },
 	),
 	textColumn(
 		"Host",
 		"Name of the client computer, as the client reports it",
-		func(r *sessionRow) string { return r.host },
+		func(r *sessionRow) string { return r.session.host },
 	),
 	textColumn(
 		"Login",
 		"SQL Server login that the session runs as",
-		func(r *sessionRow) string { return r.login },
+		func(r *sessionRow) string { return r.session.login },
 	),
 	runningQueriesColumn{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -172,7 +172,7 @@ var runningQueriesColumns = slices.Concat(shown(
 	{
 		ColumnMeta: funcapi.ColumnMeta{
 			Name:      "Row ID",
-			Tooltip:   "Session and request ID, or only the session ID for an idle session",
+			Tooltip:   "Session and request ID, or only the session ID when no request was sampled",
 			Type:      funcapi.FieldTypeString,
 			Transform: funcapi.FieldTransformNone,
 			Sort:      funcapi.FieldSortAscending,
@@ -212,11 +212,11 @@ var runningQueriesColumns = slices.Concat(shown(
 	durationColumn(
 		"CPU Time",
 		"CPU time of the request so far",
-		func(r *sessionRow) (time.Duration, bool) { return r.cpuTime, !r.idle },
+		func(r *sessionRow) (time.Duration, bool) { return r.cpuTime, !r.sessionOnly },
 	).sortedBy(runningQueriesSort{
 		id:    "cpuTime",
 		label: "Most CPU time",
-		value: func(r *sessionRow) (int64, bool) { return int64(r.cpuTime), !r.idle },
+		value: func(r *sessionRow) (int64, bool) { return int64(r.cpuTime), !r.sessionOnly },
 	}),
 	countColumn(
 		"Logical Reads",
@@ -226,7 +226,7 @@ var runningQueriesColumns = slices.Concat(shown(
 	).sortedBy(runningQueriesSort{
 		id:    "logicalReads",
 		label: "Most logical reads",
-		value: func(r *sessionRow) (int64, bool) { return r.logicalReads, !r.idle },
+		value: func(r *sessionRow) (int64, bool) { return r.logicalReads, !r.sessionOnly },
 	}),
 	countColumn(
 		"Writes",
@@ -240,7 +240,7 @@ var runningQueriesColumns = slices.Concat(shown(
 	),
 	textColumn(
 		"Isolation Level",
-		"Transaction isolation level of the request or the idle session",
+		"Transaction isolation level of the request or session",
 		func(r *sessionRow) string { return isolationLevelName(r.isolationLevel) },
 	),
 	timeColumn(
@@ -250,13 +250,13 @@ var runningQueriesColumns = slices.Concat(shown(
 	),
 	timeColumn(
 		"Request Start",
-		"When the request started",
+		"When the request started. For a blocker that resumed between reads, the session’s last request start.",
 		func(r *sessionRow) time.Time { return r.requestStart },
 	),
 	timeColumn(
 		"Login Time",
 		"When the session logged in",
-		func(r *sessionRow) time.Time { return r.loginTime },
+		func(r *sessionRow) time.Time { return serverTime(r.session.loginTime, r.session.now) },
 	),
 	textColumn(
 		"Client Address",
@@ -363,10 +363,10 @@ func (c runningQueriesColumn) sortedBy(sort runningQueriesSort) runningQueriesCo
 	return c
 }
 
-// ofRequest leaves out a value that an idle session does not have.
+// ofRequest leaves out a value when no request was sampled.
 func ofRequest(value func(*sessionRow) any) func(*sessionRow) any {
 	return func(r *sessionRow) any {
-		if r.idle {
+		if r.sessionOnly {
 			return nil
 		}
 		return value(r)
@@ -382,7 +382,7 @@ func optional(s string) any {
 
 // runningQueryRowID identifies a row within one response.
 func runningQueryRowID(r *sessionRow) string {
-	if r.idle {
+	if r.sessionOnly {
 		return strconv.Itoa(r.sessionID)
 	}
 	return fmt.Sprintf("%d:%d", r.sessionID, r.requestID)
@@ -503,9 +503,15 @@ func (f *funcRunningQueries) readRows(
 	if err != nil {
 		return nil, err
 	}
-	tree := linkBlockingTree(rows)
+	tree, err := linkBlockingTree(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
 	sortRunningQueries(rows, sortCol)
-	rows = tree.limitRows(rows, runningQueriesLimit)
+	rows, err = tree.limitRows(ctx, rows, runningQueriesLimit)
+	if err != nil {
+		return nil, err
+	}
 	if err := reader.readDetails(ctx, rows); err != nil {
 		return nil, err
 	}
