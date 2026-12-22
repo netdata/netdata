@@ -326,8 +326,8 @@ of the repository.
   and `cursor_window_next` work on inclusive `[from, to]` anchors, one point per call, with no page envelope. The
   provider chooses how to serve a replay (keep pages pinned, use its cache, reacquire the selected storage within the
   anchors), and a failure it returns stays the query's error. Pinned by
-  `raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms` (`operators/tests/mod.rs`: a failed `window`
-  ends the query with the provider's message and aborts the output) and
+  `raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms` (`operators/tests/selector_groups.rs`: a failed
+  `window` ends the query with the provider's message and aborts the output) and
   `a_failed_replay_closes_only_its_reader_and_reports_the_error` (`eval/series/tests.rs`).
 - **Computed series** keep their completed values in a fixed-capacity accounted ring that releases from its lower
   bound (`eval/series/memory.rs`).

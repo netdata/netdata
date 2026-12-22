@@ -64,7 +64,7 @@ the engine work between two control checks. The rule is a latency bound and a co
 - **Provider polls do not count.** A provider can poll the control inside its cursor (the Agent's does through
   dbengine's read operation), but resident and computed data replay without a provider call, so the engine does
   not rely on it.
-- **Test.** The cancellation tests in `eval/execution/operators/tests/mod.rs` cancel at the moment a work unit is
+- **Test.** The tests in `eval/execution/operators/tests/cancellation.rs` cancel at the moment a work unit is
   charged (`test_storage::interrupt_after_units`) and bound the work charged after it by
   `CANCELLATION_OVERSHOOT_BOUND` (1,024 units).
 
