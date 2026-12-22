@@ -467,12 +467,7 @@ impl<'a> Step<'a> {
         control.check()?;
         account.work(1);
         let input = self.expected.expect("requested selection input");
-        let row = &self.plan.inputs[input];
-        if row.ordinal != sample.ordinal
-            || !label_sets::same(&row.labels, &sample.labels, control, account)?
-        {
-            return Ok(());
-        }
+        self.plan.inputs[input].debug_assert_own_sample(&sample);
         if matches!(self.stage, Stage::Emit) {
             if self.emitted.is_none() {
                 self.emitted = Some(sample);

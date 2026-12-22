@@ -146,7 +146,7 @@ reads a large share of query time; the budget removes most of them with the same
   `clock_budget_notices_expiry_within_the_budget_and_then_at_every_check` pin the budget;
   `deadline_expiring_before_a_cursor_open_is_noticed_at_the_open` and
   `deadline_expiring_in_a_row_is_noticed_at_its_stride` pin the unconditional sites;
-  `deadline_expiring_in_label_comparisons_is_noticed_within_the_clock_budget` expires a `quantile by` at seven points;
+  `deadline_expiring_in_an_aggregation_is_noticed_within_the_clock_budget` expires a `quantile by` at seven points;
   `deadline_clock_budget_keeps_figures_and_bounds_reads_per_check` bounds the budgeted reads of ten query shapes by
   one per 64 checks plus one per scope entry, and compares every reported figure with and without a deadline. Test
   builds simulate the expiry through `clock_reads::expire_after`.

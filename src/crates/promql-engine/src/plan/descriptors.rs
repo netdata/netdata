@@ -4,6 +4,7 @@ use crate::{
     base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
     model::label_hash,
     model::result::OwnedLabels,
+    plan::rules::EvaluatedSample,
     storage::{Control, Interrupted, LabelRef},
     support::heap_sort,
 };
@@ -34,6 +35,13 @@ impl Descriptor {
 
     pub(crate) fn available(&self) -> bool {
         self.kinds != Self::UNAVAILABLE
+    }
+
+    /// The sample that answers the request for this row borrows the row's own labels, so there is
+    /// nothing to compare in a release build.
+    pub(crate) fn debug_assert_own_sample(&self, sample: &EvaluatedSample<'_>) {
+        debug_assert_eq!(self.ordinal, sample.ordinal);
+        debug_assert!(std::ptr::eq(&self.labels, sample.labels.as_ref()));
     }
 }
 

@@ -509,7 +509,7 @@ fn deadline_clock_budget_keeps_figures_and_bounds_reads_per_check() {
 }
 
 #[test]
-fn deadline_expiring_in_label_comparisons_is_noticed_within_the_clock_budget() {
+fn deadline_expiring_in_an_aggregation_is_noticed_within_the_clock_budget() {
     use crate::storage::{CLOCK_CHECKS, clock_reads};
     let expression = b"quantile by (job) (0.5, counter_total)";
     let run = |expire: Option<u64>| {
@@ -535,7 +535,7 @@ fn deadline_expiring_in_label_comparisons_is_noticed_within_the_clock_budget() {
     };
     let (complete, _, failed) = run(None);
     assert_eq!(failed, None);
-    // Most checks of this shape are per-label comparisons that the budget governs.
+    // Most checks of this shape are per-sample checks that the budget governs.
     assert!(
         complete.budgeted > 10 * complete.unconditional,
         "{complete:?}"

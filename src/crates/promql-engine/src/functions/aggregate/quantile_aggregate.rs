@@ -6,7 +6,6 @@ use crate::{
     frontend::ast::{Expr, NodeId, ParsedExpression},
     functions::aggregate::FirstPresent,
     model::annotations::AnnotationKind,
-    model::label_sets,
     model::result::OwnedValue,
     model::sample_labels::SampleLabels,
     plan::descriptors::{Descriptor, GroupDescriptor, PreparedGroupKey},
@@ -267,12 +266,7 @@ impl<'a> Step<'a> {
         control.check()?;
         account.work(1);
         let input = self.expected.expect("requested quantile input");
-        let row = &self.plan.inputs[input];
-        if row.ordinal != sample.ordinal
-            || !label_sets::same(&row.labels, &sample.labels, control, account)?
-        {
-            return Ok(());
-        }
+        self.plan.inputs[input].debug_assert_own_sample(&sample);
         if matches!(self.pending, Pending::Empty) {
             self.pending_drop_name = sample.drop_name;
             self.pending = match sample.value {

@@ -845,3 +845,41 @@ fn nested_selection_reads_grow_below_the_known_cardinality_factor() {
         assert!(reads[1] < reads[0] * 6, "{operator}: {reads:?}");
     }
 }
+
+#[test]
+fn the_work_of_a_ranking_step_does_not_depend_on_the_labels() {
+    // The labels enter the plan once; each further step must cost the same for any label set.
+    for expression in [
+        "count(topk by (job) (2, counter_total))",
+        "count(bottomk by (job) (2, counter_total))",
+        "quantile by (job) (0.5, counter_total)",
+    ] {
+        let work_of_steps = |extra_labels: usize| {
+            let work = [10, 20].map(|steps| {
+                let mut provider = FixtureProvider::new(100, 1024, 12);
+                for series in &mut provider.series {
+                    series.labels.extend((0..extra_labels).map(|index| {
+                        let name = format!("label_{index:02}").into_bytes();
+                        (name, b"a value of some length".to_vec())
+                    }));
+                }
+                let engine = Engine::default();
+                let control = Control::default();
+                let query = engine
+                    .compile(expression.as_bytes(), options(false), &control)
+                    .unwrap();
+                let request = QueryRequest::Range {
+                    start_ms: 1_000,
+                    end_ms: steps * 1_000,
+                    step_ms: 1_000,
+                };
+                let (result, observed) = query.collect(&provider, request, &control).unwrap();
+                let points: usize = result.series.iter().map(|row| row.points.len()).sum();
+                assert!(points as i64 >= steps, "{expression}");
+                observed.work
+            });
+            work[1] - work[0]
+        };
+        assert_eq!(work_of_steps(0), work_of_steps(20), "{expression}");
+    }
+}
