@@ -8,6 +8,7 @@
 package pluginconfig
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path"
@@ -36,6 +37,7 @@ type envData struct {
 	varLibDir    string
 	cacheDir     string
 	stockDataDir string
+	logDir       string
 	watchPath    string
 	logLevel     string
 }
@@ -316,6 +318,7 @@ func readEnvFromOS(execDir string) envData {
 		varLibDir:    os.Getenv("NETDATA_LIB_DIR"),
 		cacheDir:     os.Getenv("NETDATA_CACHE_DIR"),
 		stockDataDir: os.Getenv("NETDATA_STOCK_DATA_DIR"),
+		logDir:       strings.TrimSpace(os.Getenv("NETDATA_LOG_DIR")),
 		logLevel:     os.Getenv("NETDATA_LOG_LEVEL"),
 	}
 	e.hostPrefix = handleDirOnWin(e.cygwinBase, safePathClean(e.hostPrefix), execDir)
@@ -366,6 +369,15 @@ func StateDir() string {
 		}
 	}
 	return buildinfo.DefaultVarLibDir
+}
+
+// LogDir returns the Netdata log directory: NETDATA_LOG_DIR when set, else the
+// build-time buildinfo.LogDir, else buildinfo.DefaultLogDir. It is never empty,
+// so callers join their own subpath to it.
+func LogDir() string {
+	dir := cmp.Or(env.logDir, strings.TrimSpace(buildinfo.LogDir), buildinfo.DefaultLogDir)
+	// Map before cleaning: on Windows, Clean turns the leading slash of a POSIX path into a backslash.
+	return filepath.Clean(handleDirOnWin(env.cygwinBase, dir, executable.Directory))
 }
 
 func readRegistryUniqueID(varLibDir string) string {

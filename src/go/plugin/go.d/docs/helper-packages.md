@@ -545,8 +545,9 @@ Do not open and seek log files manually unless the collector's source is not a n
 Use `src/go/plugin/go.d/pkg/eventjournal` for a collector that keeps its own event history as journal files and serves
 it through a logs Function, such as received SNMP traps.
 
-- Layout: one stream per owner under `<log dir>/<namespace>/<owner>`. The owner is normally a job; it can also be a
-  whole collector whose jobs share one stream. The owner MUST be a validated single path segment.
+- Layout: one stream per owner under `<log dir>/<namespace>/<owner>`, where `<log dir>` is `pluginconfig.LogDir()`. The
+  owner is normally a job; it can also be a whole collector whose jobs share one stream. The owner MUST be a validated
+  single path segment.
 - Writing: call `OpenWriter(ctx, cfg)` only when the collector owns its active runtime. For an event receiver,
   use `CollectorV2Runner.Run` after predecessor cleanup. `OpenWriter` acquires an exclusive filesystem lease for
   the dedicated owner directory. Call `Start` before `Write` and `Close` on shutdown or a failed startup.

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/model"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
@@ -67,9 +68,16 @@ func prepareTestWriter(t testing.TB, dir string, report output.OutcomeReporter) 
 	return writer
 }
 
+func withLogDir(t *testing.T, dir string) {
+	t.Helper()
+	old := buildinfo.LogDir
+	buildinfo.LogDir = dir
+	t.Cleanup(func() { buildinfo.LogDir = old })
+}
+
 func TestJournalLayout(t *testing.T) {
 	logDir := filepath.Join(t.TempDir(), "log")
-	t.Setenv("NETDATA_LOG_DIR", logDir)
+	withLogDir(t, logDir)
 
 	assert.Equal(t, filepath.Join(logDir, "traps"), BaseRoot())
 	assert.Equal(t, filepath.Join(logDir, "traps", "local"), Root("local"))
@@ -77,16 +85,16 @@ func TestJournalLayout(t *testing.T) {
 
 func TestValidateLogRoot(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
-	t.Setenv("NETDATA_LOG_DIR", missing)
+	withLogDir(t, missing)
 	assert.EqualError(t, ValidateLogRoot(), "Netdata log directory "+missing+
 		" does not exist; direct SNMP trap journals require a usable Netdata log directory")
 
 	file := filepath.Join(t.TempDir(), "log")
 	require.NoError(t, os.WriteFile(file, nil, 0o640))
-	t.Setenv("NETDATA_LOG_DIR", file)
+	withLogDir(t, file)
 	assert.EqualError(t, ValidateLogRoot(), "Netdata log path "+file+" is not a directory")
 
-	t.Setenv("NETDATA_LOG_DIR", t.TempDir())
+	withLogDir(t, t.TempDir())
 	assert.NoError(t, ValidateLogRoot())
 }
 

@@ -12,7 +12,7 @@
 // <source>@<seqnum-id>-<head-seqnum>-<head-realtime>.journal. MachineRetention also uses that pattern for active
 // files. SNMP traps use MachineRetention to keep the shipped layout.
 //
-// The log directory is NETDATA_LOG_DIR, then the build-time log directory, then /var/log/netdata.
+// The log directory is pluginconfig.LogDir.
 //
 // Writing: one filesystem lease protects each dedicated owner directory across file rotation and machine-ID changes.
 // OpenWriter acquires it before inspecting or opening the journal, and Close releases it after SDK shutdown.
