@@ -22,9 +22,4 @@ type actionCounts struct {
 	AddHeader      int64 `json:"add header"`
 	Greylist       int64 `json:"greylist"`
 	NoAction       int64 `json:"no action"`
-
-	// Rspamd has these actions but does not count them, so they are missing from the response and stay zero.
-	Custom     int64 `json:"custom"`
-	Discard    int64 `json:"discard"`
-	Quarantine int64 `json:"quarantine"`
 }

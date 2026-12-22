@@ -13,9 +13,6 @@ type collectorMetrics struct {
 	rewriteSubject metrix.SnapshotCounter
 	addHeader      metrix.SnapshotCounter
 	greylist       metrix.SnapshotCounter
-	custom         metrix.SnapshotCounter
-	discard        metrix.SnapshotCounter
-	quarantine     metrix.SnapshotCounter
 	noAction       metrix.SnapshotCounter
 
 	scanned            metrix.SnapshotCounter
@@ -35,9 +32,6 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 		rewriteSubject: meter.Counter("actions_rewrite_subject_total"),
 		addHeader:      meter.Counter("actions_add_header_total"),
 		greylist:       meter.Counter("actions_greylist_total"),
-		custom:         meter.Counter("actions_custom_total"),
-		discard:        meter.Counter("actions_discard_total"),
-		quarantine:     meter.Counter("actions_quarantine_total"),
 		noAction:       meter.Counter("actions_no_action_total"),
 
 		scanned:            meter.Counter("scanned_total"),
@@ -56,9 +50,6 @@ func (m *collectorMetrics) observe(s *statResponse) {
 	m.rewriteSubject.ObserveTotal(float64(s.Actions.RewriteSubject))
 	m.addHeader.ObserveTotal(float64(s.Actions.AddHeader))
 	m.greylist.ObserveTotal(float64(s.Actions.Greylist))
-	m.custom.ObserveTotal(float64(s.Actions.Custom))
-	m.discard.ObserveTotal(float64(s.Actions.Discard))
-	m.quarantine.ObserveTotal(float64(s.Actions.Quarantine))
 	m.noAction.ObserveTotal(float64(s.Actions.NoAction))
 
 	m.scanned.ObserveTotal(float64(*s.Scanned))
