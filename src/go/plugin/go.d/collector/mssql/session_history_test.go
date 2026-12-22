@@ -7,16 +7,20 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	mssqlDriver "github.com/microsoft/go-mssqldb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory/sessionhistorytest"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 )
 
 func TestSessionRecorder(t *testing.T) {
@@ -116,6 +120,10 @@ func TestSessionRecorder(t *testing.T) {
 						sampler: sampler,
 						stream:  stream,
 						maxAge:  maxAge,
+						fill: func(ctx context.Context, _ []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+							<-ctx.Done()
+							return nil, ctx.Err()
+						},
 					}
 					recorder.run(ctx)
 					stream.Release()
@@ -137,6 +145,189 @@ func TestSessionRecorder(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestSessionRecorder_FillsGaps(t *testing.T) {
+	type fill = func(context.Context, []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error)
+	reports := func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+		fills := make([]mssqlfunc.GapFill, len(gaps))
+		for i, gap := range gaps {
+			at := gap.To.Add(-100 * time.Second)
+			fills[i].Gap = gap.Gap
+			fills[i].Result, fills[i].Gap.Samples = sessionhistory.GapComplete, 1
+			fills[i].Samples = []mssqlfunc.ReportSample{{
+				Sample: sessionhistory.Sample{
+					ID:       strconv.FormatInt(at.UnixMicro(), 36),
+					Source:   sessionhistory.SourceReport,
+					Time:     at,
+					Interval: 7 * time.Second,
+				},
+			}}
+		}
+		return fills, nil
+	}
+	onlyFirst := func(ctx context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+		return reports(ctx, gaps[:1])
+	}
+	after := func(d time.Duration, f fill) fill {
+		return func(ctx context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(d):
+				return f(ctx, gaps)
+			}
+		}
+	}
+	failed := func(context.Context, []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+		return nil, mssqlDriver.Error{
+			Number:  25718,
+			Message: "secret",
+		}
+	}
+	panics := func(context.Context, []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) { panic("bug") }
+
+	// Two gaps are open: 900 seconds an hour ago, and the hour since then.
+	tests := map[string]struct {
+		fills     []fill
+		offlineAt time.Duration // the server stops to answer, for ten minutes
+		runFor    time.Duration
+		want      []string
+		wantAt    []time.Duration // when each fill began
+	}{
+		"all gaps in one read": {
+			fills:  []fill{after(35*time.Second, reports)},
+			runFor: time.Minute,
+			want: []string{
+				"sample -3700 for 7", "gap -4500--3600 complete",
+				"sample -110 for 7", "gap -3600--10 complete",
+			},
+			wantAt: []time.Duration{0},
+		},
+		"a read that stops after the first gap": {
+			fills:  []fill{onlyFirst, reports},
+			runFor: time.Minute,
+			want: []string{
+				"sample -3700 for 7", "gap -4500--3600 complete",
+				"sample -110 for 7", "gap -3600--10 complete",
+			},
+			wantAt: []time.Duration{0, 0},
+		},
+		"a job that stops during the read": {
+			fills:  []fill{after(time.Hour, reports)},
+			runFor: time.Minute,
+			wantAt: []time.Duration{0},
+		},
+		"reads that fail": {
+			fills:  []fill{failed, panics, reports},
+			runFor: 10 * time.Minute,
+			want: []string{
+				"sample -3700 for 7", "gap -4500--3600 complete",
+				"sample -110 for 7", "gap -3600--10 complete",
+			},
+			wantAt: []time.Duration{0, time.Minute, 6 * time.Minute},
+		},
+		"reads that never work": {
+			fills:  []fill{failed, failed, failed, failed},
+			runFor: time.Hour,
+			want: []string{
+				"gap -4500--3600 not filled: the blocked process reports could not be read: SQL Server returned an error",
+				"gap -3600--10 not filled: the blocked process reports could not be read: SQL Server returned an error",
+			},
+			wantAt: []time.Duration{0, time.Minute, 6 * time.Minute, 21 * time.Minute},
+		},
+		"an outage before the next try": {
+			fills:     []fill{failed, reports},
+			offlineAt: 30 * time.Second,
+			runFor:    15 * time.Minute,
+			want: []string{
+				"sample -3700 for 7", "gap -4500--3600 complete",
+				"sample -110 for 7", "gap -3600--10 complete",
+				"sample 520 for 7", "gap 20-620 complete",
+			},
+			wantAt: []time.Duration{0, 630 * time.Second},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store := sessionhistorytest.Run(t)
+				stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
+				require.NoError(t, err)
+				defer stream.Release()
+				start := time.Now()
+				server := sessionhistory.Server{
+					Name: "a",
+				}
+				ago := func(seconds int) time.Time { return start.Add(-time.Duration(seconds) * time.Second) }
+				require.NoError(t, stream.AddGap(t.Context(), sessionhistory.Gap{
+					Time:   ago(3600),
+					From:   ago(4500),
+					To:     ago(3600),
+					Server: server,
+					Result: sessionhistory.GapOpen,
+				}))
+				require.NoError(t, stream.AddSample(t.Context(), sessionhistory.Sample{
+					ID:         "last",
+					Source:     sessionhistory.SourceAgent,
+					Time:       ago(3600),
+					Server:     server,
+					ServerTime: ago(3600),
+				}, nil))
+				require.NoError(t, stream.Flush(t.Context()))
+
+				var began []time.Duration
+				recorder := &sessionRecorder{
+					Logger: logger.New(),
+					sampler: samplerFunc(
+						func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
+							now := time.Since(start)
+							if test.offlineAt > 0 && now >= test.offlineAt && now < test.offlineAt+10*time.Minute {
+								return sessionhistory.Sample{}, nil, errors.New("dial tcp")
+							}
+							return sessionhistory.Sample{
+								Source:     sessionhistory.SourceAgent,
+								Server:     server,
+								ServerTime: time.Now(),
+							}, nil, nil
+						},
+					),
+					stream: stream,
+					maxAge: 30 * 24 * time.Hour,
+					fill: func(ctx context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+						began = append(began, time.Since(start))
+						next := test.fills[0]
+						test.fills = test.fills[1:]
+						return next(ctx, gaps)
+					},
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), test.runFor)
+				defer cancel()
+				recorder.run(ctx)
+
+				got := storedRows(t, &stream.Stream, start)
+				got = slices.DeleteFunc(got, func(row string) bool {
+					return !strings.HasPrefix(row, "gap") && !strings.HasSuffix(row, "for 7") ||
+						strings.HasSuffix(row, "open")
+				})
+				if test.want == nil {
+					assert.Empty(t, got)
+				} else {
+					assert.Equal(t, test.want, got)
+				}
+				assert.Equal(t, test.wantAt, began)
+				open, err := stream.OpenGaps(t.Context(), time.Time{})
+				require.NoError(t, err)
+				assert.Len(t, open, map[bool]int{true: 2}[test.want == nil])
+			})
+		})
+	}
+}
+
+type samplerFunc func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error)
+
+func (f samplerFunc) Read(ctx context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
+	return f(ctx)
 }
 
 func TestCollector_Run(t *testing.T) {

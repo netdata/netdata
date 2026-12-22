@@ -396,9 +396,10 @@ func (r *Recorder) Release() {
 	r.stream.recorded = false
 }
 
-// AddSample queues the rows of a sample. The sample is in the history only after Flush.
+// AddSample queues the rows of a sample. The sample is in the history only after Flush. StoredSessions counts the
+// sessions that an interrupted write has stored already.
 func (r *Recorder) AddSample(ctx context.Context, sample Sample, sessions []Session) error {
-	sample.StoredSessions = len(sessions)
+	sample.StoredSessions += len(sessions)
 	rows := make([]*row, 0, len(sessions)+1)
 	for i := range sessions {
 		rows = append(rows, &row{

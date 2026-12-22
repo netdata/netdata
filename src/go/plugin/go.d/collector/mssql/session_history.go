@@ -5,6 +5,7 @@ package mssql
 import (
 	"context"
 	"errors"
+	"iter"
 	"slices"
 	"strconv"
 	"time"
@@ -26,6 +27,9 @@ const (
 
 	sessionHistoryWarnEvery = time.Hour
 )
+
+// gapFillRetries are the times to wait after every failed read of reports. After the last one the gap stays unfilled.
+var gapFillRetries = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute}
 
 // SessionHistory stores the session history of all jobs of the process.
 type SessionHistory = sessionhistory.Store
@@ -57,13 +61,24 @@ func (c *Collector) recordSessions(ctx context.Context) {
 	}
 	defer stream.Release()
 
+	serverInfo := func(version string, edition int) mssqlfunc.ServerInfo {
+		return newServerInfo(version, edition).forDiagnostics()
+	}
 	recorder := &sessionRecorder{
-		Logger: c.Logger,
-		sampler: mssqlfunc.NewSessionSampler(db, func(version string, edition int) mssqlfunc.ServerInfo {
-			return newServerInfo(version, edition).forDiagnostics()
-		}),
-		stream: stream,
-		maxAge: policy.MaxDuration,
+		Logger:  c.Logger,
+		sampler: mssqlfunc.NewSessionSampler(db, serverInfo),
+		stream:  stream,
+		maxAge:  policy.MaxDuration,
+		fill: func(ctx context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+			// Its reads can take long, so they must not use the connection of the samples.
+			db, err := c.newConnectionPool()
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = db.Close() }()
+			eventSession := c.Functions.SessionHistory.BlockedProcessSessionName()
+			return mssqlfunc.NewGapFiller(db, serverInfo, eventSession).Fill(ctx, gaps)
+		},
 	}
 	recorder.run(ctx)
 }
@@ -100,43 +115,77 @@ type sessionStream interface {
 
 	LastSample(context.Context) (*sessionhistory.Sample, error)
 	OpenGaps(ctx context.Context, from time.Time) ([]sessionhistory.Gap, error)
+	Reported(ctx context.Context, from time.Time) iter.Seq2[sessionhistory.StoredSession, error]
 }
 
-// sessionRecorder takes samples and notes the times without them.
+// sessionRecorder takes samples, notes the times without them and fills these with what SQL Server reported.
 type sessionRecorder struct {
 	*logger.Logger
 	sampler sessionSampler
 	stream  sessionStream
 	maxAge  time.Duration
+	// fill reads the reports for gaps. It runs in its own goroutine, so that samples go on.
+	fill func(context.Context, []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error)
 
 	resumed bool // what the stream holds from before is known
 	last    *sessionhistory.Sample
 	lastAt  time.Time               // of the last sample, with the monotonic clock; zero when an earlier run took it
 	failure *sessionhistory.Failure // the last one stored since the last sample
 	gaps    []sessionhistory.Gap    // still to fill, in order of time
+
+	filling      chan gapFillResult // of the fill that runs now, otherwise nil
+	fillFailures int                // since the last fill that worked
+	nextFill     time.Time
+}
+
+type gapFillResult struct {
+	gaps  []mssqlfunc.ReportGap // of the attempt
+	fills []mssqlfunc.GapFill
+	err   error
+	// storageErr is a problem with the journal. SQL Server was not asked then.
+	storageErr error
 }
 
 func (r *sessionRecorder) run(ctx context.Context) {
 	ticker := time.NewTicker(sampleEvery)
 	defer ticker.Stop()
+	defer func() {
+		if r.filling != nil {
+			<-r.filling // it ends with ctx
+		}
+	}()
+	r.protected(func() { r.record(ctx) })
 	for {
-		r.record(ctx)
+		r.startFill(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			r.protected(func() { r.record(ctx) })
+		case result := <-r.filling:
+			r.filling = nil
+			r.protected(func() { r.finishFill(ctx, result) })
 		}
 	}
 }
 
-// record takes one sample. A panic stays here: the job keeps collecting metrics.
-func (r *sessionRecorder) record(ctx context.Context) {
+// protected keeps a panic here: the job goes on collecting metrics.
+func (r *sessionRecorder) protected(f func()) {
 	defer func() {
 		if v := recover(); v != nil {
-			r.Limit("mssql:session_history_panic", 1, sessionHistoryWarnEvery).
-				Errorf("session history: sample failed: %v", v)
+			r.panicked(v)
 		}
 	}()
+	f()
+}
+
+func (r *sessionRecorder) panicked(v any) {
+	r.Limit("mssql:session_history_panic", 1, sessionHistoryWarnEvery).
+		Errorf("session history: internal error: %v", v)
+}
+
+// record takes one sample.
+func (r *sessionRecorder) record(ctx context.Context) {
 	if !r.resumed {
 		if err := r.resume(ctx); err != nil {
 			r.storageFailed(ctx, err)
@@ -201,6 +250,85 @@ func (r *sessionRecorder) store(
 	}
 	if gap != nil {
 		if err := r.stream.AddGap(ctx, *gap); err != nil {
+			return err
+		}
+	}
+	return r.stream.Flush(ctx)
+}
+
+// startFill starts to read reports for the open gaps unless that runs already or has to wait. It needs a server that
+// answers: an outage must not use up the retries.
+func (r *sessionRecorder) startFill(ctx context.Context) {
+	if r.filling != nil || len(r.gaps) == 0 || r.failure != nil || time.Now().Before(r.nextFill) {
+		return
+	}
+	gaps, filling := slices.Clone(r.gaps), make(chan gapFillResult, 1)
+	r.filling = filling
+	go func() {
+		result := gapFillResult{
+			err: errors.New("internal error"),
+		}
+		defer func() {
+			if v := recover(); v != nil {
+				r.panicked(v)
+			}
+			filling <- result
+		}()
+		result.gaps, result.storageErr = mssqlfunc.ReportGaps(gaps, r.stream.Reported(ctx, gaps[0].Time))
+		if result.storageErr == nil {
+			result.fills, result.err = r.fill(ctx, result.gaps)
+		}
+	}()
+}
+
+// finishFill stores what a fill has read and closes the gaps.
+func (r *sessionRecorder) finishFill(ctx context.Context, result gapFillResult) {
+	if ctx.Err() != nil {
+		return
+	}
+	r.nextFill = time.Now().Add(gapFillRetries[0]) // unless all goes well
+	if result.storageErr != nil {
+		r.storageFailed(ctx, result.storageErr)
+		return
+	}
+	fills := result.fills
+	if result.err != nil {
+		reason, number := mssqlfunc.ReadFailure(result.err)
+		r.Limit("mssql:session_history_fill", 1, sessionHistoryWarnEvery).
+			Warningf("session history: reading blocked process reports failed: %s (SQL Server error %d)", reason, number)
+		if r.fillFailures < len(gapFillRetries) {
+			r.nextFill = time.Now().Add(gapFillRetries[r.fillFailures])
+			r.fillFailures++
+			return
+		}
+		for _, gap := range result.gaps {
+			fills = append(fills, gap.NotFilled("the blocked process reports could not be read: "+reason))
+		}
+	}
+	if err := r.storeFills(ctx, fills); err != nil {
+		r.storageFailed(ctx, err)
+		return
+	}
+	r.fillFailures, r.nextFill = 0, time.Time{}
+	r.gaps = slices.DeleteFunc(r.gaps, func(gap sessionhistory.Gap) bool {
+		return slices.ContainsFunc(fills, func(fill mssqlfunc.GapFill) bool { return fill.From.Equal(gap.From) })
+	})
+}
+
+// storeFills writes the samples of all gaps before it closes the first one. A gap that stays open is read again, and
+// rows in order of time need fewer files.
+func (r *sessionRecorder) storeFills(ctx context.Context, fills []mssqlfunc.GapFill) error {
+	for _, fill := range fills {
+		for _, sample := range fill.Samples {
+			if err := r.stream.AddSample(ctx, sample.Sample, sample.Sessions); err != nil {
+				return err
+			}
+		}
+	}
+	for _, fill := range fills {
+		gap := fill.Gap
+		gap.Time = wallClock(time.Now())
+		if err := r.stream.AddGap(ctx, gap); err != nil {
 			return err
 		}
 	}
