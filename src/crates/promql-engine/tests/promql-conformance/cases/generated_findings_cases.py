@@ -33,6 +33,7 @@ EQUAL_VALUES_WHERE_TYPES_TAKE_TURNS = [
     Series("h", {"__type__": "c", "a": "x"}, [histogram(8000, {0: 1})]),
     Series("h", {"a": "x"}, [histogram(9000, {0: 1}), histogram(10000, {0: 1})]),
     Series("h", {"a": "y"}, [histogram(second * 1000, {0: 1}) for second in (8, 9, 10)])]
+INFO_WITH_A_TYPE = floats('m{instance="a"} 1@10', 'target_info{instance="a",__type__="gauge",v="1"} 1@10')
 TWO_NAMES = floats('m{a="x"} 1@9 1@10', 'n{a="x"} 2@9 2@10')
 SAME_AFTER_NAME = floats('m{a="x"} 1@10', 'm{a="y"} 1@10', 'n{a="x"} 1@10')
 FIRST_SERIES_LATE = floats('m{a="x"} 1@10', 'm{a="y"} 1@8')
@@ -206,6 +207,9 @@ UPSTREAM = [
      INSTANT),
     ("name-written-below-info", 'label_replace(info(label_replace(-m, "__name__", "k", "", "")), "z", "v", "", "")',
      COUNT, INSTANT | REMOVE_NAMES_AT_ONCE),
+    ("operator-drops-the-type-of-an-info-series", "info(abs(m)) * 2", INFO_WITH_A_TYPE, INSTANT | REMOVE_NAMES_AT_ONCE),
+    ("label-function-keeps-the-type-of-an-info-series", 'label_replace(info(abs(m)), "z", "v", "", "")', INFO_WITH_A_TYPE,
+     INSTANT | REMOVE_NAMES_AT_ONCE),
     ("storage-warning-beside-a-selection-error", "double_exponential_smoothing(m[4s], scalar(n), 0.5)", TWO_NAMES, RANGE,
      {"m": {"set_error": "m is gone", "warning": "m is slow"}}),
 ]

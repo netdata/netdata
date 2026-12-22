@@ -4906,8 +4906,8 @@ impl<'q> Graph<'q> {
     }
 
     /// Whether the labels `index` presents can hold a reserved label (`__name__`, `__type__`,
-    /// `__unit__`) that a label call wrote: the map that owns them, through maps that forward their
-    /// input's labels and label calls that keep them, is such a call.
+    /// `__unit__`) that a label call or `info` wrote: the node that owns them, through maps that
+    /// forward their input's labels and label calls that keep them, is such a node.
     fn reads_written_name<Q>(
         nodes: &[Node<'_>],
         states: &[RuntimeState<'_, '_, '_, Q>],
@@ -4919,10 +4919,9 @@ impl<'q> Graph<'q> {
     {
         loop {
             let node = &nodes[index];
-            // `info` keeps the labels of its input.
+            // `info` adds the labels of the info series, and one can be the type or the unit.
             if matches!(&states[index], RuntimeState::Info(_)) {
-                index = node.children[0];
-                continue;
+                return true;
             }
             let RuntimeState::Map(state) = &states[index] else {
                 return false;
