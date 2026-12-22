@@ -499,11 +499,14 @@ install(FILES
         COMPONENT netdata
         DESTINATION ${LIBCONFIG_DEST}/health.d)
 
-configure_file(src/health/notifications/alarm-notify.sh.in src/health/notifications/alarm-notify.sh @ONLY)
-install(PROGRAMS
-        ${CMAKE_BINARY_DIR}/src/health/notifications/alarm-notify.sh
-        COMPONENT netdata
-        DESTINATION ${PLUGINS_DEST})
+# Windows does not run the shell notifier (health_notifications.c skips it), so do not ship it there.
+if(NOT OS_WINDOWS)
+  configure_file(src/health/notifications/alarm-notify.sh.in src/health/notifications/alarm-notify.sh @ONLY)
+  install(PROGRAMS
+          ${CMAKE_BINARY_DIR}/src/health/notifications/alarm-notify.sh
+          COMPONENT netdata
+          DESTINATION ${PLUGINS_DEST})
+endif()
 
 install(FILES
         src/health/notifications/health_alarm_notify.conf
