@@ -931,11 +931,16 @@ modules:
             on Linux x86-64. On Linux AArch64, collection is experimental and requires `jvm = yes`.
             Other architectures are unsupported.
 
+            The device and inode of the HotSpot file must match its entry in `/proc/PID/maps`.
+            Some Btrfs configurations and older kernels with overlayfs report different devices.
+            In that case the JVM appears in Live without workload charts.
+
             Tested JVMs include HotSpot on Temurin 8, 11, 17, 21 and 25. Heap and collection measurements
             require recognized Serial, Parallel or G1 layouts. Other collectors can still provide thread and class counts.
 
             Up to 64 candidates can be read per scan, with 64 active chart histories and up to 128 distinct
-            histories admitted per rolling hour per plugin run. A partial scan or exhausted capacity can delay a chart.
+            histories admitted per rolling hour per plugin run. When all slots are in use, new JVMs can
+            remain without charts until an existing owner exits and a complete scan confirms its departure.
             Check `jvm.coverage`, `jvm.discovery`, `jvm.reader` and `jvm.omissions` before interpreting gaps.
             If the reader is online again, look for increases in `jvm.reader_failures` around the gap.
             Each failed worker pair counts once, even if the other pair stayed online. The counts reset
@@ -1006,6 +1011,11 @@ modules:
           - error: Denied
             cause: The installed plugin cannot access the process or its data.
             fix: Check the packaged apps.plugin permissions and host procfs restrictions. Leave the reader unprivileged.
+          - error: Ambiguous source
+            cause: The collector could not verify that the performance data file belongs to this JVM.
+            fix: |
+              Check whether the JVM uses Btrfs or overlayfs for its temporary directory. If the device
+              IDs disagree, use a dedicated tmpfs for the JVM's `/tmp` or a bind mount backed by ext4.
           - error: Timed out
             cause: The reader did not finish a measurement within 350 ms.
             fix: |
@@ -1278,5 +1288,5 @@ modules:
                 description: Published chart contexts for this row. Empty when no history is available.
           performance: Reads a bounded cache without contacting the JVM or opening files.
           security: Requires signed-in access to the same Space and permission to view sensitive data, as for Processes.
-          availability: Linux host Agents with the preview enabled.
+          availability: Appears after the first eligible JVM is detected. Enabled by default on supported Linux x86-64 hosts. Linux AArch64 requires `jvm = yes`.
           require_cloud: true

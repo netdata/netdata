@@ -158,7 +158,7 @@ decoder's input to the cache. Neither endpoint can establish that a plausible nu
 - A complete scan supplies candidates in admission order. The scanner can rotate that selection
   under load. Count deliberately unselected candidates in `deferred`. The view's `capacity_loss`
   includes these and candidates that did not fit. Only a fresh `membership_complete` view can prove
-  departure by absence. Losing admission never proves exit.
+  departure by absence from the view. A clipped window needs independent evidence from the PID scan.
 - Mark incomplete discovery as partial and record any known omissions in `omitted`. Omission forces
   partial authority. Known capacity losses still belong in `deferred` during a partial scan.
   Partial and failed scans retain owners. A conflicting sighting during a partial scan cannot take
@@ -219,8 +219,9 @@ The [scan hooks](discovery.c) inspect the original kernel command name during th
 PID pass. Only updated non-root processes named `java` are candidates. Stopped processes remain
 candidates. Zombies and dead processes no longer count, even before the parent reaps them.
 A display name derived from an application directory is irrelevant. Count root exclusions separately.
-A failed PID read or incomplete directory enumeration makes discovery partial. A process using
-another launcher name can be missed. A process named java can lack a readable source.
+A failed PID read makes discovery partial unless the kernel confirms the PID has exited.
+Incomplete directory enumeration always makes discovery partial. A process using another launcher
+name can be missed. A process named java can lack a readable source.
 
 The scan retains a bounded window in host PID order after the last complete pass's cursor.
 The cursor advances on capacity loss. A partial pass cannot evict an existing owner.
@@ -242,6 +243,10 @@ time without following symlinks. Require an owner-matched directory without grou
 write access. Require one link, private mode, a regular file, a matching owner, device, inode
 and length. Reopen the checked pin for reading. Repeat the checks against the pinned task after
 decoding and compare the file identity before accepting the result.
+
+If the device or inode in `/proc/PID/maps` differs from the pinned file, Live reports
+`Ambiguous source`. Btrfs subvolumes and overlayfs on older kernels can expose different
+device IDs. An inode number alone cannot identify the mapped file across filesystems.
 
 This avoids listing tmp even when it contains thousands of unrelated entries. The maps budget is
 2 MiB per pass with a 16 KiB record buffer. Exhaustion, absent mappings, denied access and
@@ -277,6 +282,9 @@ The preview requires local procfs, nonzero real UID and GID, ordinary child reap
 Linux `close_range`, `execveat` and seccomp filters. Only Linux x86-64 has completed
 default-on trials. A configured host prefix disables acquisition even with `jvm = yes`.
 Containerized Agent deployments need separate qualification.
+
+An idle reader can resume its wait after a stop and continue. A file unlinked or truncated
+during transfer or a short read fails that observation. The same reader can handle the next job.
 
 Allow one second to start and 350 ms per job. On error or timeout, retire the pair, reap both
 direct children before reuse and retry with 100 ms to 5 s backoff. Losing every pair invalidates
@@ -335,7 +343,10 @@ confirms a different primary service or container for that process, release the 
 and require a new observation before publishing under the new key. Incomplete evidence
 cannot transfer ownership. Process histories stay with the process. A competing or clipped
 candidate without an assigned history can start a separate process history after three
-sightings. Only a fresh complete inventory without capacity loss can establish absence.
+sightings. When a complete scan exceeds the read window, the publisher checks the scan revision,
+birth ticks and UID recorded for each chart owner in the PID table. A live owner outside the window
+keeps its slot. A confirmed departure can release a slot even while more than 64 JVMs are running.
+Partial and expired scans cannot retire histories by absence.
 
 The [publisher](publisher.c) wakes independently on inventory and reader events. It owns
 at most 64 active histories and admits up to 128 distinct keys per rolling hour within this plugin run.
