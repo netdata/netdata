@@ -19,7 +19,7 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
 `src/` is arranged by role.
 
 - `frontend/`: lexer, parser, AST, validation, float literals. The Go-compatible regexes and the label matcher built
-  on them are a crate of their own, [go-regex](../go-regex/src/lib.rs), which must not depend on the engine.
+  on them are a crate of their own, [go-regex](../go-compat/go-regex/src/lib.rs), which must not depend on the engine.
 - `model/`: values, points, owned results and output, sample labels, label sets with their hashing and encoding,
   annotations.
 - `plan/`: query time, bounds, catalog, preparation and scopes; evaluation rules, preprocessing, series and group

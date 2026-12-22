@@ -6,8 +6,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent   # tests/promql-conformance
 CRATE = ROOT.parents[1]                  # src/crates/promql-engine
 WORKSPACE = CRATE.parent                 # src/crates: Cargo's workspace and its target/
-REGEX_CRATE = WORKSPACE / "go-regex"      # the regexes and label matchers the engine uses
-SOURCES = (CRATE / "src", REGEX_CRATE / "src")  # the sources of the helper programs
+GO_COMPAT = WORKSPACE / "go-compat"      # the crates that reproduce Go, which the engine uses
+REGEX_CRATE = GO_COMPAT / "go-regex"     # its regexes and label matchers
+SOURCES = (CRATE / "src", GO_COMPAT)     # the sources of the helper programs
 REPOSITORY = WORKSPACE.parents[1]
 ORACLE = ROOT / "oracle"                 # the oracle's Go module
 GO_CAPTURE = ROOT / "capture"            # Go programs, test overlays and templates the captures use

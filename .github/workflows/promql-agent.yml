@@ -7,7 +7,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/promql-agent.yml'
-      - 'src/crates/go-regex/**'
+      - 'src/crates/go-compat/**'
       - 'src/crates/promql-engine/**'
       - 'src/crates/Cargo.toml'
       - 'src/crates/Cargo.lock'
@@ -28,7 +28,7 @@ on:
     branches: [master]
     paths:
       - '.github/workflows/promql-agent.yml'
-      - 'src/crates/go-regex/**'
+      - 'src/crates/go-compat/**'
       - 'src/crates/promql-engine/**'
       - 'src/crates/Cargo.toml'
       - 'src/crates/Cargo.lock'

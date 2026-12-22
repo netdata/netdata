@@ -31,7 +31,7 @@ of the repository.
 ## How a query runs
 
 1. **Compile** (`Engine::compile_accounted`, `eval/execution/mod.rs`). `frontend::parser::parse_in` lexes, parses and
-   validates the source and compiles each regex matcher (`go_regex::Selector`, the crate `src/crates/go-regex`).
+   validates the source and compiles each regex matcher (`go_regex::Selector`, the crate `src/crates/go-compat/go-regex`).
    `histogram::stats::configure` marks the selectors under `histogram_count`, `histogram_sum` or `histogram_avg`
    whose histogram buckets need not be decoded (`skip_histogram_buckets`).
    `plan::preprocess::preprocess` resolves the evaluation scope of each node as Prometheus's preprocessing does. The
@@ -150,7 +150,7 @@ of the repository.
     Pinned by `parse_error` and `a_syntax_error_recovers_as_the_generated_parser_of_go_does`.
   - Pinned by: `upstream_lexer`, `upstream_parser`, `parser_cases`, `literals`, `float_literals`;
     `deep_parse_counts_its_work`.
-- **Regex.** A crate of its own, `src/crates/go-regex`, which does not depend on the engine, owns Go-compatible
+- **Regex.** A crate of its own, `src/crates/go-compat/go-regex`, which does not depend on the engine, owns Go-compatible
   syntax, byte and Unicode handling, captures, replacement expansion and the label matcher with its optimizations
   (`Selector`). It executes them with the `regex-automata` PikeVM and encodes ranges with `regex-syntax`; its
   `Cargo.toml` requires compatible versions and `src/crates/Cargo.lock` fixes them.

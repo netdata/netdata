@@ -11,7 +11,7 @@ Keep the engine's answers equal to the pinned Prometheus, and keep the evidence 
 Paths below are relative to the repository root. Run Cargo and conformance commands from the crate directory,
 `src/crates/promql-engine`. Root instructions govern authorization and review.
 
-- Use for `src/crates/promql-engine/src/`, `src/crates/go-regex/`, `src/crates/promql-engine/include/netdata-promql.h`,
+- Use for `src/crates/promql-engine/src/`, `src/crates/go-compat/`, `src/crates/promql-engine/include/netdata-promql.h`,
   Cargo profiles and `src/crates/promql-engine/tests/promql-conformance/`.
 - Netdata metadata, dbengine formats, HTTP transports and rule scheduling are caller integration work
   (`tests/promql-integration/`).

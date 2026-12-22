@@ -136,7 +136,7 @@ adapted in Prometheus util/strutil/quote.go. Its retained 2009 Go copyright,
 conditions and disclaimer follow the current Go notice in LICENSE-GO-BSD.
 
 The regexes, the label matcher and the Unicode tables are in the crate go-regex; its
-NOTICE (src/crates/go-regex/NOTICE) states what they derive from.
+NOTICE (src/crates/go-compat/NOTICE) states what they derive from.
 
 Natural label comparison derives from github.com/facette/natsort,
 v0.0.0-20181210072756-2cd4dd1e2dcb, natsort.go.

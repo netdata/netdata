@@ -7,7 +7,7 @@
     refresh.py NAME --write                replace the stored file with the result
 
 Equal means byte for byte, unless --list names another rule for the mode. DIRECTORY must not be inside this
-directory, src/ of either crate or the test data directory, and must not already hold a file the mode makes. --write
+directory, src/, go-compat/ or the test data directory, and must not already hold a file the mode makes. --write
 replaces every file of a mode or none; a file in the test data directory also needs --testdata, and then the line
 it prints for testdata.sha256. This is the only way to rewrite these files; no test runs it. It finds the pinned Go,
 the module cache, the oracle and the test data the way the conformance run does, and it needs the same: run it from
@@ -223,11 +223,12 @@ REFRESHES = [
     ledger_refresh("classic-ledger", "classic_capture", "classic-original-inputs.json.gz"),
     Refresh("histogram-bounds", generated(histogram_bounds_tables), ("promql-engine/src/histogram/bounds_table.rs",)),
     Refresh("regex-tables", generated(regex_tables),
-            ("go-regex/src/unicode.rs", "go-regex/src/selector/normalization_data.rs")),
+            ("go-compat/go-regex/src/unicode.rs",
+             "go-compat/go-regex/src/selector/normalization_data.rs")),
     Refresh("api-limits", api_limits, (data_file("api-limit-original.json"),)),
     Refresh("parser-cases", parser_cases, (TESTDATA + "parser-cases.json.gz",)),
     Refresh("literal-cases", literal_cases, (data_file("literal-cases.json"),), reads_stored=True),
-    Refresh("unicode-print-ranges", unicode_print_ranges, ("go-regex/src/printable.rs",), reads_stored=True),
+    Refresh("unicode-print-ranges", unicode_print_ranges, ("go-compat/go-regex/src/printable.rs",), reads_stored=True),
     Refresh("nesting", nesting, (TESTDATA + "netdata-nesting-capture.json.gz",),
             rule="same deciding answers: the exact flag and insertion-order answer of every case",
             compare=same_deciding_answers),

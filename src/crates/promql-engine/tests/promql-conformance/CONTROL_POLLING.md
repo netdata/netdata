@@ -74,7 +74,7 @@ The rule is not met everywhere yet. Known exceptions:
 | --- | --- |
 | Native-histogram bucket loops on a streaming row: `HistogramWork::check`, `check_cancelled` and `step` (`histogram/work.rs`) do not check when the work belongs to a row | buckets |
 | Label hashing (`model/label_hash.rs`, `field`): one check per 32 KiB chunk | label bytes, by design per chunk |
-| Compiling a regex, matching one value and expanding one replacement (`src/crates/go-regex`): no check inside, by design. The engine checks before each match and expansion, and `label_replace` also after compiling | pattern, value and replacement length |
+| Compiling a regex, matching one value and expanding one replacement (`src/crates/go-compat/go-regex`): no check inside, by design. The engine checks before each match and expansion, and `label_replace` also after compiling | pattern, value and replacement length |
 | Rows made without `Row::begin` start a fresh stride: a row with fewer than 1,024 points never reads the clock from `Row::tick` | deadline only; per-member full checks elsewhere read the clock within the clock budget, and the cursor open of each member reads it at every call |
 
 ## Deadline clock budget

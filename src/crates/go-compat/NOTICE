@@ -1,4 +1,4 @@
-This crate is distributed under GPL-3.0-or-later.
+The crates in this directory are distributed under GPL-3.0-or-later.
 
 The owned regex syntax, canonical rendering, simplification and metadata program
 derive from grafana/regexp f7b3be9d18538c56fb03caa6088db55404e784e8,
