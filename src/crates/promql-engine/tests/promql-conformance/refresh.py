@@ -34,17 +34,20 @@ class _Options:
     """What the driver's Toolbox reads from pytest's configuration, for a run outside pytest."""
     promql_required = set()
 
+    def __init__(self, helpers):
+        self.options = {"--promql-helpers": helpers, "--promql-keep": True, "usepdb": False}
+
     def getoption(self, name):
-        return {"--promql-helpers": None, "--promql-keep": True, "usepdb": False}[name]
+        return self.options[name]
 
 
-def inputs():
-    """The pinned Go, Prometheus sources, oracle and test data, found as the conformance run finds them."""
+def inputs(*names, helpers=None):
+    """The named inputs of the conformance run, found as it finds them; `helpers` is its --promql-helpers."""
     from conftest import Broken, Missing, Toolbox
 
-    toolbox = Toolbox(_Options())
+    toolbox = Toolbox(_Options(helpers))
     toolbox.export_environment()
-    found = {name: toolbox.find(name) for name in ("go", "testdata", "prometheus")}
+    found = {name: toolbox.find(name) for name in names}
     for name, value in found.items():
         if isinstance(value, (Missing, Broken)):
             raise SystemExit(f"{name}: {value.reason}")
@@ -349,7 +352,7 @@ def main():
     if "PYTEST_CURRENT_TEST" in os.environ:
         parser.error("refresh.py does not run from a test")
     layout.importable()
-    found = inputs()
+    found = inputs("go", "testdata", "prometheus")
     data = Path(found["testdata"]["directory"])
     refresh = BY_NAME[args.name]
     paths = stored_paths(refresh)

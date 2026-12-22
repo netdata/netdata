@@ -46,6 +46,11 @@ def described(reference, outcome, paths):
     return sorted(parts) or ["bits"]
 
 
+def about_rows(part):
+    """Whether a part describes the rows of the answer, not its kind, error, warnings or infos."""
+    return part.startswith(("labels of the rows", "order of the rows", "points", "value: "))
+
+
 def covers(entry, parts, query=None):
     """Whether a class of known_differences.json says that its cases differ in this way, in every part.
 

@@ -432,7 +432,8 @@ A class can also have two regular expressions (Python `re.search`):
 - `difference`: how its cases differ. The harness describes each failing case in parts, for example
   `refused: streaming evaluator does not cover this expression`, `labels of the rows`, `value: float` or
   `place of the warnings: ...` (`difference.py`). The expression must match each part.
-- `query`: which queries it is about. The failure message uses it, to name the class of a new case.
+- `query`: which queries it is about. Only the [search with generated queries](#generated-queries) uses it, to find
+  the class of a case that is not recorded.
 
 A case list passes when its failing ids are equal to the ids recorded for it. A test fails when a new case fails,
 and also when a recorded case passes. The failure message names the ids. It also groups the new ids by their
@@ -547,17 +548,47 @@ Rules:
 
 `cases/generated_cases.py` makes random queries that have correct types, over the twelve small datasets of
 `cases/generated_data.py`. A case depends only on its seed and its number: the id `2:5510` is case 5510 of seed 2.
-Two case lists use them:
+Two case lists and one command use them:
 
 - The case list `generated` has 20,000 cases of one seed. It runs at page size 17 only.
 - The case list `generated_findings` has the smallest query for each difference that a search found. It keeps the
   corrected ones too, so that they do not come back.
+- `generated.py` compares as many other cases as you want.
+
+Search after a change of the evaluator. Use a new seed each time:
+
+```sh
+python3 tests/promql-conformance/generated.py --seed 3 --cases 500000
+```
+
+This takes two to four minutes with 8 processes, and less than 1 GB of memory. The command writes no large files. It
+builds the helper programs, or uses those of `--helpers DIR`. It prints:
+
+1. the number of failures for each recorded class;
+2. each other kind of failure (`NO CLASS`), with a shrunk case for each form of query: the query, the request, the
+   data and both answers.
+
+The exit status is 0 when each failure has a recorded class, and 1 when one has none. The search finds the class
+from the description of the difference and the text of the query. So a new defect that looks like a recorded class
+counts as that class. Look at the counts: a class that grows much can hide something.
+
+A case is "not judged" when Prometheus gives different rows from one run to the next and the engine gives other
+rows again. This occurs when values are equal and Prometheus reads a Go map.
+
+To look at one case again, also one of the case list:
+
+```sh
+python3 tests/promql-conformance/generated.py --case 3:1234
+```
+
+It prints the case, then the shrunk case. The shrinker (`shrink.py`) removes parts of the query, the request and the
+data while the answers differ in the same way in each of 24 tries.
 
 To make a finding permanent:
 
 1. Find the cause. One cause can have several forms: look at all of them.
-2. Add the smallest query that shows it to `cases/generated_findings_cases.py`, with a name that says what it
-   checks and data that is easy to read. Set `cases` in the row `generated_findings`.
+2. Add the shrunk query to `cases/generated_findings_cases.py`, with a name that says what it checks and data that is
+   easy to read. Set `cases` in the row `generated_findings`.
 3. Run the list. When the engine is not corrected now, record the id (see [Known differences](#known-differences)).
 
 When the generator, a dataset or the function table of the engine changes, the ids name other cases. The case list
@@ -566,6 +597,7 @@ then stops with an error that gives the new digest:
 1. Remove the ids of the list `generated` from `known_differences.json`, those of `statistics` too.
 2. Put the new digest in `SHA256` in `cases/generated_cases.py`.
 3. Run the list a few times and record the ids that it prints. The warning names the ids for class `R`.
+4. Do a search with some 100,000 cases, to see that the change finds what the old generator found.
 
 The case list has the first cases of the seed, so more cases (`CASES`) keep the ids.
 
@@ -683,9 +715,9 @@ The harness directory, by role:
 | `case_lists.py` | The table of case lists, and their capture and replay. |
 | `known_differences.json` | The recorded differences of the case lists. |
 | `test_c_programs.py` | The table of C programs and their tests. |
-| `refresh.py`, `build.py`, `c_embedding.py`, `sre_inventory.py` | The four tools with a command line (see below). |
+| `refresh.py`, `generated.py`, `build.py`, `c_embedding.py`, `sre_inventory.py` | The five tools with a command line (see below). |
 | `compare.py`, `query.py`, `verdict.py`, `reference_json.py`, `case_capture.py`, `upstream_capture.py` | Libraries: comparison, query replay, verdicts, stored references, the captures of case lists and of Prometheus's tests. |
-| `difference.py` | How a failing answer differs, in words. |
+| `difference.py`, `shrink.py` | How a failing answer differs, in words; and the shrinker of generated cases. |
 | other modules in the harness directory | The checks, captures and reference readers of the test groups. The entry of a group in `GROUPS` names its modules (`module("...")`); most have the name of their group. |
 | other `test_*.py` | Unit tests of the harness. |
 | `cases/` | Case generators: most modules of the case lists, and their helpers. |
@@ -699,11 +731,12 @@ The harness directory, by role:
 | `DESIGN.md` | The design decisions and contracts of the engine. |
 | `CONTROL_POLLING.md` | The engine's control checks and their deadline clock budget. |
 
-The four tools:
+The five tools:
 
 | Tool | Use |
 |---|---|
 | `refresh.py` | Makes a stored reference or a generated file again. See [Refresh a stored reference](#refresh-a-stored-reference). |
+| `generated.py` | Compares many generated queries, or shows one. See [Generated queries](#generated-queries). |
 | `build.py` | Builds the oracle. The test run calls it. |
 | `c_embedding.py` | Checks a static library that was built another way (for example, a release build) with real C and C++ callers. It builds no library. Run `python3 tests/promql-conformance/c_embedding.py --help`. |
 | `sre_inventory.py` | Makes a private list of expressions from private infrastructure sources. Its output stays private. Run `python3 tests/promql-conformance/sre_inventory.py --help`. |

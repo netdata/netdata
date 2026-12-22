@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The generated queries: the cases do not depend on the process, and their types are right."""
+"""The generated queries: the cases do not depend on the process, their types are right, a wrong answer is found."""
 import base64
+from copy import deepcopy
+import dataclasses
 import json
 import os
 import re
@@ -11,14 +13,23 @@ from unittest.mock import patch
 import pytest
 
 import case_lists
+import generated
 import generated_cases
 from generated_data import DATASETS
 import generated_findings_cases
 import layout
+import shrink
 
 # What Prometheus says of the few generated queries that are not meant to parse.
 WRONG_ON_PURPOSE = re.compile(r"error parsing regexp|unexpected colon before duration|in offset, expected number|"
                               r"for range query, must be Scalar or instant Vector")
+
+
+@pytest.fixture
+def engines(toolbox):
+    toolbox.need("prometheus", "helpers")
+    return generated.Engines(toolbox.find("prometheus")["oracle"], toolbox.find("helpers")["query"],
+                             toolbox.scratch("generated"))
 
 
 def test_a_case_depends_on_its_seed_and_number_only():
@@ -52,10 +63,9 @@ def test_the_datasets_are_as_a_tsdb_stores_them():
             assert all(label["value"] for label in one["labels"]), dataset.name
 
 
-def test_the_generated_queries_have_the_right_types(toolbox, tmp_path):
+def test_the_generated_queries_have_the_right_types(engines, tmp_path):
     rows = [generated_cases.case(3, number) for number in range(3000)]
-    toolbox.need("prometheus")
-    answers = case_lists.ask_oracle(toolbox.find("prometheus")["oracle"], rows, tmp_path)
+    answers = case_lists.ask_oracle(engines.oracle, rows, tmp_path)
     refused, empty = {}, 0
     for row in rows:
         answer = answers[row["request"]["id"]]
@@ -66,6 +76,67 @@ def test_the_generated_queries_have_the_right_types(toolbox, tmp_path):
                 refused[row["request"]["query"]] = message
     assert not refused
     assert empty < 0.3 * len(rows), "too few generated queries have an answer that is not empty"
+
+
+def test_a_planted_wrong_answer_is_found(engines):
+    ident, run_helper = "subquery-row-order-sort", case_lists.run_helper
+    rows = [case | {"faults": {}} for case in generated_findings_cases.cases()
+            if case["request"]["id"] in (ident, "empty-subquery-timestamp")]
+
+    def found(change):
+        def changed(*arguments):
+            outcomes = deepcopy(run_helper(*arguments))
+            return [change(outcome) if outcome["id"] == ident else outcome for outcome in outcomes]
+
+        with patch.object(case_lists, "run_helper", changed):
+            return {name: result.parts for name, result in generated.compared(rows, engines).items() if result.parts}
+
+    def result(outcome, **change):
+        return outcome | {"result": outcome["result"] | change}
+
+    def other_value(outcome):
+        first = outcome["result"]["rows"][0]
+        point = first["points"][0]
+        return result(outcome, rows=[first | {"points": [point | {"float": "4059000000000000"}]},
+                                     *outcome["result"]["rows"][1:]])
+
+    def counted(outcome):
+        statistics = outcome["observations"]["statistics"]
+        return outcome | {"observations": outcome["observations"] | {
+            "statistics": statistics | {"total_queryable_samples": statistics["total_queryable_samples"] + 1}}}
+
+    assert found(lambda outcome: outcome) == {}
+    for change, parts in (
+            (other_value, ["value: float"]),
+            (lambda outcome: result(outcome, rows=outcome["result"]["rows"][:1]), ["labels of the rows"]),
+            (lambda outcome: result(outcome, rows=outcome["result"]["rows"][::-1]), ["order of the rows"]),
+            (lambda outcome: result(outcome, warnings=["PromQL warning: x (1:1)".encode().hex()]),
+             ["extra warnings: PromQL warning: x"]),
+            (lambda outcome: {"id": ident, "unsupported": b"no".hex(), "observations": outcome["observations"]},
+             ["refused: no"]),
+            (lambda outcome: {"id": ident, "stopped": "panicked at x.rs:1:2:\nbound"},
+             ["stopped: panicked at x.rs:#:#: bound"]),
+            (counted, [generated.SAMPLES])):
+        assert found(change) == {ident: parts}
+
+
+def test_the_shrinker_keeps_the_failure():
+    tree, request, dataset = generated_cases.parts(2, 5510)
+    request = {key: value for key, value in request.items() if key not in ("id", "query")}
+    start = (tree, request, DATASETS[dataset].wire["series"])
+
+    def wrong(state):
+        """As if the engine failed for a subquery beside its own metric when 15 s has a sample."""
+        query, _, series = state
+        return "[" in str(query) and str(query).count("blend") == 2 and any(
+            point["time_ms"] == 15000 for one in series for point in one["points"])
+
+    assert wrong(start)
+    query, asked, series = shrink.shrink(start, lambda states: [at for at, state in enumerate(states) if wrong(state)])
+    assert wrong((query, asked, series))
+    assert str(query) == "blend and last_over_time(blend[1s])"
+    assert asked == {"profile": "server-default", "mode": "instant", "time_ms": 18000, "subquery_step_ms": 1000}
+    assert [[point["time_ms"] for point in one["points"]] for one in series] == [[15000]]
 
 
 def test_a_class_matches_the_queries_of_its_cases():
@@ -79,3 +150,33 @@ def test_a_class_matches_the_queries_of_its_cases():
             for of, idents in record.get(name, {}).items():
                 for ident in idents:
                     assert re.search(classes[of].get("query", ""), queries[name][ident]), (of, ident)
+
+
+# The query helper, but it refuses every query with time().
+REFUSES_TIME = """#!{python}
+import json, subprocess, sys
+packets = sys.stdin.read()
+queries = [bytes.fromhex(json.loads(line).get("expression", "")) for line in packets.splitlines()]
+done = subprocess.run([{helper!r}], input=packets, stdout=subprocess.PIPE, text=True)
+for query, line in zip(queries, done.stdout.splitlines()):
+    answer = json.loads(line)
+    if b"time()" in query:
+        answer = {{"id": answer["id"], "unsupported": b"planted".hex(), "observations": answer["observations"]}}
+    print(json.dumps(answer))
+sys.exit(done.returncode)
+"""
+
+
+def test_a_long_run_finds_and_shrinks_a_planted_defect(engines, tmp_path, capsys):
+    program = tmp_path / "helper"
+    program.write_text(REFUSES_TIME.format(python=sys.executable, helper=str(engines.helper)))
+    program.chmod(0o755)
+    planted = dataclasses.replace(engines, helper=program)
+    with patch.object(case_lists, "descriptions", return_value={}):
+        assert not generated.search(planted, 2, range(100), workers=2)
+    shown = capsys.readouterr().out
+    assert re.search(r"NO CLASS, \d+ failures \(\d shrunk\): refused: planted\n\n--- 2:\d+\n.*time\(\).*\nprofile=server-"
+                     r"default, mode=instant.*\ndata:\n(  .*\n)*Prometheus:\n", shown), shown
+    with patch.object(case_lists, "descriptions", return_value={"T": {"difference": ""}}):
+        assert generated.search(planted, 2, range(100), workers=2)
+    assert re.search(r"class T: \d+ failures", capsys.readouterr().out)

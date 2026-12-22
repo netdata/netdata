@@ -38,6 +38,7 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
 | Read a failure, keep evidence | `src/crates/promql-engine/tests/promql-conformance/README.md#how-answers-are-compared`, `src/crates/promql-engine/tests/promql-conformance/README.md#scratch-and-evidence` |
 | A case list fails on new or now-passing ids | `src/crates/promql-engine/tests/promql-conformance/README.md#known-differences` |
 | Add a case, a case list or a test group | `src/crates/promql-engine/tests/promql-conformance/README.md#add-a-case-or-a-case-list` |
+| Search for unknown differences with generated queries, after an evaluator change | `src/crates/promql-engine/tests/promql-conformance/README.md#generated-queries` |
 | Regenerate a stored reference or a generated Rust file | `src/crates/promql-engine/tests/promql-conformance/README.md#refresh-a-stored-reference` |
 | Change an evaluator path | the `DESIGN.md` section that owns its contract ([Path invariants](#path-invariants) lists some), then [Engine changes](#engine-changes) below |
 
