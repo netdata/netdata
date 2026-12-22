@@ -109,7 +109,15 @@ modules:
 
                  `Unauthorized` means that Rspamd does not accept the password.
 
-              You can add the address of Netdata to `secure_ip` instead of using a password. Every program at that address can then also change the Rspamd configuration.
+              If Rspamd runs in a container, create the hashes with `docker exec -it CONTAINER rspamadm pw`, mount the file of step 2 into the container, and restart the container instead of the service.
+
+              Instead of using a password, you can add the address of Netdata to `secure_ip` in the same file. Your value replaces the default one, so keep the local addresses in it:
+
+              ```ini
+              secure_ip = ["127.0.0.1", "::1", "192.0.2.20"];
+              ```
+
+              Every program at that address can then also change the Rspamd configuration.
       configuration:
         file:
           name: go.d/rspamd.conf
@@ -286,7 +294,7 @@ modules:
     troubleshooting:
       errors:
         list:
-          - error: "Rspamd, or a proxy in front of it, rejected the password: GET '`url`/stat' returned HTTP status code: 401"
+          - error: "Rspamd, or a proxy in front of it, denied access; check the password: GET '`url`/stat' returned HTTP status code: 401"
             cause: |
               Rspamd does not trust the address that the request comes from, and the request has no password or a wrong one. Rspamd before 3.3 answers with `403` instead of `401`.
 
@@ -295,9 +303,9 @@ modules:
               - The job sends the hash from `rspamadm pw` instead of the password itself.
               - Rspamd still has its default password `q1`, which it accepts from no address.
               - Rspamd runs in a container and Netdata on its host. Requests to `127.0.0.1` then reach Rspamd from the container network gateway, such as `172.17.0.1`.
-              - A reverse proxy in front of Rspamd rejects `username` and `password`.
+              - A reverse proxy in front of Rspamd rejects `username` and `password`, or the address of Netdata.
 
-              A job that takes the password from a secret reference, such as `${env:RSPAMD_PASSWORD}`, logs the message only up to `rejected the password`.
+              A job that takes the password from a secret reference, such as `${env:RSPAMD_PASSWORD}`, logs the message only up to `check the password`.
             fix: |
               Set an Rspamd password as Prerequisites shows, check it with the `curl` command there, and set it in `headers`:
 
@@ -309,9 +317,9 @@ modules:
               For a reverse proxy, correct `username` and `password`. Then restart Netdata.
           - error: "Rspamd rejects all passwords from this address for now, because too many were wrong: GET '`url`/stat' returned HTTP status code: 429"
             cause: |
-              Rspamd 4.2 and later stops checking the passwords of an address after 10 wrong ones within a minute, and rejects the correct password too. This happens when the Rspamd password changes while Netdata collects data.
+              Rspamd 4.2 and later rejects all passwords of an address, even the correct one, after too many wrong ones: by default, 10 within a minute. This happens when the Rspamd password changes while Netdata collects data.
             fix: |
-              Correct the password in `headers`, and restart Netdata after a minute without wrong passwords.
+              Correct the password in `headers`, and restart Netdata. If the job fails with this message again, restart Netdata once more after a minute.
           - error: "error on HTTP request to '`url`/stat': Get \"`url`/stat\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
             cause: |
               Rspamd did not answer within `timeout`. The message can also start with `net/http: request canceled`.
@@ -357,7 +365,7 @@ modules:
               Set `tls_ca` to the certificate of the authority that signed the certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of Rspamd.
           - error: "GET '`url`/stat' returned HTTP status code: 500"
             cause: |
-              `url` has the port of the normal worker, usually 11333, which scans messages and has no statistics.
+              `url` has the port of the normal worker, usually 11333, which scans messages and has no statistics, or of a proxy worker that passes HTTP requests to it.
             fix: |
               Set the port of the controller worker in `url`, usually 11334.
           - error: "error on HTTP request to '`url`/stat': Get \"`url`/stat\": EOF"
@@ -365,6 +373,11 @@ modules:
               The server closed the connection without an answer. `url` has the port of the proxy worker, usually 11332, which talks to the mail server and does not accept HTTP requests.
             fix: |
               Set the port of the controller worker in `url`, usually 11334.
+          - error: "GET '`url`/stat' returned HTTP status code: 400"
+            cause: |
+              `url` starts with `http://`, but the reverse proxy in front of Rspamd serves HTTPS on this port.
+            fix: |
+              Start `url` with `https://`.
           - error: "GET '`url`/stat' returned HTTP status code: 404"
             cause: |
               `url` has a path that Rspamd does not have, or it points at another web server.
@@ -372,7 +385,7 @@ modules:
               Set `url` to the address of the controller worker without a path, for example `http://127.0.0.1:11334`. Netdata adds `/stat` itself.
           - error: "the response has no Rspamd statistics"
             cause: |
-              The server at `url` answered with a JSON object that is not the Rspamd statistics. `url` points at another server, or at an Rspamd proxy worker that accepts HTTP requests (`milter = no`).
+              The server at `url` answered with a JSON object that is not the Rspamd statistics. `url` points at another server, or at an Rspamd proxy worker that accepts HTTP requests and scans the messages itself (`milter = no` and `self_scan = yes`).
             fix: |
               Set `url` to the address of the controller worker, usually on port 11334.
           - error: "error on parsing response from '`url`/stat': invalid character `'<'` looking for beginning of value"

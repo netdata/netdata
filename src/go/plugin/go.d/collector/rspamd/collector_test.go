@@ -144,7 +144,7 @@ func TestCollector_Collect(t *testing.T) {
 
 func TestCollector_Errors(t *testing.T) {
 	const (
-		rejected  = "Rspamd, or a proxy in front of it, rejected the password"
+		denied    = "Rspamd, or a proxy in front of it, denied access; check the password"
 		throttled = "Rspamd rejects all passwords from this address for now, because too many were wrong"
 		notRspamd = "the response has no Rspamd statistics"
 	)
@@ -156,13 +156,13 @@ func TestCollector_Errors(t *testing.T) {
 	}{
 		"password rejected": {
 			handler:    respondStatus(http.StatusUnauthorized),
-			wantErr:    rejected + ": GET '",
-			wantPublic: rejected,
+			wantErr:    denied + ": GET '",
+			wantPublic: denied,
 		},
 		"password rejected by Rspamd before 3.3": {
 			handler:    respondStatus(http.StatusForbidden),
-			wantErr:    rejected + ": GET '",
-			wantPublic: rejected,
+			wantErr:    denied + ": GET '",
+			wantPublic: denied,
 		},
 		"too many wrong passwords": {
 			handler:    respondStatus(http.StatusTooManyRequests),

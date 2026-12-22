@@ -39,8 +39,8 @@ func explainStatusCode(err error) error {
 	var message string
 	switch {
 	case web.IsStatusCode(err, http.StatusUnauthorized), web.IsStatusCode(err, http.StatusForbidden):
-		// Rspamd before 3.3 answers with 403.
-		message = "Rspamd, or a proxy in front of it, rejected the password"
+		// Rspamd before 3.3 answers with 403. A missing password gets the same code as a wrong one.
+		message = "Rspamd, or a proxy in front of it, denied access; check the password"
 	case web.IsStatusCode(err, http.StatusTooManyRequests):
 		message = "Rspamd rejects all passwords from this address for now, because too many were wrong"
 	default:
