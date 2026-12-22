@@ -34,7 +34,7 @@ static bool rrdeng_read_operation_poll(const RRDENG_READ_OPERATION *op) {
 typedef struct { nd_uuid_t uuid; } RRDENG_READ_PROMISE;
 typedef void PGC_PAGE;
 // This fixture has no PGC hits. Releasing one would be a harness error.
-#define rrdeng_release_observed_page(...) abort()
+#define pgc_page_release(...) abort()
 typedef struct { const RRDENG_READ_PROMISE *promise;
                  time_t last; uint32_t verified_file, verified_page; } RRDENG_READER;
 struct rrdengine_journalfile {

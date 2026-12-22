@@ -441,10 +441,6 @@ impl storage::Series for Series<'_> {
             },
         )
     }
-    #[cfg(feature = "qualification")]
-    fn qualification_handle(&self) -> *const std::ffi::c_void {
-        self.owner.handle
-    }
     type Vector<'a>
         = Cursor<'a>
     where

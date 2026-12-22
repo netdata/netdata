@@ -1,66 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "provider-internal.h"
-#ifdef NETDATA_PROMQL_QUALIFICATION
-#include "qualification.h"
-#include <openssl/evp.h>
-
-// C stdio may flush midway through a line while an engine worker writes to the same descriptor.
-bool promql_qualification_record(const char *format, ...) {
-    char record[2048];
-    va_list args;
-    va_start(args, format);
-    int length = vsnprintf(record, sizeof(record), format, args);
-    va_end(args);
-    if(length <= 0 || (size_t)length >= sizeof(record)) return false;
-
-    ssize_t written;
-    do {
-        written = write(STDERR_FILENO, record, (size_t)length);
-    } while(written < 0 && errno == EINTR);
-    return written == length;
-}
-
-// The provider owns this handle and its sorted labels for the entire callback.
-uint32_t promql_qualification_series(uint64_t site, const void *handle) {
-    const PROMQL_SERIES *series = handle;
-    const PROMQL_PHYSICAL *p = series->physical;
-    EVP_MD_CTX *digest = EVP_MD_CTX_create();
-    if(!digest) return 0;
-    unsigned char hash[32];
-    bool ok = EVP_DigestInit_ex(digest, EVP_sha256(), NULL) == 1;
-    for(size_t i = 0; ok && i < series->label_count; i++) {
-        netdata_promql_bytes_t fields[] = {series->labels[i].name, series->labels[i].value};
-        for(size_t j = 0; ok && j < 2; j++) {
-            uint8_t length[8];
-            for(size_t k = 0; k < sizeof(length); k++)
-                length[sizeof(length) - 1 - k] = (uint8_t)(fields[j].len >> (k * 8));
-            ok = EVP_DigestUpdate(digest, length, sizeof(length)) == 1 &&
-                EVP_DigestUpdate(digest, fields[j].data, fields[j].len) == 1;
-        }
-    }
-    ok = ok && EVP_DigestFinal_ex(digest, hash, NULL) == 1;
-    EVP_MD_CTX_destroy(digest);
-    if(!ok) return 0;
-    char labels[65], metric[UUID_STR_LEN], spans[RRDENG_READ_MAX_SPANS * 160 + 1] = "";
-    for(size_t i = 0; i < sizeof(hash); i++) snprintf(&labels[i * 2], 3, "%02x", hash[i]);
-    uuid_unparse_lower(p->uuid, metric);
-    size_t used = 0;
-    for(uint32_t i = 0; i < p->span_count; i++) {
-        RRDENG_READ_TIER_SPAN span = p->spans[i];
-        const RRDENG_READ_PROMISE *promise = &p->promises[span.tier];
-        int n = snprintf(spans + used, sizeof(spans) - used,
-            "%s[%u,%" PRId64 ",%" PRId64 ",%u]", i ? "," : "", span.tier,
-            (int64_t)span.first, (int64_t)span.last + span.counter_boundary_s, promise->cadence);
-        if(n < 0 || (size_t)n >= sizeof(spans) - used) return 0;
-        used += (size_t)n;
-    }
-    return promql_qualification_record("PROMQL_PLAN {\"transaction\":\"%s\",\"site\":%" PRIu64
-        ",\"host\":\"%s\",\"metric\":\"%s\",\"labels\":\"%s\",\"counter\":%s,\"spans\":[%s]}\n",
-        p->query->context->trace_transaction, site, p->host->host->machine_guid, metric, labels,
-        p->incremental ? "true" : "false", spans);
-}
-#endif
 
 #define PROMQL_STALE_BITS UINT64_C(0x7ff0000000000002)
 
@@ -107,11 +47,6 @@ typedef struct promql_cursor {
     uint8_t page_kind;
     uint32_t error_status;
     uint32_t page_limit, page_accounted;
-#ifdef NETDATA_PROMQL_QUALIFICATION
-    uint64_t traced_positions;
-    int64_t traced_first, traced_last;
-    bool repeated_position;
-#endif
     PROMQL_SPAN_STATE spans[];
 } PROMQL_CURSOR;
 
@@ -328,20 +263,6 @@ static void flush_page_points(PROMQL_CURSOR *cursor) {
 static void cursor_destroy(PROMQL_CURSOR *cursor) {
     DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(cursor->physical->query->cursors, cursor, prev, next);
     flush_page_points(cursor);
-#ifdef NETDATA_PROMQL_QUALIFICATION
-    PROMQL_PROVIDER_CONTEXT *owner = cursor->physical->query->context;
-    if(owner->trace_transaction[0]) {
-        char metric[UUID_STR_LEN];
-        uuid_unparse_lower(cursor->physical->uuid, metric);
-        owner->trace_streams++;
-        promql_qualification_record("PROMQL_FORWARD {\"transaction\":\"%s\",\"host\":\"%s\",\"metric\":\"%s\","
-            "\"start\":%" PRId64 ",\"end\":%" PRId64 ",\"first\":%" PRId64 ",\"last\":%" PRId64
-            ",\"positions\":%" PRIu64 ",\"ordered\":%s}\n",
-            owner->trace_transaction, cursor->physical->host->host->machine_guid, metric,
-            cursor->bounds.start_ms, cursor->bounds.end_ms, cursor->traced_first, cursor->traced_last,
-            cursor->traced_positions, cursor->repeated_position ? "false" : "true");
-    }
-#endif
     for(uint32_t i = 0; i < cursor->physical->span_count; i++) {
         flush_span_work(cursor, &cursor->spans[i]);
         rrdeng_reader_close(cursor->spans[i].reader, NULL);

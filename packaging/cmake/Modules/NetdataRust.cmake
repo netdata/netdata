@@ -95,11 +95,7 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
         # This crate contains panics before returning through the C interface. The flag overrides the
         # workspace's release-min profile, which aborts on panic.
         corrosion_add_target_rustflags(netdata_promql_engine "-C" "panic=unwind")
-        set(_nd_promql_features netdata-provider)
-        if(ENABLE_PROMQL_QUALIFICATION)
-            list(APPEND _nd_promql_features qualification)
-        endif()
-        corrosion_set_features(netdata_promql_engine FEATURES ${_nd_promql_features})
+        corrosion_set_features(netdata_promql_engine FEATURES netdata-provider)
         if(STATIC_BUILD)
             corrosion_add_target_rustflags(netdata_promql_engine "-C" "target-feature=+crt-static")
         endif()

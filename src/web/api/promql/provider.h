@@ -24,10 +24,6 @@ typedef struct {
     // Only metric-name discovery with exclusively name predicates may project metadata.
     bool names_only;
     PROMQL_SELECTION_STATS *selection_stats;
-#ifdef NETDATA_PROMQL_QUALIFICATION
-    char trace_transaction[UUID_COMPACT_STR_LEN];
-    uint64_t trace_basis_events, trace_streams;
-#endif
     uint64_t storage_pages[RRD_STORAGE_TIERS];
     // Cursor reads and provider folds exclude native page-prefix decoding work.
     uint64_t storage_points[RRD_STORAGE_TIERS];

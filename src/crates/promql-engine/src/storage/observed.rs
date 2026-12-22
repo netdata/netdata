@@ -317,14 +317,6 @@ impl<'q, Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSer
             .expect("live series")
             .native_selector_span()
     }
-    #[cfg(feature = "qualification")]
-    fn qualification_handle(&self) -> *const std::ffi::c_void {
-        self.value
-            .as_ref()
-            .expect("live series")
-            .qualification_handle()
-    }
-
     type Vector<'a>
         = ObservedVectorCursor<'a, 'q, Q, S, P, S::Vector<'a>>
     where

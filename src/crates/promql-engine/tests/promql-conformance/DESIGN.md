@@ -380,7 +380,7 @@ of the repository.
 ### Accounting without caps
 
 - **What is accounted.** Each query accounts memory by kind and counts provider calls, fetched samples, work units,
-  output samples and elapsed time (`QueryObservations`, `base/accounting/mod.rs`); the engine counts active, peak and
+  output samples and elapsed time (`QueryObservations`, `base/accounting.rs`); the engine counts active, peak and
   completed executions (`EngineObservations`).
 - **Exact without a lock.** The memory figures and the held samples are atomics (`MemoryLedger`,
   `QueryAccounting::resize_samples`). Every change updates the figures of the query and of its engine before it
@@ -512,7 +512,7 @@ of the repository.
 | `samples_read` | Prometheus's `samplesRead`: the samples that the query needs, a sample once for all overlapping windows (see below) | yes, exactly, in the same cases; one form of `info()` can differ (see below) |
 | `peak_samples` | the peak of simultaneously owned sample units: a float is 1, a native histogram `floor((176 + 8 × slice lengths) / 16)`, as pinned Go AMD64's `FloatHistogram.Size` | no: the engine's own definition |
 
-- **Where.** `Samples` and `weight` (`base/statistics.rs`); the counts in `base/accounting/mod.rs`. The harness
+- **Where.** `Samples` and `weight` (`base/statistics.rs`); the counts in `base/accounting.rs`. The harness
   rules are in [the harness guide](README.md#sample-statistics); `known_differences.json` (`statistics`) records a
   different total or a different number of samples read.
 - **Comparison.** A different total or a different `samples_read` fails its case; a different `peak_samples` is

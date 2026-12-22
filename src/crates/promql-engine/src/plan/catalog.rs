@@ -171,8 +171,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         };
         self.expand_site(
             site,
-            #[cfg(feature = "qualification")]
-            (node.0 << 1),
             ExpansionMode::Ordinary,
             Some(&selector.matchers),
             control,
@@ -190,8 +188,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         let annotations = self
             .expand_site(
                 &site,
-                #[cfg(feature = "qualification")]
-                ((self.info_sites.borrow().len() << 1) | 1),
                 ExpansionMode::Info,
                 Some(request.matchers),
                 control,
@@ -238,8 +234,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         let notes = self
             .expand_site(
                 site,
-                #[cfg(feature = "qualification")]
-                ((node.0 << 1) | 1),
                 ExpansionMode::Info,
                 Some(request.matchers),
                 control,
@@ -252,7 +246,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
     fn expand_site(
         &self,
         site: &Site<'q, Q>,
-        #[cfg(feature = "qualification")] site_id: usize,
         mode: ExpansionMode,
         matchers: Option<&[Option<Matcher>]>,
         control: &Control,
@@ -319,8 +312,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
                         Ok(true) => (),
                         Err(error) => return Err(ExpansionFailure { error, annotations }),
                     }
-                    #[cfg(feature = "qualification")]
-                    account.qualification_match(site_id, value.value.qualification_handle());
                     series.push(value);
                 }
                 Ok(None) => break,

@@ -192,7 +192,7 @@ func BenchmarkPromQLNativeBaseline(b *testing.B) {
 					var elapsed time.Duration
 					var bodyBytes int64
 					for i := 0; i < b.N; i++ {
-						doc, status, took, size := benchmarkQueryResponse(b, req, "native-baseline")
+						doc, status, took, size := benchmarkQueryResponse(b, req)
 						if status != http.StatusOK {
 							b.Fatalf("%s returned HTTP %d", engine, status)
 						}

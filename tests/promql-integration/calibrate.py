@@ -6,13 +6,12 @@ import argparse
 import hashlib
 import json
 import math
-import os
 import statistics
 import tempfile
 from pathlib import Path
 
 from grafana.baseline import manifest
-from live import qualify, request, request_footprints, target
+from live import qualify, request, target
 from storage import REPO, safe_parent, sha256, source_binding
 
 
@@ -24,7 +23,7 @@ def observe(ready, samples):
                                   "start": start, "end": end, "step": step, "stats": "all", "options": "absolute"})
     expected = {"status": "success", "data": {"resultType": "matrix", "result": [
         {"metric": {}, "values": [[t, "1"] for t in range(start, end + 1, step)]}]}}
-    times, transactions = [], []
+    times = []
     for sample in range(samples + 1):
         wire, body = request(ready["port"], path)
         response = json.loads(body)
@@ -36,10 +35,9 @@ def observe(ready, samples):
             raise RuntimeError("the input-free control accessed the catalogue or had unavailable measurements")
         if sample:
             times.append(wire["wire_elapsed_ns"])
-            transactions.append(wire["headers"].get("X-Transaction-ID"))
     binding = json.dumps([path, expected], sort_keys=True, separators=(",", ":")).encode()
     return {"case": case["id"], "input_and_result_sha256": hashlib.sha256(binding).hexdigest(),
-            "samples_ns": times, "p95_ns": p95(times), "transactions": transactions}
+            "samples_ns": times, "p95_ns": p95(times)}
 
 
 def p95(values):
@@ -47,7 +45,7 @@ def p95(values):
 
 
 def harness_identity():
-    files = ["calibrate.py", "live.py", "storage.py", "qualification.py", "grafana/baseline.py"]
+    files = ["calibrate.py", "live.py", "storage.py", "grafana/baseline.py"]
     return source_binding() | {name: sha256(Path(__file__).parent / name) for name in files}
 
 
@@ -56,25 +54,16 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--compare-binary", type=Path, help="Defaults to the reference executable for A/A")
     parser.add_argument("--codec", choices=("array", "gorilla"), default="array")
-    parser.add_argument("--observer-cost", action="store_true",
-                        help="Use the same qualification build with the request observer off on A and on on B")
     args = parser.parse_args()
-    if os.environ.get("PROMQL_QUALIFICATION_PLAN") == "1":
-        parser.error("disable query-plan tracing for timing runs")
     binaries = {arm: path.resolve(strict=True) for arm, path in
                 (("a", args.binary), ("b", args.compare_binary or args.binary))}
     hashes = {arm: sha256(path) for arm, path in binaries.items()}
-    if args.observer_cost and (args.compare_binary is not None or os.environ.get("PROMQL_QUALIFICATION_FOOTPRINT")):
-        parser.error(
-            "--observer-cost controls the observer on one executable; omit --compare-binary and the environment "
-            "override"
-        )
     (REPO / ".tmp").mkdir(exist_ok=True)
     run = safe_parent(Path(tempfile.mkdtemp(prefix="aa-", dir=safe_parent(REPO / ".tmp"))))
     sources = harness_identity()
-    receipt = {"mode": "observer-off/on" if args.observer_cost else "A/A" if hashes["a"] == hashes["b"] else "A/B",
+    receipt = {"mode": "A/A" if hashes["a"] == hashes["b"] else "A/B",
                "binary_sha256": hashes, "sources": sources, "codec": args.codec,
-               "rig": "freshly seeded loopback Agent per block, after standard HTTP qualification",
+               "rig": "freshly seeded loopback Agent per block, after the standard HTTP checks",
                "blocks_per_side": 4, "samples_per_block": 1000, "warmups_per_block": 1,
                "completed": False, "blocks": []}
     destination = run / "receipt.json"
@@ -83,17 +72,9 @@ def main():
             for arm in ("ab" if pair % 2 == 0 else "ba"):
                 block = run / f"{pair + 1}{arm}"
                 block.mkdir(mode=0o700)
-                if args.observer_cost:
-                    os.environ["PROMQL_QUALIFICATION_FOOTPRINT"] = "1" if arm == "b" else "0"
                 item = qualify(binaries[arm], args.codec, block,
                                observe=lambda _, ready: observe(ready, receipt["samples_per_block"]))
-                measured = item["measurements"]
-                ids = measured.pop("transactions")
-                if os.environ.get("PROMQL_QUALIFICATION_FOOTPRINT") == "1":
-                    terminal = request_footprints(block / args.codec, ids)
-                    measured["owned_peaks"] = sorted({row["ownedPeak"] for row in terminal.values()})
-                    measured["combined_peaks"] = sorted({row["combinedPeak"] for row in terminal.values()})
-                receipt["blocks"].append({"pair": pair + 1, "arm": arm, **measured})
+                receipt["blocks"].append({"pair": pair + 1, "arm": arm, **item["measurements"]})
                 destination.write_text(json.dumps(receipt, indent=2) + "\n")
         if hashes != {arm: sha256(path) for arm, path in binaries.items()} or sources != harness_identity():
             raise RuntimeError("binary or source identity changed during calibration")

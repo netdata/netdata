@@ -98,7 +98,7 @@ class InputTests(DriverTest):
         with patch.object(places, "DEV_HELPERS", empty):
             found = self.toolbox().find("helpers")
             self.assertIsInstance(found, Missing)
-            self.assertIn("cargo build --locked --features fixtures,qualification --bins", found.reason)
+            self.assertIn("cargo build --locked --features fixtures --bins", found.reason)
             program = self.program(conftest.HELPER, "exit 0")
             shutil.move(program, empty / conftest.HELPER)
             self.assertEqual(self.toolbox().find("helpers"), {"query": empty / conftest.HELPER})

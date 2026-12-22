@@ -142,9 +142,6 @@ does not know it, and the Agent tests fail with that reason.
 `performance.py` and `calibrate.py` measure time. For them only, and only when you need the measurement, build with
 `-DCMAKE_BUILD_TYPE=Release` in another build directory.
 
-For `qualification.py`, also configure with `-DENABLE_PROMQL_QUALIFICATION=On` (see
-[Request memory records](#request-memory-records)).
-
 ## Checks without an Agent
 
 The self-tests check the Python code that starts an Agent (launch environment, the identity check before `/exit`) and
@@ -233,8 +230,6 @@ Two hosts are seeded with gauge and incremental dimensions through Netdata's fix
   exit; the Agent's own shutdown takes about 40 seconds. When the Agent does not exit in time, or when a check fails or
   the run is stopped, the test kills that child (after 5 seconds when it was asked to exit) and waits for it. It sends
   no signal to any other process.
-- With `PROMQL_QUALIFICATION_FOOTPRINT=1` or `PROMQL_QUALIFICATION_PLAN=1` set and a qualification build, it also
-  joins the request memory records to its checks.
 
 ## Measurement tools
 
@@ -265,41 +260,12 @@ AB, BA, AB, BA. It checks the complete result and diagnostics of the frozen `che
 storage readers. After one warm-up per block it records 1,000 HTTP timings per block. The receipt gives the pooled
 p95 of each side, their difference and the range of the paired block differences.
 
-- `--compare-binary` compares a second build with the same procedure.
-- `--observer-cost` compares one qualification build with the footprint observer off and on.
-- Keep `PROMQL_QUALIFICATION_PLAN` unset for timed runs; the tool refuses it.
-
-### Request memory records
-
-Build the internal-check Agent with `-DENABLE_PROMQL_QUALIFICATION=On`; the default build has no observer. Set
-`PROMQL_QUALIFICATION_FOOTPRINT=1` for the Agent. After the last owner of a request releases its leases, the Agent
-writes one terminal record for the HTTP transaction to its log. Join the `X-Transaction-ID` of every measured
-response to exactly one valid record; a missing, duplicate, invalid or unbalanced record fails the measurement.
-
-- `ownedPeak` measures the simultaneously live compiled, workspace, result, provider-held and accounting leases.
-  `combinedPeak` adds the distinct page-cache bytes that the request pins at the same instant.
-  `maximumDistinctPages` is the largest number of pages held at the same time.
-- Page size is the page cache's own assumed size, including the entry overhead. A page that changes size during a
-  reference invalidates the record. Use sealed input for peak comparisons.
-- `regexEstimatePeak` reports the regex estimate separately. Borrowed views, observer allocations, allocator
-  overhead, persistent cache contents and kernel memory are outside the two peaks.
-- The peak phases are request setup (0), preparation (1), evaluation or enumeration (2), output (3) and retirement
-  or delivery (4).
-
-`PROMQL_QUALIFICATION_PLAN=1` also enables the footprint record. The trace records the matched selector sites,
-label fingerprints, physical metric identities, tier spans and the first counter projection of each read. From
-this directory, run `python3 qualification.py --log LOG --transaction ID --census NEW_FILE --tier 0 --tier 1` to
-check the records and derive census intervals for those physical metrics. The command reports separate plan and
-counter-basis hashes. `--benchmark-log` joins the transactions of a Go corpus benchmark log instead
-(see [the query corpus](../query-corpus/README.md#native-promql)). Equal plan hashes alone do not prove equal stored
-values.
+Give `--compare-binary` to compare a second build with the same procedure.
 
 ### Reading the numbers
 
 - Use the wire duration for the complete request that the client sees. The six server timing fields are taken
   before the final output commit, so they leave out the JSON assembly and compression of the response.
-- Use runs with the observer off for latency. The observer adds overhead; `calibrate.py --observer-cost` measures
-  it.
 - The provider fixture's `cursor_points` and `provider_folds` count cursor reads and provider reconstruction only.
   They leave out the decoding of native page prefixes, so they do not measure the total physical work.
 - Natural DBengine page boundaries depend on chart alignment, so fetched-sample totals can differ between
@@ -308,21 +274,19 @@ values.
 
 ## Results of past runs
 
-Earlier versions of this directory kept the records of past measurement and qualification runs: the
-`*-qualification.json`, `*-baseline.json` and `*-observations.jsonl.gz` files here, the `*-live.json` and
-measurement files under `grafana/`, the Grafana findings, and the narrative of each run in this README. They are
-in the Git history at `b67e487961`, the head of pull request 25372. To list them and to read one:
+Earlier versions of this directory kept the records of past measurement runs: JSON files here and under `grafana/`,
+the Grafana findings, and the narrative of each run in this README. They are in the Git history at `b67e487961`, the
+head of pull request 25372. To list them and to read one:
 
 ```sh
 git ls-tree -r --name-only b67e487961 -- tests/promql-integration
 git show b67e487961:tests/promql-integration/<file>
 ```
 
-That narrative also cited qualification records of the engine harness, such as
-`instant-set-qualification.json`. They are in the same history at an earlier commit:
+That narrative also cited records of the engine harness. They are in the same history at an earlier commit:
 
 ```sh
-git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/instant-set-qualification.json
+git ls-tree -r --name-only 62d24e4e1c -- src/crates/promql-engine/tests/promql-conformance
 ```
 
 When your clone does not have these commits, fetch that pull request from the Netdata repository first, with the

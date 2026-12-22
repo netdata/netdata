@@ -16,7 +16,6 @@ on:
       - 'src/database/contexts/rrdcontext-promql.*'
       - 'src/database/engine/demand*'
       - 'src/database/engine/collection-test.c'
-      - 'src/database/engine/read-footprint.h'
       - 'src/database/engine/read-types.h'
       - 'src/database/engine/journalfile.h'
       - 'src/daemon/protected-access.*'
@@ -37,7 +36,6 @@ on:
       - 'src/database/contexts/rrdcontext-promql.*'
       - 'src/database/engine/demand*'
       - 'src/database/engine/collection-test.c'
-      - 'src/database/engine/read-footprint.h'
       - 'src/database/engine/read-types.h'
       - 'src/database/engine/journalfile.h'
       - 'src/daemon/protected-access.*'
@@ -104,7 +102,7 @@ jobs:
       - name: Build the engine's helper programs
         # The Agent's own Cargo build goes to build/cargo with other features and makes no programs.
         working-directory: src/crates/promql-engine
-        run: cargo build --locked --features fixtures,qualification --bins
+        run: cargo build --locked --features fixtures --bins
       - name: Agent-side PromQL tests
         id: integration
         if: ${{ !cancelled() && steps.agent.outcome == 'success' }}

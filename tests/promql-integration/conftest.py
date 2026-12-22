@@ -283,7 +283,7 @@ class Toolbox:
         if given:
             return Broken(f"--promql-helpers: no executable {HELPER} in {directory}")
         return Missing(f"no {HELPER} in {directory}: build it in src/crates/promql-engine with "
-                       "`cargo build --locked --features fixtures,qualification --bins`, or give --promql-helpers DIR")
+                       "`cargo build --locked --features fixtures --bins`, or give --promql-helpers DIR")
 
     def emulator(self):
         """The command words that run a compiled C probe (--promql-emulator); none by default."""

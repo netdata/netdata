@@ -12,7 +12,6 @@ workspace = true
 
 [features]
 fixtures = ["dep:serde_json"]
-qualification = []
 netdata-provider = []
 
 [dependencies]

@@ -548,11 +548,6 @@ pub trait Series {
     fn native_selector_span(&self) -> SelectorSpan {
         SelectorSpan::default()
     }
-    #[cfg(feature = "qualification")]
-    #[doc(hidden)]
-    fn qualification_handle(&self) -> *const std::ffi::c_void {
-        std::ptr::null()
-    }
     type Vector<'a>: VectorCursor
     where
         Self: 'a;

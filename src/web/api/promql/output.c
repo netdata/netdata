@@ -2,7 +2,6 @@
 
 #include "output.h"
 #include "provider.h"
-#include "qualification.h"
 #include "keys.h"
 #include "notes.h"
 #include "web/server/web_client.h"
@@ -559,7 +558,6 @@ static bool write_stats(PROMQL_OUTPUT *output, const netdata_promql_query_observ
 static uint32_t commit(void *context, const netdata_promql_query_observations_t *observations,
                         const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     PROMQL_OUTPUT *output = context;
-    promql_qualification_phase(output->storage.qualification_engine, 3);
     PROMQL_READ_FRAME frame; promql_read_operation(&frame, control);
     static const char *const types[] = {NULL, "scalar", "vector", "matrix", "string"};
     uint32_t type = output->header.value_type;

@@ -24,13 +24,13 @@ import (
 	"github.com/netdata/netdata/tests/query-corpus/stream"
 )
 
-func benchmarkPromResponse(b *testing.B, req *http.Request, attempt string) (map[string]any, int, time.Duration) {
+func benchmarkPromResponse(b *testing.B, req *http.Request) (map[string]any, int, time.Duration) {
 	b.Helper()
-	doc, code, elapsed, _ := benchmarkQueryResponse(b, req, attempt)
+	doc, code, elapsed, _ := benchmarkQueryResponse(b, req)
 	return doc, code, elapsed
 }
 
-func benchmarkQueryResponse(b *testing.B, req *http.Request, attempt string) (map[string]any, int, time.Duration, int) {
+func benchmarkQueryResponse(b *testing.B, req *http.Request) (map[string]any, int, time.Duration, int) {
 	b.Helper()
 	start := time.Now()
 	response, err := http.DefaultClient.Do(req)
@@ -42,17 +42,6 @@ func benchmarkQueryResponse(b *testing.B, req *http.Request, attempt string) (ma
 	err = response.Body.Close()
 	if readErr != nil || err != nil {
 		b.Fatalf("HTTP %d, read %v, close %v", response.StatusCode, readErr, err)
-	}
-	if os.Getenv("PROMQL_QUALIFICATION_FOOTPRINT") == "1" {
-		id := response.Header.Get("X-Transaction-ID")
-		if len(id) != 32 {
-			b.Fatalf("missing X-Transaction-ID for HTTP %d", response.StatusCode)
-		}
-		deadline := req.URL.Query().Get("timeout")
-		if deadline == "" {
-			deadline = "default"
-		}
-		b.Logf("PROMQL_REQUEST %s %s %d %s %s", b.Name(), id, response.StatusCode, deadline, attempt)
 	}
 	var doc map[string]any
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -136,11 +125,7 @@ func BenchmarkPromQLGenerated(b *testing.B) {
 				var elapsed time.Duration
 				timings := make([]time.Duration, 0, b.N)
 				for i := 0; i <= b.N; i++ {
-					attempt := "timed"
-					if i == 0 {
-						attempt = "warmup"
-					}
-					value, code, took := benchmarkPromResponse(b, req, attempt)
+					value, code, took := benchmarkPromResponse(b, req)
 					if code != http.StatusOK {
 						b.Fatalf("HTTP %d: %v", code, value["error"])
 					}
@@ -152,7 +137,7 @@ func BenchmarkPromQLGenerated(b *testing.B) {
 				}
 				if *promRequireForward {
 					probe := promBenchRequest(b, shape, hosts, first, end, step, "25s")
-					doc, code, _ := benchmarkPromResponse(b, probe, "work")
+					doc, code, _ := benchmarkPromResponse(b, probe)
 					if code != http.StatusOK {
 						b.Fatalf("work probe HTTP %d: %v", code, doc["error"])
 					}
@@ -442,10 +427,8 @@ func BenchmarkPromQLStoredHistory(b *testing.B) {
 				want := promHistoryRows(shape, hosts, first, grid.step)
 				req := promFineRequest(promBenchRequest(b, shape, hosts, first, promHistoryEnd, grid.step, "25s"))
 				extended := promFineRequest(promBenchRequest(b, shape, hosts, first, promHistoryEnd, grid.step, "300s"))
-				firstAttempt := "timed"
 				if *promHistoryReference {
 					req = extended
-					firstAttempt = "extended"
 				}
 				var elapsed time.Duration
 				timings := make([]time.Duration, 0, b.N)
@@ -453,12 +436,12 @@ func BenchmarkPromQLStoredHistory(b *testing.B) {
 				timeouts := 0
 				audit := *promTierAudit && shape == "rate" && grid.history >= 86400
 				for i := 0; i < b.N; i++ {
-					doc, code, took := benchmarkPromResponse(b, req, firstAttempt)
+					doc, code, took := benchmarkPromResponse(b, req)
 					elapsed += took
 					timings = append(timings, took)
 					if !*promHistoryReference && code == http.StatusServiceUnavailable && doc["errorType"] == "timeout" {
 						timeouts++
-						doc, code, _ = benchmarkPromResponse(b, extended, "extended")
+						doc, code, _ = benchmarkPromResponse(b, extended)
 					}
 					if code != http.StatusOK {
 						b.Fatalf("HTTP %d: %v", code, doc["error"])

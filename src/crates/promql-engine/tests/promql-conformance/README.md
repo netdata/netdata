@@ -56,7 +56,7 @@ python3 -m pytest tests/promql-conformance
 
 The run builds what it needs:
 
-- the helper programs, with `cargo build --locked --features fixtures,qualification --bins`;
+- the helper programs, with `cargo build --locked --features fixtures --bins`;
 - the engine's static library for the C programs, with `cargo rustc --locked --lib`;
 - the oracle, with `build.py`, when its sources changed since the last build.
 

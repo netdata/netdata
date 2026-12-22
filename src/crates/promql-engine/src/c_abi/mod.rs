@@ -77,9 +77,6 @@ struct Report {
 }
 type ForeignAllocation = Mutex<MemoryLease>;
 
-#[cfg(feature = "qualification")]
-mod qualification;
-
 fn allocation_kind(value: u32) -> Result<MemoryKind, Invalid> {
     match value {
         value if value == MemoryKind::Compiled as u32 => Ok(MemoryKind::Compiled),

@@ -112,7 +112,7 @@ static int check_case(const CASE *c, bool overlap) {
                       candidate.cadence != 10 || candidate.block != 1 || candidate.bytes != 4096 || candidate.page;
         if(c->cancel) errors += control.polls != 2;
         errors += control.polls != c->polls;
-        candidate_release(&f.reader, &candidate);
+        candidate_release(&candidate);
     }
     // The search reads its probes under one mapping guard, without the copy function, so the only traced record copy
     // is the one a singleton overlap's CRC check makes of its sole twenty-byte record.
@@ -143,14 +143,14 @@ static int check_alternating_journals(void) {
     candidate.first = candidate.last = 1020;
     errors += !journal_candidate(reader, &current.file, 1015, &candidate, NULL, NULL, &error);
     errors += candidate.file != NULL;
-    candidate_release(reader, &candidate);
+    candidate_release(&candidate);
     // At 1015 and 1025 only file 7 can supply the next page. File 8 ends at 1010.
     for(time_t t = 1015; t <= 1025; t += 10) {
         errors += !journal_candidate(reader, &current.file, t, &candidate, NULL, NULL, &error);
         errors += !journal_candidate(reader, &other.file, t, &candidate, NULL, NULL, &error);
         errors += candidate.file != &current.file || candidate.first != t + 5;
         errors += reader->verified_file != current.file.fileno || reader->verified_page != current.metric.page_offset;
-        candidate_release(reader, &candidate);
+        candidate_release(&candidate);
     }
     errors += list_copies != 1;
     // A new list with the same offset must still pass CRC, even outside the search range.

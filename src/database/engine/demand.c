@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "demand.h"
-#include "read-footprint.h"
 
 // A published page keeps its own pin and decoder identity after the disk workers finish.
 typedef struct reader_page {
@@ -337,9 +336,9 @@ static bool better_candidate(const DEMAND_CANDIDATE *candidate, const DEMAND_CAN
     return candidate->first < best->first;
 }
 
-static void candidate_release(RRDENG_READER *reader __maybe_unused, DEMAND_CANDIDATE *candidate) {
+static void candidate_release(DEMAND_CANDIDATE *candidate) {
     if(candidate->page)
-        rrdeng_release_observed_page(&reader->allocation, main_cache, candidate->page);
+        pgc_page_release(main_cache, candidate->page);
     if(candidate->file)
         datafile_release(candidate->file, DATAFILE_ACQUIRE_PAGE_DETAILS);
     *candidate = (DEMAND_CANDIDATE){0};
@@ -358,7 +357,6 @@ static bool cache_candidate(RRDENG_READER *reader, PGC *cache, bool main, time_t
     PGC_PAGE *page;
     while((page = pgc_page_get_and_acquire(cache, section, mrg_metric_id(main_mrg, reader->metric), cursor, search))) {
         if(main) reader->work.main_lookups++;
-        rrdeng_observe_page(&reader->allocation, cache, page, true);
         DEMAND_CANDIDATE candidate = {
             .first = pgc_page_start_time_s(page), .last = pgc_page_end_time_s(page),
             .cadence = pgc_page_update_every_s(page),
@@ -366,21 +364,21 @@ static bool cache_candidate(RRDENG_READER *reader, PGC *cache, bool main, time_t
         cursor = candidate.first;
         search = PGC_SEARCH_NEXT;
         if(!rrdeng_read_operation_poll(operation)) {
-            rrdeng_release_observed_page(&reader->allocation, cache, page);
+            pgc_page_release(cache, page);
             error->code = RRDENG_READ_CANCELLED;
             return false;
         }
         if(candidate.first > reader->last) {
-            rrdeng_release_observed_page(&reader->allocation, cache, page);
+            pgc_page_release(cache, page);
             break;
         }
         if(candidate.last < minimum || (main && pgc_page_data(page) == PGD_EMPTY)) {
-            rrdeng_release_observed_page(&reader->allocation, cache, page);
+            pgc_page_release(cache, page);
             continue;
         }
         if(check) {
             check_page_cadence(check, candidate.first, candidate.last, candidate.cadence);
-            rrdeng_release_observed_page(&reader->allocation, cache, page);
+            pgc_page_release(cache, page);
             if(check->mismatch) break;
             continue;
         }
@@ -391,7 +389,7 @@ static bool cache_candidate(RRDENG_READER *reader, PGC *cache, bool main, time_t
             candidate.block = data.block;
             candidate.bytes = data.bytes;
             if(!datafile_acquire(candidate.file, DATAFILE_ACQUIRE_PAGE_DETAILS)) {
-                rrdeng_release_observed_page(&reader->allocation, cache, page);
+                pgc_page_release(cache, page);
                 error->code = RRDENG_READ_EXPIRED;
                 return false;
             }
@@ -399,9 +397,9 @@ static bool cache_candidate(RRDENG_READER *reader, PGC *cache, bool main, time_t
         if(keep && main)
             candidate.page = page;
         else
-            rrdeng_release_observed_page(&reader->allocation, cache, page);
+            pgc_page_release(cache, page);
         if(keep) {
-            candidate_release(reader, best);
+            candidate_release(best);
             *best = candidate;
         }
         break;
@@ -481,7 +479,7 @@ static bool journal_candidate(RRDENG_READER *reader, struct rrdengine_datafile *
         // Keep the winning list verified across successive lookups. A journal
         // for the same metric beyond the requested range must not evict it.
         remember_page_list(reader, file->fileno, metric.page_offset);
-        candidate_release(reader, best);
+        candidate_release(best);
         *best = candidate;
     }
     return true;
@@ -552,7 +550,7 @@ static void park_page(RRDENG_READER *reader, READER_PAGE *pin) {
         pin->datafile = NULL;
     }
     if(pin->shared) {
-        rrdeng_release_observed_page(&pin->allocation, main_cache, pin->shared);
+        pgc_page_release(main_cache, pin->shared);
         pin->shared = NULL;
     }
     if(pin->private_data) {
@@ -568,7 +566,7 @@ static void release_page(RRDENG_READER *reader, READER_PAGE *pin) {
     park_page(reader, pin);
     // A failed publish may have borrowed resources without establishing geometry.data.
     if(pin->datafile) datafile_release(pin->datafile, DATAFILE_ACQUIRE_PAGE_DETAILS);
-    if(pin->shared) rrdeng_release_observed_page(&pin->allocation, main_cache, pin->shared);
+    if(pin->shared) pgc_page_release(main_cache, pin->shared);
     rrdeng_read_lease_release(&pin->backing);
     rrdeng_page_ticket_release(pin->ticket);
     RRDENG_READ_LEASE allocation = pin->allocation;
@@ -661,17 +659,17 @@ static RRDENG_DEMAND_STATUS prepare_page(RRDENG_READER *reader, time_t minimum, 
     release_front(reader);
     DEMAND_CANDIDATE candidate = {0};
     if(!select_candidate(reader, minimum, &candidate, NULL, operation, error)) {
-        candidate_release(reader, &candidate);
+        candidate_release(&candidate);
         goto failed;
     }
     if(!rrdeng_read_promise_valid(reader->promise) || !rrdeng_read_operation_poll(operation)) {
-        candidate_release(reader, &candidate);
+        candidate_release(&candidate);
         error->code = rrdeng_read_promise_valid(reader->promise) ? RRDENG_READ_CANCELLED : RRDENG_READ_EXPIRED;
         goto failed;
     }
     if(!candidate.first) return RRDENG_DEMAND_END;
     if(reader->promise->check_cadence && candidate.cadence != reader->promise->cadence) {
-        candidate_release(reader, &candidate);
+        candidate_release(&candidate);
         error->code = RRDENG_READ_EXPIRED;
         goto failed;
     }
@@ -683,12 +681,12 @@ static RRDENG_DEMAND_STATUS prepare_page(RRDENG_READER *reader, time_t minimum, 
     if(candidate.first > minimum) {
         out->first = minimum; out->last = candidate.first - 1;
         out->cadence = candidate.cadence;
-        candidate_release(reader, &candidate);
+        candidate_release(&candidate);
         return RRDENG_DEMAND_GAP;
     }
     RRDENG_READ_LEASE allocation;
     if(!rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE, sizeof(READER_PAGE), &allocation)) {
-        candidate_release(reader, &candidate);
+        candidate_release(&candidate);
         error->code = RRDENG_READ_ACCOUNTING;
         goto failed;
     }
@@ -705,7 +703,7 @@ static RRDENG_DEMAND_STATUS prepare_page(RRDENG_READER *reader, time_t minimum, 
     else {
         struct page_details *pd = pdc_demand_page(operation, !grouped);
         if(!pd) {
-            candidate_release(reader, &candidate);
+            candidate_release(&candidate);
             error->code = RRDENG_READ_ACCOUNTING;
             goto failed;
         }
@@ -720,7 +718,7 @@ static RRDENG_DEMAND_STATUS prepare_page(RRDENG_READER *reader, time_t minimum, 
         candidate.file = NULL;
         pd->status = PDC_PAGE_DATAFILE_ACQUIRED | PDC_PAGE_DISK_PENDING;
     }
-    candidate_release(reader, &candidate);
+    candidate_release(&candidate);
     return RRDENG_DEMAND_READY;
 failed:
     reader->error = *error;
@@ -989,7 +987,7 @@ static void select_successors(RRDENG_EXTENT_WANTS *wants, RRDENG_READER *reader,
                 (!reader->promise->check_cadence || candidate.cadence == reader->promise->cadence);
         time_t first = candidate.first, last = candidate.last;
         uint32_t cadence = candidate.cadence;
-        candidate_release(reader, &candidate);
+        candidate_release(&candidate);
         if(!found || !rrdeng_read_promise_valid(reader->promise)) break;
         if(first > minimum) {
             // At a gap the next real lookup starts at the following record.
@@ -1208,7 +1206,7 @@ bool rrdeng_read_check_cadence(RRDENG_READ_PROMISE *promise, time_t first, time_
     CADENCE_CHECK check = {.expected = promise->cadence, .endpoint = need_endpoint ? last : 0};
     DEMAND_CANDIDATE candidate = {0};
     bool ok = select_candidate(reader, first, &candidate, &check, operation, error);
-    candidate_release(reader, &candidate);
+    candidate_release(&candidate);
     rrdeng_reader_close(reader, operation);
     if(!ok) return false;
     if(!rrdeng_read_promise_valid(promise)) { error->code = RRDENG_READ_EXPIRED; return false; }
@@ -1231,7 +1229,6 @@ static bool ensure_window_page(RRDENG_READER *reader, READER_PAGE *pin,
     reader->work.main_lookups++;
     PGC_PAGE *cached = pgc_page_get_and_acquire(main_cache, section, metric_id, pin->geometry.first, PGC_SEARCH_EXACT);
     if(cached) {
-        rrdeng_observe_page(&pin->allocation, main_cache, cached, true);
         RRDENG_PAGE_PROVENANCE *provenance = pgc_page_custom_data(main_cache, cached);
         rrdeng_page_provenance_lock(provenance);
         if(!location.bytes && pin->ticket)
@@ -1244,13 +1241,13 @@ static bool ensure_window_page(RRDENG_READER *reader, READER_PAGE *pin,
         rrdeng_page_provenance_unlock(provenance);
         if(same) {
             if(!rrdeng_read_operation_poll(operation) || !rrdeng_read_promise_valid(reader->promise)) {
-                rrdeng_release_observed_page(&pin->allocation, main_cache, cached);
+                pgc_page_release(main_cache, cached);
                 error->code = rrdeng_read_promise_valid(reader->promise) ? RRDENG_READ_CANCELLED : RRDENG_READ_EXPIRED;
                 goto failed;
             }
             if(!rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_BORROWED,
                                           pgd_memory_footprint(pgd), &pin->backing)) {
-                rrdeng_release_observed_page(&pin->allocation, main_cache, cached);
+                pgc_page_release(main_cache, cached);
                 error->code = RRDENG_READ_ACCOUNTING;
                 goto failed;
             }
@@ -1259,7 +1256,7 @@ static bool ensure_window_page(RRDENG_READER *reader, READER_PAGE *pin,
             reader->work.pages++;
             return true;
         }
-        rrdeng_release_observed_page(&pin->allocation, main_cache, cached);
+        pgc_page_release(main_cache, cached);
     }
     // A collected page may have published its locator immediately before eviction.
     if(!location.bytes && pin->ticket)
@@ -1317,7 +1314,7 @@ static bool ensure_window_page(RRDENG_READER *reader, READER_PAGE *pin,
         goto failed;
     }
     if(pin->private_data && pin->shared) {
-        rrdeng_release_observed_page(&pin->allocation, main_cache, pin->shared);
+        pgc_page_release(main_cache, pin->shared);
         pin->shared = NULL;
     }
     if(pin->datafile) {
@@ -1377,7 +1374,7 @@ static void retain_front(RRDENG_READER *reader, const RRDENG_READ_OPERATION *ope
     }
     if(pin->private_data && pin->shared) {
         // Only the private replacement supplies retained positions.
-        rrdeng_release_observed_page(&pin->allocation, main_cache, pin->shared);
+        pgc_page_release(main_cache, pin->shared);
         pin->shared = NULL;
     }
     if(reader->newest) reader->newest->next = pin;

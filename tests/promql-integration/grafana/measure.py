@@ -134,7 +134,6 @@ def request(base, expression, instant, start, end, step, deadline, *, responses=
                 'info_count': len(value.get('infos', [])),
                 'outcome': 'error' if value.get('status') != 'success' else ('nonempty' if series else 'empty'),
             }
-            measured['transaction_id'] = response.headers.get('X-Transaction-ID')
             if responses is not None:
                 measured['response_capture'] = capture_response(responses, raw)
             return measured

@@ -146,7 +146,7 @@ func BenchmarkPromQLWideCatalogue(b *testing.B) {
 				"instancesVisited": 0, "candidateInstances": 0, "candidateMetrics": 0, "aliasesEmitted": 0,
 			}
 			for i := 0; i < b.N; i++ {
-				doc, code, took := benchmarkPromResponse(b, req, "timed")
+				doc, code, took := benchmarkPromResponse(b, req)
 				if code != http.StatusOK {
 					b.Fatalf("HTTP %d: %v", code, doc["error"])
 				}
@@ -217,7 +217,7 @@ func benchmarkWideAverage(b *testing.B, dimensions int) {
 	var elapsed time.Duration
 	var pages float64
 	for i := 0; i < b.N; i++ {
-		doc, code, took := benchmarkPromResponse(b, req, "timed")
+		doc, code, took := benchmarkPromResponse(b, req)
 		if code != http.StatusOK {
 			b.Fatalf("HTTP %d: %v", code, doc["error"])
 		}

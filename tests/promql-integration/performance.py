@@ -160,7 +160,7 @@ def measure(root, ready, binary):
         raise RuntimeError("measurement directory escaped the fixture")
     result = {
         "plan": PLAN,
-        "baseline_phase": "after existing HTTP/readiness qualification",
+        "baseline_phase": "after the HTTP and readiness checks",
         "process_before": memory.read(),
         "cases": [],
     }
@@ -280,7 +280,7 @@ def main():
         "limits": [
             "Tiny fixed-clock two-host data fits configured DBengine caches; warm API evidence only.",
             "Client request overlap does not establish simultaneous Rust evaluators.",
-            "RSS is the whole Agent; high-water includes startup and earlier qualification.",
+            "RSS is the whole Agent; high-water includes startup and the earlier checks.",
             "Wire duration includes connection establishment, "
             "server work and final body delivery; excludes client decoding/validation.",
             "HTTP sample counts are logical and do not count fetched pages or allocated bytes.",
