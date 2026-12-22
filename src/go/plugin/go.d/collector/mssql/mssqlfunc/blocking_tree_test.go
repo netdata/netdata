@@ -109,7 +109,12 @@ func TestLinkBlockingTree(t *testing.T) {
 			},
 		},
 		"a session that leads into a cycle does not hide it": {
-			rows: []*sessionRow{blockedRow(50, 0, 53), blockedRow(51, 0, 52), blockedRow(52, 0, 53), blockedRow(53, 0, 51)},
+			rows: []*sessionRow{
+				blockedRow(50, 0, 53),
+				blockedRow(51, 0, 52),
+				blockedRow(52, 0, 53),
+				blockedRow(53, 0, 51),
+			},
 			want: map[string]node{
 				"51:0": {"", 3},
 				"53:0": {"51:0", 2},
@@ -196,6 +201,17 @@ func TestBlockingTree_LimitRows(t *testing.T) {
 			},
 			limit: 2,
 			want:  "70:0 71:0",
+		},
+		"more blockers than the limit: only the parents are kept": {
+			rows: []*sessionRow{
+				blockedRow(51, 0, 60, 61, 62),
+				blockedRow(52, 0, 51),
+				idleRow(60),
+				idleRow(61),
+				idleRow(62),
+			},
+			limit: 3,
+			want:  "51:0 52:0 60",
 		},
 		"a cycle is kept whole": {
 			rows:  []*sessionRow{blockedRow(51, 0, 52), blockedRow(70, 0), blockedRow(52, 0, 51)},

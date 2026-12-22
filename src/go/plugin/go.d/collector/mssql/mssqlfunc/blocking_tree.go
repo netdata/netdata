@@ -55,7 +55,8 @@ func cutCycle(row *sessionRow) {
 }
 
 // limitRows keeps the first rows that fit the limit. A row brings every session that blocks it,
-// directly or not, so a listed session never lacks its blockers.
+// directly or not. When those alone are more than the limit, it brings only the ones above it in
+// the tree, so that it is not missing itself.
 func (t blockingTree) limitRows(rows []*sessionRow, limit int) []*sessionRow {
 	if len(rows) <= limit {
 		return rows
@@ -69,6 +70,9 @@ func (t blockingTree) limitRows(rows []*sessionRow, limit int) []*sessionRow {
 			continue
 		}
 		group := t.withBlockers(row, keep)
+		if len(keep)+len(group) > limit && len(t.withBlockers(row, nil)) > limit {
+			group = withParents(row, keep)
+		}
 		if len(keep)+len(group) > limit {
 			continue
 		}
@@ -101,6 +105,15 @@ func (t blockingTree) withBlockers(row *sessionRow, keep map[*sessionRow]bool) [
 			seen[next] = true
 			group = append(group, next)
 		}
+	}
+	return group
+}
+
+// withParents returns row and the rows above it, without those in keep.
+func withParents(row *sessionRow, keep map[*sessionRow]bool) []*sessionRow {
+	group := []*sessionRow{row}
+	for ancestor := row.parent; ancestor != nil && !keep[ancestor]; ancestor = ancestor.parent {
+		group = append(group, ancestor)
 	}
 	return group
 }

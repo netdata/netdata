@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -25,7 +26,7 @@ import (
 type sessionRow struct {
 	sessionID   int
 	requestID   int
-	idle        bool // the session runs no request
+	idle        bool // no request of the session was read
 	userProcess bool
 
 	status       string
@@ -56,8 +57,7 @@ type sessionRow struct {
 	// Read by readDetails.
 	database      string
 	clientAddress string
-	text          string // empty when the server has none, such as for most system requests
-	textEncrypted bool
+	text          sessionText
 
 	// Set by linkBlockingTree.
 	parent          *sessionRow
@@ -75,6 +75,12 @@ type sessionWait struct {
 type sessionBlocker struct {
 	sessionID int
 	wait      sessionWait
+}
+
+type sessionText struct {
+	sql       string // empty when the server has none, such as for most system requests
+	encrypted bool
+	locked    bool // the module that holds the text is being changed
 }
 
 type sessionTextKey struct {
@@ -155,8 +161,10 @@ func (r sessionReader) readSessions(ctx context.Context) ([]*sessionRow, error) 
 		if hasRequest[id] {
 			continue
 		}
-		if blocking[id] || (session.userProcess && session.openTransactions > 0) {
-			rows = append(rows, session.idleRow(id, now))
+		// A request that started after the requests were read is not in this picture. Its session
+		// is listed only when others wait for it.
+		if blocking[id] || (session.userProcess && session.openTransactions > 0 && !session.running()) {
+			rows = append(rows, session.rowWithoutRequest(id, now))
 		}
 	}
 	for _, row := range rows {
@@ -310,23 +318,27 @@ func (r sessionReader) readRequests(ctx context.Context) ([]*sessionRow, time.Ti
 
 type sessionInfo struct {
 	userProcess      bool
+	status           string
 	login            string
 	host             string
 	application      string
 	loginTime        time.Time
+	lastRequestStart time.Time
 	lastRequestEnd   time.Time
 	databaseID       int
 	openTransactions int
 	isolationLevel   int
 }
 
-// idleRow is the row of a session that runs no request.
-func (s sessionInfo) idleRow(id int, now time.Time) *sessionRow {
+func (s sessionInfo) running() bool { return strings.EqualFold(s.status, "running") }
+
+// rowWithoutRequest is the row of a session of which no request was read.
+func (s sessionInfo) rowWithoutRequest(id int, now time.Time) *sessionRow {
 	row := &sessionRow{
 		sessionID:        id,
 		idle:             true,
 		userProcess:      s.userProcess,
-		status:           "sleeping",
+		status:           s.status,
 		isolationLevel:   s.isolationLevel,
 		login:            s.login,
 		host:             s.host,
@@ -335,14 +347,20 @@ func (s sessionInfo) idleRow(id int, now time.Time) *sessionRow {
 		databaseID:       s.databaseID,
 		openTransactions: s.openTransactions,
 	}
-	row.duration, row.hasDuration = elapsed(s.lastRequestEnd, now)
+	since := s.lastRequestEnd
+	if s.running() {
+		since = s.lastRequestStart
+	}
+	row.duration, row.hasDuration = elapsed(since, now)
 	return row
 }
 
+// The join hint keeps the cost in line with the number of transactions: the server expects few of
+// them and would read the second view once for each.
 const querySessionTransactions = `
 SELECT s.session_id, MIN(a.transaction_begin_time)
 FROM sys.dm_tran_session_transactions AS s
-INNER JOIN sys.dm_tran_active_transactions AS a ON a.transaction_id = s.transaction_id
+INNER HASH JOIN sys.dm_tran_active_transactions AS a ON a.transaction_id = s.transaction_id
 WHERE s.session_id <> @@SPID
 GROUP BY s.session_id;
 `
@@ -377,9 +395,9 @@ var (
 	}()
 
 	querySessionInfo = fmt.Sprintf(`
-SELECT s.session_id, s.is_user_process, s.login_name, s.host_name, s.program_name, s.login_time,
-  s.last_request_end_time, s.database_id, s.open_transaction_count, s.transaction_isolation_level,
-  SYSDATETIMEOFFSET()
+SELECT s.session_id, s.is_user_process, s.status, s.login_name, s.host_name, s.program_name,
+  s.login_time, s.last_request_start_time, s.last_request_end_time, s.database_id,
+  s.open_transaction_count, s.transaction_isolation_level, SYSDATETIMEOFFSET()
 FROM (VALUES %s) AS k(id)
 INNER HASH JOIN sys.dm_exec_sessions AS s ON s.session_id = k.id
 WHERE s.session_id <> @@SPID;
@@ -399,12 +417,13 @@ func (r sessionReader) readSessionInfo(ctx context.Context, ids []int) (map[int]
 		var id int
 		var session sessionInfo
 		var login, host, application sql.NullString
-		var loginTime, lastRequestEnd sql.NullTime
+		var loginTime, lastRequestStart, lastRequestEnd sql.NullTime
 		var databaseID, transactions, isolation sql.NullInt64
 		var now time.Time
 		if err := rows.Scan(
-			&id, &session.userProcess, &login, &host, &application, &loginTime, &lastRequestEnd,
-			&databaseID, &transactions, &isolation, &now,
+			&id, &session.userProcess, &session.status, &login, &host, &application,
+			&loginTime, &lastRequestStart, &lastRequestEnd, &databaseID,
+			&transactions, &isolation, &now,
 		); err != nil {
 			return err
 		}
@@ -412,6 +431,7 @@ func (r sessionReader) readSessionInfo(ctx context.Context, ids []int) (map[int]
 		session.host = host.String
 		session.application = application.String
 		session.loginTime = serverTime(loginTime, now)
+		session.lastRequestStart = serverTime(lastRequestStart, now)
 		session.lastRequestEnd = serverTime(lastRequestEnd, now)
 		session.databaseID = int(databaseID.Int64)
 		session.openTransactions = int(transactions.Int64)
@@ -502,56 +522,95 @@ func buildSessionTextsSQL() string {
 		slots[i] = fmt.Sprintf("(%d, @handle%d, @start%d, @length%d)", i, i, i, i)
 	}
 	return fmt.Sprintf(`
+SET LOCK_TIMEOUT 10;
 SELECT k.slot, t.encrypted, SUBSTRING(t.text, k.start, k.length)
 FROM (VALUES %s) AS k(slot, handle, start, length)
 CROSS APPLY sys.dm_exec_sql_text(CONVERT(varbinary(64), NULLIF(k.handle, N''), 2)) AS t;
 `, strings.Join(slots, ", "))
 }
 
+// readTexts gives the rows their texts. The text of a module cannot be read while a transaction
+// that changes the module is open, so the statement gives up on a lock after a few milliseconds.
+// The limit ends with the statement. The texts it leaves unread are then read one at a time.
 func (r sessionReader) readTexts(ctx context.Context, rows []*sessionRow) error {
-	byKey := make(map[sessionTextKey][]*sessionRow)
 	var keys []sessionTextKey
+	texts := make(map[sessionTextKey]sessionText)
 	for _, row := range rows {
-		if row.textKey == (sessionTextKey{}) {
-			continue
-		}
-		if _, ok := byKey[row.textKey]; !ok {
+		if _, ok := texts[row.textKey]; !ok && row.textKey != (sessionTextKey{}) {
+			texts[row.textKey] = sessionText{}
 			keys = append(keys, row.textKey)
 		}
-		byKey[row.textKey] = append(byKey[row.textKey], row)
 	}
 
+	var unread []sessionTextKey
 	for batch := range slices.Chunk(keys, sessionTextBatch) {
-		args := make([]any, 0, 3*sessionTextBatch)
-		for i := range sessionTextBatch {
-			var key sessionTextKey // an unused slot has an empty handle, which matches no text
-			if i < len(batch) {
-				key = batch[i]
-			}
-			slot := strconv.Itoa(i)
-			args = append(args,
-				sql.Named("handle"+slot, mssqlDriver.NVarCharMax(key.handle)),
-				sql.Named("start"+slot, key.start),
-				sql.Named("length"+slot, key.length),
-			)
-		}
-		if err := r.query(ctx, func(result *sql.Rows) error {
-			var slot int
-			var encrypted sql.NullBool
-			var text sql.NullString
-			if err := result.Scan(&slot, &encrypted, &text); err != nil {
-				return err
-			}
-			for _, row := range byKey[batch[slot]] {
-				row.text = strmutil.TruncateText(strings.TrimSpace(text.String), maxQueryTextLength)
-				row.textEncrypted = encrypted.Bool
-			}
-			return nil
-		}, querySessionTexts, args...); err != nil {
+		err := r.readTextBatch(ctx, batch, texts)
+		if isLockTimeout(err) {
+			unread = append(unread, batch...)
+		} else if err != nil {
 			return fmt.Errorf("reading query texts: %w", err)
 		}
 	}
+	locked := make(map[string]bool) // by handle: the statements of a module share its lock
+	for _, key := range unread {
+		if !locked[key.handle] {
+			err := r.readTextBatch(ctx, []sessionTextKey{key}, texts)
+			if err != nil && !isLockTimeout(err) {
+				return fmt.Errorf("reading query texts: %w", err)
+			}
+			locked[key.handle] = err != nil
+		}
+		if locked[key.handle] {
+			texts[key] = sessionText{
+				locked: true,
+			}
+		}
+	}
+
+	for _, row := range rows {
+		row.text = texts[row.textKey]
+	}
 	return nil
+}
+
+func (r sessionReader) readTextBatch(
+	ctx context.Context,
+	batch []sessionTextKey,
+	texts map[sessionTextKey]sessionText,
+) error {
+	args := make([]any, 0, 3*sessionTextBatch)
+	for i := range sessionTextBatch {
+		var key sessionTextKey // an unused slot has an empty handle, which matches no text
+		if i < len(batch) {
+			key = batch[i]
+		}
+		slot := strconv.Itoa(i)
+		args = append(args,
+			sql.Named("handle"+slot, mssqlDriver.NVarCharMax(key.handle)),
+			sql.Named("start"+slot, key.start),
+			sql.Named("length"+slot, key.length),
+		)
+	}
+	return r.query(ctx, func(result *sql.Rows) error {
+		var slot int
+		var encrypted sql.NullBool
+		var text sql.NullString
+		if err := result.Scan(&slot, &encrypted, &text); err != nil {
+			return err
+		}
+		texts[batch[slot]] = sessionText{
+			// Cut first: without the spaces around it, a text that was cut could seem to fit.
+			sql:       strings.TrimSpace(strmutil.TruncateText(text.String, maxQueryTextLength)),
+			encrypted: encrypted.Bool,
+		}
+		return nil
+	}, querySessionTexts, args...)
+}
+
+// isLockTimeout reports that a statement gave up waiting for a lock.
+func isLockTimeout(err error) bool {
+	var sqlErr mssqlDriver.Error
+	return errors.As(err, &sqlErr) && sqlErr.Number == 1222
 }
 
 // newSessionTextKey names the part of a text to read: the statement between the offsets, which

@@ -236,6 +236,57 @@ func TestRunningQueries_Sort(t *testing.T) {
 	}
 }
 
+func TestRunningQueries_RowLimit(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	const (
+		requests = runningQueriesLimit + 100
+		firstID  = 100
+		blocker  = 50
+	)
+	sessions := [][]driver.Value{fixtureSession(blocker, true, "blocker", 0)}
+	var requestRows [][]driver.Value
+	for i := range requests {
+		request := fixtureRequest{
+			id:      firstID + i,
+			status:  "running",
+			started: time.Duration(requests-i) * time.Hour,
+		}
+		if i == 0 {
+			request.blockedBy = blocker
+		}
+		requestRows = append(requestRows, request.values())
+		sessions = append(sessions, fixtureSession(firstID+i, true, "app", 0))
+	}
+	mock.ExpectQuery("dm_os_waiting_tasks").WillReturnRows(rowsOf(6, nil))
+	mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(21, requestRows))
+	mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(2, nil))
+	for batch := range slices.Chunk(sessions, sessionIDBatch) {
+		mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(13, batch))
+	}
+	mock.ExpectQuery("sys.databases").WillReturnRows(rowsOf(2, nil))
+	for range runningQueriesLimit / sessionIDBatch {
+		mock.ExpectQuery("dm_exec_connections").WillReturnRows(rowsOf(3, nil))
+	}
+
+	response := callRunningQueries(t.Context(), &testDeps{
+		db: db,
+	}, RunningQueriesConfig{}, "duration")
+	require.Equal(t, 200, response.Status, response.Message)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	index := response.Columns["Session"].(map[string]any)["index"].(int)
+	var got []any
+	for _, row := range response.Data.([][]any) {
+		got = append(got, row[index])
+	}
+	require.Len(t, got, runningQueriesLimit)
+	assert.Equal(t, firstID, got[0], "the longest request comes first")
+	assert.Contains(t, got, blocker, "the blocker of a listed session, which is idle for the shortest time")
+}
+
 func TestRunningQueries_NothingRuns(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)

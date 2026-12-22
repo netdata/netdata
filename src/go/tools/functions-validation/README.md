@@ -122,7 +122,7 @@ SQL Server makes the database list that Functions of the other package read wait
 
 The timeout test briefly occupies the Function pool with `WAITFOR`, then calls each Function with a shorter metrics
 timeout. It verifies that waiting for another Function uses the Function budget. Isolation tests hold one pool's
-connection while exercising the other: all three handlers must succeed with metrics busy, and full metric collection
+connection while exercising the other: every handler must succeed with metrics busy, and full metric collection
 must succeed while a real handler queues on the busy Function pool. Additional cases cover concurrent first use and
 cancellation while waiting. These tests use normal collector initialization and create no persistent server objects.
 A passing controlled-delay test establishes this timeout mode, not the cause of an unrelated production 504.

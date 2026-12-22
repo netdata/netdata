@@ -99,7 +99,8 @@ modules:
               returns at most the same number of rows. `deadlock-info` returns only the most recent deadlock.
             - `query-history` shows totals per query, not single executions, and only what Query Store recorded and still
               keeps (30 days by default). It returns at most `functions.query_history.limit` queries (500).
-            - `running-queries` returns at most 500 rows, and every session that blocks a listed one is among them.
+            - `running-queries` returns at most 500 rows. The sessions that block a listed one are among them, unless more
+              than 500 sessions block it.
         performance_impact:
           description: |
             Negligible on the Agent host. On the monitored instance, each collection runs about 20 to 30 lightweight
@@ -107,8 +108,9 @@ modules:
             queries grow with the number of databases and replicas but typically finish in milliseconds. Raise
             `update_every` to lower the query rate.
 
-            Functions run only when requested. `running-queries` is light: a few small reads of in-memory system views, a
-            few milliseconds in total. The others are heavier: `top-queries` aggregates Query Store runtime statistics or
+            Functions run only when requested. `running-queries` is light: a few small reads of in-memory system views,
+            usually a few milliseconds in total and tens of milliseconds when hundreds of sessions run queries or hold
+            transactions. The others are heavier: `top-queries` aggregates Query Store runtime statistics or
             scans the plan cache, `query-history` aggregates Query Store over the selected timeframe, and `error-info` and
             `deadlock-info` read Extended Events files, which for the built-in `system_health` session can hold about
             1 GB. They do not use the metrics connection but compete with your workload for SQL Server CPU and I/O. Lower
@@ -1529,13 +1531,15 @@ modules:
               it ran, which may not be the statement that took the lock.
             - Sessions that wait for the same lock form a queue. SQL Server can name a session that waits ahead in the queue
               as the blocker of the others, so look for the cause at the top of the tree.
-            - A session can wait for several others. It is nested under one of them, and `Blocked By` lists them all.
+            - A session can wait for several others. `Blocked By` lists them all. It is nested under the first, and
+              `Blocked Sessions` counts it only there, so the others can show 0.
             - Sessions are nested in the default order only. Every other order is a flat list, where `Blocked By` still
               names the blockers.
             - A session can appear without its blocker when the blocking ends while the server is being read.
+            - The Function leaves out its own session. Netdata's metric queries can be listed while they run.
 
-            It returns at most 500 rows, and every session that blocks a listed one is among them. For queries that have
-            finished, see [Query History](#query-history).
+            It returns at most 500 rows. The sessions that block a listed one are among them, unless more than 500 sessions
+            block it. For queries that have finished, see [Query History](#query-history).
           parameters:
             - id: __sort
               name: Filter By
@@ -1565,7 +1569,7 @@ modules:
               - name: Blocked Sessions
                 type: integer
                 unit: ""
-                description: "Sessions that wait for this one, directly or through another session."
+                description: "Sessions that wait for this one, directly or through another session. A session that waits for several others counts only for the first."
               - name: Blocked By
                 type: string
                 unit: ""
@@ -1589,7 +1593,7 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "The statement that runs now, cut at 4096 characters. For an idle session, the last text it ran, which may not be the statement that took the lock. For a request without text, its command."
+                description: "The statement that runs now, cut at 4096 characters. For an idle session, the last text it ran, which may not be the statement that took the lock. For a request without text, its command. The text of a procedure is not available while the procedure is being changed."
               - name: Database
                 type: string
                 unit: ""
@@ -1680,7 +1684,7 @@ modules:
                 visibility: hidden
                 description: "Hash that queries with the same logic share. Top Queries and Query History show it too."
           performance: |
-            A few small reads of in-memory system views per request, a few milliseconds in total, on a connection of its own. Idle connections add almost nothing. Limited by `functions.running_queries.timeout`.
+            A few small reads of in-memory system views per request, on a connection of its own: usually a few milliseconds in total, and tens of milliseconds when hundreds of sessions run queries or hold transactions. Idle connections add almost nothing. Limited by `functions.running_queries.timeout`.
           security: |
             Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. Restrict access to authorized people, or turn the Function off with `functions.running_queries.disabled`.
           availability: |
@@ -1748,7 +1752,7 @@ modules:
               - name: Database
                 type: string
                 unit: ""
-                description: "Database the process was using."
+                description: "Database the process was using. Empty while that database is being created or restored."
           performance: |
             One read of the `system_health` events per request. On Standard and Enterprise editions its files can hold about 1 GB, and all of them are scanned to find the latest deadlock. Limited by `functions.deadlock_info.timeout`.
           security: |

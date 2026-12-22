@@ -241,6 +241,55 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 		}, lab.call(t, "").blocking("plain", "secret"))
 	})
 
+	t.Run("text of a module that is being changed", func(t *testing.T) {
+		lab.exec(t, "CREATE PROCEDURE dbo.changed AS SELECT 1 AS x")
+		idle, deploy, caller := lab.open(t, "idle"), lab.open(t, "deploy"), lab.open(t, "caller")
+		idle.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 1")
+		idle.exec("dbo.changed")
+		deploy.exec("BEGIN TRAN")
+		deploy.exec("ALTER PROCEDURE dbo.changed AS SELECT 2 AS x")
+		caller.start("dbo.changed")
+		lab.waitBlocked(t, caller)
+
+		started := time.Now()
+		rows := lab.call(t, "").blocking("idle", "deploy", "caller")
+		assert.Less(t, time.Since(started), 5*time.Second, "the read must not wait for the change to end")
+		assert.Equal(t, "-- Text not available: the module is being changed", rows["idle"].Query)
+		assert.Equal(t, "ALTER PROCEDURE dbo.changed AS SELECT 2 AS x", rows["deploy"].Query)
+		assert.Equal(t, "deploy", rows["caller"].Parent)
+	})
+
+	t.Run("sessions that start requests during the read are not idle", func(t *testing.T) {
+		ctx, stop := context.WithTimeout(t.Context(), 2*time.Second)
+		defer stop()
+		for i := range 30 {
+			session := lab.open(t, "short-transactions")
+			go func() {
+				for ctx.Err() == nil {
+					// Not with ctx: a batch that is cancelled leaves its transaction open.
+					_, _ = session.conn.ExecContext(session.ctx, fmt.Sprintf(
+						"BEGIN TRAN; UPDATE dbo.t SET v = v + 1 WHERE id = %d; WAITFOR DELAY '00:00:00.020'; COMMIT",
+						100+i,
+					))
+					time.Sleep(5 * time.Millisecond)
+				}
+			}()
+		}
+		running := 0
+		for ctx.Err() == nil {
+			for _, row := range lab.call(t, "").byID {
+				if row["Application"] != "short-transactions" {
+					continue
+				}
+				running++
+				// A blocker can have become idle since the wait for it was read.
+				idle := row["Status"] == "sleeping" && row["Blocked Sessions"] == 0
+				assert.False(t, idle, "session %v", row["Session"])
+			}
+		}
+		assert.NotZero(t, running)
+	})
+
 	t.Run("restricted logins", func(t *testing.T) {
 		holder, waiter := lab.open(t, "holder"), lab.open(t, "waiter")
 		holder.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 40")

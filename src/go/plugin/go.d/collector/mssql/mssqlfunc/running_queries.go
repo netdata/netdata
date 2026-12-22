@@ -71,7 +71,8 @@ var runningQueriesColumns = slices.Concat(shown(
 	},
 	countColumn(
 		runningColBlockedSessions,
-		"Sessions that wait for this one, directly or through another session",
+		"Sessions that wait for this one, directly or through another session. A session that waits for several "+
+			"others counts only for the first, which it is nested under.",
 		func(r *sessionRow) any { return r.blockedSessions },
 	).sortedBy(runningQueriesSort{
 		id:        "blockedSessions",
@@ -388,10 +389,14 @@ func runningQueryRowID(r *sessionRow) string {
 }
 
 func runningQueryText(r *sessionRow) string {
-	if r.textEncrypted {
+	switch {
+	case r.text.encrypted:
 		return "-- Text not available: the module is encrypted"
+	case r.text.locked:
+		return "-- Text not available: the module is being changed"
+	default:
+		return cmp.Or(r.text.sql, r.command)
 	}
-	return cmp.Or(r.text, r.command)
 }
 
 func runningQueryBlockedBy(r *sessionRow) string {

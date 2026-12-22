@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	mssqlDriver "github.com/microsoft/go-mssqldb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -64,9 +65,14 @@ func (r fixtureRequest) values() []driver.Value {
 }
 
 func fixtureSession(id int, user bool, app string, transactions int) []driver.Value {
+	return fixtureSessionStatus(id, user, "sleeping", app, transactions)
+}
+
+func fixtureSessionStatus(id int, user bool, status, app string, transactions int) []driver.Value {
 	return []driver.Value{
-		id, user, "login of " + app, "host of " + app, app, localAgo(time.Hour), localAgo(time.Minute),
-		7, transactions, 2, serverNow,
+		id, user, status, "login of " + app, "host of " + app, app,
+		localAgo(time.Hour), localAgo(2 * time.Millisecond), localAgo(time.Minute), 7,
+		transactions, 2, serverNow,
 	}
 }
 
@@ -88,7 +94,7 @@ func (f sessionFixture) expect(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery("dm_os_waiting_tasks").WillReturnRows(rowsOf(6, f.waits))
 	mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(21, append(f.requests, own.values())))
 	mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(2, f.transactions))
-	mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(11, f.sessions))
+	mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(13, f.sessions))
 }
 
 func TestSessionReader_ReadSessions(t *testing.T) {
@@ -127,6 +133,15 @@ func TestSessionReader_ReadSessions(t *testing.T) {
 				resource:  "KEY: x",
 			}.values(),
 			fixtureRequest{
+				id:        13,
+				status:    "suspended",
+				command:   "TASK MANAGER",
+				blockedBy: 63,
+				waitType:  "LCK_M_X",
+				waitMs:    7000,
+				resource:  "KEY: y",
+			}.values(),
+			fixtureRequest{
 				id:           57,
 				status:       "suspended",
 				command:      "SELECT",
@@ -162,18 +177,23 @@ func TestSessionReader_ReadSessions(t *testing.T) {
 			{57, localAgo(9 * time.Second)},
 			{61, localAgo(30 * time.Minute)},
 			{62, localAgo(time.Second)},
+			{64, localAgo(time.Millisecond)},
 			{7, localAgo(time.Second)},
 		},
 		sessions: [][]driver.Value{
 			fixtureSession(5, false, "system", 0),
 			fixtureSession(7, false, "idle system", 1),
 			fixtureSession(12, false, "broker", 0),
+			fixtureSession(13, false, "only waits", 0),
 			fixtureSession(57, true, "report", 1),
 			fixtureSession(58, true, "self", 0),
 			// 59 ended after its request was read.
 			fixtureSession(60, true, "applock", 0),
 			fixtureSession(61, true, "forgotten", 1),
 			fixtureSession(62, true, "committed meanwhile", 0),
+			// The requests of 63 and 64 started after the requests were read.
+			fixtureSessionStatus(63, true, "running", "blocker that works again", 1),
+			fixtureSessionStatus(64, true, "running", "started meanwhile", 1),
 		},
 	}.expect(mock)
 
@@ -196,6 +216,19 @@ func TestSessionReader_ReadSessions(t *testing.T) {
 			login:        "login of broker",
 			host:         "host of broker",
 			application:  "broker",
+			loginTime:    serverNow.Add(-time.Hour),
+		},
+		{
+			sessionID:    13,
+			status:       "suspended",
+			command:      "TASK MANAGER",
+			requestStart: serverNow,
+			hasDuration:  true,
+			wait:         lockWait(7*time.Second, "KEY: y"),
+			blockers:     []sessionBlocker{{63, lockWait(7*time.Second, "KEY: y")}},
+			login:        "login of only waits",
+			host:         "host of only waits",
+			application:  "only waits",
 			loginTime:    serverNow.Add(-time.Hour),
 		},
 		{
@@ -271,6 +304,21 @@ func TestSessionReader_ReadSessions(t *testing.T) {
 			databaseID:       7,
 			openTransactions: 1,
 			transactionStart: serverNow.Add(-30 * time.Minute),
+		},
+		{
+			sessionID:        63,
+			idle:             true,
+			userProcess:      true,
+			status:           "running",
+			duration:         2 * time.Millisecond,
+			hasDuration:      true,
+			isolationLevel:   2,
+			login:            "login of blocker that works again",
+			host:             "host of blocker that works again",
+			application:      "blocker that works again",
+			loginTime:        serverNow.Add(-time.Hour),
+			databaseID:       7,
+			openTransactions: 1,
 		},
 	}
 	assert.Equal(t, want, rows)
@@ -386,7 +434,7 @@ func TestSessionReader_ReadTexts(t *testing.T) {
 	mock.ExpectQuery("dm_exec_sql_text").WithArgs(first...).WillReturnRows(rowsOf(3, [][]driver.Value{
 		{0, true, nil},
 		{1, false, "  SELECT 1;\n"},
-		{2, false, strings.Repeat("x", maxQueryTextLength+1)},
+		{2, false, "\n" + strings.Repeat("x", maxQueryTextLength)},
 	}))
 	mock.ExpectQuery("dm_exec_sql_text").WithArgs(second...).WillReturnRows(rowsOf(3, [][]driver.Value{
 		{0, false, "SELECT 2"},
@@ -397,12 +445,81 @@ func TestSessionReader_ReadTexts(t *testing.T) {
 	}.readTexts(t.Context(), rows))
 	require.NoError(t, mock.ExpectationsWereMet())
 
-	assert.True(t, rows[0].textEncrypted)
-	assert.Empty(t, rows[0].text)
-	assert.Equal(t, "SELECT 1;", rows[1].text)
-	assert.Equal(t, "SELECT 1;", shared.text)
-	assert.Equal(t, strings.Repeat("x", maxQueryTextLength-3)+"...", rows[2].text)
-	assert.Empty(t, rows[3].text, "a text that the server dropped")
-	assert.Equal(t, "SELECT 2", rows[sessionTextBatch].text)
-	assert.Empty(t, none.text)
+	assert.Equal(t, map[string]sessionText{
+		"encrypted": {
+			encrypted: true,
+		},
+		"plain": {
+			sql: "SELECT 1;",
+		},
+		"same text": {
+			sql: "SELECT 1;",
+		},
+		"too long": {
+			sql: strings.Repeat("x", maxQueryTextLength-4) + "...",
+		},
+		"dropped by the server": {},
+		"second batch": {
+			sql: "SELECT 2",
+		},
+		"no handle": {},
+	}, map[string]sessionText{
+		"encrypted":             rows[0].text,
+		"plain":                 rows[1].text,
+		"same text":             shared.text,
+		"too long":              rows[2].text,
+		"dropped by the server": rows[3].text,
+		"second batch":          rows[sessionTextBatch].text,
+		"no handle":             none.text,
+	})
+}
+
+// A locked text fails the statement for all the texts in it. The others must still be read.
+func TestSessionReader_ReadTexts_LockedModule(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	row := func(handle byte, start int) *sessionRow {
+		return &sessionRow{
+			textKey: newSessionTextKey([]byte{handle}, start, -1),
+		}
+	}
+	first, locked, sameModule, last := row(1, 0), row(2, 0), row(2, 40), row(3, 0)
+
+	lockTimeout := mssqlDriver.Error{
+		Number:  1222,
+		Message: "Lock request time out period exceeded.",
+	}
+	text := func(sql string) *sqlmock.Rows {
+		return rowsOf(3, [][]driver.Value{{0, false, sql}})
+	}
+	mock.ExpectQuery("dm_exec_sql_text").WillReturnError(lockTimeout)
+	mock.ExpectQuery("dm_exec_sql_text").WillReturnRows(text("SELECT 1"))
+	mock.ExpectQuery("dm_exec_sql_text").WillReturnError(lockTimeout)
+	mock.ExpectQuery("dm_exec_sql_text").WillReturnRows(text("SELECT 3"))
+
+	require.NoError(t, sessionReader{
+		db: db,
+	}.readTexts(t.Context(), []*sessionRow{first, locked, sameModule, last}))
+	require.NoError(t, mock.ExpectationsWereMet())
+	assert.Equal(t, map[string]sessionText{
+		"first": {
+			sql: "SELECT 1",
+		},
+		"locked": {
+			locked: true,
+		},
+		"another statement of the locked module": {
+			locked: true,
+		},
+		"last": {
+			sql: "SELECT 3",
+		},
+	}, map[string]sessionText{
+		"first":                                  first.text,
+		"locked":                                 locked.text,
+		"another statement of the locked module": sameModule.text,
+		"last":                                   last.text,
+	})
 }

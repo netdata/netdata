@@ -272,8 +272,9 @@ listed too, because Query Store does not tell whether it also did in between.
 `mssql:running-queries` lists the running requests, and the idle sessions
 that block others or hold an open transaction. `Blocked By` names every
 session a row waits for, `Parent` holds the `Row ID` of the first one, and
-`Blocked Sessions` counts the sessions that wait for the row, directly or
-through another session.
+`Blocked Sessions` counts the sessions nested below the row. A session that
+waits for several others counts only below the first, so use `Blocked By`
+to find every blocker.
 `postgres:query-plan` returns a plan of one statement: one the server
 recorded, or the estimated generic plan. Its `info` response lists
 candidates for the `statement` parameter, leaves out statements that can
