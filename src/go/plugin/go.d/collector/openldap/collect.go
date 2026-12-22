@@ -4,54 +4,77 @@ package openldap
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
 
 	"github.com/go-ldap/ldap/v3"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
+func (c *Collector) readMonitor(ctx context.Context) ([]metrix.SampleValue, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if c.conn == nil {
-		conn, err := c.establishConn(ctx)
-		if err != nil {
-			return nil, err
+		conn := c.newConn(c.Config)
+		if err := conn.connect(ctx); err != nil {
+			return nil, fmt.Errorf("connect to LDAP server: %w", err)
 		}
 		c.conn = conn
 	}
 
-	mx := make(map[string]int64)
-
-	if err := c.collectMonitorCounters(mx); err != nil {
-		c.Cleanup(context.Background())
-		return nil, err
-	}
-	if err := c.collectOperations(mx); err != nil {
-		c.Cleanup(context.Background())
-		return nil, err
-	}
-
-	return mx, nil
-}
-
-func (c *Collector) doSearchRequest(req *ldap.SearchRequest, fn func(*ldap.Entry)) error {
-	resp, err := c.conn.search(req)
+	counters, err := c.search(ctx, newLdapMonitorCountersSearchRequest())
 	if err != nil {
-		return err
+		return nil, err
+	}
+	operations, err := c.search(ctx, newLdapOperationsSearchRequest())
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
-	for _, entry := range resp.Entries {
-		if len(entry.Attributes) != 0 {
-			fn(entry)
+	// All charts are static. A missing reading leaves a gap even on the first poll.
+	values := make([]metrix.SampleValue, len(monitorFields))
+	for i := range values {
+		values[i] = math.NaN()
+	}
+	c.collectMonitorCounters(counters, values)
+	c.collectOperations(operations, values)
+	for _, v := range values {
+		if !math.IsNaN(v) {
+			return values, nil
 		}
 	}
-
-	return nil
+	return nil, errors.New("no metrics collected")
 }
 
-func (c *Collector) establishConn(ctx context.Context) (ldapConn, error) {
-	conn := c.newConn(c.Config)
-
-	if err := conn.connect(ctx); err != nil {
+func (c *Collector) search(ctx context.Context, req *ldap.SearchRequest) ([]*ldap.Entry, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	resp, err := c.conn.search(req)
+	if err != nil {
+		c.Cleanup(ctx)
+		return nil, fmt.Errorf("search %s: %w", req.BaseDN, err)
+	}
+	return resp.Entries, nil
+}
 
-	return conn, nil
+func (c *Collector) readAttribute(entry *ldap.Entry, name string) (int64, bool) {
+	s := entry.GetAttributeValue(name)
+	if s == "" {
+		c.Debugf("entry '%s' does not have attribute '%s'", entry.DN, name)
+		return 0, false
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		c.Debugf("invalid integer for attribute '%s' in entry '%s'", name, entry.DN)
+		return 0, false
+	}
+	return v, true
 }

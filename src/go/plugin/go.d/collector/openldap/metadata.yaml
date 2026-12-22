@@ -200,7 +200,7 @@ modules:
                 - name: completed
                 - name: initiated
             - name: openldap.operations_by_type
-              description: Operations by Typ
+              description: Operations by Type
               unit: "operations/s"
               chart_type: stacked
               dimensions:
@@ -216,5 +216,5 @@ modules:
               unit: "waiters/s"
               chart_type: line
               dimensions:
-                - name: write
                 - name: read
+                - name: write

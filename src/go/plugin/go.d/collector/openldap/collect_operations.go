@@ -3,9 +3,9 @@
 package openldap
 
 import (
-	"strconv"
-
 	"github.com/go-ldap/ldap/v3"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 const (
@@ -13,47 +13,41 @@ const (
 	attrMonitorOpCompleted = "monitorOpCompleted"
 )
 
-func (c *Collector) collectOperations(mx map[string]int64) error {
-	req := newLdapOperationsSearchRequest()
+var completedOperationFields = map[string]int{
+	"cn=Bind,cn=Operations,cn=Monitor":    fieldCompletedBind,
+	"cn=Unbind,cn=Operations,cn=Monitor":  fieldCompletedUnbind,
+	"cn=Add,cn=Operations,cn=Monitor":     fieldCompletedAdd,
+	"cn=Delete,cn=Operations,cn=Monitor":  fieldCompletedDelete,
+	"cn=Modify,cn=Operations,cn=Monitor":  fieldCompletedModify,
+	"cn=Compare,cn=Operations,cn=Monitor": fieldCompletedCompare,
+	"cn=Search,cn=Operations,cn=Monitor":  fieldCompletedSearch,
+}
 
-	dnMetricMap := map[string]string{
-		"cn=Bind,cn=Operations,cn=Monitor":    "bind_operations",
-		"cn=Unbind,cn=Operations,cn=Monitor":  "unbind_operations",
-		"cn=Add,cn=Operations,cn=Monitor":     "add_operations",
-		"cn=Delete,cn=Operations,cn=Monitor":  "delete_operations",
-		"cn=Modify,cn=Operations,cn=Monitor":  "modify_operations",
-		"cn=Compare,cn=Operations,cn=Monitor": "compare_operations",
-		"cn=Search,cn=Operations,cn=Monitor":  "search_operations",
+func (c *Collector) collectOperations(entries []*ldap.Entry, values []metrix.SampleValue) {
+	// An operation can report either attribute independently, including a real zero.
+	var initiated, completed int64
+	var haveInitiated, haveCompleted bool
+	for _, entry := range entries {
+		field, ok := completedOperationFields[entry.DN]
+		if !ok {
+			continue
+		}
+		if v, ok := c.readAttribute(entry, attrMonitorOpInitiated); ok {
+			initiated += v
+			haveInitiated = true
+		}
+		if v, ok := c.readAttribute(entry, attrMonitorOpCompleted); ok {
+			completed += v
+			haveCompleted = true
+			values[field] = float64(v)
+		}
 	}
-
-	return c.doSearchRequest(req, func(entry *ldap.Entry) {
-		metric := dnMetricMap[entry.DN]
-		if metric == "" {
-			c.Debugf("skipping entry '%s'", entry.DN)
-			return
-		}
-
-		attrs := map[string]string{
-			"initiated": attrMonitorOpInitiated,
-			"completed": attrMonitorOpCompleted,
-		}
-
-		for prefix, attr := range attrs {
-			s := entry.GetAttributeValue(attr)
-			if s == "" {
-				c.Debugf("entry '%s' does not have attribute '%s'", entry.DN, attr)
-				continue
-			}
-			v, err := strconv.ParseInt(s, 10, 64)
-			if err != nil {
-				c.Debugf("failed to parse entry '%s' value '%s': %v", entry.DN, s, err)
-				continue
-			}
-
-			mx[prefix+"_"+metric] = v
-			mx[prefix+"_operations"] += v
-		}
-	})
+	if haveInitiated {
+		values[fieldInitiated] = float64(initiated)
+	}
+	if haveCompleted {
+		values[fieldCompleted] = float64(completed)
+	}
 }
 
 func newLdapOperationsSearchRequest() *ldap.SearchRequest {

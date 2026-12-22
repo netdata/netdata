@@ -9,12 +9,15 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
-	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
 //go:embed "config_schema.json"
 var configSchema string
+
+//go:embed "charts.yaml"
+var chartTemplateYAML string
 
 func init() {
 	collectorapi.Register("openldap", collectorapi.Creator{
@@ -22,41 +25,30 @@ func init() {
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: 1,
 		},
-		Create: func() collectorapi.CollectorV1 { return New() },
-		Config: func() any { return &Config{} },
+		CreateV2: func() collectorapi.CollectorV2 { return New() },
+		Config:   func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			URL:     "ldap://127.0.0.1:389",
 			Timeout: confopt.Duration(time.Second * 2),
 		},
-
+		store:   store,
+		monitor: newMonitorMetrics(store),
 		newConn: newLdapConn,
-
-		charts: charts.Copy(),
 	}
-
-}
-
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	URL                string           `yaml:"url"                           json:"url"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty"             json:"timeout"`
-	Username           string           `yaml:"username"                      json:"username"`
-	Password           string           `yaml:"password"                      json:"password"`
-	tlscfg.TLSConfig   `yaml:",inline" json:""`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	store   metrix.CollectorStore
+	monitor metrix.SnapshotMeasureSetGauge
 
 	conn    ldapConn
 	newConn func(Config) ldapConn
@@ -78,34 +70,22 @@ func (c *Collector) Init(context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect(ctx)
+	_, err := c.readMonitor(ctx)
+	return err
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	values, err := c.readMonitor(ctx)
 	if err != nil {
 		return err
 	}
-
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-
+	c.monitor.ObservePoint(metrix.MeasureSetPoint{Values: values})
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-
-	return mx
-}
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
 func (c *Collector) Cleanup(context.Context) {
 	if c.conn != nil {
