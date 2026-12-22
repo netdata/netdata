@@ -21,6 +21,7 @@ def floats(*lines):
 
 
 COUNT = floats('m{a="x"} 1@1 2@2 3@3 4@4 5@5 6@6 7@7 8@8 9@9 10@10')
+ONE_AFTER_THE_OTHER = floats('m{a="x"} 1@9', 'n{a="x"} 2@10')
 TWO_NAMES = floats('m{a="x"} 1@9 1@10', 'n{a="x"} 2@9 2@10')
 SAME_AFTER_NAME = floats('m{a="x"} 1@10', 'm{a="y"} 1@10', 'n{a="x"} 1@10')
 FIRST_SERIES_LATE = floats('m{a="x"} 1@10', 'm{a="y"} 1@8')
@@ -101,6 +102,12 @@ STANDARD = [
      'last_over_time((label_replace(abs(m), "__type__", "gauge", "", "") and on (a) n)[1s:])', TWO_NAMES, INSTANT),
     ("label-function-joins-the-rows-of-new-groups-below-topk",
      'topk(5, label_replace(count_values("x", m), "x", "", "", ""))', COUNT, RANGE | {"delayed_name_removal": True}),
+    ("rows-of-a-subquery-that-lose-their-type-and-become-equal",
+     'sum(last_over_time((label_replace(abs(m), "__type__", "gauge", "", "") or abs(n))[2s:1s]))', ONE_AFTER_THE_OTHER,
+     INSTANT | {"lookback_ms": 500}),
+    ("rows-of-a-subquery-that-keep-their-type",
+     'sum(last_over_time((label_replace(m, "__type__", "gauge", "", "") or n)[2s:1s]))', ONE_AFTER_THE_OTHER,
+     INSTANT | {"lookback_ms": 500}),
 ]
 # The same for the profile upstream-tests.
 UPSTREAM = [

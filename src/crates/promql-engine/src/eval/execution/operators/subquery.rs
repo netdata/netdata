@@ -1003,39 +1003,31 @@ impl SubqueryState {
     }
 }
 
-// Go checks a name-dropping function's matrix once it has evaluated the whole range
-// (engine.go:2512): two productive rows with equal labels without the reserved ones fail, at any
-// ticks. Rows that share their reserved labels stay distinct, so the index exists only once two
-// productive rows differ in them.
+// Go checks a range function's matrix once it has evaluated the whole range (engine.go:2512): two
+// productive rows with equal labels fail, at any ticks. The rows of a subquery differ, so only a
+// row that loses its reserved labels here can repeat another one. The index exists only once this
+// is possible: when two productive rows of a name-dropping function differ in those labels, or
+// when a function that keeps the name has a productive row that is marked to lose them.
 struct SeriesCheck {
+    drops_name: bool,
     first: Option<usize>,
     index: Option<AccountedBox<ProjectedRows>>,
 }
 
 struct ProjectedRows {
+    drops_name: bool,
     positions: crate::support::position_index::PositionIndex,
     rows: AccountedVec<(u64, usize)>,
 }
 
 impl SeriesCheck {
-    fn kept(label: &crate::model::result::OwnedLabel) -> bool {
-        LabelProjection::DropReserved.keeps(&label.name)
+    fn reserved(label: &crate::model::result::OwnedLabel) -> bool {
+        !LabelProjection::DropReserved.keeps(&label.name)
     }
 
-    fn same(
-        left: &OwnedLabels,
-        right: &OwnedLabels,
-        keep: impl Fn(&crate::model::result::OwnedLabel) -> bool,
-    ) -> bool {
-        left.0
-            .iter()
-            .filter(|label| keep(label))
-            .map(|label| (&label.name[..], &label.value[..]))
-            .eq(right
-                .0
-                .iter()
-                .filter(|label| keep(label))
-                .map(|label| (&label.name[..], &label.value[..])))
+    fn reserved_labels(row: &TypedRow) -> impl Iterator<Item = (&[u8], &[u8])> {
+        let labels = row.labels.0.iter().filter(|label| Self::reserved(label));
+        labels.map(|label| (&label.name[..], &label.value[..]))
     }
 
     /// Whether `ring`, productive now, repeats the projected labels of another productive row.
@@ -1055,12 +1047,18 @@ impl SeriesCheck {
         };
         if self.index.is_none() {
             control.check()?;
-            if Self::same(&rows[first].labels, &rows[ring].labels, |label| {
-                !Self::kept(label)
-            }) {
+            let distinct = if self.drops_name {
+                Self::reserved_labels(&rows[first]).eq(Self::reserved_labels(&rows[ring]))
+            } else {
+                [first, ring].iter().all(|&row| {
+                    !rows[row].drop_name || Self::reserved_labels(&rows[row]).next().is_none()
+                })
+            };
+            if distinct {
                 return Ok(false);
             }
             let mut index = ProjectedRows {
+                drops_name: self.drops_name,
                 positions: crate::support::position_index::PositionIndex::new(account),
                 rows: AccountedVec::new(account, MemoryKind::Workspace),
             };
@@ -1080,6 +1078,16 @@ impl SeriesCheck {
 }
 
 impl ProjectedRows {
+    /// Whether the function's result has `label` of `row`.
+    fn keeps(&self, row: &TypedRow, label: &crate::model::result::OwnedLabel) -> bool {
+        !(self.drops_name || row.drop_name) || !SeriesCheck::reserved(label)
+    }
+
+    fn labels<'a>(&self, row: &'a TypedRow) -> impl Iterator<Item = (&'a [u8], &'a [u8])> {
+        let labels = row.labels.0.iter().filter(|label| self.keeps(row, label));
+        labels.map(|label| (&label.name[..], &label.value[..]))
+    }
+
     /// Adds `ring` unless a row with the same projected labels is present.
     fn insert(
         &mut self,
@@ -1088,18 +1096,18 @@ impl ProjectedRows {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<bool, ExecutionError> {
-        let labels = &rows[ring].labels;
-        let hash = crate::model::label_hash::full_filtered(labels, control, account, |label| {
-            Ok(SeriesCheck::kept(label))
-        })?;
+        let row = &rows[ring];
+        let hash =
+            crate::model::label_hash::full_filtered(&row.labels, control, account, |label| {
+                Ok(self.keeps(row, label))
+            })?;
         if self
             .positions
             .find(
                 hash,
                 |position| {
                     let (other, prior) = self.rows[position];
-                    Ok(other == hash
-                        && SeriesCheck::same(&rows[prior].labels, labels, SeriesCheck::kept))
+                    Ok(other == hash && self.labels(&rows[prior]).eq(self.labels(row)))
                 },
                 control,
                 account,
@@ -1141,12 +1149,11 @@ impl ComputedWindowState {
             fixed_complete: false,
             operands: spec.operands.clone(),
             output: Some(super::graph::TickVector::with_capacity(0, 0, account)),
-            check: (check && spec.plan.operator.labels() != LabelProjection::All).then_some(
-                SeriesCheck {
-                    first: None,
-                    index: None,
-                },
-            ),
+            check: check.then_some(SeriesCheck {
+                drops_name: spec.plan.operator.labels() != LabelProjection::All,
+                first: None,
+                index: None,
+            }),
             duplicate: false,
         }
     }
