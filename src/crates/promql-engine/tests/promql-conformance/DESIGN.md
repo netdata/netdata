@@ -471,8 +471,8 @@ of the repository.
 - **Equal texts of several parts of a query.** The answer names the part that pinned Go evaluates last: Go evaluates
   an operand over the whole range before the operation, and an inner part before the outer one. The engine evaluates
   all parts step by step, so an evaluator graph keeps its own annotations apart until those of its operands and of its
-  window's arguments are merged (`finish_operators`, `operators/graph/graph_run/mod.rs`). Among the parts of one graph
-  the outer one's stays (`merge_one`, `model/annotations/mod.rs`). Pinned by
+  window's arguments are merged (`finish_operators`, `operators/graph/graph_run/mod.rs`). The text of an outer part
+  stays over that of a part inside it (`merge_one`, `model/annotations/mod.rs`). Pinned by
   `of_equal_annotations_the_one_of_the_part_evaluated_last_stays` and the `generated_findings` cases
   `warning-place-*`.
 - **Incompatible elements.** An operation between a scalar and a vector names the last incompatible element of each

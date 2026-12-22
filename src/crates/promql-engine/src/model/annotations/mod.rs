@@ -235,15 +235,19 @@ struct Annotation {
     monotonicity: Option<AccountedBox<Monotonicity>>,
 }
 impl Annotation {
-    /// Whether the part of the query that raised this holds the part that raised `other`.
-    /// Only a window over a subquery, the innermost part of its chain, has the default span.
-    fn contains(&self, other: &Self) -> bool {
+    /// Whether the part of the query that raised this holds the part that raised `other`. A window over a subquery
+    /// has the default span. In a graph it is the innermost part: `one_graph` tells that both are from one.
+    fn contains(&self, other: &Self, one_graph: bool) -> bool {
         let (Some(outer), Some(inner)) = (self.span, other.span) else {
             return false;
         };
-        outer != inner
-            && outer != Span::default()
-            && (inner == Span::default() || outer.start <= inner.start && inner.end <= outer.end)
+        if outer == inner || outer == Span::default() {
+            false
+        } else if inner == Span::default() {
+            one_graph
+        } else {
+            outer.start <= inner.start && inner.end <= outer.end
+        }
     }
 
     fn format(
@@ -633,15 +637,15 @@ impl AnnotationBuilder {
             false,
         )
     }
-    /// The last of two equal texts stays. The parts of `one_chain` note theirs step by step, but Go
-    /// evaluates an inner part over the whole range before the outer one: there the outer part's stays.
+    /// The last of two equal texts stays, but that of an outer part stays over that of an inner one: Go evaluates
+    /// the inner part over the whole range before the outer part, the engine evaluates both step by step.
     fn merge_one(
         &mut self,
         incoming: Annotation,
         query: &[u8],
         control: Option<&Control>,
         account: &QueryAccounting,
-        one_chain: bool,
+        one_graph: bool,
     ) -> Result<(), Interrupted> {
         if let Some(control) = control {
             control.check()?;
@@ -698,7 +702,7 @@ impl AnnotationBuilder {
                     }
                     return Err(error);
                 }
-            } else if !(one_chain && self.entries[index].contains(&incoming)) {
+            } else if !self.entries[index].contains(&incoming, one_graph) {
                 self.entries[index] = incoming;
             }
         } else {

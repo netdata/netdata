@@ -306,15 +306,21 @@ fn of_equal_annotations_the_one_of_the_part_evaluated_last_stays() {
             assert_eq!(notes, [format!("{mixed} ({position})")], "{source}");
         });
     }
-    let source = "predict_linear(blend[3s:1s], scalar(sum(predict_linear(blend[2s], 1))))";
-    evaluate(source, INSTANT, |result, _| {
-        assert_eq!(
-            notes(result),
-            [
-                "PromQL info: ignored histograms in a range containing both floats and histograms for metric name \"blend\" (1:1)"
-            ]
-        );
-    });
+    // The part around the other one comes last.
+    for (source, note) in [
+        (
+            "predict_linear(blend[3s:1s], scalar(sum(predict_linear(blend[2s], 1))))",
+            "PromQL info: ignored histograms in a range containing both floats and histograms for metric name \"blend\" (1:1)",
+        ),
+        (
+            r#"sum(label_replace({__name__=~"m|size"}, "id", "$1", "__name__", "(.*)") * scalar(sum({__name__=~"m|size"})))"#,
+            "PromQL warning: encountered a mix of histograms and floats for aggregation (1:5)",
+        ),
+    ] {
+        evaluate(source, INSTANT, |result, _| {
+            assert_eq!(notes(result), [note], "{source}");
+        });
+    }
 }
 
 #[test]

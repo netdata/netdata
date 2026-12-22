@@ -69,6 +69,7 @@ STANDARD = [
      [Series("h", {"a": "x"}, [histogram(9000, {0: 1}), number(10000, 1.0)])], INSTANT),
     ("warning-place-argument-after-its-window", "sum_over_time(h[2s]) * scalar(sum(sum_over_time(h[3s])))", MIXED,
      RANGE),
+    ("warning-place-argument-below-an-aggregation", "sum(h * scalar(sum(h)))", MIXED, INSTANT),
     ("warning-place-aggregation-of-an-aggregation", 'sum(sum by (__name__) ({__name__=~"h|m"}))',
      [Series("h", {"a": "x"}, [histogram(8000, {0: 1}), number(9000, 1.0)]),
       Series("h", {"a": "y"}, [histogram(8000, {0: 1})]), *floats('m{a="x"} 1@8')], RANGE),
