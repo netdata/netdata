@@ -168,13 +168,10 @@ of the repository.
 
 - **Rule.** Aggregation grouping keeps a label when `by` names it, or when `without` does not name it; `without`
   always drops `__name__`, and `by` keeps it only when named. A grouping key keeps the source order of its labels.
-  Its code keeps an empty value too, but no query gives it one: an input series has none (see
-  [What the provider decides](#what-the-provider-decides)), and label functions delete a label they set to "".
 - **Code.** One predicate, `keep_name` (`model/label_sets.rs`), serves grouping in place and the copied keys of
   groups that own their key (`copy_group_key`, `plan/descriptors.rs`), so the two cannot differ.
-- **Pinned by** `grouping_keeps_raw_empty_keys` and
-  `copied_group_keys_keep_named_metadata_empty_values_and_source_order` (`by` keeps `__name__` only when named,
-  `without` drops it, source order, raw empty values).
+- **Pinned by** `copied_group_keys_keep_named_metadata_and_source_order` (`by` keeps `__name__` only when named,
+  `without` drops it, source order).
 
 ### Labels that go at the end of the query
 

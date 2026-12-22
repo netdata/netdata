@@ -273,59 +273,7 @@ mod tests {
     use super::*;
     use crate::base::accounting::EngineAccounting;
     #[test]
-    fn grouping_keeps_raw_empty_keys() {
-        let account = EngineAccounting::default().query();
-        let control = Control::default();
-        for (without, expected) in [
-            (false, &[b"a".as_slice(), b"b".as_slice()][..]),
-            (true, &[b"c".as_slice()][..]),
-        ] {
-            let mut labels = OwnedLabels::new(&account, MemoryKind::Workspace);
-            for (name, value) in [
-                (b"__name__".as_slice(), b"m".as_slice()),
-                (b"a", b""),
-                (b"b", b"1"),
-                (b"c", b"2"),
-            ] {
-                labels.push(name, value, &account, MemoryKind::Workspace);
-            }
-            let names = [b"a", b"b"].map(|name| {
-                let mut owned = AccountedVec::new(&account, MemoryKind::Workspace);
-                owned.extend_from_slice(name);
-                owned
-            });
-            let copied =
-                copy_group_key(&labels, Some(&names), without, &control, &account).unwrap();
-            group_key(&mut labels, Some(&names), without, &control, &account).unwrap();
-            assert_eq!(copied.compare(&labels), std::cmp::Ordering::Equal);
-            assert_eq!(
-                label_hash::grouping(&copied, &control, &account).unwrap(),
-                label_hash::grouping(&labels, &control, &account).unwrap()
-            );
-            assert_eq!(
-                labels
-                    .0
-                    .iter()
-                    .map(|label| &*label.name)
-                    .collect::<Vec<_>>(),
-                expected
-            );
-            if !without {
-                assert!(labels.0[0].value.is_empty());
-                let raw = label_hash::grouping(&labels, &control, &account).unwrap();
-                labels.reset_checked(&account, &control).unwrap();
-                assert_eq!(labels.0.len(), 1);
-                assert_ne!(
-                    label_hash::grouping(&labels, &control, &account).unwrap(),
-                    raw
-                );
-            }
-        }
-        account.snapshot().assert_memory_released();
-    }
-
-    #[test]
-    fn copied_group_keys_keep_named_metadata_empty_values_and_source_order() {
+    fn copied_group_keys_keep_named_metadata_and_source_order() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
@@ -334,7 +282,7 @@ mod tests {
             (b"__name__".as_slice(), b"m".as_slice()),
             (b"__type__", b"counter"),
             (b"__unit__", b"bytes"),
-            (b"a", b""),
+            (b"a", b"first"),
             (b"b", b"value"),
         ] {
             source.push(name, value, &account, MemoryKind::Workspace);
@@ -367,9 +315,6 @@ mod tests {
                     .collect::<Vec<_>>(),
                 expected
             );
-            if let Some(label) = copied.0.iter().find(|label| &*label.name == b"a") {
-                assert!(label.value.is_empty());
-            }
             let mut transferred = source
                 .copy_checked(&account, MemoryKind::Workspace, &control)
                 .unwrap();
@@ -393,7 +338,7 @@ mod tests {
             (b"__name__".as_slice(), b"m".as_slice()),
             (b"__type__", b"counter"),
             (b"__unit__", b"bytes"),
-            (b"a", b""),
+            (b"a", b"first"),
             (b"b", b"kept"),
         ] {
             source.push(name, value, &account, MemoryKind::Workspace);
@@ -451,7 +396,6 @@ mod tests {
                 assert_eq!(account.snapshot().work - after_owned, owned_work);
                 assert_eq!(account.snapshot().memory, before.memory);
                 assert_eq!(source.0.len(), 6);
-                assert!(source.0[3].value.is_empty());
                 assert_eq!(source.0[5].value.len(), 65_536);
             }
         }

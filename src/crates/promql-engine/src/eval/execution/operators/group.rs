@@ -2691,25 +2691,10 @@ fn same_group_key<'a>(
     }
 }
 
-struct ComputedGroupKeys {
-    positions: crate::support::position_index::PositionIndex,
-    // Empty values participate in grouping and are removed from the published descriptor.
-    unnormalized: AccountedVec<(usize, OwnedLabels)>,
-}
-
-impl ComputedGroupKeys {
-    fn new(account: &QueryAccounting) -> Self {
-        Self {
-            positions: crate::support::position_index::PositionIndex::new(account),
-            unnormalized: AccountedVec::new(account, MemoryKind::Workspace),
-        }
-    }
-}
-
 pub(super) struct ComputedAggregateState {
     pub(super) descriptors: AccountedVec<GroupDescriptor>,
     membership: Memberships<'static>,
-    positions: ComputedGroupKeys,
+    positions: crate::support::position_index::PositionIndex,
     pub(super) output: Option<super::graph::TickVector>,
     root: NodeId,
     fixed: bool,
@@ -2733,7 +2718,7 @@ impl ComputedAggregateState {
         Self {
             descriptors: AccountedVec::new(account, MemoryKind::Workspace),
             membership: Memberships::Owned(AccountedVec::new(account, MemoryKind::Workspace)),
-            positions: ComputedGroupKeys::new(account),
+            positions: crate::support::position_index::PositionIndex::new(account),
             output: None,
             root,
             fixed,
@@ -3261,7 +3246,7 @@ impl Plan {
         child: &GroupDescriptor,
         descriptors: &mut AccountedVec<GroupDescriptor>,
         membership: &mut AccountedVec<Membership<AccountedVec<u8>>>,
-        keys: &mut ComputedGroupKeys,
+        positions: &mut crate::support::position_index::PositionIndex,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         let Expr::Aggregate {
@@ -3278,26 +3263,26 @@ impl Plan {
             run.control,
             run.account,
         )?;
-        let mut labels = crate::plan::descriptors::copy_group_key(
+        let labels = crate::plan::descriptors::copy_group_key(
             &child.labels,
             grouping.as_deref(),
             *without,
             run.control,
             run.account,
         )?;
-        let group = keys.positions.find(
+        let group = positions.find(
             hash,
             |position| {
                 let descriptor = &descriptors[position];
                 if descriptor.hash != hash {
                     return Ok(false);
                 }
-                let prior = keys
-                    .unnormalized
-                    .binary_search_by_key(&position, |(group, _)| *group)
-                    .map(|index| &keys.unnormalized[index].1)
-                    .unwrap_or(&descriptor.labels);
-                same_group_key(prior, raw_labels(&labels), run.control, run.account)
+                same_group_key(
+                    &descriptor.labels,
+                    raw_labels(&labels),
+                    run.control,
+                    run.account,
+                )
             },
             run.control,
             run.account,
@@ -3306,15 +3291,8 @@ impl Plan {
             group
         } else {
             let group = descriptors.len();
-            if labels.0.iter().any(|label| label.value.is_empty()) {
-                keys.unnormalized.push((
-                    group,
-                    labels.copy_checked(run.account, MemoryKind::Workspace, run.control)?,
-                ));
-                labels.reset_checked(run.account, run.control)?;
-            }
             descriptors.push(GroupDescriptor { hash, labels });
-            keys.positions.insert_new(
+            positions.insert_new(
                 hash,
                 group,
                 |position| Ok(descriptors[position].hash),
@@ -3342,7 +3320,7 @@ impl Plan {
         let mut descriptors =
             AccountedVec::<GroupDescriptor>::new(run.account, MemoryKind::Workspace);
         let mut membership = AccountedVec::with_capacity_in(children.len(), Some(&workspace));
-        let mut positions = ComputedGroupKeys::new(run.account);
+        let mut positions = crate::support::position_index::PositionIndex::new(run.account);
         for child in children {
             Self::append_computed_group_member(
                 root,

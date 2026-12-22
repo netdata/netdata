@@ -181,12 +181,7 @@ impl State {
             }
             Operator::Quantile => {
                 let mut plan = crate::functions::aggregate::quantile_aggregate::Plan::new(account);
-                let mut descriptors =
-                    plan.prepare_rows(rows, expression, node, control, account)?;
-                // Raw empty values participate in grouping, but not in the published labelset.
-                for descriptor in &mut *descriptors {
-                    descriptor.labels.reset_checked(account, control)?;
-                }
+                let descriptors = plan.prepare_rows(rows, expression, node, control, account)?;
                 Kind::Quantile { plan, descriptors }
             }
             Operator::CountValues => {
@@ -239,12 +234,7 @@ impl State {
                 plan.append_current_rows(rows, expression, node, control, account)?;
             }
             Kind::Quantile { plan, descriptors } => {
-                let first = descriptors.len();
                 plan.append_current_rows(rows, expression, node, descriptors, control, account)?;
-                // Existing descriptors are already normalized; new groups still use raw keys.
-                for descriptor in &mut descriptors[first..] {
-                    descriptor.labels.reset_checked(account, control)?;
-                }
             }
             Kind::CountValues { inputs, .. } => {
                 for row in rows {

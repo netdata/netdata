@@ -8,6 +8,7 @@ use crate::{
     model::annotations::AnnotationKind,
     model::label_sets,
     model::result::OwnedValue,
+    model::sample_labels::SampleLabels,
     plan::descriptors::{Descriptor, GroupDescriptor, PreparedGroupKey},
     plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions},
     storage::{Control, Interrupted},
@@ -308,31 +309,21 @@ impl<'a> Step<'a> {
         self.stage = Stage::Emit;
         Ok(())
     }
-    fn emit(
-        &mut self,
-        value: f64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Action<'a>, EvaluationError> {
+    fn emit(&mut self, value: f64, account: &QueryAccounting) -> Action<'a> {
         let ordinal = self.emitted_group().expect("emitted quantile group");
         self.group += 1;
         let descriptor = &self.descriptors[ordinal];
         let step_flag =
             self.snapshot.as_ref().expect("quantile snapshot").groups[ordinal].drop_name;
-        let labels = crate::model::sample_labels::SampleLabels::aggregate(
-            &descriptor.labels,
-            account,
-            control,
-        )?;
-        Ok(Action::Sample(EvaluatedSample {
+        Action::Sample(EvaluatedSample {
             ordinal,
-            labels,
+            labels: SampleLabels::Borrowed(&descriptor.labels),
             float_samples: Some(crate::base::statistics::OwnedSamples::new(account, 1)),
             value: OwnedValue::Float(value),
             source_time_ms: self.options.time_ms,
             source_start_time_ms: 0,
             drop_name: step_flag,
-        }))
+        })
     }
     pub(crate) fn advance(
         &mut self,
@@ -487,13 +478,13 @@ impl<'a> Step<'a> {
                     return Ok(Action::Continue);
                 }
                 if self.parameter.is_nan() {
-                    return self.emit(NAN, control, account);
+                    return Ok(self.emit(NAN, account));
                 }
                 if self.parameter < 0.0 {
-                    return self.emit(f64::NEG_INFINITY, control, account);
+                    return Ok(self.emit(f64::NEG_INFINITY, account));
                 }
                 if self.parameter > 1.0 {
-                    return self.emit(f64::INFINITY, control, account);
+                    return Ok(self.emit(f64::INFINITY, account));
                 }
                 if self.comparison.is_none() {
                     let last = (group.indices.len() - 1) as f64;
@@ -523,7 +514,7 @@ impl<'a> Step<'a> {
                 let [lower, upper] = self.comparison.take().expect("quantile endpoints").values;
                 let lower_product = source_mul(1.0 - self.weight, lower);
                 let upper_product = source_mul(upper, self.weight);
-                return self.emit(source_add(upper_product, lower_product), control, account);
+                return Ok(self.emit(source_add(upper_product, lower_product), account));
             }
             Stage::Done => {
                 let ignored = self
@@ -547,7 +538,7 @@ mod tests {
     use crate::testing::test_storage::group_preparation as fixture;
     use crate::{
         base::accounting::EngineAccounting, model::label_hash, model::result::OwnedLabels,
-        model::sample_labels::SampleLabels, storage::LabelRef,
+        storage::LabelRef,
     };
 
     #[test]
@@ -906,7 +897,7 @@ mod tests {
 
     #[test]
     fn quantile_emission_borrows_group_descriptor_labels_and_materializes_retained_labels() {
-        for shape in 0..3 {
+        for named in [false, true] {
             for drop_name in [false, true] {
                 let account = EngineAccounting::default().query();
                 let control = Control::default();
@@ -921,15 +912,7 @@ mod tests {
                         value: &bytes,
                     },
                 ];
-                if shape == 1 {
-                    refs.insert(
-                        1,
-                        LabelRef {
-                            name: b"empty",
-                            value: b"",
-                        },
-                    );
-                } else if shape == 2 {
+                if !named {
                     refs.clear();
                 }
                 let descriptors = [GroupDescriptor {
@@ -950,16 +933,9 @@ mod tests {
                     panic!("quantile emits a float");
                 };
                 assert_eq!(value.to_bits(), f64::NEG_INFINITY.to_bits());
-                if shape == 1 {
-                    assert!(matches!(sample.labels, SampleLabels::Owned(_)));
-                    assert_eq!(sample.labels.0.len(), 2);
-                    assert_eq!(descriptors[0].labels.0.len(), 3);
-                    assert!(descriptors[0].labels.0[1].value.is_empty());
-                } else {
-                    assert!(matches!(sample.labels, SampleLabels::Borrowed(labels)
-                        if std::ptr::eq(labels, &descriptors[0].labels)));
-                    assert_eq!(account.snapshot().memory, before);
-                }
+                assert!(matches!(sample.labels, SampleLabels::Borrowed(labels)
+                    if std::ptr::eq(labels, &descriptors[0].labels)));
+                assert_eq!(account.snapshot().memory, before);
                 let retained = sample.labels.into_owned(&account, &control).unwrap();
                 drop(sample.float_samples);
                 let mut replay = published(&plan, &descriptors, drop_name, &account);
@@ -973,7 +949,7 @@ mod tests {
                     .set(b"id", b"changed", &account, MemoryKind::Workspace, &control)
                     .unwrap();
                 assert_eq!(descriptors[0].labels.0.len(), refs.len());
-                if shape != 2 {
+                if named {
                     assert_eq!(
                         descriptors[0].labels.0.last().unwrap().value.as_ref(),
                         &bytes
@@ -982,7 +958,7 @@ mod tests {
                 }
                 drop((sample, replay, step));
                 drop((plan, descriptors));
-                assert_eq!(retained.0.len(), if shape == 2 { 0 } else { 2 });
+                assert_eq!(retained.0.len(), refs.len());
                 drop(retained);
                 account.snapshot().assert_memory_released();
             }
@@ -990,58 +966,22 @@ mod tests {
     }
 
     #[test]
-    fn quantile_emission_controls_cover_complete_label_walks_and_release() {
-        for empty in [false, true] {
-            let account = EngineAccounting::default().query();
-            let mut labels = OwnedLabels::new(&account, MemoryKind::Workspace);
-            for index in 0..10_000 {
-                labels.push(
-                    format!("label_{index:05}").as_bytes(),
-                    if empty && index == 9999 {
-                        b""
-                    } else {
-                        b"value"
-                    },
-                    &account,
-                    MemoryKind::Workspace,
-                );
-            }
-            let descriptors = [GroupDescriptor { hash: 0, labels }];
-            let plan = Plan::new(&account);
-            let mut step = published(&plan, &descriptors, false, &account);
-            let before = account.snapshot().work;
-            let sample = step.advance(&Control::default(), &account).unwrap();
-            let work = account.snapshot().work - before;
-            assert!(work > 8192);
-            drop((sample, step));
-            for budget in [0, 1, 8192, work] {
-                let mut step = published(&plan, &descriptors, false, &account);
-                let control = Control::default();
-                if budget == 0 {
-                    control.cancellation.cancel();
-                }
-                let before = account.snapshot().memory;
-                let result = crate::testing::test_storage::interrupt_after_work(
-                    &account,
-                    &control,
-                    budget,
-                    || step.advance(&control, &account),
-                );
-                assert!(matches!(
-                    result,
-                    Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                ));
-                assert!(
-                    account
-                        .snapshot()
-                        .memory
-                        .iter()
-                        .zip(before)
-                        .all(|(now, old)| now.current == old.current)
-                );
-            }
-            drop((plan, descriptors));
-            account.snapshot().assert_memory_released();
-        }
+    fn quantile_emission_observes_a_cancelled_query() {
+        let account = EngineAccounting::default().query();
+        let descriptors = [GroupDescriptor {
+            hash: 0,
+            labels: OwnedLabels::new(&account, MemoryKind::Workspace),
+        }];
+        let plan = Plan::new(&account);
+        let mut step = published(&plan, &descriptors, false, &account);
+        let control = Control::default();
+        control.cancellation.cancel();
+        assert!(matches!(
+            step.advance(&control, &account),
+            Err(EvaluationError::Interrupted(Interrupted::Cancelled))
+        ));
+        drop(step);
+        drop((plan, descriptors));
+        account.snapshot().assert_memory_released();
     }
 }

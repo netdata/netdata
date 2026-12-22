@@ -23,28 +23,6 @@ impl<'a> SampleLabels<'a> {
         }
     }
 
-    pub(crate) fn aggregate(
-        labels: &'a OwnedLabels,
-        account: &QueryAccounting,
-        control: &Control,
-    ) -> Result<Self, Interrupted> {
-        control.check()?;
-        account.work(1);
-        for label in &*labels.0 {
-            control.check()?;
-            account.work(1);
-            if label.value.is_empty() {
-                // Empty values belong to raw group identity, but not the finalized output.
-                let mut labels = labels.copy_checked(account, MemoryKind::Workspace, control)?;
-                labels.reset_checked(account, control)?;
-                control.check()?;
-                return Ok(Self::Owned(labels));
-            }
-        }
-        control.check()?;
-        Ok(Self::Borrowed(labels))
-    }
-
     pub(crate) fn into_owned(
         self,
         account: &QueryAccounting,
@@ -435,44 +413,6 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_labels_borrow_clean_bytes_and_normalize_only_owned_copies() {
-        let account = EngineAccounting::default().query();
-        let control = Control::default();
-        let source = labels(&account, &[(b"__name__", b"m"), (b"id", b"\xff\0")]);
-        let before = account.snapshot().memory;
-        let result = SampleLabels::aggregate(&source, &account, &control).unwrap();
-        assert!(matches!(result, SampleLabels::Borrowed(value) if std::ptr::eq(value, &source)));
-        assert_eq!(result.0[1].value.as_ref(), b"\xff\0");
-        assert_eq!(account.snapshot().memory, before);
-        drop(result);
-
-        let no_labels = OwnedLabels::new(&account, MemoryKind::Workspace);
-        let before = account.snapshot().memory;
-        let result = SampleLabels::aggregate(&no_labels, &account, &control).unwrap();
-        assert!(matches!(result, SampleLabels::Borrowed(value) if std::ptr::eq(value, &no_labels)));
-        drop(result);
-        let cancelled = Control::default();
-        let result =
-            crate::testing::test_storage::interrupt_after_work(&account, &cancelled, 1, || {
-                SampleLabels::aggregate(&no_labels, &account, &cancelled)
-            });
-        assert_eq!(result.unwrap_err(), Interrupted::Cancelled);
-        assert_eq!(account.snapshot().memory, before);
-        drop(no_labels);
-
-        let empty = labels(&account, &[(b"__name__", b"m"), (b"id", b""), (b"z", b"v")]);
-        let result = SampleLabels::aggregate(&empty, &account, &control).unwrap();
-        assert!(matches!(result, SampleLabels::Owned(_)));
-        assert_eq!(result.0.len(), 2);
-        assert_eq!(result.0[1].name.as_ref(), b"z");
-        assert_eq!(empty.0.len(), 3);
-        assert!(empty.0[1].value.is_empty());
-        drop(result);
-        drop((empty, source));
-        account.snapshot().assert_memory_released();
-    }
-
-    #[test]
     fn sample_label_conversion_is_transactional_and_owned_transfer_does_not_copy() {
         let account = EngineAccounting::default().query();
         let source = labels(&account, &[(b"id", &vec![b'x'; 65_536])]);
@@ -585,20 +525,20 @@ mod tests {
                 MemoryKind::Workspace,
             );
         }
-        for operation in 0..3 {
+        for remove in [false, true] {
             let run = |control: &Control| -> Result<(), Interrupted> {
                 let mut value = SampleLabels::Borrowed(&source);
-                match operation {
-                    0 => SampleLabels::aggregate(&source, &account, control).map(drop),
-                    1 => value
+                if remove {
+                    value
                         .drop_reserved(false, &account, control)
                         .map_err(|error| {
                             let EvaluationError::Interrupted(error) = error else {
                                 panic!("valid borrowed labels only interrupt")
                             };
                             error
-                        }),
-                    _ => value.make_owned(&account, control).map(|_| ()),
+                        })
+                } else {
+                    value.make_owned(&account, control).map(|_| ())
                 }
             };
             let before = account.snapshot().work;
@@ -617,7 +557,7 @@ mod tests {
                 assert_eq!(
                     result,
                     Err(Interrupted::Cancelled),
-                    "operation{operation} budget{budget}"
+                    "remove {remove} budget {budget}"
                 );
                 assert!(
                     account

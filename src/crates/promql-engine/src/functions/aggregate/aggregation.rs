@@ -334,11 +334,12 @@ impl<'a> Group<'a> {
             };
             (OwnedValue::Float(value), None)
         };
-        let labels = SampleLabels::aggregate(self.labels, account, control)?;
+        control.check()?;
+        account.work(1);
         Ok((
             Some(EvaluatedSample {
                 ordinal: self.ordinal,
-                labels,
+                labels: SampleLabels::Borrowed(self.labels),
                 float_samples: self
                     .value_samples
                     .take()

@@ -670,7 +670,7 @@ where
                     Operation::Aggregate => {
                         let input = nodes[index].children[0];
                         let direct = nodes[input].operation.has_members();
-                        let (mut descriptors, membership) = if direct {
+                        let (descriptors, membership) = if direct {
                             match &nodes[input].operation {
                                 Operation::Selector(spec)
                                     if spec.direct.is_none()
@@ -733,9 +733,6 @@ where
                             continue;
                         };
                         if direct {
-                            for descriptor in &mut *descriptors {
-                                descriptor.labels.reset_checked(account, control)?;
-                            }
                             nodes[input].metadata = Some(index);
                         }
                         nodes[index].metadata = Some(index);
