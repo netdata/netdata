@@ -4,6 +4,7 @@ package phpfpm
 
 import (
 	"context"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -216,6 +217,10 @@ func TestCollector_CollectFastCGI(t *testing.T) {
 			c.Address = serveFastCGI(t, "tcp", handler)
 			c.URL = "http://" + unused
 		},
+		"no timeout": func(c *Collector) {
+			c.Address = serveFastCGI(t, "tcp", handler)
+			c.Timeout = 0
+		},
 	}
 	for name, configure := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -261,6 +266,12 @@ func TestCollector_CheckAndCollectErrors(t *testing.T) {
 		"HTTP error":    {newCollector: func(t *testing.T) *Collector { return newHTTPCollector(t, "", http.NotFound) }},
 		"cut text page": {newCollector: func(t *testing.T) *Collector { return newHTTPCollector(t, "", serveCutTextPage) }},
 		"FastCGI without a status page": {
+			newCollector: func(t *testing.T) *Collector {
+				return fastCGICollector(t, "tcp", serveStatusPageNotFound(t))
+			},
+			wantErr: "404 Not Found",
+		},
+		"FastCGI without a status page, PHP-FPM logging off": {
 			newCollector: func(t *testing.T) *Collector {
 				return fastCGICollector(t, "tcp", serveFastCGI(t, "tcp", http.NotFound))
 			},
@@ -366,6 +377,33 @@ func serveFastCGI(t *testing.T, network string, handler http.HandlerFunc) string
 	t.Helper()
 	listener := listen(t, network)
 	go func() { _ = fcgi.Serve(listener, handler) }()
+	return listener.Addr().String()
+}
+
+// serveStatusPageNotFound answers with the bytes that PHP-FPM 8.4 sends for a path that is not its status page. With
+// fastcgi.logging on, which is the default, a log message in an FCGI_STDERR record comes before the headers.
+func serveStatusPageNotFound(t *testing.T) string {
+	t.Helper()
+	const response = "\x01\x07\x00\x01\x00\x16\x02\x00" + "Primary script unknown" + "\x00\x00" +
+		"\x01\x06\x00\x01\x00\x51\x07\x00" +
+		"Status: 404 Not Found\r\nContent-type: text/html; charset=UTF-8\r\n\r\nFile not found.\n" +
+		"\x00\x00\x00\x00\x00\x00\x00" +
+		"\x01\x03\x00\x01\x00\x08\x00\x00" + "\x00\x00\x00\x00\x00\x00\x00\x00"
+
+	listener := listen(t, "tcp")
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = conn.Write([]byte(response))
+			// Closing with unread request data would reset the connection.
+			_ = conn.(*net.TCPConn).CloseWrite()
+			_, _ = io.Copy(io.Discard, conn)
+			_ = conn.Close()
+		}
+	}()
 	return listener.Addr().String()
 }
 

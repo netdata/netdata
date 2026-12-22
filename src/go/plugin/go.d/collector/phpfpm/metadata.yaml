@@ -84,7 +84,13 @@ modules:
                  - If PHP-FPM runs in a container, set `pm.status_listen = 9001`, and publish the port only on the local address of the host, for example with `-p 127.0.0.1:9001:9001`.
                  - Before PHP 8.0, leave out `pm.status_listen`. In the steps below and in the job, use the value of `listen` instead.
 
-              3. Restart PHP-FPM, for example on Debian:
+              3. On Fedora and Red Hat Enterprise Linux, SELinux does not let PHP-FPM listen on port 9001, and PHP-FPM then does not start. Allow the port before you restart PHP-FPM. The command `semanage` is in the package `policycoreutils-python-utils`:
+
+                 ```bash
+                 sudo semanage port -m -t http_port_t -p tcp 9001
+                 ```
+
+              4. Restart PHP-FPM, for example on Debian:
 
                  ```bash
                  sudo systemctl restart php8.4-fpm
@@ -94,7 +100,7 @@ modules:
 
               :::caution
 
-              FastCGI has no login: everyone who can connect to the port can run PHP scripts on this host, not only read the status page. Do not open the port to other hosts. If Netdata runs on another host, publish the status page through a web server.
+              FastCGI has no login: everyone who can connect to the port can run PHP scripts as the user of the pool, not only read the status page. Do not open the port to other hosts. If Netdata runs on another host, publish the status page through a web server. If untrusted users have accounts on the PHP-FPM host, set `pm.status_listen` to the path of a Unix socket, such as `/run/php/status.sock`.
 
               :::
           - title: Give Netdata access to the Unix socket
@@ -110,7 +116,7 @@ modules:
               2. Restart PHP-FPM. A reload does not change the permissions of an existing socket.
           - title: Publish the status page through a web server
             description: |
-              Do this step only if you use `url`, for example because Netdata runs on another host. These examples add the page on its own port, 8081, so your sites are not affected.
+              Do this step only if you use `url`, for example because Netdata runs on another host. These examples add the page on its own port, 8008, so your sites are not affected.
 
               1. Add the page to the web server. Replace `127.0.0.1:9001` if the pool uses another address.
 
@@ -118,7 +124,7 @@ modules:
 
                  ```nginx
                  server {
-                     listen 127.0.0.1:8081;
+                     listen 127.0.0.1:8008;
 
                      location = /status {
                          include fastcgi_params;
@@ -134,9 +140,9 @@ modules:
                  Apache, with the module `proxy_fcgi`, in the file `/etc/httpd/conf.d/php_status.conf`, or `/etc/apache2/sites-enabled/php_status.conf` on Debian and Ubuntu:
 
                  ```apacheconf
-                 Listen 127.0.0.1:8081
+                 Listen 127.0.0.1:8008
 
-                 <VirtualHost 127.0.0.1:8081>
+                 <VirtualHost 127.0.0.1:8008>
                      ProxyPass "/status" "fcgi://127.0.0.1:9001/status"
                      <Location "/status">
                          Require local
@@ -146,12 +152,18 @@ modules:
 
                  The page accepts only requests from the same host, because it can show the URLs that your visitors request. If Netdata runs on another host, listen on an address that it can reach, and allow only the Netdata host: `allow 192.0.2.10;` in NGINX, `Require ip 192.0.2.10` in Apache.
 
-              2. Reload the web server.
-
-              3. Request the page from the Netdata host. The answer must start with `{"pool":`.
+              2. On Fedora and Red Hat Enterprise Linux, SELinux does not let the web server connect to PHP-FPM over TCP. Allow it:
 
                  ```bash
-                 curl 'http://127.0.0.1:8081/status?json'
+                 sudo setsebool -P httpd_can_network_relay on
+                 ```
+
+              3. Reload the web server.
+
+              4. Request the page from the Netdata host. The answer must start with `{"pool":`.
+
+                 ```bash
+                 curl 'http://127.0.0.1:8008/status?json'
                  ```
 
               Then add a job with the address of the page in `url`, followed by `?full&json`.
@@ -328,7 +340,7 @@ modules:
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1:8081/status?full&json
+                    url: http://127.0.0.1:8008/status?full&json
             - name: Web server with a login
               description: A web server that asks for a user name and password. The password comes from the environment of the Netdata service.
               config: |
@@ -351,7 +363,7 @@ modules:
                     address: 127.0.0.1:9002
 
                   - name: remote
-                    url: http://192.0.2.1:8081/status?full&json
+                    url: http://192.0.2.1:8008/status?full&json
     troubleshooting:
       errors:
         list:
@@ -365,7 +377,7 @@ modules:
               sudo ss -ltnp | grep php-fpm
               ```
 
-              If the list is empty, PHP-FPM uses only Unix sockets. Set `pm.status_listen` in the pool configuration (see Prerequisites), or use `socket`.
+              If PHP-FPM does not start after you set `pm.status_listen`, and its log contains `Permission denied`, SELinux blocks the port, see Prerequisites. If PHP-FPM runs but the list is empty, it uses only Unix sockets. Set `pm.status_listen` in the pool configuration (see Prerequisites), or use `socket`.
           - error: "connect to PHP-FPM: dial unix `socket`: connect: no such file or directory"
             cause: |
               No socket exists at the path in `socket`: PHP-FPM is down, or it creates the socket at another path. The path often contains the PHP version, so it can change with an upgrade. If Netdata runs in a container, it sees the socket only when you mount its directory.
@@ -421,7 +433,7 @@ modules:
             cause: |
               The web server cannot connect to PHP-FPM. The code can also be 503 or 504.
             fix: |
-              Check that PHP-FPM runs, and that the web server uses the value of `pm.status_listen` or `listen` of the pool. The error log of the web server contains the reason.
+              Check that PHP-FPM runs, and that the web server uses the value of `pm.status_listen` or `listen` of the pool. The error log of the web server contains the reason. With `Permission denied` on Fedora or Red Hat Enterprise Linux, SELinux blocks the connection, see Prerequisites.
           - error: "error on HTTP request to '`url`': Get \"`url`\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
             cause: |
               The page did not load within `timeout`. The message can also contain `net/http: request canceled`. If it appears from time to time, all processes of the pool were busy. If it always appears, the address is wrong, or a firewall drops the requests.

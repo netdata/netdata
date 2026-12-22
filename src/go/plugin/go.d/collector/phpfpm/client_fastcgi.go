@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	fcgiclient "github.com/kanocz/fcgi_client"
@@ -54,8 +55,11 @@ func (c *fastCGIClient) requestStatusPage() ([]byte, error) {
 	}
 	defer conn.Close()
 
-	if err := conn.SetTimeout(c.timeout); err != nil {
-		return nil, fmt.Errorf("set FastCGI request timeout: %w", err)
+	// Zero means no timeout, as for the connection. The library would set a deadline that has already passed.
+	if c.timeout > 0 {
+		if err := conn.SetTimeout(c.timeout); err != nil {
+			return nil, fmt.Errorf("set FastCGI request timeout: %w", err)
+		}
 	}
 
 	resp, err := conn.Get(c.requestParams())
@@ -68,13 +72,22 @@ func (c *fastCGIClient) requestStatusPage() ([]byte, error) {
 		return nil, fmt.Errorf("read the FastCGI response from '%s': %w", c.address, err)
 	}
 
-	// PHP-FPM starts the response with a "Status:" header unless the status is 200. The library reads the first
-	// header as an HTTP status line, so any other header leaves no valid status code.
-	if resp.Proto == "Status:" && resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("PHP-FPM at '%s' returned '%s' for '%s'", c.address, resp.Status, c.statusPath)
+	if status := errorStatus(resp); status != "" {
+		return nil, fmt.Errorf("PHP-FPM at '%s' returned '%s' for '%s'", c.address, status, c.statusPath)
 	}
 
 	return body, nil
+}
+
+// errorStatus returns the status of an error response, such as "404 Not Found". PHP-FPM sends a "Status:" header first
+// unless the status is 200. By default, it also sends a log message before the headers. The library joins the message
+// and the header into one line, and splits it at the first space into Proto and Status.
+func errorStatus(resp *http.Response) string {
+	_, status, _ := strings.Cut(resp.Proto+" "+resp.Status, "Status: ")
+	if strings.HasPrefix(status, "200") {
+		return ""
+	}
+	return status
 }
 
 func (c *fastCGIClient) requestParams() map[string]string {
