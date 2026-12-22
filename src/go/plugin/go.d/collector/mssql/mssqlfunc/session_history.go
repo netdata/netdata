@@ -18,7 +18,7 @@ import (
 
 const (
 	sessionHistoryMethodID = "session-history"
-	sessionHistoryHelp     = "What the sessions of SQL Server did: running requests, blocked sessions and the sessions that block them, from the samples that a job with functions.session_history.enabled stores every 10 seconds. A session has one row in every sample that found it. Rows with the event \"failed\" or \"gap\" tell when there were no samples and why. WARNING: Query text may contain unmasked literals (potential PII)."
+	sessionHistoryHelp     = "What the sessions of SQL Server did: running requests, blocked sessions and the sessions that block them, from the samples that a job with functions.session_history.enabled stores every 10 seconds. A session has one row in every sample that found it. The events failed and gap tell when there were no samples and why. WARNING: Query text may contain unmasked literals (potential PII)."
 
 	// paramJournalSources is the selector of the journal SDK. A page can cover only one stream, so paramServer
 	// replaces it.

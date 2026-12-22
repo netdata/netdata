@@ -3,6 +3,7 @@
 package collector
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/pipeline"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/containment"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/functions"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres"
@@ -209,6 +212,18 @@ func fieldPath(t *testing.T, obj any, names ...string) reflect.Value {
 		require.True(t, value.IsValid(), "field path %q not found", strings.Join(names, "."))
 	}
 	return value
+}
+
+// The plugin exits when the job manager rejects a declaration of any module.
+func TestRegistryFunctionsAreAcceptedByTheJobManager(t *testing.T) {
+	registry, _ := NewRegistry(t.TempDir())
+	attempts, err := containment.NewAuthority(nil)
+	require.NoError(t, err)
+
+	controller, _, err := functions.NewContainedController(t.Context(), 1, attempts, nil, registry)
+
+	require.NoError(t, err)
+	assert.NoError(t, controller.AbortConstruction(context.Background()))
 }
 
 func TestMSSQLRegistrationUsesTheRegistrySessionHistory(t *testing.T) {

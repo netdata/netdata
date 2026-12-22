@@ -18,7 +18,7 @@ import (
 
 const (
 	blockingHistoryMethodID = "blocking-history"
-	blockingHistoryHelp     = "Sessions that blocked others in the selected timeframe and waited for nobody themselves, from the samples that a job with functions.session_history.enabled stores every 10 seconds. Times without samples come first as \"Not recorded\": other blocks are possible in them. Then the blockers, with the most blocked session time first. Blocks that ended between two samples are not included. Session History has the blocked sessions. WARNING: Query text may contain unmasked literals (potential PII)."
+	blockingHistoryHelp     = "Sessions that blocked others in the selected timeframe and waited for nobody themselves, from the samples that a job with functions.session_history.enabled stores every 10 seconds. Times without samples come first, named Not recorded: other blocks are possible in them. Then the blockers, with the most blocked session time first. Blocks that ended between two samples are not included. Session History has the blocked sessions. WARNING: Query text may contain unmasked literals (potential PII)."
 
 	// blockingHistoryLimit is the highest number of blockers.
 	blockingHistoryLimit = 500
