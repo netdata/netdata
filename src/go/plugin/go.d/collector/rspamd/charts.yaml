@@ -1,0 +1,103 @@
+version: v1
+context_namespace: rspamd
+
+# The explicit chart ids keep the IDs that existing charts have; the derived ones would start with rspamd_.
+# The priorities keep the order of these charts.
+groups:
+  - family: classification
+    metrics:
+      - ham_total
+      - spam_total
+    charts:
+      - id: classifications
+        context: classifications
+        title: Classifications
+        units: messages/s
+        type: stacked
+        dimensions:
+          - selector: ham_total
+            name: ham
+          - selector: spam_total
+            name: spam
+
+  - family: actions
+    metrics:
+      - actions_reject_total
+      - actions_soft_reject_total
+      - actions_rewrite_subject_total
+      - actions_add_header_total
+      - actions_greylist_total
+      - actions_custom_total
+      - actions_discard_total
+      - actions_quarantine_total
+      - actions_no_action_total
+    charts:
+      - id: actions
+        context: actions
+        title: Actions
+        units: messages/s
+        type: stacked
+        priority: 70001
+        dimensions:
+          - selector: actions_reject_total
+            name: reject
+          - selector: actions_soft_reject_total
+            name: soft_reject
+          - selector: actions_rewrite_subject_total
+            name: rewrite_subject
+          - selector: actions_add_header_total
+            name: add_header
+          - selector: actions_greylist_total
+            name: greylist
+          - selector: actions_custom_total
+            name: custom
+          - selector: actions_discard_total
+            name: discard
+          - selector: actions_quarantine_total
+            name: quarantine
+          - selector: actions_no_action_total
+            name: no_action
+
+  - family: training
+    metrics:
+      - scanned_total
+      - learned_total
+    charts:
+      - id: scans
+        context: scans
+        title: Scanned messages
+        units: messages/s
+        priority: 70002
+        dimensions:
+          - selector: scanned_total
+            name: scanned
+      - id: learns
+        context: learns
+        title: Learned messages
+        units: messages/s
+        priority: 70003
+        dimensions:
+          - selector: learned_total
+            name: learned
+
+  - family: connections
+    metrics:
+      - connections_total
+      - control_connections_total
+    charts:
+      - id: connections
+        context: connections
+        title: Connections
+        units: connections/s
+        priority: 70004
+        dimensions:
+          - selector: connections_total
+            name: connections
+      - id: control_connections
+        context: control_connections
+        title: Control connections
+        units: connections/s
+        priority: 70005
+        dimensions:
+          - selector: control_connections_total
+            name: control_connections
