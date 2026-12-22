@@ -52,17 +52,11 @@ modules:
         limits:
           description: |
             - Netdata collects only from the server that `nsd-control` reaches with its default configuration file. A second NSD server on the same host cannot be monitored.
-            - The chart of queries by type has no dimension for some types, such as `IXFR` and `HIP`. All other query charts include these queries.
+            - The chart of queries by type has no dimension for some types, such as `IXFR`, `HIP`, and all types numbered above 255, for example `CAA` and `URI`, which NSD does not report. All other query charts include these queries.
+            - NSD counts the queries of every class other than `IN` and `CS` as `CH`, and `BADVERS` answers as `NOERROR`.
+            - NSD rejects queries with an opcode other than `QUERY` and `NOTIFY`, such as dynamic updates, and does not count them by type, opcode, or class. They are in the total and by protocol, and usually as `NOTIMP` answers.
+            - Since NSD 4.8.0, the `disk` dimension of the database size is always `0`, because NSD no longer has a database file.
             - `nsd-control stats`, without `_noreset`, resets the counters. If another tool runs it, the rates are too low, usually `0`, for that collection interval.
-            - Some dimensions are always `0`, because NSD does not report them separately:
-
-              | Chart | Dimensions | What NSD does instead |
-              |---|---|---|
-              | Queries by type | `URI`, `CAA`, `AVC`, `DLV` | Does not report the types numbered above 255. All other query charts include these queries. |
-              | Queries by opcode | `IQUERY`, `STATUS`, `UPDATE`, `OTHER` | Since NSD 4.1.7, rejects these queries without counting their opcode. They are in the total and by protocol, and usually as `NOTIMP` answers. |
-              | Queries by class | `HS` | Counts them as `CH`, as every class other than `IN` and `CS`. |
-              | Answers by response code | `BADVERS` | Counts them as `NOERROR`. |
-              | Database size | `disk` | Has no database file since NSD 4.8.0. |
         performance_impact:
           description: ""
     setup:
@@ -253,10 +247,6 @@ modules:
                 - name: "LP"
                 - name: "EUI48"
                 - name: "EUI64"
-                - name: "URI"
-                - name: "CAA"
-                - name: "AVC"
-                - name: "DLV"
                 - name: "AXFR"
                 - name: "ANY"
             - name: nsd.queries_by_opcode
@@ -265,11 +255,7 @@ modules:
               chart_type: stacked
               dimensions:
                 - name: "QUERY"
-                - name: "IQUERY"
-                - name: "STATUS"
                 - name: "NOTIFY"
-                - name: "UPDATE"
-                - name: "OTHER"
             - name: nsd.queries_by_class
               description: Queries Class
               unit: "queries/s"
@@ -278,7 +264,6 @@ modules:
                 - name: "IN"
                 - name: "CS"
                 - name: "CH"
-                - name: "HS"
             - name: nsd.queries_by_protocol
               description: Queries Protocol
               unit: "queries/s"
@@ -311,7 +296,6 @@ modules:
                 - name: "RCODE13"
                 - name: "RCODE14"
                 - name: "RCODE15"
-                - name: "BADVERS"
             - name: nsd.errors
               description: Errors
               unit: "errors/s"

@@ -16,16 +16,16 @@ var (
 		"RP", "AFSDB", "X25", "ISDN", "RT", "NSAP", "SIG", "KEY", "PX", "AAAA", "LOC", "NXT", "SRV", "NAPTR", "KX",
 		"CERT", "DNAME", "OPT", "APL", "DS", "SSHFP", "IPSECKEY", "RRSIG", "NSEC", "DNSKEY", "DHCID", "NSEC3",
 		"NSEC3PARAM", "TLSA", "SMIMEA", "CDS", "CDNSKEY", "OPENPGPKEY", "CSYNC", "ZONEMD", "SVCB", "HTTPS", "SPF",
-		"NID", "L32", "L64", "LP", "EUI48", "EUI64", "URI", "CAA", "AVC", "DLV", "TYPE252", "TYPE255",
+		"NID", "L32", "L64", "LP", "EUI48", "EUI64", "TYPE252", "TYPE255",
 	}
 	// Since 4.1.7, NSD rejects every opcode other than QUERY and NOTIFY before it counts it.
-	queryOpcodes = []string{"QUERY", "IQUERY", "STATUS", "NOTIFY", "UPDATE", "OTHER"}
+	queryOpcodes = []string{"QUERY", "NOTIFY"}
 	// NSD counts every class above CS as CH.
-	queryClasses = []string{"IN", "CS", "CH", "HS"}
+	queryClasses = []string{"IN", "CS", "CH"}
 	// NSD counts BADVERS as NOERROR.
 	answerRcodes = []string{
 		"NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED", "YXDOMAIN", "YXRRSET", "NXRRSET", "NOTAUTH",
-		"NOTZONE", "RCODE11", "RCODE12", "RCODE13", "RCODE14", "RCODE15", "BADVERS",
+		"NOTZONE", "RCODE11", "RCODE12", "RCODE13", "RCODE14", "RCODE15",
 	}
 	serverFields = []string{
 		"num_queries",

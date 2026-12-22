@@ -69,22 +69,13 @@ groups:
       - query_type_LP
       - query_type_EUI48
       - query_type_EUI64
-      - query_type_URI
-      - query_type_CAA
-      - query_type_AVC
-      - query_type_DLV
       - query_type_TYPE252
       - query_type_TYPE255
       - query_opcode_QUERY
-      - query_opcode_IQUERY
-      - query_opcode_STATUS
       - query_opcode_NOTIFY
-      - query_opcode_UPDATE
-      - query_opcode_OTHER
       - query_class_IN
       - query_class_CS
       - query_class_CH
-      - query_class_HS
       - server_num_udp
       - server_num_udp6
       - server_num_tcp
@@ -227,14 +218,6 @@ groups:
             name: EUI48
           - selector: query_type_EUI64
             name: EUI64
-          - selector: query_type_URI
-            name: URI
-          - selector: query_type_CAA
-            name: CAA
-          - selector: query_type_AVC
-            name: AVC
-          - selector: query_type_DLV
-            name: DLV
           - selector: query_type_TYPE252
             name: AXFR
           - selector: query_type_TYPE255
@@ -248,16 +231,8 @@ groups:
         dimensions:
           - selector: query_opcode_QUERY
             name: QUERY
-          - selector: query_opcode_IQUERY
-            name: IQUERY
-          - selector: query_opcode_STATUS
-            name: STATUS
           - selector: query_opcode_NOTIFY
             name: NOTIFY
-          - selector: query_opcode_UPDATE
-            name: UPDATE
-          - selector: query_opcode_OTHER
-            name: OTHER
       - id: queries_by_class
         context: queries_by_class
         title: Queries Class
@@ -271,8 +246,6 @@ groups:
             name: CS
           - selector: query_class_CH
             name: CH
-          - selector: query_class_HS
-            name: HS
       - id: queries_by_protocol
         context: queries_by_protocol
         title: Queries Protocol
@@ -312,7 +285,6 @@ groups:
       - answer_rcode_RCODE13
       - answer_rcode_RCODE14
       - answer_rcode_RCODE15
-      - answer_rcode_BADVERS
     charts:
       - id: answers_by_rcode
         context: answers_by_rcode
@@ -353,8 +325,6 @@ groups:
             name: RCODE14
           - selector: answer_rcode_RCODE15
             name: RCODE15
-          - selector: answer_rcode_BADVERS
-            name: BADVERS
 
   - family: errors
     metrics:
