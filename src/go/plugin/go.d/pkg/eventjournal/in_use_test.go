@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package eventjournal
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/logger"
+)
+
+var errTestRefused = errors.New("refused")
+
+// newTestInUseFiles treats errTestRefused as the system's refusal and a failed rename as blocked by renameBlocked.
+func newTestInUseFiles(renameBlocked bool) (*inUseFiles, *bytes.Buffer) {
+	var log bytes.Buffer
+	files := newInUseFiles()
+	files.log = logger.NewWithWriter(&log)
+	files.mayBeInUse = func(err error) bool { return errors.Is(err, errTestRefused) }
+	files.isInUse = func(error) bool { return renameBlocked }
+	return files, &log
+}
+
+func refuseRemoval(path string) error {
+	return &fs.PathError{Op: "remove", Path: path, Err: errTestRefused}
+}
+
+func writeTestStreamFiles(t *testing.T, names ...string) (dir string, paths []string) {
+	t.Helper()
+	dir = t.TempDir()
+	machine := filepath.Join(dir, "machine")
+	require.NoError(t, os.Mkdir(machine, 0o750))
+	for _, name := range names {
+		path := filepath.Join(machine, name)
+		require.NoError(t, os.WriteFile(path, []byte(name), 0o640))
+		paths = append(paths, path)
+	}
+	return dir, paths
+}
+
+func TestInUseFilesLeaveTheStreamAndAreDeletedLater(t *testing.T) {
+	_, paths := writeTestStreamFiles(t, "first.journal", "second.journal", "current.journal")
+	files, _ := newTestInUseFiles(false)
+
+	setAside, err := files.enforce(func() error {
+		for _, path := range paths[:2] {
+			if _, err := os.Stat(path); err == nil {
+				return errors.Join(fmt.Errorf("retention: %w", refuseRemoval(path)))
+			}
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, setAside)
+	assert.True(t, files.pending())
+
+	journals, err := filepath.Glob(filepath.Join(filepath.Dir(paths[0]), "*.journal"))
+	require.NoError(t, err)
+	assert.Equal(t, paths[2:], journals, "files in use leave the stream")
+
+	require.NoError(t, files.sweep(time.Now()))
+	assert.False(t, files.pending())
+	entries, err := os.ReadDir(filepath.Dir(paths[0]))
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "files set aside are deleted")
+}
+
+func TestInUseFilesKeepOtherErrors(t *testing.T) {
+	_, paths := writeTestStreamFiles(t, "old.journal")
+	other := errors.New("input/output error")
+	tests := map[string]error{
+		"another reason":     &fs.PathError{Op: "remove", Path: paths[0], Err: other},
+		"another operation":  &fs.PathError{Op: "open", Path: paths[0], Err: errTestRefused},
+		"with another error": errors.Join(refuseRemoval(paths[0]), other),
+		"no permission":      refuseRemoval(filepath.Join(filepath.Dir(paths[0]), "missing.journal")), // The rename fails, too.
+	}
+	for name, failure := range tests {
+		t.Run(name, func(t *testing.T) {
+			files, _ := newTestInUseFiles(false)
+			setAside, err := files.enforce(func() error { return failure })
+			assert.Same(t, failure, err)
+			assert.Zero(t, setAside)
+			assert.False(t, files.pending())
+			assert.FileExists(t, paths[0])
+		})
+	}
+}
+
+func TestInUseFilesLogFilesThatStayInUse(t *testing.T) {
+	files, log := newTestInUseFiles(true)
+	path := filepath.Join(t.TempDir(), "blocked.journal") // A missing file cannot be renamed.
+	warnings := func() int { return strings.Count(log.String(), "blocked.journal") }
+	pass := func(now time.Time) {
+		t.Helper()
+		require.NoError(t, files.sweep(now))
+		setAside, err := files.enforce(func() error { return refuseRemoval(path) })
+		require.NoError(t, err, "a file in use does not stop recording")
+		require.Zero(t, setAside)
+		require.True(t, files.pending())
+	}
+
+	start := time.Now()
+	pass(start)
+	pass(start.Add(inUseWarnAfter / 2))
+	assert.Zero(t, warnings(), "a query may still read the file")
+	for i := range 5 {
+		pass(start.Add(2*inUseWarnAfter + time.Duration(i)*inUseRetryInterval))
+	}
+	assert.Equal(t, 1, warnings())
+
+	require.NoError(t, files.sweep(start.Add(3*inUseWarnAfter)))
+	assert.False(t, files.pending(), "the last pass deleted the file")
+}
+
+func TestInUseFilesFindEarlierFiles(t *testing.T) {
+	dir, paths := writeTestStreamFiles(t, "old.journal", "current.journal")
+	files, _ := newTestInUseFiles(false)
+	require.Equal(t, refusalSetAside, files.resolve(refuseRemoval(paths[0])))
+
+	next, _ := newTestInUseFiles(false)
+	require.NoError(t, next.find(dir))
+	assert.Equal(t, 1, len(next.setAside))
+	require.NoError(t, next.deleteSetAside())
+	entries, err := os.ReadDir(filepath.Dir(paths[0]))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "current.journal", entries[0].Name())
+}
+
+type retentionTestCase struct {
+	scope               RetentionScope
+	uniqueOwnerRealtime bool
+	policy              Policy
+}
+
+func (tc retentionTestCase) open(t *testing.T, dir string, policy Policy) *sdkSink {
+	t.Helper()
+	sink, err := openSDKSink(t.Context(), dir, testSource, policy, tc.scope, newTestHost(), tc.uniqueOwnerRealtime)
+	require.NoError(t, err)
+	return sink
+}
+
+var retentionModes = map[string]retentionTestCase{
+	"owner":                 {scope: OwnerRetention},
+	"unique owner realtime": {scope: OwnerRetention, uniqueOwnerRealtime: true},
+	"machine":               {scope: MachineRetention},
+}
+
+// Every case rotates each minute of row time, so rows that are further apart have their own files.
+func forEachRetention(t *testing.T, run func(*testing.T, retentionTestCase)) {
+	limits := map[string]Policy{
+		"size": {MaxSize: 1, RotationDuration: time.Minute}, // Only the active file may exceed the size limit.
+		"age":  {MaxDuration: time.Hour, RotationDuration: time.Minute},
+	}
+	for modeName, tc := range retentionModes {
+		for limitName, policy := range limits {
+			t.Run(modeName+"/"+limitName, func(t *testing.T) {
+				tc.policy = policy
+				run(t, tc)
+			})
+		}
+	}
+}
+
+// mappedFiles keeps files open the way a Function query does.
+type mappedFiles struct{ readers []*sdkjournal.Reader }
+
+func newMappedFiles(t *testing.T) *mappedFiles {
+	files := &mappedFiles{}
+	t.Cleanup(func() { files.close(t) })
+	return files
+}
+
+func (f *mappedFiles) open(t *testing.T, path string) {
+	t.Helper()
+	reader, err := sdkjournal.OpenFile(path)
+	require.NoError(t, err)
+	f.readers = append(f.readers, reader)
+	stats := reader.AccessStats()
+	require.Equal(t, sdkjournal.ReaderAccessMmap, stats.SelectedAccessMode)
+	require.NotZero(t, stats.ActiveWindows)
+}
+
+func (f *mappedFiles) close(t *testing.T) {
+	t.Helper()
+	for _, reader := range f.readers {
+		require.NoError(t, reader.Close())
+	}
+	f.readers = nil
+}
+
+func streamFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	files, err := sdkjournal.DirectoryFiles(dir)
+	require.NoError(t, err)
+	return files
+}
+
+func streamMessages(t *testing.T, dir string) []string {
+	t.Helper()
+	var messages []string
+	for _, file := range streamFiles(t, dir) {
+		reader, err := sdkjournal.OpenFile(file)
+		require.NoError(t, err)
+		for reader.Next() == nil {
+			row, err := reader.GetEntry()
+			require.NoError(t, err)
+			messages = append(messages, string(row.Fields["MESSAGE"]))
+		}
+		require.NoError(t, reader.Close())
+	}
+	return messages
+}
+
+// requireOnlyStreamFiles fails if a machine directory still holds a file that was set aside.
+func requireOnlyStreamFiles(t *testing.T, dir string) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "*", "*"))
+	require.NoError(t, err)
+	require.ElementsMatch(t, streamFiles(t, dir), files)
+}
+
+func writeExpiredRows(t *testing.T, sink *sdkSink, afterRow func()) {
+	t.Helper()
+	expired := time.Now().Add(-3 * time.Hour)
+	for i := range 4 {
+		writeObservedTestRow(t, sink, expired.Add(time.Duration(i)*2*time.Minute), fmt.Sprintf("expired row %d", i))
+		require.NoError(t, sink.sync())
+		afterRow()
+	}
+}
+
+func requireNoExpiredRows(t *testing.T, dir string) {
+	t.Helper()
+	messages := streamMessages(t, dir)
+	// The machine mode names its first file by the time it was created, so that file is not past the age limit.
+	for i := 1; i < 4; i++ {
+		require.NotContains(t, messages, fmt.Sprintf("expired row %d", i), "retention removes mapped files")
+	}
+}
+
+// A Function query keeps the files it reads mapped, and Windows can refuse to delete a mapped file. The worker stops the
+// stream at the first error. Every write mode has its own deletion path.
+func TestRetentionRemovesFilesMappedByReaders(t *testing.T) {
+	forEachRetention(t, func(t *testing.T, tc retentionTestCase) {
+		dir := t.TempDir()
+		readers := newMappedFiles(t)
+		sink := tc.open(t, dir, tc.policy)
+		writeExpiredRows(t, sink, func() {
+			readers.open(t, sink.log.ActivePath())
+			require.NoError(t, sink.sweepRetention())
+		})
+		writeObservedTestRow(t, sink, time.Now(), "current row")
+		require.NoError(t, sink.sweepRetention())
+		require.Contains(t, streamMessages(t, dir), "current row")
+		requireNoExpiredRows(t, dir)
+		if tc.uniqueOwnerRealtime {
+			inventory, err := sink.inspectRetention()
+			require.NoError(t, err)
+			require.EqualValues(t, 4, inventory.EvictedRows)
+			require.False(t, inventory.ContinuityLost)
+		}
+
+		readers.open(t, sink.log.ActivePath())
+		require.NoError(t, sink.close())
+		sink = tc.open(t, dir, tc.policy)
+		writeObservedTestRow(t, sink, time.Now(), "row after reopening")
+		require.Contains(t, streamMessages(t, dir), "row after reopening")
+
+		readers.close(t)
+		require.NoError(t, sink.sweepRetention())
+		require.False(t, sink.filesInUse())
+		requireOnlyStreamFiles(t, dir)
+		require.NoError(t, sink.close())
+	})
+}
+
+func TestOpenRemovesFilesMappedByReaders(t *testing.T) {
+	forEachRetention(t, func(t *testing.T, tc retentionTestCase) {
+		dir := t.TempDir()
+		sink := tc.open(t, dir, Policy{RotationDuration: time.Minute})
+		writeExpiredRows(t, sink, func() {})
+		require.NoError(t, sink.close())
+
+		readers := newMappedFiles(t)
+		for _, file := range streamFiles(t, dir) {
+			readers.open(t, file)
+		}
+		sink = tc.open(t, dir, tc.policy)
+		requireNoExpiredRows(t, dir)
+		writeObservedTestRow(t, sink, time.Now(), "current row")
+		require.Contains(t, streamMessages(t, dir), "current row")
+		require.NoError(t, sink.close())
+
+		// The next writer deletes what this one could not.
+		readers.close(t)
+		sink = tc.open(t, dir, tc.policy)
+		requireOnlyStreamFiles(t, dir)
+		require.NoError(t, sink.close())
+	})
+}
+
+func TestStreamReplacesEmptyFileMappedByReader(t *testing.T) {
+	for name, scope := range map[string]RetentionScope{"owner": OwnerRetention, "machine": MachineRetention} {
+		t.Run(name, func(t *testing.T) {
+			tc := retentionTestCase{scope: scope}
+			dir := t.TempDir()
+			sink := tc.open(t, dir, testPolicy)
+			readers := newMappedFiles(t)
+			readers.open(t, sink.log.ActivePath())
+
+			// A process that stops without closing the stream leaves an empty active file.
+			crashed := t.TempDir()
+			path, err := filepath.Rel(dir, sink.log.ActivePath())
+			require.NoError(t, err)
+			path = filepath.Join(crashed, path)
+			content, err := os.ReadFile(sink.log.ActivePath())
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+			require.NoError(t, os.WriteFile(path, content, 0o640))
+			readers.open(t, path)
+			require.NoError(t, sink.close())
+
+			for _, dir := range []string{dir, crashed} {
+				sink := tc.open(t, dir, testPolicy)
+				writeObservedTestRow(t, sink, time.Now(), "current row")
+				require.Equal(t, []string{"current row"}, streamMessages(t, dir))
+				require.NoError(t, sink.close())
+			}
+		})
+	}
+}
+
+// Only the files that queries hold are on disk beyond the limit, however much is written meanwhile.
+func TestFilesInUseBoundTheSizeOverLimit(t *testing.T) {
+	const rowSize = 256 * bytesPerKB
+	policy := Policy{MaxSize: 30 * bytesPerMB, RotationSize: 5 * bytesPerMB}
+	message := strings.Repeat("x", rowSize)
+	for name, tc := range retentionModes {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			readers := newMappedFiles(t)
+			sink := tc.open(t, dir, policy)
+			start, rowsAtLimit := time.Now(), int(policy.MaxSize/rowSize)
+			for i := range 5 * rowsAtLimit {
+				writeObservedTestRow(t, sink, start.Add(time.Duration(i)*time.Millisecond), fmt.Sprint(i, message))
+				if i == 0 || i == rowsAtLimit { // two queries, each in its own file
+					readers.open(t, sink.log.ActivePath())
+				}
+			}
+			all, err := filepath.Glob(filepath.Join(dir, "*", "*"))
+			require.NoError(t, err)
+			stream := streamFiles(t, dir)
+			assert.LessOrEqual(t, len(stream), int(policy.MaxSize/policy.RotationSize)+1, "files at the limit and the active file")
+			assert.LessOrEqual(t, len(all)-len(stream), len(readers.readers))
+
+			readers.close(t)
+			require.NoError(t, sink.sweepRetention())
+			requireOnlyStreamFiles(t, dir)
+			require.NoError(t, sink.close())
+		})
+	}
+}

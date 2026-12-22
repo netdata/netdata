@@ -38,6 +38,13 @@
 // startup, as worker failures on rotation, or in the result of Close. MachineRetention preserves the earlier
 // machine-local SDK policy.
 //
+// Files in use: queries map the files they read, and Windows can refuse to delete a mapped file. Retention then renames
+// the file to deleted-<name>.<number>, which takes it out of the stream, and deletes it within about a minute after the
+// last program closes it, or when the stream opens again. Until then it takes disk space beyond max_size: one file for
+// each running query. A program that opens a file without delete sharing blocks the rename, too. That file stays in the
+// stream, and the SDK deletes no newer files until a later sweep can delete it; with MachineRetention the stream cannot
+// be opened meanwhile. A file that stays in use for ten minutes is logged, at most once an hour for each stream.
+//
 // Host identity: HostIdentity loads the machine and boot IDs written into journal headers. Its default state
 // directory is shared by every consumer in the plugin process.
 package eventjournal

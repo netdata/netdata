@@ -94,9 +94,15 @@ func (s *sdkSink) enforceOwnerSize() error {
 	if before == nil || err != nil {
 		return err
 	}
-	result, err := s.log.MaintainRootRetention(time.Now())
+	var result sdkjournal.RootRetentionResult
+	var deleted int
+	setAside, err := s.inUse.enforce(func() (err error) {
+		result, err = s.log.MaintainRootRetention(time.Now())
+		deleted += result.DeletedFiles
+		return err
+	})
 	s.checkRetention = false
-	if result.DeletedFiles > 0 && result.InventoryValid {
+	if deleted+setAside > 0 && result.InventoryValid {
 		s.recordByteEvictions(before.Files, result.Inventory.Files)
 	}
 	policy := s.log.RootRetentionPolicy()

@@ -71,6 +71,7 @@ type journalSink interface {
 	writeRaw(payloads [][]byte, binaryFields int, realtimeUsec, monotonicUsec int64) error
 	sync() error
 	sweepRetention() error
+	filesInUse() bool
 	close() error
 	inspectRetention() (RetentionInventory, error)
 	binaryFieldCount() uint64
@@ -270,10 +271,11 @@ func retentionSweepInterval(p Policy) time.Duration {
 }
 
 func (w *Writer[T]) maybeSweepRetention(now time.Time) error {
-	if w.retentionSweepInterval <= 0 {
-		return nil
+	interval := w.retentionSweepInterval
+	if w.sink.filesInUse() && (interval <= 0 || interval > inUseRetryInterval) {
+		interval = inUseRetryInterval
 	}
-	if now.Sub(w.lastRetentionSweep) < w.retentionSweepInterval {
+	if interval <= 0 || now.Sub(w.lastRetentionSweep) < interval {
 		return nil
 	}
 	w.lastRetentionSweep = now
