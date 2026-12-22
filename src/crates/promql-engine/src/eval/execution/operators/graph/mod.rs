@@ -1719,6 +1719,8 @@ struct MapState {
     encoding_failed: bool,
     may_have_unavailable: bool,
     unavailable: Option<AccountedBox<AccountedVec<usize>>>,
+    // Rows with an empty first label name, which Go's label drop fails on once they have a value.
+    undroppable: Option<AccountedBox<AccountedVec<usize>>>,
     labels: Option<MapLabels>,
     scalar_values: AccountedVec<(NodeId, f64)>,
     input_names: AccountedVec<AccountedVec<u8>>,
@@ -1751,6 +1753,7 @@ impl MapState {
             encoding_failed: false,
             may_have_unavailable: false,
             unavailable: None,
+            undroppable: None,
             labels: None,
             scalar_values: AccountedVec::new(account, MemoryKind::Workspace),
             input_names: AccountedVec::new(account, MemoryKind::Workspace),
@@ -1762,11 +1765,17 @@ impl MapState {
 
     fn exclude(&mut self, ordinal: usize, account: &QueryAccounting) {
         self.may_have_unavailable = true;
-        let rows = self.unavailable.get_or_insert_with(|| {
+        Self::list(&mut self.unavailable, account).push(ordinal);
+    }
+
+    fn list<'a>(
+        rows: &'a mut Option<AccountedBox<AccountedVec<usize>>>,
+        account: &QueryAccounting,
+    ) -> &'a mut AccountedVec<usize> {
+        rows.get_or_insert_with(|| {
             let workspace = AllocationContext::new(account, MemoryKind::Workspace);
             AccountedBox::new(AccountedVec::new_in(Some(&workspace)), &workspace)
-        });
-        rows.push(ordinal);
+        })
     }
 
     fn excludes(&self, ordinal: usize) -> bool {
@@ -2016,6 +2025,14 @@ impl MapState {
         }
         input.samples.truncate(retained);
         input.set_computed_time(time);
+        if let Some(rows) = &self.undroppable {
+            for sample in &input.samples {
+                control.check()?;
+                if rows.binary_search(&sample.ordinal).is_ok() {
+                    return Err(crate::plan::rules::reserved_name_failure(account, control)?.into());
+                }
+            }
+        }
         self.remember_productive(input, account, control)?;
         // Label calls and immediate negation merge a matrix, where each sample
         // kind has its own timestamp lane.
@@ -5019,20 +5036,6 @@ impl<'q> Graph<'q> {
                 (call.targets_metadata() && !call.targets_metric_name())
                     || Self::reads_written_name(nodes, inputs, selection, input)
             });
-        // Delayed removal drops reserved labels in Go's final cleanup: its failure is the
-        // publication check's, after the last step, so these labels stay as they are.
-        let drop_reserved =
-            |output: &mut OwnedLabels, name_only: bool| match crate::plan::rules::drop_reserved(
-                output, name_only, account, control,
-            ) {
-                Err(error)
-                    if compiled.options.delayed_name_removal
-                        && crate::plan::rules::is_reserved_name_failure(&error) =>
-                {
-                    Ok(())
-                }
-                result => result,
-            };
         for ordinal in start..count {
             if !Self::available(nodes, inputs, input, ordinal) {
                 labels.push(OwnedLabels::new(account, MemoryKind::Workspace));
@@ -5065,12 +5068,21 @@ impl<'q> Graph<'q> {
                             )
                         })?;
                     }
-                    LabelProjection::DropReserved => drop_reserved(&mut output, false)?,
-                    LabelProjection::DropName if !rewrote_name => drop_reserved(&mut output, true)?,
+                    LabelProjection::DropReserved => {
+                        crate::plan::rules::drop_reserved(&mut output, false, account, control)?
+                    }
+                    LabelProjection::DropName if !rewrote_name => {
+                        crate::plan::rules::drop_reserved(&mut output, true, account, control)?
+                    }
                     _ => {}
                 }
             } else if !checks_copies {
-                drop_reserved(&mut output, name_only)?;
+                match crate::plan::rules::drop_reserved(&mut output, name_only, account, control) {
+                    Err(error) if crate::plan::rules::is_reserved_name_failure(&error) => {
+                        MapState::list(&mut state.undroppable, account).push(ordinal);
+                    }
+                    result => result?,
+                }
             }
             labels.push(output);
         }

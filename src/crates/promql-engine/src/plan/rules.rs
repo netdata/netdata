@@ -223,15 +223,22 @@ pub(crate) fn check_reserved_name(
     account.work(1);
     // Pinned DropReserved indexes the first sorted name before calling its predicate.
     if first.is_some_and(|name| name.is_empty()) {
-        return Err(EvaluationError::WrappedRuntime(
-            crate::model::label_sets::formatted(
-                format_args!("{RESERVED_NAME_FAILURE}"),
-                control,
-                account,
-            )?,
-        ));
+        return Err(reserved_name_failure(account, control)?);
     }
     Ok(())
+}
+
+pub(crate) fn reserved_name_failure(
+    account: &QueryAccounting,
+    control: &Control,
+) -> Result<EvaluationError, Interrupted> {
+    Ok(EvaluationError::WrappedRuntime(
+        crate::model::label_sets::formatted(
+            format_args!("{RESERVED_NAME_FAILURE}"),
+            control,
+            account,
+        )?,
+    ))
 }
 
 /// Whether `error` is the failure of `check_reserved_name`.

@@ -176,7 +176,13 @@ of the repository.
 - **Rule.** With delayed name removal, a function marks a row, and the row keeps its name, `__type__` and `__unit__`
   until the end of the query. A label function and `info()` above can still read them. `label_replace` and
   `label_join` with the target `__name__` take the mark back (`Graph::rebind_map`, `operators/graph/mod.rs`).
-- **Pinned by** `a_label_call_reads_what_the_last_cleanup_will_drop` and the `output_label` cases `late-cleanup:*`.
+- **An empty label name.** `histogram_quantiles` can give a label with an empty name, and pinned Go then fails where it
+  drops the reserved labels: without delayed removal at the function that drops them, and only for a row with a
+  value (`MapState::undroppable`). A range function over a subquery drops them before it reads the first window of a
+  row (`TypedRow::check_label_drop`, `operators/subquery.rs`).
+- **Pinned by** `a_label_call_reads_what_the_last_cleanup_will_drop`,
+  `an_empty_label_name_fails_where_a_row_loses_its_name` and the `output_label` cases `late-cleanup:*` and
+  `empty-name:*`.
 
 ### Rows with equal label sets
 

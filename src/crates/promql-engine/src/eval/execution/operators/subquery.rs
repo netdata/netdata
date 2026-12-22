@@ -382,6 +382,23 @@ impl TypedRow {
             None => Ok(()),
         }
     }
+
+    /// Go drops the reserved labels of a row before its first window, whether or not the function
+    /// then has a value; that fails on an empty label name.
+    fn check_label_drop(
+        &self,
+        delayed: bool,
+        projection: LabelProjection,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        let first = self.labels.0.first().map(|label| &label.name[..]);
+        if first == Some(b"") && !delayed && (self.drop_name || projection != LabelProjection::All)
+        {
+            crate::plan::rules::check_reserved_name(first, account, control)?;
+        }
+        Ok(())
+    }
 }
 
 // Only a change to an already published immediate projection needs a second label binding.
@@ -1225,6 +1242,14 @@ impl ComputedWindowState {
                     )
                 }
             };
+            if units != 0 {
+                typed.check_label_drop(
+                    source.delayed,
+                    plan.operator.labels(),
+                    run.control,
+                    run.account,
+                )?;
+            }
             run.window_notes(&result.annotations, typed.metric())?;
             if result.value.is_some()
                 && let Some(check) = &mut self.check
@@ -1366,6 +1391,14 @@ impl ComputedWindowState {
                     continue;
                 }
             };
+            if units != 0 {
+                typed.check_label_drop(
+                    source.delayed,
+                    plan.operator.labels(),
+                    run.control,
+                    run.account,
+                )?;
+            }
             run.smoothing_units(order, units);
             run.annotations(&result, Some(window.parameters[0]), typed.metric())?;
             if result.value.is_some()

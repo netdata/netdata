@@ -153,3 +153,14 @@ def late_cleanup_cases():
         'info(abs(info(-target_info)), {region="us", __name__!="v"})', 'info(sort(abs(v or w)))',
         'info(abs(info(-w)), {__name__!="target_info"})', 'sum by(__type__)(sort(abs(m)))',
     ))
+
+
+def empty_name_cases():
+    """A label with an empty name: Prometheus fails where it drops the reserved labels of a row that has a value."""
+    row = 'histogram_quantiles(b, "", 1)'
+    return _typed_cases("empty-name", [parent.format(row) for parent in (
+        "{}", "abs({})", "-({})", "histogram_count({})", "sum({})", "sort({})", "sum(abs({}))", "abs({}) or n",
+        "timestamp({})", "({}) * 2", "({}) > 100", "({}) > bool 100", "last_over_time(({})[2s:1s])",
+        "sum_over_time(({})[2s:1s])", "rate(({})[2s:1s])", "deriv(({})[1s:1s])", "count(rate(({})[1s:1s]))",
+        "quantile_over_time(0.5, ({})[2s:1s])", "histogram_count(({}) or n)", "absent(abs({}))",
+    )])

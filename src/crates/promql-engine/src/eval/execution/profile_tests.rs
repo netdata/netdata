@@ -637,3 +637,68 @@ fn a_histogram_call_over_a_fixed_window_runs_once() {
         ),
     ]);
 }
+
+#[test]
+fn an_empty_label_name_fails_where_a_row_loses_its_name() {
+    // The row must have a value. A range function drops the labels before it reads its window.
+    check(&[
+        (
+            r#"histogram_count(histogram_quantiles(b, "", 1))"#,
+            INSTANT,
+            false,
+            &[
+                "(empty)",
+                "PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile), from buckets 1 to 1, with a max diff of 10, over 1 samples from 1970-01-01T00:00:10Z to 1970-01-01T00:00:10Z (1:37)",
+            ],
+            Some(3),
+        ),
+        (
+            r#"histogram_count(histogram_quantiles(b, "", 1))"#,
+            RANGE,
+            false,
+            &[
+                "(empty)",
+                "PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile), from buckets 1 to 1, with a max diff of 10, over 10 samples from 1970-01-01T00:00:08Z to 1970-01-01T00:00:10Z (1:37)",
+            ],
+            Some(9),
+        ),
+        (
+            r#"abs(histogram_quantiles(b, "", 1))"#,
+            INSTANT,
+            false,
+            &["error: unexpected error: runtime error: index out of range [0] with length 0"],
+            None,
+        ),
+        (
+            r#"abs(histogram_quantiles(b, "", 1))"#,
+            INSTANT,
+            true,
+            &[
+                "error: unexpected error: runtime error: index out of range [0] with length 0",
+                r#"PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) for metric name "b", from buckets 1 to 1, with a max diff of 10, over 1 samples from 1970-01-01T00:00:10Z to 1970-01-01T00:00:10Z (1:25)"#,
+            ],
+            None,
+        ),
+        (
+            r#"deriv(histogram_quantiles(b, "", 1)[1s:1s])"#,
+            INSTANT,
+            false,
+            &["error: unexpected error: runtime error: index out of range [0] with length 0"],
+            None,
+        ),
+        (
+            r#"last_over_time(histogram_quantiles(b, "", 1)[1s:1s])"#,
+            INSTANT,
+            false,
+            &["error: unexpected error: runtime error: index out of range [0] with length 0"],
+            None,
+        ),
+        (
+            r#"deriv(histogram_quantiles(b, "", 1)[1s:1s])"#,
+            RANGE,
+            false,
+            &["error: unexpected error: runtime error: index out of range [0] with length 0"],
+            None,
+        ),
+    ]);
+}
