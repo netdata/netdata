@@ -948,14 +948,6 @@ impl InstantStep {
             // fail after expiration, so it must follow the normal move below.
             if work.is_streaming()
                 && let [Some(first), Some(last)] = &mut self.floats
-                && first
-                    .float_samples
-                    .as_ref()
-                    .is_some_and(|s| s.accounting().same_query(account))
-                && last
-                    .float_samples
-                    .as_ref()
-                    .is_some_and(|s| s.accounting().same_query(account))
                 && let (OwnedValue::Float(a), OwnedValue::Float(b)) =
                     (&mut first.point.value, &mut last.point.value)
             {
@@ -977,11 +969,9 @@ impl InstantStep {
             &mut self.histograms
         };
         let mut expired = points[0].take();
-        let mut float_samples = expired.as_mut().and_then(|point| {
-            point
-                .float_samples
-                .take_if(|samples| samples.accounting().same_query(account))
-        });
+        let mut float_samples = expired
+            .as_mut()
+            .and_then(|point| point.float_samples.take());
         // A streaming float copy only counts row work. The occupied slot counts
         // its sample throughout. Checked copies can still fail after expiration.
         if !work.is_streaming()
@@ -1102,10 +1092,10 @@ impl InstantPoint {
         work: HistogramWork<'_>,
     ) -> Result<Self, StorageError> {
         let value = match (expired.map(|point| point.value), sample.value) {
-            (Some(OwnedValue::Histogram(value)), SampleValueRef::FloatHistogram(source))
-                if value.can_replace_expired(source, work.account()) =>
-            {
-                OwnedValue::Histogram(value.replace_expired_with(source, work)?)
+            // An integer histogram takes a new point: to convert it into an old one counts other work.
+            (Some(OwnedValue::Histogram(mut value)), SampleValueRef::FloatHistogram(_)) => {
+                value.retain_from_sample_with(sample.value, work)?;
+                OwnedValue::Histogram(value)
             }
             (expired, _) => {
                 drop(expired);
@@ -1756,7 +1746,7 @@ mod tests {
 
     #[test]
     fn instant_native_expired_owners_preserve_partial_copy_credit() {
-        for budget in [None, Some(1), Some(3), Some(1024), Some(2048)] {
+        for budget in [1, 3, 1024, 2048] {
             let account = EngineAccounting::default().query();
             let control = Control::default();
             let mut step = InstantStep {
@@ -1779,18 +1769,14 @@ mod tests {
             let (result, owners) = crate::testing::test_storage::observe_sample_owners(
                 &account,
                 &control,
-                budget.is_none(),
+                false,
                 || {
-                    if let Some(budget) = budget {
-                        crate::testing::test_storage::interrupt_after_work(
-                            &account,
-                            &control,
-                            budget,
-                            || step.receive(sample.as_ref(), &control, &account),
-                        )
-                    } else {
-                        step.receive(sample.as_ref(), &control, &account)
-                    }
+                    crate::testing::test_storage::interrupt_after_work(
+                        &account,
+                        &control,
+                        budget,
+                        || step.receive(sample.as_ref(), &control, &account),
+                    )
                 },
             );
             assert!(matches!(
@@ -1867,11 +1853,9 @@ mod tests {
     }
 
     #[test]
-    fn instant_native_expired_owners_keep_varying_layouts_and_query_affinity() {
-        for shape in ["width", "custom", "empty", "query"] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let other = engine.query();
+    fn instant_native_expired_owners_reuse_varying_layouts() {
+        for shape in ["width", "custom", "empty"] {
+            let account = EngineAccounting::default().query();
             let reference_account = EngineAccounting::default().query();
             let control = Control::default();
             let create = || InstantStep {
@@ -1901,33 +1885,26 @@ mod tests {
                         histogram.negative_spans = (index % 4 < 2).then(|| Vec::new());
                         histogram.negative_buckets = (index % 4 < 2).then(|| Vec::new());
                     }
-                    _ => {}
+                    _ => unreachable!(),
                 }
-                let target = if shape == "query" && index % 4 >= 2 {
-                    &other
-                } else {
-                    &account
-                };
                 let (_, owners) = crate::testing::test_storage::observe_sample_owners(
-                    target,
+                    &account,
                     &control,
                     false,
                     || {
-                        actual.receive(sample.as_ref(), &control, target).unwrap();
+                        actual.receive(sample.as_ref(), &control, &account).unwrap();
                     },
                 );
-                assert_eq!(owners.created, 1, "{shape}/{index}");
+                assert_eq!(owners.created, u64::from(index < 2), "{shape}/{index}");
                 drop(reference.histograms[0].take());
                 reference
                     .receive(sample.as_ref(), &control, &reference_account)
                     .unwrap();
             }
-            if shape != "query" {
-                let before = reference_account.snapshot();
-                let after = account.snapshot();
-                assert_eq!(after.work, before.work);
-                assert_eq!(after.statistics.samples, before.statistics.samples);
-            }
+            let before = reference_account.snapshot();
+            let after = account.snapshot();
+            assert_eq!(after.work, before.work);
+            assert_eq!(after.statistics.samples, before.statistics.samples);
             let expected = reference.finish(&control, &reference_account).unwrap();
             let output = actual.finish(&control, &account).unwrap();
             assert_instant_outputs_equal(&output, &expected);
@@ -2336,7 +2313,7 @@ mod tests {
     }
 
     #[test]
-    fn streaming_instant_pair_rotates_starts_and_expires_the_right_owner() {
+    fn streaming_instant_pair_rotates_starts_and_expires() {
         let control = Control::default();
         let point = |time_ms, start_time_ms, value| SampleRef {
             time_ms,
@@ -2370,23 +2347,6 @@ mod tests {
             step.expire(6000);
             assert_eq!(account.current_samples(), 0);
         }
-
-        // The middle sample must expire with its point even if the oldest
-        // sample belongs to the query that supplies the third value.
-        let engine = EngineAccounting::default();
-        let a = engine.query();
-        let b = engine.query();
-        let mut step = InstantStep::new(true, false);
-        for (time, account) in [(1000, &a), (4000, &b), (6000, &a)] {
-            let row = crate::eval::series::Row::new(&control, account);
-            step.receive_with(&point(time, 0, 1.0), HistogramWork::streaming(&row))
-                .unwrap();
-        }
-        assert_eq!((a.current_samples(), b.current_samples()), (1, 1));
-        step.expire(4000);
-        assert_eq!((a.current_samples(), b.current_samples()), (1, 0));
-        drop(step);
-        assert_eq!(a.current_samples(), 0);
     }
 
     #[test]
@@ -2432,41 +2392,6 @@ mod tests {
             assert!(tail.histograms.iter().all(Option::is_none));
             drop(step);
             assert_eq!(account.current_samples(), 0);
-        }
-    }
-
-    #[test]
-    fn instant_float_endpoint_owners_follow_query_state_across_cloned_handles() {
-        for counter in [false, true] {
-            let engine = EngineAccounting::default();
-            let a = engine.query();
-            let alias_a = a.clone();
-            let b = engine.query();
-            let alias_b = b.clone();
-            let control = Control::default();
-            let mut step = Step::new(window(5).into(), RateFunction::Instant { counter });
-            for (index, account, expected) in [
-                (0, &a, (1, 0)),
-                (1, &alias_a, (2, 0)),
-                (2, &b, (1, 1)),
-                (3, &alias_b, (0, 2)),
-                (4, &b, (0, 2)),
-            ] {
-                step.receive(
-                    crate::testing::test_storage::counter(index).as_ref(),
-                    &control,
-                    account,
-                )
-                .unwrap();
-                assert_eq!((a.current_samples(), b.current_samples()), expected);
-            }
-            let output = step.finish_pass(&control, &b).unwrap().unwrap();
-            assert!(matches!(output.value, Some(OwnedValue::Float(1.0))));
-            assert!(output.annotations.iter().all(Option::is_none));
-            assert_eq!((a.current_samples(), b.current_samples()), (0, 1));
-            assert_eq!(b.snapshot().statistics.samples.peak_samples, 3);
-            drop((output, step));
-            assert_eq!((a.current_samples(), b.current_samples()), (0, 0));
         }
     }
 

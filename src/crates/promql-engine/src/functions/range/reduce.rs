@@ -578,9 +578,9 @@ impl Previous {
                     && matches!(previous.value, OwnedValue::Float(_))
             })
             .and_then(|previous| {
-                previous.float_samples.take_if(|samples| {
-                    samples.units() == 1 && samples.accounting().same_query(account)
-                })
+                previous
+                    .float_samples
+                    .take_if(|samples| samples.units() == 1)
             });
         let value = if let Some(mut samples) = reused_samples {
             samples.resize(2);
@@ -681,11 +681,7 @@ impl SelectedEndpoint {
         };
         if replace {
             let value = OwnedValue::copy_from_with(sample.value, work)?;
-            if let Some(samples) = self
-                .samples
-                .as_mut()
-                .filter(|s| is_float && was_float && s.accounting().same_query(account))
-            {
+            if let Some(samples) = self.samples.as_mut().filter(|_| is_float && was_float) {
                 samples.resize(2);
                 self.value = Some(value);
                 samples.resize(1);
@@ -1072,84 +1068,40 @@ mod tests {
     }
 
     #[test]
-    fn previous_float_owners_follow_query_state_and_keep_output() {
-        let mut guarded = Vec::new();
-        for kind in [FoldKind::Changes, FoldKind::Resets] {
-            let engine = EngineAccounting::default();
-            let a = engine.query();
-            let alias_a = a.clone();
-            let b = engine.query();
-            let alias_b = b.clone();
+    fn previous_float_owners_are_reused_and_keep_output() {
+        for (kind, changes) in [(FoldKind::Changes, 4), (FoldKind::Resets, 0)] {
+            let account = EngineAccounting::default().query();
             let control = Control::default();
             let mut step = FoldStep::new(kind, false);
-            step.receive(average_pair(0).as_ref(), &control, &a)
-                .unwrap();
-            let (result, cloned_a) =
-                crate::testing::test_storage::observe_sample_owners(&a, &control, false, || {
-                    step.receive(average_pair(1).as_ref(), &control, &alias_a)
-                });
-            result.unwrap();
-            assert_eq!((a.current_samples(), b.current_samples()), (1, 0));
-            let (result, switched_b) =
-                crate::testing::test_storage::observe_sample_owners(&b, &control, false, || {
-                    step.receive(average_pair(2).as_ref(), &control, &b)
-                });
-            result.unwrap();
-            assert_eq!((a.current_samples(), b.current_samples()), (0, 1));
-            let (result, cloned_b) =
-                crate::testing::test_storage::observe_sample_owners(&b, &control, false, || {
-                    step.receive(average_pair(3).as_ref(), &control, &alias_b)
-                });
-            result.unwrap();
-            assert_eq!((a.current_samples(), b.current_samples()), (0, 1));
-            step.receive(average_pair(4).as_ref(), &control, &a)
-                .unwrap();
-            assert_eq!((a.current_samples(), b.current_samples()), (1, 0));
+            for index in 0..5 {
+                let (result, owners) = crate::testing::test_storage::observe_sample_owners(
+                    &account,
+                    &control,
+                    false,
+                    || step.receive(average_pair(index).as_ref(), &control, &account),
+                );
+                result.unwrap();
+                assert_eq!(owners.created, u64::from(index == 0), "{kind:?}/{index}");
+                assert_eq!(account.current_samples(), 1);
+            }
             assert_eq!(step.previous.as_ref().unwrap().time_ms, 5000);
-            let expected = if kind == FoldKind::Changes {
-                4.0f64
-            } else {
-                0.0
-            };
-            let output = step.finish_pass(&control, &a).unwrap().unwrap();
-            assert_eq!(
-                selected_float_bits(output.value.as_ref()),
-                Some(expected.to_bits())
-            );
+            let expected = Some((changes as f64).to_bits());
+            let output = step.finish_pass(&control, &account).unwrap().unwrap();
+            assert_eq!(selected_float_bits(output.value.as_ref()), expected);
             assert!(output.annotations.iter().all(Option::is_none));
             assert!(output.nonempty);
-            assert_eq!((a.current_samples(), b.current_samples()), (2, 0));
-            step.receive(average_pair(5).as_ref(), &control, &a)
+            assert_eq!(account.current_samples(), 2);
+            step.receive(average_pair(5).as_ref(), &control, &account)
                 .unwrap();
             assert_eq!(step.previous.as_ref().unwrap().time_ms, 6000);
             assert_eq!(step.changes, if kind == FoldKind::Changes { 5 } else { 0 });
-            assert_eq!(
-                selected_float_bits(output.value.as_ref()),
-                Some(expected.to_bits())
-            );
-            assert_eq!((a.current_samples(), b.current_samples()), (2, 0));
-            assert_eq!(a.snapshot().statistics.samples.peak_samples, 3);
-            assert_eq!(b.snapshot().statistics.samples.peak_samples, 2);
+            assert_eq!(account.current_samples(), 2);
+            assert_eq!(account.snapshot().statistics.samples.peak_samples, 3);
             drop(step);
-            assert_eq!((a.current_samples(), b.current_samples()), (1, 0));
-            assert_eq!(
-                selected_float_bits(output.value.as_ref()),
-                Some(expected.to_bits())
-            );
+            assert_eq!(account.current_samples(), 1);
+            assert_eq!(selected_float_bits(output.value.as_ref()), expected);
             drop(output);
-            assert_eq!((a.current_samples(), b.current_samples()), (0, 0));
-            guarded.push((kind, cloned_a.created, cloned_b.created, switched_b.created));
-        }
-        for (kind, cloned_a, cloned_b, switched_b) in guarded {
-            assert_eq!(switched_b, 1);
-            assert_eq!(
-                cloned_a, 0,
-                "cloned A constructed a new predecessor owner for {kind:?}"
-            );
-            assert_eq!(
-                cloned_b, 0,
-                "cloned B constructed a new predecessor owner for {kind:?}"
-            );
+            assert_eq!(account.current_samples(), 0);
         }
     }
 
@@ -1369,59 +1321,33 @@ mod tests {
     }
 
     #[test]
-    fn last_float_owners_follow_query_state_and_transfer_output() {
-        let engine = EngineAccounting::default();
-        let a = engine.query();
-        let alias_a = a.clone();
-        let b = engine.query();
-        let alias_b = b.clone();
+    fn last_float_owners_are_reused_and_become_the_output() {
+        let account = EngineAccounting::default().query();
         let control = Control::default();
         let mut step = FoldStep::new(FoldKind::Last, false);
-        step.receive(average_pair(0).as_ref(), &control, &a)
-            .unwrap();
-        let (result, cloned_a) =
-            crate::testing::test_storage::observe_sample_owners(&a, &control, false, || {
-                step.receive(average_pair(1).as_ref(), &control, &alias_a)
-            });
-        result.unwrap();
-        assert_eq!((a.current_samples(), b.current_samples()), (1, 0));
-        let (result, switched_b) =
-            crate::testing::test_storage::observe_sample_owners(&b, &control, false, || {
-                step.receive(average_pair(2).as_ref(), &control, &b)
-            });
-        result.unwrap();
-        assert_eq!((a.current_samples(), b.current_samples()), (0, 1));
-        assert_eq!(switched_b.created, 1);
-        let (result, cloned_b) =
-            crate::testing::test_storage::observe_sample_owners(&b, &control, false, || {
-                step.receive(average_pair(3).as_ref(), &control, &alias_b)
-            });
-        result.unwrap();
-        assert_eq!((a.current_samples(), b.current_samples()), (0, 1));
-        step.receive(average_pair(4).as_ref(), &control, &a)
-            .unwrap();
-        assert_eq!((a.current_samples(), b.current_samples()), (1, 0));
+        for index in 0..5 {
+            let (result, owners) = crate::testing::test_storage::observe_sample_owners(
+                &account,
+                &control,
+                false,
+                || step.receive(average_pair(index).as_ref(), &control, &account),
+            );
+            result.unwrap();
+            assert_eq!(owners.created, u64::from(index == 0), "{index}");
+            assert_eq!(account.current_samples(), 1);
+        }
         assert_eq!(step.selected.time, Some(5000));
-        let output = step.finish_pass(&control, &a).unwrap().unwrap();
+        let output = step.finish_pass(&control, &account).unwrap().unwrap();
         assert_eq!(
             selected_float_bits(output.value.as_ref()),
             Some(5.0f64.to_bits())
         );
         assert!(output.annotations.iter().all(Option::is_none));
         drop(step);
-        assert_eq!((a.current_samples(), b.current_samples()), (1, 0));
-        assert_eq!(a.snapshot().statistics.samples.peak_samples, 2);
-        assert_eq!(b.snapshot().statistics.samples.peak_samples, 2);
+        assert_eq!(account.current_samples(), 1);
+        assert_eq!(account.snapshot().statistics.samples.peak_samples, 2);
         drop(output);
-        assert_eq!((a.current_samples(), b.current_samples()), (0, 0));
-        assert_eq!(
-            cloned_a.created, 0,
-            "cloned A constructed a new selected owner"
-        );
-        assert_eq!(
-            cloned_b.created, 0,
-            "cloned B constructed a new selected owner"
-        );
+        assert_eq!(account.current_samples(), 0);
     }
 
     #[test]

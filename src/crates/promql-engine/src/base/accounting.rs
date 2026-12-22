@@ -125,9 +125,6 @@ struct TimerState {
 #[derive(Clone, Debug)]
 pub struct QueryAccounting(Arc<QueryState>);
 impl QueryAccounting {
-    pub(crate) fn same_query(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
     /// While other threads change figures, a snapshot can combine figures of different moments.
     pub fn snapshot(&self) -> QueryObservations {
         // Keep the overflow flag stable while sampling the independently updated work count.

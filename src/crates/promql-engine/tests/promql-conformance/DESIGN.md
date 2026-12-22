@@ -539,9 +539,9 @@ of the repository.
   equal the reported ones).
 - **Weights.** `weight` gives the `peak_samples` units of the table. Pinned by
   `weights_use_admitted_slice_lengths_and_conversion_fields`.
-- **Float predecessors.** A float that replaces a float of the same query takes over the predecessor's sample units
-  instead of adding new ones, and the copy completes before the units move (`functions/range/reduce.rs`). Pinned by
-  `previous_float_owners_follow_query_state_and_keep_output` and
+- **Float predecessors.** A float that replaces a float takes over the predecessor's sample units instead of adding
+  new ones, and the copy completes before the units move (`functions/range/reduce.rs`). Pinned by
+  `previous_float_owners_are_reused_and_keep_output` and
   `failed_float_predecessor_construction_does_not_raise_sample_peak`.
 - **Failed queries** keep the participation they reached. Pinned by the `failed_statistics_*` and
   `cancelled_statistics_*` tests in `eval/execution/tests/statistics.rs`.
