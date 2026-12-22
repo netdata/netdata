@@ -242,10 +242,10 @@ of the repository.
   | `sum`, `quantile` and the other aggregations with one result for each group | each group at its first member that has a point ([1651](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L1651)) |
   | All other functions, binary operators, `topk`, `limitk`, `count_values`, `info` | Go map: first seen, first placed |
 
-  A grid whose start and end are equal keeps the order in which the expression returns its rows. In a range query the
-  engine does not know which series get their first point at a later step, so there the place of a group or of a joined
-  row can still change (class `N11` of `known_differences.json`). Groups of rows that come from a Go map keep the storage
-  order: their members have no fixed order in Go either.
+  A grid whose start and end are equal keeps the order in which the expression returns its rows. At a step of a range
+  query or of a subquery the engine does not know which series get their first point at a later step, so there the place
+  of a group or of a joined row can still change (class `N11` of `known_differences.json`). Groups of rows that come from
+  a Go map keep the storage order: their members have no fixed order in Go either.
 
 | Prometheus boundary | Map iteration in the pinned source |
 |---|---|
