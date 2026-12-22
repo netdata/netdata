@@ -1239,6 +1239,45 @@ mod tests {
         account.snapshot().assert_memory_released();
     }
     #[test]
+    fn a_generated_text_replaces_the_same_text_of_a_provider_at_the_same_place() {
+        let engine = EngineAccounting::default();
+        let account = engine.query();
+        let control = Control::default();
+        let mut builder = AnnotationBuilder::new(&account);
+        let (kind, span) = (
+            AnnotationKind::PossibleNonCounter,
+            Span { start: 0, end: 1 },
+        );
+        let add = |builder: &mut AnnotationBuilder| {
+            builder
+                .add(kind, b"m", span, b"m", &control, &account)
+                .unwrap();
+        };
+        add(&mut builder);
+        let raw = builder.entries[0].raw_message.to_vec();
+        builder
+            .add_provider(
+                crate::storage::ProviderDiagnosticRef {
+                    message: &raw,
+                    severity: Severity::Warning,
+                    position: Some(span),
+                },
+                b"m",
+                Some(&control),
+                &account,
+            )
+            .unwrap();
+        assert_eq!(
+            builder.entries[0].kind,
+            AnnotationKind::Provider(Severity::Warning)
+        );
+        add(&mut builder);
+        assert_eq!(builder.entries.len(), 1);
+        assert_eq!(builder.entries[0].kind, kind);
+        drop(builder);
+        account.snapshot().assert_memory_released();
+    }
+    #[test]
     fn opaque_overlap_text_replaces_the_owner_before_a_new_generated_overlap() {
         let engine = EngineAccounting::default();
         let account = engine.query();
