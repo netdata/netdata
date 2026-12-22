@@ -21,19 +21,29 @@ func (c *Collector) fetchStatistics(ctx context.Context) ([]statisticItem, error
 	}
 	// Without the ring buffers, which hold up to 10,000 recent query names, client addresses and log messages each.
 	// PowerDNS before 4.3 ignores the parameter.
-	query := req.URL.Query()
-	query.Set("includerings", "false")
-	req.URL.RawQuery = query.Encode()
+	if req.URL.RawQuery != "" {
+		req.URL.RawQuery += "&"
+	}
+	req.URL.RawQuery += "includerings=false"
 
 	var items []statisticItem
 	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &items); err != nil {
-		if web.IsStatusCode(err, http.StatusUnauthorized) {
-			// Only the public message stays in the log of a job that takes its API key from a secret reference; other
-			// jobs also log the request.
-			rejected := dyncfg.NewPublicError("PowerDNS did not accept the API key (HTTP 401 Unauthorized)", err)
-			return nil, fmt.Errorf("%w: %v", rejected, err)
-		}
-		return nil, err
+		return nil, explainStatusCode(err)
 	}
 	return items, nil
+}
+
+// explainStatusCode adds a public message to the status codes with a known cause. A job that uses secret references
+// logs only this message; other jobs also log the request.
+func explainStatusCode(err error) error {
+	var message string
+	switch {
+	case web.IsStatusCode(err, http.StatusUnauthorized):
+		message = "PowerDNS rejected the API key, or a proxy in front of it rejected the login (HTTP 401 Unauthorized)"
+	case web.IsStatusCode(err, http.StatusNotFound):
+		message = "the server has no PowerDNS statistics at the configured URL (HTTP 404 Not Found)"
+	default:
+		return err
+	}
+	return fmt.Errorf("%w: %v", dyncfg.NewPublicError(message, err), err)
 }

@@ -9,6 +9,12 @@ import (
 	"strconv"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+)
+
+var (
+	errRecursor     = errors.New("the server is PowerDNS Recursor, not PowerDNS Authoritative Server")
+	errNoStatistics = errors.New("the response has no PowerDNS Authoritative Server statistics")
 )
 
 // recursorStatistics are statistics that PowerDNS Recursor has and the Authoritative Server does not. Recursor serves
@@ -30,7 +36,7 @@ func (c *Collector) collectStatistics(ctx context.Context) (map[string]metrix.Sa
 			continue
 		}
 		if slices.Contains(recursorStatistics, item.Name) {
-			return nil, errors.New("the server is PowerDNS Recursor, not PowerDNS Authoritative Server")
+			return nil, dyncfg.NewPublicError(errRecursor.Error(), errRecursor)
 		}
 		if _, charted := values[item.Name]; !charted {
 			continue
@@ -46,7 +52,7 @@ func (c *Collector) collectStatistics(ctx context.Context) (map[string]metrix.Sa
 		found = true
 	}
 	if !found {
-		return nil, errors.New("the response has no PowerDNS Authoritative Server statistics")
+		return nil, dyncfg.NewPublicError(errNoStatistics.Error(), errNoStatistics)
 	}
 	return values, nil
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"testing"
 
@@ -141,16 +140,21 @@ func TestCollector_Collect(t *testing.T) {
 func TestCollector_URLWithPathAndQuery(t *testing.T) {
 	data := readFile(t, "testdata/v5.1.8/statistics.json")
 	c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/pdns/api/v1/servers/localhost/statistics", r.URL.Path)
-		assert.Equal(t, url.Values{"token": {"a b"}, "includerings": {"false"}}, r.URL.Query())
+		// The query of the URL stays as it is written.
+		assert.Equal(t, "/pdns/api/v1/servers/localhost/statistics?token=a%20b;c&includerings=false", r.RequestURI)
 		_, _ = w.Write(data)
 	})
-	c.URL += "/pdns/?token=a%20b"
+	c.URL += "/pdns/?token=a%20b;c"
 	assert.NoError(t, c.Check(t.Context()))
 }
 
 func TestCollector_Errors(t *testing.T) {
-	const noStatistics = "the response has no PowerDNS Authoritative Server statistics"
+	const (
+		isRecursor   = "the server is PowerDNS Recursor, not PowerDNS Authoritative Server"
+		noStatistics = "the response has no PowerDNS Authoritative Server statistics"
+		rejected     = "PowerDNS rejected the API key, or a proxy in front of it rejected the login (HTTP 401 Unauthorized)"
+		notFound     = "the server has no PowerDNS statistics at the configured URL (HTTP 404 Not Found)"
+	)
 
 	tests := map[string]struct {
 		handler    http.HandlerFunc
@@ -158,23 +162,27 @@ func TestCollector_Errors(t *testing.T) {
 		wantPublic string
 	}{
 		"PowerDNS Recursor": {
-			handler: respond(readFile(t, "testdata/recursor/statistics.json")),
-			wantErr: "the server is PowerDNS Recursor, not PowerDNS Authoritative Server",
+			handler:    respond(readFile(t, "testdata/recursor/statistics.json")),
+			wantErr:    isRecursor,
+			wantPublic: isRecursor,
 		},
 		"Recursor statistic after a charted one": {
 			handler: respond([]byte(`[
 				{"name":"latency","type":"StatisticItem","value":"35"},
 				{"name":"tcp-questions","type":"StatisticItem","value":"0"}
 			]`)),
-			wantErr: "the server is PowerDNS Recursor, not PowerDNS Authoritative Server",
+			wantErr:    isRecursor,
+			wantPublic: isRecursor,
 		},
 		"no statistics": {
-			handler: respond([]byte(`[]`)),
-			wantErr: noStatistics,
+			handler:    respond([]byte(`[]`)),
+			wantErr:    noStatistics,
+			wantPublic: noStatistics,
 		},
 		"no charted statistics": {
-			handler: respond([]byte(`[{"name":"uptime","type":"StatisticItem","value":"83"}]`)),
-			wantErr: noStatistics,
+			handler:    respond([]byte(`[{"name":"uptime","type":"StatisticItem","value":"83"}]`)),
+			wantErr:    noStatistics,
+			wantPublic: noStatistics,
 		},
 		"no usable values": {
 			handler: respond([]byte(`[
@@ -182,18 +190,20 @@ func TestCollector_Errors(t *testing.T) {
 				{"name":"udp-queries","type":"StatisticItem","value":12},
 				{"name":"query-cache-hit","type":"MapStatisticItem","value":"10"}
 			]`)),
-			wantErr: noStatistics,
+			wantErr:    noStatistics,
+			wantPublic: noStatistics,
 		},
 		"API key rejected": {
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			},
-			wantErr:    "PowerDNS did not accept the API key (HTTP 401 Unauthorized): GET '",
-			wantPublic: "PowerDNS did not accept the API key (HTTP 401 Unauthorized)",
+			wantErr:    rejected + ": GET '",
+			wantPublic: rejected,
 		},
 		"API disabled": {
-			handler: http.NotFound,
-			wantErr: "returned HTTP status code: 404",
+			handler:    http.NotFound,
+			wantErr:    notFound + ": GET '",
+			wantPublic: notFound,
 		},
 		"invalid JSON": {
 			handler: respond([]byte("not JSON")),

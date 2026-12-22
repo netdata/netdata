@@ -243,7 +243,7 @@
       ]
     },
     "url": {
-      "ui:help": "The address in the PowerDNS `webserver-address` and `webserver-port` settings, by default `127.0.0.1` and port 8081. Netdata adds the path of the statistics, so leave out `/api/v1`, unless a reverse proxy serves PowerDNS under a path. PowerDNS serves plain HTTP: use `https://` only for a reverse proxy that adds TLS."
+      "ui:help": "The address in the PowerDNS `webserver-address` and `webserver-port` settings, by default `127.0.0.1` and port 8081. Netdata adds `/api/v1/servers/localhost/statistics`, so leave out the path, unless a reverse proxy serves PowerDNS under one, for example `https://ns1.example.com/pdns`. PowerDNS serves plain HTTP: use `https://` only for a reverse proxy that adds TLS."
     },
     "timeout": {
       "ui:help": "Accepts decimals, for example `1.5`."
