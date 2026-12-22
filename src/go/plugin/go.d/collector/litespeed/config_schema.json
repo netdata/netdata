@@ -1,21 +1,28 @@
 {
   "jsonSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "title": "Litespeed collector configuration.",
+    "title": "LiteSpeed collector configuration.",
     "type": "object",
     "properties": {
+      "reports_dir": {
+        "title": "Reports directory",
+        "description": "Directory where LiteSpeed writes its real-time report files, `.rtreport` and `.rtreport.N`.",
+        "type": "string",
+        "default": "/tmp/lshttpd/"
+      },
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 10
       },
-      "reports_dir": {
-        "title": "Reports directory",
-        "description": "Directory containing Litespeed's real-time statistics files (`.rtreport`)",
-        "type": "string",
-        "default": "/tmp/lshttpd/"
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial read of the reports when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
       }
     },
     "required": [
@@ -23,8 +30,32 @@
     ]
   },
   "uiSchema": {
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "reports_dir"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        }
+      ]
+    },
+    "reports_dir": {
+      "ui:help": "LiteSpeed Web Server and OpenLiteSpeed use `/tmp/lshttpd/` by default. The server writes one file for each worker process, and Netdata adds them up. Use a separate job for each server."
+    },
     "update_every": {
-      "ui:help": "Data is collected by reading Litespeed's report files, which are updated every 10 seconds. Setting the data collection interval to less than 10 seconds wouldn't provide more recent data."
+      "ui:help": "LiteSpeed Web Server rewrites its reports every 10 seconds, so a shorter interval only repeats the same values. OpenLiteSpeed rewrites them every second."
+    },
+    "autodetection_retry": {
+      "ui:help": "Set it if LiteSpeed can start after Netdata. Without retries, a job that finds no reports when Netdata starts stays off until you restart it."
     }
   }
 }
