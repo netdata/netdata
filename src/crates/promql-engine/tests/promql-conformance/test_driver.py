@@ -419,13 +419,22 @@ class TableTests(unittest.TestCase):
     def test_a_group_name_survives_the_parallel_plugin(self):
         # pytest-xdist drops a group whose name holds "]" (its id parsing): bracketed rows then ran in every worker.
         self.assertEqual(conftest.together("matrix_reader[float]").args, ("matrix_reader(float)",))
-        for test in (test_conformance.test_case_list, test_conformance.test_group,
-                     test_conformance.test_group_by_page_size):
-            for mark in test.pytestmark:
-                for parameter in (mark.args[1] if mark.name == "parametrize" else ()):
-                    for group in parameter.marks:
-                        with self.subTest(test=test.__name__, id=parameter.id):
-                            self.assertNotRegex(group.args[0], r"[\]@]")
+        parameters = test_conformance.case_list_parameters([17]) + [
+            parameter for test in (test_conformance.test_group, test_conformance.test_group_by_page_size)
+            for mark in test.pytestmark if mark.name == "parametrize" for parameter in mark.args[1]]
+        self.assertGreater(len(parameters), len(test_conformance.case_lists.ROWS))
+        for parameter in parameters:
+            for group in parameter.marks:
+                with self.subTest(id=parameter.id):
+                    self.assertNotRegex(group.args[0], r"[\]@]")
+
+    def test_a_row_runs_only_at_its_own_page_sizes(self):
+        def ids(pages):
+            return {parameter.id for parameter in test_conformance.case_list_parameters(pages)}
+
+        self.assertIn("page17-generated", ids([1, 17]))
+        self.assertNotIn("page1-generated", ids([1, 17]))
+        self.assertLessEqual({"page1-frame", "page17-frame"}, ids([1, 17]))
 
     def test_a_group_uses_captures_of_one_family(self):
         # F9: a family is what a parallel run keeps in one worker.

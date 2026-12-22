@@ -71,6 +71,9 @@ class Row:
     # Why the list compares the sample statistics of no case; empty when it compares some. A list that compares none
     # without a reason fails, and so does a list with a reason that compares some (see statistics_verdict).
     statistics_exempt: str = ""
+    # The only page sizes the list runs at, of those the run asks for; empty for all. For a list whose cases are many
+    # and not made around page borders.
+    page_sizes: tuple = ()
     # The cases the list compares (at every page size); None only where the count varies. A changed count fails.
     cases: int = field(kw_only=True)
 
@@ -125,6 +128,14 @@ def scheduled_order(request):
 def plural_order(request):
     # Prometheus defines the instant row order of sort_by_label; the other queries compare it only in range mode.
     return request["query"].startswith("sort_by_label")
+
+
+def sorted_root(request):
+    # Sorting functions, topk and bottomk define the row order of an instant result. Among equal values the order is
+    # that of their input, and the functions of classic histograms take theirs from a Go map.
+    query = request["query"]
+    return query.startswith(("sort", "topk", "bottomk")) and "histogram_quantile" not in query and (
+        "histogram_fraction" not in query)
 
 
 # Lists that a dedicated script ran before this table keep its strictness: exact numbers, paired bits and row order.
@@ -280,6 +291,8 @@ ROWS = [
     }.items()),
     # A fixed sample of 4,087 of the 4,074,560 scalar-argument requests (STRIDE in the module).
     Row("scalar_arguments", "netdata_scalar_arguments", ("cases",), strict_bits=True, cases=4087),
+    Row("generated", "generated_cases", ("cases",), ordered=sorted_root, page_sizes=(17,), cases=20000),
+    Row("generated_findings", "generated_findings_cases", ("cases",), **SCRIPTED, cases=49),
     Row("rate_root_label", "rate_root_label_cases", ("cases", "filter_cases", "metadata_cases"), seeded=True,
         cases=5854),
 ]
@@ -325,6 +338,12 @@ def _record():
     if type(document["statistics"]) is not dict or set(document["statistics"]) != {"classes", "lists"}:
         raise ValueError('known_differences.json: statistics: expected the objects "classes" and "lists"')
     return document
+
+
+def descriptions(statistics=False):
+    """The described classes of the record of answers, or of the record of statistics."""
+    record = _record()
+    return (record["statistics"] if statistics else record)["classes"]
 
 
 def known_differences():
@@ -645,7 +664,7 @@ def decide(row, judge, recheck, stored, outcomes, recorded, described_classes):
     """One replay's verdict: failing ids, the report, new failures, recorded cases now passing, varying cases.
 
     A recorded case is a new failure as well when its class says how its cases differ (`described_classes`:
-    the "classes" of the record) and this one differs in another way. The report's `differences` describes every failing case.
+    descriptions()) and this one differs in another way. The report's `differences` describes every failing case.
     """
     failing, report = judge.failing(stored, outcomes)
     varies = set(recorded.get("R", ()))
@@ -759,29 +778,36 @@ def statistics_message(rows, statistics, differences, shown=10):
     return message
 
 
+def ask_oracle(oracle, rows, task, statistics=None):
+    """One more run of the oracle outside a capture: its answers to `rows` by id, through files in `task`.
+
+    With a dict `statistics`, Prometheus's sample statistics of each case go there (case_capture.read_answers).
+    """
+    path, answers = task / "asked-inputs.jsonl", task / "asked-original.jsonl"
+    for each in (path, answers):
+        each.unlink(missing_ok=True)  # the files of the previous ask
+    order = case_capture.write_input(path, rows)
+    with answers.open("xb") as stdout:
+        done = subprocess.run([str(oracle), "--cases", str(path)], stdout=stdout, stderr=subprocess.PIPE,
+                              timeout=1800, check=False)
+    if done.returncode:
+        raise RuntimeError(f"asking the oracle again failed: {done.stderr.decode(errors='replace')[-400:]}")
+    # The caller checks each answer; any construction error may come back, as the capture allowed it.
+    results = case_capture.read_answers(answers, rows, order, construction_errors=True,
+                                        result_validator=lambda document: None, statistics=statistics)["results"]
+    return {result["id"]: result for result in results}
+
+
 def oracle_asker(oracle, rows, task):
+    """The `ask` of a Recheck: one more run of the oracle for the cases with the given ids."""
     by_id = {case["request"]["id"]: case for case in rows}
-    oracle = Path(oracle)
     made_by = case_capture.sha(oracle)
 
     def ask(ids):
         # The oracle is shared with other runs, which rebuild it when its sources change.
         if case_capture.sha(oracle) != made_by:
             raise RuntimeError("the oracle changed while this replay was running; run it again")
-        asked = [by_id[ident] for ident in ids]
-        path, answers = task / "recheck-inputs.jsonl", task / "recheck-original.jsonl"
-        for each in (path, answers):
-            each.unlink(missing_ok=True)  # the files of the previous ask
-        order = case_capture.write_input(path, asked)
-        with answers.open("xb") as stdout:
-            done = subprocess.run([str(oracle), "--cases", str(path)], stdout=stdout, stderr=subprocess.PIPE,
-                                  timeout=1800, check=False)
-        if done.returncode:
-            raise RuntimeError(f"asking the oracle again failed: {done.stderr.decode(errors='replace')[-400:]}")
-        # Recheck.check checks each answer; any construction error may come back, as the capture allowed it.
-        results = case_capture.read_answers(answers, asked, order, construction_errors=True,
-                                            result_validator=lambda document: None)["results"]
-        return dict(zip(ids, results, strict=True))
+        return ask_oracle(oracle, [by_id[ident] for ident in ids], task)
 
     return ask
 
@@ -860,7 +886,7 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
     # A row's own comparator checks the answers it is given; the others rely on the check made on arrival.
     recheck = Recheck(stored, oracle_asker(oracle, rows, task),
                       (lambda document: None) if row.comparator else checked_results)
-    described_classes = _record()["classes"]
+    described_classes = descriptions()
     recorded = known_differences().get(row.name, {})
     recorded_statistics = statistics_differences().get(row.name, {})
     classes = {ident: name for name, members in recorded.items() for ident in members}

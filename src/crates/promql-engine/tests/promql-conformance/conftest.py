@@ -143,7 +143,8 @@ def pytest_configure(config):
 
 
 def pytest_generate_tests(metafunc):
-    if "page_size" in metafunc.fixturenames:
+    # test_case_list pairs its page sizes with its rows itself.
+    if "page_size" in metafunc.fixturenames and "row" not in metafunc.fixturenames:
         pages = metafunc.config.promql_pages
         metafunc.parametrize("page_size", pages, ids=[f"page{page}" for page in pages])
 

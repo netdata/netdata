@@ -366,8 +366,24 @@ EQUAL_PROPERTIES = {"total_queryable_samples": "total_equal", "samples_read": "r
                     "peak_samples": "peak_equal"}
 
 
+def pages_of(row, pages):
+    """The page sizes among `pages` at which the list runs."""
+    return [page for page in pages if page in (row.page_sizes or pages)]
+
+
+def case_list_parameters(pages):
+    return [pytest.param(page, row, id=f"page{page}-{row.name}",
+                         marks=[together(family(BY_NAME[row.inputs[0]]) if row.inputs else row.name)])
+            for page in pages for row in case_lists.ROWS if page in pages_of(row, pages)]
+
+
+def pytest_generate_tests(metafunc):
+    if metafunc.function is test_case_list:
+        metafunc.parametrize(("page_size", "row"), case_list_parameters(metafunc.config.promql_pages))
+
+
 def replayed(toolbox, row, tmp_path):
-    """Replay a list at every page size of this run, once: its reference is loaded and checked once."""
+    """Replay a list at each of its page sizes, once: its reference is loaded and checked once."""
     if row.name not in REPLAYS:
         prometheus, query = toolbox.find("prometheus"), toolbox.find("helpers")["query"]
         inputs = {name: captured(toolbox, BY_NAME[name], tmp_path) for name in row.inputs}
@@ -377,7 +393,7 @@ def replayed(toolbox, row, tmp_path):
             row, prometheus["source"], prometheus["oracle"], inputs, toolbox.scratch(f"list-{scratch}"))["capture"])
         try:
             summaries = toolbox.call(lambda: case_lists.replay(
-                row, reference, query, prometheus["oracle"], toolbox.config.promql_pages,
+                row, reference, query, prometheus["oracle"], pages_of(row, toolbox.config.promql_pages),
                 toolbox.scratch(f"list-{scratch}-replay"), toolbox.config.getoption("--promql-keep"),
                 rerun_options(toolbox.config)))
         except pytest.fail.Exception as failure:
@@ -389,9 +405,6 @@ def replayed(toolbox, row, tmp_path):
     return REPLAYS[row.name]
 
 
-@pytest.mark.parametrize("row", [
-    pytest.param(row, id=row.name, marks=[together(family(BY_NAME[row.inputs[0]]) if row.inputs else row.name)])
-    for row in case_lists.ROWS])
 def test_case_list(toolbox, row, page_size, tmp_path, request):
     toolbox.need(*REFERENCES)
     try:

@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The differences that the search with generated queries found, each as the smallest query that shows it.
+
+One entry for each cause and form, named after what it checks. known_differences.json lists those that the engine
+still answers in another way. README.md, "Generated queries", tells how a new finding becomes an entry.
+"""
+import re
+
+from generated_data import Series, histogram, number, wire
+
+
+def floats(*lines):
+    """Series of floats from text: `m{a="x"} 1@8 2.5@9` has 1 at 8 s and 2.5 at 9 s."""
+    out = []
+    for line in lines:
+        name, labels, points = re.fullmatch(r"(\w+)\{(.*)\} (.*)", line).groups()
+        out.append(Series(name, dict(re.findall(r'(\w+)="([^"]*)"', labels)),
+                          [number(round(float(second) * 1000), float(value))
+                           for value, second in (point.split("@") for point in points.split())]))
+    return out
+
+
+COUNT = floats('m{a="x"} 1@1 2@2 3@3 4@4 5@5 6@6 7@7 8@8 9@9 10@10')
+TWO_NAMES = floats('m{a="x"} 1@9 1@10', 'n{a="x"} 2@9 2@10')
+SAME_AFTER_NAME = floats('m{a="x"} 1@10', 'm{a="y"} 1@10', 'n{a="x"} 1@10')
+FIRST_SERIES_LATE = floats('m{a="x"} 1@10', 'm{a="y"} 1@8')
+TYPED = floats('m{__type__="gauge",a="x"} 1@10', 'm{__type__="counter",a="x"} 1@10')
+BUCKETS = floats('b{le="0.1"} 5@9 5@10', 'b{le="1"} 3@9 3@10', 'b{le="+Inf"} 9@9 9@10')     # not monotonic
+MIXED = [Series("h", {"a": "x"}, [number(8000, 1.0), histogram(9000, {0: 1}), histogram(10000, {0: 2})]),
+         *floats('h{a="y"} 1@8 2@9 3@10')]
+FLOAT_THEN_HISTOGRAM = [*floats('h{a="x"} 1@8'), Series("h", {"a": "y"}, [histogram(10000, {0: 2})])]
+HISTOGRAM_AT_THE_END = [Series("h", {}, [histogram(15000, {0: 1}), histogram(16000, {0: 2})])]
+CUSTOM_BUCKETS = [Series("h", {}, [histogram(10000, {0: 1, 1: 2}, bounds=[1, 2])])]
+
+INSTANT = {"mode": "instant", "time_ms": 10000}
+RANGE = {"mode": "range", "start_ms": 8000, "end_ms": 10000, "step_ms": 1000}
+KEEP_NAMES_LATE = {"delayed_name_removal": False}
+
+# Name, query, data, request. The profile is server-default.
+STANDARD = [
+    ("empty-subquery-range-function", "last_over_time(last_over_time(m[1s])[2s:7s])", COUNT, INSTANT),
+    ("empty-subquery-timestamp", "last_over_time(timestamp(m)[2s:7s])", COUNT, INSTANT),
+    ("empty-subquery-fixed-selector", "last_over_time(m @ start()[2s:7s])", COUNT, INSTANT),
+    ("empty-subquery-fixed-window", "last_over_time(last_over_time(m[1s] @ 5)[2s:7s])", COUNT, INSTANT),
+    ("empty-subquery-sort-gives-no-warning", "last_over_time(sort(m)[2s:7s])", COUNT, INSTANT),
+    ("empty-subquery-quantile-gives-no-warning", "last_over_time(quantile(2, m)[2s:7s])", COUNT, INSTANT),
+    ("absent-of-a-fixed-window-and-a-clock", "absent(last_over_time(m[1s] @ 5) + time())", COUNT, INSTANT),
+    ("absent-of-a-calendar-function-of-a-fixed-window", "absent(day_of_week(last_over_time(m[1s] @ 5)))", COUNT,
+     INSTANT),
+    ("trim-a-clock-by-a-fixed-window", "time() </ last_over_time(m[1s] @ 5)", COUNT, INSTANT),
+    ("trim-warns-of-each-kind-of-sample", "1 </ h", FLOAT_THEN_HISTOGRAM, RANGE),
+    ("absent-over-time-of-a-subquery-over-two-names", 'absent_over_time({__name__=~"m|n"}[1s:])', TWO_NAMES, INSTANT),
+    ("subquery-row-order-topk", "topk(1, last_over_time(m[5s:]))", FIRST_SERIES_LATE, INSTANT),
+    ("subquery-row-order-sort", "sort(last_over_time(m[5s:]))", FIRST_SERIES_LATE, INSTANT),
+    ("samples-of-a-fixed-scalar-parameter", "last_over_time(m[2s] @ 5) + scalar(m @ 3)", COUNT, RANGE),
+    ("first-error-parameter-or-operand", 'topk(scalar(m), sum_over_time({__name__=~"m|n"}[1s]))', SAME_AFTER_NAME,
+     INSTANT),
+    ("parse-error-after-an-offset-expression-operand", "sum(m offset (1s * 2) + m)", COUNT, INSTANT),
+    ("parse-error-after-an-offset-expression-parentheses", "m offset (1s * 2) / (3 atan2 5)", COUNT, INSTANT),
+    ("warning-place-range-function-of-a-subquery", "sum(sum_over_time(h[5s:]))", MIXED, INSTANT),
+    ("warning-place-two-operands", "sum(h) + sum(h @ 10)", MIXED, RANGE),
+    ("zero-count-of-custom-buckets-divided-by-zero", "(h / 0)[2s:]", CUSTOM_BUCKETS, INSTANT),
+    ("fixed-parameter-beside-a-series-that-starts-late", "quantile(scalar(sum(h @ 10)), h)", HISTOGRAM_AT_THE_END,
+     {"mode": "range", "start_ms": 9000, "end_ms": 16000, "step_ms": 7000, "lookback_ms": 300}),
+    ("fixed-parameter-reads-its-own-range-only", "quantile(scalar(m @ 8), m)", COUNT, RANGE),
+    ("timestamp-of-a-fixed-selector-reads-its-own-range-only", "timestamp(m @ 9 offset -1s) + m", COUNT,
+     RANGE | {"lookback_ms": 500}),
+]
+# The same for the profile upstream-tests.
+UPSTREAM = [
+    ("smoothed-selector-below-an-aggregation", "sum(m smoothed)", COUNT, INSTANT),
+    ("anchored-selector-below-topk", "topk(1, m anchored)", COUNT, INSTANT),
+    ("empty-subquery-refused-modifier-gives-no-error", "last_over_time(last_over_time(m[1s] anchored)[2s:7s])", COUNT,
+     INSTANT),
+    ("empty-subquery-smoothed-rate", "last_over_time(rate(m[1s] smoothed)[3s:7s])", floats('m{a="x"} 1@7'),
+     {"mode": "instant", "time_ms": 5500, "lookback_ms": 2000}),
+    ("refused-modifier-below-a-function-of-a-sum", "abs(last_over_time(m[1s] anchored) + n)", COUNT, INSTANT),
+    ("histogram-count-of-anchored-resets", "histogram_count(resets(m[2s] anchored))", COUNT, RANGE),
+    ("histogram-quantiles-of-a-fixed-window-and-a-clock", 'histogram_quantiles(last_over_time(b[1s] @ 9), "q", time())',
+     BUCKETS, INSTANT),
+    ("subquery-row-order-limitk", "limitk(1, last_over_time(m[5s:]))", FIRST_SERIES_LATE, INSTANT),
+    ("or-drops-the-name-below-topk", "topk(1, abs(m) or n)", TWO_NAMES, INSTANT),
+    ("or-drops-the-name-below-a-filter", "(abs(m) or n) > 0", TWO_NAMES, INSTANT),
+    ("sort-keeps-the-name-of-a-smoothed-selector", "sort(m smoothed)", COUNT, INSTANT | KEEP_NAMES_LATE),
+    ("equal-quantiles-of-fixed-buckets-below-sum", 'sum(histogram_quantiles(b @ 9, "q", 0.5, 0.5))', BUCKETS, RANGE),
+    ("equal-quantiles-out-of-range-warn-before-the-error", 'histogram_quantiles(b @ 9, "q", 2, 2)', BUCKETS, RANGE),
+    ("equal-quantiles-out-of-range-in-a-subquery", 'last_over_time(histogram_quantiles(b, "q", 2, 2)[1s:])', BUCKETS,
+     INSTANT),
+    ("equal-quantiles-in-a-subquery-of-one-step", 'rate(histogram_quantiles(b, "q", 1, 1)[1s:])', BUCKETS, INSTANT),
+    ("equal-quantiles-below-sum-in-a-subquery", 'last_over_time(sum(histogram_quantiles(b, "q", 1, 1))[2s:1])',
+     BUCKETS, INSTANT),
+    ("histogram-quantiles-with-an-empty-label-name", 'histogram_count(histogram_quantiles(m, "", 1))',
+     floats('m{le="1"} 1@10'), INSTANT | KEEP_NAMES_LATE),
+    ("smoothing-factor-of-one-in-a-subquery", "double_exponential_smoothing(m[1s:], 1, time())", floats('m{a="x"} 1@8'),
+     RANGE | {"step_ms": 2000}),
+    ("label-join-keeps-the-type-of-a-sorted-vector", 'label_join(sort(abs(m)), "__name__", "")', TYPED[:1], INSTANT),
+    ("equal-labels-after-the-type-is-dropped-below-topk", "topk(3, m % on (__type__, a) m)", TYPED, INSTANT),
+    ("equal-labels-after-the-type-is-dropped-below-a-filter", "(m % on (__type__, a) m) > -1", TYPED, INSTANT),
+    ("equal-series-error-names-the-metric", "hour() + ignoring (b) hour(sum_over_time(m[1s] @ 10))",
+     floats('m{b="1"} 1@10', 'm{b="2"} 1@10'), INSTANT),
+    ("equal-series-error-comes-with-the-infos", "sum by (__type__) (rate(m[2s] @ 10)) + fill_right(7) vector(1)",
+     floats('m{a="x"} 1@9 2@10', 'm{__type__="gauge"} 1@9 2@10'), RANGE),
+    ("histogram-quantiles-of-a-fixed-window-count-its-samples",
+     'histogram_quantiles(last_over_time(b[1s] @ 9), "q", 1)', BUCKETS, RANGE),
+    ("equal-quantiles-of-mixed-samples-warn-before-the-error", 'histogram_quantiles(h @ 10, "q", 0, 0)', MIXED, RANGE),
+    ("info-of-info-with-a-negative-name-matcher", 'info(abs(info(-b_info)), {os="linux",__name__!="target_info"})',
+     floats('b_info{i="a",os="z"} 1@10'), INSTANT),
+]
+
+
+def cases():
+    return [{"request": {"id": name, "query": query, "profile": profile, "subquery_step_ms": 1000} | request,
+             "dataset": wire(data)}
+            for profile, entries in (("server-default", STANDARD), ("upstream-tests", UPSTREAM))
+            for name, query, data, request in entries]

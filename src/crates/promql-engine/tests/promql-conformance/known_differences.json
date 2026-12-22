@@ -5,17 +5,10 @@
    "example": null
   },
   "E4": {
-   "description": "Both fail with the same error, but Prometheus also returns annotations (warnings and infos) that the engine does not return. Seen when the selector of a function's matrix argument fails to select: Prometheus evaluates the earlier arguments over the whole range first and returns their annotations with the error; the engine selects every series before it evaluates an argument.",
+   "description": "Both fail with the same error, but Prometheus also returns annotations (warnings and infos) that the engine does not return. Seen when the selector of a function's matrix argument fails to select: Prometheus evaluates the earlier arguments over the whole range first and returns their annotations with the error; the engine selects every series before it evaluates an argument. Seen also without a fault, when the rows of a fixed part of a range query become equal: Prometheus returns that error with the infos of the part, the engine without them.",
    "example": "quantile_over_time(scalar(quantile(2, q)), m[1h]) with a selection fault on m",
-   "difference": "^missing (warnings|infos) beside the error: "
-  },
-  "F": {
-   "description": "The case injects storage faults keyed to Prometheus's Seek and Next calls. The two engines seek and read at different points, so the fault does not fire at the same point in both, and often fires in only one; without the faults both answers are equal.",
-   "example": null
-  },
-  "N11": {
-   "description": "The order of the groups of an aggregation evaluated over several steps. Prometheus numbers the groups once per evaluation, each at its first input series that has a point anywhere on the grid; a series with no point on the grid does not place its group. The engine places each group at its first stored series, also one with no point. Over the rows of a subquery, in a range query, it places each group at its first row with a point so far, so a group moves when an earlier row gets its first point at a later step. The order shows where a consumer depends on it: which groups limitk keeps (also without ties), which tied groups topk and bottomk keep, and the low bits of a parent sum, avg, stddev or stdvar. This holds when the aggregation's input is a selector; over a function or a binary operation Prometheus's own order changes from run to run (class R). A one-step evaluation has the same order in both, and so has a subquery in an instant query.",
-   "example": "topk(1, avg by(job)(m)) as a range query, where the first stored series of job y has no point on the grid"
+   "difference": "^missing (warnings|infos) beside the error: ",
+   "query": "^quantile_over_time\\(scalar\\(|__type__"
   },
   "N5": {
    "description": "Two or more parts of one query raise the same annotation text, at different positions. Prometheus and the engine both keep one annotation for each text: the one added last. Prometheus evaluates each operand over the whole range before the next, and an aggregation after its expression, so it names the part that is last in this order. The engine evaluates all parts step by step, so it names the last part that raises the text at the latest step. The positions can differ only where a part has several steps (a range query or a subquery). The rest of the answer is equal.",
@@ -26,6 +19,49 @@
    "description": "Two errors can occur in one query. Each is a storage fault or an error of the query itself: two equal label sets in an operand, a value that a parameter cannot have (NaN for topk), or a parenthesized raw matrix inside a parameter of a range query, which Prometheus refuses with \"cannot do range evaluation\". No storage fault is necessary: two errors of the query itself are sufficient. Both fail, but they return different errors. Prometheus evaluates each operand over the whole range before the next (an aggregation's parameter before its expression, a real subquery argument before the other arguments), checks the value of an aggregation's parameter after it has evaluated the expression, meets a selector's storage error only when it reaches that selector, and returns the first error it meets. The engine expands every selector when the query opens and then evaluates all operands step by step, so it returns a later operand's selection error, the error at the earliest step, the error of the parameter's value, or \"cannot do range evaluation\" instead. Where only one of the two errors occurs, both engines return it.",
    "example": "a + on(job) b as a range query, with an iterator fault on a at 1 s and a selection fault on b: Prometheus returns a's fault, the engine b's. Without a fault: topk(scalar(m), sum_over_time({__name__=~\"m|n\"}[1s])), where m has two series and n has the labels of one of them: Prometheus returns the equal label sets, the engine the NaN parameter",
    "difference": "^another error: (?!.*parse error)"
+  },
+  "N11": {
+   "description": "The order of the groups of an aggregation evaluated over several steps. Prometheus numbers the groups once per evaluation, each at its first input series that has a point anywhere on the grid; a series with no point on the grid does not place its group. The engine places each group at its first stored series, also one with no point. Over the rows of a subquery, in a range query, it places each group at its first row with a point so far, so a group moves when an earlier row gets its first point at a later step. The order shows where a consumer depends on it: which groups limitk keeps (also without ties), which tied groups topk and bottomk keep, and the low bits of a parent sum, avg, stddev or stdvar. This holds when the aggregation's input is a selector; over a function or a binary operation Prometheus's own order changes from run to run (class R). A one-step evaluation has the same order in both, and so has a subquery in an instant query.",
+   "example": "topk(1, avg by(job)(m)) as a range query, where the first stored series of job y has no point on the grid"
+  },
+  "N12": {
+   "description": "The engine refuses the query (\"streaming evaluator does not cover this expression\") and Prometheus answers it. Known shapes: an anchored or smoothed selector below an aggregation or absent; histogram_count and its like over changes or resets of an anchored selector.",
+   "example": "sum(m smoothed)",
+   "difference": "^refused: streaming evaluator does not cover this expression$",
+   "query": "smoothed|anchored"
+  },
+  "N13": {
+   "description": "The engine stops where Prometheus returns an error of the query: a panic for a modifier that a function refuses, when the function is an operand below another function, and an internal error for a smoothing factor of double_exponential_smoothing that is out of range over a subquery.",
+   "example": "abs(last_over_time(m[1s] anchored) + n)",
+   "difference": "^stopped: (.* panicked at .*graph_run/mod\\.rs.* bound matrix modifier|Error: \\\"fixture execution failed: Internal\\\")",
+   "query": "anchored|smoothed|double_exponential_smoothing\\("
+  },
+  "N14": {
+   "description": "Metric name and type label in the profile upstream-tests, which removes them at the end of a query. The engine keeps a name below or, and drops one below sort or label_join, where Prometheus does not; and it returns two series whose labels became equal where Prometheus reports an error.",
+   "example": "topk(1, abs(m) or n); sort(m smoothed)",
+   "difference": "^(labels of the rows|malformed result: empty row or invalid vector point count|an answer for the error: vector cannot contain metrics with the same labelset)$",
+   "query": "\\bor\\b|\\bsort|label_join\\(|__type__"
+  },
+  "N15": {
+   "description": "histogram_quantiles that makes two equal label sets, because a quantile is given twice or the label name is empty. Whether that is an error depends on the number of steps that are evaluated together; the engine decides it by another rule than Prometheus, returns other warnings and infos with the error, or reports an index error. Over an input fixed by @ in a range query, its info about buckets that are not monotonic counts the samples of every step, where Prometheus counts one evaluation.",
+   "example": "sum(histogram_quantiles(m @ 9, \"q\", 0.5, 0.5)) as a range query",
+   "difference": "with the same labelset$|index out of range|^(missing|extra) (warnings|infos) beside the error: |^details of the infos( beside the error)?: PromQL info: input to histogram_quantile",
+   "query": "histogram_quantiles\\("
+  },
+  "N16": {
+   "description": "info over the result of info, with a negative matcher of the metric name: the engine loses a row.",
+   "example": "info(abs(info(-b_info)), {__name__!=\"target_info\"})",
+   "difference": "^labels of the rows$",
+   "query": "info\\(.*info\\("
+  },
+  "N17": {
+   "description": "The error of a binary operation that finds two series for one match group, in the profile upstream-tests: Prometheus names the series with their metric name, which it removes at the end of the query; the engine names them without it.",
+   "example": "hour() + ignoring (b) hour(sum_over_time(m[1s] @ 10)), where m has two values of b",
+   "difference": "^details of the error: found duplicate series for the match group "
+  },
+  "F": {
+   "description": "The case injects storage faults keyed to Prometheus's Seek and Next calls. The two engines seek and read at different points, so the fault does not fire at the same point in both, and often fires in only one; without the faults both answers are equal.",
+   "example": null
   },
   "R": {
    "description": "Prometheus's own answer changes from one run to the next, because it follows Go's random map iteration order, and the verdict of the engine's answer changes with it. These cases are left out of the verdict.",
@@ -91,6 +127,168 @@
     "mixed-upstream-tests-7-range",
     "mixed-upstream-tests-8-range",
     "mixed-upstream-tests-9-range"
+   ]
+  },
+  "generated": {
+   "N12": [
+    "2:10032",
+    "2:10386",
+    "2:10430",
+    "2:10690",
+    "2:1076",
+    "2:10843",
+    "2:10943",
+    "2:11045",
+    "2:11761",
+    "2:11850",
+    "2:12253",
+    "2:12885",
+    "2:13235",
+    "2:13247",
+    "2:13425",
+    "2:13470",
+    "2:14457",
+    "2:15215",
+    "2:15313",
+    "2:15397",
+    "2:15455",
+    "2:16079",
+    "2:16454",
+    "2:16536",
+    "2:16582",
+    "2:16791",
+    "2:16929",
+    "2:1696",
+    "2:17068",
+    "2:17270",
+    "2:17598",
+    "2:17780",
+    "2:17862",
+    "2:18010",
+    "2:18034",
+    "2:18214",
+    "2:18601",
+    "2:18933",
+    "2:18946",
+    "2:19148",
+    "2:19182",
+    "2:19331",
+    "2:19431",
+    "2:19559",
+    "2:1974",
+    "2:19756",
+    "2:2037",
+    "2:2442",
+    "2:2575",
+    "2:2682",
+    "2:2876",
+    "2:2968",
+    "2:3105",
+    "2:3202",
+    "2:3278",
+    "2:3373",
+    "2:3502",
+    "2:3596",
+    "2:3614",
+    "2:3984",
+    "2:4217",
+    "2:4258",
+    "2:4596",
+    "2:466",
+    "2:4783",
+    "2:5002",
+    "2:523",
+    "2:5299",
+    "2:5360",
+    "2:576",
+    "2:5916",
+    "2:6043",
+    "2:6447",
+    "2:6544",
+    "2:6560",
+    "2:680",
+    "2:686",
+    "2:7363",
+    "2:744",
+    "2:7458",
+    "2:8037",
+    "2:8203",
+    "2:8213",
+    "2:8356",
+    "2:8694",
+    "2:8776",
+    "2:8783",
+    "2:9051",
+    "2:9341"
+   ],
+   "N5": [
+    "2:9178"
+   ],
+   "N8": [
+    "2:2869"
+   ],
+   "R": [
+    "2:10466",
+    "2:10508",
+    "2:12757",
+    "2:1295",
+    "2:13177",
+    "2:1359",
+    "2:14658",
+    "2:15243",
+    "2:15524",
+    "2:16",
+    "2:18148",
+    "2:18697",
+    "2:19016",
+    "2:2692",
+    "2:4507",
+    "2:5209",
+    "2:9778"
+   ]
+  },
+  "generated_findings": {
+   "E4": [
+    "equal-series-error-comes-with-the-infos"
+   ],
+   "N12": [
+    "anchored-selector-below-topk",
+    "histogram-count-of-anchored-resets",
+    "smoothed-selector-below-an-aggregation"
+   ],
+   "N13": [
+    "refused-modifier-below-a-function-of-a-sum",
+    "smoothing-factor-of-one-in-a-subquery"
+   ],
+   "N14": [
+    "equal-labels-after-the-type-is-dropped-below-a-filter",
+    "equal-labels-after-the-type-is-dropped-below-topk",
+    "label-join-keeps-the-type-of-a-sorted-vector",
+    "or-drops-the-name-below-a-filter",
+    "or-drops-the-name-below-topk",
+    "sort-keeps-the-name-of-a-smoothed-selector"
+   ],
+   "N15": [
+    "equal-quantiles-below-sum-in-a-subquery",
+    "equal-quantiles-in-a-subquery-of-one-step",
+    "equal-quantiles-of-fixed-buckets-below-sum",
+    "equal-quantiles-of-mixed-samples-warn-before-the-error",
+    "equal-quantiles-out-of-range-in-a-subquery",
+    "equal-quantiles-out-of-range-warn-before-the-error",
+    "histogram-quantiles-of-a-fixed-window-count-its-samples",
+    "histogram-quantiles-with-an-empty-label-name"
+   ],
+   "N16": [
+    "info-of-info-with-a-negative-name-matcher"
+   ],
+   "N17": [
+    "equal-series-error-names-the-metric"
+   ],
+   "N5": [
+    "warning-place-two-operands"
+   ],
+   "N8": [
+    "first-error-parameter-or-operand"
    ]
   },
   "group_contributor": {

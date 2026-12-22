@@ -273,6 +273,8 @@ A case list is a set of query cases with their data. Its module makes the cases:
   example `{"zero": 220, ...}.items()`; there the number is the value of the dict entry;
 - `ordered`, `exact_numeric` and `strict_bits`: how the answers are compared;
 - `inputs`: other captures that the producers read;
+- `page_sizes`: the only page sizes of the list. When the row does not state it, the list runs at each page size of
+  the run;
 - `construction_errors`: with `False`, a case that Prometheus cannot parse or prepare stops the capture with an
   error, so that a list of valid queries does not gain an invalid one without notice.
 
@@ -450,6 +452,12 @@ The classes, in short. The description in the file is the full text.
 | `N5` | The position that an annotation names, when several parts of a query over several steps raise the same text. |
 | `N8` | Two errors in one query (storage faults, equal label sets, a NaN parameter, a parenthesized raw matrix in a range query): both fail, but with different errors. No storage fault is necessary. |
 | `N11` | The order of the groups of an aggregation over several steps, when a series has no point on the grid, or when a series of a subquery gets its first point at a later step. |
+| `N12` | The engine refuses a query that Prometheus answers. |
+| `N13` | The engine stops (a panic or an internal error) where Prometheus returns an error. |
+| `N14` | The metric name and the type label, when Prometheus removes them at the end of the query. |
+| `N15` | `histogram_quantiles` with equal quantiles, an empty label name or an input fixed by `@`. |
+| `N16` | `info` of the result of `info`, with a negative matcher of the name. |
+| `N17` | The label sets in the text of an error about two series in one match group. |
 | `F` | Storage faults: they fire at different points, because the two engines read the storage at different points. |
 | `R` | Prometheus's own answer changes from run to run. These cases are not part of the verdict. |
 
@@ -473,6 +481,13 @@ To record a difference:
 3. For a new kind of difference, add a class with a description and an example. `test_conformance.py` refuses the
    file when a class has no description, when a list uses a class that is not described, or when a class is not
    used. Add `difference` when the cases of the class differ in one way.
+
+After an engine fix, the message of the failing list gives the ids to remove ("listed cases now pass"). Remove them.
+Remove a class from `classes` when no list uses it. This command gives the ids for the lists of generated queries:
+
+```sh
+python3 -m pytest tests/promql-conformance -k 'test_case_list and (page17-generated or generated_findings)'
+```
 
 A difference of the total queryable samples is recorded in the same way, in `statistics`. The replay also refuses an
 id in `statistics` that the list never compares: an id that is not a case of the list, an id with storage faults, an
@@ -527,6 +542,32 @@ Rules:
 - Set `exact_numeric` for a result that is boolean or discrete. Test the complete expression around a threshold,
   not only the number below it.
 - Set `ordered` only where Prometheus defines the row order.
+
+## Generated queries
+
+`cases/generated_cases.py` makes random queries that have correct types, over the twelve small datasets of
+`cases/generated_data.py`. A case depends only on its seed and its number: the id `2:5510` is case 5510 of seed 2.
+Two case lists use them:
+
+- The case list `generated` has 20,000 cases of one seed. It runs at page size 17 only.
+- The case list `generated_findings` has the smallest query for each difference that a search found. It keeps the
+  corrected ones too, so that they do not come back.
+
+To make a finding permanent:
+
+1. Find the cause. One cause can have several forms: look at all of them.
+2. Add the smallest query that shows it to `cases/generated_findings_cases.py`, with a name that says what it
+   checks and data that is easy to read. Set `cases` in the row `generated_findings`.
+3. Run the list. When the engine is not corrected now, record the id (see [Known differences](#known-differences)).
+
+When the generator, a dataset or the function table of the engine changes, the ids name other cases. The case list
+then stops with an error that gives the new digest:
+
+1. Remove the ids of the list `generated` from `known_differences.json`, those of `statistics` too.
+2. Put the new digest in `SHA256` in `cases/generated_cases.py`.
+3. Run the list a few times and record the ids that it prints. The warning names the ids for class `R`.
+
+The case list has the first cases of the seed, so more cases (`CASES`) keep the ids.
 
 ## Refresh a stored reference
 
