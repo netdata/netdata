@@ -260,7 +260,6 @@ impl<'a> LabelOperation<'a> {
         if !value.is_empty() {
             crate::model::label_encoding::field_length(destination.len(), control, account)?;
         }
-        labels.reset_checked(account, control)?;
         labels.set(destination, &value, account, MemoryKind::Workspace, control)?;
         crate::model::label_encoding::finalized(labels, control, account)?;
         Ok(self.targets_metric_name())

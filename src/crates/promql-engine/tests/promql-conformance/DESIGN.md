@@ -344,8 +344,9 @@ of the repository.
   for evaluation and for metadata discovery, as Prometheus's storage does on append (`tsdb/head_append.go`,
   `getOrCreate`). It first validates the labels as they were delivered, so an empty value hides no unsorted,
   repeated, empty or too long name. A provider MUST NOT deliver two series that differ only in such labels.
-  - **Code.** `ObservedSeries::accept_labels` (`storage/observed.rs`): the first read of every series' labels, and
-    the only place that holds the rule.
+  - **Code.** `ObservedSeries::accept_labels` (`storage/observed.rs`): the first read of every series' labels.
+    `OwnedLabels::set` (`model/result.rs`) deletes a label that a function sets to "". So no label set inside a query
+    has an empty value, and the other code does not look for one. A debug assertion checks each copy of a label.
   - **Pinned by** `a_label_with_an_empty_value_is_no_label`,
     `metadata_discovery_drops_labels_with_an_empty_value` and the case list `empty_label`.
 - **A selector sees only its own time range.** No sample outside the range of a selector reaches its readers, as a TSDB

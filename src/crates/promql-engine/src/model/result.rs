@@ -80,6 +80,9 @@ pub(crate) fn label_position(
     Ok(Err(left))
 }
 
+/// Labels in the order of their unique names. No label has an empty value, so the code that reads a set does not look
+/// for one: `accept_labels` (`storage/observed.rs`) drops such a label from every series, and `set` deletes the label
+/// that it would leave without a value. Only `signature` in `functions/info` pushes one, into a key.
 #[derive(Debug)]
 pub struct OwnedLabels(pub AccountedVec<OwnedLabel>);
 pub(crate) fn append_bytes_checked(
@@ -107,6 +110,7 @@ fn copy_label_with(
     kind: MemoryKind,
     work: HistogramWork<'_>,
 ) -> Result<OwnedLabel, Interrupted> {
+    debug_assert!(!label.value.is_empty(), "a label without a value");
     let context = AllocationContext::new(account, kind);
     let mut name = AccountedVec::with_capacity_in(label.name.len(), Some(&context));
     let mut value = AccountedVec::with_capacity_in(label.value.len(), Some(&context));
@@ -205,14 +209,13 @@ impl OwnedLabels {
     }
     #[cfg(test)]
     pub fn push(&mut self, name: &[u8], value: &[u8], account: &QueryAccounting, kind: MemoryKind) {
-        let mut owned_name = AccountedVec::new(account, kind);
-        let mut owned_value = AccountedVec::new(account, kind);
-        owned_name.extend_from_slice(name);
-        owned_value.extend_from_slice(value);
-        self.push_owned(OwnedLabel {
-            name: owned_name,
-            value: owned_value,
-        });
+        let label = copy_label_with(
+            LabelRef { name, value },
+            account,
+            kind,
+            HistogramWork::default(),
+        );
+        self.push_owned(label.expect("inert label copy"));
     }
     pub(crate) fn copy_checked(
         &self,
@@ -292,13 +295,6 @@ impl OwnedLabels {
             }
         }
         control.check()
-    }
-    pub(crate) fn reset_checked(
-        &mut self,
-        account: &QueryAccounting,
-        control: &Control,
-    ) -> Result<(), Interrupted> {
-        self.retain_labels_checked(account, control, |label| Ok(!label.value.is_empty()))
     }
     pub(crate) fn views_checked<'a>(
         &'a self,
@@ -2211,15 +2207,15 @@ mod tests {
         let memory = account.snapshot().memory[MemoryKind::Workspace as usize];
         assert_eq!(
             memory.current,
-            (32 * size_of::<OwnedLabel>() + 17 * 7 + 8) as u64
+            (32 * size_of::<OwnedLabel>() + 17 * 7 + 2) as u64
         );
         assert_eq!(
             memory.peak,
-            (49 * size_of::<OwnedLabel>() + 17 * 7 + 8) as u64
+            (49 * size_of::<OwnedLabel>() + 17 * 7 + 2) as u64
         );
         assert_eq!(
             memory.acquired,
-            (77 * size_of::<OwnedLabel>() + 17 * 7 + 8) as u64
+            (77 * size_of::<OwnedLabel>() + 17 * 7 + 2) as u64
         );
         drop(copied);
         account.snapshot().assert_memory_released();

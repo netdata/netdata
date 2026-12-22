@@ -1101,7 +1101,7 @@ mod tests {
         let base = [
             LabelRef {
                 name: b"a",
-                value: b"",
+                value: b"w",
             },
             LabelRef {
                 name: b"c",

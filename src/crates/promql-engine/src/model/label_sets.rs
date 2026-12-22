@@ -371,7 +371,6 @@ pub(crate) fn matched(
     account: &QueryAccounting,
 ) -> Result<OwnedLabels, Interrupted> {
     let mut result = labels.copy_checked(account, MemoryKind::Workspace, control)?;
-    result.reset_checked(account, control)?;
     result.retain_labels_checked(account, control, |label| {
         keep_name(
             &label.name,
@@ -405,9 +404,7 @@ pub(crate) fn projected(
             drop_name || crate::functions::binary::value::changes_metadata(operator);
         return left
             .copy_filtered_checked(account, MemoryKind::Workspace, control, |label| {
-                if label.value.is_empty()
-                    || remove_reserved && crate::plan::rules::metadata(&label.name)
-                {
+                if remove_reserved && crate::plan::rules::metadata(&label.name) {
                     return Ok(false);
                 }
                 let selected = named(
@@ -421,7 +418,6 @@ pub(crate) fn projected(
             .map_err(Into::into);
     }
     let mut result = left.copy_checked(account, MemoryKind::Workspace, control)?;
-    result.reset_checked(account, control)?;
     if drop_name || crate::functions::binary::value::changes_metadata(operator) {
         result.retain_labels_checked(account, control, |label| {
             Ok::<_, Interrupted>(!crate::plan::rules::metadata(&label.name))
@@ -589,18 +585,18 @@ mod projection_tests {
         let inputs: &[&[(&[u8], &[u8])]] = &[
             &[],
             &[(b"__name__", b"m")],
-            &[(b"a", b""), (b"c", b"\0\xff")],
+            &[(b"a", b"v"), (b"c", b"\0\xff")],
             &[
                 (b"b", b"ignored"),
-                (b"a", b""),
+                (b"a", b"v"),
                 (b"c", b"\0\xff"),
                 (b"z", b"tail"),
             ],
-            &[(b"a", b""), (b"b", b"ignored"), (b"c", b"\0\xff")],
-            &[(b"c", b"\0\xff"), (b"a", b"")],
-            &[(b"a", b""), (b"__name__", b"m"), (b"c", b"\0\xff")],
-            &[(b"a", b""), (b"c", b"\0\xfe")],
-            &[(b"", b"")],
+            &[(b"a", b"v"), (b"b", b"ignored"), (b"c", b"\0\xff")],
+            &[(b"c", b"\0\xff"), (b"a", b"v")],
+            &[(b"a", b"v"), (b"__name__", b"m"), (b"c", b"\0\xff")],
+            &[(b"a", b"v"), (b"c", b"\0\xfe")],
+            &[(b"", b"v")],
             &[(b"ab", b"c")],
             &[(b"a", b"bc")],
             &[(b"\xff\0", b"\0\xff")],
@@ -686,7 +682,7 @@ mod projection_tests {
         let mut name = AccountedVec::new(&account, MemoryKind::Workspace);
         name.extend_from_slice(b"c");
         matching.labels.as_mut().unwrap().push(name);
-        for width in [0, 1, 254, 255, 1023, 1024, 32769] {
+        for width in [1, 254, 255, 1023, 1024, 32769] {
             let value = vec![255; width];
             let interleaved = labels(
                 &[
@@ -787,7 +783,6 @@ mod projection_tests {
         let control = Control::default();
         let empty = OwnedLabels::new(&account, MemoryKind::Workspace);
         for (width, prefix) in [
-            (0, &[0][..]),
             (1, &[1][..]),
             (31, &[31][..]),
             (32, &[32][..]),
@@ -802,13 +797,12 @@ mod projection_tests {
             let name = vec![b'n'; width];
             let value = vec![255; width];
             let fields: &[(&[u8], &[u8])] =
-                &[(b"empty", b""), (&name, &value), (b"tail", &[0, 255])];
+                &[(b"first", b"x"), (&name, &value), (b"tail", &[0, 255])];
             let source = labels(fields, &account);
             let mut encoded = AccountedVec::new(&account, MemoryKind::Workspace);
             append(&mut encoded, &source, None, &control, &account).unwrap();
             let mut expected = vec![5];
-            expected.extend_from_slice(b"empty");
-            expected.push(0);
+            expected.extend_from_slice(b"first\x01x");
             expected.extend_from_slice(prefix);
             expected.extend_from_slice(&name);
             expected.extend_from_slice(prefix);
@@ -962,7 +956,7 @@ mod projection_tests {
         let account = engine.query();
         let empty = OwnedLabels::new(&account, MemoryKind::Workspace);
         let value = vec![255; 4097];
-        let source = labels(&[(b"empty", b""), (b"value", &value)], &account);
+        let source = labels(&[(b"first", b"x"), (b"value", &value)], &account);
         let cancelled = Control::default();
         cancelled.cancellation.cancel();
         assert!(same(&empty, &empty, &cancelled, &account).unwrap());
@@ -996,7 +990,7 @@ mod projection_tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        for width in [0, 1, 254, 255, 1023, 1024, 1025, 32769] {
+        for width in [1, 254, 255, 1023, 1024, 1025, 32769] {
             let value = vec![b'x'; width];
             let left = labels(&[(b"a", &value)], &account);
             let right = labels(&[(b"b", &value)], &account);
@@ -1157,38 +1151,36 @@ mod projection_tests {
     }
 
     #[test]
-    fn one_to_one_projection_removes_reserved_and_empty_labels_without_failing() {
+    fn one_to_one_projection_removes_reserved_labels_without_failing() {
         // Go deletes reserved labels through its builder (engine.go 3439-3442): an empty first
-        // name is no failure, and the builder drops labels with an empty value.
+        // name is no failure.
         for operator in [TokenKind::DIV, TokenKind::EQLC] {
             for drop_name in [false, true] {
-                for empty_value in [false, true] {
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
-                    let control = Control::default();
-                    let source = labels(
-                        &[
-                            (b"", if empty_value { b"" } else { b"generated" }),
-                            (b"__name__", b"m"),
-                            (b"__type__", b"gauge"),
-                            (b"__unit__", b"KiB"),
-                            (b"instance", b"a"),
-                        ],
-                        &account,
-                    );
-                    let matching = matching(b"instance", &account);
-                    let outcome = projected(
-                        &source, &source, operator, &matching, drop_name, &control, &account,
-                    );
-                    let output = outcome.unwrap();
-                    assert_eq!(output.0.len(), 1);
-                    assert_eq!(&*output.0[0].name, b"instance");
-                    assert_eq!(&*output.0[0].value, b"a");
-                    drop((output, matching, source));
-                    account.snapshot().assert_memory_released();
-                    drop(account);
-                    engine.snapshot().assert_memory_released();
-                }
+                let engine = EngineAccounting::default();
+                let account = engine.query();
+                let control = Control::default();
+                let source = labels(
+                    &[
+                        (b"", b"generated"),
+                        (b"__name__", b"m"),
+                        (b"__type__", b"gauge"),
+                        (b"__unit__", b"KiB"),
+                        (b"instance", b"a"),
+                    ],
+                    &account,
+                );
+                let matching = matching(b"instance", &account);
+                let outcome = projected(
+                    &source, &source, operator, &matching, drop_name, &control, &account,
+                );
+                let output = outcome.unwrap();
+                assert_eq!(output.0.len(), 1);
+                assert_eq!(&*output.0[0].name, b"instance");
+                assert_eq!(&*output.0[0].value, b"a");
+                drop((output, matching, source));
+                account.snapshot().assert_memory_released();
+                drop(account);
+                engine.snapshot().assert_memory_released();
             }
         }
     }
@@ -1244,7 +1236,6 @@ mod projection_tests {
                 (b"__name__", b"m"),
                 (b"__type__", b"gauge"),
                 (b"__unit__", b"KiB"),
-                (b"empty", b""),
                 (b"instance", b"a"),
                 (b"job", b"worker"),
                 (b"opaque", &[0, 255]),
@@ -1273,12 +1264,11 @@ mod projection_tests {
                             .0
                             .iter()
                             .filter(|label| {
-                                !label.value.is_empty()
-                                    && (!(drop_name || operator == TokenKind::DIV)
-                                        || !matches!(
-                                            &*label.name,
-                                            b"__name__" | b"__type__" | b"__unit__"
-                                        ))
+                                (!(drop_name || operator == TokenKind::DIV)
+                                    || !matches!(
+                                        &*label.name,
+                                        b"__name__" | b"__type__" | b"__unit__"
+                                    ))
                                     && (if on {
                                         !empty_fields && &*label.name == b"instance"
                                     } else {

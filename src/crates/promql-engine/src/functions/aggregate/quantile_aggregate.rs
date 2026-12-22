@@ -788,7 +788,7 @@ mod tests {
                 let raw: fixture::RawLabels = (0..fields)
                     .map(|position| {
                         if position == 63 {
-                            (b"job".to_vec(), vec![])
+                            (b"job".to_vec(), b"last".to_vec())
                         } else {
                             (format!("f{position:03}").into_bytes(), vec![b'x'])
                         }
@@ -821,7 +821,11 @@ mod tests {
                         if fields >= 64 {
                             vec![(
                                 b"job".to_vec(),
-                                if distinct { b"first".to_vec() } else { vec![] },
+                                if distinct {
+                                    b"first".to_vec()
+                                } else {
+                                    b"last".to_vec()
+                                },
                             )]
                         } else {
                             vec![]
@@ -830,7 +834,7 @@ mod tests {
                     if distinct {
                         assert_eq!(
                             fixture::raw(&groups[1].labels),
-                            vec![(b"job".to_vec(), vec![])]
+                            vec![(b"job".to_vec(), b"last".to_vec())]
                         );
                     }
                 }

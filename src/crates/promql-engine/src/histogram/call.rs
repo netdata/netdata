@@ -351,7 +351,6 @@ impl Plan {
                         let mut labels =
                             row.labels
                                 .copy_checked(account, MemoryKind::Workspace, control)?;
-                        labels.reset_checked(account, control)?;
                         labels.set(b"le", b"", account, MemoryKind::Workspace, control)?;
                         let position = self.groups.len();
                         group = Some(position);
@@ -995,7 +994,6 @@ impl<'a> Step<'a> {
             drop_reserved(&mut result, false, account, control)?;
         }
         if let Some(destination) = self.destination() {
-            result.reset_checked(account, control)?;
             let text = float_text(
                 self.parameters[self.quantile].unwrap(),
                 FloatTextStyle::OpenMetrics,
@@ -1634,13 +1632,13 @@ mod tests {
     }
 
     #[test]
-    fn constructor_keys_keep_empty_reserved_and_native_le_identity() {
+    fn constructor_keys_keep_reserved_and_native_le_identity() {
         let cases: &[Spec<'_>] = &[
             (2, &[], None, Some(0)),
-            (2, &[(b"a", b"")], None, Some(1)),
-            (2, &[(b"le", b"")], None, None),
+            (2, &[(b"a", b"x")], None, Some(1)),
+            (2, &[(b"le", b"invalid")], None, None),
             (1, &[(b"le", b"1")], Some(0), None),
-            (1, &[(b"a", b""), (b"le", b"+Inf")], Some(1), None),
+            (1, &[(b"a", b"x"), (b"le", b"+Inf")], Some(1), None),
             (
                 1,
                 &[
@@ -1677,8 +1675,8 @@ mod tests {
                 Some(2),
                 None,
             ),
-            (3, &[(b"a", b""), (b"le", b"")], None, None),
-            (1, &[(b"a", b""), (b"le", b"5")], Some(1), None),
+            (3, &[(b"a", b"x"), (b"le", b"invalid")], None, None),
+            (1, &[(b"a", b"x"), (b"le", b"5")], Some(1), None),
             (0, &[(b"a", b"ignored")], None, None),
         ];
         let engine = EngineAccounting::default();
@@ -1691,7 +1689,7 @@ mod tests {
         let plan = Plan::new(rows, &control, &account).unwrap();
         assert_eq!(plan.groups.len(), 4);
         assert!(plan.groups[0].labels.0.is_empty());
-        assert!(plan.groups[1].labels.0.is_empty());
+        assert_eq!(&*plan.groups[1].labels.0[0].name, b"a");
         for (metadata, &(_, _, group, native)) in plan.metadata.iter().zip(cases) {
             assert_eq!((metadata.group, metadata.native_group), (group, native));
         }
@@ -1717,7 +1715,6 @@ mod tests {
     fn constructor_bound_parsing_keeps_skips_nan_infinities_and_signed_zero() {
         let cases: &[(Option<&[u8]>, Option<f64>)] = &[
             (None, None),
-            (Some(b""), None),
             (Some(b"invalid"), None),
             (Some(b"NaN"), Some(f64::NAN)),
             (Some(b"+Inf"), Some(f64::INFINITY)),

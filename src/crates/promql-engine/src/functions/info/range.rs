@@ -117,11 +117,7 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
         for series in roster.iter() {
             control.check()?;
             let views = series.value.label_views_checked(account, control)?;
-            let has = |name: &[u8]| {
-                views
-                    .iter()
-                    .any(|label| label.name == name && !label.value.is_empty())
-            };
+            let has = |name: &[u8]| views.iter().any(|label| label.name == name);
             let presence = u8::from(has(IDS[1])) | (u8::from(has(IDS[0])) << 1);
             if pattern != presence {
                 continue;

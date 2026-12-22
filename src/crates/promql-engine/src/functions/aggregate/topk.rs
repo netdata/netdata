@@ -844,15 +844,11 @@ mod emission_tests {
             let raw = width.map_or_else(
                 || vec![vec![], vec![]],
                 |width| {
-                    let suffix = vec![
-                        (b"zzempty".to_vec(), vec![]),
-                        (b"zzpad".to_vec(), vec![b'p'; width]),
-                    ];
-                    let mut first = vec![
+                    let first = vec![
                         (b"__name__".to_vec(), b"m".to_vec()),
                         (b"a".to_vec(), b"b\xffx\xffy".to_vec()),
+                        (b"zzpad".to_vec(), vec![b'p'; width]),
                     ];
-                    first.extend(suffix.clone());
                     if width == 13 {
                         vec![
                             vec![(b"a".to_vec(), b"Aaaaa\0\0\0\0\0\0\0\0".to_vec())],
@@ -1216,7 +1212,7 @@ mod emission_tests {
             TokenKind::LIMITK,
             TokenKind::LIMIT_RATIO,
         ] {
-            for width in [None, Some(0), Some(13), Some(16), Some(4096)] {
+            for width in [None, Some(1), Some(13), Some(16), Some(4096)] {
                 for histogram in [false, true] {
                     if histogram && matches!(operator, TokenKind::TOPK | TokenKind::BOTTOMK) {
                         continue;

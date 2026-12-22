@@ -763,7 +763,6 @@ impl<'a> Step<'a> {
         let mut labels = base
             .labels
             .copy_checked(account, MemoryKind::Workspace, control)?;
-        labels.reset_checked(account, control)?;
         for label in &*added.0 {
             labels.set(
                 &label.name,

@@ -199,7 +199,7 @@ pub(crate) mod group_preparation {
             &[(b"a", b"b"), (b"c", b"d")],
             &[(b"a", b"b\xffc\xffd")],
             &[(b"c", b"d"), (b"a", b"b")],
-            &[(b"a", b"")],
+            &[(b"a", b"e")],
             &[],
         ];
         let (grouping, selected, without): (&str, &[&[u8]], bool) = match case {
@@ -208,13 +208,13 @@ pub(crate) mod group_preparation {
             2 => ("by(missing)", &[b"missing"], false),
             3 => ("by(a,c,a)", &[b"a", b"c"], false),
             4 => (
-                "by(empty,__type__,__unit__,__name__)",
-                &[b"empty", b"__type__", b"__unit__", b"__name__"],
+                "by(other,__type__,__unit__,__name__)",
+                &[b"other", b"__type__", b"__unit__", b"__name__"],
                 false,
             ),
             _ => (
-                "without(id,empty,__type__,__unit__)",
-                &[b"id", b"empty", b"__type__", b"__unit__"],
+                "without(id,other,__type__,__unit__)",
+                &[b"id", b"other", b"__type__", b"__unit__"],
                 true,
             ),
         };
@@ -228,7 +228,7 @@ pub(crate) mod group_preparation {
                     .map(|(name, value)| (name.to_vec(), value.to_vec())),
             );
             labels.extend([
-                (b"empty".to_vec(), vec![]),
+                (b"other".to_vec(), b"x".to_vec()),
                 (b"__type__".to_vec(), b"counter".to_vec()),
                 (b"__unit__".to_vec(), b"bytes".to_vec()),
                 (b"id".to_vec(), index.to_string().into_bytes()),
