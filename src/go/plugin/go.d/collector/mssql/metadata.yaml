@@ -95,11 +95,16 @@ modules:
             - Whether Always On is enabled is checked once, when the job starts. Restart the job after enabling it.
             - The blocking and open transaction charts show the moment of each collection. A block that starts and ends
               between two collections is not seen, and a session that waits again starts from 0. Before SQL Server 2022,
-              the age of a transaction that was open during a clock change is off by the size of the change.
+              the age of a transaction that was open during a clock change is off by the size of the change. Later versions
+              show one hour too much for a transaction that starts in the second pass of the repeated hour.
             - A session that waits by design, such as for an application lock (`sp_getapplock`) that another session keeps,
               counts as blocked. On such a server, raise the thresholds of the blocking alert or silence it.
+            - The blocking alert uses the average of the longest block over 5 minutes, so it also covers clients that cancel at
+              their command timeout and try again. It is not raised when no wait gets longer than a few seconds, such as with
+              a command timeout of 5 seconds.
             - When blocked requests use all worker threads of SQL Server, it does not answer the collector. The charts
-              then have a gap, and the blocking alert cannot fire.
+              then have a gap, and the blocking alert keeps its last state until SQL Server answers again: a raised alert
+              stays raised, and a new one is not raised.
             - The redo rate of an availability database is SQL Server's average over the time it has spent redoing since
               startup, not the rate right now.
             - `top-queries` returns at most `functions.top_queries.limit` query patterns (500) from the last
