@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Owned Go regexp syntax and ordered diagnostics, derived from syntax/parse.go; see NOTICE.
-use super::env::{Interrupted, decode_rune};
+use super::find;
 use super::runes::{self, Class};
-use super::{Failure, Work};
+use crate::frontend::quote::decode_rune;
 
 pub type Id = usize;
 pub type Flags = u16;
@@ -83,24 +83,6 @@ impl Node {
             size: 1,
         }
     }
-    pub(in crate::frontend) fn copy(
-        &self,
-        work: Work<'_>,
-    ) -> std::result::Result<Self, Interrupted> {
-        Ok(Self {
-            op: self.op,
-            flags: self.flags,
-            runes: work.elements(&self.runes)?,
-            class: work.elements(&self.class)?,
-            children: work.elements(&self.children)?,
-            min: self.min,
-            max: self.max,
-            capture: self.capture,
-            name: work.copy(&self.name)?,
-            height: self.height,
-            size: self.size,
-        })
-    }
 }
 
 #[derive(Debug)]
@@ -116,21 +98,13 @@ pub struct Error {
 }
 
 impl Error {
-    fn failure(code: &'static str, expression: &[u8], work: Work<'_>) -> Failure<Self> {
-        match work.copy(expression) {
-            Ok(expression) => Failure::Error(Self { code, expression }),
-            Err(error) => Failure::Interrupted(error),
+    fn failure(code: &'static str, expression: &[u8]) -> Self {
+        Self {
+            code,
+            expression: expression.to_vec(),
         }
     }
-    #[cfg(feature = "fixtures")]
     pub fn bytes(&self) -> Vec<u8> {
-        self.bytes_checked(Work::default())
-            .expect("inert regex diagnostic")
-    }
-    pub(super) fn bytes_checked(
-        &self,
-        work: Work<'_>,
-    ) -> std::result::Result<Vec<u8>, Interrupted> {
         let mut result = Vec::new();
         for bytes in [
             b"error parsing regexp: ".as_slice(),
@@ -139,16 +113,15 @@ impl Error {
             &self.expression,
             b"`",
         ] {
-            work.extend(&mut result, bytes)?;
+            result.extend_from_slice(bytes);
         }
-        Ok(result)
+        result
     }
 }
 
-type Result<T> = std::result::Result<T, Failure<Error>>;
+type Result<T> = std::result::Result<T, Error>;
 
-struct Parser<'a, 'w> {
-    work: Work<'w>,
+struct Parser<'a> {
     input: &'a [u8],
     position: usize,
     flags: Flags,
@@ -193,32 +166,21 @@ enum CollapseFrame {
     },
 }
 
-#[cfg(feature = "fixtures")]
-pub fn parse(input: &[u8], flags: Flags) -> std::result::Result<Tree, Error> {
-    super::inert(parse_profile(input, flags, false, Work::default()))
+pub fn parse(input: &[u8], flags: Flags) -> Result<Tree> {
+    parse_profile(input, flags, false)
 }
 
-#[cfg(feature = "fixtures")]
-pub fn parse_standard(input: &[u8], flags: Flags) -> std::result::Result<Tree, Error> {
-    super::inert(parse_profile(input, flags, true, Work::default()))
+pub fn parse_standard(input: &[u8], flags: Flags) -> Result<Tree> {
+    parse_profile(input, flags, true)
 }
 
-pub(in crate::frontend) fn parse_in(input: &[u8], flags: Flags, work: Work<'_>) -> Result<Tree> {
-    parse_profile(input, flags, false, work)
-}
-
-pub(super) fn parse_standard_in(input: &[u8], flags: Flags, work: Work<'_>) -> Result<Tree> {
-    parse_profile(input, flags, true, work)
-}
-
-fn parse_profile(input: &[u8], flags: Flags, standard: bool, work: Work<'_>) -> Result<Tree> {
-    work.step(0)?;
+fn parse_profile(input: &[u8], flags: Flags, standard: bool) -> Result<Tree> {
     if flags & LITERAL != 0 {
-        check_utf8(input, work)?;
+        check_utf8(input)?;
         let mut position = 0;
         let mut node = Node::new(Op::Literal, flags);
         while position < input.len() {
-            let rune = next_rune(input, &mut position, work)?;
+            let rune = next_rune(input, &mut position)?;
             node.runes.push(rune);
         }
         return Ok(Tree {
@@ -228,7 +190,6 @@ fn parse_profile(input: &[u8], flags: Flags, standard: bool, work: Work<'_>) -> 
         });
     }
     Parser {
-        work,
         input,
         position: 0,
         flags,
@@ -241,20 +202,19 @@ fn parse_profile(input: &[u8], flags: Flags, standard: bool, work: Work<'_>) -> 
     .run()
 }
 
-fn next_rune(input: &[u8], position: &mut usize, work: Work<'_>) -> Result<u32> {
-    work.step(1)?;
+fn next_rune(input: &[u8], position: &mut usize) -> Result<u32> {
     let (rune, width) = decode_rune(&input[*position..]);
     if rune == 0xfffd && width == 1 {
-        return Err(Error::failure("invalid UTF-8", &input[*position..], work));
+        return Err(Error::failure("invalid UTF-8", &input[*position..]));
     }
     *position += width;
     Ok(if width == 0 { 0xfffd } else { rune as u32 })
 }
 
-fn check_utf8(mut input: &[u8], work: Work<'_>) -> Result<()> {
+fn check_utf8(mut input: &[u8]) -> Result<()> {
     while !input.is_empty() {
         let mut used = 0;
-        next_rune(input, &mut used, work)?;
+        next_rune(input, &mut used)?;
         input = &input[used..];
     }
     Ok(())
@@ -269,7 +229,7 @@ fn hex(rune: u32) -> Option<u32> {
     }
 }
 
-impl Parser<'_, '_> {
+impl Parser<'_> {
     fn alloc(&mut self, op: Op) -> Id {
         let id = self.nodes.len();
         self.nodes.push(Node::new(op, self.flags));
@@ -277,7 +237,6 @@ impl Parser<'_, '_> {
     }
 
     fn refresh(&mut self, id: Id) -> Result<()> {
-        self.work.step(1)?;
         let node = &self.nodes[id];
         let sub = node
             .children
@@ -285,7 +244,6 @@ impl Parser<'_, '_> {
             .map_or(0, |&child| self.nodes[child].size);
         let (mut sum, mut maximum) = (0, 0);
         for &child in &node.children {
-            self.work.step(1)?;
             sum += self.nodes[child].size;
             maximum = maximum.max(self.nodes[child].height);
         }
@@ -311,18 +269,10 @@ impl Parser<'_, '_> {
     fn limits(&mut self, id: Id) -> Result<()> {
         self.refresh(id)?;
         if self.rune_count > MAX_RUNES || self.nodes[id].size > MAX_SIZE {
-            return Err(Error::failure(
-                "expression too large",
-                self.input,
-                self.work,
-            ));
+            return Err(Error::failure("expression too large", self.input));
         }
         if self.nodes[id].height > MAX_HEIGHT {
-            return Err(Error::failure(
-                "expression nests too deeply",
-                self.input,
-                self.work,
-            ));
+            return Err(Error::failure("expression nests too deeply", self.input));
         }
         Ok(())
     }
@@ -340,7 +290,7 @@ impl Parser<'_, '_> {
             return Ok(false);
         }
         let runes = std::mem::take(&mut self.nodes[last].runes);
-        self.work.extend_iter(&mut self.nodes[first].runes, runes)?;
+        self.nodes[first].runes.extend(runes);
         self.refresh(first)?;
         if let Some((rune, flags)) = next {
             self.nodes[last].runes.push(rune);
@@ -416,10 +366,10 @@ impl Parser<'_, '_> {
         Ok(match self.nodes[id].op {
             Op::Any => vec![(0, runes::MAX_RUNE)],
             Op::AnyNotNL => vec![(0, 9), (11, runes::MAX_RUNE)],
-            Op::Class => self.work.elements(&self.nodes[id].class)?,
+            Op::Class => self.nodes[id].class.to_vec(),
             Op::Literal if self.nodes[id].flags & FOLD_CASE != 0 => {
                 let rune = self.nodes[id].runes[0];
-                runes::folded(vec![(rune, rune)], self.work)?
+                runes::folded(vec![(rune, rune)])
             }
             Op::Literal => {
                 vec![(self.nodes[id].runes[0], self.nodes[id].runes[0])]
@@ -446,8 +396,7 @@ impl Parser<'_, '_> {
             return Ok(());
         }
         let mut class = self.character_class(destination)?;
-        self.work
-            .extend_iter(&mut class, self.character_class(source)?)?;
+        class.extend(self.character_class(source)?);
         self.nodes[destination].op = Op::Class;
         self.nodes[destination].runes.clear();
         self.nodes[destination].class = class;
@@ -457,8 +406,7 @@ impl Parser<'_, '_> {
 
     fn clean_alternative(&mut self, id: Id) -> Result<()> {
         if self.nodes[id].op == Op::Class {
-            self.nodes[id].class =
-                runes::clean(std::mem::take(&mut self.nodes[id].class), self.work)?;
+            self.nodes[id].class = runes::clean(std::mem::take(&mut self.nodes[id].class));
             let class = &self.nodes[id].class;
             let replacement = if class == &[(0, runes::MAX_RUNE)] {
                 Some(Op::Any)
@@ -498,14 +446,13 @@ impl Parser<'_, '_> {
         if self.nodes[leading].op != Op::Literal {
             return Ok(id);
         }
-        self.work
-            .discard_prefix(&mut self.nodes[leading].runes, count)?;
+        self.nodes[leading].runes.drain(..count);
         if self.nodes[leading].runes.is_empty() {
             self.nodes[leading].op = Op::Empty;
         }
         self.refresh(leading)?;
         if leading != id && self.nodes[leading].op == Op::Empty {
-            self.work.discard_prefix(&mut self.nodes[id].children, 1)?;
+            self.nodes[id].children.drain(..1);
             if self.nodes[id].children.len() == 1 {
                 return Ok(self.nodes[id].children[0]);
             }
@@ -519,7 +466,7 @@ impl Parser<'_, '_> {
 
     fn remove_leading(&mut self, id: Id) -> Result<Id> {
         if self.nodes[id].op == Op::Concat && !self.nodes[id].children.is_empty() {
-            self.work.discard_prefix(&mut self.nodes[id].children, 1)?;
+            self.nodes[id].children.drain(..1);
             if self.nodes[id].children.len() == 1 {
                 return Ok(self.nodes[id].children[0]);
             }
@@ -536,7 +483,6 @@ impl Parser<'_, '_> {
     fn equal(&self, left: Id, right: Id) -> Result<bool> {
         let mut pending = vec![(left, right)];
         while let Some((left, right)) = pending.pop() {
-            self.work.step(1)?;
             let left = &self.nodes[left];
             let right = &self.nodes[right];
             if left.op != right.op {
@@ -547,8 +493,8 @@ impl Parser<'_, '_> {
                     return Ok(false);
                 }
                 Op::Literal | Op::Class => {
-                    if !self.work.same(&left.runes, &right.runes)?
-                        || !self.work.same(&left.class, &right.class)?
+                    if left.runes != right.runes
+                        || left.class != right.class
                         || self.standard && left.flags & FOLD_CASE != right.flags & FOLD_CASE
                     {
                         return Ok(false);
@@ -561,10 +507,7 @@ impl Parser<'_, '_> {
                         return Ok(false);
                     }
                 }
-                Op::Capture
-                    if left.capture != right.capture
-                        || !self.work.equal(&left.name, &right.name)? =>
-                {
+                Op::Capture if left.capture != right.capture || left.name != right.name => {
                     return Ok(false);
                 }
                 _ => {}
@@ -572,13 +515,12 @@ impl Parser<'_, '_> {
             if left.children.len() != right.children.len() {
                 return Ok(false);
             }
-            self.work.extend_iter(
-                &mut pending,
+            pending.extend(
                 left.children
                     .iter()
                     .copied()
                     .zip(right.children.iter().copied()),
-            )?;
+            );
         }
         Ok(true)
     }
@@ -594,7 +536,6 @@ impl Parser<'_, '_> {
         let mut frames = vec![CollapseFrame::Collapse(children, op)];
         let mut values = Vec::new();
         'frames: while let Some(frame) = frames.pop() {
-            self.work.step(1)?;
             match frame {
                 CollapseFrame::Collapse(children, op) => {
                     if children.len() == 1 {
@@ -604,12 +545,8 @@ impl Parser<'_, '_> {
                     let id = self.alloc(op);
                     let mut subs = Vec::new();
                     for child in children {
-                        self.work.step(1)?;
                         if self.nodes[child].op == op {
-                            self.work.extend_iter(
-                                &mut subs,
-                                self.nodes[child].children.iter().copied(),
-                            )?;
+                            subs.extend(self.nodes[child].children.iter().copied());
                         } else {
                             subs.push(child);
                         }
@@ -634,16 +571,13 @@ impl Parser<'_, '_> {
                     mut output,
                 } => {
                     while index < subs.len() {
-                        self.work.step(1)?;
                         let (prefix, flags) = self.leading_string(subs[index]);
-                        let mut prefix = self.work.elements(prefix)?;
+                        let mut prefix = prefix.to_vec();
                         let mut end = index + 1;
                         while end < subs.len() {
-                            self.work.step(1)?;
                             let (next, next_flags) = self.leading_string(subs[end]);
                             let mut same = 0;
                             for (a, b) in prefix.iter().zip(next) {
-                                self.work.step(1)?;
                                 if a != b {
                                     break;
                                 }
@@ -665,11 +599,10 @@ impl Parser<'_, '_> {
                         self.nodes[prefix_id].runes = prefix;
                         self.refresh(prefix_id)?;
                         for sub in &mut subs[index..end] {
-                            self.work.step(1)?;
                             *sub = self.remove_string(*sub, self.nodes[prefix_id].runes.len())?;
                             self.limits(*sub)?;
                         }
-                        let suffixes = self.work.elements(&subs[index..end])?;
+                        let suffixes = subs[index..end].to_vec();
                         frames.push(CollapseFrame::LiteralResume {
                             id,
                             subs,
@@ -710,7 +643,6 @@ impl Parser<'_, '_> {
                     mut output,
                 } => {
                     while index < subs.len() {
-                        self.work.step(1)?;
                         let first = self.leading(subs[index]);
                         let node = &self.nodes[first];
                         let eligible = self.is_class(first)
@@ -722,7 +654,6 @@ impl Parser<'_, '_> {
                             && end < subs.len()
                             && self.equal(first, self.leading(subs[end]))?
                         {
-                            self.work.step(1)?;
                             end += 1;
                         }
                         if end == index + 1 {
@@ -731,11 +662,10 @@ impl Parser<'_, '_> {
                             continue;
                         }
                         for sub in &mut subs[index..end] {
-                            self.work.step(1)?;
                             *sub = self.remove_leading(*sub)?;
                             self.limits(*sub)?;
                         }
-                        let suffixes = self.work.elements(&subs[index..end])?;
+                        let suffixes = subs[index..end].to_vec();
                         frames.push(CollapseFrame::SimpleResume {
                             id,
                             subs,
@@ -768,7 +698,6 @@ impl Parser<'_, '_> {
                     let mut output = Vec::new();
                     let mut index = 0;
                     while index < subs.len() {
-                        self.work.step(1)?;
                         if !self.is_class(subs[index]) {
                             output.push(subs[index]);
                             index += 1;
@@ -776,12 +705,10 @@ impl Parser<'_, '_> {
                         }
                         let mut end = index + 1;
                         while end < subs.len() && self.is_class(subs[end]) {
-                            self.work.step(1)?;
                             end += 1;
                         }
                         let mut destination = subs[index];
                         for &candidate in &subs[index + 1..end] {
-                            self.work.step(1)?;
                             let key = |id: Id| {
                                 (
                                     self.nodes[id].op,
@@ -793,7 +720,6 @@ impl Parser<'_, '_> {
                             }
                         }
                         for &source in &subs[index..end] {
-                            self.work.step(1)?;
                             if source != destination {
                                 self.merge_class(destination, source)?;
                             }
@@ -804,7 +730,6 @@ impl Parser<'_, '_> {
                     }
                     let mut deduplicated = Vec::new();
                     for (index, &sub) in output.iter().enumerate() {
-                        self.work.step(1)?;
                         if self.nodes[sub].op == Op::Empty
                             && output
                                 .get(index + 1)
@@ -831,10 +756,9 @@ impl Parser<'_, '_> {
         self.maybe_concat(None)?;
         let mut begin = self.stack.len();
         while begin > 0 && !self.nodes[self.stack[begin - 1]].op.pseudo() {
-            self.work.step(1)?;
             begin -= 1;
         }
-        let children = self.work.split(&mut self.stack, begin)?;
+        let children = self.stack.split_off(begin);
         let id = if children.is_empty() {
             self.alloc(Op::Empty)
         } else {
@@ -847,10 +771,9 @@ impl Parser<'_, '_> {
     fn alternate(&mut self) -> Result<Id> {
         let mut begin = self.stack.len();
         while begin > 0 && !self.nodes[self.stack[begin - 1]].op.pseudo() {
-            self.work.step(1)?;
             begin -= 1;
         }
-        let children = self.work.split(&mut self.stack, begin)?;
+        let children = self.stack.split_off(begin);
         if let Some(&last) = children.last() {
             self.clean_alternative(last)?;
         }
@@ -907,12 +830,12 @@ impl Parser<'_, '_> {
         }
         self.alternate()?;
         if self.stack.len() < 2 {
-            return Err(Error::failure("unexpected )", self.input, self.work));
+            return Err(Error::failure("unexpected )", self.input));
         }
         let child = self.stack.pop().unwrap();
         let open = self.stack.pop().unwrap();
         if self.nodes[open].op != Op::LeftParen {
-            return Err(Error::failure("unexpected )", self.input, self.work));
+            return Err(Error::failure("unexpected )", self.input));
         }
         self.flags = self.nodes[open].flags;
         if self.nodes[open].capture == 0 {
@@ -927,7 +850,6 @@ impl Parser<'_, '_> {
 
     fn valid_capture_name(&self, name: &[u8]) -> Result<bool> {
         for &byte in name {
-            self.work.step(1)?;
             if !byte.is_ascii_alphanumeric() && byte != b'_' {
                 return Ok(false);
             }
@@ -946,23 +868,19 @@ impl Parser<'_, '_> {
             None
         };
         if let Some(name_begin) = named {
-            let Some(end) = self.work.find(suffix, b">")? else {
-                check_utf8(suffix, self.work)?;
-                return Err(Error::failure("invalid named capture", suffix, self.work));
+            let Some(end) = find(suffix, b">") else {
+                check_utf8(suffix)?;
+                return Err(Error::failure("invalid named capture", suffix));
             };
             let name = &suffix[name_begin..end];
-            check_utf8(name, self.work)?;
+            check_utf8(name)?;
             if name.is_empty() || !self.valid_capture_name(name)? {
-                return Err(Error::failure(
-                    "invalid named capture",
-                    &suffix[..=end],
-                    self.work,
-                ));
+                return Err(Error::failure("invalid named capture", &suffix[..=end]));
             }
-            self.names.push(self.work.copy(name)?);
+            self.names.push(name.to_vec());
             let id = self.op(Op::LeftParen)?;
             self.nodes[id].capture = (self.names.len() - 1) as u32;
-            self.nodes[id].name = self.work.copy(name)?;
+            self.nodes[id].name = name.to_vec();
             self.position += end + 1;
             return Ok(());
         }
@@ -971,8 +889,7 @@ impl Parser<'_, '_> {
         let mut negative = false;
         let mut saw_flag = false;
         while self.position < self.input.len() {
-            self.work.step(1)?;
-            let rune = next_rune(self.input, &mut self.position, self.work)?;
+            let rune = next_rune(self.input, &mut self.position)?;
             match rune {
                 105 => {
                     flags |= FOLD_CASE;
@@ -1014,7 +931,6 @@ impl Parser<'_, '_> {
         Err(Error::failure(
             "invalid or unsupported Perl syntax",
             &self.input[start..self.position],
-            self.work,
         ))
     }
 
@@ -1025,10 +941,9 @@ impl Parser<'_, '_> {
             return Err(Error::failure(
                 "trailing backslash at end of expression",
                 b"",
-                self.work,
             ));
         }
-        let rune = next_rune(self.input, &mut self.position, self.work)?;
+        let rune = next_rune(self.input, &mut self.position)?;
         match rune {
             48..=55
                 if rune == 48
@@ -1039,7 +954,6 @@ impl Parser<'_, '_> {
             {
                 let mut value = rune - 48;
                 for _ in 1..3 {
-                    self.work.step(1)?;
                     let Some(&byte) = self
                         .input
                         .get(self.position)
@@ -1053,13 +967,12 @@ impl Parser<'_, '_> {
                 return Ok(value);
             }
             120 if self.position < self.input.len() => {
-                let first = next_rune(self.input, &mut self.position, self.work)?;
+                let first = next_rune(self.input, &mut self.position)?;
                 if first == 123 {
                     let mut value = 0;
                     let mut digits = 0;
                     while self.position < self.input.len() {
-                        self.work.step(1)?;
-                        let digit = next_rune(self.input, &mut self.position, self.work)?;
+                        let digit = next_rune(self.input, &mut self.position)?;
                         if digit == 125 {
                             if digits > 0 {
                                 return Ok(value);
@@ -1076,7 +989,7 @@ impl Parser<'_, '_> {
                         digits += 1;
                     }
                 } else {
-                    let second = next_rune(self.input, &mut self.position, self.work)?;
+                    let second = next_rune(self.input, &mut self.position)?;
                     if let (Some(first), Some(second)) = (hex(first), hex(second)) {
                         return Ok(first * 16 + second);
                     }
@@ -1094,7 +1007,6 @@ impl Parser<'_, '_> {
         Err(Error::failure(
             "invalid escape sequence",
             &self.input[start..self.position],
-            self.work,
         ))
     }
 
@@ -1108,45 +1020,40 @@ impl Parser<'_, '_> {
         let start = self.position;
         let mut negate = self.input[self.position + 1] == b'P';
         self.position += 2;
-        let rune = next_rune(self.input, &mut self.position, self.work)?;
+        let rune = next_rune(self.input, &mut self.position)?;
         let mut name = if rune != 123 {
             &self.input[start + 2..self.position]
         } else {
-            let Some(relative) = self.work.find(&self.input[start..], b"}")? else {
-                check_utf8(&self.input[start..], self.work)?;
+            let Some(relative) = find(&self.input[start..], b"}") else {
+                check_utf8(&self.input[start..])?;
                 return Err(Error::failure(
                     "invalid character class range",
                     &self.input[start..],
-                    self.work,
                 ));
             };
             self.position = start + relative + 1;
             let name = &self.input[start + 3..self.position - 1];
-            check_utf8(name, self.work)?;
+            check_utf8(name)?;
             name
         };
         if name.starts_with(b"^") {
             name = &name[1..];
             negate = !negate;
         }
-        let Some(ranges) =
-            runes::property(name, self.flags & FOLD_CASE != 0, self.standard, self.work)?
-        else {
+        let Some(ranges) = runes::property(name, self.flags & FOLD_CASE != 0, self.standard) else {
             return Err(Error::failure(
                 "invalid character class range",
                 &self.input[start..self.position],
-                self.work,
             ));
         };
         Ok(Some(if negate {
-            runes::complement(ranges, self.work)?
+            runes::complement(ranges)
         } else {
             ranges
         }))
     }
 
     fn perl_class(&mut self) -> Result<Option<Class>> {
-        self.work.step(0)?;
         if self.flags & PERL_X == 0 || self.input.get(self.position) != Some(&b'\\') {
             return Ok(None);
         }
@@ -1158,10 +1065,10 @@ impl Parser<'_, '_> {
         };
         self.position += 2;
         if self.flags & FOLD_CASE != 0 {
-            ranges = runes::folded(ranges, self.work)?;
+            ranges = runes::folded(ranges);
         }
         Ok(Some(if negate {
-            runes::complement(ranges, self.work)?
+            runes::complement(ranges)
         } else {
             ranges
         }))
@@ -1169,16 +1076,12 @@ impl Parser<'_, '_> {
 
     fn class_char(&mut self, start: usize) -> Result<u32> {
         if self.position == self.input.len() {
-            return Err(Error::failure(
-                "missing closing ]",
-                &self.input[start..],
-                self.work,
-            ));
+            return Err(Error::failure("missing closing ]", &self.input[start..]));
         }
         if self.input[self.position] == b'\\' {
             self.escape()
         } else {
-            next_rune(self.input, &mut self.position, self.work)
+            next_rune(self.input, &mut self.position)
         }
     }
 
@@ -1195,7 +1098,6 @@ impl Parser<'_, '_> {
         }
         let mut first = true;
         while first || self.input.get(self.position) != Some(&b']') {
-            self.work.step(1)?;
             if self.input.get(self.position) == Some(&b'-')
                 && self.flags & PERL_X == 0
                 && !first
@@ -1205,12 +1107,11 @@ impl Parser<'_, '_> {
                 return Err(Error::failure(
                     "invalid character class range",
                     &self.input[self.position..self.position + 1 + width],
-                    self.work,
                 ));
             }
             first = false;
             if self.input[self.position..].starts_with(b"[:")
-                && let Some(relative) = self.work.find(&self.input[self.position + 2..], b":]")?
+                && let Some(relative) = find(&self.input[self.position + 2..], b":]")
             {
                 let end = self.position + relative + 4;
                 let name = &self.input[self.position + 2..end - 2];
@@ -1218,29 +1119,25 @@ impl Parser<'_, '_> {
                     return Err(Error::failure(
                         "invalid character class range",
                         &self.input[self.position..end],
-                        self.work,
                     ));
                 };
                 if self.flags & FOLD_CASE != 0 {
-                    class = runes::folded(class, self.work)?;
+                    class = runes::folded(class);
                 }
-                self.work.extend_iter(
-                    &mut ranges,
-                    if negate {
-                        runes::complement(class, self.work)?
-                    } else {
-                        class
-                    },
-                )?;
+                ranges.extend(if negate {
+                    runes::complement(class)
+                } else {
+                    class
+                });
                 self.position = end;
                 continue;
             }
             if let Some(class) = self.unicode_class()? {
-                self.work.extend_iter(&mut ranges, class)?;
+                ranges.extend(class);
                 continue;
             }
             if let Some(class) = self.perl_class()? {
-                self.work.extend_iter(&mut ranges, class)?;
+                ranges.extend(class);
                 continue;
             }
             let range_start = self.position;
@@ -1260,30 +1157,26 @@ impl Parser<'_, '_> {
                 return Err(Error::failure(
                     "invalid character class range",
                     &self.input[range_start..self.position],
-                    self.work,
                 ));
             }
             let class = vec![(lo, hi)];
-            self.work.extend_iter(
-                &mut ranges,
-                if self.flags & FOLD_CASE != 0 {
-                    runes::folded(class, self.work)?
-                } else {
-                    class
-                },
-            )?;
+            ranges.extend(if self.flags & FOLD_CASE != 0 {
+                runes::folded(class)
+            } else {
+                class
+            });
         }
         self.position += 1;
-        let mut class = runes::clean(ranges, self.work)?;
+        let mut class = runes::clean(ranges);
         if negate {
-            class = runes::complement(class, self.work)?;
+            class = runes::complement(class);
         }
         let id = self.alloc(Op::Class);
         self.nodes[id].class = class;
         self.push(id)
     }
 
-    fn decimal(input: &[u8], position: &mut usize, work: Work<'_>) -> Result<Option<i64>> {
+    fn decimal(input: &[u8], position: &mut usize) -> Result<Option<i64>> {
         let start = *position;
         if !input.get(start).is_some_and(u8::is_ascii_digit) {
             return Ok(None);
@@ -1293,7 +1186,6 @@ impl Parser<'_, '_> {
         }
         let mut value = 0i64;
         while let Some(&digit) = input.get(*position).filter(|byte| byte.is_ascii_digit()) {
-            work.step(1)?;
             if value >= 100_000_000 {
                 value = -1;
             } else if value >= 0 {
@@ -1306,7 +1198,7 @@ impl Parser<'_, '_> {
 
     fn repeat_count(&self) -> Result<Option<(i64, i64, usize)>> {
         let mut position = self.position + 1;
-        let Some(mut min) = Self::decimal(self.input, &mut position, self.work)? else {
+        let Some(mut min) = Self::decimal(self.input, &mut position)? else {
             return Ok(None);
         };
         let max = if self.input.get(position) == Some(&b',') {
@@ -1314,7 +1206,7 @@ impl Parser<'_, '_> {
             if self.input.get(position) == Some(&b'}') {
                 -1
             } else {
-                let Some(max) = Self::decimal(self.input, &mut position, self.work)? else {
+                let Some(max) = Self::decimal(self.input, &mut position)? else {
                     return Ok(None);
                 };
                 if max < 0 {
@@ -1351,7 +1243,6 @@ impl Parser<'_, '_> {
                 return Err(Error::failure(
                     "invalid nested repetition operator",
                     &self.input[last..self.position],
-                    self.work,
                 ));
             }
         }
@@ -1359,7 +1250,6 @@ impl Parser<'_, '_> {
             return Err(Error::failure(
                 "missing argument to repetition operator",
                 &self.input[start..self.position],
-                self.work,
             ));
         };
         let id = self.alloc(op);
@@ -1372,7 +1262,6 @@ impl Parser<'_, '_> {
         if op == Op::Repeat && (min >= 2 || max.is_some_and(|max| max >= 2)) {
             let mut pending = vec![(id, 1000)];
             while let Some((id, mut budget)) = pending.pop() {
-                self.work.step(1)?;
                 let node = &self.nodes[id];
                 if node.op == Op::Repeat {
                     if node.max == Some(0) {
@@ -1383,15 +1272,11 @@ impl Parser<'_, '_> {
                         return Err(Error::failure(
                             "invalid repeat count",
                             &self.input[start..self.position],
-                            self.work,
                         ));
                     }
                     budget = budget.checked_div(amount).unwrap_or(budget);
                 }
-                self.work.extend_iter(
-                    &mut pending,
-                    node.children.iter().map(|&child| (child, budget)),
-                )?;
+                pending.extend(node.children.iter().map(|&child| (child, budget)));
             }
         }
         Ok(())
@@ -1400,7 +1285,6 @@ impl Parser<'_, '_> {
     fn run(mut self) -> Result<Tree> {
         let mut last_repeat = None;
         while self.position < self.input.len() {
-            self.work.step(1)?;
             let mut repeat = None;
             match self.input[self.position] {
                 b'(' => {
@@ -1466,7 +1350,6 @@ impl Parser<'_, '_> {
                             return Err(Error::failure(
                                 "invalid repeat count",
                                 &self.input[self.position..end],
-                                self.work,
                             ));
                         }
                         let start = self.position;
@@ -1494,23 +1377,16 @@ impl Parser<'_, '_> {
                                 return Err(Error::failure(
                                     "invalid escape sequence",
                                     &self.input[self.position..self.position + 2],
-                                    self.work,
                                 ));
                             }
                             b'Q' => {
                                 self.position += 2;
-                                let end = self
-                                    .work
-                                    .find(&self.input[self.position..], b"\\E")?
+                                let end = find(&self.input[self.position..], b"\\E")
                                     .map(|i| self.position + i);
                                 let quoted_end = end.unwrap_or(self.input.len());
                                 while self.position < quoted_end {
-                                    self.work.step(1)?;
-                                    let rune = next_rune(
-                                        &self.input[..quoted_end],
-                                        &mut self.position,
-                                        self.work,
-                                    )?;
+                                    let rune =
+                                        next_rune(&self.input[..quoted_end], &mut self.position)?;
                                     self.literal(rune)?;
                                 }
                                 self.position = end.map_or(quoted_end, |end| end + 2);
@@ -1539,7 +1415,7 @@ impl Parser<'_, '_> {
                     }
                 }
                 _ => {
-                    let rune = next_rune(self.input, &mut self.position, self.work)?;
+                    let rune = next_rune(self.input, &mut self.position)?;
                     self.literal(rune)?;
                 }
             }
@@ -1551,7 +1427,7 @@ impl Parser<'_, '_> {
         }
         self.alternate()?;
         if self.stack.len() != 1 {
-            return Err(Error::failure("missing closing )", self.input, self.work));
+            return Err(Error::failure("missing closing )", self.input));
         }
         Ok(Tree {
             nodes: self.nodes,

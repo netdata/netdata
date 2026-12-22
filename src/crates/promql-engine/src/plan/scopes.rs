@@ -387,9 +387,6 @@ mod tests {
                 experimental_functions: true,
                 ..ParserOptions::default()
             },
-            |_| {
-                Err::<std::sync::Arc<dyn crate::frontend::ast::CompiledMatcher>, _>(Vec::<u8>::new())
-            },
         );
         assert!(parsed.errors.is_empty(), "{query}: {:?}", parsed.errors);
         let expression = ParsedExpression {

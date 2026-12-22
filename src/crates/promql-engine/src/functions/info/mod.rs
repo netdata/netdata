@@ -24,6 +24,7 @@ use crate::{
     support::{heap_sort, position_index::PositionIndex},
 };
 use std::io::Write;
+use std::sync::Arc;
 
 pub(crate) mod range;
 
@@ -534,10 +535,9 @@ fn matcher(
     account: &QueryAccounting,
 ) -> Result<Matcher, EvaluationError> {
     let compiled = if kind == MatchType::Regex {
-        Some(
-            Selector::compile_checked(value, Some(account), Some(control))?
-                .map_err(EvaluationError::Regex)?,
-        )
+        Some(Arc::new(
+            Selector::compile(value).map_err(EvaluationError::Regex)?,
+        ))
     } else {
         None
     };

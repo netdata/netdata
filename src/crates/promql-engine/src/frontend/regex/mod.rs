@@ -4,39 +4,8 @@ use std::ops::Range;
 
 use regex_automata::{Input, nfa::thompson::pikevm::PikeVM, util::captures::Captures};
 
-#[cfg(test)]
-use crate::frontend::selector::{Selector, normalization};
-use env::{Control, Interrupted, QueryAccounting, Work, decode_rune};
+use crate::frontend::quote::decode_rune;
 
-#[derive(Debug)]
-pub(super) enum Failure<E> {
-    Error(E),
-    Interrupted(Interrupted),
-}
-impl<E> From<Interrupted> for Failure<E> {
-    fn from(error: Interrupted) -> Self {
-        Self::Interrupted(error)
-    }
-}
-pub(super) fn separate<T, E>(result: Result<T, Failure<E>>) -> Result<Result<T, E>, Interrupted> {
-    match result {
-        Ok(value) => Ok(Ok(value)),
-        Err(Failure::Error(error)) => Ok(Err(error)),
-        Err(Failure::Interrupted(error)) => Err(error),
-    }
-}
-pub(super) fn syntax_result<T>(
-    result: Result<T, Failure<syntax::Error>>,
-    work: Work<'_>,
-) -> Result<T, Failure<Vec<u8>>> {
-    match result {
-        Ok(value) => Ok(value),
-        Err(Failure::Error(error)) => Err(Failure::Error(error.bytes_checked(work)?)),
-        Err(Failure::Interrupted(error)) => Err(Failure::Interrupted(error)),
-    }
-}
-
-mod env;
 mod nfa;
 mod program;
 pub(super) mod runes;
@@ -44,7 +13,14 @@ pub(super) mod string;
 pub(super) mod syntax;
 pub(super) mod unicode;
 
-use syntax::Tree;
+pub(super) fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    bytes
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
 
 struct Subject<'a> {
     original: &'a [u8],
@@ -53,20 +29,18 @@ struct Subject<'a> {
 }
 
 impl<'a> Subject<'a> {
-    fn new(original: &'a [u8], work: Work<'_>) -> Result<Self, Interrupted> {
-        work.step(0)?;
-        if work.valid_utf8(original)? {
-            return Ok(Self {
+    fn new(original: &'a [u8]) -> Self {
+        if std::str::from_utf8(original).is_ok() {
+            return Self {
                 original,
                 bytes: None,
                 original_offsets: Vec::new(),
-            });
+            };
         }
         let mut bytes = Vec::new();
         let mut offsets = vec![0];
         let mut position = 0;
         while position < original.len() {
-            work.step(1)?;
             let (rune, width) = decode_rune(&original[position..]);
             let mut buffer = [0; 4];
             let encoded = char::from_u32(rune as u32)
@@ -80,11 +54,11 @@ impl<'a> Subject<'a> {
             position += width;
             offsets.push(position);
         }
-        Ok(Self {
+        Self {
             original,
             bytes: Some(bytes),
             original_offsets: offsets,
-        })
+        }
     }
 
     fn bytes(&self) -> &[u8] {
@@ -99,22 +73,13 @@ impl<'a> Subject<'a> {
         }
     }
 
-    fn normalized_offset(&self, original: usize, work: Work<'_>) -> Result<usize, Interrupted> {
-        work.step(0)?;
+    fn normalized_offset(&self, original: usize) -> usize {
         if self.original_offsets.is_empty() {
-            return Ok(original);
+            original
+        } else {
+            self.original_offsets
+                .partition_point(|&offset| offset < original)
         }
-        let (mut begin, mut end) = (0, self.original_offsets.len());
-        while begin < end {
-            work.step(1)?;
-            let middle = begin + (end - begin) / 2;
-            if self.original_offsets[middle] < original {
-                begin = middle + 1;
-            } else {
-                end = middle;
-            }
-        }
-        Ok(begin)
     }
 }
 
@@ -126,45 +91,27 @@ pub struct GoRegex {
 }
 
 impl GoRegex {
-    fn compile_work(
-        pattern: &[u8],
-        work: Work<'_>,
-        capture_groups: bool,
-    ) -> Result<Self, Failure<Vec<u8>>> {
-        work.step(0)?;
-        let tree = syntax_result(syntax::parse_standard_in(pattern, syntax::PERL, work), work)?;
-        Self::from_tree(tree, work, capture_groups)
+    /// The pattern as Go's `regexp.Compile` takes it. An error is the text of Go's error.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn compile(pattern: &[u8]) -> Result<Self, Vec<u8>> {
+        Self::compile_groups(pattern, true)
     }
-    pub(crate) fn compile_label_replace_checked(
-        pattern: &[u8],
-        account: Option<&QueryAccounting>,
-        control: &Control,
-    ) -> Result<Result<Self, Vec<u8>>, Interrupted> {
-        separate(Self::compile_anchored_work(
-            pattern,
-            Work::new(account, Some(control)),
-            true,
-        ))
+
+    /// The pattern of `label_replace()`: it must match the complete subject, and `.` matches a newline.
+    pub fn compile_label_replace(pattern: &[u8]) -> Result<Self, Vec<u8>> {
+        Self::compile_anchored(pattern, true)
     }
-    pub(super) fn compile_anchored_work(
-        pattern: &[u8],
-        work: Work<'_>,
-        capture_groups: bool,
-    ) -> Result<Self, Failure<Vec<u8>>> {
-        work.step(0)?;
-        let mut anchored = work.copy(b"^(?s:")?;
-        work.extend(&mut anchored, pattern)?;
-        work.extend(&mut anchored, b")$")?;
-        Self::compile_work(&anchored, work, capture_groups)
+
+    pub(super) fn compile_anchored(pattern: &[u8], capture_groups: bool) -> Result<Self, Vec<u8>> {
+        let anchored = [b"^(?s:", pattern, b")$"].concat();
+        Self::compile_groups(&anchored, capture_groups)
     }
-    fn from_tree(
-        mut tree: Tree,
-        work: Work<'_>,
-        capture_groups: bool,
-    ) -> Result<Self, Failure<Vec<u8>>> {
-        let flat = program::Program::compile(&mut tree, work)?;
-        let (program, prefix) = nfa::build(&flat, work, capture_groups)?;
-        work.step(0)?;
+
+    fn compile_groups(pattern: &[u8], capture_groups: bool) -> Result<Self, Vec<u8>> {
+        let mut tree =
+            syntax::parse_standard(pattern, syntax::PERL).map_err(|error| error.bytes())?;
+        let flat = program::Program::compile(&mut tree);
+        let (program, prefix) = nfa::build(&flat, capture_groups)?;
         Ok(Self {
             program,
             prefix,
@@ -172,91 +119,63 @@ impl GoRegex {
         })
     }
 
-    pub(crate) fn captures_checked(
-        &self,
-        original: &[u8],
-        account: Option<&QueryAccounting>,
-        control: &Control,
-    ) -> Result<Option<Vec<Option<Range<usize>>>>, Interrupted> {
-        self.captures_work(original, Work::new(account, Some(control)))
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn names(&self) -> &[Vec<u8>] {
+        &self.names
     }
-    fn captures_work(
-        &self,
-        original: &[u8],
-        work: Work<'_>,
-    ) -> Result<Option<Vec<Option<Range<usize>>>>, Interrupted> {
-        let subject = Subject::new(original, work)?;
-        self.captures_subject(&subject, 0, work)
+
+    /// The byte ranges of the first match and its groups. None: no match.
+    pub fn captures(&self, original: &[u8]) -> Option<Vec<Option<Range<usize>>>> {
+        self.captures_at(&Subject::new(original), 0)
     }
-    pub(super) fn matches_work(
-        &self,
-        original: &[u8],
-        work: Work<'_>,
-    ) -> Result<bool, Interrupted> {
-        let subject = Subject::new(original, work)?;
-        self.search_subject(&subject, 0, false, work, |matched, _| Ok(matched))
+
+    pub(super) fn is_match(&self, original: &[u8]) -> bool {
+        self.search(&Subject::new(original), 0, None)
     }
-    fn captures_subject(
+
+    fn captures_at(
         &self,
         subject: &Subject<'_>,
         start: usize,
-        work: Work<'_>,
-    ) -> Result<Option<Vec<Option<Range<usize>>>>, Interrupted> {
-        self.search_subject(subject, start, true, work, |matched, captures| {
-            if !matched {
-                return Ok(None);
-            }
-            let captures = captures.expect("capture search has storage");
-            Ok(Some(work.collect((0..self.names.len()).map(|index| {
-                captures
-                    .get_group(index)
-                    .map(|span| subject.offset(span.start)..subject.offset(span.end))
-            }))?))
+    ) -> Option<Vec<Option<Range<usize>>>> {
+        let mut captures = self.program.create_captures();
+        self.search(subject, start, Some(&mut captures)).then(|| {
+            (0..self.names.len())
+                .map(|index| {
+                    captures
+                        .get_group(index)
+                        .map(|span| subject.offset(span.start)..subject.offset(span.end))
+                })
+                .collect()
         })
     }
-    fn search_subject<T>(
-        &self,
-        subject: &Subject<'_>,
-        start: usize,
-        capture: bool,
-        work: Work<'_>,
-        finish: impl FnOnce(bool, Option<&Captures>) -> Result<T, Interrupted>,
-    ) -> Result<T, Interrupted> {
-        work.step(0)?;
-        if !work.starts(subject.original, &self.prefix)? {
-            return finish(false, None);
+
+    fn search(&self, subject: &Subject<'_>, start: usize, captures: Option<&mut Captures>) -> bool {
+        if !subject.original.starts_with(&self.prefix) {
+            return false;
         }
-        // Backend cache creation and search are atomic from this interface.
         let mut cache = self.program.create_cache();
-        let mut captures = capture.then(|| self.program.create_captures());
-        work.step(0)?;
         let input = Input::new(subject.bytes())
-            .span(subject.normalized_offset(start, work)?..subject.bytes().len());
-        work.step(0)?;
-        let matched = if let Some(captures) = &mut captures {
+            .span(subject.normalized_offset(start)..subject.bytes().len());
+        if let Some(captures) = captures {
             self.program.search(&mut cache, &input, captures);
             captures.is_match()
         } else {
             self.program
                 .search_slots(&mut cache, &input, &mut [])
                 .is_some()
-        };
-        work.step(0)?;
-        finish(matched, captures.as_ref())
+        }
     }
 
     /// Supplemental Go FindAll qualification; production label replacement uses one anchored match.
     #[cfg(feature = "fixtures")]
     pub fn captures_all(&self, original: &[u8]) -> Vec<Vec<Option<Range<usize>>>> {
-        let subject = Subject::new(original, Work::default()).expect("inert subject");
+        let subject = Subject::new(original);
         let mut result = Vec::new();
         let mut position = 0;
         let mut previous_end = None;
         while position <= original.len() {
-            let Some(captures) = self
-                .captures_subject(&subject, position, Work::default())
-                .expect("inert regex capture")
-            else {
+            let Some(captures) = self.captures_at(&subject, position) else {
                 break;
             };
             let whole = captures[0].as_ref().unwrap();
@@ -281,46 +200,26 @@ impl GoRegex {
         result
     }
 
-    pub(crate) fn expand_checked<E: From<Interrupted>>(
+    /// Go's `Regexp.Expand`. None: the text would be longer than `maximum` bytes.
+    pub fn expand(
         &self,
         template: &[u8],
         original: &[u8],
         captures: &[Option<Range<usize>>],
-        account: Option<&QueryAccounting>,
-        control: &Control,
-        check_length: impl Fn(usize) -> Result<(), E>,
-    ) -> Result<Vec<u8>, E> {
-        self.expand_work(
-            template,
-            original,
-            captures,
-            Work::new(account, Some(control)),
-            check_length,
-        )
-    }
-    fn expand_work<E: From<Interrupted>>(
-        &self,
-        template: &[u8],
-        original: &[u8],
-        captures: &[Option<Range<usize>>],
-        work: Work<'_>,
-        check_length: impl Fn(usize) -> Result<(), E>,
-    ) -> Result<Vec<u8>, E> {
-        work.step(0)?;
+        maximum: usize,
+    ) -> Option<Vec<u8>> {
         let mut output = Vec::new();
-        let append = |output: &mut Vec<u8>, bytes: &[u8]| -> Result<(), E> {
-            check_length(output.len().saturating_add(bytes.len()))?;
-            Ok(work.extend(output, bytes)?)
+        let append = |output: &mut Vec<u8>, bytes: &[u8]| {
+            let fits = bytes.len() <= maximum - output.len();
+            fits.then(|| output.extend_from_slice(bytes))
         };
         let mut position = 0;
-        while let Some(relative) = work.find(&template[position..], b"$")? {
-            work.step(1)?;
+        while let Some(relative) = find(&template[position..], b"$") {
             let dollar = position + relative;
             append(&mut output, &template[position..dollar])?;
             position = dollar + 1;
             if template.get(position) == Some(&b'$') {
-                check_length(output.len().saturating_add(1))?;
-                output.push(b'$');
+                append(&mut output, b"$")?;
                 position += 1;
                 continue;
             }
@@ -328,7 +227,6 @@ impl GoRegex {
             let begin = position + usize::from(brace);
             let mut end = begin;
             while end < template.len() {
-                work.step(1)?;
                 let (rune, width) = decode_rune(&template[end..]);
                 if rune != i32::from(b'_') && !runes::is_letter_or_digit(rune as u32) {
                     break;
@@ -336,15 +234,13 @@ impl GoRegex {
                 end += width;
             }
             if end == begin || brace && template.get(end) != Some(&b'}') {
-                check_length(output.len().saturating_add(1))?;
-                output.push(b'$');
+                append(&mut output, b"$")?;
                 continue;
             }
             let name = &template[begin..end];
             position = end + usize::from(brace);
             let mut number = Some(0usize);
             for &byte in name {
-                work.step(1)?;
                 number = number
                     .filter(|&n| byte.is_ascii_digit() && n < 100_000_000)
                     .map(|n| n * 10 + usize::from(byte - b'0'));
@@ -355,24 +251,19 @@ impl GoRegex {
             let range = if let Some(index) = number {
                 captures.get(index).and_then(|range| range.as_ref())
             } else {
-                let mut found = None;
-                for (candidate, range) in self.names.iter().zip(captures) {
-                    work.step(1)?;
-                    if work.equal(candidate, name)?
-                        && let Some(range) = range.as_ref()
-                    {
-                        found = Some(range);
-                        break;
-                    }
-                }
-                found
+                // Go takes the first group of this name that matched.
+                self.names
+                    .iter()
+                    .zip(captures)
+                    .filter(|(candidate, _)| *candidate == name)
+                    .find_map(|(_, range)| range.as_ref())
             };
             if let Some(range) = range {
                 append(&mut output, &original[range.clone()])?;
             }
         }
         append(&mut output, &template[position..])?;
-        Ok(output)
+        Some(output)
     }
 }
 
@@ -382,88 +273,10 @@ pub use syntax::Error as SyntaxError;
 #[cfg(feature = "fixtures")]
 pub use program::Inspection as ProgramInspection;
 
-/// Inert entry points of the frontend helper and the unit tests; the product compiles, captures and expands
-/// through the controlled `_checked` forms.
-#[cfg(any(test, feature = "fixtures"))]
-fn inert<T, E>(result: Result<T, Failure<E>>) -> Result<T, E> {
-    separate(result).expect("inert regex work")
-}
-
-#[cfg(any(test, feature = "fixtures"))]
-impl GoRegex {
-    pub fn compile(pattern: &[u8]) -> Result<Self, Vec<u8>> {
-        Self::compile_in(pattern, None)
-    }
-
-    pub(crate) fn compile_in(
-        pattern: &[u8],
-        account: Option<&QueryAccounting>,
-    ) -> Result<Self, Vec<u8>> {
-        inert(Self::compile_work(pattern, Work::new(account, None), true))
-    }
-    pub fn compile_label_replace(pattern: &[u8]) -> Result<Self, Vec<u8>> {
-        Self::compile_label_replace_in(pattern, None)
-    }
-    pub(crate) fn compile_label_replace_in(
-        pattern: &[u8],
-        account: Option<&QueryAccounting>,
-    ) -> Result<Self, Vec<u8>> {
-        inert(Self::compile_anchored_work(
-            pattern,
-            Work::new(account, None),
-            true,
-        ))
-    }
-    pub fn names(&self) -> &[Vec<u8>] {
-        &self.names
-    }
-
-    pub fn captures(&self, original: &[u8]) -> Option<Vec<Option<Range<usize>>>> {
-        self.captures_in(original, None)
-    }
-
-    pub(crate) fn captures_in(
-        &self,
-        original: &[u8],
-        account: Option<&QueryAccounting>,
-    ) -> Option<Vec<Option<Range<usize>>>> {
-        self.captures_work(original, Work::new(account, None))
-            .expect("inert regex capture")
-    }
-    #[cfg(feature = "fixtures")]
-    pub fn expand(
-        &self,
-        template: &[u8],
-        original: &[u8],
-        captures: &[Option<Range<usize>>],
-    ) -> Vec<u8> {
-        self.expand_in(template, original, captures, None)
-    }
-
-    pub(crate) fn expand_in(
-        &self,
-        template: &[u8],
-        original: &[u8],
-        captures: &[Option<Range<usize>>],
-        account: Option<&QueryAccounting>,
-    ) -> Vec<u8> {
-        self.expand_work(
-            template,
-            original,
-            captures,
-            Work::new(account, None),
-            |_| Ok::<(), Interrupted>(()),
-        )
-        .expect("inert regex expansion")
-    }
-}
-
 #[cfg(feature = "fixtures")]
 pub fn inspect_program(pattern: &[u8]) -> Result<ProgramInspection, Vec<u8>> {
     let mut tree = syntax::parse_standard(pattern, syntax::PERL).map_err(|error| error.bytes())?;
-    Ok(program::Program::compile(&mut tree, Work::default())
-        .expect("inert program inspection")
-        .inspect())
+    Ok(program::Program::compile(&mut tree).inspect())
 }
 
 #[cfg(feature = "fixtures")]
@@ -478,227 +291,27 @@ pub fn inspect_syntax(
     flags: u16,
     standard: bool,
 ) -> Result<SyntaxInspection, SyntaxError> {
-    if standard {
+    let tree = if standard {
         syntax::parse_standard(pattern, flags)
     } else {
         syntax::parse(pattern, flags)
-    }
-    .map(|tree| SyntaxInspection {
-        canonical: string::canonical(&tree, Work::default()).expect("inert canonicalization"),
-        names: tree.names.into_iter().collect(),
+    }?;
+    Ok(SyntaxInspection {
+        canonical: string::canonical(&tree),
+        names: tree.names,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{GoRegex, Selector};
-    use crate::base::accounting::EngineAccounting;
+    use super::GoRegex;
+    use crate::frontend::selector::Selector;
 
     #[test]
-    fn cancellation_interrupts_capture_backend_construction() {
-        use super::{Failure, Work, nfa, program, syntax};
-        use crate::{
-            storage::{Control, Interrupted},
-            testing::test_storage::interrupt_after_work,
-        };
-        let mut tree =
-            syntax::parse_standard_in(b"(?P<x>([a-c]+|d?))*", syntax::PERL, Work::default())
-                .unwrap();
-        let flat = program::Program::compile(&mut tree, Work::default()).unwrap();
-        for capture_groups in [false, true] {
-            let engine = EngineAccounting::default();
-            let complete = engine.query();
-            let work = Work::new(Some(&complete), None);
-            let built = nfa::build(&flat, work, capture_groups).unwrap();
-            // Each final patch-loop instruction charges one unit after the builder has allocated.
-            let limit = complete.snapshot().work - (flat.instructions.len() / 2) as u64;
-            drop(built);
-            drop(complete);
-
-            let account = engine.query();
-            let control = Control::default();
-            let result = interrupt_after_work(&account, &control, limit, || {
-                let work = Work::new(Some(&account), Some(&control));
-                nfa::build(&flat, work, capture_groups)
-            });
-            assert!(matches!(
-                result,
-                Err(Failure::Interrupted(Interrupted::Cancelled))
-            ));
-            let observed = account.snapshot();
-            assert_eq!(observed.work, limit);
-        }
-    }
-
-    #[test]
-    fn cancellation_interrupts_every_regex_compile_stage() {
-        use super::{Failure, Work, nfa, program, runes, string, syntax};
-        use crate::{
-            storage::{Control, Interrupted},
-            testing::test_storage::interrupt_during,
-        };
-        let input = vec![b'a'; 400_000];
-        for stage in ["literal", "syntax", "canonical", "program", "nfa", "class"] {
-            let tree =
-                syntax::parse_in(&input, syntax::PERL | syntax::LITERAL, Work::default()).unwrap();
-            let flat = if stage == "nfa" {
-                let mut tree = syntax::parse_in(
-                    &input[..40_000],
-                    syntax::PERL | syntax::LITERAL,
-                    Work::default(),
-                )
-                .unwrap();
-                Some(program::Program::compile(&mut tree, Work::default()).unwrap())
-            } else {
-                None
-            };
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let work = Work::new(Some(&account), Some(&control));
-            let result = interrupt_during(&account, &control, || -> Result<(), Interrupted> {
-                match stage {
-                    "literal" => {
-                        super::Selector::compile_checked(
-                            &b"a|".repeat(200_000),
-                            Some(&account),
-                            Some(&control),
-                        )?
-                        .unwrap();
-                    }
-                    "syntax" => match syntax::parse_in(&input, syntax::PERL, work) {
-                        Err(Failure::Interrupted(error)) => return Err(error),
-                        other => {
-                            other.unwrap();
-                        }
-                    },
-                    "canonical" => {
-                        string::canonical(&tree, work)?;
-                    }
-                    "program" => {
-                        let mut tree = tree;
-                        program::Program::compile(&mut tree, work)?;
-                    }
-                    "nfa" => match nfa::build(flat.as_ref().unwrap(), work, true) {
-                        Err(Failure::Interrupted(error)) => return Err(error),
-                        other => {
-                            other.unwrap();
-                        }
-                    },
-                    "class" => {
-                        let ranges = Vec::from_iter((0..40_000).rev().map(|rune| (rune, rune)));
-                        runes::clean(ranges, work)?;
-                    }
-                    _ => unreachable!(),
-                }
-                Ok(())
-            });
-            assert_eq!(result, Err(Interrupted::Cancelled), "{stage}");
-        }
-    }
-
-    #[test]
-    fn owned_subject_capture_and_replacement_walks_return_cancellation() {
-        use super::Work;
-        use crate::{
-            storage::{Control, Interrupted},
-            testing::test_storage::interrupt_during,
-        };
-        let original = vec![b'a'; 400_000];
-        let regex = GoRegex::compile(b"(.*)").unwrap();
-        let captures = regex.captures(&original).unwrap();
-        let many = GoRegex::compile(&b"()".repeat(9_000)).unwrap();
-        let unrestricted = |_| Ok::<(), Interrupted>(());
-        for stage in [
-            "subject-valid",
-            "subject-invalid",
-            "boolean-valid",
-            "boolean-invalid",
-            "capture-export",
-            "replacement-copy",
-            "replacement-name",
-            "replacement-scan",
-            "normalize",
-        ] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let work = Work::new(Some(&account), Some(&control));
-            let result = interrupt_during(&account, &control, || -> Result<(), Interrupted> {
-                match stage {
-                    "subject-valid" => {
-                        regex.captures_work(&original, work)?;
-                    }
-                    "subject-invalid" => {
-                        regex.captures_work(&vec![0xff; 400_000], work)?;
-                    }
-                    "boolean-valid" => {
-                        regex.matches_work(&original, work)?;
-                    }
-                    "boolean-invalid" => {
-                        regex.matches_work(&vec![0xff; 400_000], work)?;
-                    }
-                    "capture-export" => {
-                        many.captures_work(b"", work)?;
-                    }
-                    "replacement-copy" => {
-                        regex.expand_work(b"$1", &original, &captures, work, unrestricted)?;
-                    }
-                    "replacement-name" => {
-                        let template = [b"$".as_slice(), &original].concat();
-                        regex.expand_work(&template, &original, &captures, work, unrestricted)?;
-                    }
-                    "replacement-scan" => {
-                        regex.expand_work(&original, &original, &captures, work, unrestricted)?;
-                    }
-                    "normalize" => {
-                        super::normalization::normalized_lower(
-                            &"\u{fb03}A\u{301}".repeat(80_000).into_bytes(),
-                            work,
-                        )?;
-                    }
-                    _ => unreachable!(),
-                }
-                Ok(())
-            });
-            assert_eq!(result, Err(Interrupted::Cancelled), "{stage}");
-        }
-    }
-
-    #[test]
-    fn checked_regex_shortcuts_preserve_deadline_errors() {
-        use super::Work;
-        use crate::storage::{Control, Interrupted};
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control {
-            deadline: Some(std::time::Instant::now()),
-            ..Control::default()
-        };
-        let work = Work::new(Some(&account), Some(&control));
-        assert!(matches!(
-            Selector::compile_checked(b"", Some(&account), Some(&control)),
-            Err(Interrupted::Deadline)
-        ));
-        let regex = GoRegex::compile(b"a").unwrap();
-        assert_eq!(regex.captures_work(b"", work), Err(Interrupted::Deadline));
-        assert_eq!(regex.matches_work(b"", work), Err(Interrupted::Deadline));
-        assert_eq!(
-            regex.expand_work(b"", b"", &[], work, |_| Ok::<(), Interrupted>(())),
-            Err(Interrupted::Deadline)
-        );
-        assert_eq!(
-            super::normalization::normalized_lower(b"", work),
-            Err(Interrupted::Deadline)
-        );
-    }
-
-    #[test]
-    fn checked_expansion_bounds_literal_and_capture_fragments() {
+    fn expansion_stops_at_the_length_limit() {
         let regex = GoRegex::compile_label_replace(b"(?P<x>ab)").unwrap();
         let original = b"ab";
         let captures = regex.captures(original).unwrap();
-        let control = crate::storage::Control::default();
         for (template, expected) in [
             (b"ab".as_slice(), b"ab".as_slice()),
             (b"z$$", b"z$"),
@@ -706,42 +319,23 @@ mod tests {
             (b"${x}$1", b"abab"),
             (b"$1-tail", b"ab-tail"),
         ] {
-            let expand = |maximum| {
-                regex.expand_checked(template, original, &captures, None, &control, |length| {
-                    if length > maximum {
-                        Err(crate::storage::StorageError::Invalid("expansion bound"))
-                    } else {
-                        Ok(())
-                    }
-                })
-            };
-            assert_eq!(&*expand(expected.len()).unwrap(), expected);
-            assert!(matches!(
-                expand(expected.len() - 1),
-                Err(crate::storage::StorageError::Invalid("expansion bound"))
-            ));
+            let expand = |maximum| regex.expand(template, original, &captures, maximum);
+            assert_eq!(expand(expected.len()).as_deref(), Some(expected));
+            assert_eq!(expand(expected.len() - 1), None);
         }
     }
 
     #[test]
-    fn searches_count_into_the_account_they_are_given() {
-        let engine = EngineAccounting::default();
-        let compiled = engine.query();
-        let regex =
-            GoRegex::compile_label_replace_in(b"(?P<x>a[^0-9]+c)", Some(&compiled)).unwrap();
-        let retained = compiled.snapshot();
-        let account = engine.query();
+    fn malformed_bytes_match_as_one_rune_and_keep_their_offsets() {
+        let regex = GoRegex::compile_label_replace(b"(?P<x>a[^0-9]+c)").unwrap();
         let original = b"a\xffbc";
-        let captures = regex.captures_in(original, Some(&account)).unwrap();
-        assert_eq!(&*captures, &[Some(0..4), Some(0..4)]);
-        let expanded = regex.expand_in(b"$x$1", original, &captures, Some(&account));
-        assert_eq!(&*expanded, b"a\xffbca\xffbc");
-        assert!(regex.captures_in(b"a\xff9c", Some(&account)).is_none());
-        assert_eq!(compiled.snapshot(), retained);
-        drop(regex);
-        drop(compiled);
-        drop(account);
-        assert_eq!(&*expanded, b"a\xffbca\xffbc");
+        let captures = regex.captures(original).unwrap();
+        assert_eq!(captures, [Some(0..4), Some(0..4)]);
+        let expanded = regex.expand(b"$x$1", original, &captures, usize::MAX);
+        assert_eq!(expanded.as_deref(), Some(b"a\xffbca\xffbc".as_slice()));
+        assert!(regex.captures(b"a\xff9c").is_none());
+        let literal = GoRegex::compile_label_replace(b"abc").unwrap();
+        assert!(literal.captures(b"\xffbc").is_none());
     }
 
     #[test]
@@ -759,6 +353,6 @@ mod tests {
         groups.push(b'a');
         groups.extend(std::iter::repeat_n(b')', 1500));
         let selector = Selector::compile(&groups).unwrap();
-        assert_eq!(selector.matches(b"a", None, None), Ok(true));
+        assert!(selector.matches(b"a"));
     }
 }

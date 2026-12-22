@@ -4,7 +4,6 @@ use crate::{
     frontend::{
         ast::{Expr, Matcher, ParsedExpression},
         parser,
-        selector::Selector as Regex,
     },
     storage::{LabelRef, matches_checked, validate_labels_checked},
 };
@@ -39,7 +38,7 @@ export! {
         let value = (|| -> Result<Selector, CompileError> {
             control.check().map_err(CompileError::Interrupted)?;
             let parsed = parser::parse_metric_selector_in(source, engine.options.parser,
-                |pattern| Regex::compile_checked(pattern, Some(&account), Some(&control)), Some(&account), Some(&control))
+                Some(&account), Some(&control))
                 .map_err(CompileError::Interrupted)?;
             if !parsed.errors.is_empty() { return Err(CompileError::Parse(parsed.errors)); }
             let mut owned = Vec::with_capacity(source.len());

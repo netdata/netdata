@@ -124,19 +124,15 @@ impl<'a> LabelOperation<'a> {
             let pattern = string(4)?;
             control.check()?;
             account.work(pattern.len() as u64);
-            let compiled = GoRegex::compile_label_replace_checked(pattern, Some(account), control)?;
-            control.check()?;
-            let regex = match compiled {
-                Ok(regex) => regex,
-                Err(_) => {
-                    return Err(runtime_error(
-                        b"invalid regular expression in label_replace(): ",
-                        pattern,
-                        account,
-                        control,
-                    )?);
-                }
+            let Ok(regex) = GoRegex::compile_label_replace(pattern) else {
+                return Err(runtime_error(
+                    b"invalid regular expression in label_replace(): ",
+                    pattern,
+                    account,
+                    control,
+                )?);
             };
+            control.check()?;
             if !valid_name(destination, account, control)? {
                 return Err(runtime_error(
                     b"invalid destination label name in label_replace(): ",
@@ -207,20 +203,16 @@ impl<'a> LabelOperation<'a> {
                 // also when an empty name was written by `histogram_quantiles`.
                 let original = if source.is_empty() { &[][..] } else { original };
                 account.work(original.len() as u64);
-                let captures = regex.captures_checked(original, Some(account), control)?;
+                let captures = regex.captures(original);
                 control.check()?;
                 let Some(captures) = captures else {
                     return Ok(false);
                 };
                 account.work(replacement.len() as u64);
-                let value = regex.expand_checked(
-                    replacement,
-                    original,
-                    &captures,
-                    Some(account),
-                    control,
-                    |length| crate::model::label_encoding::field_length(length, control, account),
-                )?;
+                let maximum = crate::model::label_encoding::FIELD_BOUNDARY - 1;
+                let Some(value) = regex.expand(replacement, original, &captures, maximum) else {
+                    return Err(crate::model::label_encoding::too_long(control, account)?);
+                };
                 control.check()?;
                 (*destination, value)
             }

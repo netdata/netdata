@@ -10,13 +10,14 @@ use std::sync::Arc;
 use super::{
     Span,
     ast::{
-        Arena, Cardinality, CompiledMatcher, Expr, MatchType, Matcher, NodeId, ParseError,
-        ParserOptions, SelectorModifiers, VectorMatching, VectorSelector,
+        Arena, Cardinality, Expr, MatchType, Matcher, NodeId, ParseError, ParserOptions,
+        SelectorModifiers, VectorMatching, VectorSelector,
     },
     bytes::Bytes,
     functions::function,
     lexer::{Item, Lexer},
     literal, number, quote,
+    selector::Selector,
     token::{TokenKind, TokenKind::*},
     work::Work,
 };
@@ -87,22 +88,17 @@ pub struct ParseOutput {
     pub errors: Vec<ParseError>,
 }
 
-pub(crate) fn parse_in<C, E>(
+pub(crate) fn parse_in(
     input: &[u8],
     options: ParserOptions,
-    compile: C,
     accounting: Option<&QueryAccounting>,
     control: Option<&Control>,
-) -> Result<ParseOutput, Interrupted>
-where
-    C: FnMut(&[u8]) -> Result<Result<Arc<dyn CompiledMatcher>, E>, Interrupted>,
-    E: Into<Vec<u8>>,
-{
+) -> Result<ParseOutput, Interrupted> {
     let work = Work {
         account: accounting,
         control,
     };
-    let mut output = parse_mode_in(input, options, compile, work, false)?;
+    let mut output = parse_mode_in(input, options, work, false)?;
     if let Some(root) = output.root {
         super::validate::validate_in(input, &mut output.arena, root, &mut output.errors, work)?;
     }
@@ -110,33 +106,23 @@ where
 }
 
 /// Discovery accepts selector syntax before the API's separate empty-matcher guard.
-pub(crate) fn parse_metric_selector_in<C, E>(
+pub(crate) fn parse_metric_selector_in(
     input: &[u8],
     options: ParserOptions,
-    compile: C,
     account: Option<&QueryAccounting>,
     control: Option<&Control>,
-) -> Result<ParseOutput, Interrupted>
-where
-    C: FnMut(&[u8]) -> Result<Result<Arc<dyn CompiledMatcher>, E>, Interrupted>,
-    E: Into<Vec<u8>>,
-{
+) -> Result<ParseOutput, Interrupted> {
     let work = Work { account, control };
-    parse_mode_in(input, options, compile, work, true)
+    parse_mode_in(input, options, work, true)
 }
 
 /// Regex compilation happens at grammar reductions, before ordered type validation.
-fn parse_mode_in<C, E>(
+fn parse_mode_in(
     input: &[u8],
     options: ParserOptions,
-    compile: C,
     work: Work<'_>,
     selector_only: bool,
-) -> Result<ParseOutput, Interrupted>
-where
-    C: FnMut(&[u8]) -> Result<Result<Arc<dyn CompiledMatcher>, E>, Interrupted>,
-    E: Into<Vec<u8>>,
-{
+) -> Result<ParseOutput, Interrupted> {
     let parser = Parser {
         input,
         work,
@@ -149,7 +135,6 @@ where
         arena: Arena::default(),
         errors: Vec::new(),
         options,
-        compile,
     };
     if selector_only {
         parser.run_selector()
@@ -158,7 +143,7 @@ where
     }
 }
 
-struct Parser<'a, 'w, C> {
+struct Parser<'a, 'w> {
     work: Work<'w>,
     input: &'a [u8],
     lexer: Lexer<'a, 'w>,
@@ -174,14 +159,9 @@ struct Parser<'a, 'w, C> {
     arena: Arena,
     errors: Vec<ParseError>,
     options: ParserOptions,
-    compile: C,
 }
 
-impl<'a, 'w, C, E> Parser<'a, 'w, C>
-where
-    C: FnMut(&[u8]) -> Result<Result<Arc<dyn CompiledMatcher>, E>, Interrupted>,
-    E: Into<Vec<u8>>,
-{
+impl<'a, 'w> Parser<'a, 'w> {
     fn run_selector(mut self) -> Result<ParseOutput, Interrupted> {
         let item = self.peek()?;
         let root = if item.kind == LEFT_BRACE {
@@ -630,15 +610,15 @@ where
         };
         let value = self.unquote(&item)?;
         let compiled = if matches!(kind, MatchType::Regex | MatchType::NotRegex) {
-            match (self.compile)(&value)? {
-                Ok(compiled) => Some(compiled),
+            match Selector::compile(&value) {
+                Ok(compiled) => Some(Arc::new(compiled)),
                 Err(error) => {
                     self.errors.push(ParseError {
                         span: Span {
                             start: label.span.start,
                             end: item.span.end,
                         },
-                        message: error.into(),
+                        message: error,
                     });
                     return Ok(None);
                 }
@@ -1775,15 +1755,12 @@ mod tests {
     use super::*;
     use crate::testing::helper_api::parse;
     use crate::{
-        base::accounting::EngineAccounting,
-        frontend::{ast::ValueType, selector::Selector},
+        base::accounting::EngineAccounting, frontend::ast::ValueType,
         testing::test_storage::interrupt_during,
     };
 
     fn expression(query: &str) -> ParseOutput {
-        let output = parse(query.as_bytes(), ParserOptions::default(), |pattern| {
-            Selector::compile(pattern)
-        });
+        let output = parse(query.as_bytes(), ParserOptions::default());
         assert!(output.errors.is_empty(), "{query}: {:?}", output.errors);
         output
     }
@@ -1802,23 +1779,6 @@ mod tests {
     }
 
     #[test]
-    fn regex_compile_interruption_stays_out_of_parse_diagnostics() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let output = parse_in(
-            b"{x=~\"a\"}",
-            ParserOptions::default(),
-            |_| -> Result<Result<Arc<dyn CompiledMatcher>, Vec<u8>>, Interrupted> {
-                Err(Interrupted::Cancelled)
-            },
-            Some(&account),
-            Some(&control),
-        );
-        assert!(matches!(output, Err(Interrupted::Cancelled)));
-    }
-
-    #[test]
     fn deep_parse_counts_its_work() {
         let depth = 4096;
         let input = ["(".repeat(depth), "m".into(), ")".repeat(depth)].concat();
@@ -1828,9 +1788,6 @@ mod tests {
         let output = parse_in(
             input.as_bytes(),
             ParserOptions::default(),
-            |_| -> Result<Result<Arc<dyn CompiledMatcher>, Vec<u8>>, Interrupted> {
-                panic!("unexpected matcher")
-            },
             Some(&account),
             Some(&control),
         )
@@ -2216,9 +2173,7 @@ mod tests {
             ),
         ];
         for (query, expected) in cases {
-            let output = parse(query.as_bytes(), ParserOptions::default(), |pattern| {
-                Selector::compile(pattern)
-            });
+            let output = parse(query.as_bytes(), ParserOptions::default());
             let errors: Vec<_> = output
                 .errors
                 .iter()
@@ -2245,9 +2200,6 @@ mod tests {
                 parse_in(
                     &input,
                     ParserOptions::default(),
-                    |_| -> Result<Result<Arc<dyn CompiledMatcher>, Vec<u8>>, Interrupted> {
-                        panic!("unexpected matcher")
-                    },
                     Some(&account),
                     Some(&control),
                 )
@@ -2266,9 +2218,6 @@ mod tests {
         let output = parse_in(
             &input,
             ParserOptions::default(),
-            |_| -> Result<Result<Arc<dyn CompiledMatcher>, Vec<u8>>, Interrupted> {
-                panic!("unexpected matcher")
-            },
             Some(&account),
             Some(&control),
         )

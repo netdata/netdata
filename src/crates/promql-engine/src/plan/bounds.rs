@@ -391,10 +391,7 @@ pub(crate) fn find(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        base::accounting::EngineAccounting,
-        frontend::{ast::ParserOptions, selector::Selector},
-    };
+    use crate::{base::accounting::EngineAccounting, frontend::ast::ParserOptions};
 
     #[test]
     fn native_resolution_uses_all_selector_roles_and_the_last_evaluated_time() {
@@ -435,7 +432,6 @@ mod tests {
                     extended_range_selectors: true,
                     ..ParserOptions::default()
                 },
-                Selector::compile,
             );
             assert!(parsed.errors.is_empty(), "{query}: {:?}", parsed.errors);
             let expression = ParsedExpression {
@@ -510,7 +506,6 @@ mod tests {
                     experimental_functions: true,
                     ..ParserOptions::default()
                 },
-                Selector::compile,
             );
             assert!(parsed.errors.is_empty(), "{query}: {:?}", parsed.errors);
             let expression = ParsedExpression {
@@ -586,11 +581,8 @@ mod tests {
             ),
             ("m + scalar(anchor offset 1ms)", 500, 5007),
         ] {
-            let parsed = crate::testing::helper_api::parse(
-                query.as_bytes(),
-                ParserOptions::default(),
-                Selector::compile,
-            );
+            let parsed =
+                crate::testing::helper_api::parse(query.as_bytes(), ParserOptions::default());
             assert!(parsed.errors.is_empty(), "{query}: {:?}", parsed.errors);
             let expression = ParsedExpression {
                 source: query.as_bytes().to_vec(),

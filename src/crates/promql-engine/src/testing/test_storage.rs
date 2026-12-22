@@ -30,7 +30,6 @@ pub(crate) mod group_preparation {
         frontend::{
             ast::{ParsedExpression, ParserOptions},
             parser,
-            selector::Selector,
         },
         model::label_hash,
         model::result::OwnedLabels,
@@ -85,7 +84,6 @@ pub(crate) mod group_preparation {
                 experimental_functions: true,
                 ..ParserOptions::default()
             },
-            |pattern| Selector::compile_checked(pattern, Some(account), Some(control)),
             Some(account),
             Some(control),
         )

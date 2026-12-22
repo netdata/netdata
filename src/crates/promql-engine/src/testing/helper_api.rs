@@ -3,7 +3,6 @@
 //! vocabulary the helpers print. Nothing here is part of the product; the Agent build does not compile it.
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 
 use crate::{
     base::accounting::EngineAccounting,
@@ -13,9 +12,8 @@ use crate::{
     },
     frontend::{
         Span,
-        ast::{CompiledMatcher, ParserOptions},
+        ast::ParserOptions,
         parser::{ParseOutput, parse_in},
-        selector::Selector,
         token::TokenKind,
     },
     histogram::{
@@ -506,18 +504,8 @@ impl CompiledQuery {
 
 // Frontend entry points of the frontend helper.
 
-pub fn parse<C, E>(input: &[u8], options: ParserOptions, mut compile: C) -> ParseOutput
-where
-    C: FnMut(&[u8]) -> Result<Arc<dyn CompiledMatcher>, E>,
-    E: Into<Vec<u8>>,
-{
-    parse_in(input, options, |pattern| Ok(compile(pattern)), None, None).expect("inert parser")
-}
-
-impl Selector {
-    pub fn compile(pattern: &[u8]) -> Result<Arc<dyn CompiledMatcher>, Vec<u8>> {
-        Self::compile_checked(pattern, None, None).expect("inert selector compile")
-    }
+pub fn parse(input: &[u8], options: ParserOptions) -> ParseOutput {
+    parse_in(input, options, None, None).expect("inert parser")
 }
 
 // Numeric entry points of the kernel helper.

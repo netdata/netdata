@@ -7,9 +7,7 @@ use crate::{
     base::accounting::{EngineAccounting, QueryAccounting, QueryObservations},
     frontend::{
         ast::{Expr, NodeId, ParseError, ParsedExpression, ParserOptions, ValueType},
-        parser,
-        selector::Selector,
-        token as tokens,
+        parser, token as tokens,
     },
     functions::label_functions::{self, LabelOperation},
     functions::range::reduce::RangeFunction,
@@ -191,14 +189,8 @@ impl Engine {
                 options.lookback_ms = EngineOptions::default().lookback_ms;
             }
             options.validate().map_err(CompileError::InvalidOption)?;
-            let output = parser::parse_in(
-                source,
-                options.parser,
-                |pattern| Selector::compile_checked(pattern, Some(account), Some(control)),
-                Some(account),
-                Some(control),
-            )
-            .map_err(CompileError::Interrupted)?;
+            let output = parser::parse_in(source, options.parser, Some(account), Some(control))
+                .map_err(CompileError::Interrupted)?;
             control.check().map_err(CompileError::Interrupted)?;
             if !output.errors.is_empty() {
                 return Err(CompileError::Parse(output.errors));

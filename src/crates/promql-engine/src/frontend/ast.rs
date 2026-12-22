@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Derived from pinned Prometheus promql/parser/ast.go; see NOTICE.
-use super::{Span, functions::Function, token as token_types};
+use super::{Span, functions::Function, selector::Selector, token as token_types};
 use crate::base::accounting::QueryAccounting;
 use std::sync::Arc;
 use token_types::TokenKind;
@@ -54,16 +54,7 @@ pub struct Matcher {
     pub kind: MatchType,
     pub name: Vec<u8>,
     pub value: Vec<u8>,
-    pub compiled: Option<Arc<dyn CompiledMatcher>>,
-}
-
-pub trait CompiledMatcher: std::fmt::Debug + Send + Sync {
-    fn matches(
-        &self,
-        value: &[u8],
-        accounting: Option<&QueryAccounting>,
-        control: Option<&crate::storage::Control>,
-    ) -> Result<bool, crate::storage::Interrupted>;
+    pub compiled: Option<Arc<Selector>>,
 }
 
 impl Matcher {
@@ -77,18 +68,13 @@ impl Matcher {
             account: accounting,
             control,
         };
-        work.step(0)?;
         match self.kind {
             MatchType::Equal => work.equal(&self.value, value),
             MatchType::NotEqual => Ok(!work.equal(&self.value, value)?),
             MatchType::Regex | MatchType::NotRegex => {
+                work.step(value.len())?;
                 let compiled = self.compiled.as_ref().expect("validated regexp matcher");
-                let result = compiled.matches(value, accounting, control)?;
-                Ok(if self.kind == MatchType::NotRegex {
-                    !result
-                } else {
-                    result
-                })
+                Ok(compiled.matches(value) == (self.kind == MatchType::Regex))
             }
         }
     }
@@ -355,40 +341,4 @@ pub struct ParsedExpression {
     pub source: Vec<u8>,
     pub arena: Arena,
     pub root: NodeId,
-}
-
-#[cfg(test)]
-mod matcher_tests {
-    use super::*;
-    use crate::storage::{Cancellation, Control, Interrupted};
-    #[derive(Debug)]
-    struct CancelsItself(Cancellation);
-    impl CompiledMatcher for CancelsItself {
-        fn matches(
-            &self,
-            _: &[u8],
-            _: Option<&QueryAccounting>,
-            control: Option<&Control>,
-        ) -> Result<bool, Interrupted> {
-            self.0.cancel();
-            control.expect("the caller's control").check()?;
-            Ok(false)
-        }
-    }
-    #[test]
-    fn not_regex_interruption_is_not_negated_into_a_match() {
-        let control = Control::default();
-        let compiled: Arc<dyn CompiledMatcher> =
-            Arc::new(CancelsItself(control.cancellation.clone()));
-        let matcher = Matcher {
-            kind: MatchType::NotRegex,
-            name: b"x".to_vec(),
-            value: b"a".to_vec(),
-            compiled: Some(compiled),
-        };
-        assert_eq!(
-            matcher.matches_with(b"value", None, Some(&control)),
-            Err(Interrupted::Cancelled)
-        );
-    }
 }

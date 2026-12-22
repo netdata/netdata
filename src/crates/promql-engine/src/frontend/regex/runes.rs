@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Go-compatible Unicode and character-class operations; see NOTICE.
-use super::Work;
-use super::env::Interrupted;
 use super::unicode::{self, Table};
 
 pub const MAX_RUNE: u32 = 0x10ffff;
@@ -23,12 +21,10 @@ pub fn min_fold(rune: u32) -> u32 {
     result
 }
 
-pub fn clean(mut ranges: Class, work: Work<'_>) -> Result<Class, Interrupted> {
-    work.step(0)?;
-    work.sort(&mut ranges)?;
+pub fn clean(mut ranges: Class) -> Class {
+    ranges.sort_unstable();
     let mut output: Class = Vec::with_capacity(ranges.len());
     for (lo, hi) in ranges {
-        work.step(1)?;
         if let Some(last) = output.last_mut()
             && lo <= last.1.saturating_add(1)
         {
@@ -37,7 +33,7 @@ pub fn clean(mut ranges: Class, work: Work<'_>) -> Result<Class, Interrupted> {
             output.push((lo, hi));
         }
     }
-    Ok(output)
+    output
 }
 
 pub fn contains(ranges: &[(u32, u32)], rune: u32) -> bool {
@@ -45,12 +41,11 @@ pub fn contains(ranges: &[(u32, u32)], rune: u32) -> bool {
     ranges.get(index).is_some_and(|range| range.0 <= rune)
 }
 
-pub fn complement(ranges: Class, work: Work<'_>) -> Result<Class, Interrupted> {
-    let ranges = clean(ranges, work)?;
+pub fn complement(ranges: Class) -> Class {
+    let ranges = clean(ranges);
     let mut result = Vec::with_capacity(ranges.len() + 1);
     let mut next = 0;
     for (lo, hi) in ranges {
-        work.step(1)?;
         if next < lo {
             result.push((next, lo - 1));
         }
@@ -59,42 +54,35 @@ pub fn complement(ranges: Class, work: Work<'_>) -> Result<Class, Interrupted> {
     if next <= MAX_RUNE {
         result.push((next, MAX_RUNE));
     }
-    Ok(result)
+    result
 }
 
-pub fn folded(ranges: Class, work: Work<'_>) -> Result<Class, Interrupted> {
-    let mut result = clean(ranges, work)?;
+pub fn folded(ranges: Class) -> Class {
+    let mut result = clean(ranges);
     let mut added = Vec::new();
     for &(rune, next) in unicode::SIMPLE_FOLD {
-        work.step(1)?;
         if contains(&result, rune) {
             let mut next = next;
             while next != rune {
-                work.step(1)?;
                 added.push((next, next));
                 next = fold(next);
             }
         }
     }
-    work.extend_iter(&mut result, added)?;
-    clean(result, work)
+    result.extend(added);
+    clean(result)
 }
 
-pub fn table(ranges: Table, work: Work<'_>) -> Result<Class, Interrupted> {
-    work.step(0)?;
+pub fn table(ranges: Table) -> Class {
     let mut result = Vec::new();
     for &(lo, hi, stride) in ranges {
-        work.step(1)?;
         if stride == 1 {
             result.push((lo, hi));
         } else {
-            work.extend_iter(
-                &mut result,
-                (lo..=hi).step_by(stride as usize).map(|rune| (rune, rune)),
-            )?;
+            result.extend((lo..=hi).step_by(stride as usize).map(|rune| (rune, rune)));
         }
     }
-    clean(result, work)
+    clean(result)
 }
 
 fn lookup(tables: &[(&str, Table)], name: &[u8]) -> Option<Table> {
@@ -104,10 +92,9 @@ fn lookup(tables: &[(&str, Table)], name: &[u8]) -> Option<Table> {
         .map(|i| tables[i].1)
 }
 
-fn canonical_name(name: &[u8], work: Work<'_>) -> Result<Vec<u8>, Interrupted> {
+fn canonical_name(name: &[u8]) -> Vec<u8> {
     let mut result = Vec::new();
     for &byte in name {
-        work.step(1)?;
         if matches!(byte, b' ' | b'_' | b'-') {
             continue;
         }
@@ -117,36 +104,26 @@ fn canonical_name(name: &[u8], work: Work<'_>) -> Result<Vec<u8>, Interrupted> {
             byte.to_ascii_lowercase()
         });
     }
-    Ok(result)
+    result
 }
 
-pub fn property(
-    name: &[u8],
-    insensitive: bool,
-    standard: bool,
-    work: Work<'_>,
-) -> Result<Option<Class>, Interrupted> {
-    work.step(0)?;
-    let normalized = if standard {
-        Some(canonical_name(name, work)?)
-    } else {
-        None
-    };
+pub fn property(name: &[u8], insensitive: bool, standard: bool) -> Option<Class> {
+    let normalized = standard.then(|| canonical_name(name));
     let mut name = normalized.as_deref().unwrap_or(name);
     if standard {
         match name {
             b"Assigned" => {
                 let Some(ranges) = lookup(unicode::CATEGORIES, b"Cn") else {
-                    return Ok(None);
+                    return None;
                 };
-                return Ok(Some(complement(table(ranges, work)?, work)?));
+                return Some(complement(table(ranges)));
             }
             b"Ascii" => {
-                return Ok(Some(if insensitive {
+                return Some(if insensitive {
                     vec![(0, 0x7f), (0x17f, 0x17f), (0x212a, 0x212a)]
                 } else {
                     vec![(0, 0x7f)]
-                }));
+                });
             }
             b"Lc" => name = b"LC",
             _ => {
@@ -155,8 +132,7 @@ pub fn property(
                 {
                     let mut category = None;
                     for &(alias, value) in unicode::CATEGORY_ALIASES {
-                        work.step(1)?;
-                        if work.equal(&canonical_name(alias.as_bytes(), work)?, name)? {
+                        if canonical_name(alias.as_bytes()) == name {
                             category = Some(value);
                             break;
                         }
@@ -165,8 +141,7 @@ pub fn property(
                         name = value.as_bytes();
                     } else {
                         for &(script, _) in unicode::SCRIPTS {
-                            work.step(1)?;
-                            if work.equal(&canonical_name(script.as_bytes(), work)?, name)? {
+                            if canonical_name(script.as_bytes()) == name {
                                 name = script.as_bytes();
                                 break;
                             }
@@ -177,21 +152,21 @@ pub fn property(
         }
     }
     if name == b"Any" {
-        return Ok(Some(vec![(0, MAX_RUNE)]));
+        return Some(vec![(0, MAX_RUNE)]);
     }
     let (ranges, folds) = if let Some(ranges) = lookup(unicode::CATEGORIES, name) {
         (ranges, lookup(unicode::FOLD_CATEGORIES, name))
     } else {
         let Some(ranges) = lookup(unicode::SCRIPTS, name) else {
-            return Ok(None);
+            return None;
         };
         (ranges, lookup(unicode::FOLD_SCRIPTS, name))
     };
-    let mut result = table(ranges, work)?;
+    let mut result = table(ranges);
     if insensitive && let Some(folds) = folds {
-        work.extend_iter(&mut result, table(folds, work)?)?;
+        result.extend(table(folds));
     }
-    Ok(Some(clean(result, work)?))
+    Some(clean(result))
 }
 
 pub fn perl(name: u8) -> Option<(Class, bool)> {
@@ -228,10 +203,9 @@ pub fn posix(name: &[u8]) -> Option<(Class, bool)> {
     Some((ranges, negate))
 }
 
-pub fn text(runes: &[u32], work: Work<'_>) -> Result<Vec<u8>, Interrupted> {
+pub fn text(runes: &[u32]) -> Vec<u8> {
     let mut result = Vec::new();
     for &rune in runes {
-        work.step(1)?;
         let mut buffer = [0; 4];
         result.extend_from_slice(
             char::from_u32(rune)
@@ -240,7 +214,7 @@ pub fn text(runes: &[u32], work: Work<'_>) -> Result<Vec<u8>, Interrupted> {
                 .as_bytes(),
         );
     }
-    Ok(result)
+    result
 }
 
 pub fn is_letter_or_digit(rune: u32) -> bool {

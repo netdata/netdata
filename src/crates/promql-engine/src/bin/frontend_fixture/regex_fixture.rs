@@ -87,8 +87,7 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, Box<dyn std::error::Error
         if mode == "selector" {
             match Selector::compile(&pattern) {
                 Ok(selector) => {
-                    expected["matches"] =
-                        json!(selector.matches(&subject, None, None).expect("no control"));
+                    expected["matches"] = json!(selector.matches(&subject));
                 }
                 Err(error) => {
                     expected["error"] = json!(bytes(&error));
@@ -135,7 +134,9 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, Box<dyn std::error::Error
                                 .map(|template| captures
                                     .iter()
                                     .map(|captures| bytes(
-                                        &regex.expand(template, &subject, captures)
+                                        &regex
+                                            .expand(template, &subject, captures, usize::MAX)
+                                            .expect("no limit")
                                     ))
                                     .collect::<Vec<_>>())
                                 .collect::<Vec<_>>()
@@ -150,7 +151,11 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, Box<dyn std::error::Error
                                         let whole = captures[0].as_ref().unwrap();
                                         output
                                             .extend_from_slice(&subject[previous_end..whole.start]);
-                                        output.extend(regex.expand(template, &subject, captures));
+                                        output.extend(
+                                            regex
+                                                .expand(template, &subject, captures, usize::MAX)
+                                                .expect("no limit"),
+                                        );
                                         previous_end = whole.end;
                                     }
                                     output.extend_from_slice(&subject[previous_end..]);
