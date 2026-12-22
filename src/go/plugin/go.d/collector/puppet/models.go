@@ -15,7 +15,8 @@ type servicesResponse struct {
 }
 
 type jvmMetrics struct {
-	// Percent of the CPU time of all CPUs, up to 100.
+	// Percent of the CPUs that the JVM can use, up to 100, or -1 when not measured. For garbage collection it is based on
+	// elapsed time, not on CPU time.
 	CPUUsage   float64 `json:"cpu-usage"`
 	GCCPUUsage float64 `json:"gc-cpu-usage"`
 

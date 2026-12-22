@@ -99,8 +99,8 @@ func TestCollector_Collect(t *testing.T) {
 			response: respondJSON(http.StatusOK, distinctValues),
 			want:     distinctValuesSeries,
 		},
-		// Puppet Server sends the whole status with HTTP 503 while any of its services is not running.
-		"service not running": {
+		// Puppet Server sends the whole status with HTTP 503 while it cannot confirm that all its services run.
+		"service status unknown": {
 			response: respondJSON(http.StatusServiceUnavailable, distinctValues),
 			want:     distinctValuesSeries,
 		},
@@ -123,6 +123,18 @@ func TestCollector_Collect(t *testing.T) {
 	}
 }
 
+// Puppet Server reports -1 until its first CPU measurement, and always when the measurement is turned off.
+func TestCollector_CPUNotMeasured(t *testing.T) {
+	c := newTestCollector(t, respondJSON(http.StatusOK, `{"status-service":{"status":{"experimental":{"jvm-metrics":{
+		"cpu-usage":-1,"gc-cpu-usage":-1,"file-descriptors":{"used":9,"max":10}}}}}}`))
+
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.NotContains(t, got, "cpu_usage")
+	assert.NotContains(t, got, "gc_cpu_usage")
+	assert.Equal(t, 9.0, got["fd_used"])
+}
+
 func TestCollector_FailedRequest(t *testing.T) {
 	for name, test := range map[string]struct {
 		response http.HandlerFunc
@@ -135,6 +147,16 @@ func TestCollector_FailedRequest(t *testing.T) {
 		"proxy without a server": {
 			response: respond(http.StatusServiceUnavailable, "<html>Service Unavailable</html>"),
 			wantErr:  "returned HTTP status code: 503",
+		},
+		"gateway without a server, in JSON": {
+			response: respondJSON(http.StatusServiceUnavailable, `{"error":"no upstream"}`),
+			wantErr:  "returned HTTP status code: 503",
+		},
+		// A failed check of the status service itself has a message in place of the status object.
+		"failed status check": {
+			response: respondJSON(http.StatusServiceUnavailable,
+				`{"status-service":{"state":"unknown","status":"Status check timed out after 30 seconds"}}`),
+			wantErr: "returned HTTP status code: 503",
 		},
 		"invalid JSON": {
 			response: respond(http.StatusOK, "invalid"),

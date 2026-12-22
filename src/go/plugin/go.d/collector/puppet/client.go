@@ -28,10 +28,27 @@ func (c *Collector) fetchJVMMetrics(ctx context.Context) (*jvmMetrics, error) {
 	req.URL.RawQuery = "level=debug" // the only level with JVM metrics
 
 	var services servicesResponse
-	if err := web.DoHTTP(c.httpClient).OnNokCode(acceptNotRunning).RequestJSON(req, &services); err != nil {
-		return nil, err
-	}
+	var unavailable bool // the status came with HTTP 503
 
+	err = web.DoHTTP(c.httpClient).
+		OnNokCode(func(resp *http.Response) (bool, error) {
+			unavailable = isUnavailableWithStatus(resp)
+			return unavailable, nil
+		}).
+		RequestJSON(req, &services)
+
+	var jvm *jvmMetrics
+	if err == nil {
+		jvm, err = findJVMMetrics(&services)
+	}
+	if err != nil && unavailable {
+		return nil, fmt.Errorf("%s '%s' returned HTTP status code: %d (%w)",
+			req.Method, req.URL.Redacted(), http.StatusServiceUnavailable, err)
+	}
+	return jvm, err
+}
+
+func findJVMMetrics(services *servicesResponse) (*jvmMetrics, error) {
 	if services.StatusService == nil {
 		return nil, errNoStatusService
 	}
@@ -42,12 +59,12 @@ func (c *Collector) fetchJVMMetrics(ctx context.Context) (*jvmMetrics, error) {
 	return jvm, nil
 }
 
-// acceptNotRunning accepts the HTTP 503 that Puppet Server sends, with the whole status in JSON, while any of its services
-// is not running. The 503 of a reverse proxy, usually an HTML page, stays an error.
-func acceptNotRunning(resp *http.Response) (bool, error) {
+// isUnavailableWithStatus reports whether the response is the HTTP 503 that Puppet Server sends, with the whole status in
+// JSON, while it cannot confirm that all its services run. The 503 of a reverse proxy is usually an HTML page.
+func isUnavailableWithStatus(resp *http.Response) bool {
 	if resp.StatusCode != http.StatusServiceUnavailable {
-		return false, nil
+		return false
 	}
 	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	return err == nil && mediaType == "application/json", nil
+	return err == nil && mediaType == "application/json"
 }
