@@ -128,6 +128,8 @@ STANDARD = [
      ONE_TYPE_AFTER_THE_OTHER, RANGE | {"lookback_ms": 500}),
     ("type-written-below-histogram-count", 'histogram_count(label_replace(h, "__type__", "z", "", ""))',
      ONE_TYPE_AFTER_THE_OTHER, RANGE | {"lookback_ms": 500}),
+    ("filter-above-a-label-function-that-joins-windows", 'label_replace(last_over_time(m[1s]), "a", "z", "", "") > 0',
+     FIRST_SERIES_LATE, RANGE),
 ]
 # The same for the profile upstream-tests.
 UPSTREAM = [

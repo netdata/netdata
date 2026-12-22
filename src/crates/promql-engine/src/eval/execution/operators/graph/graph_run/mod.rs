@@ -1800,10 +1800,13 @@ where
         let (mut owner, mut chain, mut index) = (self, None, self.root);
         loop {
             match owner.states.get(index)? {
-                RuntimeState::Map(state) => match state.labels.as_ref()? {
-                    MapLabels::Forward => {}
-                    labels => return labels.collision_classes().map(|_| (chain, index)),
-                },
+                // A map without classes of its own keeps the rows of its input apart or equal as
+                // they are: a filter over a label call.
+                RuntimeState::Map(state) => {
+                    if state.labels.as_ref()?.collision_classes().is_some() {
+                        return Some((chain, index));
+                    }
+                }
                 RuntimeState::Window(state) => {
                     return state.label_checks.as_ref().map(|_| (chain, index));
                 }
