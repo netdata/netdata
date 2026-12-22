@@ -404,13 +404,13 @@ def check_journal_order(rows, result, codec, root):
 
 def check_rows(rows, result, codec, phase, root):
     """The closed set of cases of the write, read and append phases."""
-    grouped = [row for row in rows if "group_metrics" in row]
-    if len(grouped) != int(phase == "read") or any(
-        row["group_metrics"] != 20 or row["pages"] + row["successors"] != 40 or row["largest_batch"] <= 2
-        or not row["successors"] or row["extents"] != row["decompressions"]
-        or row["extents"] >= row["pages"] or row["errors"] for row in grouped
-    ):
-        raise RuntimeError(f"{codec}/{phase}: multi-metric extent read was not exercised")
+    # Twenty metrics share their extents: the look-ahead of one disk read caches pages for the others. With two metrics
+    # whose second pages collide with a cached page, each second page needs its own disk read after the shared first.
+    peers = [(row["extent_peers"], row["collisions"], row["pages"], row["errors"]) for row in rows if "extent_peers" in row]
+    reads = [row["disk_reads"] for row in rows if "extent_peers" in row]
+    expected_peers = [(20, False, 40, 0), (2, True, 4, 0)] if phase == "read" else []
+    if peers != expected_peers or (reads and (not 1 <= reads[0] <= 4 or reads[1] != 3)):
+        raise RuntimeError(f"{codec}/{phase}: the shared extent read differs: {peers}, disk reads {reads}")
     geometry = [row for row in rows if "storage_geometry" in row]
     prefix_rows = [row for row in rows if "prefix_cost" in row]
     expected_prefix = {(name, repeat) for name in ("cost_native", "cost_legacy", "cost_gauge")
@@ -482,7 +482,7 @@ def check_rows(rows, result, codec, phase, root):
         result
         or len(rows)
         != 36
-        + len(grouped)
+        + len(expected_peers)
         + len(expected_windows)
         + len(expected_anchors)
         + len(expected_overlap)

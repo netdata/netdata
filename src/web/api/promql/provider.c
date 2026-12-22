@@ -442,7 +442,7 @@ static void cursor_read_ahead(void *context, struct rrdeng_read_ahead *ahead) {
             uint32_t i = projection_span(p, &peer->forward);
             if(i < p->span_count) {
                 const RRDENG_READ_TIER_SPAN *span = &p->spans[i];
-                RRDENG_GROUP_RANGE range = {
+                RRDENG_PEER_RANGE range = {
                     .metric = p->metrics[span->tier], .promise = &p->promises[span->tier],
                     .first = span->first, .last = span->last + span->counter_boundary_s,
                 };

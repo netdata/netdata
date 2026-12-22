@@ -104,8 +104,8 @@ Alertmanager remains outside this work.
 The target evaluator uses one operator interface for DBengine samples and computed samples held in RAM.
 Each reader exposes its scan progress and the earliest time its consumer may revisit. DBengine owns page
 residency and I/O for its files. Its existing pinned-window reader supplies forward reads, trimming and
-replay of the retained interval. Its synchronized group reader schedules forward reads across metrics so
-they can share extent expansion. [Series reader contract](../../../crates/promql-engine/tests/promql-conformance/DESIGN.md#the-series-reader) · [DBengine reader interface](../../../database/engine/demand.h)
+replay of the retained interval. When a cursor reads an extent from disk, the query's other open cursors offer the
+pages they need next, so one expansion of the extent serves them all. [Series reader contract](../../../crates/promql-engine/tests/promql-conformance/DESIGN.md#the-series-reader) · [DBengine reader interface](../../../database/engine/demand.h)
 
 ### Native float range queries
 

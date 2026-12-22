@@ -585,11 +585,6 @@ static void release_front(RRDENG_READER *reader) {
     }
 }
 
-static void finish_request(RRDENG_READER *reader) {
-    pdc_release_and_destroy_if_unreferenced(reader->request, false, false);
-    reader->request = NULL;
-}
-
 static void drain_reader(RRDENG_READER *reader, const RRDENG_READ_OPERATION *operation) {
     PDC *pdc = reader->request;
     if(!pdc) return;
@@ -599,7 +594,8 @@ static void drain_reader(RRDENG_READER *reader, const RRDENG_READ_OPERATION *ope
             __atomic_store_n(&pdc->workers_should_stop, true, __ATOMIC_RELEASE);
         jobs = completion_wait_for_a_job_with_timeout(&pdc->page_completion, jobs, 100);
     }
-    finish_request(reader);
+    pdc_release_and_destroy_if_unreferenced(pdc, false, false);
+    reader->request = NULL;
 }
 
 static size_t reader_bytes(bool own_promise) {
@@ -639,7 +635,7 @@ bool rrdeng_reader_open(METRIC *metric, const RRDENG_READ_PROMISE *promise,
     return true;
 }
 
-static RRDENG_DEMAND_STATUS prepare_page(RRDENG_READER *reader, time_t minimum, bool grouped,
+static RRDENG_DEMAND_STATUS prepare_page(RRDENG_READER *reader, time_t minimum,
                        const RRDENG_READ_OPERATION *operation, RRDENG_DEMAND_PAGE *out,
                        RRDENG_READ_ERROR *error) {
     *out = (RRDENG_DEMAND_PAGE){0};
@@ -701,7 +697,7 @@ static RRDENG_DEMAND_STATUS prepare_page(RRDENG_READER *reader, time_t minimum, 
         candidate.page = NULL;
     }
     else {
-        struct page_details *pd = pdc_demand_page(operation, !grouped);
+        struct page_details *pd = pdc_demand_page(operation);
         if(!pd) {
             candidate_release(&candidate);
             error->code = RRDENG_READ_ACCOUNTING;
@@ -775,7 +771,6 @@ static RRDENG_DEMAND_STATUS publish_page(RRDENG_READER *reader, const RRDENG_REA
         error->code = RRDENG_READ_ACCOUNTING; goto failed;
     }
     if(pd) {
-        // The member publishes after its own error and promise checks, even when its peers drained first.
         pin->datafile = pd->datafile.ptr;
         pd->datafile.ptr = NULL;
         pd->status &= ~PDC_PAGE_DATAFILE_ACQUIRED;
@@ -802,12 +797,6 @@ failed:
     return RRDENG_DEMAND_ERROR;
 }
 
-static bool start_disk_request(RRDENG_READER *reader, const RRDENG_READ_OPERATION *operation,
-                               RRDENG_READ_ERROR *error) {
-    reader->request = pdc_create_demand(reader->metric, reader->first, reader->last, reader->pending, operation, error);
-    return reader->request != NULL;
-}
-
 struct rrdeng_read_ahead {
     RRDENG_READER *owner;
     const RRDENG_READ_OPERATION *operation;
@@ -821,20 +810,20 @@ static void release_wants(RRDENG_EXTENT_WANTS *wants) {
 
 static bool dispatch_page(RRDENG_READER *reader, const RRDENG_READ_OPERATION *operation,
                           RRDENG_READ_ERROR *error) {
-    struct page_details *pd = reader->pending;
-    if(pd) {
-        if(!start_disk_request(reader, operation, error)) {
+    if(reader->pending) {
+        reader->request = pdc_create_demand(reader->metric, reader->first, reader->last, reader->pending, operation, error);
+        if(!reader->request) {
             reader->error = *error;
             return false;
         }
         // Demand has already resolved the extent. Only the requested page belongs to this reader.
-        EPDL *list = NULL;
         struct rrdeng_read_ahead ahead = {.owner = reader, .operation = operation};
-        if(pdc_demand_extent_add(&list, reader->request, NULL, NULL)) {
+        EPDL *extent = pdc_demand_extent(reader->request);
+        if(extent) {
             if(operation && operation->read_ahead)
                 operation->read_ahead(operation->context, &ahead);
-            if(!rrdeng_read_operation_poll(operation)) epdl_dispatch_failed(list, RRDENG_READ_CANCELLED);
-            else pdc_demand_extent_submit(list, ahead.wants.count ? &ahead.wants : NULL);
+            if(!rrdeng_read_operation_poll(operation)) epdl_dispatch_failed(extent, RRDENG_READ_CANCELLED);
+            else pdc_demand_extent_submit(extent, ahead.wants.count ? &ahead.wants : NULL);
         }
         drain_reader(reader, operation);
         release_wants(&ahead.wants);
@@ -845,127 +834,10 @@ static bool dispatch_page(RRDENG_READER *reader, const RRDENG_READ_OPERATION *op
 static RRDENG_DEMAND_STATUS acquire_page(RRDENG_READER *reader, time_t minimum,
                        const RRDENG_READ_OPERATION *operation, RRDENG_DEMAND_PAGE *out,
                        RRDENG_READ_ERROR *error) {
-    RRDENG_DEMAND_STATUS status = prepare_page(reader, minimum, false, operation, out, error);
+    RRDENG_DEMAND_STATUS status = prepare_page(reader, minimum, operation, out, error);
     if(status != RRDENG_DEMAND_READY || out->data) return status;
     if(!dispatch_page(reader, operation, error)) return RRDENG_DEMAND_ERROR;
     return publish_page(reader, operation, out, error);
-}
-
-typedef struct {
-    RRDENG_READER *reader;
-    time_t next;
-    RRDENG_DEMAND_STATUS status;
-    bool done, disk;
-} GROUP_MEMBER;
-
-struct rrdeng_read_group {
-    RRDENG_READ_LEASE allocation;
-    RRDENG_EXTENT_WANTS wants;
-    RRDENG_GROUP_WORK work;
-    RRDENG_READ_ERROR error;
-    size_t count, used, at;
-    size_t scan_origin, scanned;
-    time_t horizon;
-    bool collecting;
-    GROUP_MEMBER **order;
-    GROUP_MEMBER *delivered;
-    GROUP_MEMBER members[];
-};
-
-bool rrdeng_read_group_open(const RRDENG_GROUP_RANGE *ranges, size_t count,
-                           const RRDENG_READ_OPERATION *operation, RRDENG_READ_GROUP **out, RRDENG_READ_ERROR *error) {
-    *out = NULL;
-    *error = (RRDENG_READ_ERROR){0};
-    if(!rrdeng_read_operation_poll(operation)) { error->code = RRDENG_READ_CANCELLED; return false; }
-    size_t stride = sizeof(GROUP_MEMBER) + sizeof(GROUP_MEMBER *);
-    if(count > (SIZE_MAX - sizeof(RRDENG_READ_GROUP)) / stride) { error->code = RRDENG_READ_ACCOUNTING; return false; }
-    size_t bytes = sizeof(RRDENG_READ_GROUP) + count * stride;
-    RRDENG_READ_LEASE allocation;
-    if(!rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE, bytes, &allocation)) {
-        error->code = RRDENG_READ_ACCOUNTING;
-        return false;
-    }
-    RRDENG_READ_GROUP *group = callocz(1, bytes);
-    group->allocation = allocation;
-    group->order = (GROUP_MEMBER **)&group->members[count];
-    for(size_t i = 0; i < count; i++) {
-        const RRDENG_GROUP_RANGE *range = &ranges[i];
-        GROUP_MEMBER *member = &group->members[i];
-        if(!rrdeng_reader_open(range->metric, range->promise, range->first, range->last,
-                              operation, &member->reader, error)) {
-            rrdeng_read_group_close(group, operation);
-            return false;
-        }
-        group->count++;
-        member->next = member->reader->first;
-    }
-    *out = group;
-    return true;
-}
-
-static int group_page_order(const void *left, const void *right) {
-    const GROUP_MEMBER *a = *(GROUP_MEMBER *const *)left;
-    const GROUP_MEMBER *b = *(GROUP_MEMBER *const *)right;
-    const struct page_details *pa = a->reader->pending;
-    const struct page_details *pb = b->reader->pending;
-    if(pa->datafile.ptr->tier != pb->datafile.ptr->tier)
-        return pa->datafile.ptr->tier < pb->datafile.ptr->tier ? -1 : 1;
-    if(pa->datafile.ptr->fileno != pb->datafile.ptr->fileno)
-        return pa->datafile.ptr->fileno < pb->datafile.ptr->fileno ? -1 : 1;
-    if(pa->datafile.block != pb->datafile.block) return pa->datafile.block < pb->datafile.block ? -1 : 1;
-    if(pa->datafile.bytes != pb->datafile.bytes) return pa->datafile.bytes < pb->datafile.bytes ? -1 : 1;
-    // Both are elements of the same roster array, in caller order.
-    return (a > b) - (a < b);
-}
-
-static bool group_prepare_member(RRDENG_READ_GROUP *group, GROUP_MEMBER *m, const RRDENG_READ_OPERATION *op,
-                                 time_t *last) {
-    RRDENG_DEMAND_PAGE page;
-    m->status = prepare_page(m->reader, m->next, true, op, &page, &group->error);
-    if(m->status == RRDENG_DEMAND_ERROR) return false;
-    if(m->status == RRDENG_DEMAND_END) { m->done = true; return true; }
-    if(m->status == RRDENG_DEMAND_GAP) m->reader->pending_gap = page;
-    m->disk = m->reader->pending != NULL;
-    *last = m->status == RRDENG_DEMAND_GAP ? page.last : m->reader->front->geometry.last;
-    return true;
-}
-
-// The slowest stream opens a time slice. Other members contribute at most one head
-// in that slice; a sparse or low-resolution member never pulls the others ahead.
-static bool group_prepare_round(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERATION *op, GROUP_MEMBER **ready) {
-    if(!group->collecting) {
-        group->at = group->used = group->scanned = 0;
-        GROUP_MEMBER *first = NULL;
-        for(size_t i = 0; i < group->count; i++) {
-            GROUP_MEMBER *m = &group->members[i];
-            if(!m->done && (!first || m->next < first->next)) first = m;
-        }
-        if(!first) return true;
-        group->scan_origin = (size_t)(first - group->members);
-        group->horizon = first->next;
-        group->collecting = true;
-    }
-    while(group->scanned < group->count) {
-        size_t i = (group->scan_origin + group->scanned++) % group->count;
-        GROUP_MEMBER *m = &group->members[i];
-        if(m->done || m->next > group->horizon) continue;
-        time_t last;
-        if(!group_prepare_member(group, m, op, &last)) return false;
-        if(m->done) {
-            *ready = m;
-            return true;
-        }
-        if(group->scanned == 1) group->horizon = last;
-        if(!m->disk) {
-            // A cache hit needs no shared disk work. Release its pin before selecting the next member.
-            *ready = m;
-            return true;
-        }
-        group->order[group->used++] = m;
-    }
-    group->collecting = false;
-    qsort(group->order, group->used, sizeof(*group->order), group_page_order);
-    return true;
 }
 
 // Keep only future pages chosen by the ordinary reader. An extent's directory alone
@@ -1021,7 +893,7 @@ static void select_successors(RRDENG_EXTENT_WANTS *wants, RRDENG_READER *reader,
     }
 }
 
-bool rrdeng_read_ahead_offer(struct rrdeng_read_ahead *ahead, RRDENG_GROUP_RANGE range,
+bool rrdeng_read_ahead_offer(struct rrdeng_read_ahead *ahead, RRDENG_PEER_RANGE range,
                              const RRDENG_READER *active, time_t through) {
     const struct page_details *head = ahead->owner->pending;
     if(!rrdeng_read_promise_valid(range.promise) || (active && (active->error.code || active->window_end)))
@@ -1047,145 +919,6 @@ bool rrdeng_read_ahead_offer(struct rrdeng_read_ahead *ahead, RRDENG_GROUP_RANGE
     }
     select_successors(&ahead->wants, &probe, minimum, end, head, ahead->operation);
     return ahead->wants.count < MAX_PAGES_PER_EXTENT && rrdeng_read_operation_poll(ahead->operation);
-}
-
-static void group_load_extent(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERATION *op) {
-    GROUP_MEMBER *first = group->order[group->at];
-    struct rrdengine_instance *ctx = reader_context(first->reader);
-    const struct page_details *head = first->reader->pending;
-    EPDL *list = NULL;
-    size_t end = group->at;
-    while(end < group->used) {
-        GROUP_MEMBER *m = group->order[end];
-        struct page_details *pd = m->reader->pending;
-        if(!m->disk || reader_context(m->reader) != ctx || pd->datafile.ptr != head->datafile.ptr ||
-           pd->datafile.block != head->datafile.block || pd->datafile.bytes != head->datafile.bytes)
-            break;
-        if(!rrdeng_read_operation_poll(op)) { group->error.code = RRDENG_READ_CANCELLED; break; }
-        if(!start_disk_request(m->reader, op, &group->error)) break;
-        if(!pdc_demand_extent_add(&list, m->reader->request, op, &group->work)) {
-            finish_request(m->reader);
-            group->error.code = RRDENG_READ_ACCOUNTING;
-            break;
-        }
-        m->disk = false;
-        end++;
-    }
-    if(!list) return;
-    group->wants.count = 0;
-    if(!group->error.code) {
-        for(size_t i = group->at; i < end; i++) {
-            GROUP_MEMBER *m = group->order[i];
-            time_t last = m->reader->front->geometry.last;
-            if(last < m->reader->last)
-                select_successors(&group->wants, m->reader, last + 1, m->reader->last, head, op);
-        }
-        // The time slice controls delivery. A selected metric just beyond it can still share this extent.
-        for(size_t i = 0; i < group->count && group->wants.count < MAX_PAGES_PER_EXTENT; i++) {
-            GROUP_MEMBER *m = &group->members[i];
-            if(m->done || reader_context(m->reader) != ctx) continue;
-            const READER_PAGE *pin = m->reader->front;
-            time_t minimum = m->next;
-            if(pin && pin->geometry.last >= minimum) {
-                if(pin->geometry.last >= m->reader->last) continue;
-                struct rrdengine_datafile *file = m->reader->pending ? m->reader->pending->datafile.ptr : pin->datafile;
-                if(file && (file != head->datafile.ptr || pin->location.block >= head->datafile.block)) continue;
-                minimum = pin->geometry.last + 1;
-            }
-            select_successors(&group->wants, m->reader, minimum, m->reader->last, head, op);
-        }
-    }
-    if(!rrdeng_read_operation_poll(op)) group->error.code = RRDENG_READ_CANCELLED;
-    if(group->error.code) epdl_dispatch_failed(list, group->error.code);
-    else {
-        group->work.extents_submitted++;
-        size_t pages = end - group->at;
-        group->work.pages_submitted += pages;
-        group->work.largest_batch = MAX(group->work.largest_batch, pages);
-        group->work.ahead_selected += group->wants.count;
-        pdc_demand_extent_submit(list, &group->wants);
-    }
-    // Completion of one member does not release the references of its neighbours.
-    bool stopped = false;
-    for(size_t i = group->at; i < end; i++) {
-        PDC *pdc = group->order[i]->reader->request;
-        unsigned jobs = 0;
-        while(!pdc_demand_drained(pdc)) {
-            if(!stopped && !rrdeng_read_operation_poll(op)) {
-                for(size_t j = i; j < end; j++)
-                    __atomic_store_n(&group->order[j]->reader->request->workers_should_stop, true, __ATOMIC_RELEASE);
-                stopped = true;
-            }
-            jobs = completion_wait_for_a_job_with_timeout(&pdc->page_completion, jobs, 100);
-        }
-        finish_request(group->order[i]->reader);
-    }
-}
-
-RRDENG_DEMAND_STATUS rrdeng_read_group_next(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERATION *operation,
-                                            RRDENG_GROUP_PAGE *out, RRDENG_READ_ERROR *error) {
-    *out = (RRDENG_GROUP_PAGE){0};
-    if(group->delivered) {
-        RRDENG_READER *r = group->delivered->reader;
-        release_front(r);
-        group->delivered = NULL;
-    }
-    for(;;) {
-        if(!rrdeng_read_operation_poll(operation) && !group->error.code) group->error.code = RRDENG_READ_CANCELLED;
-        *error = group->error;
-        if(error->code) return RRDENG_DEMAND_ERROR;
-        GROUP_MEMBER *m = NULL;
-        if(group->collecting || group->at == group->used) {
-            if(!group_prepare_round(group, operation, &m)) continue;
-            if(!m && !group->used) {
-                bool done = true;
-                for(size_t i = 0; i < group->count; i++) done &= group->members[i].done;
-                if(done) return RRDENG_DEMAND_END;
-                continue;
-            }
-        }
-        if(!m) {
-            m = group->order[group->at];
-            if(m->disk) {
-                group_load_extent(group, operation);
-                continue;
-            }
-            group->at++;
-        }
-        if(!rrdeng_read_promise_valid(m->reader->promise)) { group->error.code = RRDENG_READ_EXPIRED; continue; }
-        if(m->status == RRDENG_DEMAND_END) {
-            // An empty tail also advances this member's consumer clock.
-            *out = (RRDENG_GROUP_PAGE){.member = (size_t)(m - group->members), .reader = m->reader,
-                .member_end = true};
-            return RRDENG_DEMAND_GAP;
-        }
-        RRDENG_DEMAND_PAGE page = m->reader->pending_gap;
-        if(m->status == RRDENG_DEMAND_READY &&
-           publish_page(m->reader, operation, &page, &group->error) == RRDENG_DEMAND_ERROR) continue;
-        *out = (RRDENG_GROUP_PAGE){(size_t)(m - group->members), m->reader, page, m->next, MIN(m->reader->last, page.last), false};
-        m->done = out->member_end = out->last == m->reader->last;
-        if(!m->done) m->next = out->last + 1;
-        group->delivered = m;
-        return m->status;
-    }
-}
-
-RRDENG_GROUP_WORK rrdeng_read_group_work(const RRDENG_READ_GROUP *group) {
-    return group->work;
-}
-
-RRDENG_READER_WORK rrdeng_read_group_member_work(const RRDENG_READ_GROUP *group, size_t member) {
-    return rrdeng_reader_work(group->members[member].reader);
-}
-
-void rrdeng_read_group_close(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERATION *operation) {
-    if(!group) return;
-    for(size_t i = 0; i < group->count; i++)
-        rrdeng_reader_close(group->members[i].reader, operation);
-    release_wants(&group->wants);
-    RRDENG_READ_LEASE allocation = group->allocation;
-    freez(group);
-    rrdeng_read_lease_release(&allocation);
 }
 
 RRDENG_DEMAND_STATUS rrdeng_reader_acquire(RRDENG_READER *reader, time_t minimum,
@@ -1274,7 +1007,7 @@ static bool ensure_window_page(RRDENG_READER *reader, READER_PAGE *pin,
         error->code = RRDENG_READ_EXPIRED;
         goto failed;
     }
-    struct page_details *pd = pdc_demand_page(operation, true);
+    struct page_details *pd = pdc_demand_page(operation);
     if(!pd) {
         datafile_release(file, DATAFILE_ACQUIRE_PAGE_DETAILS);
         error->code = RRDENG_READ_ACCOUNTING;

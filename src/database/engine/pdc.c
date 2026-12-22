@@ -11,7 +11,6 @@ struct extent_page_details_list {
     struct page_details_control *pdc;
     struct rrdengine_datafile *datafile;
     struct page_details *demand_page;
-    RRDENG_GROUP_WORK *group_work;
     const RRDENG_EXTENT_WANTS *successors;
     size_t scratch_bytes;
     size_t borrowed_bytes;
@@ -531,7 +530,7 @@ PDC *pdc_create_demand(METRIC *metric, time_t start, time_t end, struct page_det
     return create_control(metric, start, end, STORAGE_PRIORITY_NORMAL, page, operation, error);
 }
 
-struct page_details *pdc_demand_page(const RRDENG_READ_OPERATION *operation, bool reserve_worker) {
+struct page_details *pdc_demand_page(const RRDENG_READ_OPERATION *operation) {
     RRDENG_READ_LEASE allocation;
     if(!rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE,
                                  aral_actual_element_size(pdc_globals.pd.ar), &allocation))
@@ -539,12 +538,10 @@ struct page_details *pdc_demand_page(const RRDENG_READ_OPERATION *operation, boo
     struct page_details *pd = page_details_get();
     pd->allocation = allocation;
     pd->demand = true;
-    // A cache hit needs only its page pin. Grouped disk dispatch owns its worker leases.
-    if(reserve_worker &&
-       (!rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE, 0, &pd->scratch_allocation) ||
-        !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_PAGE, 0, &pd->private_allocation) ||
-        !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_BORROWED, 0, &pd->borrowed_allocation) ||
-        !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE, 0, &pd->extent_allocation))) {
+    if(!rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE, 0, &pd->scratch_allocation) ||
+       !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_PAGE, 0, &pd->private_allocation) ||
+       !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_BORROWED, 0, &pd->borrowed_allocation) ||
+       !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE, 0, &pd->extent_allocation)) {
         page_details_release(pd);
         return NULL;
     }
@@ -596,8 +593,7 @@ RRDENG_READ_LEASE *epdl_dispatch_allocation(EPDL *epdl) {
 
 void epdl_dispatch_failed(EPDL *epdl, RRDENG_READ_ERROR_CODE code) {
     epdl_read_error(epdl, code, 0);
-    for(EPDL *ep = epdl; ep; ep = ep->query.next)
-        __atomic_store_n(&ep->pdc->workers_should_stop, true, __ATOMIC_RELAXED);
+    __atomic_store_n(&epdl->pdc->workers_should_stop, true, __ATOMIC_RELAXED);
     epdl_find_extent_and_populate_pages(epdl->pdc->ctx, epdl, false);
 }
 
@@ -686,13 +682,9 @@ static ALWAYS_INLINE void epdl_pending_del(EPDL *epdl) {
 // onto the extent after the check would have its pages marked as cancelled by the cleanup of
 // epdl_find_extent_and_populate_pages(), although its pdc is still alive.
 static bool epdl_pending_del_if_all_should_stop(EPDL *epdl) {
-    if(epdl->demand_page) {
-        // A demand batch is private and its membership is fixed before dispatch.
-        for(EPDL *ep = epdl; ep; ep = ep->query.next)
-            if(!__atomic_load_n(&ep->pdc->workers_should_stop, __ATOMIC_RELAXED))
-                return false;
-        return true;
-    }
+    // A demand read is private to its query. No other query merges onto it.
+    if(epdl->demand_page)
+        return __atomic_load_n(&epdl->pdc->workers_should_stop, __ATOMIC_RELAXED);
     EPDL_EXTENT *e = epdl->extent_base;
 
     spinlock_lock(&e->spinlock);
@@ -732,7 +724,6 @@ static bool epdl_scratch_resize(EPDL *epdl, size_t bytes) {
     epdl->scratch_bytes = bytes;
     struct page_details *pd = epdl->demand_page;
     if(!pd) return true;
-    // The members own their EPDLs. Only the head owns the shared read and decode workspace.
     if(rrdeng_read_lease_resize(&pd->scratch_allocation, aral_actual_element_size(pdc_globals.epdl.ar) + bytes))
         return true;
     epdl_read_error(epdl, RRDENG_READ_ACCOUNTING, 0);
@@ -756,41 +747,27 @@ static void epdl_page_read_error(struct page_details *pd_list, RRDENG_READ_ERROR
         if(!pd->error.code) pd->error = error;
 }
 
-// A query constructs the complete list before submitting its single extent command.
-bool pdc_demand_extent_add(EPDL **list, PDC *pdc, const RRDENG_READ_OPERATION *group_operation, RRDENG_GROUP_WORK *work) {
+// The extent read of one demand page. NULL when its workspace is refused; the page then holds the error.
+EPDL *pdc_demand_extent(PDC *pdc) {
     struct page_details *pd = pdc->demand_page;
-    EPDL *head = *list;
-    if(head && (head->pdc->ctx != pdc->ctx || head->datafile != pd->datafile.ptr ||
-                head->extent_block != pd->datafile.block || head->extent_size != pd->datafile.bytes))
-        return false;
-    if(group_operation &&
-       (!rrdeng_read_lease_acquire(group_operation, RRDENG_READ_MEMORY_WORKSPACE, 0, &pd->scratch_allocation) ||
-        !rrdeng_read_lease_acquire(group_operation, RRDENG_READ_MEMORY_PAGE, 0, &pd->private_allocation) ||
-        (!head && (!rrdeng_read_lease_acquire(group_operation, RRDENG_READ_MEMORY_BORROWED, 0, &pd->borrowed_allocation) ||
-                   !rrdeng_read_lease_acquire(group_operation, RRDENG_READ_MEMORY_WORKSPACE, 0, &pd->extent_allocation))))) {
-        pd->error.code = RRDENG_READ_ACCOUNTING;
-        return false;
-    }
     if(!rrdeng_read_lease_resize(&pd->scratch_allocation, aral_actual_element_size(pdc_globals.epdl.ar))) {
         pd->error.code = RRDENG_READ_ACCOUNTING;
         pdc_page_status_set(pd, PDC_PAGE_FAILED);
-        return false;
+        return NULL;
     }
-    EPDL *ep = epdl_get();
-    ep->pdc = pdc;
-    ep->group_work = work;
-    ep->demand_page = pd;
-    ep->extent_block = pd->datafile.block;
-    ep->extent_size = pd->datafile.bytes;
-    ep->datafile = pd->datafile.ptr;
+    EPDL *epdl = epdl_get();
+    epdl->pdc = pdc;
+    epdl->demand_page = pd;
+    epdl->extent_block = pd->datafile.block;
+    epdl->extent_size = pd->datafile.bytes;
+    epdl->datafile = pd->datafile.ptr;
     pdc_acquire(pdc);
-    DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(*list, ep, query.prev, query.next);
-    return true;
+    return epdl;
 }
 
-void pdc_demand_extent_submit(EPDL *head, const RRDENG_EXTENT_WANTS *wants) {
-    head->successors = wants;
-    epdl_populate_pages_asynchronously(head->pdc->ctx, head, head->pdc->priority);
+void pdc_demand_extent_submit(EPDL *epdl, const RRDENG_EXTENT_WANTS *wants) {
+    epdl->successors = wants;
+    epdl_populate_pages_asynchronously(epdl->pdc->ctx, epdl, epdl->pdc->priority);
 }
 
 ALWAYS_INLINE_HOT void pdc_to_epdl_router(struct rrdengine_instance *ctx, PDC *pdc, execute_extent_page_details_list_t exec_first_extent_list, execute_extent_page_details_list_t exec_rest_extent_list)
@@ -1413,10 +1390,7 @@ static void cache_extent_successors(EPDL *epdl, const struct rrdeng_df_extent_he
                 };
                 PGC_PAGE *page = cache_extent_page(epdl->pdc->ctx, metric, &vd, pgd, descriptor,
                                                   epdl->extent_size, &added);
-                if(added) {
-                    (*inserted)++;
-                    if(epdl->group_work) epdl->group_work->ahead_inserted++;
-                }
+                if(added) (*inserted)++;
                 pgc_page_release(main_cache, page);
                 if(!added) pgd_free(pgd);
                 (*materialized)++;
@@ -1531,7 +1505,6 @@ static bool epdl_populate_pages_from_extent_data(
                 epdl_read_error(epdl, accounting_failed ? RRDENG_READ_ACCOUNTING : RRDENG_READ_DECOMPRESSION, 0);
             }
             else {
-                if(epdl->group_work) epdl->group_work->decompressions++;
                 __atomic_add_fetch(&ctx->stats.before_decompress_bytes, payload_length, __ATOMIC_RELAXED);
                 __atomic_add_fetch(&ctx->stats.after_decompress_bytes, bytes, __ATOMIC_RELAXED);
             }

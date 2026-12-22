@@ -45,7 +45,11 @@ typedef struct {
     netdata_cond_t drained;
     uint64_t current[3], peak[3], case_peak[3], handles, acquisitions;
     uint64_t disk_control_bytes, disk_controls, live_disk_controls;
-    RRDENG_GROUP_RANGE peer;
+    // What fixture_offer_peers() offers at each disk read. An entry of peer_readers is NULL until that peer opens.
+    const RRDENG_PEER_RANGE *peers;
+    RRDENG_READER *const *peer_readers;
+    size_t peer_count;
+    time_t peer_through;
     unsigned offers;
     READ_TEST_MODE mode;
     RRDENG_READ_MEMORY_KIND fault_kind;
@@ -385,93 +389,99 @@ static int fixture_singletons_read(struct rrdengine_instance *ctx, unsigned tier
 }
 
 // These small pages become dirty together and share an extent after restart.
-#define GROUP_FIXTURE_METRICS 20
+#define PEER_FIXTURE_METRICS 20
 // The native 24-bit mantissa stores integers in this band without decimal scaling.
-#define GROUP_FIXTURE_BASE (1U << 22)
-static int fixture_group_fault(const RRDENG_GROUP_RANGE *ranges, const RRDENG_READ_OPERATION *op,
-                               READ_TEST_ACCOUNT *account, RRDENG_READ_MEMORY_KIND kind) {
-    RRDENG_READ_GROUP *group = NULL;
-    RRDENG_READ_ERROR err;
-    if(!rrdeng_read_group_open(ranges, GROUP_FIXTURE_METRICS, op, &group, &err)) return 1;
-    netdata_mutex_lock(&account->lock);
-    account->fault_hits = 0;
-    account->armed = true;
-    account->fault_kind = kind;
-    account->mode = READ_TEST_REFUSE_GROWTH;
-    netdata_mutex_unlock(&account->lock);
-    RRDENG_GROUP_PAGE item;
-    RRDENG_DEMAND_STATUS status = rrdeng_read_group_next(group, op, &item, &err);
-    RRDENG_GROUP_WORK work = rrdeng_read_group_work(group);
-    rrdeng_read_group_close(group, op);
-    read_test_drain(account);
-    netdata_mutex_lock(&account->lock);
-    int failed = status != RRDENG_DEMAND_ERROR || err.code != RRDENG_READ_ACCOUNTING ||
-                 !account->fault_hits || work.decompressions ||
-                 work.extents_submitted != (kind == RRDENG_READ_MEMORY_BORROWED);
-    account->armed = false;
-    account->mode = READ_TEST_ACCEPT;
-    netdata_mutex_unlock(&account->lock);
-    return failed;
+#define PEER_FIXTURE_BASE (1U << 22)
+static void fixture_offer_peers(void *context, struct rrdeng_read_ahead *ahead) {
+    READ_TEST_ACCOUNT *account = context;
+    account->offers++;
+    for(size_t i = 0; i < account->peer_count; i++)
+        if(!rrdeng_read_ahead_offer(ahead, account->peers[i], account->peer_readers ? account->peer_readers[i] : NULL,
+                                    account->peer_through)) break;
 }
 
-static int fixture_group_successor_collisions(struct rrdengine_instance *ctx, const RRDENG_GROUP_RANGE *ranges,
-                                              const RRDENG_READ_OPERATION *op) {
-    PGC_PAGE *collisions[2] = {0};
+// Read the two pages of `count` metrics side by side, each reader offering all of them at a disk read.
+// With `collide`, a failed page already sits in the cache where the second page of each metric belongs.
+static int fixture_peer_extents(struct rrdengine_instance *ctx, const RRDENG_PEER_RANGE *ranges, size_t count,
+                                READ_TEST_ACCOUNT *account, RRDENG_READ_OPERATION op, bool collide) {
+    const time_t starts[] = {FIXTURE_START, FIXTURE_START + 6};
+    Word_t section = (Word_t)ctx;
+    RRDENG_READ_PROMISE promises[PEER_FIXTURE_METRICS] = {0};
+    RRDENG_PEER_RANGE peers[PEER_FIXTURE_METRICS];
+    RRDENG_READER *readers[PEER_FIXTURE_METRICS] = {0};
+    PGC_PAGE *collisions[PEER_FIXTURE_METRICS] = {0};
+    RRDENG_READ_ERROR err = {0};
     int errors = 0;
-    for(size_t i = 0; i < _countof(collisions); i++) {
+    size_t initial_queries = __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED);
+    for(size_t i = 0; i < count; i++) {
         Word_t id = mrg_metric_id(main_mrg, ranges[i].metric);
-        time_t second = FIXTURE_START + 6;
-        errors += fixture_evict_clean(main_cache, (Word_t)ctx, id, FIXTURE_START);
-        errors += fixture_evict_clean(main_cache, (Word_t)ctx, id, second);
-        RRDENG_PAGE_PROVENANCE provenance = {.origin = RRDENG_PAGE_FAILED, .error = {.code = RRDENG_READ_PAYLOAD}};
-        bool added = false;
-        collisions[i] = pgc_page_add_and_acquire(main_cache, (PGC_ENTRY){
-            .section = (Word_t)ctx, .metric_id = id, .start_time_s = second, .end_time_s = FIXTURE_START + 11,
-            .update_every_s = 1, .data = PGD_EMPTY, .custom_data = (uint8_t *)&provenance,
-        }, &added);
-        errors += !added;
-    }
-
-    RRDENG_READ_GROUP *group = NULL;
-    RRDENG_READ_ERROR err;
-    if(!rrdeng_read_group_open(ranges, _countof(collisions), op, &group, &err)) errors++;
-    time_t next[] = {ranges[0].first, ranges[1].first};
-    while(!errors) {
-        RRDENG_GROUP_PAGE item;
-        RRDENG_DEMAND_STATUS status = rrdeng_read_group_next(group, op, &item, &err);
-        if(status == RRDENG_DEMAND_END) break;
-        if(status != RRDENG_DEMAND_READY || item.member >= _countof(next) || item.first != next[item.member]) {
-            errors++;
-            break;
+        for(size_t k = 0; k < _countof(starts); k++) errors += fixture_evict_clean(main_cache, section, id, starts[k]);
+        if(collide) {
+            RRDENG_PAGE_PROVENANCE provenance = {.origin = RRDENG_PAGE_FAILED, .error = {.code = RRDENG_READ_PAYLOAD}};
+            bool added = false;
+            collisions[i] = pgc_page_add_and_acquire(main_cache, (PGC_ENTRY){
+                .section = section, .metric_id = id, .start_time_s = starts[1], .end_time_s = FIXTURE_START + 11,
+                .update_every_s = 1, .data = PGD_EMPTY, .custom_data = (uint8_t *)&provenance,
+            }, &added);
+            errors += !added;
         }
-        for(time_t t = item.first; t <= item.last; t++) {
-            STORAGE_POINT point = STORAGE_POINT_UNSET;
-            if(!rrdeng_reader_point(item.reader, (uint32_t)(t - item.page.first), &point, op, &err) ||
-               point.end_time_s != t || point.sum != GROUP_FIXTURE_BASE + 32 * item.member + (t - FIXTURE_START))
+        peers[i] = ranges[i];
+        peers[i].promise = &promises[i];
+        errors += !rrdeng_read_freeze_metric(ranges[i].metric, &promises[i], FIXTURE_START, FIXTURE_START + 11);
+    }
+    account->peers = peers;
+    account->peer_readers = readers;
+    account->peer_count = count;
+    account->peer_through = FIXTURE_START + 11;
+    op.read_ahead = fixture_offer_peers;
+    unsigned before = account->offers;
+    for(size_t i = 0; i < count; i++)
+        errors += !rrdeng_reader_open(peers[i].metric, peers[i].promise, peers[i].first, peers[i].last, &op, &readers[i], &err);
+    unsigned pages = 0;
+    for(size_t k = 0; !errors && k < _countof(starts); k++)
+        for(size_t i = 0; i < count; i++) {
+            RRDENG_DEMAND_PAGE page;
+            if(rrdeng_reader_window_next(readers[i], starts[k], &op, &page, &err) != RRDENG_DEMAND_READY ||
+               page.first != starts[k] || page.last != starts[k] + 5) {
                 errors++;
+                break;
+            }
+            pages++;
+            for(time_t t = MAX(page.first, peers[i].first); t <= MIN(page.last, peers[i].last); t++) {
+                STORAGE_POINT point = STORAGE_POINT_UNSET;
+                double expected = PEER_FIXTURE_BASE + 32 * i + (t - FIXTURE_START);
+                if(!rrdeng_reader_point(readers[i], (uint32_t)(t - page.first), &point, &op, &err) ||
+                   point.end_time_s != t || point.sum != expected) {
+                    fprintf(stderr, "peer %zu at %" PRId64 ": got %.17g at %" PRId64 ", expected %.17g, storage error %u\n",
+                            i, (int64_t)t, (double)point.sum, (int64_t)point.end_time_s, expected, err.code);
+                    errors++;
+                }
+            }
         }
-        next[item.member] = item.last + 1;
+    unsigned reads = account->offers - before;
+    errors += __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED) != initial_queries + count;
+    for(size_t i = 0; i < count; i++) {
+        RRDENG_DEMAND_PAGE page;
+        errors += !errors && rrdeng_reader_window_next(readers[i], starts[1], &op, &page, &err) != RRDENG_DEMAND_END;
+        rrdeng_reader_close(readers[i], &op);
+        rrdeng_read_unfreeze_metric(&promises[i]);
+        // The look-ahead must leave a colliding page alone. The reader that needs it gets a private copy.
+        if(collisions[i]) {
+            errors += pgc_page_data(collisions[i]) != PGD_EMPTY;
+            errors += !pgc_page_to_clean_evict_or_release(main_cache, collisions[i]);
+        }
     }
-    if(group) {
-        RRDENG_GROUP_WORK work = rrdeng_read_group_work(group);
-        // Optional insertion must leave both colliding pages alone. The real demand gets a private copy.
-        errors += work.ahead_selected < 2 || work.ahead_inserted || work.pages_submitted != 4;
-        rrdeng_read_group_close(group, op);
-    }
-    for(size_t i = 0; i < _countof(collisions); i++) {
-        errors += next[i] != ranges[i].last + 1;
-        if(collisions[i]) errors += !pgc_page_to_clean_evict_or_release(main_cache, collisions[i]);
-    }
+    account->peers = NULL;
+    account->peer_readers = NULL;
+    account->peer_count = 0;
+    read_test_drain(account);
+    errors += __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED) != initial_queries;
+    fixture_json("{\"extent_peers\":%zu,\"collisions\":%s,\"pages\":%u,\"disk_reads\":%u,\"errors\":%d}\n",
+                 count, collide ? "true" : "false", pages, reads, errors);
     return errors;
 }
 
-static void fixture_offer_peer(void *context, struct rrdeng_read_ahead *ahead) {
-    READ_TEST_ACCOUNT *account = context;
-    account->offers++;
-    rrdeng_read_ahead_offer(ahead, account->peer, NULL, FIXTURE_START + 5);
-}
-
-static int fixture_peer_demand(struct rrdengine_instance *ctx, const RRDENG_GROUP_RANGE *ranges,
+static int fixture_peer_demand(struct rrdengine_instance *ctx, const RRDENG_PEER_RANGE *ranges,
                                READ_TEST_ACCOUNT *account, RRDENG_READ_OPERATION op, bool anchors) {
     // Both pages of each metric are in the same extent. Only the first peer page is in range.
     int errors = 0;
@@ -480,10 +490,13 @@ static int fixture_peer_demand(struct rrdengine_instance *ctx, const RRDENG_GROU
         for(time_t t = FIXTURE_START; t <= FIXTURE_START + 6; t += 6)
             errors += fixture_evict_clean(main_cache, section, mrg_metric_id(main_mrg, ranges[i].metric), t);
     RRDENG_READ_PROMISE promise = {0};
-    account->peer = ranges[1];
-    errors += !rrdeng_read_freeze_metric(account->peer.metric, &promise, FIXTURE_START, FIXTURE_START + 11);
-    account->peer.promise = &promise;
-    op.read_ahead = fixture_offer_peer;
+    RRDENG_PEER_RANGE range = ranges[1];
+    errors += !rrdeng_read_freeze_metric(range.metric, &promise, FIXTURE_START, FIXTURE_START + 11);
+    range.promise = &promise;
+    account->peers = &range;
+    account->peer_count = 1;
+    account->peer_through = FIXTURE_START + 5;
+    op.read_ahead = fixture_offer_peers;
     RRDENG_READER *reader = NULL;
     RRDENG_READ_ERROR err;
     RRDENG_DEMAND_PAGE page;
@@ -503,11 +516,11 @@ static int fixture_peer_demand(struct rrdengine_instance *ctx, const RRDENG_GROU
         }
         // The peer starts one second into the page. It must still be a cache hit and freely evictable.
         RRDENG_READER *peer = NULL;
-        if(rrdeng_reader_open(account->peer.metric, &promise, account->peer.first, account->peer.last, &op, &peer, &err)) {
+        if(rrdeng_reader_open(range.metric, &promise, range.first, range.last, &op, &peer, &err)) {
             if(anchors) rrdeng_reader_window_anchor_pins(peer);
-            errors += rrdeng_reader_window_next(peer, account->peer.first, &op, &page, &err) != RRDENG_DEMAND_READY;
+            errors += rrdeng_reader_window_next(peer, range.first, &op, &page, &err) != RRDENG_DEMAND_READY;
             STORAGE_POINT point = STORAGE_POINT_UNSET;
-            errors += !rrdeng_reader_point(peer, 1, &point, &op, &err) || point.sum != GROUP_FIXTURE_BASE + 33;
+            errors += !rrdeng_reader_point(peer, 1, &point, &op, &err) || point.sum != PEER_FIXTURE_BASE + 33;
             errors += account->offers != before + 1;
             rrdeng_reader_close(peer, &op);
         }
@@ -517,16 +530,17 @@ static int fixture_peer_demand(struct rrdengine_instance *ctx, const RRDENG_GROU
     }
     else errors++;
     rrdeng_read_unfreeze_metric(&promise);
-    account->peer = (RRDENG_GROUP_RANGE){0};
+    account->peers = NULL;
+    account->peer_count = 0;
     read_test_drain(account);
     return errors;
 }
 
-static int fixture_metric_group(struct rrdengine_instance *ctx, bool write, READ_TEST_ACCOUNT *account) {
-    RRDENG_GROUP_RANGE ranges[GROUP_FIXTURE_METRICS] = {0};
+static int fixture_extent_peers(struct rrdengine_instance *ctx, bool write, READ_TEST_ACCOUNT *account) {
+    RRDENG_PEER_RANGE ranges[PEER_FIXTURE_METRICS] = {0};
     RRDENG_READ_OPERATION op = {.context = account, .poll = read_test_poll, .acquire = read_test_acquire};
     int errors = 0;
-    for(unsigned i = 0; i < GROUP_FIXTURE_METRICS; i++) {
+    for(unsigned i = 0; i < PEER_FIXTURE_METRICS; i++) {
         nd_uuid_t uuid;
         fixture_uuid(300 + i, &uuid);
         bool added;
@@ -534,13 +548,13 @@ static int fixture_metric_group(struct rrdengine_instance *ctx, bool write, READ
             (MRG_ENTRY){.uuid = &uuid, .section = (Word_t)ctx}, &added) :
             mrg_metric_get_and_acquire_by_uuid(main_mrg, &uuid, (Word_t)ctx);
         if(!metric) { errors++; break; }
-        ranges[i] = (RRDENG_GROUP_RANGE){.metric = metric, .first = FIXTURE_START + i % 3,
+        ranges[i] = (RRDENG_PEER_RANGE){.metric = metric, .first = FIXTURE_START + i % 3,
                                          .last = FIXTURE_START + 11 - i % 4};
         if(write) {
             STORAGE_COLLECT_HANDLE *collector = rrdeng_store_metric_init((STORAGE_METRIC_HANDLE *)metric, 1, NULL);
             if(!collector) { errors++; break; }
             for(unsigned k = 0; k < 12; k++) {
-                double value = GROUP_FIXTURE_BASE + 32 * i + k;
+                double value = PEER_FIXTURE_BASE + 32 * i + k;
                 rrdeng_store_metric_next(collector, (usec_t)(FIXTURE_START + k) * USEC_PER_SEC,
                     value, value, value, 1, 0, SN_FLAG_NOT_ANOMALOUS | SP_FLAG_ORDINARY_SOURCE);
                 if(k == 5) rrdeng_store_metric_flush_current_page(collector);
@@ -549,80 +563,12 @@ static int fixture_metric_group(struct rrdengine_instance *ctx, bool write, READ
         }
     }
     if(!write && !errors) {
-        RRDENG_READ_GROUP *group = NULL;
-        RRDENG_READ_ERROR err;
-        errors += fixture_group_fault(ranges, &op, account, RRDENG_READ_MEMORY_WORKSPACE);
-        errors += fixture_group_fault(ranges, &op, account, RRDENG_READ_MEMORY_BORROWED);
-        time_t next[GROUP_FIXTURE_METRICS];
-        for(unsigned i = 0; i < GROUP_FIXTURE_METRICS; i++) next[i] = ranges[i].first;
-        size_t initial_queries = __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED);
-        if(!rrdeng_read_group_open(ranges, GROUP_FIXTURE_METRICS, &op, &group, &err)) errors++;
-        while(!errors) {
-            RRDENG_GROUP_PAGE item;
-            RRDENG_DEMAND_STATUS status = rrdeng_read_group_next(group, &op, &item, &err);
-            errors += __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED) != initial_queries + GROUP_FIXTURE_METRICS;
-            if(status == RRDENG_DEMAND_END) break;
-            if(status != RRDENG_DEMAND_READY || item.member >= GROUP_FIXTURE_METRICS ||
-               item.first != next[item.member] || item.last > ranges[item.member].last ||
-               item.member_end != (item.last == ranges[item.member].last)) { errors++; break; }
-            for(time_t t = item.first; t <= item.last; t++) {
-                STORAGE_POINT point = STORAGE_POINT_UNSET;
-                double expected = GROUP_FIXTURE_BASE + 32 * item.member + (t - FIXTURE_START);
-                if(!rrdeng_reader_point(item.reader, (uint32_t)(t - item.page.first), &point, &op, &err) ||
-                   point.end_time_s != t || point.sum != expected) {
-                    fprintf(stderr, "group member %zu at %" PRId64 ": got %.17g at %" PRId64
-                            ", expected %.17g, storage error %u\n", item.member, (int64_t)t,
-                            (double)point.sum, (int64_t)point.end_time_s, expected, err.code);
-                    errors++;
-                }
-            }
-            next[item.member] = item.last + 1;
-        }
-        for(unsigned i = 0; i < GROUP_FIXTURE_METRICS; i++) errors += next[i] != ranges[i].last + 1;
-        if(group) {
-            RRDENG_GROUP_WORK work = rrdeng_read_group_work(group);
-            errors += work.pages_submitted + work.ahead_inserted != GROUP_FIXTURE_METRICS * 2 ||
-                      !work.ahead_inserted || work.largest_batch <= 2 || work.decompressions != work.extents_submitted;
-            fixture_json("{\"group_metrics\":%u,\"pages\":%" PRIu64 ",\"extents\":%" PRIu64
-                   ",\"largest_batch\":%" PRIu64 ",\"decompressions\":%" PRIu64 ",\"successors\":%" PRIu64
-                   ",\"errors\":%d}\n", GROUP_FIXTURE_METRICS, work.pages_submitted, work.extents_submitted,
-                   work.largest_batch, work.decompressions, work.ahead_inserted, errors);
-            rrdeng_read_group_close(group, &op);
-        }
-        read_test_drain(account);
-        errors += __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED) != initial_queries;
-
-        // The other hot pages stay evictable while the caller owns the first.
-        if(rrdeng_read_group_open(ranges, GROUP_FIXTURE_METRICS, &op, &group, &err)) {
-            RRDENG_GROUP_PAGE item;
-            errors += rrdeng_read_group_next(group, &op, &item, &err) != RRDENG_DEMAND_READY;
-            errors += item.member != 0;
-            errors += fixture_evict_clean(main_cache, (Word_t)ctx, mrg_metric_id(main_mrg, ranges[1].metric), FIXTURE_START);
-            __atomic_store_n(&account->cancelled, true, __ATOMIC_RELEASE);
-            errors += rrdeng_read_group_next(group, &op, &item, &err) != RRDENG_DEMAND_ERROR ||
-                      err.code != RRDENG_READ_CANCELLED;
-            rrdeng_read_group_close(group, &op);
-            __atomic_store_n(&account->cancelled, false, __ATOMIC_RELEASE);
-        }
-        else errors++;
-        read_test_drain(account);
-        // A retired member outside the requested range completes without inventing a gap or sample.
-        RRDENG_GROUP_RANGE empty = {.metric = ranges[0].metric, .first = FIXTURE_START + 20, .last = FIXTURE_START + 30};
-        if(rrdeng_read_group_open(&empty, 1, &op, &group, &err)) {
-            RRDENG_GROUP_PAGE item;
-            errors += rrdeng_read_group_next(group, &op, &item, &err) != RRDENG_DEMAND_GAP ||
-                      !item.member_end || item.page.data || item.first || item.last;
-            errors += rrdeng_read_group_next(group, &op, &item, &err) != RRDENG_DEMAND_END;
-            rrdeng_read_group_close(group, &op);
-        }
-        else errors++;
-        read_test_drain(account);
-        errors += fixture_group_successor_collisions(ctx, ranges, &op);
-        read_test_drain(account);
+        errors += fixture_peer_extents(ctx, ranges, PEER_FIXTURE_METRICS, account, op, false);
+        errors += fixture_peer_extents(ctx, ranges, 2, account, op, true);
         errors += fixture_peer_demand(ctx, ranges, account, op, false);
         errors += fixture_peer_demand(ctx, ranges, account, op, true);
     }
-    for(unsigned i = 0; i < GROUP_FIXTURE_METRICS; i++)
+    for(unsigned i = 0; i < PEER_FIXTURE_METRICS; i++)
         if(ranges[i].metric) mrg_metric_release(main_mrg, ranges[i].metric);
     return errors;
 }
@@ -1220,7 +1166,7 @@ static int fixture_compact_pages(struct rrdengine_instance *ctx, READ_TEST_ACCOU
     time_t first = fixture_time(0, 0, 1), last = fixture_time(0, 0, FIXTURE_POINTS);
     RRDENG_READ_OPERATION op = {.context = account, .poll = read_test_poll, .acquire = read_test_acquire};
     read_test_drain(account);
-    struct page_details *worker = pdc_demand_page(&op, false);
+    struct page_details *worker = pdc_demand_page(&op);
     if(!worker) { mrg_metric_release(main_mrg, metric); return 1; }
     uint64_t full = fixture_memory(account, RRDENG_READ_MEMORY_WORKSPACE);
     pdc_release_page_details(worker);
@@ -1886,7 +1832,7 @@ int promql_dbengine_storage_fixture(void) {
     if(!errors && journal_order) errors += fixture_journal_pages(contexts[0], &account);
     if(!errors && census) errors += census_inputs(contexts);
     if(!errors && (!strcmp(phase, "write") || reading_fixture))
-        errors += fixture_metric_group(contexts[0], !reading_fixture, &account);
+        errors += fixture_extent_peers(contexts[0], !reading_fixture, &account);
     for(unsigned tier = 0; !errors && !journal_order && !census && tier < initialized; tier++) {
         if(writing && !strcmp(phase, "write")) {
             RRDENG_READ_OPERATION operation = {.context = &account, .poll = read_test_poll, .acquire = read_test_acquire};
