@@ -18,6 +18,11 @@ const (
 	topQueriesMaxTextLength = 4096
 )
 
+// errNoQueryLog is a lasting condition, unlike a failure to query the columns of the table.
+var errNoQueryLog = errors.New(
+	"system.query_log not available: the table does not exist or the user has no SELECT privilege on it",
+)
+
 func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             topQueriesMethodID,
@@ -47,9 +52,16 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.
 	if f.router.cfg.TopQueries.Disabled {
 		return nil, errors.New("top-queries function disabled in configuration")
 	}
+	ctx, cancel := context.WithTimeout(ctx, f.router.cfg.topQueriesTimeout())
+	defer cancel()
+
 	logColumns, err := f.queryLogColumns(ctx)
-	if err != nil {
+	if errors.Is(err, errNoQueryLog) {
 		return nil, err
+	}
+	if err != nil {
+		// The declared options apply. Handle queries the columns again and reports the failure with its own status.
+		return nil, nil
 	}
 	return []funcapi.ParamConfig{topQueriesSortParam(supportedColumns(logColumns), "")}, nil
 }
@@ -67,8 +79,11 @@ func (f *funcTopQueries) Handle(
 	defer cancel()
 
 	logColumns, err := f.queryLogColumns(ctx)
+	if errors.Is(err, errNoQueryLog) {
+		return funcapi.UnavailableResponse(err.Error())
+	}
 	if err != nil {
-		return funcapi.ErrorResponse(503, "%v", err)
+		return queryErrorResponse(ctx, err)
 	}
 
 	columns := supportedColumns(logColumns)
@@ -78,10 +93,7 @@ func (f *funcTopQueries) Handle(
 	var result queryResult
 	query := buildTopQueriesSQL(columns, groupColumn(logColumns), sortColumn, f.router.cfg.topQueriesLimit())
 	if err := f.router.deps.QueryJSON(ctx, query, &result); err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return funcapi.ErrorResponse(504, "query timed out")
-		}
-		return funcapi.ErrorResponse(500, "query failed: %v", err)
+		return queryErrorResponse(ctx, err)
 	}
 
 	oldestDay := f.oldestLoggedDay(ctx, logColumns)
@@ -97,6 +109,13 @@ func (f *funcTopQueries) Handle(
 }
 
 func (f *funcTopQueries) Cleanup(context.Context) {}
+
+func queryErrorResponse(ctx context.Context, err error) *funcapi.FunctionResponse {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return funcapi.ErrorResponse(504, "query timed out")
+	}
+	return funcapi.ErrorResponse(500, "query failed: %v", err)
+}
 
 // queryLogColumns returns the columns of system.query_log, which depend on the server version. ClickHouse creates the
 // table after the first logged query, and lists its columns only to users with SELECT on it.
@@ -115,9 +134,7 @@ func (f *funcTopQueries) queryLogColumns(ctx context.Context) (map[string]bool, 
 		}
 	}
 	if len(columns) == 0 {
-		return nil, errors.New(
-			"system.query_log not available: the table does not exist or the user has no SELECT privilege on it",
-		)
+		return nil, errNoQueryLog
 	}
 	return columns, nil
 }
