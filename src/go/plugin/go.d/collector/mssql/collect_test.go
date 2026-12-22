@@ -3,6 +3,7 @@
 package mssql
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -160,6 +161,24 @@ func TestCollector_FailedCycleIsDiscarded(t *testing.T) {
 
 	expectAllMetrics(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
+}
+
+func TestCollector_AgesAreNotNegative(t *testing.T) {
+	c, m := mockCollector(t)
+	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).
+		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(1, -3))
+	m.ExpectQuery(c.currentServerInfo().forDiagnostics().OldestTransactionQuery()).
+		WillReturnRows(sqlmock.NewRows([]string{"age"}).AddRow(-1))
+
+	require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
+		return errors.Join(c.collectBlockedProcesses(ctx), c.collectOldestTransaction(ctx))
+	}))
+
+	for _, name := range []string{"longest_block_duration", "oldest_transaction_age"} {
+		value, ok := c.MetricStore().Read(metrix.ReadRaw()).Value(name, nil)
+		require.True(t, ok, name)
+		assert.Zero(t, value, name)
+	}
 }
 
 func TestCollector_Replication(t *testing.T) {
