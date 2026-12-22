@@ -35,8 +35,12 @@ func TestCollector_Init(t *testing.T) {
 		prepare func(*Collector)
 		wantErr string
 	}{
-		"default":      {},
-		"missing URL":  {prepare: func(c *Collector) { c.URL = "" }, wantErr: "'url' not set"},
+		"default":     {},
+		"missing URL": {prepare: func(c *Collector) { c.URL = "" }, wantErr: "'url' not set"},
+		"URL without scheme": {
+			prepare: func(c *Collector) { c.URL = "127.0.0.1:5984" },
+			wantErr: "cannot be parsed",
+		},
 		"missing node": {prepare: func(c *Collector) { c.Node = "" }, wantErr: "'node' not set"},
 		"invalid TLS CA": {
 			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },

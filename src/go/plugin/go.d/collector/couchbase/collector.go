@@ -82,7 +82,7 @@ func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if err := c.validateConfig(ctx); err != nil {
+	if err := c.validateConfig(); err != nil {
 		return fmt.Errorf("check configuration: %w", err)
 	}
 	client, err := web.NewHTTPClient(ctx, c.ClientConfig)

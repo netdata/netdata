@@ -25,18 +25,18 @@ func (c *Collector) initHTTPClient(ctx context.Context) (*http.Client, error) {
 
 const urlPathAgentMetrics = "/v1/agent/metrics"
 
-func (c *Collector) initPrometheusClient(ctx context.Context, httpClient *http.Client) (prometheus.Prometheus, error) {
-	r, err := web.NewHTTPRequest(ctx, c.RequestConfig.Copy())
+func (c *Collector) initPrometheusClient(httpClient *http.Client) (prometheus.Prometheus, error) {
+	u, err := web.ParseURL(c.URL)
 	if err != nil {
 		return nil, err
 	}
-	r.URL.Path = urlPathAgentMetrics
-	r.URL.RawQuery = url.Values{
+	u.Path = urlPathAgentMetrics
+	u.RawQuery = url.Values{
 		"format": []string{"prometheus"},
 	}.Encode()
 
 	req := c.RequestConfig.Copy()
-	req.URL = r.URL.String()
+	req.URL = u.String()
 
 	if c.ACLToken != "" {
 		if req.Headers == nil {
