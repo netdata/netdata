@@ -175,7 +175,7 @@ ROWS = [
          "late_cleanup_cases", "equal_label_set_cases", "mixed_name_cases", "empty_name_cases", "first_error_cases"),
         **SCRIPTED, construction_errors=False, cases=954),
     Row("parse_error", "parse_error_cases", ("parse_error_cases",), **SCRIPTED,
-        statistics_exempt="every case is a parse error, which has no statistics", cases=92),
+        statistics_exempt="every case is a parse error, which has no statistics", cases=100),
     Row("scalar_trim", "scalar_trim_cases", ("cases", "rejected_element_cases", "fault_cases"), **SCRIPTED,
         cases=100),
     Row("info", "info_cases", ("cases", "fixed_window_cases"), **SCRIPTED | {"ordered": False, "exact_numeric": False},
@@ -302,7 +302,7 @@ ROWS = [
     # A fixed sample of 4,087 of the 4,074,560 scalar-argument requests (STRIDE in the module).
     Row("scalar_arguments", "netdata_scalar_arguments", ("cases",), strict_bits=True, cases=4087),
     Row("generated", "generated_cases", ("cases",), ordered=sorted_root, page_sizes=(17,), cases=20000),
-    Row("generated_findings", "generated_findings_cases", ("cases",), **SCRIPTED, cases=62),
+    Row("generated_findings", "generated_findings_cases", ("cases",), **SCRIPTED, cases=65),
     Row("rate_root_label", "rate_root_label_cases", ("cases", "filter_cases", "metadata_cases"), seeded=True,
         cases=5854),
 ]

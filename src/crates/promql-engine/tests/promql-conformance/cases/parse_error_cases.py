@@ -48,6 +48,10 @@ QUERIES = (
     'quantile(m)))',
     '(quantile(m) #)\n)',
     '(quantile(m) # c\n)',
+    '(quantile(m)\r)',
+    'm{=',
+    'm{a a',
+    'm{a = a',
     'm{"b" =~ "("}',
     '{"b" !~ "(", c="1"}',
 )

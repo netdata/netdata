@@ -25,6 +25,7 @@ TWO_NAMES = floats('m{a="x"} 1@9 1@10', 'n{a="x"} 2@9 2@10')
 SAME_AFTER_NAME = floats('m{a="x"} 1@10', 'm{a="y"} 1@10', 'n{a="x"} 1@10')
 FIRST_SERIES_LATE = floats('m{a="x"} 1@10', 'm{a="y"} 1@8')
 TYPED = floats('m{__type__="gauge",a="x"} 1@10', 'm{__type__="counter",a="x"} 1@10')
+THREE_TYPES = [*TYPED, *floats('m{a="x"} 1@10')]
 BUCKETS = floats('b{le="0.1"} 5@9 5@10', 'b{le="1"} 3@9 3@10', 'b{le="+Inf"} 9@9 9@10')     # not monotonic
 MIXED = [Series("h", {"a": "x"}, [number(8000, 1.0), histogram(9000, {0: 1}), histogram(10000, {0: 2})]),
          *floats('h{a="y"} 1@8 2@9 3@10')]
@@ -34,6 +35,9 @@ FLOAT_THEN_HISTOGRAM = [*floats('h{a="x"} 1@8'), Series("h", {"a": "y"}, [histog
 BUCKETS_FROM_ZERO = floats('b{le="0.1"} 0@8 4@9', 'b{le="1"} 4@8 8@9', 'b{le="+Inf"} 4@8 8@9')
 HISTOGRAM_AT_THE_END = [Series("h", {}, [histogram(15000, {0: 1}), histogram(16000, {0: 2})])]
 CUSTOM_BUCKETS = [Series("h", {}, [histogram(10000, {0: 1, 1: 2}, bounds=[1, 2])])]
+MIXED_AT_ONE_END = [Series("g", {"a": "x"}, [histogram(8000, {0: 1}), number(9000, 1.0), number(10000, 1.0)]),
+                    Series("h", {"a": "x"}, [number(8000, 1.0), number(9000, 1.0), histogram(10000, {0: 1})]),
+                    *floats('g{a="y"} 1@8 1@9 1@10', 'h{a="y"} 1@8 1@9 1@10')]
 
 INSTANT = {"mode": "instant", "time_ms": 10000}
 RANGE = {"mode": "range", "start_ms": 8000, "end_ms": 10000, "step_ms": 1000}
@@ -77,6 +81,9 @@ STANDARD = [
     ("zero-count-of-custom-buckets-divided-by-zero", "(h / 0)[2s:]", CUSTOM_BUCKETS, INSTANT),
     ("fixed-parameter-beside-a-series-that-starts-late", "quantile(scalar(sum(h @ 10)), h)", HISTOGRAM_AT_THE_END,
      {"mode": "range", "start_ms": 9000, "end_ms": 16000, "step_ms": 7000, "lookback_ms": 300}),
+    ("warning-place-quantile-of-a-quantile", "quantile(2, histogram_quantile(2, h))", CUSTOM_BUCKETS, INSTANT),
+    ("warning-place-subquery-in-a-parameter", "quantile(scalar(sum_over_time((sum(g)[3s:1s]))), sum(h))",
+     MIXED_AT_ONE_END, RANGE | {"lookback_ms": 500}),
     ("fixed-parameter-reads-its-own-range-only", "quantile(scalar(m @ 8), m)", COUNT, RANGE),
     ("timestamp-of-a-fixed-selector-reads-its-own-range-only", "timestamp(m @ 9 offset -1s) + m", COUNT,
      RANGE | {"lookback_ms": 500}),
@@ -130,6 +137,8 @@ UPSTREAM = [
      TYPED, RANGE | {"start_ms": 10000}),
     ("start-timestamp-of-an-empty-label-name", 'absent(start_timestamp(histogram_quantiles(m, "", 1)))',
      floats('m{le="1"} 1@10'), INSTANT | REMOVE_NAMES_AT_ONCE),
+    ("three-rows-with-equal-labels-in-a-subquery", "count(last_over_time((m * on (__type__, a) m)[1s:1s]))", THREE_TYPES,
+     INSTANT),
 ]
 # The same with storage faults.
 UPSTREAM_FAULTS = [
