@@ -669,9 +669,6 @@ mod tests {
                 account.snapshot().assert_memory_released();
             }
             assert!(after_append != 0);
-            println!(
-                "count-values lookup cancellation prior={prior} budgets={successful_work} consistent_appended_errors={after_append}"
-            );
         }
         for prior in [8, 10] {
             let engine = EngineAccounting::default();
@@ -776,9 +773,6 @@ mod tests {
                         Some(ordinal)
                     );
                 }
-                println!(
-                    "count-values long-key cancellation rehash={rehash} copy_work={copy_work}"
-                );
             }
             account.snapshot().assert_memory_released();
         }
@@ -927,9 +921,6 @@ mod tests {
             assert_eq!(group_preparation::raw(&source), original);
             drop((output, result.float_samples, step, cache));
             acquired = account.snapshot().memory[MemoryKind::Workspace as usize].acquired - before;
-            println!(
-                "count-borrowed complete-owned-count2-source-unchanged workspace_acquired={acquired}"
-            );
         }
         account.snapshot().assert_memory_released();
         assert!(

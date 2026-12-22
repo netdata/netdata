@@ -1883,17 +1883,6 @@ mod tests {
         );
         assert!(observed.memory[MemoryKind::Compiled as usize].peak > retained as u64);
         assert!(observed.memory[MemoryKind::Compiled as usize].released > 0);
-        eprintln!(
-            "frontend slots: node={} frame={} item={} matcher={} error={} nested_bytes={}; retained={} peak={}",
-            size_of::<super::super::ast::Node>(),
-            size_of::<Frame<'_>>(),
-            size_of::<Item<'_>>(),
-            size_of::<Matcher>(),
-            size_of::<ParseError>(),
-            size_of::<AccountedVec<u8>>(),
-            retained,
-            observed.memory[MemoryKind::Compiled as usize].peak,
-        );
         drop(output);
         account.snapshot().assert_memory_released();
         drop(account);

@@ -13545,13 +13545,9 @@ fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
         (8000, 10.0f64.to_bits()),
         (11000, 12.0f64.to_bits()),
     ];
-    for (first, want, total, returned, present) in [
-        (5000, &points[..], 5, [41, 45, 105], 13),
-        (8000, &points[1..], 3, [22, 25, 44], 7),
-    ] {
+    for (first, want, total, present) in [(5000, &points[..], 5, 13), (8000, &points[1..], 3, 7)] {
         let request = range(first, 12000, 3000);
-        // R1 replays retained inner windows; larger pages include more physical positions.
-        for (size, returned) in [1, 2, 1024].into_iter().zip(returned) {
+        for size in [1, 2, 1024] {
             let p = grouped_clock_fixture(size);
             let (answer, stats) = collect(&q, &p, request);
             assert_eq!(answer.series.len(), 1);
@@ -13560,7 +13556,6 @@ fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
             assert_eq!(stats.statistics.samples.samples_read, present);
             let counts = &p.series[0].source.counters;
             assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
-            let _ = returned;
             stats.assert_memory_released();
         }
     }
@@ -18017,7 +18012,6 @@ fn computed_window_replay_observes_cancellation_inside_the_window() {
             .unwrap();
         let worst =
             cancellation_overshoot(&engine, &query, &provider, range(8_000, 9_000, 1000), 16);
-        eprintln!("{{\"test\":\"computed replay\",\"source\":{source:?},\"overshoot\":{worst}}}");
         assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
     }
     engine.accounting.snapshot().assert_memory_released();
@@ -18039,7 +18033,6 @@ fn aggregated_window_routes_observe_cancellation_inside_a_member_window() {
             .unwrap();
         let worst =
             cancellation_overshoot(&engine, &query, &provider, range(40_000, 42_000, 1000), 64);
-        eprintln!("{{\"test\":\"aggregated window\",\"source\":{source:?},\"overshoot\":{worst}}}");
         assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
     }
     engine.accounting.snapshot().assert_memory_released();
@@ -18059,7 +18052,6 @@ fn changing_stored_window_observes_cancellation_inside_a_member_window() {
         )
         .unwrap();
     let worst = cancellation_overshoot(&engine, &query, &provider, range(40_000, 44_000, 1000), 64);
-    eprintln!("{{\"test\":\"changing window\",\"source\":{source:?},\"overshoot\":{worst}}}");
     assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
     drop(query);
     engine.accounting.snapshot().assert_memory_released();
@@ -18083,7 +18075,6 @@ fn range_steps_over_many_members_observe_cancellation_inside_a_step() {
             )
             .unwrap();
         let worst = cancellation_overshoot(&engine, &query, &provider, range(1000, 8000, 1000), 64);
-        eprintln!("{{\"test\":\"range steps\",\"source\":{source:?},\"overshoot\":{worst}}}");
         assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
     }
     engine.accounting.snapshot().assert_memory_released();
@@ -18110,9 +18101,6 @@ fn half_interval_range_steps_observe_cancellation_inside_a_step_without_points()
             let mut sink = Transaction::default();
             query.execute_reported_in(&provider, request, control, &mut sink, account)
         });
-        eprintln!(
-            "{{\"test\":\"half-interval steps\",\"source\":{source:?},\"overshoot\":{worst}}}"
-        );
         assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
     }
     engine.accounting.snapshot().assert_memory_released();
@@ -18148,7 +18136,6 @@ fn window_quantile_sort_observes_cancellation_inside_the_sort() {
             QueryRequest::Instant { time_ms: 19_999 },
             32,
         );
-        eprintln!("{{\"test\":\"quantile sort\",\"source\":{source:?},\"overshoot\":{worst}}}");
         assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
     }
     engine.accounting.snapshot().assert_memory_released();

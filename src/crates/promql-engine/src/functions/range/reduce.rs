@@ -1008,17 +1008,12 @@ mod tests {
                         assert_eq!(account.current_samples(), 0);
                         let observed = account.snapshot();
                         observed.assert_memory_released();
-                        println!(
-                            "previous owner outcome page={page} kind={kind:?} start={start_timestamps} count={count} fold_bytes={} observations={observed:?}",
-                            std::mem::size_of::<FoldStep>()
-                        );
                         guarded.push((count, page, kind, start_timestamps, owners.created));
                     }
                 }
             }
         }
         assert_eq!(guarded.len(), 60);
-        println!("previous owners complete60-values-annotations-observations-release");
         for (count, page, kind, start, created) in guarded {
             assert_eq!(
                 created,
@@ -1171,9 +1166,6 @@ mod tests {
             assert_eq!((a.current_samples(), b.current_samples()), (0, 0));
             a.snapshot().assert_memory_released();
             b.snapshot().assert_memory_released();
-            println!(
-                "previous affinity complete kind={kind:?} cloned_a={cloned_a:?} cloned_b={cloned_b:?}"
-            );
             guarded.push((kind, cloned_a.created, cloned_b.created, switched_b.created));
         }
         for (kind, cloned_a, cloned_b, switched_b) in guarded {
@@ -1334,17 +1326,12 @@ mod tests {
                         assert_eq!(account.current_samples(), 0);
                         let observed = account.snapshot();
                         observed.assert_memory_released();
-                        println!(
-                            "last owner outcome page={page} kind={kind:?} start={start_timestamps} count={count} fold_bytes={} observations={observed:?}",
-                            std::mem::size_of::<FoldStep>()
-                        );
                         guarded.push((count, page, kind, start_timestamps, owners.created));
                     }
                 }
             }
         }
         assert_eq!(guarded.len(), 60);
-        println!("last owners complete60-values-annotations-observations-release");
         for (count, page, kind, start, created) in guarded {
             assert_eq!(
                 created,
@@ -1467,7 +1454,6 @@ mod tests {
         assert_eq!((a.current_samples(), b.current_samples()), (0, 0));
         a.snapshot().assert_memory_released();
         b.snapshot().assert_memory_released();
-        println!("last affinity complete cloned_a={cloned_a:?} cloned_b={cloned_b:?}");
         assert_eq!(
             cloned_a.created, 0,
             "cloned A constructed a new selected owner"
@@ -2521,7 +2507,6 @@ mod tests {
                 }
             }
         }
-        println!("{kind:?} cursor operation failures: {failures}");
         // Each recorded Seek and Next of the driver's cursor fails once; how many there are is the
         // driver's sequence, not a figure of the kernel. Every page size and input shape has some.
         assert!(failures >= 3 * 4);

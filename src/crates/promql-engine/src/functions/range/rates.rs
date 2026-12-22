@@ -2147,7 +2147,6 @@ mod tests {
         // Each recorded Open, Seek and Next of the driver's cursor fails once; how many there are is
         // the driver's sequence. Every page size, function and input shape has some.
         assert!(failures >= 3 * 5 * 4);
-        println!("{{\"rate_cursor_operation_failures\":{failures}}}");
     }
 
     #[test]
@@ -2331,9 +2330,6 @@ mod tests {
                         assert_eq!(account.current_samples(), 0);
                         let observed = account.snapshot();
                         observed.assert_memory_released();
-                        println!(
-                            "instant owner outcome page={page} counter={counter} start={start_timestamps} count={count} observations={observed:?}"
-                        );
                         guarded.push((count, page, counter, start_timestamps, owners.created));
                         completed += 1;
                     }
@@ -2341,7 +2337,6 @@ mod tests {
             }
         }
         assert_eq!(completed, 60);
-        println!("instant owners complete60-values-annotations-observations-release");
         for (count, page, counter, start, created) in guarded {
             assert_eq!(
                 created,

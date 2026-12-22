@@ -827,15 +827,6 @@ mod emission_tests {
         send::<Plan>();
         shared::<Snapshot>();
         shared::<Strong<Snapshot>>();
-        println!(
-            "{{\"ranking_plan\":{},\"ranking_plan_allocation\":{},\"ranking_snapshot\":{},\"ranking_snapshot_allocation\":{},\"ranking_step\":{},\"ranking_step_allocation\":{}}}",
-            size_of::<Plan>(),
-            crate::base::accounting::AccountedBox::<Plan>::allocation_bytes(),
-            size_of::<Snapshot>(),
-            Strong::<Snapshot>::allocation_bytes(),
-            size_of::<Step<'static>>(),
-            crate::base::accounting::AccountedBox::<Step<'static>>::allocation_bytes()
-        );
     }
 
     impl Fixture {
@@ -1093,18 +1084,6 @@ mod emission_tests {
                         }
                         deliveries.push((delivery.output, delivery.requests));
                     }
-                    println!(
-                        "{{\"ranking_capacity\":true,\"operator\":\"{}\",\"members\":{members},\"k\":{k},\"retained\":{retained},\"requests\":{:?},\"work\":{work:?}}}",
-                        if operator == TokenKind::TOPK {
-                            "topk"
-                        } else {
-                            "bottomk"
-                        },
-                        deliveries
-                            .iter()
-                            .map(|(_, requests)| requests.len())
-                            .collect::<Vec<_>>()
-                    );
                     drop(plan);
                     account.snapshot().assert_memory_released();
                     assert_eq!(account.current_samples(), 0);
@@ -1265,10 +1244,6 @@ mod emission_tests {
                 }
             }
         }
-        println!(
-            "complete selection emission scenarios={} {costs:?}",
-            costs.len()
-        );
         assert_eq!(costs.len(), 30);
         assert!(
             costs.iter().all(|case| case.3 == 0 && case.4),
@@ -1446,9 +1421,6 @@ mod preparation_tests {
                                     - before.memory[MemoryKind::Workspace as usize].acquired;
                                 assert!(after.memory.iter().all(|memory| !memory.overflowed));
                                 costs.push((name, count, unique, fields, without, width, acquired));
-                                eprintln!(
-                                    "ranking-preparation operator={name} count={count} unique={unique} fields={fields} without={without} width={width} acquired={acquired}"
-                                );
                                 drop((plan, expression));
                                 account.snapshot().assert_memory_released();
                                 drop(account);
@@ -1460,7 +1432,6 @@ mod preparation_tests {
             }
         }
         assert_eq!(costs.len(), 320);
-        eprintln!("complete ranking-preparation constructor controls:320");
         for pair in costs.chunks_exact(2) {
             assert_eq!(
                 pair[0].6, pair[1].6,

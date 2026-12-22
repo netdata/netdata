@@ -1139,7 +1139,6 @@ mod projection_tests {
             assert_eq!(&*output.0[0].name, b"instance");
             assert_eq!(&*output.0[0].value, b"a");
             let bytes = account.snapshot().memory[MemoryKind::Workspace as usize].current - before;
-            println!("{{\"projection_input_labels\":{count},\"retained_bytes\":{bytes}}}");
             retained.push(bytes);
             drop(output);
             assert_eq!(

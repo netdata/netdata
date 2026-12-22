@@ -1631,7 +1631,6 @@ mod tests {
                 }
             }
         }
-        println!("{{\"histogram_constructor_collisions\":8}}");
     }
 
     #[test]
@@ -1712,7 +1711,6 @@ mod tests {
         );
         drop(plan);
         account.snapshot().assert_memory_released();
-        println!("{{\"histogram_constructor_identity_rows\":12}}");
     }
 
     #[test]
@@ -1757,7 +1755,6 @@ mod tests {
         }
         drop(plan);
         account.snapshot().assert_memory_released();
-        println!("{{\"histogram_constructor_bound_rows\":8}}");
     }
 
     #[test]
@@ -1797,7 +1794,6 @@ mod tests {
             drop((index, keys));
             account.snapshot().assert_memory_released();
         }
-        println!("{{\"histogram_constructor_tiny_cases\":3}}");
     }
 
     fn interrupt_rows(
@@ -1940,7 +1936,6 @@ mod tests {
         let last = cancelled.len();
         assert!(last > 0);
         assert_eq!(cancelled, (1..=last as u64).collect::<Vec<_>>());
-        println!("{{\"histogram_emit_work\":{total},\"cancelled_budgets\":{last}}}");
         drop(plan);
         account.snapshot().assert_memory_released();
     }
@@ -2120,9 +2115,6 @@ mod tests {
             // Each new group also scans the cache's live list once: one unit per earlier group.
             let live = (count * (count - 1) / 2) as u64;
             measured.push((count, work, live));
-            println!(
-                "{{\"histogram_active_groups\":{count},\"begin_work\":{work},\"live_scan_work\":{live}}}"
-            );
         }
         for (count, work, live) in measured {
             assert!(
@@ -2281,12 +2273,10 @@ mod tests {
         drop(step);
         drop((plan, cache));
         account.snapshot().assert_memory_released();
-        println!("{{\"histogram_active_sparse_groups\":7,\"plan_groups\":18,\"exact_bounds\":12}}");
     }
 
     #[test]
     fn active_distribution_interruption_discards_partial_ranges_before_choose() {
-        let mut interruptions = 0;
         for count in [1, 2, 128, 512] {
             let engine = EngineAccounting::default();
             let account = engine.query();
@@ -2369,7 +2359,6 @@ mod tests {
                 assert!(account.snapshot().work - before >= budget);
                 drop(step);
                 drop(cache);
-                interruptions += 1;
             }
             drop(plan);
             account.snapshot().assert_memory_released();
@@ -2401,15 +2390,10 @@ mod tests {
         drop(cache);
         drop(plan);
         account.snapshot().assert_memory_released();
-        println!(
-            "{{\"histogram_active_interruptions\":{},\"empty_terminal_control\":true}}",
-            interruptions
-        );
     }
 
     #[test]
     fn constructor_interruption_releases_growth_and_prevents_terminal_publication() {
-        let mut interruptions = 0;
         for count in [2, 128, 512] {
             for last_kind in 0..=3 {
                 let engine = EngineAccounting::default();
@@ -2457,10 +2441,8 @@ mod tests {
                     assert!(account.snapshot().work - before >= budget);
                     drop(outcome);
                     account.snapshot().assert_memory_released();
-                    interruptions += 1;
                 }
             }
         }
-        println!("{{\"histogram_constructor_interruptions\":{interruptions}}}");
     }
 }

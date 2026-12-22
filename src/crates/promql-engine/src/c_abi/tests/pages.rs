@@ -364,17 +364,9 @@ fn adapted_label_descriptors_keep_no_growth_slack() {
         account.snapshot().assert_memory_released();
         drop(account);
         engine.snapshot().assert_memory_released();
-        println!(
-            "{{\"label_count\":{count},\"retained_bytes\":{retained},\"slot_bytes\":{}}}",
-            size_of::<LabelRef<'_>>()
-        );
         observed.push((count, retained));
     }
     assert_eq!(checks, 63);
-    println!(
-        "{{\"complete_label_checks\":{checks},\"complete_series_checks\":{}}}",
-        observed.len()
-    );
     let expected: Vec<_> = observed
         .iter()
         .map(|&(count, _)| (count, (count * size_of::<LabelRef<'_>>()) as u64))
@@ -406,7 +398,7 @@ fn adapted_label_descriptor_failures_preserve_growth_and_close_phases() {
         }
     }
     assert_eq!(cases.len(), 17);
-    for (case, (count, bad, budget, prior)) in cases.into_iter().enumerate() {
+    for (count, bad, budget, prior) in cases {
         let engine = crate::base::accounting::EngineAccounting::default();
         let account = engine.query();
         let control = CoreControl::default();
@@ -487,12 +479,6 @@ fn adapted_label_descriptor_failures_preserve_growth_and_close_phases() {
         account.snapshot().assert_memory_released();
         drop(account);
         engine.snapshot().assert_memory_released();
-        println!(
-            "{{\"label_control_case\":{case},\"count\":{count},\"invalid\":{},\"work\":{work},\"acquired\":{},\"peak\":{}}}",
-            bad.is_some(),
-            memory.acquired,
-            memory.peak
-        );
     }
 }
 

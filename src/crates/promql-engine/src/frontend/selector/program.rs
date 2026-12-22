@@ -1266,9 +1266,6 @@ mod tests {
             let full_cache = full.program.create_cache().memory_usage();
             let states = regex.program.get_nfa().states().len();
             let full_states = full.program.get_nfa().states().len();
-            println!(
-                "{{\"selector_backend_slots\":{slots},\"full_backend_slots\":{full_slots},\"selector_cache_bytes\":{cache},\"full_cache_bytes\":{full_cache},\"selector_states\":{states},\"full_states\":{full_states}}}"
-            );
             assert!(full_slots > 2);
             compact &= slots == 2 && cache < full_cache && states < full_states;
         }

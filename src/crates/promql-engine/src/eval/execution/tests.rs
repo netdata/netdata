@@ -933,17 +933,6 @@ fn derived_float_completion_avoids_nested_restarts_after_complete_results() {
                     report.observations.memory[MemoryKind::ProviderHeld as usize].current,
                     0
                 );
-                println!(
-                    "{{\"derived_float_completion\":\"result\",\"count\":{count},\"depth\":{depth},\"delayed\":{delayed},\"value\":{expected},\"fetched\":{fetched},\"work\":{},\"logical\":{},\"read\":{},\"peak_samples\":{}}}",
-                    report.observations.work,
-                    report
-                        .observations
-                        .statistics
-                        .samples
-                        .total_queryable_samples,
-                    report.observations.statistics.samples.samples_read,
-                    report.observations.statistics.samples.peak_samples
-                );
                 measured.push((delayed, count, depth, fetched));
                 provider.assert_closed();
                 drop((report, query));
@@ -952,7 +941,6 @@ fn derived_float_completion_avoids_nested_restarts_after_complete_results() {
         }
     }
     assert_eq!(measured.len(), 8);
-    println!("derived-float-completion complete-results-and-release=8");
     // A completed first child should replace its redundant occurrence-only restart.
     for row in measured.iter().filter(|row| row.1 == 64 && row.2 == 2) {
         assert!(
@@ -1006,7 +994,6 @@ fn plain_selector_later_clocks_keep_results_before_work_growth() {
             engine.accounting.snapshot().assert_memory_released();
         }
     }
-    println!("complete later Plain lookup results: {measured:?}");
     for delayed in [false, true] {
         let work_at = |count| {
             measured
@@ -1075,7 +1062,6 @@ fn mapped_identity_growth_checks_complete_results_before_work_bound() {
             engine.accounting.snapshot().assert_memory_released();
         }
     }
-    println!("complete mapped identity outcomes: {measured:?}");
     // Delayed cleanup also has a separate hash-to-output-ID merge lookup.
     let work_at = |count| {
         measured
@@ -3916,9 +3902,6 @@ fn ranking_winner_subset_keeps_empty_cold_delivery_and_actual_failure_phases() {
                             acquisition
                         );
                     }
-                    println!(
-                        "{{\"subset_failure\":\"{phase}\",\"bottom\":{bottom},\"delayed\":{delayed},\"page\":{page},\"outputs\":{outputs},\"acquisition\":{acquisition}}}"
-                    );
                     input.assert_closed();
                     drop((report, sink));
                     account.snapshot().assert_memory_released();
@@ -4020,10 +4003,6 @@ fn mapped_ranking_range_avoids_repeated_completed_winner_reads() {
                             .series
                             .iter()
                             .all(|row| { row.source.counters.peak.load(Ordering::Relaxed) == 1 })
-                    );
-                    println!(
-                        "{{\"ranking_growth\":{expression:?},\"rows\":{count},\"page_size\":{page},\"fetched\":{},\"work\":{}}}",
-                        report.observations.samples_fetched, report.observations.work
                     );
                     reads.push(report.observations.samples_fetched);
                     input.assert_closed();
@@ -4179,9 +4158,6 @@ fn completed_ranking_machine_preserves_provider_failures_at_actual_delivery_phas
                             acquisition
                         );
                     }
-                    println!(
-                        "{{\"ranking_failure\":\"{phase}\",\"operator\":\"{operator}\",\"delayed\":{delayed},\"page\":{page},\"outputs\":{outputs},\"acquisition\":{acquisition}}}"
-                    );
                     input.assert_closed();
                     drop((report, sink));
                     account.snapshot().assert_memory_released();
@@ -4279,10 +4255,6 @@ fn nested_sort_range_avoids_repeated_permutation_prefixes() {
                         .series
                         .iter()
                         .all(|row| row.source.counters.peak.load(Ordering::Relaxed) == 1)
-                );
-                println!(
-                    "{{\"nested_sort_growth\":{expression:?},\"rows\":{count},\"page_size\":{page},\"fetched\":{},\"work\":{}}}",
-                    report.observations.samples_fetched, report.observations.work
                 );
                 observations.push((
                     report.observations.samples_fetched,
@@ -4399,10 +4371,6 @@ fn composed_float_map_join_avoids_repeated_all_row_reads() {
                         .iter()
                         .all(|row| row.source.counters.peak.load(Ordering::Relaxed) == 1)
                 );
-                println!(
-                    "{{\"composed_float_map_growth\":{expression:?},\"rows\":{count},\"page_size\":{page},\"fetched\":{},\"work\":{}}}",
-                    report.observations.samples_fetched, report.observations.work
-                );
                 observations.push((
                     report.observations.samples_fetched,
                     report.observations.work,
@@ -4515,10 +4483,6 @@ fn grouped_float_joins_keep_results_without_repeated_all_row_reads() {
                         == 1)
                 );
                 assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
-                println!(
-                    "grouped-growth expression={expression:?} rows={count} page={page} fetched={} work={}",
-                    observed.samples_fetched, observed.work
-                );
                 if count != 2 {
                     growth.push((observed.samples_fetched, observed.work));
                 }
@@ -4691,10 +4655,6 @@ fn local_grouped_operands_check_complete_results_before_bounded_work() {
                     report.observations.memory[MemoryKind::Workspace as usize].current,
                     0
                 );
-                println!(
-                    "local-grouped-growth expression={expression:?} groups={groups} page={page} fetched={} work={}",
-                    report.observations.samples_fetched, report.observations.work
-                );
                 growth.push((
                     report.observations.samples_fetched,
                     report.observations.work,
@@ -4805,10 +4765,6 @@ fn selection_grouped_inputs_check_complete_results_before_bounded_work() {
                                 report.observations.memory[MemoryKind::Workspace as usize].current,
                                 0
                             );
-                            println!(
-                                "selection-group-growth operator={operator} window={window} page={page} delayed={delayed} mode={mode} groups={groups} fetched={} work={}",
-                                report.observations.samples_fetched, report.observations.work
-                            );
                             growth.push((
                                 report.observations.samples_fetched,
                                 report.observations.work,
@@ -4907,10 +4863,6 @@ fn quantile_grouped_inputs_check_complete_results_before_bounded_work() {
                         assert_eq!(
                             report.observations.memory[MemoryKind::Workspace as usize].current,
                             0
-                        );
-                        println!(
-                            "quantile-group-growth window={window} page={page} delayed={delayed} mode={mode} groups={groups} fetched={} work={}",
-                            report.observations.samples_fetched, report.observations.work
                         );
                         growth.push((
                             report.observations.samples_fetched,
@@ -5148,10 +5100,6 @@ fn check_completed_single_group_ratio_results(scalar: bool, literal_left: Option
                             {
                                 growth[usize::from(groups == 16)] = fetched;
                             }
-                            println!(
-                                "single-group-result scalar={scalar} literal_left={literal_left:?} groups={groups} page={page} delayed={delayed} reverse={reverse} shape={shape} request={request:?} fetched={fetched} work={}",
-                                report.observations.work
-                            );
                             provider.assert_closed();
                             drop((report, query));
                             engine.accounting.snapshot().assert_memory_released();
@@ -5163,11 +5111,6 @@ fn check_completed_single_group_ratio_results(scalar: bool, literal_left: Option
         }
     }
     assert_eq!(complete, 216);
-    println!("single-group-complete results={complete}");
-    println!(
-        "single-group-growth groups4={} groups16={}",
-        growth[0], growth[1]
-    );
     assert!(growth[0] > 0 && growth[1] > 0);
     assert!(
         growth[1] <= growth[0].saturating_mul(if scalar { 6 } else { 8 }),
@@ -5475,10 +5418,6 @@ fn empty_group_owners_keep_productive_singleton_joins_and_later_rows() {
                             (4 * groups * points) as u64
                         );
                         assert_eq!(fetched - fetched_before, 4 * groups * points);
-                        println!(
-                            "empty-group-singleton window={window} reverse={reverse} page={page} later={later} groups={groups} work={} fetched={}",
-                            report.observations.work, report.observations.samples_fetched
-                        );
                         growth.push((
                             report.observations.work,
                             report.observations.samples_fetched,
@@ -5543,9 +5482,6 @@ fn empty_group_owners_keep_opposite_input_and_parameter_failures() {
                         .opened
                         .load(Ordering::Relaxed),
                     1
-                );
-                println!(
-                    "empty-group-required expression={expression:?} page={page} delayed={delayed} target=8 acquisition=1"
                 );
                 provider.assert_closed();
                 drop((report, query));
@@ -7140,7 +7076,7 @@ fn grouped_histogram_discovery_preserves_every_required_delivery_read_failure_ca
                 .collect::<Vec<_>>();
             provider.assert_closed();
             drop(report);
-            let mut faults = 0;
+            assert!(!last.contains(&0), "a series that no step reads: {last:?}");
             for (position, &last) in last.iter().enumerate() {
                 for acquisition in 1..=last {
                     let mut provider = grouped_histogram_provider(page, 2);
@@ -7161,12 +7097,8 @@ fn grouped_histogram_discovery_preserves_every_required_delivery_read_failure_ca
                     );
                     report.assert_retained_callback_error_memory();
                     provider.assert_closed();
-                    faults += 1;
                 }
             }
-            println!(
-                "grouped-histogram-discovery function={rate_function} page={page} required-delivery-faults={faults}"
-            );
             drop(query);
             engine.accounting.snapshot().assert_memory_released();
         }
@@ -7424,7 +7356,7 @@ fn grouped_ratio_clocks_preserve_every_required_delivery_read_failure_case_with_
                 .collect::<Vec<_>>();
             provider.assert_closed();
             drop(report);
-            let mut faults = 0;
+            assert!(!last.contains(&0), "a series that no step reads: {last:?}");
             for (position, &last) in last.iter().enumerate() {
                 for acquisition in 1..=last {
                     let mut provider = grouped_ratio_provider(page, 2);
@@ -7447,12 +7379,8 @@ fn grouped_ratio_clocks_preserve_every_required_delivery_read_failure_case_with_
                     assert!(report.annotations.is_empty());
                     report.assert_retained_callback_error_memory();
                     provider.assert_closed();
-                    faults += 1;
                 }
             }
-            println!(
-                "grouped-ratio-clocks function={rate_function} page={page} required-delivery-faults={faults}"
-            );
             drop(query);
             engine.accounting.snapshot().assert_memory_released();
         }
@@ -7742,7 +7670,7 @@ fn grouped_subquery_clocks_preserve_every_required_delivery_read_failure_case_wi
                 .collect::<Vec<_>>();
             provider.assert_closed();
             drop(report);
-            let mut faults = 0;
+            assert!(!last.contains(&0), "a series that no step reads: {last:?}");
             for (position, &last) in last.iter().enumerate() {
                 for acquisition in 1..=last {
                     let mut provider = grouped_subquery_provider(page, 2);
@@ -7765,12 +7693,8 @@ fn grouped_subquery_clocks_preserve_every_required_delivery_read_failure_case_wi
                     assert!(report.annotations.is_empty());
                     report.assert_retained_callback_error_memory();
                     provider.assert_closed();
-                    faults += 1;
                 }
             }
-            println!(
-                "grouped-subquery-clocks function={rate_function} page={page} required-delivery-faults={faults}"
-            );
             drop(query);
             engine.accounting.snapshot().assert_memory_released();
         }
@@ -8229,10 +8153,6 @@ fn derived_binary_completed_clocks_preserve_results_and_bounded_reads() {
                         .load(Ordering::Relaxed)
                         == 1)
                 );
-                println!(
-                    "derived-binary-clocks expression={expression:?} page={page} count={count} fetched={} work={}",
-                    report.observations.samples_fetched, report.observations.work
-                );
                 if count == 16 && page == 17 && expression == "max_over_time((m/n)[8s:1s])" {
                     // The complete result must pass before detecting the repeated full-discovery regression.
                     assert!(report.observations.samples_fetched < 100_000);
@@ -8270,7 +8190,7 @@ fn derived_binary_completed_clocks_preserve_required_read_failures() {
             .map(|series| series.source.counters.opened.load(Ordering::Relaxed))
             .collect::<Vec<_>>();
         drop(report);
-        let mut faults = 0;
+        assert!(!last.contains(&0), "a series that no step reads: {last:?}");
         for (position, &last) in last.iter().enumerate() {
             for acquisition in 1..=last {
                 let mut provider = ordered_binary_provider(page, 2);
@@ -8292,10 +8212,8 @@ fn derived_binary_completed_clocks_preserve_required_read_failures() {
                 assert!(report.annotations.is_empty());
                 report.assert_retained_callback_error_memory();
                 provider.assert_closed();
-                faults += 1;
             }
         }
-        println!("derived-binary-clocks page={page} post-preparation-faults={faults}");
         drop(query);
         engine.accounting.snapshot().assert_memory_released();
     }
@@ -8408,10 +8326,6 @@ fn ordered_binary_consumers_check_complete_results_before_bounded_reads() {
                         report.observations.memory[MemoryKind::Workspace as usize].current,
                         0
                     );
-                    println!(
-                        "ordered-binary-growth expression={expression:?} delayed={delayed} rows={count} page={page} fetched={} work={}",
-                        report.observations.samples_fetched, report.observations.work
-                    );
                     if !delayed
                         || matches!(expression, "m+n" | "m>n" | "m>bool n" | "sum by(job)(m+n)")
                     {
@@ -8429,7 +8343,6 @@ fn ordered_binary_consumers_check_complete_results_before_bounded_reads() {
         }
     }
     assert_eq!(complete, 80);
-    eprintln!("completed ordered binary controls: {complete}");
     assert!(
         growth
             .chunks_exact(4)
@@ -9007,49 +8920,50 @@ fn completed_selector_pages_preserve_results_and_required_failure_boundaries() {
 }
 
 #[test]
-fn wrapped_join_preparation_retains_moved_and_copied_input_eligibility() {
+fn joins_below_a_function_or_parentheses_keep_values_and_release_memory() {
     let request = QueryRequest::Range {
         start_ms: 2000,
         end_ms: 3000,
         step_ms: 1000,
     };
     for page in [1, 17, 1024] {
-        for (expression, rows, _admitted) in [
-            ("abs(a_total / on(instance,member) b_total)", 4, true),
+        // Every stored sample is 1. NaN: no rate changes.
+        for (expression, rows, values) in [
+            ("abs(a_total / on(instance,member) b_total)", 4, [1.0, 1.0]),
             (
                 "abs(sum by(instance)(a_total) / on(instance) sum by(instance)(b_total))",
                 2,
-                true,
+                [1.0, 1.0],
             ),
             (
                 "abs((a_total*2) / on(instance,member) abs(b_total))",
                 4,
-                true,
+                [2.0, 2.0],
             ),
             (
                 "(sum by(instance)(a_total) / on(instance) sum by(instance)(b_total))",
                 2,
-                true,
+                [1.0, 1.0],
             ),
             (
                 "abs(sum by(instance)(rate(a_total[3s])) / on(instance) sum by(instance)(rate(b_total[3s])))",
                 2,
-                true,
+                [f64::NAN, f64::NAN],
             ),
             (
                 "abs(sum by(instance)(sum_over_time(a_total[3s])) / on(instance) sum by(instance)(sum_over_time(b_total[3s])))",
                 2,
-                true,
+                [1.0, 1.0],
             ),
             (
                 "clamp_min((a_total / on(instance,member) b_total),scalar(vector(time())))",
                 4,
-                true,
+                [2.0, 3.0],
             ),
             (
                 "abs(sum by(instance)(a_total @ 2) / on(instance) sum by(instance)(b_total))",
                 2,
-                false,
+                [1.0, 1.0],
             ),
         ] {
             for delayed in [false, true] {
@@ -9073,24 +8987,22 @@ fn wrapped_join_preparation_retains_moved_and_copied_input_eligibility() {
                         .push((b"member".to_vec(), (index % 2).to_string().into_bytes()));
                 }
                 let report = compiled.collect_reported(&provider, request, &control);
-                assert_eq!(
-                    report.result.as_ref().unwrap().series.len(),
-                    rows,
-                    "{expression}"
-                );
-                if expression.starts_with("clamp_min(") {
-                    assert!(report.annotations.is_empty());
-                    let result = report.result.as_ref().unwrap();
-                    assert_eq!(result.series.len(), 4);
-                    for row in &*result.series {
-                        assert_eq!(row.points.len(), 2);
-                        for (index, point) in row.points.iter().enumerate() {
-                            assert_eq!(point.time_ms, (index as i64 + 2) * 1000);
-                            assert_eq!(float_bits(point), (index as f64 + 2.0).to_bits());
-                        }
+                let result = report.result.as_ref().unwrap();
+                assert_eq!(result.series.len(), rows, "{expression}");
+                assert!(report.annotations.is_empty(), "{expression}");
+                for row in &*result.series {
+                    assert_eq!(row.points.len(), 2, "{expression}");
+                    for ((point, time_ms), value) in row.points.iter().zip([2000, 3000]).zip(values)
+                    {
+                        assert_eq!(point.time_ms, time_ms, "{expression}");
+                        let actual = f64::from_bits(float_bits(point));
+                        assert!(
+                            actual == value || actual.is_nan() && value.is_nan(),
+                            "{expression}: {actual}"
+                        );
                     }
-                    provider.assert_closed();
                 }
+                provider.assert_closed();
                 drop((report, compiled));
                 engine.accounting.snapshot().assert_memory_released();
             }
@@ -9121,13 +9033,6 @@ fn window_join_failures(function: &str, normalize_fold: bool) {
         start_ms: 2000,
         end_ms: 3000,
         step_ms: 1000,
-    };
-    let _acquisitions = |input: &FixtureProvider| {
-        input
-            .series
-            .iter()
-            .map(|row| row.source.counters.opened.load(Ordering::Relaxed))
-            .collect::<Vec<_>>()
     };
     let provider = |page| {
         let mut input = float_map_join_unit_provider(page);
@@ -9258,13 +9163,6 @@ fn grouped_aggregate_joins_keep_cold_nonmember_and_warm_selected_errors() {
                 .push((b"member".to_vec(), (index % 2).to_string().into_bytes()));
         }
         input
-    };
-    let _acquisitions = |input: &FixtureProvider| {
-        input
-            .series
-            .iter()
-            .map(|row| row.source.counters.opened.load(Ordering::Relaxed))
-            .collect::<Vec<_>>()
     };
     for operator in [
         "sum", "avg", "count", "min", "max", "group", "stdvar", "stddev",
@@ -9449,7 +9347,6 @@ fn completed_float_map_join_preserves_cold_pair_and_warm_selected_failures() {
                 if template.contains("label_join") && route != "left" {
                     continue;
                 }
-                let _bare_label = template.starts_with("label_join(");
                 let left_wrapped = route != "right";
                 let right_wrapped = route != "left";
                 let left = if left_wrapped {
@@ -9861,20 +9758,6 @@ fn completed_sort_emission_preserves_first_suffix_and_warm_selected_failures() {
                     report.observations = account.snapshot();
                     report.assert_retained_callback_error_memory();
                 }
-                println!(
-                    "{{\"sort_emit_phase\":\"{phase}\",\"descending\":{descending},\"page_size\":{page},\"chunks\":{},\"first_acquisitions\":{},\"last_acquisitions\":{}}}",
-                    sink.chunks,
-                    provider.series[0]
-                        .source
-                        .counters
-                        .opened
-                        .load(Ordering::Relaxed),
-                    provider.series[42]
-                        .source
-                        .counters
-                        .opened
-                        .load(Ordering::Relaxed)
-                );
                 provider.assert_closed();
                 drop((report, query));
                 account.snapshot().assert_memory_released();
@@ -11778,7 +11661,10 @@ fn set_discovery_final_acquisitions_with_count(expression: &str, expected_count:
             .collect();
         drop(report);
         healthy.assert_closed();
-        let mut faults = 0;
+        assert!(
+            !complete.contains(&0),
+            "a series that no step reads: {complete:?}"
+        );
         for (index, &end) in complete.iter().enumerate() {
             for acquisition in 1..=end {
                 let mut input = comparison_set_provider(page);
@@ -11800,13 +11686,11 @@ fn set_discovery_final_acquisitions_with_count(expression: &str, expected_count:
                         .load(Ordering::Relaxed),
                     acquisition
                 );
-                faults += 1;
                 input.assert_closed();
                 drop(report);
                 account.snapshot().assert_memory_released();
             }
         }
-        assert_eq!(faults, complete.iter().sum::<usize>());
         drop(query);
         engine.accounting.snapshot().assert_memory_released();
     }
@@ -12299,15 +12183,6 @@ fn count_values_plural_results_precede_lookup_work_bound() {
     }
     let mut growth = Vec::new();
     let mut complete = 0;
-    println!(
-        "count-values-layout plan={} cache={} step={} index={} boxed_index={} optional_index={}",
-        size_of::<crate::functions::aggregate::count_values::Plan>(),
-        size_of::<crate::functions::aggregate::count_values::Cache>(),
-        size_of::<crate::functions::aggregate::count_values::Step<'_>>(),
-        size_of::<crate::support::position_index::PositionIndex>(),
-        AccountedBox::<crate::support::position_index::PositionIndex>::allocation_bytes(),
-        size_of::<Option<AccountedBox<crate::support::position_index::PositionIndex>>>(),
-    );
     for count in [0, 1, 2, 16, 64, 128, 256] {
         for delayed in [false, true] {
             for range in [false, true] {
@@ -12447,14 +12322,6 @@ fn count_values_plural_results_precede_lookup_work_bound() {
                             provider.series.len()
                         );
                     }
-                    println!(
-                        "{{\"count_values_lookup\":\"result\",\"count\":{count},\"delayed\":{delayed},\"range\":{range},\"family\":\"{family}\",\"work\":{},\"fetched\":{},\"logical\":{},\"owned_peak\":{},\"workspace_peak\":{}}}",
-                        observed.work,
-                        observed.samples_fetched,
-                        observed.statistics.samples.total_queryable_samples,
-                        observed.statistics.samples.peak_samples,
-                        observed.memory[MemoryKind::Workspace as usize].peak,
-                    );
                     if count == 256 && !range && family != "repeat" {
                         growth.push((family, observed.work));
                     }
@@ -12466,7 +12333,6 @@ fn count_values_plural_results_precede_lookup_work_bound() {
         }
     }
     assert_eq!(complete, 84);
-    println!("count-values complete-results-and-release={complete}");
     for (family, work) in growth {
         assert!(
             work <= if family == "plural" { 300_000 } else { 700_000 },
@@ -17883,10 +17749,6 @@ fn native_group_maps_check_complete_results_before_bounded_source_reads() {
                             0
                         );
                         provider.assert_closed();
-                        println!(
-                            "native-group-complete function={function} operator={operator} delayed={delayed} page={page} groups={groups} fetched={} work={}",
-                            report.observations.samples_fetched, report.observations.work
-                        );
                         growth.push(report.observations.samples_fetched);
                         drop((report, query));
                         engine.accounting.snapshot().assert_memory_released();
@@ -18093,7 +17955,6 @@ fn projected_groups_check_complete_results_before_bounded_source_reads() {
         }
     }
     assert_eq!(complete, 576);
-    println!("complete projected-group outcomes={complete}; source reads={scaling:?}");
     // Check growth only after every full numerical and ownership outcome has passed.
     for (delayed, page, window, request, shape, reads) in scaling {
         if !window {
@@ -19472,7 +19333,6 @@ fn selector_group_labels_borrow_only_direct_float_inputs() {
         }
     }
     assert_eq!(queries, 3072);
-    println!("Complete direct/mapped/Rate-family/Count selector queries: {queries}");
 }
 
 #[test]
@@ -19976,7 +19836,6 @@ fn mapped_groups_check_complete_results_before_linear_label_visits() {
             }
         }
     }
-    println!("complete mapped-group outcomes; label reads: {observations:?}");
     // All complete outcomes and ownership checks precede the scaling assertion.
     for (delayed, page, groups, reads) in observations {
         assert!(

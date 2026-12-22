@@ -211,11 +211,6 @@ mod tests {
         }
         assert_eq!(checks, 18);
         let observed = ascii.snapshot();
-        println!(
-            "{{\"boolean_selector_checks\":{checks},\"valid_workspace_acquired\":{},\"valid_regex_peak\":{}}}",
-            observed.memory[MemoryKind::Workspace as usize].acquired,
-            observed.memory[MemoryKind::RegexEstimate as usize].peak
-        );
         assert!(observed.memory[MemoryKind::RegexEstimate as usize].peak > 0);
         assert!(malformed.snapshot().memory[MemoryKind::Workspace as usize].acquired > 0);
         observed.assert_memory_released();

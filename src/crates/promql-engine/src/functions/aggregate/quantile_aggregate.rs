@@ -606,9 +606,6 @@ mod tests {
                                 - before.memory[MemoryKind::Workspace as usize].acquired;
                             assert!(after.memory.iter().all(|memory| !memory.overflowed));
                             costs.push((count, unique, fields, without, width, acquired));
-                            eprintln!(
-                                "quantile-preparation count={count} unique={unique} fields={fields} without={without} width={width} acquired={acquired}"
-                            );
                             drop((groups, plan, expression));
                             account.snapshot().assert_memory_released();
                             drop(account);
@@ -619,7 +616,6 @@ mod tests {
             }
         }
         assert_eq!(costs.len(), 80);
-        eprintln!("complete quantile-preparation constructor controls:80");
         for pair in costs.chunks_exact(2) {
             let (count, unique, fields, _, _, _) = pair[0];
             let copied = if unique || fields > 64 { count } else { 1 };

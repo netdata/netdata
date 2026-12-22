@@ -205,14 +205,6 @@ fn completed_float_map_join_avoids_repeated_operand_reads() {
                     counters.peak.load(std::sync::atomic::Ordering::Relaxed),
                     2 * count
                 );
-                println!(
-                    "{{\"float_map_join\":\"{function}\",\"rows\":{count},\"page_size\":{page_size},\"fetched\":{},\"read\":{},\"queryable\":{},\"work\":{},\"workspace_peak\":{}}}",
-                    observed.samples_fetched,
-                    observed.statistics.samples.samples_read,
-                    observed.statistics.samples.total_queryable_samples,
-                    observed.work,
-                    observed.memory[MemoryKind::Workspace as usize].peak
-                );
                 observations.push((observed.samples_fetched, observed.work));
                 provider.assert_closed();
                 drop((report, query));
@@ -495,14 +487,6 @@ fn completed_sort_emission_avoids_repeated_sorted_operands() {
                     .load(std::sync::atomic::Ordering::Relaxed),
                 count
             );
-            println!(
-                "{{\"sort_emission_rows\":{count},\"page_size\":{page},\"fetched\":{},\"read\":{},\"queryable\":{},\"work\":{},\"workspace_peak\":{}}}",
-                observed.samples_fetched,
-                observed.statistics.samples.samples_read,
-                observed.statistics.samples.total_queryable_samples,
-                observed.work,
-                observed.memory[MemoryKind::Workspace as usize].peak
-            );
             observations.push((observed.samples_fetched, observed.work));
             provider.assert_closed();
             drop((report, query));
@@ -581,7 +565,6 @@ fn quantile_group_keys_do_not_retain_discarded_label_capacity() {
         let before_drop = account.snapshot().memory[MemoryKind::Workspace as usize].current;
         drop(groups);
         let bytes = before_drop - account.snapshot().memory[MemoryKind::Workspace as usize].current;
-        println!("{{\"grouping_input_labels\":{count},\"retained_group_bytes\":{bytes}}}");
         retained.push(bytes);
         drop((plan, query, expected));
         account.snapshot().assert_memory_released();
@@ -696,14 +679,6 @@ fn nested_set_case(
             .load(std::sync::atomic::Ordering::Relaxed),
         2 * count
     );
-    println!(
-        "{{\"nested_set_rows\":{count},\"page_size\":{page_size},\"label_bytes\":{padding},\"sparse\":{sparse},\"fetched\":{},\"read\":{},\"queryable\":{},\"work\":{},\"workspace_peak\":{}}}",
-        observed.samples_fetched,
-        observed.statistics.samples.samples_read,
-        observed.statistics.samples.total_queryable_samples,
-        observed.work,
-        observed.memory[MemoryKind::Workspace as usize].peak
-    );
     let observations = observed.clone();
     provider.assert_closed();
     drop((report, query));
@@ -789,14 +764,6 @@ fn single_tick_set_operators_preserve_complete_paged_results() {
                         assert_eq!(
                             counters.peak.load(std::sync::atomic::Ordering::Relaxed),
                             2 * count
-                        );
-                        println!(
-                            "{{\"instant_set_rows\":{count},\"page_size\":{page_size},\"delayed\":{delayed},\"operator\":\"{operator}\",\"request\":\"{request:?}\",\"fetched\":{},\"read\":{},\"queryable\":{},\"work\":{},\"workspace_peak\":{}}}",
-                            observed.samples_fetched,
-                            observed.statistics.samples.samples_read,
-                            observed.statistics.samples.total_queryable_samples,
-                            observed.work,
-                            observed.memory[MemoryKind::Workspace as usize].peak
                         );
                         provider.assert_closed();
                         drop((report, query));
@@ -899,14 +866,6 @@ fn instant_histogram_set_replay_avoids_repeated_full_discovery() {
                     counters.peak.load(std::sync::atomic::Ordering::Relaxed),
                     3 * 2 * 2
                 );
-                println!(
-                    "{{\"instant_histogram\":true,\"page_size\":{page_size},\"delayed\":{delayed},\"request\":\"{request:?}\",\"fetched\":{},\"read\":{},\"queryable\":{},\"work\":{},\"workspace_peak\":{}}}",
-                    observed.samples_fetched,
-                    observed.statistics.samples.samples_read,
-                    observed.statistics.samples.total_queryable_samples,
-                    observed.work,
-                    observed.memory[MemoryKind::Workspace as usize].peak
-                );
                 reads.push((page_size, delayed, request, observed.samples_fetched));
                 provider.assert_closed();
                 drop((report, query));
@@ -996,12 +955,6 @@ fn ordinary_histogram_contributors_bound_unrelated_groups() {
                             .samples_returned
                             .load(std::sync::atomic::Ordering::Relaxed)
                             as u64
-                    );
-                    println!(
-                        "{{\"histogram_contributor_groups\":{count},\"consumer\":{consumer:?},\"page_size\":{page_size},\"delayed\":{delayed},\"work\":{},\"fetched\":{},\"workspace_peak\":{}}}",
-                        observed.work,
-                        observed.samples_fetched,
-                        observed.memory[MemoryKind::Workspace as usize].peak
                     );
                     work.push((page_size, delayed, count, observed.work));
                     provider.assert_closed();
@@ -1129,10 +1082,6 @@ fn ordered_literal_histograms_do_not_restart_for_every_group() {
                                 }
                             }
                             work.push(report.observations.work);
-                            println!(
-                                "{{\"ordered_histogram_groups\":{count},\"scalar\":{scalar},\"end_ms\":{end_ms},\"page\":{page},\"delayed\":{delayed},\"work\":{}}}",
-                                report.observations.work
-                            );
                             provider.assert_closed();
                             drop((report, query));
                             engine.accounting.snapshot().assert_memory_released();
@@ -1310,17 +1259,6 @@ fn histogram_lookup_work(count: usize, page_size: usize, range: bool) -> u64 {
             .load(std::sync::atomic::Ordering::Relaxed) as u64
     );
     let work = report.observations.work;
-    println!(
-        "{{\"histogram_groups\":{count},\"page_size\":{page_size},\"ticks\":{ticks},\"work\":{work},\"fetched\":{},\"workspace_peak\":{},\"queryable\":{},\"samples_read\":{}}}",
-        report.observations.samples_fetched,
-        report.observations.memory[MemoryKind::Workspace as usize].peak,
-        report
-            .observations
-            .statistics
-            .samples
-            .total_queryable_samples,
-        report.observations.statistics.samples.samples_read
-    );
     provider.assert_closed();
     drop((report, query));
     engine.accounting.snapshot().assert_memory_released();
@@ -1426,11 +1364,6 @@ fn range_preparation_uniqueness_avoids_scanning_every_prior_hash() {
                 (2 * count) as u64
             );
             let work = report.observations.work;
-            println!(
-                "{{\"range_unique_series\":{count},\"page_size\":{page_size},\"work\":{work},\"fetched\":{},\"workspace_peak\":{}}}",
-                report.observations.samples_fetched,
-                report.observations.memory[MemoryKind::Workspace as usize].peak
-            );
             provider.assert_closed();
             drop((report, query));
             engine.accounting.snapshot().assert_memory_released();
@@ -1506,13 +1439,7 @@ fn raw_float_average_reads_each_point_once_across_overlapping_windows() {
                 report.observations.statistics.samples.samples_read,
                 (2 * count) as u64
             );
-            let work = report.observations.work;
             let fetched = report.observations.samples_fetched;
-            println!(
-                "{{\"avg_reuse_series\":{count},\"page_size\":{page_size},\"work\":{work},\"fetched\":{},\"workspace_peak\":{}}}",
-                report.observations.samples_fetched,
-                report.observations.memory[MemoryKind::Workspace as usize].peak
-            );
             provider.assert_closed();
             drop((report, query));
             engine.accounting.snapshot().assert_memory_released();
@@ -1583,11 +1510,6 @@ fn direct_numeric_range_preparation_avoids_repeated_summary_scans() {
                 (2 * count * steps) as u64
             );
             let work = report.observations.work;
-            println!(
-                "{{\"numeric_range_series\":{count},\"page_size\":{page_size},\"work\":{work},\"fetched\":{},\"workspace_peak\":{}}}",
-                report.observations.samples_fetched,
-                report.observations.memory[MemoryKind::Workspace as usize].peak
-            );
             provider.assert_closed();
             drop((report, query));
             engine.accounting.snapshot().assert_memory_released();
@@ -1701,7 +1623,7 @@ fn label_heavy_join_discards_output_with_exact_series_and_statistics() {
                 committed: false,
                 aborted: false,
             };
-            let observations = query
+            query
                 .execute(
                     &provider,
                     QueryRequest::Range {
@@ -1714,13 +1636,6 @@ fn label_heavy_join_discards_output_with_exact_series_and_statistics() {
                 )
                 .unwrap();
             assert!(sink.committed && !sink.aborted);
-            println!(
-                "{{\"label_join_discard_rows\":{count},\"page_size\":{page_size},\"workspace_peak\":{},\"work\":{},\"fetched\":{},\"queryable\":{}}}",
-                observations.memory[MemoryKind::Workspace as usize].peak,
-                observations.work,
-                observations.samples_fetched,
-                observations.statistics.samples.total_queryable_samples
-            );
             provider.assert_closed();
             drop(query);
             engine.accounting.snapshot().assert_memory_released();
@@ -1825,14 +1740,6 @@ fn instant_root_numeric_fold_avoids_a_second_complete_quantile_scan() {
         let observed = &report.observations;
         assert_eq!(observed.output_samples, 1);
         assert_eq!(observed.statistics.samples.total_queryable_samples, 4096);
-        println!(
-            "{{\"instant_quantile_points\":4096,\"page_size\":{page_size},\"fetched\":{},\"work\":{},\"workspace_peak\":{},\"queryable\":{},\"samples_read\":{}}}",
-            observed.samples_fetched,
-            observed.work,
-            observed.memory[MemoryKind::Workspace as usize].peak,
-            observed.statistics.samples.total_queryable_samples,
-            observed.statistics.samples.samples_read,
-        );
         reads.push((page_size, observed.samples_fetched));
         provider.assert_closed();
         drop((report, query));
@@ -1895,10 +1802,6 @@ fn instant_root_numeric_fold_bounds_reads_of_the_dropped_native_series() {
                 .counters
                 .samples_returned
                 .load(std::sync::atomic::Ordering::Relaxed);
-            println!(
-                "{{\"absent_numeric_rows\":1,\"native_first\":{native_first},\"page_size\":{page_size},\"absent_fetched\":{absent_reads},\"fetched\":{}}}",
-                report.observations.samples_fetched
-            );
             assert!(
                 absent_reads < 4 * 4096,
                 "absent physical series repeated its fold: page={page_size}, reads={absent_reads}"
@@ -2050,12 +1953,6 @@ fn grouped_join_work(expression: &str, page_size: usize, reversed: bool) -> u64 
         }
     }
     assert_eq!(report.observations.output_samples, 16);
-    println!(
-        "{{\"group_contributors_query\":{expression:?},\"page_size\":{page_size},\"reversed\":{reversed},\"work\":{},\"fetched\":{},\"workspace_peak\":{}}}",
-        report.observations.work,
-        report.observations.samples_fetched,
-        report.observations.memory[MemoryKind::Workspace as usize].peak
-    );
     let work = report.observations.work;
     provider.assert_closed();
     drop((report, query));
@@ -2216,14 +2113,6 @@ fn join_discovery_work(expression: &[u8], options: EngineOptions, count: usize) 
             );
             let observed = &report.observations;
             assert_eq!(observed.output_samples, 2 * count as u64);
-            println!(
-                "{{\"rate_join_rows\":{count},\"page_size\":{page_size},\"reversed\":{reversed},\"query\":{:?},\"work\":{},\"fetched\":{},\"workspace_peak\":{},\"queryable\":{}}}",
-                std::str::from_utf8(expression).unwrap(),
-                observed.work,
-                observed.samples_fetched,
-                observed.memory[MemoryKind::Workspace as usize].peak,
-                observed.statistics.samples.total_queryable_samples,
-            );
             work.push(observed.work);
             provider.assert_closed();
             drop((report, query));
@@ -2563,12 +2452,6 @@ fn unique_root_binary_replay_fetches_linear_samples() {
             );
             let observed = &report.observations;
             assert_eq!(observed.output_samples, 2 * count as u64);
-            println!(
-                "{{\"root_join_rows\":{count},\"page_size\":{page_size},\"fetched\":{},\"work\":{},\"workspace_peak\":{}}}",
-                observed.samples_fetched,
-                observed.work,
-                observed.memory[MemoryKind::Workspace as usize].peak
-            );
             reads.push((count, page_size, observed.samples_fetched));
             provider.assert_closed();
             drop((report, query));
@@ -2876,7 +2759,6 @@ fn output_identity_growth_checks_complete_results_before_work_bound() {
             engine.accounting.snapshot().assert_memory_released();
         }
     }
-    println!("complete output identity outcomes: {measured:?}");
     for delayed in [false, true] {
         let work_at = |count| {
             measured

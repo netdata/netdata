@@ -114,10 +114,10 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             );
         }
         let mut sites = AccountedVec::new(account, MemoryKind::Workspace);
-        for _node in &expression.arena.nodes {
+        for node in &expression.arena.nodes {
             control.check()?;
             account.work(1);
-            if matches!(&_node.expression, Expr::Call { function: Some(f), .. } if f.name == "info")
+            if matches!(&node.expression, Expr::Call { function: Some(f), .. } if f.name == "info")
             {
                 sites.push(Some(Site::new(SiteSelection::Unopened)));
                 continue;
@@ -465,7 +465,6 @@ fn expansion_error(
 #[cfg(test)]
 mod tests {
     use crate::{
-        base::accounting::MemoryKind,
         eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
         model::result::OwnedValue,
         plan::rules::EvaluationError,
@@ -575,15 +574,6 @@ mod tests {
                                     );
                                     guards.push((page, delayed, count, width, range, reads));
                                 }
-                                let workspace =
-                                    report.observations.memory[MemoryKind::Workspace as usize];
-                                println!(
-                                    "catalog outcome page={page} delayed={delayed} count={count} width={width} range={range} selected={selected} reads={reads} work={} acquired={} released={} peak={}",
-                                    report.observations.work,
-                                    workspace.acquired,
-                                    workspace.released,
-                                    workspace.peak
-                                );
                                 provider.assert_closed();
                                 drop((report, query));
                                 engine.accounting.snapshot().assert_memory_released();
@@ -596,7 +586,6 @@ mod tests {
         }
         assert_eq!(complete, 144);
         assert_eq!(guards.len(), 48);
-        println!("catalog complete144-values-labels-times-annotations-physical-reads-release");
         for (page, delayed, count, width, range, reads) in guards {
             assert_eq!(
                 reads,
@@ -696,7 +685,6 @@ mod tests {
                 engine.accounting.snapshot().assert_memory_released();
             }
         }
-        println!("catalog validation complete9-invalid-nonmatches-and9-cancelled-walks");
         for page in [1, 17, 1024] {
             let mut provider = provider(1, 3, page);
             provider.series[0].labels[1].1 = vec![b'a'; 65_536];
@@ -744,6 +732,5 @@ mod tests {
             drop(account);
             engine.accounting.snapshot().assert_memory_released();
         }
-        println!("catalog matcher interruption complete3-direct-errors-after-validation");
     }
 }

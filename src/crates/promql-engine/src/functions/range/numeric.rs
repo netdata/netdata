@@ -589,9 +589,6 @@ mod tests {
                 .unwrap();
                 assert!(completed.value.is_some());
                 let completed_work = account.snapshot().work;
-                println!(
-                    "regression cancellation function={function:?} page={page} completed_work={completed_work}"
-                );
                 drop(completed);
                 assert_acquisition_closed(&source, &account);
                 let account = EngineAccounting::default().query();

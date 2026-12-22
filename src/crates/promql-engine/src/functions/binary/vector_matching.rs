@@ -1010,12 +1010,6 @@ mod tests {
                             }
                             let acquired = after.acquired - before.acquired;
                             costs.push((count, mode, collapsed, reverse, width, acquired));
-                            eprintln!(
-                                "matching-constructor count={count} mode={mode} collapsed={collapsed} reverse={reverse} width={width} acquired={acquired} retained={} prior_peak={} final_peak={}",
-                                after.current - before.current,
-                                before.peak,
-                                after.peak
-                            );
                             drop((plan, matching));
                             account.snapshot().assert_memory_released();
                         }
@@ -1024,7 +1018,6 @@ mod tests {
             }
         }
         assert_eq!(costs.len(), 72);
-        eprintln!("complete matching-constructor controls:72");
         assert!(
             costs.chunks_exact(2).all(|pair| pair[1].5 <= pair[0].5),
             "constructor acquisition must not copy selected byte width: {costs:?}"

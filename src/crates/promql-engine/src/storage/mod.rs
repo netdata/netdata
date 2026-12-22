@@ -1231,7 +1231,6 @@ mod tests {
         let creator = Engine::default();
         let consumer = Engine::default();
         let token_bytes = Strong::<AtomicBool>::allocation_bytes();
-        println!("bookkeeping_token_layout bytes={token_bytes}");
         let token = creator.cancellation();
         let before = creator.accounting.snapshot();
         let alias = token.clone();

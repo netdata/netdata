@@ -660,10 +660,6 @@ mod tests {
             assert_eq!(observed.work, limit);
             assert!(observed.memory[MemoryKind::RegexEstimate as usize].acquired > 0);
             observed.assert_memory_released();
-            println!(
-                "{{\"partial_capture_backend\":{capture_groups},\"cancelled_work\":{limit},\"regex_estimate_acquired\":{}}}",
-                observed.memory[MemoryKind::RegexEstimate as usize].acquired
-            );
             drop(context);
             drop(account);
             engine.snapshot().assert_memory_released();

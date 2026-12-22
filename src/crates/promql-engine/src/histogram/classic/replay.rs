@@ -629,7 +629,6 @@ mod tests {
                 measurements.push((length, q, reads));
             }
         }
-        println!("classic quantile Count requests: {measurements:?}");
         for &(length, q, reads) in &measurements {
             assert!(
                 reads <= length + length.next_power_of_two().ilog2() as usize + 2,

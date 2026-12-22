@@ -1411,7 +1411,6 @@ mod tests {
                     )
                     .unwrap();
                 }
-                let before = account.snapshot();
                 for source in [0, 1] {
                     collector
                         .final_identity(source, 0, &[], &control, &account)
@@ -1432,13 +1431,6 @@ mod tests {
                 }
                 let after = account.snapshot();
                 let workspace = after.memory[MemoryKind::Workspace as usize].peak;
-                let result = MemoryKind::Result as usize;
-                println!(
-                    "{count} merged points: workspace peak {workspace}, result current {} -> {}, result peak {}",
-                    before.memory[result].current,
-                    after.memory[result].current,
-                    after.memory[result].peak
-                );
                 if let Some(peak) = workspace_peak {
                     assert_eq!(
                         workspace, peak,
@@ -1509,7 +1501,6 @@ mod tests {
                 account.snapshot().assert_memory_released();
                 measurements.push((length, work));
             }
-            println!("complete dense Collector results; pre-commit work: {measurements:?}");
             for (length, work) in measurements {
                 assert!(
                     work <= 64 * length as u64,
@@ -1926,10 +1917,6 @@ mod tests {
                         if checked { count as u64 * 8 + 1 } else { 0 }
                     );
                     let memory = observed.memory[kind as usize];
-                    println!(
-                        "label-copy kind={kind:?} checked={checked} count={count} retained={} required={required} peak={} acquired={}",
-                        memory.current, memory.peak, memory.acquired
-                    );
                     if memory.current != required {
                         excess.push((kind, checked, count, memory.current, required));
                     }

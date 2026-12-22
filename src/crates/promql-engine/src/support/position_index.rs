@@ -465,13 +465,6 @@ mod tests {
             size_of::<PositionIndex>(),
             size_of::<(AccountedVec<usize>, usize)>()
         );
-        println!(
-            "slot layouts: PositionIndex={} SignatureIndex={} native_slot={} compact_slot={}",
-            size_of::<PositionIndex>(),
-            size_of::<SignatureIndex>(),
-            size_of::<usize>(),
-            size_of::<u32>()
-        );
         drop(index);
         account.snapshot().assert_memory_released();
     }
@@ -573,10 +566,6 @@ mod tests {
         assert_eq!(visited, [0, 1, 2, u32::MAX as usize]);
         let memory = account.snapshot().memory[MemoryKind::Workspace as usize];
         assert_eq!((memory.current, memory.peak), (64, 96));
-        println!(
-            "width-only overlap: current={} peak={}",
-            memory.current, memory.peak
-        );
         drop(index);
         account.snapshot().assert_memory_released();
     }

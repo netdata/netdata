@@ -709,7 +709,6 @@ mod tests {
                 account.snapshot().memory[MemoryKind::Workspace as usize].current,
                 before.memory[MemoryKind::Workspace as usize].current
             );
-            println!("{{\"group_copy_boundary\":{boundary},\"terminal_work\":{terminal_work}}}");
             drop((source, name));
             account.snapshot().assert_memory_released();
             drop(account);

@@ -351,9 +351,6 @@ mod tests {
             None if !checkout.exists()
                 && std::env::var("NETDATA_PROMQL_TESTDATA_REQUIRED").as_deref() != Ok("1") =>
             {
-                eprintln!(
-                    "SKIP: PromQL testdata missing. Set NETDATA_PROMQL_TESTDATA_DIR to the promql directory of netdata/testdata."
-                );
                 return;
             }
             None => checkout.join("promql"),

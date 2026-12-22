@@ -199,7 +199,6 @@ mod tests {
                 cases.push(case);
             }
         }
-        let mut complete = 0;
         for name_only in [false, true] {
             for case in &cases {
                 let account = EngineAccounting::default().query();
@@ -234,7 +233,6 @@ mod tests {
                 drop((value, expected));
                 drop(source);
                 account.snapshot().assert_memory_released();
-                complete += 1;
             }
             for case in [
                 vec![(b"".as_slice(), b"v".as_slice())],
@@ -268,7 +266,6 @@ mod tests {
                 drop((value, error, expected_error, expected));
                 drop(source);
                 account.snapshot().assert_memory_released();
-                complete += 1;
             }
         }
 
@@ -309,10 +306,6 @@ mod tests {
                 causal.push((count, name_only, early_work, last_work));
             }
         }
-        eprintln!(
-            "complete borrowed removal scenarios={complete}; canonical early/last pairs={}",
-            causal.len()
-        );
         for (count, name_only, early_work, last_work) in causal {
             assert_eq!(
                 last_work - early_work,

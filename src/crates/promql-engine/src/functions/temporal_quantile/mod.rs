@@ -616,10 +616,6 @@ mod tests {
                     drop(report);
                     drop(query);
                     engine.accounting.snapshot().assert_memory_released();
-                    println!(
-                        "{{\"derived_quantile_points\":{count},\"computed\":{computed},\"page_size\":{page},\"fetched\":{},\"cursors\":{},\"work\":{},\"workspace_peak\":{}}}",
-                        measured.0, measured.1, measured.2, measured.3
-                    );
                     if computed {
                         assert!(
                             measured.0 <= 50 * count as u64,
