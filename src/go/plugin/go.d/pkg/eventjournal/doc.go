@@ -12,7 +12,7 @@
 // <source>@<seqnum-id>-<head-seqnum>-<head-realtime>.journal. MachineRetention also uses that pattern for active
 // files. SNMP traps use MachineRetention to keep the shipped layout.
 //
-// The log directory is NETDATA_LOG_DIR, then the build-time log directory, then /var/log/netdata.
+// The log directory is pluginconfig.LogDir.
 //
 // Writing: one filesystem lease protects each dedicated owner directory across file rotation and machine-ID changes.
 // OpenWriter acquires it before inspecting or opening the journal, and Close releases it after SDK shutdown.
@@ -37,6 +37,15 @@
 // directory and uses the newest saved entry to determine a file's age. Implicit maintenance errors surface at
 // startup, as worker failures on rotation, or in the result of Close. MachineRetention preserves the earlier
 // machine-local SDK policy.
+//
+// Files in use: queries map the files they read, and Windows can refuse to delete a mapped file. Retention then renames
+// the file to deleted-<name>.<number>, which takes it out of the stream, and deletes it within about a minute after the
+// last program closes it, or when the stream opens again. Until then it takes disk space beyond max_size: one file for
+// each running query. A file that stays in use for ten minutes is logged, at most once an hour for each stream.
+//
+// A program that opens a file without delete sharing blocks the rename, too. Such an archived file stays in the stream,
+// and the SDK deletes no newer files until a later sweep can delete it; with MachineRetention the stream cannot be opened
+// meanwhile. With OwnerRetention, whose rotation renames the active file, holding the active file stops the stream.
 //
 // Host identity: HostIdentity loads the machine and boot IDs written into journal headers. Its default state
 // directory is shared by every consumer in the plugin process.

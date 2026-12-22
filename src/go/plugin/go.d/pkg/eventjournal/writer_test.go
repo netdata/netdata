@@ -52,6 +52,7 @@ type discardSink struct{}
 func (discardSink) writeRaw([][]byte, int, int64, int64) error { return nil }
 func (discardSink) sync() error                                { return nil }
 func (discardSink) sweepRetention() error                      { return nil }
+func (discardSink) filesInUse() bool                           { return false }
 func (discardSink) close() error                               { return nil }
 func (discardSink) inspectRetention() (RetentionInventory, error) {
 	return RetentionInventory{}, nil
@@ -72,6 +73,7 @@ type recordingSink struct {
 	syncs   int
 	sweeps  int
 	closes  int
+	inUse   bool
 }
 
 func (s *recordingSink) writeRaw(payloads [][]byte, binaryFields int, realtime, monotonic int64) error {
@@ -106,6 +108,8 @@ func (s *recordingSink) close() error {
 	s.closes++
 	return nil
 }
+
+func (s *recordingSink) filesInUse() bool { return s.inUse }
 
 func (*recordingSink) inspectRetention() (RetentionInventory, error) {
 	return RetentionInventory{}, nil
@@ -582,6 +586,24 @@ func TestWriterSweepsRetention(t *testing.T) {
 		return sweeps > 0
 	}, 5*time.Second, 10*time.Millisecond)
 	require.NoError(t, writer.Close())
+}
+
+func TestWriterRetriesFilesInUseSooner(t *testing.T) {
+	for name, policy := range map[string]Policy{"hourly sweep": {MaxSize: testDefaultMaxSize}, "no sweep": {}} {
+		t.Run(name, func(t *testing.T) {
+			sink := &recordingSink{}
+			writer := newTestWriter(sink, WriterConfig[*testEvent]{Policy: policy})
+			next := writer.lastRetentionSweep.Add(inUseRetryInterval)
+
+			require.NoError(t, writer.maybeSweepRetention(next))
+			assert.Zero(t, sink.sweeps)
+			sink.inUse = true
+			require.NoError(t, writer.maybeSweepRetention(next.Add(-time.Second)))
+			assert.Zero(t, sink.sweeps)
+			require.NoError(t, writer.maybeSweepRetention(next))
+			assert.Equal(t, 1, sink.sweeps)
+		})
+	}
 }
 
 func TestRetentionSweepInterval(t *testing.T) {

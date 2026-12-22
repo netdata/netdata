@@ -76,7 +76,6 @@ func TestHistoryConfigRejectsUnknownOptions(t *testing.T) {
 
 func historyTestEnvironment(t *testing.T) {
 	t.Helper()
-	t.Setenv("NETDATA_LOG_DIR", t.TempDir())
 	prefix := t.TempDir()
 	t.Setenv("NETDATA_HOST_PREFIX", prefix)
 	for rel, id := range map[string]string{"etc/machine-id": "1cb489cf64fe44ee9c3e012babca93ad", "proc/sys/kernel/random/boot_id": "321d8d85-e610-44f5-817f-21ceac4f5522"} {
@@ -84,9 +83,9 @@ func historyTestEnvironment(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 		require.NoError(t, os.WriteFile(path, []byte(id+"\n"), 0600))
 	}
-	oldState := buildinfo.VarLibDir
-	buildinfo.VarLibDir = t.TempDir()
-	t.Cleanup(func() { buildinfo.VarLibDir = oldState })
+	oldState, oldLog := buildinfo.VarLibDir, buildinfo.LogDir
+	buildinfo.VarLibDir, buildinfo.LogDir = t.TempDir(), t.TempDir()
+	t.Cleanup(func() { buildinfo.VarLibDir, buildinfo.LogDir = oldState, oldLog })
 }
 
 func startHistoryStore(t *testing.T) (*dnshistory.Store, func()) {

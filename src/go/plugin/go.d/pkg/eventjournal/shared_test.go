@@ -302,6 +302,13 @@ func TestSharedWriterOpenExistingEnforcesRetention(t *testing.T) {
 	require.NoError(t, sw.OpenExisting(t.Context()), "a second call keeps the open stream")
 	assert.EqualValues(t, 1, streamEntries(t, dir), "the expired file is deleted at open")
 
-	assert.Eventually(t, func() bool { return streamEntries(t, dir) == 0 }, 6*time.Second, 50*time.Millisecond,
+	// Listing names is safe while the sweep deletes a file, unlike an inventory, which opens every file.
+	archived := func() int {
+		files, err := filepath.Glob(filepath.Join(dir, "*", testSource+"@*"))
+		require.NoError(t, err)
+		return len(files)
+	}
+	assert.Equal(t, 1, archived())
+	assert.Eventually(t, func() bool { return archived() == 0 }, 6*time.Second, 50*time.Millisecond,
 		"the idle sweep deletes the file that expired after the open")
 }

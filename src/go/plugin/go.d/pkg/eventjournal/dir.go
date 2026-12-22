@@ -8,27 +8,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
-	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
+	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
 )
 
-const (
-	logDirEnv     = "NETDATA_LOG_DIR"
-	defaultLogDir = "/var/log/netdata"
-)
-
-// LogDir returns the Netdata log directory: NETDATA_LOG_DIR, then the build-time log directory, then
-// /var/log/netdata.
-func LogDir() string {
-	if dir := strings.TrimSpace(os.Getenv(logDirEnv)); dir != "" {
-		return filepath.Clean(dir)
-	}
-	if dir := strings.TrimSpace(buildinfo.LogDir); dir != "" {
-		return filepath.Clean(dir)
-	}
-	return defaultLogDir
-}
+// LogDir returns the Netdata log directory.
+func LogDir() string { return pluginconfig.LogDir() }
 
 // NamespaceDir returns the directory that holds every stream of one consumer.
 func NamespaceDir(namespace string) string {
