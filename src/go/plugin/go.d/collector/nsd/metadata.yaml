@@ -59,7 +59,7 @@ modules:
               | Chart | Dimensions | What NSD does instead |
               |---|---|---|
               | Queries by type | `URI`, `CAA`, `AVC`, `DLV` | Does not report the types numbered above 255. All other query charts include these queries. |
-              | Queries by opcode | `IQUERY`, `STATUS`, `UPDATE`, `OTHER` | Rejects these queries. They are in the total and by protocol, and usually as `NOTIMP` answers. |
+              | Queries by opcode | `IQUERY`, `STATUS`, `UPDATE`, `OTHER` | Since NSD 4.1.7, rejects these queries without counting their opcode. They are in the total and by protocol, and usually as `NOTIMP` answers. |
               | Queries by class | `HS` | Counts them as `CH`, as every class other than `IN` and `CS`. |
               | Answers by response code | `BADVERS` | Counts them as `NOERROR`. |
               | Database size | `disk` | Has no database file since NSD 4.8.0. |
