@@ -227,7 +227,7 @@ ROWS = [
                                 "aggregated_extended_at_cases", "fixed_prediction_cases", "reset_hint_cases",
                                 "selected_reset_hint_cases", "mixed_schema_cases", "subquery_matrix_cases",
                                 "subquery_copy_cases", "subquery_annotation_cases", "rejected_modifier_cases",
-                                "smoothing_failure_cases"), 1299),
+                                "smoothing_failure_cases", "anchored_statistics_cases"), 1363),
         "fold_group_label_cases": (("fold_group_label_cases",), 584),
         "fold_join_cases": (("cases", "performance_cases"), 2266),
         "fold_position_cases": (("functional_cases", "performance_cases"), 160),

@@ -505,3 +505,16 @@ def smoothing_failure_cases():
         'double_exponential_smoothing(m[1s:], 0.5, (12 - time()) / 4)',
         'double_exponential_smoothing(e[2s:500ms], 0.5, time() / 9.5)',
     ), (('range', 1000), ('range', 2000)))
+
+
+def anchored_statistics_cases():
+    """resets() and changes() of an anchored range of histograms, below a call that reads only their statistics."""
+    calls = [f'{outer}({inner}(h[{width}] anchored))' for outer in ('histogram_count', 'histogram_sum', 'histogram_avg')
+             for inner in ('resets', 'changes') for width in ('2s', '700ms')]
+    return _extended_cases('anchored-statistics', (
+        *calls,
+        'sum(histogram_count(resets(h[2s] anchored)))',
+        'histogram_count(resets(h[2s] anchored @ 9))',
+        'histogram_count(changes({__name__=~"h|m"}[2s] anchored))',
+        'last_over_time(histogram_count(resets(h[2s] anchored))[2s:500ms])',
+    ))

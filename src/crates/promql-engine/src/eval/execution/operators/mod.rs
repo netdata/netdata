@@ -1035,8 +1035,7 @@ impl Plan {
         // instant tick and when @ fixes the window.
         let moving_extension =
             extended && range_ns > 0 && (aggregate.is_some() || (!instant && !fixed));
-        let moving_anchor =
-            moving_extension && anchored_transition && !s.smoothed && !s.skip_histogram_buckets;
+        let moving_anchor = moving_extension && anchored_transition && !s.smoothed;
         let moving_rate = extended_rate.filter(|_| moving_extension);
         if extended
             && !moving_anchor

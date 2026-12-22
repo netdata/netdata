@@ -244,3 +244,37 @@ fn a_failed_smoothing_factor_releases_the_rows_of_a_subquery() {
         ),
     ]);
 }
+
+#[test]
+fn a_call_that_reads_only_statistics_takes_an_anchored_range() {
+    check(&[
+        (
+            "histogram_count(resets(h[2s] anchored))",
+            RANGE,
+            true,
+            &["(empty)"],
+            Some(99),
+        ),
+        (
+            "sum(changes(h[2s] anchored))",
+            RANGE,
+            true,
+            &["{} 2@8s 2@9s 2@10s"],
+            Some(99),
+        ),
+        (
+            "histogram_sum(changes(h[2s] anchored))",
+            INSTANT,
+            true,
+            &["(empty)"],
+            Some(33),
+        ),
+        (
+            "sum(histogram_count(resets(h[2s] anchored)))",
+            RANGE,
+            false,
+            &["(empty)"],
+            Some(99),
+        ),
+    ]);
+}
