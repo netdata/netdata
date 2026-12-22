@@ -560,8 +560,8 @@ it through a logs Function, such as received SNMP traps.
 - Retention: embed `RetentionConfig` and pass a positive default byte count to `Policy`. The default storage
   mode covers all machine IDs for an owner. The SNMP traps adapter selects the legacy machine-local mode to
   preserve existing filename and eviction behavior.
-  On Windows, a file that a query still reads is renamed to `deleted-*` and deleted after the query ends, so
-  running queries do not stop recording.
+  On Windows, a file that a query still reads is renamed to `deleted-*`, so running queries do not stop recording. It is
+  deleted after the query ends, or at the next open if the writer closed before that.
 - Reading: `NewLogsHandler` answers one raw logs method over the namespace directory, with one source per owner.
   `LogsConfig.CompareColumns` declares column pairs that hold an earlier and a later version of one value, so the
   dashboard can offer a comparison (`compare_with`). `LogsConfig.SQLColumns` declares columns that hold SQL text (the
