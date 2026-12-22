@@ -79,9 +79,10 @@ func savePolicy(dir string, policy storedPolicy) error {
 }
 
 // streamName returns the directory name for a job. The hash keeps names apart that differ only in what the readable
-// part loses, and keeps clear of the names that Windows reserves.
+// part loses, and keeps clear of the names that Windows reserves. The readable part is short, because the path of a
+// journal file adds about 150 characters to it, and Windows Server 2016 allows 259 in all.
 func streamName(job string) string {
-	const maxReadable = 40
+	const maxReadable = 24
 	readable := strings.Map(func(r rune) rune {
 		switch {
 		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_':

@@ -27,15 +27,16 @@ func TestStore_RestrictsAccess(t *testing.T) {
 	}
 	const usersCanRead = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
 
+	// The names are short, because they are in the path of the journal and Windows Server 2016 allows 259 characters.
 	tests := map[string]struct {
 		prepare func(t *testing.T, root string)
 		want    []string
 	}{
-		"new directory": {
+		"new": {
 			prepare: func(*testing.T, string) {},
 			want:    []string{sidSystem, sidAdministrators},
 		},
-		"directory that inherits its permissions": {
+		"inherits": {
 			prepare: func(t *testing.T, root string) {
 				old := filepath.Join(root, "old-01234567", "machine")
 				require.NoError(t, os.MkdirAll(old, 0o750))
@@ -45,7 +46,7 @@ func TestStore_RestrictsAccess(t *testing.T) {
 			},
 			want: []string{sidSystem, sidAdministrators},
 		},
-		"directory with permissions of an administrator": {
+		"by administrator": {
 			prepare: func(t *testing.T, root string) {
 				require.NoError(t, os.MkdirAll(root, 0o750))
 				setAccess(t, root, usersCanRead)
@@ -58,7 +59,7 @@ func TestStore_RestrictsAccess(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			logDir := t.TempDir()
 			setAccess(t, logDir, usersCanRead)
-			root := filepath.Join(logDir, filepath.FromSlash(Namespace))
+			root := filepath.Join(logDir, "history")
 			test.prepare(t, root)
 
 			r := newTestRecorder(t, newTestStore(t, root), "local", DefaultPolicy())

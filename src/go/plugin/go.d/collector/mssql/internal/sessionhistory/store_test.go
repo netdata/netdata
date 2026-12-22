@@ -340,7 +340,7 @@ func TestStreamName(t *testing.T) {
 	seen := make(map[string]string)
 	for _, job := range []string{"prod", "Prod", "PROD", "con", "a.b", "a_b", "", strings.Repeat("x", 300), "Ж"} {
 		name := streamName(job)
-		assert.Regexp(t, `^[a-z0-9_-]{0,40}-[0-9a-f]{8}$`, name)
+		assert.Regexp(t, `^[a-z0-9_-]{0,24}-[0-9a-f]{8}$`, name)
 		assert.Empty(t, seen[name], "%q and %q", job, seen[name])
 		seen[name] = job
 	}
