@@ -27,9 +27,12 @@ func (c *Collector) collectInstance(ctx context.Context) error {
 
 func (c *Collector) collectSessions(ctx context.Context) error {
 	var user, internal int64
-	if err := c.queryRow(ctx, querySessions, "sessions", &user, &internal); err != nil {
+	var version string
+	var edition int
+	if err := c.queryRow(ctx, querySessions, "sessions", &user, &internal, &version, &edition); err != nil {
 		return err
 	}
+	c.refreshServerInfo(version, edition)
 
 	m := &c.metrics.instance
 	m.userConnections.Observe(float64(user))

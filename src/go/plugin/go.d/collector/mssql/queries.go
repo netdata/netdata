@@ -2,11 +2,11 @@
 
 package mssql
 
-const queryServerInfo = `
-SELECT
+const serverInfoColumns = `
   CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')) AS version,
-  CONVERT(int, SERVERPROPERTY('EngineEdition')) AS engine_edition;
-`
+  CONVERT(int, SERVERPROPERTY('EngineEdition')) AS engine_edition`
+
+const queryServerInfo = "SELECT" + serverInfoColumns + ";"
 
 // queryCheckInstanceViews fails when an instance-level view that collection needs is not
 // readable. It returns no rows.
@@ -30,7 +30,7 @@ SELECT TOP (0) 1 FROM sys.master_files;
 const querySessions = `
 SELECT
   SUM(CASE WHEN is_user_process = 1 THEN 1 ELSE 0 END) AS user_connections,
-  SUM(CASE WHEN is_user_process = 0 THEN 1 ELSE 0 END) AS system_connections
+  SUM(CASE WHEN is_user_process = 0 THEN 1 ELSE 0 END) AS system_connections,` + serverInfoColumns + `
 FROM sys.dm_exec_sessions;
 `
 

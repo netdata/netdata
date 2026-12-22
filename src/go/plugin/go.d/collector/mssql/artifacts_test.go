@@ -49,7 +49,7 @@ func TestArtifacts(t *testing.T) {
 func stateSetStates(t *testing.T) map[string][]string {
 	t.Helper()
 	c, m := mockCollector(t)
-	expectServer(m, "16.0", 1)
+	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 

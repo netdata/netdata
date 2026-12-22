@@ -49,9 +49,12 @@ func runCycle(t testing.TB, c *Collector, ctx context.Context, collect func(cont
 // The fixtures below return every column with a distinct value, so that swapped columns or
 // instruments are observable.
 
-func expectServer(mock sqlmock.Sqlmock, version string, hadr int) {
-	mock.ExpectQuery(queryServerInfo).WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow(version, 3))
+func expectHadrEnabled(mock sqlmock.Sqlmock, hadr int) {
 	mock.ExpectQuery(queryHadrEnabled).WillReturnRows(sqlmock.NewRows([]string{"enabled"}).AddRow(hadr))
+}
+
+func sessionRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"user", "system", "version", "edition"})
 }
 
 func expectAllMetrics(mock sqlmock.Sqlmock) {
@@ -75,7 +78,7 @@ func expectRequiredOn(mock sqlmock.Sqlmock, version string) {
 
 func expectInstance(mock sqlmock.Sqlmock, version string) {
 	server := serverInfo{majorVersion: parseMajorVersion(version)}.forDiagnostics()
-	mock.ExpectQuery(querySessions).WillReturnRows(sqlmock.NewRows([]string{"user", "system"}).AddRow(15, 26))
+	mock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(15, 26, version, 3))
 	mock.ExpectQuery(mssqlfunc.QueryBlockedSessions).
 		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(4, 62500))
 	mock.ExpectQuery(server.OldestTransactionQuery()).

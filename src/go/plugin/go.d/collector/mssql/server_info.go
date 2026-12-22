@@ -26,24 +26,41 @@ type serverInfo struct {
 	engineEdition int
 }
 
-// ensureServerInfo reads the server properties through db unless they are already known.
-// Metrics and Functions share them. Both may query before either stores the result, which
-// is harmless because they read the same instance.
+func newServerInfo(version string, edition int) *serverInfo {
+	return &serverInfo{
+		version:       version,
+		majorVersion:  parseMajorVersion(version),
+		engineEdition: edition,
+	}
+}
+
+// Check and Functions can start before the first collection. A slow probe on a
+// separate pool must not replace the version already observed by metrics.
 func (c *Collector) ensureServerInfo(ctx context.Context, db mssqlfunc.Queryer) error {
 	if c.serverInfo.Load() != nil {
 		return nil
 	}
 
-	var info serverInfo
-	if err := db.QueryRowContext(ctx, queryServerInfo).Scan(&info.version, &info.engineEdition); err != nil {
+	var version string
+	var edition int
+	if err := db.QueryRowContext(ctx, queryServerInfo).Scan(&version, &edition); err != nil {
 		return err
 	}
-	info.majorVersion = parseMajorVersion(info.version)
-	c.serverInfo.Store(&info)
-
-	c.Debugf("connected to SQL Server version %s (major: %d, engine edition: %d)",
-		info.version, info.majorVersion, info.engineEdition)
+	info := newServerInfo(version, edition)
+	if c.serverInfo.CompareAndSwap(nil, info) {
+		c.Debugf("connected to SQL Server version %s (major: %d, engine edition: %d)",
+			info.version, info.majorVersion, info.engineEdition)
+	}
 	return nil
+}
+
+// A pooled connection can reconnect to a different SQL Server version. Read
+// the properties with the session counts before choosing the transaction SQL.
+func (c *Collector) refreshServerInfo(version string, edition int) {
+	if prev := c.serverInfo.Load(); prev != nil && prev.version == version && prev.engineEdition == edition {
+		return
+	}
+	c.serverInfo.Store(newServerInfo(version, edition))
 }
 
 // currentServerInfo returns the server properties, or zero values before they are read.
