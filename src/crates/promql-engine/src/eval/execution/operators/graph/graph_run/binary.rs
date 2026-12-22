@@ -345,13 +345,12 @@ impl BinaryState {
                     labels,
                     hash,
                     parts,
-                    drop_name,
                 } => {
                     // A set chooses the current operand unchanged, including its name-removal mark.
                     let drop_name = if self.operator.is_set() {
                         selected.2
                     } else {
-                        drop_name
+                        self.return_bool
                     };
                     let (key, copy, existing) = locate(
                         &self.output_index,

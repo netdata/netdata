@@ -894,7 +894,6 @@ where
                                 selection_labels.as_ref(),
                                 node.children[0],
                                 0,
-                                nodes[node.children[0]].projection != LabelProjection::All,
                                 control,
                                 account,
                             )?;
@@ -1158,8 +1157,6 @@ where
             self.selection,
             self.root,
             0,
-            self.nodes[self.root].name_policy == NamePolicy::Drop
-                || self.nodes[self.root].projection != LabelProjection::All,
             control,
             account,
         )

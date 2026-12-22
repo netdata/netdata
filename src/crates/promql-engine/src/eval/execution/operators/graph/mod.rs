@@ -4815,7 +4815,6 @@ impl<'q> Graph<'q> {
         selection: Option<&SelectionLabels<'_>>,
         input: usize,
         start: usize,
-        drop_name: bool,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<AccountedVec<crate::plan::descriptors::Descriptor>, ExecutionError>
@@ -4832,8 +4831,6 @@ impl<'q> Graph<'q> {
                 ));
                 continue;
             }
-            let row_drop_name = drop_name
-                || matches!(&states[input], RuntimeState::Binary(state) if state.drop_name(ordinal));
             let labels = Self::labels(
                 nodes, states, roster, selection, input, ordinal, control, account,
             )?;
@@ -4844,7 +4841,6 @@ impl<'q> Graph<'q> {
                 labels: owned,
                 ordinal,
                 hash,
-                drop_name: row_drop_name,
                 kinds: 3,
             });
         }
@@ -5218,7 +5214,7 @@ impl<'q> Graph<'q> {
                 unreachable!("histogram runtime")
             };
             let rows = Self::current_descriptors(
-                nodes, inputs, roster, selection, input, 0, false, control, account,
+                nodes, inputs, roster, selection, input, 0, control, account,
             )?;
             state.rebind(rows, control, account)?;
         } else {
@@ -5269,7 +5265,6 @@ impl<'q> Graph<'q> {
                     selection,
                     input,
                     *bound,
-                    nodes[input].projection != LabelProjection::All,
                     run.control,
                     run.account,
                 )?;
@@ -5289,7 +5284,6 @@ impl<'q> Graph<'q> {
                     selection,
                     input,
                     *bound,
-                    false,
                     run.control,
                     run.account,
                 )?;
@@ -5316,7 +5310,6 @@ impl<'q> Graph<'q> {
                     selection,
                     input,
                     *bound,
-                    false,
                     run.control,
                     run.account,
                 )?;

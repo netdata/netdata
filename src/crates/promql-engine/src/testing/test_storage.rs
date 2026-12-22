@@ -51,7 +51,6 @@ pub(crate) mod group_preparation {
         buffers: Vec<(usize, usize)>,
         ordinal: usize,
         hash: u64,
-        drop_name: bool,
         kinds: u8,
     }
 
@@ -75,7 +74,6 @@ pub(crate) mod group_preparation {
                     .collect(),
                 ordinal: row.ordinal,
                 hash: row.hash,
-                drop_name: row.drop_name,
                 kinds: row.kinds,
             })
             .collect()
@@ -125,7 +123,6 @@ pub(crate) mod group_preparation {
                 labels,
                 ordinal: 100 + 3 * (count - position),
                 hash,
-                drop_name: position % 2 == 1,
                 kinds: (position % 3 + 1) as u8,
             });
         }

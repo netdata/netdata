@@ -175,7 +175,6 @@ impl<C: VectorCursor> Range<C> {
     pub(crate) fn observe_base(
         &mut self,
         ordinal: usize,
-        drop_name: bool,
         labels: impl FnOnce() -> Result<OwnedLabels, ExecutionError>,
         control: &Control,
         account: &QueryAccounting,
@@ -205,7 +204,6 @@ impl<C: VectorCursor> Range<C> {
             labels,
             ordinal,
             hash,
-            drop_name,
             kinds: 0,
         });
         self.plan.base_owners.push(owner);

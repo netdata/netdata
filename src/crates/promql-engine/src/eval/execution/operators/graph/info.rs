@@ -133,7 +133,6 @@ pub(super) fn bindings<'r, 'q: 'r, Q: QueryProvider + 'q>(
         for sample in &base.samples {
             range.observe_base(
                 sample.ordinal,
-                sample.drop_name,
                 || base_labels(sample.ordinal, control, account),
                 control,
                 account,
@@ -172,7 +171,6 @@ fn instant<Q: QueryProvider>(
             hash: crate::model::label_hash::full(&labels, control, account)?,
             labels,
             ordinal: sample.ordinal,
-            drop_name: sample.drop_name,
             kinds: sample.value.as_ref().kind_bit(),
         });
     }

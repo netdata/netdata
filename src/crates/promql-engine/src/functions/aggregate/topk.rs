@@ -918,7 +918,7 @@ mod emission_tests {
             float_samples: (!histogram).then(|| OwnedSamples::new(account, 1)),
             source_time_ms: -123,
             source_start_time_ms: -456,
-            drop_name: !plan.inputs[index].drop_name,
+            drop_name: index % 2 == 0,
         }
     }
 
@@ -1002,7 +1002,7 @@ mod emission_tests {
                     assert_eq!(fixture::raw(&sample.labels), fixture::raw(&row.labels));
                     assert!(matches!(sample.labels, SampleLabels::Borrowed(owner)
                         if std::ptr::eq(owner, &row.labels)));
-                    assert_eq!(sample.drop_name, !row.drop_name);
+                    assert_eq!(sample.drop_name, input % 2 == 0);
                     assert_eq!(sample.source_time_ms, step.options.time_ms);
                     assert_eq!(sample.source_start_time_ms, 0);
                     let OwnedValue::Float(value) = sample.value else {
@@ -1168,7 +1168,7 @@ mod emission_tests {
                         fixture::raw(&representative.labels)
                     );
                     assert_eq!(sample.ordinal, index);
-                    assert_eq!(sample.drop_name, !representative.drop_name);
+                    assert_eq!(sample.drop_name, index % 2 == 0);
                     assert_eq!(
                         (sample.source_time_ms, sample.source_start_time_ms),
                         (clock, 0)

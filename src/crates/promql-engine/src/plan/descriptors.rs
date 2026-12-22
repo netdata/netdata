@@ -17,7 +17,6 @@ pub(crate) struct Descriptor {
     pub(crate) labels: OwnedLabels,
     pub(crate) ordinal: usize,
     pub(crate) hash: u64,
-    pub(crate) drop_name: bool,
     pub(crate) kinds: u8,
 }
 
@@ -29,7 +28,6 @@ impl Descriptor {
             ordinal,
             labels: OwnedLabels::new(account, MemoryKind::Workspace),
             hash: 0,
-            drop_name: false,
             kinds: Self::UNAVAILABLE,
         }
     }

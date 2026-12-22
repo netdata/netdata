@@ -543,7 +543,6 @@ fn quantile_group_keys_do_not_retain_discarded_label_capacity() {
             labels,
             ordinal: 0,
             hash,
-            drop_name: false,
             kinds: 1,
         });
         let mut plan = crate::functions::aggregate::quantile_aggregate::Plan::new(&account);

@@ -207,7 +207,6 @@ pub(crate) enum Action<'a> {
         labels: &'a OwnedLabels,
         hash: u64,
         parts: crate::base::statistics::ValueParts,
-        drop_name: bool,
     },
     Done(Option<Diagnostic>),
 }
@@ -795,17 +794,11 @@ impl<'a> Step<'a> {
                 Phase::Emit => {
                     self.phase = Phase::Pairs;
                     let value = self.values[0].take().expect("first replay value");
-                    let (labels, parts, drop_name, hash) = match self.choice.expect("binary choice")
-                    {
+                    let (labels, parts, hash) = match self.choice.expect("binary choice") {
                         Choice::Set(operand) => {
                             let descriptor = &self.plan.sides[operand.side].rows[operand.row];
                             control.check()?;
-                            (
-                                &descriptor.labels,
-                                value,
-                                descriptor.drop_name,
-                                descriptor.hash,
-                            )
+                            (&descriptor.labels, value, descriptor.hash)
                         }
                         Choice::Pair {
                             left,
@@ -864,7 +857,6 @@ impl<'a> Step<'a> {
                             (
                                 &cache.entries[position].labels,
                                 crate::base::statistics::ValueParts::new(value, account),
-                                self.return_bool,
                                 hash,
                             )
                         }
@@ -874,7 +866,6 @@ impl<'a> Step<'a> {
                         labels,
                         hash,
                         parts,
-                        drop_name,
                     });
                 }
                 Phase::Finished => {
@@ -965,7 +956,6 @@ mod tests {
                                         labels,
                                         hash,
                                         ordinal: position * 2 + 42,
-                                        drop_name: false,
                                         kinds: 1,
                                     });
                                 }
@@ -1037,7 +1027,6 @@ mod tests {
                         labels: labels(format!("{position:06}").as_bytes(), &account),
                         hash: 0,
                         ordinal: 9 - position,
-                        drop_name: false,
                         kinds: 1,
                     });
                 }
@@ -1092,7 +1081,6 @@ mod tests {
                     labels: OwnedLabels::copy_from(fields, &account, MemoryKind::Workspace),
                     hash: 0,
                     ordinal: position,
-                    drop_name: false,
                     kinds: 1,
                 });
             }

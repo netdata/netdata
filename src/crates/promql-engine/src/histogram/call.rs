@@ -1532,7 +1532,6 @@ mod tests {
             labels: owned,
             ordinal: position,
             hash: 0,
-            drop_name: false,
             kinds,
         });
     }
