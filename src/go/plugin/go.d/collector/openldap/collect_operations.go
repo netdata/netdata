@@ -2,70 +2,41 @@
 
 package openldap
 
-import (
-	"strconv"
-
-	"github.com/go-ldap/ldap/v3"
-)
+import "github.com/go-ldap/ldap/v3"
 
 const (
-	attrMonitorOpInitiated = "monitorOpInitiated"
-	attrMonitorOpCompleted = "monitorOpCompleted"
+	attrOpInitiated = "monitorOpInitiated"
+	attrOpCompleted = "monitorOpCompleted"
 )
 
-func (c *Collector) collectOperations(mx map[string]int64) error {
-	req := newLdapOperationsSearchRequest()
+var operationSearch = newMonitorSearch(
+	"cn=Operations,cn=Monitor", "monitorOperation", attrOpInitiated, attrOpCompleted,
+)
 
-	dnMetricMap := map[string]string{
-		"cn=Bind,cn=Operations,cn=Monitor":    "bind_operations",
-		"cn=Unbind,cn=Operations,cn=Monitor":  "unbind_operations",
-		"cn=Add,cn=Operations,cn=Monitor":     "add_operations",
-		"cn=Delete,cn=Operations,cn=Monitor":  "delete_operations",
-		"cn=Modify,cn=Operations,cn=Monitor":  "modify_operations",
-		"cn=Compare,cn=Operations,cn=Monitor": "compare_operations",
-		"cn=Search,cn=Operations,cn=Monitor":  "search_operations",
-	}
-
-	return c.doSearchRequest(req, func(entry *ldap.Entry) {
-		metric := dnMetricMap[entry.DN]
-		if metric == "" {
-			c.Debugf("skipping entry '%s'", entry.DN)
-			return
-		}
-
-		attrs := map[string]string{
-			"initiated": attrMonitorOpInitiated,
-			"completed": attrMonitorOpCompleted,
-		}
-
-		for prefix, attr := range attrs {
-			s := entry.GetAttributeValue(attr)
-			if s == "" {
-				c.Debugf("entry '%s' does not have attribute '%s'", entry.DN, attr)
-				continue
-			}
-			v, err := strconv.ParseInt(s, 10, 64)
-			if err != nil {
-				c.Debugf("failed to parse entry '%s' value '%s': %v", entry.DN, s, err)
-				continue
-			}
-
-			mx[prefix+"_"+metric] = v
-			mx[prefix+"_operations"] += v
-		}
-	})
+// completedOperationFields maps the DN of an operation entry to the field that shows its completed operations. The
+// totals count only the operations listed here.
+var completedOperationFields = map[string]int{
+	"cn=Bind,cn=Operations,cn=Monitor":    fieldCompletedBindOperations,
+	"cn=Unbind,cn=Operations,cn=Monitor":  fieldCompletedUnbindOperations,
+	"cn=Search,cn=Operations,cn=Monitor":  fieldCompletedSearchOperations,
+	"cn=Add,cn=Operations,cn=Monitor":     fieldCompletedAddOperations,
+	"cn=Delete,cn=Operations,cn=Monitor":  fieldCompletedDeleteOperations,
+	"cn=Modify,cn=Operations,cn=Monitor":  fieldCompletedModifyOperations,
+	"cn=Compare,cn=Operations,cn=Monitor": fieldCompletedCompareOperations,
 }
 
-func newLdapOperationsSearchRequest() *ldap.SearchRequest {
-	return ldap.NewSearchRequest(
-		"cn=Operations,cn=Monitor",
-		ldap.ScopeWholeSubtree,
-		ldap.NeverDerefAliases,
-		0,
-		0,
-		false,
-		"(objectclass=monitorOperation)",
-		[]string{attrMonitorOpInitiated, attrMonitorOpCompleted},
-		nil,
-	)
+func (c *Collector) readOperations(entries []*ldap.Entry, values *monitorValues) {
+	for _, entry := range entries {
+		field, ok := completedOperationFields[entry.DN]
+		if !ok {
+			continue
+		}
+		if v, ok := c.readAttribute(entry, attrOpInitiated); ok {
+			values.add(fieldInitiatedOperations, v)
+		}
+		if v, ok := c.readAttribute(entry, attrOpCompleted); ok {
+			values.add(fieldCompletedOperations, v)
+			values[field] = v
+		}
+	}
 }

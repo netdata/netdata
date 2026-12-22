@@ -28,9 +28,7 @@ This collector monitors OpenLDAP metrics about connections, operations, referral
 It gathers the metrics using the [go-ldap](https://github.com/go-ldap/ldap) module and the [Monitor backend](https://www.openldap.org/doc/admin24/monitoringslapd.html) of OpenLDAP.
 
 
-This collector is only supported on the following platforms:
-
-- Linux
+This collector is supported on all platforms.
 
 This collector supports collecting metrics from multiple instances of this integration.
 

@@ -148,11 +148,12 @@ public:
         rrd_rdunlock();
     }
 
+    // the destructor releases the acquired host, chart and dimension, so the object can be neither copied nor moved
     AcquiredDimension(const AcquiredDimension &) = delete;
-    AcquiredDimension operator=(const AcquiredDimension &) = delete;
+    AcquiredDimension &operator=(const AcquiredDimension &) = delete;
 
-    AcquiredDimension(AcquiredDimension &&) = default;
-    AcquiredDimension &operator=(AcquiredDimension &&) = default;
+    AcquiredDimension(AcquiredDimension &&) = delete;
+    AcquiredDimension &operator=(AcquiredDimension &&) = delete;
 
     bool acquired() const {
         return AcqRD != nullptr;

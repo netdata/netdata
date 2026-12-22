@@ -281,6 +281,10 @@ typedef struct _query_metric {
 
 typedef bool (*qt_interrupt_callback_t)(void *data);
 
+// the interrupt callback can be a syscall (web clients probe their socket): while executing the metrics of a
+// query, rrd2rrdr() calls it on the first metric, then at most this often, plus once after the last metric
+#define QUERY_INTERRUPT_CHECK_EVERY_UT (10 * USEC_PER_MS)
+
 struct group_by_pass {
     RRDR_GROUP_BY group_by;
     char *group_by_label;

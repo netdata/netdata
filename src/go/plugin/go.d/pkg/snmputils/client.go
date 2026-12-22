@@ -4,6 +4,7 @@ package snmputils
 
 import (
 	"context"
+	"math"
 
 	"github.com/netdata/gosnmp"
 )
@@ -39,4 +40,25 @@ func MaxOIDsOrDefault(maxOIDs int) int {
 		return gosnmp.MaxOids
 	}
 	return maxOIDs
+}
+
+// DropMissingOID splits an indexed noSuchName GET failure into the unavailable
+// OID and a fresh batch for retry. A proxy can return this status even over
+// SNMPv2c or v3 (RFC 3416, section 4.2.4).
+func DropMissingOID(oids []string, status *gosnmp.StatusError) (missing string, remaining []string, ok bool) {
+	if status.Status != gosnmp.NoSuchName {
+		return "", nil, false
+	}
+	index := int(status.Index)
+	if index < 1 || index > len(oids) {
+		return "", nil, false
+	}
+	// gosnmp reports larger indexes as 255, so the OID would be ambiguous.
+	if index == math.MaxUint8 && len(oids) > math.MaxUint8 {
+		return "", nil, false
+	}
+	remaining = make([]string, 0, len(oids)-1)
+	remaining = append(remaining, oids[:index-1]...)
+	remaining = append(remaining, oids[index:]...)
+	return oids[index-1], remaining, true
 }

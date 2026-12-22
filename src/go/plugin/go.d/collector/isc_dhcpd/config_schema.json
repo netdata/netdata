@@ -4,42 +4,32 @@
     "title": "ISC DHCP collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 1
-      },
       "leases_path": {
-        "title": "Leases file",
-        "description": "File path to the ISC DHCP server's lease database.",
+        "title": "Lease file",
+        "description": "Absolute path of the lease file that the ISC DHCP server writes.",
         "type": "string",
         "default": "/var/lib/dhcp/dhcpd.leases",
-        "pattern": "^$|^/"
+        "pattern": "^/"
       },
       "pools": {
-        "title": "IP pools",
-        "description": "A list of IP pools to monitor. Each pool consists of a descriptive name and corresponding IP ranges.",
+        "title": "Address pools",
+        "description": "Address pools to monitor. Each pool gets its own charts.",
         "type": [
           "array",
           "null"
         ],
         "items": {
-          "title": "IP pool",
-          "type": [
-            "object",
-            "null"
-          ],
+          "title": "Address pool",
+          "type": "object",
           "properties": {
             "name": {
               "title": "Name",
-              "description": "A descriptive name for the IP pool.",
+              "description": "Name that identifies the pool in charts and alerts. It must be different for each pool of the job.",
               "type": "string"
             },
             "networks": {
-              "title": "Networks",
-              "description": "A space-separated list of [IP ranges](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/pkg/iprange#supported-formats) for the pool.",
+              "title": "Addresses",
+              "description": "Addresses of the pool: IPv4 or IPv6 addresses, ranges and subnets, separated by spaces.",
               "type": "string"
             }
           },
@@ -48,15 +38,63 @@
             "networks"
           ]
         },
-        "minItems": 1,
         "uniqueItems": true,
-        "additionalItems": false
+        "minItems": 1
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 1
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial lease file check when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
       }
     },
     "required": [
-      "leases_path",
       "pools"
     ]
   },
-  "uiSchema": {}
+  "uiSchema": {
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "leases_path",
+            "pools"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        }
+      ]
+    },
+    "leases_path": {
+      "ui:help": "The default is the path of the Debian and Ubuntu packages. Red Hat Enterprise Linux and its derivatives use `/var/lib/dhcpd/dhcpd.leases`. The DHCPv6 server writes a separate file, `dhcpd6.leases` in the same directory: add another job for it."
+    },
+    "pools": {
+      "ui:listFlavour": "list",
+      "items": {
+        "name": {
+          "ui:placeholder": "office",
+          "ui:help": "Names that differ only in spaces, dots and underscores, such as `floor 1` and `floor.1`, cannot be used together in one job."
+        },
+        "networks": {
+          "ui:placeholder": "192.0.2.100-192.0.2.200",
+          "ui:help": "Use the addresses of the `range` statements in `dhcpd.conf`, so that utilization is the share of the addresses that the server can lease.\n\nExamples:\n\n- `192.0.2.100-192.0.2.200`\n- `192.0.2.0/24`\n- `2001:db8::100-2001:db8::1ff`"
+        }
+      }
+    }
+  }
 }

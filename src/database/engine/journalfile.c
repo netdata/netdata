@@ -2041,7 +2041,7 @@ bool journalfile_migrate_to_v2_callback(Word_t section, unsigned datafile_fileno
                 memcpy(data_start + JOURNAL_V2_SAMPLES_DESCRIPTOR_OFFSET, &samples_descriptor, sizeof(samples_descriptor));
             }
 
-            // Prepare to write checksum for the file
+            // File trailer: CRC32 of the header struct only (data pointer cleared first so the CRC is stable)
             j2_header.data = NULL;
             journal_v2_trailer = (struct journal_v2_block_trailer *)(data_start + trailer_offset);
             crc = crc32(0L, Z_NULL, 0);

@@ -421,6 +421,8 @@ func TestCollector_Cancelled(t *testing.T) {
 			return
 		}
 		cancel()
+		// Returning now would send an empty response, which the client could read before it sees the cancellation.
+		<-r.Context().Done()
 	})
 	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
 	require.True(t, ok)

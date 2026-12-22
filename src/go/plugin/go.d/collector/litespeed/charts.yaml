@@ -1,0 +1,132 @@
+version: v1
+context_namespace: litespeed
+
+# Keep the original chart IDs and priorities across the V2 migration.
+groups:
+  - family: requests
+    metrics:
+      - report_req_per_sec
+      - report_req_processing
+    charts:
+      - id: requests
+        context: requests
+        title: Requests
+        units: requests/s
+        dimensions:
+          - selector: report_req_per_sec
+            name: requests
+            options:
+              divisor: 100
+      - id: requests_processing
+        context: requests_processing
+        title: Processing requests
+        units: requests
+        priority: 70001
+        dimensions:
+          - selector: report_req_processing
+            name: processing
+
+  - family: throughput
+    metrics:
+      - report_bps_in
+      - report_bps_out
+      - report_ssl_bps_in
+      - report_ssl_bps_out
+    charts:
+      - id: net_throughput_http
+        context: net_throughput
+        title: HTTP throughput
+        units: kilobits/s
+        type: area
+        priority: 70002
+        dimensions:
+          - selector: report_bps_in
+            name: in
+          - selector: report_bps_out
+            name: out
+            options:
+              divisor: -1
+      - id: net_throughput_https
+        context: net_ssl_throughput
+        title: HTTPs throughput
+        units: kilobits/s
+        type: area
+        priority: 70003
+        dimensions:
+          - selector: report_ssl_bps_in
+            name: in
+          - selector: report_ssl_bps_out
+            name: out
+            options:
+              divisor: -1
+
+  - family: connections
+    metrics:
+      - report_availconn
+      - report_plainconn
+      - report_availssl
+      - report_sslconn
+    charts:
+      - id: connections_http
+        context: connections
+        title: HTTP connections
+        units: connections
+        type: stacked
+        priority: 70004
+        dimensions:
+          - selector: report_availconn
+            name: free
+          - selector: report_plainconn
+            name: used
+      - id: connections_https
+        context: ssl_connections
+        title: HTTPs connections
+        units: connections
+        type: stacked
+        priority: 70005
+        dimensions:
+          - selector: report_availssl
+            name: free
+          - selector: report_sslconn
+            name: used
+
+  - family: cache
+    metrics:
+      - report_pub_cache_hits_per_sec
+      - report_private_cache_hits_per_sec
+    charts:
+      - id: pub_cache_hits
+        context: public_cache
+        title: Public cache hits
+        units: hits/s
+        priority: 70006
+        dimensions:
+          - selector: report_pub_cache_hits_per_sec
+            name: hits
+            options:
+              divisor: 100
+      - id: private_cache_hits
+        context: private_cache
+        title: Private cache hits
+        units: hits/s
+        priority: 70007
+        dimensions:
+          - selector: report_private_cache_hits_per_sec
+            name: hits
+            options:
+              divisor: 100
+
+  - family: static
+    metrics:
+      - report_static_hits_per_sec
+    charts:
+      - id: static_hits
+        context: static
+        title: Static hits
+        units: hits/s
+        priority: 70008
+        dimensions:
+          - selector: report_static_hits_per_sec
+            name: hits
+            options:
+              divisor: 100

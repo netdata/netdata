@@ -84,6 +84,18 @@ func Test_FindProfiles(t *testing.T) {
 			sysObjOId:   "1.3.6.1.4.1.318.1.3.4.5",
 			wanProfiles: []string{"apc-pdu", "apc", "generic-device"},
 		},
+		"CyberPower ePDU": {
+			sysObjOId:   "1.3.6.1.4.1.3808.1.1.3",
+			wanProfiles: []string{"cyberpower-pdu", "generic-device"},
+		},
+		"CyberPower ePDU2": {
+			sysObjOId:   "1.3.6.1.4.1.3808.1.1.6",
+			wanProfiles: []string{"cyberpower-pdu", "generic-device"},
+		},
+		"CyberPower UPS": {
+			sysObjOId:   "1.3.6.1.4.1.3808.1.1.1",
+			wanProfiles: []string{"generic-device"},
+		},
 		"IBM RackSwitch G8052-2 ": {
 			sysObjOId:   "1.3.6.1.4.1.26543.1.7.7",
 			wanProfiles: []string{"generic-device"},

@@ -200,37 +200,24 @@ func getSysInfoChunkPDUs(ctx context.Context, client ScalarClient, version gosnm
 			return packet.VarBinds, nil
 		}
 
-		switch status.Status {
-		case gosnmp.NoSuchName:
-			if version != gosnmp.Version1 {
-				return nil, WithPacketFailure(fmt.Errorf(
-					"get SNMP system scalars: unexpected response error %s for requested SNMP version %s (index %d)",
-					status.Status,
-					version,
-					status.Index,
-				), "get", status)
-			}
-			idx := int(status.Index)
-			if idx < 1 || idx > len(oids) {
-				return nil, WithPacketFailure(fmt.Errorf(
-					"get SNMP system scalars: response error %s with invalid error index %d for %d requested OIDs",
-					status.Status,
-					status.Index,
-					len(oids),
-				), "get", status)
-			}
-
-			next := make([]string, 0, len(oids)-1)
-			next = append(next, oids[:idx-1]...)
-			next = append(next, oids[idx:]...)
-			oids = next
-		default:
+		if _, remaining, ok := DropMissingOID(oids, status); ok {
+			oids = remaining
+			continue
+		}
+		if status.Status == gosnmp.NoSuchName {
 			return nil, WithPacketFailure(fmt.Errorf(
-				"get SNMP system scalars: response error %s (index %d)",
+				"get SNMP system scalars: response error %s with invalid error index %d for %d requested OIDs (SNMPv%s)",
 				status.Status,
 				status.Index,
+				len(oids),
+				version,
 			), "get", status)
 		}
+		return nil, WithPacketFailure(fmt.Errorf(
+			"get SNMP system scalars: response error %s (index %d)",
+			status.Status,
+			status.Index,
+		), "get", status)
 	}
 
 	return nil, nil
