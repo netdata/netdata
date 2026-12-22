@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package rethinkdb
+package rethinkdbfunc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
@@ -17,73 +19,92 @@ const (
 	rethinkMaxQueryTextLength = 4096
 )
 
-func runningQueriesFunctionConfig() funcapi.FunctionConfig {
-	return funcapi.FunctionConfig{
+var ErrNotReady = errors.New("collector is still initializing, please retry in a few seconds")
+
+type Deps interface {
+	Jobs(context.Context) ([]map[string]any, error)
+}
+
+type Settings struct {
+	Disabled bool
+	Limit    int
+	Timeout  time.Duration
+}
+
+func Methods() []funcapi.FunctionConfig {
+	return []funcapi.FunctionConfig{{
 		ID:             runningQueriesMethodID,
 		Name:           "Running Queries",
 		UpdateEvery:    10,
 		Help:           "Currently running queries from rethinkdb.jobs. WARNING: Query text may contain unmasked literals (potential PII).",
 		RequireCloud:   true,
 		RequiredParams: []funcapi.ParamConfig{funcapi.BuildSortParam(rethinkRunningColumns)},
+	}}
+}
+
+type handler struct {
+	deps     Deps
+	settings Settings
+}
+
+func New(deps Deps, settings Settings) funcapi.MethodHandler {
+	return &handler{
+		deps:     deps,
+		settings: settings,
 	}
 }
 
-// Compile-time interface check.
-var _ funcapi.MethodHandler = (*funcRunningQueries)(nil)
+func (*handler) Cleanup(context.Context) {}
 
-// funcRunningQueries handles the "running-queries" function for RethinkDB.
-type funcRunningQueries struct {
-	router *funcRouter
-}
-
-func newFuncRunningQueries(r *funcRouter) *funcRunningQueries {
-	return &funcRunningQueries{router: r}
-}
-
-// MethodParams implements funcapi.MethodHandler.
-func (f *funcRunningQueries) Cleanup(ctx context.Context) {}
-
-func (f *funcRunningQueries) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
+func (f *handler) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
 	if method != runningQueriesMethodID {
 		return nil, fmt.Errorf("unknown method: %s", method)
 	}
-	if f.router.collector.Functions.RunningQueries.Disabled {
+	if f.settings.Disabled {
 		return nil, fmt.Errorf("running-queries function disabled in configuration")
 	}
 	return []funcapi.ParamConfig{funcapi.BuildSortParam(rethinkRunningColumns)}, nil
 }
 
 // Handle implements funcapi.MethodHandler.
-func (f *funcRunningQueries) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
+func (f *handler) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
 	if method != runningQueriesMethodID {
 		return funcapi.NotFoundResponse(method)
 	}
-	if f.router.collector.Functions.RunningQueries.Disabled {
+	if f.settings.Disabled {
 		return funcapi.UnavailableResponse("running-queries function has been disabled in configuration")
 	}
 
 	return f.collectRunningQueries(ctx, params.Column("__sort"))
 }
 
-func (f *funcRunningQueries) collectRunningQueries(ctx context.Context, sortColumn string) *funcapi.FunctionResponse {
-	c := f.router.collector
-
-	limit := c.runningQueriesLimit()
-	timeout := c.runningQueriesTimeout()
-
-	queryCtx, cancel := context.WithTimeout(ctx, timeout)
+func (f *handler) collectRunningQueries(ctx context.Context, sortColumn string) *funcapi.FunctionResponse {
+	limit := f.settings.Limit
+	queryCtx, cancel := context.WithTimeout(ctx, f.settings.Timeout)
 	defer cancel()
 
 	if queryCtx.Err() == context.DeadlineExceeded {
-		return &funcapi.FunctionResponse{Status: 504, Message: "query timed out"}
+		return &funcapi.FunctionResponse{
+			Status:  504,
+			Message: "query timed out",
+		}
 	}
 
-	rows, err := c.rdb.jobs(queryCtx)
+	rows, err := f.deps.Jobs(queryCtx)
+	if errors.Is(err, ErrNotReady) {
+		return funcapi.UnavailableResponse(ErrNotReady.Error())
+	}
 	if err != nil {
 		if queryCtx.Err() == context.DeadlineExceeded {
-			return &funcapi.FunctionResponse{Status: 504, Message: "query timed out"}
+			return &funcapi.FunctionResponse{
+				Status:  504,
+				Message: "query timed out",
+			}
 		}
-		return &funcapi.FunctionResponse{Status: 500, Message: fmt.Sprintf("jobs query failed: %v", err)}
+		return &funcapi.FunctionResponse{
+			Status:  500,
+			Message: fmt.Sprintf("jobs query failed: %v", err),
+		}
 	}
 
 	jobRows := make([]rethinkJobRow, 0, len(rows))
@@ -168,14 +189,123 @@ func rethinkColumnSet(cols []rethinkColumn) funcapi.ColumnSet[rethinkColumn] {
 }
 
 var rethinkRunningColumns = []rethinkColumn{
-	{ColumnMeta: funcapi.ColumnMeta{Name: "jobId", Tooltip: "Job ID", Type: funcapi.FieldTypeString, Visible: false, Sortable: true, Filter: funcapi.FieldFilterMultiselect, Visualization: funcapi.FieldVisualValue, Transform: funcapi.FieldTransformText, UniqueKey: true, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount}},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "query", Tooltip: "Query", Type: funcapi.FieldTypeString, Visible: true, Sortable: false, Filter: funcapi.FieldFilterMultiselect, Visualization: funcapi.FieldVisualValue, Transform: funcapi.FieldTransformText, Sticky: true, FullWidth: true, Wrap: true}},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "durationMs", Tooltip: "Duration", Type: funcapi.FieldTypeDuration, Visible: true, Sortable: true, Filter: funcapi.FieldFilterRange, Visualization: funcapi.FieldVisualBar, Transform: funcapi.FieldTransformDuration, Units: "milliseconds", DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMax}, sortOpt: true, defaultSort: true, sortLbl: "Running queries by Duration"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "type", Tooltip: "Type", Type: funcapi.FieldTypeString, Visible: true, Sortable: true, Filter: funcapi.FieldFilterMultiselect, Visualization: funcapi.FieldVisualValue, Transform: funcapi.FieldTransformText, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount}},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "user", Tooltip: "User", Type: funcapi.FieldTypeString, Visible: true, Sortable: true, Filter: funcapi.FieldFilterMultiselect, Visualization: funcapi.FieldVisualValue, Transform: funcapi.FieldTransformText, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount}},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "clientAddress", Tooltip: "Client Address", Type: funcapi.FieldTypeString, Visible: false, Sortable: true, Filter: funcapi.FieldFilterMultiselect, Visualization: funcapi.FieldVisualValue, Transform: funcapi.FieldTransformText, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount}},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "clientPort", Tooltip: "Client Port", Type: funcapi.FieldTypeInteger, Visible: false, Sortable: true, Filter: funcapi.FieldFilterRange, Visualization: funcapi.FieldVisualValue, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMax}},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "servers", Tooltip: "Servers", Type: funcapi.FieldTypeString, Visible: false, Sortable: false, Filter: funcapi.FieldFilterMultiselect, Visualization: funcapi.FieldVisualValue, Transform: funcapi.FieldTransformText}},
+	{
+		ColumnMeta: funcapi.ColumnMeta{
+			Name:          "jobId",
+			Tooltip:       "Job ID",
+			Type:          funcapi.FieldTypeString,
+			Visible:       false,
+			Sortable:      true,
+			Filter:        funcapi.FieldFilterMultiselect,
+			Visualization: funcapi.FieldVisualValue,
+			Transform:     funcapi.FieldTransformText,
+			UniqueKey:     true,
+			Sort:          funcapi.FieldSortAscending,
+			Summary:       funcapi.FieldSummaryCount,
+		},
+	},
+	{
+		ColumnMeta: funcapi.ColumnMeta{
+			Name:          "query",
+			Tooltip:       "Query",
+			Type:          funcapi.FieldTypeString,
+			Visible:       true,
+			Sortable:      false,
+			Filter:        funcapi.FieldFilterMultiselect,
+			Visualization: funcapi.FieldVisualValue,
+			Transform:     funcapi.FieldTransformText,
+			Sticky:        true,
+			FullWidth:     true,
+			Wrap:          true,
+		},
+	},
+	{
+		ColumnMeta: funcapi.ColumnMeta{
+			Name:          "durationMs",
+			Tooltip:       "Duration",
+			Type:          funcapi.FieldTypeDuration,
+			Visible:       true,
+			Sortable:      true,
+			Filter:        funcapi.FieldFilterRange,
+			Visualization: funcapi.FieldVisualBar,
+			Transform:     funcapi.FieldTransformDuration,
+			Units:         "milliseconds",
+			DecimalPoints: 2,
+			Sort:          funcapi.FieldSortDescending,
+			Summary:       funcapi.FieldSummaryMax,
+		},
+		sortOpt:     true,
+		defaultSort: true,
+		sortLbl:     "Running queries by Duration",
+	},
+	{
+		ColumnMeta: funcapi.ColumnMeta{
+			Name:          "type",
+			Tooltip:       "Type",
+			Type:          funcapi.FieldTypeString,
+			Visible:       true,
+			Sortable:      true,
+			Filter:        funcapi.FieldFilterMultiselect,
+			Visualization: funcapi.FieldVisualValue,
+			Transform:     funcapi.FieldTransformText,
+			Sort:          funcapi.FieldSortAscending,
+			Summary:       funcapi.FieldSummaryCount,
+		},
+	},
+	{
+		ColumnMeta: funcapi.ColumnMeta{
+			Name:          "user",
+			Tooltip:       "User",
+			Type:          funcapi.FieldTypeString,
+			Visible:       true,
+			Sortable:      true,
+			Filter:        funcapi.FieldFilterMultiselect,
+			Visualization: funcapi.FieldVisualValue,
+			Transform:     funcapi.FieldTransformText,
+			Sort:          funcapi.FieldSortAscending,
+			Summary:       funcapi.FieldSummaryCount,
+		},
+	},
+	{
+		ColumnMeta: funcapi.ColumnMeta{
+			Name:          "clientAddress",
+			Tooltip:       "Client Address",
+			Type:          funcapi.FieldTypeString,
+			Visible:       false,
+			Sortable:      true,
+			Filter:        funcapi.FieldFilterMultiselect,
+			Visualization: funcapi.FieldVisualValue,
+			Transform:     funcapi.FieldTransformText,
+			Sort:          funcapi.FieldSortAscending,
+			Summary:       funcapi.FieldSummaryCount,
+		},
+	},
+	{
+		ColumnMeta: funcapi.ColumnMeta{
+			Name:          "clientPort",
+			Tooltip:       "Client Port",
+			Type:          funcapi.FieldTypeInteger,
+			Visible:       false,
+			Sortable:      true,
+			Filter:        funcapi.FieldFilterRange,
+			Visualization: funcapi.FieldVisualValue,
+			Transform:     funcapi.FieldTransformNumber,
+			Sort:          funcapi.FieldSortDescending,
+			Summary:       funcapi.FieldSummaryMax,
+		},
+	},
+	{
+		ColumnMeta: funcapi.ColumnMeta{
+			Name:          "servers",
+			Tooltip:       "Servers",
+			Type:          funcapi.FieldTypeString,
+			Visible:       false,
+			Sortable:      false,
+			Filter:        funcapi.FieldFilterMultiselect,
+			Visualization: funcapi.FieldVisualValue,
+			Transform:     funcapi.FieldTransformText,
+		},
+	},
 }
 
 type rethinkJobRow struct {

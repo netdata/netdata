@@ -11,7 +11,7 @@ import (
 )
 
 type rdbConn interface {
-	stats() ([][]byte, error)
+	stats(ctx context.Context) ([][]byte, error)
 	jobs(ctx context.Context) ([]map[string]any, error)
 	close() error
 }
@@ -40,21 +40,23 @@ type rethinkdbClient struct {
 	sess *rethinkdb.Session
 }
 
-func (c *rethinkdbClient) stats() ([][]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+func (c *rethinkdbClient) stats(ctx context.Context) ([][]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
-	opts := rethinkdb.RunOpts{Context: ctx}
+	opts := rethinkdb.RunOpts{
+		Context: ctx,
+	}
 
 	cur, err := rethinkdb.DB("rethinkdb").Table("stats").Run(c.sess, opts)
 	if err != nil {
 		return nil, err
 	}
 
+	defer func() { _ = cur.Close() }()
 	if cur.IsNil() {
 		return nil, errors.New("no stats found (cursor is nil)")
 	}
-	defer func() { _ = cur.Close() }()
 
 	var stats [][]byte
 	for {
@@ -65,24 +67,26 @@ func (c *rethinkdbClient) stats() ([][]byte, error) {
 		stats = append(stats, bs)
 	}
 
-	return stats, nil
+	return stats, cur.Err()
 }
 
 func (c *rethinkdbClient) jobs(ctx context.Context) ([]map[string]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
-	opts := rethinkdb.RunOpts{Context: ctx}
+	opts := rethinkdb.RunOpts{
+		Context: ctx,
+	}
 
 	cur, err := rethinkdb.DB("rethinkdb").Table("jobs").Run(c.sess, opts)
 	if err != nil {
 		return nil, err
 	}
 
+	defer func() { _ = cur.Close() }()
 	if cur.IsNil() {
 		return nil, errors.New("no jobs found (cursor is nil)")
 	}
-	defer func() { _ = cur.Close() }()
 
 	var rows []map[string]any
 	if err := cur.All(&rows); err != nil {

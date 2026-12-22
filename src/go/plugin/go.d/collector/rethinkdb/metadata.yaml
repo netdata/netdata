@@ -165,50 +165,58 @@ modules:
             - Monitor active query load across the cluster
             - Investigate client connections generating heavy workloads
 
-            Query text is truncated at 4096 characters for display purposes.
+            Query text is truncated at 4096 bytes for display purposes.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the RethinkDB collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
               description: Select the primary sort column. Defaults to duration to focus on longest-running queries.
               type: select
               required: true
               default: durationMs
-              options: []
+              options:
+                - {id: durationMs, name: Running queries by Duration, default: true}
           returns:
             description: Currently running queries from the `rethinkdb.jobs` system table. Each row represents a single active query with its execution context.
             columns:
-              - name: Job ID
+              - name: jobId
                 type: string
                 unit: ""
                 visibility: hidden
                 description: Unique identifier for the job entry. Can be used to track or kill specific queries.
-              - name: Query
+              - name: query
                 type: string
                 unit: ""
-                description: The ReQL query text being executed. Truncated to 4096 characters. May contain literal values from application code.
-              - name: Duration
+                description: The ReQL query text being executed. Truncated to 4096 bytes. May contain literal values from application code.
+              - name: durationMs
                 type: duration
                 unit: "milliseconds"
                 description: Time elapsed since the query started executing. High values indicate long-running queries that may need investigation.
-              - name: Type
+              - name: type
                 type: string
                 unit: ""
                 description: Job type (e.g., query, index_construction, disk_compaction). Useful for distinguishing user queries from background tasks.
-              - name: User
+              - name: user
                 type: string
                 unit: ""
                 description: RethinkDB user account that initiated the query. Useful for identifying workload by user or application.
-              - name: Client Address
+              - name: clientAddress
                 type: string
                 unit: ""
                 visibility: hidden
                 description: IP address of the client connection that submitted the query.
-              - name: Client Port
+              - name: clientPort
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: Port number of the client connection.
-              - name: Servers
+              - name: servers
                 type: string
                 unit: ""
                 visibility: hidden
