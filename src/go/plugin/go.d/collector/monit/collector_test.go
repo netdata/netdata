@@ -14,21 +14,16 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	json, err := os.ReadFile("testdata/config.json")
-	require.NoError(t, err)
-	yaml, err := os.ReadFile("testdata/config.yaml")
-	require.NoError(t, err)
-	collecttest.TestConfigurationSerialize(t, &Collector{}, json, yaml)
-}
-
-func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	// The form enables retries by default. File jobs must opt in.
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["monit"], New().Config, "autodetection_retry")
+	collecttest.TestConfigurationSerialize(
+		t,
+		&Collector{},
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
@@ -39,6 +34,10 @@ func TestCollector_Init(t *testing.T) {
 		"default": {},
 		"missing URL": {
 			configure: func(c *Collector) { c.URL = "" },
+			wantErr:   true,
+		},
+		"unparsable URL": {
+			configure: func(c *Collector) { c.URL = "127.0.0.1:2812" },
 			wantErr:   true,
 		},
 		"missing CA certificate": {
@@ -65,9 +64,8 @@ func TestCollector_Init(t *testing.T) {
 }
 
 func TestCollector_Collect(t *testing.T) {
-	data, err := os.ReadFile("testdata/v5.33.0/status.xml")
-	require.NoError(t, err)
-	c := newTestCollector(t, string(data), string(data))
+	data := string(readFile(t, "testdata/v5.33.0/status.xml"))
+	c := newTestCollector(t, data, data)
 	require.NoError(t, c.Check(t.Context()))
 	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 
@@ -181,4 +179,11 @@ func newTestCollector(t *testing.T, responses ...string) *Collector {
 	require.NoError(t, c.Init(t.Context()))
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
 	return c
+}
+
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return data
 }

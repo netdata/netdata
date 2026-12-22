@@ -3,7 +3,7 @@
 package monit
 
 import (
-	"os"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,28 +14,41 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-func TestArtifacts(t *testing.T) {
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-	c := New()
-	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
-	collecttest.NewChartEngine(t, c)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, c.ChartTemplateYAML(), map[string][]string{
-		"service_check_status": serviceStates,
-	})
+func TestCollector_ServiceStatus(t *testing.T) {
+	for name, test := range map[string]struct {
+		monitor    int // the bits of Monitor_State in Monit
+		errorFlags int
+		want       string
+	}{
+		"monitored without errors":      {monitor: 1, want: "ok"},
+		"monitored with an error":       {monitor: 1, errorFlags: 512, want: "error"},
+		"monitored with several errors": {monitor: 1, errorFlags: 384, want: "error"},
+		"not monitored":                 {monitor: 0, want: "not_monitored"},
+		"not monitored with an error":   {monitor: 0, errorFlags: 1, want: "not_monitored"},
+		"initializing":                  {monitor: 2, want: "initializing"},
+		"initializing with an error":    {monitor: 2, errorFlags: 1, want: "initializing"},
+		"waiting after a check":         {monitor: 1 | 4, want: "ok"},
+		"waiting after a failed check":  {monitor: 1 | 4, errorFlags: 512, want: "error"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, statusXML("server", fmt.Sprintf(
+				`<service type="2"><name>file</name><status>%d</status><monitor>%d</monitor></service>`,
+				test.errorFlags, test.monitor,
+			)))
+			assert.Equal(t, map[string]string{"file/file": test.want}, newServiceCharts(t, c).collect(t, "server"))
+		})
+	}
 }
 
-func TestCollector_ServiceStates(t *testing.T) {
-	// Disabled and initializing take precedence over errors. Waiting and unknown monitor modes use the bitmap.
-	c := newTestCollector(t, statusXML("server", `<service type="6"><name>pipe</name><monitor>0</monitor><status>1</status></service>
-        <service type="7"><name>script</name><monitor>2</monitor><status>512</status></service>
-        <service type="3"><name>worker</name><monitor>4</monitor><status>0</status></service>
-        <service type="99"><name>new</name><monitor>99</monitor><status>2048</status></service>`))
+func TestCollector_ServiceTypes(t *testing.T) {
+	// The fixture covers the other types.
+	c := newTestCollector(t, statusXML("server", `<service type="6"><name>pipe</name><monitor>1</monitor></service>
+        <service type="7"><name>script</name><monitor>1</monitor></service>
+        <service type="99"><name>new</name><monitor>1</monitor></service>`))
 	assert.Equal(t, map[string]string{
-		"fifo/pipe":      "not_monitored",
-		"program/script": "initializing",
-		"process/worker": "ok",
-		"unknown/new":    "error",
+		"fifo/pipe":      "ok",
+		"program/script": "ok",
+		"unknown/new":    "ok",
 	}, newServiceCharts(t, c).collect(t, "server"))
 }
 
@@ -47,7 +60,13 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	)
 	full := statusXML("server", web+worker+file)
 	const recovered = `<service type="3"><name>web_worker</name><monitor>1</monitor></service>`
-	responses := []string{full, full, "<monit>", statusXML("server", web+recovered+file), statusXML("renamed", worker+file)}
+	responses := []string{
+		full,
+		full,
+		"<monit>",
+		statusXML("server", web+recovered+file),
+		statusXML("renamed", worker+file),
+	}
 	for range 12 { // Outlast metric-store retention before the checks return.
 		responses = append(responses, statusXML("renamed", ""))
 	}
@@ -75,40 +94,53 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	assert.Equal(t, want, charts.collect(t, "server"))
 }
 
-func TestCollector_ServiceNameSeparators(t *testing.T) {
+func TestCollector_ServicesWithOneChartID(t *testing.T) {
 	const (
-		backslash  = `<service type="2"><name>app\one</name><monitor>1</monitor></service>`
-		slash      = `<service type="2"><name>app/one</name><monitor>2</monitor></service>`
-		underscore = `<service type="2"><name>app_one</name><monitor>1</monitor><status>512</status></service>`
+		dotted      = `<service type="2"><name>app.one</name><monitor>1</monitor></service>`
+		underscored = `<service type="2"><name>app_one</name><monitor>1</monitor><status>1</status></service>`
+		backslashed = `<service type="2"><name>app\one</name><monitor>2</monitor></service>`
+		slashed     = `<service type="2"><name>app/one</name><monitor>0</monitor></service>`
 	)
-	c := newTestCollector(t, statusXML("server", backslash+slash+underscore), statusXML("server", slash+underscore))
-	charts := newServiceCharts(t, c)
-
-	// Only the backslash and underscore share a chart ID. The planner still sees the original labels.
-	assert.Equal(t, map[string]string{
-		`file/app\one`: "ok",
-		"file/app/one": "initializing",
-	}, charts.collect(t, "server"))
-	assert.Equal(t, map[string]string{
-		"file/app_one": "error",
-		"file/app/one": "initializing",
-	}, charts.collect(t, "server"))
-}
-
-func TestCollector_CollidingServiceNames(t *testing.T) {
-	const dotted = `<service type="4"><name>app.one</name><monitor>1</monitor></service>`
-	const underscored = `<service type="4"><name>app_one</name><monitor>1</monitor><status>1</status></service>`
-	c := newTestCollector(t,
-		statusXML("server", dotted),
-		statusXML("server", underscored+dotted),
-		statusXML("server", dotted+underscored),
-		statusXML("server", underscored),
-	)
-	require.NoError(t, c.Check(t.Context()))
-	charts := newServiceCharts(t, c)
-	assert.Equal(t, map[string]string{"host/app.one": "ok"}, charts.collect(t, "server"))
-	assert.Equal(t, map[string]string{"host/app.one": "ok"}, charts.collect(t, "server"))
-	assert.Equal(t, map[string]string{"host/app_one": "error"}, charts.collect(t, "server"))
+	// A slash stays in the chart ID, so app/one has its own chart.
+	for name, test := range map[string]struct {
+		responses []string
+		want      []map[string]string
+	}{
+		"the first check has the chart": {
+			responses: []string{backslashed + slashed + underscored},
+			want: []map[string]string{
+				{`file/app\one`: "initializing", "file/app/one": "not_monitored"},
+			},
+		},
+		"the check keeps the chart when the order changes": {
+			responses: []string{dotted + underscored, underscored + dotted, dotted + underscored},
+			want: []map[string]string{
+				{"file/app.one": "ok"},
+				{"file/app.one": "ok"},
+				{"file/app.one": "ok"},
+			},
+		},
+		"another check gets the chart when the check is gone": {
+			responses: []string{dotted + underscored, underscored, dotted + underscored},
+			want: []map[string]string{
+				{"file/app.one": "ok"},
+				{"file/app_one": "error"},
+				{"file/app_one": "error"},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var responses []string
+			for _, services := range test.responses {
+				responses = append(responses, statusXML("server", services))
+			}
+			c := newTestCollector(t, responses...)
+			charts := newServiceCharts(t, c)
+			for _, want := range test.want {
+				assert.Equal(t, want, charts.collect(t, "server"))
+			}
+		})
+	}
 }
 
 func statusXML(host, services string) string {

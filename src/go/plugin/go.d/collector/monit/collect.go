@@ -4,73 +4,60 @@ package monit
 
 import (
 	"context"
-	"encoding/xml"
-	"errors"
-	"fmt"
 	"strings"
 	"time"
-
-	"golang.org/x/net/html/charset"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-func (c *Collector) readStatus(ctx context.Context) (*statusServer, error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, "/_status")
+func (c *Collector) collect(ctx context.Context) error {
+	status, err := c.fetchStatus(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("create Monit status request: %w", err)
-	}
-	req.URL.RawQuery = "format=xml&level=full"
-
-	var status monitStatus
-	if err := web.DoHTTP(c.httpClient).RequestXML(req, &status, func(d *xml.Decoder) {
-		d.CharsetReader = charset.NewReaderLabel
-	}); err != nil {
-		return nil, fmt.Errorf("fetch Monit status: %w", err)
-	}
-	if status.Server == nil {
-		return nil, errors.New("invalid Monit status response: missing server data")
+		return err
 	}
 
-	c.services = c.selectServices(&status)
-	return status.Server, nil
+	c.services = c.selectServices(status.Services)
+	c.metrics.write(status.Server, c.services)
+
+	return nil
 }
 
-type serviceKey struct {
-	typ  string
-	name string
+// chartKey tells the service charts apart: checks with equal keys share a chart ID.
+type chartKey struct {
+	typeName string
+	name     string
 }
 
-// Match chartengine's instance suffix so checks like app.one and app_one cannot add their states together.
-var chartNameReplacer = strings.NewReplacer("\\", "_", "'", "", " ", "_", ".", "_")
+// chartIDReplacer changes a service name as chartengine does when it builds a chart ID from it.
+var chartIDReplacer = strings.NewReplacer("\\", "_", "'", "", " ", "_", ".", "_")
 
-func (c *Collector) selectServices(status *monitStatus) map[serviceKey]serviceReading {
-	selected := make(map[serviceKey]serviceReading, len(status.Services))
-	for i := range status.Services {
-		svc := &status.Services[i]
-		key := serviceKey{
-			typ:  svc.svcType(),
-			name: chartNameReplacer.Replace(svc.Name),
-		}
-		if key.name == "" {
-			key.name = "empty"
+func (s *serviceCheck) chartKey() chartKey {
+	return chartKey{
+		typeName: s.typeName(),
+		name:     chartIDReplacer.Replace(s.Name),
+	}
+}
+
+// selectServices picks one service check for each chart. Checks such as app.one and app_one share a chart ID, so their
+// statuses would add up in one chart. The check that has the chart keeps it for as long as Monit reports the check, even
+// when Monit changes the order of the services.
+func (c *Collector) selectServices(services []serviceCheck) map[chartKey]*serviceCheck {
+	selected := make(map[chartKey]*serviceCheck, len(services))
+	for i := range services {
+		svc := &services[i]
+		key := svc.chartKey()
+
+		other, taken := selected[key]
+		if !taken {
+			selected[key] = svc
+			continue
 		}
 
-		prev, known := c.services[key]
-		if other, ok := selected[key]; ok && other.name != svc.Name {
-			c.Limit("monit:duplicate-service", 1, time.Hour).Warningf(
-				"service checks %q and %q share a chart ID, reporting only the first discovered", other.name, svc.Name)
-			// Keep the original check even when Monit changes the order of its response.
-			if !known || prev.name != svc.Name {
-				continue
-			}
+		kept, skipped := other, svc
+		if prev, ok := c.services[key]; ok && prev.Name == svc.Name {
+			kept, skipped = svc, other
 		}
-
-		if !known || prev.name != svc.Name || prev.hostname != status.Server.LocalHostname {
-			prev = c.metrics.newService(status.Server.LocalHostname, key.typ, svc.Name)
-		}
-		prev.state = svc.status()
-		selected[key] = prev
+		selected[key] = kept
+		c.Limit("monit:duplicate-service", 1, time.Hour).
+			Warningf("skipping service check %q: its chart ID is taken by %q", skipped.Name, kept.Name)
 	}
 	return selected
 }
