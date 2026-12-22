@@ -1245,6 +1245,9 @@ pub(crate) struct FixtureCounts {
     pub selections_closed: AtomicUsize,
     pub series_opened: AtomicUsize,
     pub series_closed: AtomicUsize,
+    /// The most series that were open at one time.
+    #[cfg(test)]
+    pub series_open_peak: AtomicUsize,
     #[cfg(test)]
     pub folds: std::sync::atomic::AtomicU64,
     #[cfg(test)]
@@ -1356,10 +1359,13 @@ impl<'a> crate::storage::SeriesSelection for FixtureSelection<'a> {
                     continue;
                 }
             }
-            self.provider
-                .counts
-                .series_opened
-                .fetch_add(1, Ordering::Relaxed);
+            let counts = &self.provider.counts;
+            let _opened = counts.series_opened.fetch_add(1, Ordering::Relaxed) + 1;
+            #[cfg(test)]
+            counts.series_open_peak.fetch_max(
+                _opened - counts.series_closed.load(Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
             return Ok(Some(FixtureHandle {
                 data,
                 counts: &self.provider.counts,

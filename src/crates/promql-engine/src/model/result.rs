@@ -78,7 +78,7 @@ pub(crate) fn label_position(
 }
 
 /// Labels in the order of their unique names. No label has an empty value, so the code that reads a set does not look
-/// for one: `accept_labels` (`storage/observed.rs`) drops such a label from every series, and `set` deletes the label
+/// for one: `accept_labels` (`storage/bounded.rs`) drops such a label from every series, and `set` deletes the label
 /// that it would leave without a value. Only `signature` in `functions/info` pushes one, into a key.
 #[derive(Debug)]
 pub struct OwnedLabels(pub Vec<OwnedLabel>);

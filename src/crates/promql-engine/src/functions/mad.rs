@@ -435,7 +435,7 @@ mod tests {
                         evaluate_passes(&source, window(count), &Control::default(), &account)
                             .unwrap();
                     assert_eq!(result.value.unwrap().to_bits(), expected);
-                    // The kernel's own workspace does not grow with the history.
+                    // The samples the kernel holds do not grow with the history.
                     let peak = account.snapshot().statistics.samples.peak_samples;
                     assert_eq!(*previous.get_or_insert(peak), peak);
                     assert_eq!(passes, scans);

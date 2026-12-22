@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn normalization_expansion_and_failed_prefix_scratch_are_observed() {
+    fn normalization_expands_and_a_failed_prefix_finds_nothing() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let output = super::normalization::normalized_lower(
@@ -184,7 +184,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(&*output, "ffia\u{301}".as_bytes());
-        drop(output);
         let regex = GoRegex::compile_label_replace(b"abc").unwrap();
         assert!(regex.captures_in(b"\xffbc", Some(&account)).is_none());
     }

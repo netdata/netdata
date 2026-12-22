@@ -583,10 +583,6 @@ impl IntegerHistogramRef<'_> {
 
     #[cfg(test)]
     pub fn to_float(self) -> FloatHistogram {
-        self.to_float_in()
-    }
-    #[cfg(test)]
-    pub(crate) fn to_float_in(self) -> FloatHistogram {
         self.to_float_with(HistogramWork::default())
             .expect("inert histogram work")
     }

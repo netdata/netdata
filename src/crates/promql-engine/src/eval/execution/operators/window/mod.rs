@@ -764,7 +764,7 @@ impl InstantTail {
             let take_last = next_lower.is_none_or(|lower| last.time_ms() <= lower);
             let last_is_float = last.is_float();
             let result = first.evaluate(last, counter, take_last, row.control, row.account)?;
-            // A consumed histogram becomes a placeholder which has no float lease.
+            // A consumed histogram becomes a placeholder that counts no float.
             if take_last && !last_is_float {
                 tail.points[1] = None;
             }

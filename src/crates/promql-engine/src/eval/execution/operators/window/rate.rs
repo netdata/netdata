@@ -486,7 +486,7 @@ mod tests {
     use super::*;
     use crate::base::accounting::EngineAccounting;
 
-    fn monotone_workspace<const STARTS: usize>(capacity: usize, _expected: u64) {
+    fn monotone_windows<const STARTS: usize>(capacity: usize) {
         let account = EngineAccounting::default().query();
         let mut state = Box::new(RateSlots::<STARTS>::new(capacity).unwrap());
         let control = Control::default();
@@ -531,16 +531,14 @@ mod tests {
         }
         assert_eq!(state.resets.capacity(), 0);
         assert_eq!(work.max_windows, capacity as u64);
-        drop(state);
     }
 
     #[test]
     fn monotone_rate_windows_need_no_reset_slots() {
-        // The 192-byte owner is shared by the 32-byte or 40-byte window slots.
-        monotone_workspace::<0>(20, 192 + 20 * 32);
-        monotone_workspace::<0>(5, 192 + 5 * 32);
-        monotone_workspace::<1>(20, 192 + 20 * 40);
-        monotone_workspace::<1>(5, 192 + 5 * 40);
+        for capacity in [5, 20] {
+            monotone_windows::<0>(capacity);
+            monotone_windows::<1>(capacity);
+        }
     }
 
     #[test]

@@ -329,7 +329,7 @@ impl TypedPoint {
 
     fn ring_units(&self) -> u64 {
         match &self.lanes {
-            // The ring owns both the extra float and its sample charge alongside the histogram.
+            // The ring owns and counts the extra float alongside the histogram.
             TickLanes::Both { histogram, .. } => {
                 crate::base::statistics::weight(SampleValueRef::FloatHistogram(histogram.as_ref()))
                     + 2

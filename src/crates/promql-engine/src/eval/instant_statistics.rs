@@ -20,7 +20,7 @@ pub(crate) struct OwnedProjection {
         not(test),
         expect(
             dead_code,
-            reason = "a sample lease held for the value's lifetime; tests move it into ValueParts"
+            reason = "counts the samples of the value while it lives; tests move it into ValueParts"
         )
     )]
     samples: crate::base::statistics::OwnedSamples,

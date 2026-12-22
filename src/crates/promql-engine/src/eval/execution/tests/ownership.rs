@@ -203,7 +203,6 @@ fn failed_compilation_returns_the_regex_error_bytes() {
 fn narrow_selection_retains_only_matches_from_a_large_unfiltered_catalog() {
     use std::sync::atomic::Ordering;
     for wanted in ["000000", "absent"] {
-        let mut peaks = Vec::new();
         for metrics in [100, 100_000] {
             let engine = Engine::default();
             let mut provider = FixtureProvider::new(1, 1, metrics);
@@ -218,7 +217,7 @@ fn narrow_selection_retains_only_matches_from_a_large_unfiltered_catalog() {
             let query = engine
                 .compile(source.as_bytes(), EngineOptions::default(), &control)
                 .unwrap();
-            let (result, observed) = query
+            let (result, _) = query
                 .collect(
                     &provider,
                     QueryRequest::Range {
@@ -246,12 +245,11 @@ fn narrow_selection_retains_only_matches_from_a_large_unfiltered_catalog() {
                 .opened
                 .load(Ordering::Relaxed);
             assert_eq!(cursors != 0, expected != 0);
-            drop(result);
-            drop(query);
-            peaks.push(observed.statistics.samples.peak_samples);
+            // One match, and the series that is being looked at.
+            let open = provider.counts.series_open_peak.load(Ordering::Relaxed);
+            assert!(open <= expected + 1, "{open} series open at one time");
             provider.assert_closed();
         }
-        assert_eq!(peaks[0], peaks[1]);
     }
 }
 

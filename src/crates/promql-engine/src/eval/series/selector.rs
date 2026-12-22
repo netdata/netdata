@@ -727,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn computed_histograms_preserve_provenance_and_lease_one_candidate() {
+    fn computed_histograms_preserve_provenance_and_hold_one_candidate() {
         let histograms: Vec<_> = (1..=4)
             .map(|index| Sample {
                 time_ms: index * 2,

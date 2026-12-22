@@ -159,7 +159,7 @@ where
         stopped: false,
         recovering: false,
         last_closing: 0,
-        arena: Arena::new_in(),
+        arena: Arena::default(),
         errors: Vec::new(),
         options,
         compile,

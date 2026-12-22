@@ -1010,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    fn previous_copy_keeps_control_and_allocation_phases() {
+    fn previous_copy_keeps_its_control_phases() {
         for kind in [FoldKind::Changes, FoldKind::Resets] {
             for budget in [1, 8192] {
                 let account = EngineAccounting::default().query();
@@ -1689,7 +1689,7 @@ mod tests {
     }
 
     #[test]
-    fn variance_failures_and_cancellation_release_owners() {
+    fn variance_failures_and_cancellation_close_the_cursor() {
         for kind in [FoldKind::Stdvar, FoldKind::Stddev] {
             check_fold_failures(kind);
         }
@@ -1731,7 +1731,7 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_failures_and_cancellation_release_owners() {
+    fn endpoint_failures_and_cancellation_close_the_cursor() {
         for kind in [FoldKind::First, FoldKind::Last] {
             check_fold_failures(kind);
         }
@@ -1832,7 +1832,7 @@ mod tests {
     }
 
     #[test]
-    fn changes_failures_and_cancellation_release_owners() {
+    fn changes_failures_and_cancellation_close_the_cursor() {
         check_fold_failures(FoldKind::Changes);
     }
 
@@ -2623,7 +2623,7 @@ mod tests {
                 assert_eq!(output.annotations, [None, None]);
                 drop(output);
                 assert_average_closed(&source, &account);
-                // The kernel's own workspace does not grow with the history.
+                // The samples the kernel holds do not grow with the history.
                 let peak = account.snapshot().statistics.samples.peak_samples;
                 assert_eq!(*previous_peaks.get_or_insert(peak), peak);
             }

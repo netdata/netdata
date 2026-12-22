@@ -3,13 +3,12 @@
 //! streaming reader and fed to the kernel's own `receive` and `finish_pass`.
 //!
 //! What it pins: the kernel's values, annotations and errors, the number of passes the kernel
-//! asks for, and what the kernel itself owns (its sample leases and workspace, and their release).
+//! asks for, and what the kernel itself owns (the samples it holds, and their release).
 //!
 //! It is not the evaluator, so it pins no figure of the product's own sequence:
 //! - it credits no `samples_read` (the evaluator credits each forward member through its `Row`);
 //! - it opens one cursor per call, has no moving window and releases nothing before the end, so the
-//!   cursor counts and the pages it holds (`BorrowedView`, `ProviderHeld`, `SharedCacheReference`)
-//!   are its own;
+//!   cursor counts and the pages it holds are its own;
 //! - the forward read is the kernel's first pass, while the evaluator reads the window forward and
 //!   then replays it for every pass, so `samples_fetched` differs;
 //! - the reader's `advance_to` and `replay` are test wrappers over the production `next_until` and

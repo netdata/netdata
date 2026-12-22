@@ -936,7 +936,7 @@ impl InstantStep {
         }
         let account = work.account();
         let points = if let SampleValueRef::Float(value) = sample.value {
-            // Both slots keep their one-sample charges. A checked copy can
+            // Both slots keep counting one sample. A checked copy can
             // fail after expiration, so it must follow the normal move below.
             if work.is_streaming()
                 && let [Some(first), Some(last)] = &mut self.floats
@@ -974,8 +974,8 @@ impl InstantStep {
                 .float_samples
                 .take_if(|samples| samples.accounting().same_query(account))
         });
-        // A streaming float copy only charges row work. The occupied slot stays
-        // charged throughout. Checked copies can still fail after expiration.
+        // A streaming float copy only counts row work. The occupied slot counts
+        // its sample throughout. Checked copies can still fail after expiration.
         if !work.is_streaming()
             && let Some(samples) = &mut float_samples
         {
@@ -2162,7 +2162,7 @@ mod tests {
                         panic!("complete long rate output")
                     };
                     assert_eq!(value.to_bits(), 1.0f64.to_bits());
-                    // The kernel's own workspace does not grow with the history.
+                    // The samples the kernel holds do not grow with the history.
                     let peak = account.snapshot().statistics.samples.peak_samples;
                     assert_eq!(*prior.get_or_insert(peak), peak);
                 }
@@ -2359,8 +2359,8 @@ mod tests {
             assert_eq!(account.current_samples(), 0);
         }
 
-        // The middle lease must expire with its point even if the oldest
-        // lease belongs to the query that supplies the third value.
+        // The middle sample must expire with its point even if the oldest
+        // sample belongs to the query that supplies the third value.
         let engine = EngineAccounting::default();
         let a = engine.query();
         let b = engine.query();

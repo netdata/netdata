@@ -372,7 +372,7 @@ pub(crate) struct Step<'a> {
     expected: Option<usize>,
     pending: Pending,
     pending_samples: Option<crate::base::statistics::OwnedSamples>,
-    // Held for its lease: the step's parameter counts as one sample while the step lives.
+    // Held for its count: the step's parameter is one sample while the step lives.
     _parameter_samples: crate::base::statistics::OwnedSamples,
     candidate: f64,
     candidate_samples: Option<crate::base::statistics::OwnedSamples>,

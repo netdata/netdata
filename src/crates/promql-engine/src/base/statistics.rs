@@ -171,14 +171,14 @@ pub(crate) struct OwnedSamples {
 }
 impl OwnedSamples {
     pub(crate) fn new(account: &QueryAccounting, units: u64) -> Self {
-        let mut lease = Self {
+        let mut samples = Self {
             account: account.clone(),
             units: 0,
         };
-        lease.resize(units);
+        samples.resize(units);
         #[cfg(test)]
         crate::testing::test_storage::sample_owner_created(account);
-        lease
+        samples
     }
     pub(crate) fn resize(&mut self, units: u64) {
         let previous = self.units;
@@ -282,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn leases_follow_real_owners_and_isolate_queries() {
+    fn held_samples_follow_their_owners_and_isolate_queries() {
         let engine = EngineAccounting::default();
         let first = engine.query();
         let second = engine.query();

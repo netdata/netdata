@@ -273,9 +273,6 @@ pub struct Arena {
 }
 
 impl Arena {
-    pub(crate) fn new_in() -> Self {
-        Self { nodes: Vec::new() }
-    }
     /// Evaluation uses the inner argument without mutating captured source nodes.
     pub(crate) fn unparenthesized(
         &self,

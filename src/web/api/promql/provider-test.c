@@ -421,7 +421,14 @@ static int checkpoint_release_after_replay(netdata_promql_provider_t *provider, 
     return checkpoint_verify_points(provider, cursor, provider->cursor_next, end + 1, end + 1, control, error);
 }
 
-static int checkpoint_immediate_release(netdata_promql_provider_t *provider, void *cursor,
+// The cache evicts a clean page only when nobody else holds it.
+static bool checkpoint_page_evicted(METRIC *metric, time_t first) {
+    PGC_PAGE *page = pgc_page_get_and_acquire(main_cache, mrg_metric_section(main_mrg, metric),
+                                              mrg_metric_id(main_mrg, metric), first, PGC_SEARCH_EXACT);
+    return page && pgc_page_to_clean_evict_or_release(main_cache, page);
+}
+
+static int checkpoint_immediate_release(netdata_promql_provider_t *provider, void *cursor, METRIC *metric,
                                         const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     const int64_t base = (int64_t)PROVIDER_BASE * 1000;
     const PROMQL_PROVIDER_CONTEXT *context = provider->context;
@@ -438,8 +445,8 @@ static int checkpoint_immediate_release(netdata_promql_provider_t *provider, voi
         }
         if(provider->cursor_release(provider->context, cursor, when + 1, control, error) != NETDATA_PROMQL_OK)
             return 1;
-        // The first page contains four slots. The fourth release must not open its successor.
-        if(context->storage_pages[0] != 1) return 1;
+        // The first page contains four slots. The fourth release must let it go and must not open its successor.
+        if(context->storage_pages[0] != 1 || checkpoint_page_evicted(metric, PROVIDER_BASE + 1) != (tick == 4)) return 1;
     }
     return checkpoint_verify_points(provider, cursor, provider->cursor_next, 5, 5, control, error);
 }
@@ -575,7 +582,8 @@ static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_heade
         goto finished;
     }
     if(test->mode == 25 || test->mode == 26) {
-        test->errors += checkpoint_immediate_release(&provider, cursor.handle, control, error);
+        METRIC *metric = ((PROMQL_SERIES *)series.handle)->physical->metrics[0];
+        test->errors += checkpoint_immediate_release(&provider, cursor.handle, metric, control, error);
         goto finished;
     }
     if(test->mode >= 13 && test->mode <= 19) {
