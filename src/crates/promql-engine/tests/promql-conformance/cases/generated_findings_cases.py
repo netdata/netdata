@@ -194,6 +194,8 @@ UPSTREAM = [
      floats('m{le="1"} 1@10'), INSTANT | REMOVE_NAMES_AT_ONCE),
     ("three-rows-with-equal-labels-in-a-subquery", "count(last_over_time((m * on (__type__, a) m)[1s:1s]))", THREE_TYPES,
      INSTANT),
+    ("name-written-below-info", 'label_replace(info(label_replace(-m, "__name__", "k", "", "")), "z", "v", "", "")',
+     COUNT, INSTANT | REMOVE_NAMES_AT_ONCE),
     ("storage-warning-beside-a-selection-error", "double_exponential_smoothing(m[4s], scalar(n), 0.5)", TWO_NAMES, RANGE,
      {"m": {"set_error": "m is gone", "warning": "m is slow"}}),
 ]

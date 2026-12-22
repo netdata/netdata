@@ -4864,10 +4864,15 @@ impl<'q> Graph<'q> {
         Q: QueryProvider,
     {
         loop {
+            let node = &nodes[index];
+            // `info` keeps the labels of its input.
+            if matches!(&states[index], RuntimeState::Info(_)) {
+                index = node.children[0];
+                continue;
+            }
             let RuntimeState::Map(state) = &states[index] else {
                 return false;
             };
-            let node = &nodes[index];
             match state.labels {
                 Some(MapLabels::Selection { .. }) => {
                     let (Some(selection), Some(depth)) =
