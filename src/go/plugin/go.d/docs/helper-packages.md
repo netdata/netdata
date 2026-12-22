@@ -565,6 +565,8 @@ it through a logs Function, such as received SNMP traps.
   `sql` transform), so the dashboard can highlight it. `LogsConfig.FieldNames` gives fields display names for their
   columns, facets and histograms; responses then set `show_ids` to false, and requests keep using the field keys.
   `LogsConfig.RowLinks` declares row links (`row_links`) on data responses that have the columns they read.
+- Evaluating: `Scan` reads the entries of one stream that have given field values, through the index of its files. Use
+  it for a table or a total over the collector's own history, and `NewLogsHandler` to show the entries themselves.
 - A Logs Function with live metadata can call `ReadWithLiveMetadata` around `HandleRawWithFiles`.
   It preserves an idle tail's cursor while allowing metadata to change between appends. For an
   observed-time search, validate the scan against the writer's file view before and after the

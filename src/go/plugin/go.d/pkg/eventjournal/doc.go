@@ -29,7 +29,8 @@
 //
 // Reading: a LogsHandler answers the logs Function of one namespace. Each owner directory is a log source, so a
 // stream stays browsable after its job stops. The journal SDK provides facets, histograms, filters and paging;
-// LogsConfig adds forced-visible columns and compare pairs to the SDK's columns.
+// LogsConfig adds forced-visible columns and compare pairs to the SDK's columns. Scan reads the entries of one stream
+// that have given field values, for a consumer that evaluates its own history.
 //
 // Retention: RetentionConfig is the user-facing `retention` option block (max_size, max_duration, rotation_size,
 // rotation_duration). Each consumer supplies its own positive default max_size. An omitted, null or empty max_size
