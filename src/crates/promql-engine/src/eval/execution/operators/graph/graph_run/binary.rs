@@ -88,7 +88,6 @@ pub(crate) struct BinaryState {
     output_index: PositionIndex,
     copies: Option<AccountedVec<Copies>>,
     clock: NodeClock,
-    bounds: [usize; 2],
     matching_error: Option<AccountedBox<EvaluationError>>,
     complete: bool,
     fixed_complete: bool,
@@ -113,14 +112,16 @@ impl BinaryState {
         } = spec;
         let (child, children) = child_run(runs, *left);
         let inherit_left = operator.is_set() && child.mark_may_change(children);
-        let left_rows = child.current_descriptors(control, account)?;
+        let left_rows = child.current_descriptors(0, control, account)?;
         let (child, children) = child_run(runs, *right);
         let inherit =
             inherit_left || *operator == TokenKind::LOR && child.mark_may_change(children);
-        let right_rows = child.current_descriptors(control, account)?;
-        let bounds = [left_rows.len(), right_rows.len()];
+        let right_rows = child.current_descriptors(0, control, account)?;
         let plan = crate::functions::binary::vector_matching::Plan::new(
-            left_rows, right_rows, matching, control, account,
+            [left_rows, right_rows],
+            matching,
+            control,
+            account,
         )?;
         Ok(Self {
             left: *left,
@@ -142,7 +143,6 @@ impl BinaryState {
             copies: (delayed && clock.one_step())
                 .then(|| AccountedVec::new(account, MemoryKind::Workspace)),
             clock,
-            bounds,
             matching_error: None,
             complete: false,
             fixed_complete: false,
@@ -236,31 +236,24 @@ impl BinaryState {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
-        let left_count = runs[self.left].as_ref().unwrap().cardinality();
-        let right_count = runs[self.right].as_ref().unwrap().cardinality();
-        if left_count == self.bounds[0] && right_count == self.bounds[1] {
+        let counts = [self.left, self.right].map(|id| runs[id].as_ref().unwrap().cardinality());
+        let bounds = [0, 1].map(|side| self.plan.sides[side].rows.len());
+        if counts == bounds {
             return Ok(());
         }
-        if left_count < self.bounds[0] || right_count < self.bounds[1] {
+        if counts[0] < bounds[0] || counts[1] < bounds[1] {
             return Err(ExecutionError::Internal);
         }
-        let left_rows = runs[self.left]
-            .as_mut()
-            .unwrap()
-            .current_descriptors(control, account)?;
-        let right_rows = runs[self.right]
-            .as_mut()
-            .unwrap()
-            .current_descriptors(control, account)?;
-        self.plan = crate::functions::binary::vector_matching::Plan::new(
-            left_rows,
-            right_rows,
-            &self.matching,
-            control,
-            account,
-        )?;
-        self.cache = crate::functions::binary::vector_matching::Cache::new(account);
-        self.bounds = [left_count, right_count];
+        let mut new_rows = |id: usize, start| {
+            let child = runs[id].as_mut().unwrap();
+            child.current_descriptors(start, control, account)
+        };
+        let rows = [
+            new_rows(self.left, bounds[0])?,
+            new_rows(self.right, bounds[1])?,
+        ];
+        self.plan
+            .append_rows(rows, &self.matching, control, account)?;
         self.fixed_complete = false;
         Ok(())
     }

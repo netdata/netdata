@@ -1132,6 +1132,9 @@ fn the_work_of_a_query_does_not_grow_with_the_square_of_the_steps() {
     provider.series[0].labels[0].1 = b"m".to_vec();
     for expression in [
         "count_values('v', m)",
+        "count_values('v', m) * on (v) count_values('v', m)",
+        "count_values('v', m) and count_values('v', m)",
+        "m * on () group_right () count_values('v', m)",
         "topk(2, count_values('v', m))",
         "quantile_over_time(time(), m[2s])",
         "histogram_quantile(time(), m) or m",

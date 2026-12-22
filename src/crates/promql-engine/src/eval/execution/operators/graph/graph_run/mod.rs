@@ -1103,8 +1103,10 @@ where
         })
     }
 
+    /// The rows from ordinal `start` on.
     pub(in crate::eval::execution) fn current_descriptors(
         &mut self,
+        start: usize,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<AccountedVec<crate::plan::descriptors::Descriptor>, ExecutionError> {
@@ -1117,7 +1119,7 @@ where
             self.roster,
             self.selection,
             self.root,
-            0,
+            start,
             control,
             account,
         )

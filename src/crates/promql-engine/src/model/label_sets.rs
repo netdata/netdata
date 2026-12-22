@@ -161,14 +161,16 @@ pub(crate) fn keep_name(
     })
 }
 
+/// Where the labels that a match reads stand in the labels of a row.
 #[derive(Clone, Copy)]
-pub(crate) struct MatchingLabels<'a> {
-    labels: &'a [OwnedLabel],
+pub(crate) struct MatchingPart {
+    first: usize,
+    end: usize,
     filtered: bool,
 }
-impl<'a> MatchingLabels<'a> {
+impl MatchingPart {
     pub(crate) fn new(
-        labels: &'a OwnedLabels,
+        labels: &OwnedLabels,
         matching: &VectorMatching,
         control: &Control,
         account: &QueryAccounting,
@@ -192,15 +194,30 @@ impl<'a> MatchingLabels<'a> {
             position += 1;
             Ok(keep)
         })?;
-        let filtered = count != end - first;
         // Interior omissions require filtering; ignored prefixes/suffixes can be trimmed.
-        let labels = if filtered {
-            &*labels.0
-        } else {
-            &labels.0[first..end]
+        let part = Self {
+            first,
+            end,
+            filtered: count != end - first,
         };
-        Ok((Self { labels, filtered }, hash))
+        Ok((part, hash))
     }
+
+    /// The part of `labels`, the row that it was made from.
+    pub(crate) fn of(self, labels: &OwnedLabels) -> MatchingLabels<'_> {
+        MatchingLabels {
+            labels: &labels.0[self.first..self.end],
+            filtered: self.filtered,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MatchingLabels<'a> {
+    labels: &'a [OwnedLabel],
+    filtered: bool,
+}
+impl<'a> MatchingLabels<'a> {
     fn next_checked(
         &mut self,
         matching: &VectorMatching,
@@ -577,6 +594,16 @@ mod projection_tests {
         }
     }
 
+    fn matching_view<'a>(
+        labels: &'a OwnedLabels,
+        matching: &VectorMatching,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(MatchingLabels<'a>, u64), EvaluationError> {
+        let (part, hash) = MatchingPart::new(labels, matching, control, account)?;
+        Ok((part.of(labels), hash))
+    }
+
     #[test]
     fn matching_views_keep_canonical_identity_raw_order_and_interleaved_omissions() {
         let engine = EngineAccounting::default();
@@ -640,7 +667,7 @@ mod projection_tests {
                 .zip(&encoded)
                 .map(|(source, key)| {
                     let (view, hash) =
-                        MatchingLabels::new(source, &matching, &control, &account).unwrap();
+                        matching_view(source, &matching, &control, &account).unwrap();
                     assert_eq!(
                         hash,
                         crate::model::label_hash::bytes(key, &control, &account).unwrap()
@@ -695,11 +722,10 @@ mod projection_tests {
             );
             let contiguous = labels(&[(b"a", &value), (b"c", b"tail")], &account);
             let before = account.snapshot();
-            let (left, hash) =
-                MatchingLabels::new(&interleaved, &matching, &control, &account).unwrap();
+            let (left, hash) = matching_view(&interleaved, &matching, &control, &account).unwrap();
             let hash_work = account.snapshot().work - before.work;
             let (right, other_hash) =
-                MatchingLabels::new(&contiguous, &matching, &control, &account).unwrap();
+                matching_view(&contiguous, &matching, &control, &account).unwrap();
             assert_eq!(hash, other_hash);
             assert!(left.filtered && !right.filtered);
             let start = account.snapshot().work;
@@ -715,7 +741,7 @@ mod projection_tests {
                         remaining,
                         || {
                             if hashing {
-                                MatchingLabels::new(&interleaved, &matching, &cancelled, &account)
+                                matching_view(&interleaved, &matching, &cancelled, &account)
                                     .map(|_| true)
                             } else {
                                 left.same(right, &matching, &cancelled, &account)
@@ -742,7 +768,7 @@ mod projection_tests {
         let control = Control::default();
         let matching = matching(b"keep", &account);
         let base = labels(&[(b"keep", b"value")], &account);
-        let (expected, hash) = MatchingLabels::new(&base, &matching, &control, &account).unwrap();
+        let (expected, hash) = matching_view(&base, &matching, &control, &account).unwrap();
         let bytes = vec![b'x'; crate::model::label_encoding::FIELD_BOUNDARY];
         for oversized_name in [false, true] {
             let source = labels(
@@ -756,14 +782,12 @@ mod projection_tests {
                 &account,
             );
             let before = account.snapshot().memory;
-            let (view, actual) =
-                MatchingLabels::new(&source, &matching, &control, &account).unwrap();
+            let (view, actual) = matching_view(&source, &matching, &control, &account).unwrap();
             assert_eq!(actual, hash);
             assert!(!view.filtered);
             assert!(view.same(expected, &matching, &control, &account).unwrap());
             assert_eq!(account.snapshot().memory, before);
-            let result =
-                MatchingLabels::new(&source, &VectorMatching::default(), &control, &account);
+            let result = matching_view(&source, &VectorMatching::default(), &control, &account);
             assert!(matches!(result, Err(EvaluationError::Runtime(ref message))
                 if &**message == crate::model::label_encoding::TOO_LONG.as_bytes()));
             drop(result);

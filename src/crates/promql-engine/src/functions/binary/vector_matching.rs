@@ -22,8 +22,11 @@ pub(crate) struct Side {
     pub(crate) rows: AccountedVec<Descriptor>,
     signatures: AccountedVec<usize>,
 }
-struct Key<'a> {
-    labels: label_sets::MatchingLabels<'a>,
+/// The labels that a match reads, as the first row with them has them.
+struct Signature {
+    side: usize,
+    row: usize,
+    part: label_sets::MatchingPart,
     hash: u64,
 }
 enum CacheKey {
@@ -92,73 +95,95 @@ impl Cache {
 }
 pub(crate) struct Plan {
     pub(crate) sides: [Side; 2],
-    signature_count: usize,
+    signatures: AccountedVec<Signature>,
+    index: PositionIndex,
 }
 impl Plan {
     pub(crate) fn new(
-        left: AccountedVec<Descriptor>,
-        right: AccountedVec<Descriptor>,
+        rows: [AccountedVec<Descriptor>; 2],
         matching: &VectorMatching,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, EvaluationError> {
-        let mut sides = [left, right].map(|rows| Side {
-            rows,
+        let side = || Side {
+            rows: AccountedVec::new(account, MemoryKind::Workspace),
             signatures: AccountedVec::new(account, MemoryKind::Workspace),
-        });
-        let signature_count = {
-            let mut keys = AccountedVec::<Key<'_>>::new(account, MemoryKind::Workspace);
-            let mut index = PositionIndex::new(account);
-            let [left, right] = &mut sides;
-            for (rows, signatures) in [
-                (&left.rows, &mut left.signatures),
-                (&right.rows, &mut right.signatures),
-            ] {
-                for row in &**rows {
-                    if !row.available() {
-                        signatures.push(usize::MAX);
-                        continue;
-                    }
-                    let (labels, hash) =
-                        label_sets::MatchingLabels::new(&row.labels, matching, control, account)?;
-                    let found = index.find(
-                        hash,
-                        |position| {
-                            Ok(keys[position].hash == hash
-                                && labels.same(
-                                    keys[position].labels,
-                                    matching,
-                                    control,
-                                    account,
-                                )?)
-                        },
-                        control,
-                        account,
-                    )?;
-                    let signature = if let Some(position) = found {
-                        position
-                    } else {
-                        let position = keys.len();
-                        keys.push(Key { labels, hash });
-                        index.insert_new(
-                            hash,
-                            position,
-                            |prior| Ok(keys[prior].hash),
-                            control,
-                            account,
-                        )?;
-                        position
-                    };
-                    signatures.push(signature);
-                }
-            }
-            control.check()?;
-            keys.len()
         };
-        Ok(Self {
-            sides,
-            signature_count,
-        })
+        let mut plan = Self {
+            sides: [side(), side()],
+            signatures: AccountedVec::new(account, MemoryKind::Workspace),
+            index: PositionIndex::new(account),
+        };
+        plan.append_rows(rows, matching, control, account)?;
+        Ok(plan)
+    }
+
+    /// Adds the new rows of the two operands. The rows before them keep their positions.
+    pub(crate) fn append_rows(
+        &mut self,
+        rows: [AccountedVec<Descriptor>; 2],
+        matching: &VectorMatching,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
+        for (side, rows) in rows.into_iter().enumerate() {
+            self.sides[side].rows.reserve(rows.len());
+            for row in rows {
+                let signature = if row.available() {
+                    self.signature(side, &row.labels, matching, control, account)?
+                } else {
+                    usize::MAX
+                };
+                self.sides[side].signatures.push(signature);
+                self.sides[side].rows.push(row);
+            }
+        }
+        control.check()?;
+        Ok(())
+    }
+
+    /// The signature of the next row of `side`.
+    fn signature(
+        &mut self,
+        side: usize,
+        row: &OwnedLabels,
+        matching: &VectorMatching,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<usize, EvaluationError> {
+        let (part, hash) = label_sets::MatchingPart::new(row, matching, control, account)?;
+        let signatures = &mut self.signatures;
+        let found = self.index.find(
+            hash,
+            |position| {
+                let first = &signatures[position];
+                let labels = &self.sides[first.side].rows[first.row].labels;
+                Ok(first.hash == hash
+                    && part
+                        .of(row)
+                        .same(first.part.of(labels), matching, control, account)?)
+            },
+            control,
+            account,
+        )?;
+        if let Some(position) = found {
+            return Ok(position);
+        }
+        let position = signatures.len();
+        self.index.insert_new(
+            hash,
+            position,
+            |prior| Ok(signatures[prior].hash),
+            control,
+            account,
+        )?;
+        signatures.push(Signature {
+            side,
+            row: self.sides[side].rows.len(),
+            part,
+            hash,
+        });
+        Ok(position)
     }
 }
 
@@ -436,7 +461,7 @@ impl<'a> Step<'a> {
                 index.insert_new(
                     signature,
                     position,
-                    self.plan.signature_count,
+                    self.plan.signatures.len(),
                     key_of,
                     control,
                     account,
@@ -964,11 +989,11 @@ mod tests {
                             let before = account.snapshot().memory[MemoryKind::Workspace as usize];
                             let [left, right] = sides;
                             let plan =
-                                Plan::new(left, right, &matching, &control, &account).unwrap();
+                                Plan::new([left, right], &matching, &control, &account).unwrap();
                             let after = account.snapshot().memory[MemoryKind::Workspace as usize];
                             let unique = mode == 0 || !collapsed;
                             assert_eq!(
-                                plan.signature_count,
+                                plan.signatures.len(),
                                 if unique {
                                     count
                                 } else {
@@ -1015,6 +1040,85 @@ mod tests {
     }
 
     #[test]
+    fn rows_that_come_later_match_as_if_they_were_there_at_the_start() {
+        let engine = EngineAccounting::default();
+        let account = engine.query();
+        let control = Control::default();
+        let mut names = AccountedVec::new(&account, MemoryKind::Workspace);
+        let mut name = AccountedVec::new(&account, MemoryKind::Workspace);
+        name.extend_from_slice(b"job");
+        names.push(name);
+        let matching = VectorMatching {
+            on: true,
+            labels: Some(names),
+            ..Default::default()
+        };
+        // Each number is the job of a row; a row without one is not available.
+        let jobs = [
+            [Some(1), None, Some(2), Some(1), Some(3), Some(4)],
+            [Some(2), Some(4), Some(3), None, Some(1), Some(5)],
+        ];
+        let rows = |side: usize, range: std::ops::Range<usize>| {
+            let mut rows = AccountedVec::new(&account, MemoryKind::Workspace);
+            for ordinal in range {
+                let Some(job) = jobs[side][ordinal] else {
+                    rows.push(Descriptor::unavailable(ordinal, &account));
+                    continue;
+                };
+                let label = |name, value| LabelRef { name, value };
+                let (id, job) = (ordinal.to_string(), job.to_string());
+                let fields = [
+                    label(&b"id"[..], id.as_bytes()),
+                    label(&b"job"[..], job.as_bytes()),
+                ];
+                rows.push(Descriptor {
+                    labels: OwnedLabels::copy_from(&fields, &account, MemoryKind::Workspace),
+                    hash: 0,
+                    ordinal,
+                    kinds: 1,
+                });
+            }
+            rows
+        };
+        for (left, right) in [(0, 0), (0, 6), (6, 0), (1, 4), (3, 3), (5, 1)] {
+            let first = [rows(0, 0..left), rows(1, 0..right)];
+            let mut plan = Plan::new(first, &matching, &control, &account).unwrap();
+            // One row at a time on the left, two on the right.
+            for step in 0..6 {
+                let [left, right] = [0, 1].map(|side| plan.sides[side].rows.len());
+                let added = [
+                    rows(0, left..(left + 1).min(6)),
+                    rows(1, right..(right + 2).min(6)),
+                ];
+                plan.append_rows(added, &matching, &control, &account)
+                    .unwrap_or_else(|_| panic!("step {step}"));
+            }
+            assert_eq!(plan.signatures.len(), 5);
+            for (side, plan_side) in plan.sides.iter().enumerate() {
+                assert_eq!(plan_side.rows.len(), 6);
+                for (ordinal, &signature) in plan_side.signatures.iter().enumerate() {
+                    assert_eq!(plan_side.rows[ordinal].ordinal, ordinal);
+                    let Some(job) = jobs[side][ordinal] else {
+                        assert_eq!(signature, usize::MAX);
+                        continue;
+                    };
+                    let owner = &plan.signatures[signature];
+                    assert_eq!(jobs[owner.side][owner.row], Some(job));
+                }
+            }
+            let mut owners: Vec<_> = plan
+                .signatures
+                .iter()
+                .map(|owner| jobs[owner.side][owner.row])
+                .collect();
+            owners.sort_unstable();
+            assert_eq!(owners, [1, 2, 3, 4, 5].map(Some));
+        }
+        drop(matching);
+        account.snapshot().assert_memory_released();
+    }
+
+    #[test]
     fn matching_signature_construction_cancels_and_releases_partial_owners() {
         let engine = EngineAccounting::default();
         let account = engine.query();
@@ -1035,9 +1139,9 @@ mod tests {
         };
         let [left, right] = inputs();
         let before = account.snapshot().work;
-        let plan = Plan::new(left, right, &matching, &Control::default(), &account).unwrap();
+        let plan = Plan::new([left, right], &matching, &Control::default(), &account).unwrap();
         let work = account.snapshot().work - before;
-        assert_eq!(plan.signature_count, 9);
+        assert_eq!(plan.signatures.len(), 9);
         drop(plan);
         assert!(work > 2);
         for remaining in [1, work / 2, work] {
@@ -1047,7 +1151,7 @@ mod tests {
                 &account,
                 &cancelled,
                 remaining,
-                || Plan::new(left, right, &matching, &cancelled, &account),
+                || Plan::new([left, right], &matching, &cancelled, &account),
             );
             assert!(matches!(
                 result,
@@ -1114,8 +1218,8 @@ mod tests {
         ];
         let left = rows(&[&interleaved, &base, &reversed]);
         let right = rows(&[&base, &changed, &interleaved]);
-        let plan = Plan::new(left, right, &matching, &control, &account).unwrap();
-        assert_eq!(plan.signature_count, 3);
+        let plan = Plan::new([left, right], &matching, &control, &account).unwrap();
+        assert_eq!(plan.signatures.len(), 3);
         assert_eq!(&*plan.sides[0].signatures, &[0, 0, 1]);
         assert_eq!(&*plan.sides[1].signatures, &[0, 2, 0]);
         drop(plan);
@@ -1128,8 +1232,7 @@ mod tests {
             },
         ];
         let result = Plan::new(
-            rows(&[&base]),
-            rows(&[&base, &invalid]),
+            [rows(&[&base]), rows(&[&base, &invalid])],
             &matching,
             &control,
             &account,
