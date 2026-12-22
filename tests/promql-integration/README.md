@@ -274,9 +274,9 @@ Give `--compare-binary` to compare a second build with the same procedure.
 
 ## Results of past runs
 
-Earlier versions of this directory kept the records of past measurement runs: JSON files here and under `grafana/`,
-the Grafana findings, and the narrative of each run in this README. They are in the Git history at `b67e487961`, the
-head of pull request 25372. To list them and to read one:
+Earlier versions of this directory kept the records of past measurement runs: `.json` and `.jsonl.gz` files here and
+under `grafana/`, the Grafana findings, and the narrative of each run in this README. They are in the Git history at
+`b67e487961`, the head of pull request 25372. To list them and to read one:
 
 ```sh
 git ls-tree -r --name-only b67e487961 -- tests/promql-integration

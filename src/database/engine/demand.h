@@ -100,8 +100,7 @@ typedef struct {
 
 typedef struct rrdeng_group_work {
     uint64_t extents_submitted, pages_submitted, largest_batch;
-    uint64_t decompressions, compressed_bytes, file_reads, read_bytes;
-    uint64_t ahead_searches, ahead_selected, ahead_inserted, ahead_cache_bytes;
+    uint64_t decompressions, ahead_selected, ahead_inserted;
 } RRDENG_GROUP_WORK;
 
 // Submit the whole roster. Each call returns one member's next page or gap.

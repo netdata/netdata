@@ -971,13 +971,11 @@ static bool group_prepare_round(RRDENG_READ_GROUP *group, const RRDENG_READ_OPER
 // Keep only future pages chosen by the ordinary reader. An extent's directory alone
 // cannot distinguish overlapping pages with different collection intervals.
 static void select_successors(RRDENG_EXTENT_WANTS *wants, RRDENG_READER *reader, time_t minimum, time_t end,
-                              const struct page_details *head, const RRDENG_READ_OPERATION *op,
-                              RRDENG_GROUP_WORK *work) {
+                              const struct page_details *head, const RRDENG_READ_OPERATION *op) {
     for(size_t probe = 0; probe < MAX_PAGES_PER_EXTENT && minimum <= end &&
         wants->count < MAX_PAGES_PER_EXTENT && rrdeng_read_operation_poll(op); probe++) {
         DEMAND_CANDIDATE candidate = {0};
         RRDENG_READ_ERROR ignored = {0};
-        if(work) work->ahead_searches++;
         bool found = select_candidate(reader, minimum, &candidate, NULL, op, &ignored);
         bool cached = candidate.page != NULL;
         bool in_file = candidate.file == head->datafile.ptr && candidate.block <= head->datafile.block;
@@ -1047,7 +1045,7 @@ bool rrdeng_read_ahead_offer(struct rrdeng_read_ahead *ahead, RRDENG_GROUP_RANGE
         if(head->last_time_s >= end) return true;
         minimum = head->last_time_s + 1;
     }
-    select_successors(&ahead->wants, &probe, minimum, end, head, ahead->operation, NULL);
+    select_successors(&ahead->wants, &probe, minimum, end, head, ahead->operation);
     return ahead->wants.count < MAX_PAGES_PER_EXTENT && rrdeng_read_operation_poll(ahead->operation);
 }
 
@@ -1080,7 +1078,7 @@ static void group_load_extent(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERAT
             GROUP_MEMBER *m = group->order[i];
             time_t last = m->reader->front->geometry.last;
             if(last < m->reader->last)
-                select_successors(&group->wants, m->reader, last + 1, m->reader->last, head, op, &group->work);
+                select_successors(&group->wants, m->reader, last + 1, m->reader->last, head, op);
         }
         // The time slice controls delivery. A selected metric just beyond it can still share this extent.
         for(size_t i = 0; i < group->count && group->wants.count < MAX_PAGES_PER_EXTENT; i++) {
@@ -1094,7 +1092,7 @@ static void group_load_extent(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERAT
                 if(file && (file != head->datafile.ptr || pin->location.block >= head->datafile.block)) continue;
                 minimum = pin->geometry.last + 1;
             }
-            select_successors(&group->wants, m->reader, minimum, m->reader->last, head, op, &group->work);
+            select_successors(&group->wants, m->reader, minimum, m->reader->last, head, op);
         }
     }
     if(!rrdeng_read_operation_poll(op)) group->error.code = RRDENG_READ_CANCELLED;

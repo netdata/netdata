@@ -1415,10 +1415,7 @@ static void cache_extent_successors(EPDL *epdl, const struct rrdeng_df_extent_he
                                                   epdl->extent_size, &added);
                 if(added) {
                     (*inserted)++;
-                    if(epdl->group_work) {
-                        epdl->group_work->ahead_inserted++;
-                        epdl->group_work->ahead_cache_bytes += pgd_memory_footprint(pgd);
-                    }
+                    if(epdl->group_work) epdl->group_work->ahead_inserted++;
                 }
                 pgc_page_release(main_cache, page);
                 if(!added) pgd_free(pgd);
@@ -1534,10 +1531,7 @@ static bool epdl_populate_pages_from_extent_data(
                 epdl_read_error(epdl, accounting_failed ? RRDENG_READ_ACCOUNTING : RRDENG_READ_DECOMPRESSION, 0);
             }
             else {
-                if(epdl->group_work) {
-                    epdl->group_work->decompressions++;
-                    epdl->group_work->compressed_bytes += payload_length;
-                }
+                if(epdl->group_work) epdl->group_work->decompressions++;
                 __atomic_add_fetch(&ctx->stats.before_decompress_bytes, payload_length, __ATOMIC_RELAXED);
                 __atomic_add_fetch(&ctx->stats.after_decompress_bytes, bytes, __ATOMIC_RELAXED);
             }
@@ -1924,11 +1918,6 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
         }
 
         if(extent_data != NULL) {
-            if(epdl->group_work) {
-                epdl->group_work->file_reads++;
-                epdl->group_work->read_bytes += ALIGN_BYTES_CEILING(epdl->extent_size);
-            }
-
             void *tmp = dbengine_extent_alloc(epdl->extent_size);
             memcpy(tmp, extent_data, epdl->extent_size);
             datafile_extent_read_free(extent_data);
