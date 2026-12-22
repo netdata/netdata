@@ -494,3 +494,14 @@ def rejected_modifier_cases():
         'n + last_over_time(m[1s] anchored)',
         'abs(rate(m[2s] anchored) + last_over_time(n[1s] smoothed))',
     ))
+
+
+def smoothing_failure_cases():
+    """A smoothing factor that is out of range at a later step, over the rows of a subquery."""
+    return _extended_cases('smoothing-failure', (
+        'double_exponential_smoothing(m[3s:500ms], 1, time())',
+        'double_exponential_smoothing(m[3s:500ms], time() / 9.5, 0.5)',
+        'sum(double_exponential_smoothing(m[3s:500ms], 0.5, time() / 8))',
+        'double_exponential_smoothing(m[1s:], 0.5, (12 - time()) / 4)',
+        'double_exponential_smoothing(e[2s:500ms], 0.5, time() / 9.5)',
+    ), (('range', 1000), ('range', 2000)))

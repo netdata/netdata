@@ -374,6 +374,14 @@ impl TypedRow {
             .get(self.metric_index)
             .map_or(&[], |label| &label.value[..])
     }
+
+    /// A row at or after a failed one is not read again, but the subquery still adds its points.
+    fn discard(&mut self, row: &mut crate::eval::series::Row) -> Result<(), ExecutionError> {
+        match self.input.scanned_to() {
+            Some(scanned) => self.input.release_inclusive_row(scanned, row),
+            None => Ok(()),
+        }
+    }
 }
 
 // Only a change to an already published immediate projection needs a second label binding.
@@ -1303,6 +1311,7 @@ impl ComputedWindowState {
             let (ordinal, order) = source.row_at(position);
             let typed = &mut source.rows[ordinal];
             if !run.visit_range_member(order) {
+                typed.discard(row)?;
                 continue;
             }
             let range = TimeBounds {
@@ -1344,6 +1353,7 @@ impl ComputedWindowState {
                 Ok(result) => result,
                 Err(error) => {
                     run.range_error(order, time, error)?;
+                    typed.discard(row)?;
                     continue;
                 }
             };

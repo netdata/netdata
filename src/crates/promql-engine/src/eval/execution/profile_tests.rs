@@ -209,3 +209,38 @@ fn a_binary_operation_leaves_the_call_of_its_left_operand_to_the_operand() {
         ),
     ]);
 }
+
+#[test]
+fn a_failed_smoothing_factor_releases_the_rows_of_a_subquery() {
+    // The factor fails at the first step. The subquery goes on, so that its own error can precede this one.
+    check(&[
+        (
+            "double_exponential_smoothing(m[1s:], 0.5, time())",
+            WIDE_RANGE,
+            true,
+            &["error: invalid trend factor. Expected: 0 < tf < 1, got: 8.000000"],
+            None,
+        ),
+        (
+            "sum(double_exponential_smoothing(m[1s:1s], time(), 0.5))",
+            WIDE_RANGE,
+            false,
+            &["error: invalid smoothing factor. Expected: 0 < sf < 1, got: 8.000000"],
+            None,
+        ),
+        (
+            "double_exponential_smoothing(h[1s:], 1, time())",
+            WIDE_RANGE,
+            true,
+            &["error: invalid smoothing factor. Expected: 0 < sf < 1, got: 1.000000"],
+            None,
+        ),
+        (
+            "double_exponential_smoothing(m[3s:1s], 0.5, (19 - 2 * time()) / 4)",
+            RANGE,
+            true,
+            &["error: invalid trend factor. Expected: 0 < tf < 1, got: -0.250000"],
+            None,
+        ),
+    ]);
+}
