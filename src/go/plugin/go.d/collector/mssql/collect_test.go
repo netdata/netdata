@@ -5,6 +5,7 @@ package mssql
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -18,7 +19,7 @@ import (
 
 func TestCollector_Collect(t *testing.T) {
 	c, m := mockCollector(t)
-	expectServer(m, "16.0", 1)
+	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 
 	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
@@ -146,18 +147,47 @@ func TestCollector_Collect(t *testing.T) {
 	}, database.States)
 }
 
+// A migration or rollback can change the server behind the same endpoint.
+func TestCollector_ServerVersionChanges(t *testing.T) {
+	c, m := mockCollector(t)
+	expectHadrEnabled(m, 0)
+	deps := functionDeps{collector: c}
+	for _, major := range []int{16, 15, 16} {
+		version := strconv.Itoa(major) + ".0"
+		expectRequiredOn(m, version)
+		m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
+		expectReplication(m)
+
+		require.NoError(t, collectCycle(t, c, t.Context()), version)
+		assert.Equal(t, mssqlfunc.ServerInfo{MajorVersion: major}, deps.ServerInfo())
+		age, ok := c.MetricStore().Read().Value("oldest_transaction_age", nil)
+		require.True(t, ok)
+		assert.Equal(t, 725.0, age)
+	}
+}
+
 func TestCollector_FailedCycleIsDiscarded(t *testing.T) {
 	c, m := mockCollector(t)
-	expectServer(m, "16.0", 1)
+	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 
-	m.ExpectQuery(querySessions).WillReturnRows(sqlmock.NewRows([]string{"user", "system"}).AddRow(999, 20))
+	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(999, 20, "16.0", 3))
 	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).WillReturnError(errors.New("permission denied"))
 	require.ErrorContains(t, collectCycle(t, c, t.Context()), "blocked processes query failed: permission denied")
 	value, ok := c.MetricStore().Read(metrix.ReadRaw()).Value("user_connections", nil)
 	require.True(t, ok)
 	assert.Equal(t, 15.0, value)
+
+	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(999, 20, "16.0", 3))
+	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).
+		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(1, 90000))
+	m.ExpectQuery(c.currentServerInfo().forDiagnostics().OldestTransactionQuery()).
+		WillReturnError(errors.New("permission denied"))
+	require.ErrorContains(t, collectCycle(t, c, t.Context()), "oldest transaction query failed: permission denied")
+	value, ok = c.MetricStore().Read(metrix.ReadRaw()).Value("longest_block_duration", nil)
+	require.True(t, ok)
+	assert.Equal(t, 62.5, value)
 
 	expectAllMetrics(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
@@ -250,7 +280,7 @@ func TestCollector_Replication(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c, m := mockCollector(t)
-			expectServer(m, "16.0", 0)
+			expectHadrEnabled(m, 0)
 			expectRequired(m)
 			m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
 			test.prepare(m)
