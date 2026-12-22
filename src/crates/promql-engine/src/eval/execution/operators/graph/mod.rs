@@ -3808,7 +3808,10 @@ impl<'q> Graph<'q> {
             nodes.push(Node {
                 name_policy: NamePolicy::Keep,
                 order: MatrixOrder::Emitted,
-                ast: root_ast,
+                ast: query
+                    .expression
+                    .arena
+                    .unparenthesized(root_ast, control, account)?,
                 children: child_nodes(&[parent], account),
                 metadata: None,
                 operation: Operation::Absence(argument),

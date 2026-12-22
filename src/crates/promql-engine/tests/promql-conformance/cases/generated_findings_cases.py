@@ -140,6 +140,8 @@ STANDARD = [
      JOINED_BY_A_LATER_SERIES, RANGE | {"start_ms": 2000, "end_ms": 7000, "lookback_ms": 900}),
     ("quantiles-of-series-that-take-turns-and-are-filtered", "histogram_quantile(0.5, h) > 0", ONE_TYPE_AFTER_THE_OTHER,
      RANGE | {"lookback_ms": 500}),
+    ("absent-over-time-in-parentheses-drops-the-type", '(absent_over_time(nosuch{__type__="g"}[2s]))', COUNT,
+     INSTANT | {"delayed_name_removal": True}),
 ]
 # The same for the profile upstream-tests.
 UPSTREAM = [
