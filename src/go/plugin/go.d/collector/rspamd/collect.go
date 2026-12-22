@@ -6,51 +6,42 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
+// Keep the controller's response types even for uncharted fields so malformed
+// responses still fail detection and collection.
 type rspamdStats struct {
-	Version  string `json:"version"`
-	ConfigId string `json:"config_id"`
-	Scanned  *int64 `json:"scanned"             stm:"scanned"`
-	Learned  *int64 `json:"learned"             stm:"learned"`
-	Actions  struct {
-		Reject           int64 `json:"reject" stm:"reject"`
-		SoftReject       int64 `json:"soft reject" stm:"soft_reject"`
-		RewriteSubject   int64 `json:"rewrite subject" stm:"rewrite_subject"`
-		AddHeader        int64 `json:"add header" stm:"add_header"`
-		Greylist         int64 `json:"greylist" stm:"greylist"`
-		NoAction         int64 `json:"no action" stm:"no_action"`
-		InvalidMaxAction int64 `json:"invalid max action" stm:"invalid_max_action"`
-		Custom           int64 `json:"custom" stm:"custom"`
-		Discard          int64 `json:"discard" stm:"discard"`
-		Quarantine       int64 `json:"quarantine" stm:"quarantine"`
-		UnknownAction    int64 `json:"unknown action" stm:"unknown_action"`
-	} `json:"actions"             stm:"actions"`
-	ScanTimes          []float64        `json:"scan_times"`
-	SpamCount          int64            `json:"spam_count"          stm:"spam_count"`
-	HamCount           int64            `json:"ham_count"           stm:"ham_count"`
-	Connections        int64            `json:"connections"         stm:"connections"`
-	ControlConnections int64            `json:"control_connections" stm:"control_connections"`
-	FuzzyHashes        map[string]int64 `json:"fuzzy_hashes"`
-}
+	Scanned            *int64 `json:"scanned"`
+	Learned            *int64 `json:"learned"`
+	HamCount           int64  `json:"ham_count"`
+	SpamCount          int64  `json:"spam_count"`
+	Connections        int64  `json:"connections"`
+	ControlConnections int64  `json:"control_connections"`
+	Actions            struct {
+		Reject           int64 `json:"reject"`
+		SoftReject       int64 `json:"soft reject"`
+		RewriteSubject   int64 `json:"rewrite subject"`
+		AddHeader        int64 `json:"add header"`
+		Greylist         int64 `json:"greylist"`
+		Custom           int64 `json:"custom"`
+		Discard          int64 `json:"discard"`
+		Quarantine       int64 `json:"quarantine"`
+		NoAction         int64 `json:"no action"`
+		InvalidMaxAction int64 `json:"invalid max action"`
+		UnknownAction    int64 `json:"unknown action"`
+	} `json:"actions"`
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	stats, err := c.queryRspamdStats(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	mx := stm.ToMap(stats)
-
-	return mx, nil
+	Version     string           `json:"version"`
+	ConfigID    string           `json:"config_id"`
+	ScanTimes   []float64        `json:"scan_times"`
+	FuzzyHashes map[string]int64 `json:"fuzzy_hashes"`
 }
 
 func (c *Collector) queryRspamdStats(ctx context.Context) (*rspamdStats, error) {
 	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, "/stat")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create /stat request: %w", err)
 	}
 
 	var stats rspamdStats
