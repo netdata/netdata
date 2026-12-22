@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Whole queries whose maps, windows and annotations take part in several steps. Expected values: the pinned
+//! Prometheus with the same data.
+use super::*;
+use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram};
+use crate::model::result::{CollectedResult, OwnedValue};
+use crate::testing::{
+    samples::{Sample, SampleValue},
+    test_storage::{FixtureProvider, counter},
+};
+
+const RANGE: QueryRequest = QueryRequest::Range {
+    start_ms: 8000,
+    end_ms: 10_000,
+    step_ms: 1000,
+};
+
+fn native(index: usize, schema: i32) -> Sample {
+    let count = (index + 1) as f64;
+    Sample {
+        time_ms: (index as i64 + 1) * 1000,
+        start_time_ms: 0,
+        value: SampleValue::FloatHistogram(FloatHistogram {
+            schema,
+            count,
+            sum: count,
+            ..FloatHistogram::default()
+        }),
+    }
+}
+
+/// At n seconds, for n from 1 to 11: `m` and `p` have the value n, `blend` a float where n is odd and a histogram where
+/// it is even, `size` a histogram with custom buckets.
+fn provider(page: usize) -> FixtureProvider {
+    fn blend(index: usize) -> Sample {
+        if index.is_multiple_of(2) {
+            counter(index)
+        } else {
+            native(index, 0)
+        }
+    }
+    fn size(index: usize) -> Sample {
+        native(index, CUSTOM_BUCKETS_SCHEMA)
+    }
+    let mut provider = FixtureProvider::new(11, page, 4);
+    let samples: [fn(usize) -> Sample; 4] = [blend, counter, counter, size];
+    let names: [&[u8]; 4] = [b"blend", b"m", b"p", b"size"];
+    for ((series, name), sample) in provider.series.iter_mut().zip(names).zip(samples) {
+        series.labels = vec![(b"__name__".to_vec(), name.to_vec())];
+        series.source.counters = Default::default();
+        series.source.sample = sample;
+    }
+    provider
+}
+
+/// Calls `check` with the answer of a query, at three page sizes, and the samples that count for the query.
+fn evaluate(source: &str, request: QueryRequest, check: impl Fn(&CollectedResult, u64)) {
+    for page in [1, 17, 1024] {
+        let provider = provider(page);
+        let engine = Engine::default();
+        let options = EngineOptions {
+            lookback_ms: 1000,
+            ..EngineOptions::default()
+        };
+        let control = Control::default();
+        let query = engine
+            .compile(source.as_bytes(), options, &control)
+            .unwrap();
+        let (result, observations) = query
+            .collect(&provider, request, &control)
+            .unwrap_or_else(|error| panic!("{source}: {error:?}"));
+        check(
+            &result,
+            observations.statistics.samples.total_queryable_samples,
+        );
+        provider.assert_closed();
+        drop((result, query));
+        engine.accounting.snapshot().assert_memory_released();
+    }
+}
+
+fn floats(result: &CollectedResult) -> Vec<(i64, f64)> {
+    result
+        .series
+        .iter()
+        .flat_map(|series| series.points.iter())
+        .map(|point| match point.value {
+            OwnedValue::Float(value) => (point.time_ms, value),
+            _ => panic!("expected float"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_map_over_a_fixed_window_reads_its_fixed_parameter_once() {
+    // The window has two samples and the parameter one. Each counts at every step.
+    for (source, value) in [
+        ("last_over_time(m[2s] @ 5) + scalar(p @ 3)", 8.0),
+        ("clamp_max(last_over_time(m[2s] @ 5), scalar(p @ 3))", 3.0),
+        ("sum(last_over_time(m[2s] @ 5) + scalar(p @ 3))", 8.0),
+    ] {
+        evaluate(source, RANGE, |result, samples| {
+            assert_eq!(
+                floats(result),
+                [(8000, value), (9000, value), (10_000, value)],
+                "{source}"
+            );
+            assert_eq!(samples, 9, "{source}");
+        });
+    }
+}

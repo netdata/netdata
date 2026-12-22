@@ -998,9 +998,6 @@ struct ArgumentGraph {
     node: NodeId,
     before_input: bool,
     evaluation_time: Option<i64>,
-    /// The value is evaluated once for an owner that uses it at every tick; its samples are
-    /// still counted at every tick.
-    per_tick_samples: bool,
     graph: usize,
 }
 
@@ -3150,10 +3147,6 @@ impl<'q> Graph<'q> {
                         node: ast,
                         before_input: node.operation.parameters_first(),
                         evaluation_time: node.evaluation_time_ms,
-                        // Go counts the single evaluation of a step-invariant aggregation's
-                        // samples at every step of the enclosing evaluation.
-                        per_tick_samples: matches!(node.operation, Operation::Rule)
-                            && node.evaluation_time_ms.is_some(),
                         graph: usize::MAX,
                     });
                 }

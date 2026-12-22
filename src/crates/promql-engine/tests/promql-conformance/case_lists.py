@@ -235,7 +235,7 @@ ROWS = [
                                    "literal_variance_performance_cases"), 1098),
         "mapped_fold_label_cases": (("cases",), 4618),
         "mapped_label_borrow_cases": (("cases",), 624),
-        "mapped_rate_cases": (("cases", "performance_cases", "fixed_window_cases"), 172),
+        "mapped_rate_cases": (("cases", "performance_cases", "fixed_window_cases"), 184),
         "mapped_rate_label_borrow_cases": (("cases",), 1698),
         "mapped_reducer_label_cases": (("cases",), 11410),
         "native_endpoint_cases": (("native_endpoint_cases", "native_endpoint_performance_cases"), 66),

@@ -223,7 +223,7 @@ def cases():
 
 
 def fixed_window_cases():
-    """Sorts above a moving map over a rate fixed with @: only the window is evaluated once."""
+    """Maps over a rate fixed with @: only the window, or the window and the map, are evaluated once."""
     records = []
     for index in range(3):
         points, value = [], 0.0
@@ -248,6 +248,10 @@ def fixed_window_cases():
         ("sort-by-label", 'sort_by_label(rate(m_total[2s] @ 4) * scalar(p), "id")', True),
         ("subquery", "max_over_time(sort(rate(m_total[2s] @ 4) * scalar(p))[3s:1s])", False),
         ("aggregation", "sum by(job)(sort(clamp(rate(m_total[2s] @ 4), 0, scalar(p))))", False),
+        # A map with a fixed parameter is evaluated once too, and all its samples count at every step.
+        ("fixed-parameter", "rate(m_total[2s] @ 4) + scalar(p @ 3)", False),
+        ("fixed-parameters", "clamp(rate(m_total[2s] @ 4), scalar(p @ 2), scalar(p @ 3))", False),
+        ("fixed-parameter-aggregation", "sum by(job)(rate(m_total[2s] @ 4) * scalar(p @ 3))", False),
     ]
     output = []
     for shape, expression, experimental in expressions:
