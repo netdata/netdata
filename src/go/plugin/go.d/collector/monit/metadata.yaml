@@ -34,9 +34,10 @@ modules:
             Edit `go.d/sd/net_listeners.conf` to change this rule.
         limits:
           description: |
-            For checks of the same type, choose names that remain distinct after Netdata replaces dots, spaces
-            and backslashes with underscores and removes single quotes. If two names share a chart ID, such as
-            `app.one` and `app_one`, Netdata shows only the first check it discovered while both are present.
+            Netdata replaces dots, spaces, and backslashes with underscores and removes single quotes when
+            building chart IDs. For checks of the same type, `app.one`, `app\one`, and `app_one` share a chart ID.
+            Netdata reports only the first check it discovers until that check disappears. Give each check
+            a name that stays distinct after these substitutions to see every status.
         performance_impact:
           description: ""
       additional_permissions:

@@ -75,6 +75,26 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	assert.Equal(t, want, charts.collect(t, "server"))
 }
 
+func TestCollector_ServiceNameSeparators(t *testing.T) {
+	const (
+		backslash  = `<service type="2"><name>app\one</name><monitor>1</monitor></service>`
+		slash      = `<service type="2"><name>app/one</name><monitor>2</monitor></service>`
+		underscore = `<service type="2"><name>app_one</name><monitor>1</monitor><status>512</status></service>`
+	)
+	c := newTestCollector(t, statusXML("server", backslash+slash+underscore), statusXML("server", slash+underscore))
+	charts := newServiceCharts(t, c)
+
+	// Only the backslash and underscore share a chart ID. The planner still sees the original labels.
+	assert.Equal(t, map[string]string{
+		`file/app\one`: "ok",
+		"file/app/one": "initializing",
+	}, charts.collect(t, "server"))
+	assert.Equal(t, map[string]string{
+		"file/app_one": "error",
+		"file/app/one": "initializing",
+	}, charts.collect(t, "server"))
+}
+
 func TestCollector_CollidingServiceNames(t *testing.T) {
 	const dotted = `<service type="4"><name>app.one</name><monitor>1</monitor></service>`
 	const underscored = `<service type="4"><name>app_one</name><monitor>1</monitor><status>1</status></service>`
