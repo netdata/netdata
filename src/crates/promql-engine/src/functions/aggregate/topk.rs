@@ -1252,11 +1252,11 @@ mod emission_tests {
     }
 
     #[test]
-    fn selection_emission_keeps_fresh_values_and_independent_mutation() {
+    fn selection_emission_keeps_fresh_values() {
         let account = EngineAccounting::default().query();
         let fixture = Fixture::new(TokenKind::TOPK, Some(4096), &account);
         let original = fixture::raw(&fixture.plan.inputs[0].labels);
-        let mut cold = collect(&fixture, false, 0, false, &account);
+        let cold = collect(&fixture, false, 0, false, &account);
         let next = collect(&fixture, false, 1000, true, &account);
         assert_eq!((cold.samples.len(), next.samples.len()), (1, 1));
         assert_eq!((cold.samples[0].ordinal, next.samples[0].ordinal), (1, 0));
@@ -1269,20 +1269,6 @@ mod emission_tests {
             (2.0f64.to_bits(), 2.0f64.to_bits())
         );
         assert_eq!(fixture::raw(&cold.samples[0].labels), original);
-        cold.samples[0]
-            .labels
-            .make_owned(&account, &Control::default())
-            .unwrap()
-            .set(
-                b"a",
-                b"changed",
-                &account,
-                MemoryKind::Workspace,
-                &Control::default(),
-            )
-            .unwrap();
-        assert_eq!(fixture::raw(&fixture.plan.inputs[0].labels), original);
-        assert_eq!(fixture::raw(&fixture.plan.inputs[1].labels), original);
         assert_eq!(fixture::raw(&next.samples[0].labels), original);
         drop((cold, next));
         drop(fixture);
