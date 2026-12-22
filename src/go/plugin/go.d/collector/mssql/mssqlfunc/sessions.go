@@ -248,6 +248,11 @@ func (r *sessionRow) parentSessionID() int {
 // page from disk. It is common and does not mean that another session blocks this one.
 const latchOwnerNotTracked = -5
 
+// isBlocker reports whether the blocker ID of a waiting session names something else that blocks it.
+func isBlocker(id, waiting int) bool {
+	return id != 0 && id != latchOwnerNotTracked && id != waiting
+}
+
 // orderBlockers merges the blocker that a request reports with those its tasks wait for. The
 // first one decides the wait to show: a session that can be named goes before one that cannot,
 // then the reported one, then the longest wait. A blocked parallel query reports no blocker and
@@ -261,9 +266,8 @@ func orderBlockers(
 	blockers := make([]sessionBlocker, 0, len(workers))
 	seen := make(map[int]bool)
 	add := func(b observedBlocker) {
-		// Workers can also wait for other workers of the same session.
 		id := b.sessionID
-		if id == 0 || id == latchOwnerNotTracked || id == sessionID || seen[id] {
+		if !isBlocker(id, sessionID) || seen[id] { // workers can also wait for others of the same session
 			return
 		}
 		if owner := sessions[id]; owner != nil && !owner.loginLocal.Equal(b.loginLocal.Time) {

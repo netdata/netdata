@@ -4,6 +4,8 @@ package mssqlfunc
 
 import (
 	"context"
+	"crypto/rand"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -149,9 +151,7 @@ func TestSessionSampler_Read(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock, connections := newCountedPool(t)
 			expectSampledServer(mock, test.lockWaits, test.workers)
 			if test.waits != nil {
 				mock.ExpectQuery("dm_os_").WillReturnRows(test.waits)
@@ -195,6 +195,11 @@ func TestSessionSampler_Read(t *testing.T) {
 				Start: "2026-12-22T11:00:00.000",
 			}, sample.Server)
 			assert.True(t, serverNow.Equal(sample.ServerTime))
+			assert.Equal(t, sessionhistory.Threshold{
+				Duration: 20 * time.Second,
+				Known:    true,
+			}, sample.Threshold)
+			assert.Equal(t, 1, *connections, "another connection can reach another server")
 		})
 	}
 }
@@ -274,9 +279,41 @@ func TestReadFailure(t *testing.T) {
 func testServerInfo(string, int) ServerInfo { return ServerInfo{} }
 
 func expectSampledServer(mock sqlmock.Sqlmock, lockWaits, workers int) {
-	mock.ExpectQuery("dm_os_sys_info").WillReturnRows(rowsOf(7, [][]driver.Value{
-		{serverNow.UTC(), `HOST\SQL`, localAgo(time.Hour), "16.0.1.1", 3, lockWaits, workers},
+	mock.ExpectQuery("dm_os_sys_info").WillReturnRows(rowsOf(8, [][]driver.Value{
+		{serverNow.UTC(), `HOST\SQL`, localAgo(time.Hour), "16.0.1.1", 3, 20, lockWaits, workers},
 	}))
+}
+
+// newCountedPool returns a mock pool that connects again for every use, and the number of its connections.
+func newCountedPool(t *testing.T) (*sql.DB, sqlmock.Sqlmock, *int) {
+	t.Helper()
+	dsn := rand.Text()
+	first, mock, err := sqlmock.NewWithDSN(dsn)
+	require.NoError(t, err)
+	connector := &countingConnector{
+		driver: first.Driver(),
+		dsn:    dsn,
+	}
+	db := sql.OpenDB(connector)
+	db.SetMaxIdleConns(0)
+	t.Cleanup(func() {
+		_ = db.Close()
+		_ = first.Close()
+	})
+	return db, mock, &connector.connections
+}
+
+type countingConnector struct {
+	driver      driver.Driver
+	dsn         string
+	connections int
+}
+
+func (c *countingConnector) Driver() driver.Driver { return c.driver }
+
+func (c *countingConnector) Connect(context.Context) (driver.Conn, error) {
+	c.connections++
+	return c.driver.Open(c.dsn)
 }
 
 func expectSampledDetails(mock sqlmock.Sqlmock) {

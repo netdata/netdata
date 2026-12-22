@@ -82,6 +82,7 @@ var sessionHistoryFieldNames = map[string]string{
 	sessionhistory.FieldQuery:            "Query",
 	sessionhistory.FieldSessions:         "Sessions",
 	sessionhistory.FieldStoredSessions:   "Stored Sessions",
+	sessionhistory.FieldThreshold:        "Blocked Process Threshold (ms)",
 	sessionhistory.FieldReason:           "Reason",
 	sessionhistory.FieldErrorNumber:      "SQL Server Error",
 	sessionhistory.FieldGapFrom:          "Gap Start",
@@ -91,7 +92,7 @@ var sessionHistoryFieldNames = map[string]string{
 	sessionhistory.FieldGapResult:        "Gap Result",
 	sessionhistory.FieldGapFilledTo:      "Gap Filled To",
 	sessionhistory.FieldGapSamples:       "Samples From Reports",
-	sessionhistory.FieldGapMinBlock:      "Shortest Certain Block (ms)",
+	sessionhistory.FieldGapMinWait:       "Shortest Certain Wait (ms)",
 }
 
 func sessionHistoryLogs(stream *sessionhistory.Stream) *eventjournal.LogsHandler {

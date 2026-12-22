@@ -3,8 +3,10 @@
 package sessionhistory
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -34,20 +36,28 @@ func TestStream_Window(t *testing.T) {
 	blocking := samples(10, 60)
 	blocking[2].BlockedSessions = 2
 	blocking[5].BlockedSessions = 1
-	reported := Sample{
-		ID:              "r1",
-		Source:          SourceReport,
-		Time:            at(200),
-		Interval:        10 * time.Second,
-		BlockedSessions: 1,
-	}
 	openGap := Gap{
 		From:   at(60),
 		To:     at(290),
 		Result: GapOpen,
 	}
+	reported := Sample{
+		ID:              openGap.SampleIDPrefix() + "1",
+		Source:          SourceReport,
+		Time:            at(200),
+		Interval:        10 * time.Second,
+		BlockedSessions: 1,
+	}
 	closedGap := openGap
-	closedGap.Result, closedGap.MinBlock, closedGap.Samples = GapComplete, 40*time.Second, 1
+	closedGap.Result, closedGap.MinWait, closedGap.Samples = GapComplete, 40*time.Second, 1
+	const deleted = "Lock waits that SQL Server reported are in the history, but some can be missing: " +
+		"the limits of the history have deleted some of them"
+	filledWithTwo, quiet := closedGap, closedGap
+	filledWithTwo.Samples, quiet.Samples = 2, 0
+	repeated := samples(15, 25) // after the clock was set back
+	for i := range repeated {
+		repeated[i].BlockedSessions = 1
+	}
 
 	tests := map[string]struct {
 		samples  []Sample
@@ -60,7 +70,7 @@ func TestStream_Window(t *testing.T) {
 		"sampled all the time": {
 			samples:  blocking,
 			to:       60,
-			blocking: []string{"s30", "s60"},
+			blocking: []string{"s30 10", "s60 10"},
 		},
 		"the next sample is still to come": {
 			samples: samples(10, 60),
@@ -125,12 +135,37 @@ func TestStream_Window(t *testing.T) {
 			from:    30,
 			to:      61,
 		},
+		"a clock set back": {
+			samples:  append(samples(10, 60), repeated...),
+			to:       60,
+			blocking: []string{"s15 5", "s25 5"},
+		},
+		"a closed gap that lost a sample": {
+			samples:  append(append(samples(10, 60), samples(300, 320)...), reported),
+			gaps:     []Gap{openGap, filledWithTwo},
+			from:     210,
+			to:       320,
+			want:     []string{"210-290 " + deleted},
+			blocking: nil,
+		},
+		"a closed gap that lost all samples": {
+			samples: append(samples(10, 60), samples(300, 320)...),
+			gaps:    []Gap{closedGap},
+			to:      320,
+			want:    []string{"60-290 " + deleted},
+		},
+		"a closed gap without reports": {
+			samples: append(samples(10, 60), samples(300, 320)...),
+			gaps:    []Gap{quiet},
+			to:      320,
+			want:    []string{"60-290 SQL Server reported no lock wait of 40s or longer"},
+		},
 		"a closed gap with reports": {
 			samples:  append(append(samples(10, 60), samples(300, 320)...), reported),
 			gaps:     []Gap{openGap, closedGap},
 			to:       400,
 			want:     []string{"60-290 " + closedGap.Summary(), "320-400 " + unknown},
-			blocking: []string{"r1"},
+			blocking: []string{reported.ID + " 10"},
 		},
 	}
 	for name, test := range tests {
@@ -159,10 +194,66 @@ func TestStream_Window(t *testing.T) {
 			}
 			assert.Equal(t, test.want, got)
 			var ids []string
-			for id := range window.Blocking {
-				ids = append(ids, id)
+			for id, interval := range window.Blocking {
+				ids = append(ids, fmt.Sprintf("%s %.0f", id, interval.Seconds()))
 			}
 			assert.ElementsMatch(t, test.blocking, ids)
 		})
 	}
+}
+
+// The limits delete the samples of a filled gap before the row that says what is known about it.
+func TestStream_Window_AfterAgeLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := NewStore(t.TempDir(), testHost(t))
+		ctx, cancel := context.WithCancel(context.Background())
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			store.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-stopped
+			assert.NoError(t, store.Finalize(context.Background()))
+		}()
+		policy := DefaultPolicy()
+		policy.MaxDuration = 24 * time.Hour
+		recorder := newTestRecorder(t, store, "local", policy)
+
+		start := time.Now()
+		gap := Gap{
+			Time:    start,
+			From:    start.Add(-23 * time.Hour),
+			To:      start,
+			Result:  GapComplete,
+			Samples: 22,
+			MinWait: 20 * time.Second,
+		}
+		for hours := gap.Samples; hours > 0; hours-- {
+			require.NoError(t, recorder.AddSample(t.Context(), Sample{
+				ID:              fmt.Sprintf("%s%d", gap.SampleIDPrefix(), hours),
+				Source:          SourceReport,
+				Time:            start.Add(-time.Duration(hours) * time.Hour),
+				Interval:        10 * time.Second,
+				BlockedSessions: 1,
+			}, nil))
+		}
+		require.NoError(t, recorder.AddGap(t.Context(), gap))
+		text := func() (string, int) {
+			require.NoError(t, recorder.Flush(t.Context()))
+			window, err := recorder.Window(t.Context(), gap.From, gap.To)
+			require.NoError(t, err)
+			require.Len(t, window.Unsampled, 1)
+			return window.Unsampled[0].Text, len(window.Blocking)
+		}
+		complete, blocking := text()
+		assert.Equal(t, "Every lock wait of 20s or longer is in the history", complete)
+		assert.Equal(t, gap.Samples, blocking)
+
+		time.Sleep(12 * time.Hour)
+		incomplete, blocking := text()
+		require.Less(t, blocking, gap.Samples)
+		assert.Contains(t, incomplete, "some can be missing")
+	})
 }

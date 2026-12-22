@@ -23,10 +23,10 @@ func TestSessionHistory(t *testing.T) {
 	require.NoError(t, err)
 	start := time.Now().Add(-30 * time.Minute).Truncate(time.Second)
 	at := func(seconds int) time.Time { return start.Add(time.Duration(seconds) * time.Second) }
-	sample := func(id string, seconds int, sessions ...sessionhistory.Session) {
+	sample := func(source, id string, seconds int, sessions ...sessionhistory.Session) {
 		require.NoError(t, recorder.AddSample(t.Context(), sessionhistory.Sample{
 			ID:       id,
-			Source:   sessionhistory.SourceAgent,
+			Source:   source,
 			Time:     at(seconds),
 			Interval: 10 * time.Second,
 			Server: sessionhistory.Server{
@@ -35,6 +35,10 @@ func TestSessionHistory(t *testing.T) {
 			},
 			ServerTime: at(seconds),
 			Sessions:   len(sessions),
+			Threshold: sessionhistory.Threshold{
+				Duration: 20 * time.Second,
+				Known:    true,
+			},
 		}, sessions))
 	}
 	full := sessionhistory.Session{
@@ -82,14 +86,14 @@ func TestSessionHistory(t *testing.T) {
 		Request: &sessionhistory.Request{},
 		Command: "SELECT",
 	}
-	sample("1", 10, full, running)
-	sample("3", 100, running)
+	sample(sessionhistory.SourceAgent, "1", 10, full, running)
+	sample(sessionhistory.SourceAgent, "3", 100, running)
 	require.NoError(t, recorder.AddFailure(t.Context(), sessionhistory.Failure{
 		Time:        at(20),
 		Reason:      "the login has no permission",
 		ErrorNumber: 300,
 	}))
-	require.NoError(t, recorder.AddGap(t.Context(), sessionhistory.Gap{
+	gap := sessionhistory.Gap{
 		Time:       at(100),
 		From:       at(10),
 		To:         at(90),
@@ -98,10 +102,11 @@ func TestSessionHistory(t *testing.T) {
 		Result:     sessionhistory.GapPartial,
 		FilledTo:   at(60),
 		Samples:    1,
-		MinBlock:   40 * time.Second,
+		MinWait:    40 * time.Second,
 		Reason:     "the read took too long",
-	}))
-	sample("2", 50, full) // written after later rows, as from a report
+	}
+	sample(sessionhistory.SourceReport, gap.SampleIDPrefix()+"2", 50, full)
+	require.NoError(t, recorder.AddGap(t.Context(), gap))
 
 	call := func(t *testing.T, payload string) map[string]any {
 		t.Helper()
@@ -180,7 +185,7 @@ func TestSessionHistory(t *testing.T) {
 
 	t.Run("times without samples", func(t *testing.T) {
 		message := call(t, window(0, 100, `,"MSSQL_ROLE":["root blocker"]`))["message"].(map[string]any)
-		assert.Contains(t, message["description"], "Every block of 40s or longer is in the history up to")
+		assert.Contains(t, message["description"], "Every lock wait of 40s or longer is in the history up to")
 		assert.Equal(t, "OK", call(t, window(5, 10, ""))["message"], "nothing is missing")
 	})
 }

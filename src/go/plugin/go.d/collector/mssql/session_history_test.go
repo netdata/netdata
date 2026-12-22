@@ -324,6 +324,147 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 	}
 }
 
+// brokenStream is a history that cannot be written for some time.
+type brokenStream struct {
+	*sessionhistory.Recorder
+	broken func() bool
+}
+
+func (s *brokenStream) write(add func() error) error {
+	if s.broken() {
+		return errors.New("no space left on device")
+	}
+	return add()
+}
+
+func (s *brokenStream) AddSample(
+	ctx context.Context,
+	sample sessionhistory.Sample,
+	sessions []sessionhistory.Session,
+) error {
+	return s.write(func() error { return s.Recorder.AddSample(ctx, sample, sessions) })
+}
+
+func (s *brokenStream) AddFailure(ctx context.Context, failure sessionhistory.Failure) error {
+	return s.write(func() error { return s.Recorder.AddFailure(ctx, failure) })
+}
+
+func (s *brokenStream) AddGap(ctx context.Context, gap sessionhistory.Gap) error {
+	return s.write(func() error { return s.Recorder.AddGap(ctx, gap) })
+}
+
+func (s *brokenStream) Flush(ctx context.Context) error {
+	return s.write(func() error { return s.Recorder.Flush(ctx) })
+}
+
+func TestSessionRecorder_HistoryNotWritable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := sessionhistorytest.Run(t)
+		stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
+		require.NoError(t, err)
+		defer stream.Release()
+		start := time.Now()
+		var began []time.Duration
+		recorder := &sessionRecorder{
+			Logger: logger.New(),
+			sampler: samplerFunc(func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
+				return sessionhistory.Sample{
+					Source:     sessionhistory.SourceAgent,
+					ServerTime: time.Now(),
+				}, nil, nil
+			}),
+			stream: &brokenStream{
+				Recorder: stream,
+				broken: func() bool {
+					now := time.Since(start)
+					return now > 5*time.Second && now < time.Hour
+				},
+			},
+			maxAge: time.Hour,
+			fill: func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+				began = append(began, time.Since(start))
+				time.Sleep(7 * time.Second)
+				fills := make([]mssqlfunc.GapFill, len(gaps))
+				for i := range gaps {
+					fills[i] = gaps[i].NotFilled("test")
+				}
+				return fills, nil
+			},
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour+15*time.Second)
+		defer cancel()
+		recorder.run(ctx)
+
+		require.NoError(t, stream.Flush(t.Context()))
+		assert.Equal(t, []string{
+			"gap -3600--10 open",
+			"gap -3600--10 not filled: test",
+			"sample 0 for 10",
+			"failed 10: the history could not be written",
+			"gap 0-3590 open",
+			"gap 0-3590 not filled: test",
+			"sample 3600 for 10",
+			"sample 3610 for 10",
+		}, storedRows(t, &stream.Stream, start))
+		assert.Equal(t, []time.Duration{0, time.Hour}, began, "no reads of the event files for nothing")
+	})
+}
+
+func TestSessionRecorder_FillNotStored(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &sessionRecorder{
+			Logger: logger.New(),
+		}
+		var waits []time.Duration
+		for range 5 {
+			recorder.finishFill(t.Context(), gapFillResult{
+				storageErr: errors.New("no space left on device"),
+			})
+			waits = append(waits, time.Until(recorder.nextFill))
+		}
+		assert.Equal(t, []time.Duration{
+			time.Minute, 5 * time.Minute, 15 * time.Minute, 15 * time.Minute, 15 * time.Minute,
+		}, waits)
+	})
+}
+
+// Only the threshold before and after a gap tells whether SQL Server reported during it.
+func TestSessionRecorder_GapThreshold(t *testing.T) {
+	known := func(d time.Duration) sessionhistory.Threshold {
+		return sessionhistory.Threshold{
+			Duration: d,
+			Known:    true,
+		}
+	}
+	tests := map[string]struct {
+		before, after, want sessionhistory.Threshold
+	}{
+		"the same":     {before: known(time.Second), after: known(time.Second), want: known(time.Second)},
+		"always off":   {before: known(0), after: known(0), want: known(0)},
+		"turned on":    {before: known(0), after: known(time.Second)},
+		"not readable": {after: known(time.Second)},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			recorder := &sessionRecorder{
+				last: &sessionhistory.Sample{
+					Time:       now.Add(-time.Hour),
+					ServerTime: now.Add(-time.Hour),
+					Threshold:  test.before,
+				},
+			}
+			gap := recorder.gapBefore(sessionhistory.Sample{
+				Time:       now,
+				ServerTime: now,
+				Threshold:  test.after,
+			})
+			require.NotNil(t, gap)
+			assert.Equal(t, test.want, gap.Threshold)
+		})
+	}
+}
+
 type samplerFunc func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error)
 
 func (f samplerFunc) Read(ctx context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {

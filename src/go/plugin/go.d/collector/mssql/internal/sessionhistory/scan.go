@@ -23,9 +23,20 @@ type StoredSession struct {
 
 // Samples reads the samples whose time is not before from, in the order in which they were written.
 func (s *Stream) Samples(ctx context.Context, from time.Time) iter.Seq2[Sample, error] {
+	return s.samples(ctx, from, eventjournal.FieldMatch{
+		Name:  FieldEvent,
+		Value: EventSample,
+	})
+}
+
+func (s *Stream) samples(
+	ctx context.Context,
+	from time.Time,
+	matches ...eventjournal.FieldMatch,
+) iter.Seq2[Sample, error] {
 	return scanRows(ctx, eventjournal.ScanConfig{
 		Dir:      s.dir,
-		Matches:  []eventjournal.FieldMatch{{Name: FieldEvent, Value: EventSample}},
+		Matches:  matches,
 		FromUsec: scanStart(from),
 	}, func(r *StoredSession) (Sample, bool) { return r.Sample, !r.Time.Before(from) }, (*fieldParser).session)
 }
@@ -193,6 +204,9 @@ func (p *fieldParser) session(r *StoredSession, name string, value []byte) {
 		n := int(p.int(value))
 		r.Sample.BlockedSessions, r.Session.BlockedSessions = n, n
 
+	case FieldThreshold:
+		r.Threshold = p.threshold(value)
+
 	case FieldSession:
 		r.Session.ID = int(p.int(value))
 	case FieldLoginTime:
@@ -295,8 +309,10 @@ func (p *fieldParser) gap(g *Gap, name string, value []byte) {
 		g.FilledTo = p.time(value)
 	case FieldGapSamples:
 		g.Samples = int(p.int(value))
-	case FieldGapMinBlock:
-		g.MinBlock = p.duration(value)
+	case FieldThreshold:
+		g.Threshold = p.threshold(value)
+	case FieldGapMinWait:
+		g.MinWait = p.duration(value)
 	case FieldReason:
 		g.Reason = string(value)
 	}
@@ -310,6 +326,13 @@ func (p *fieldParser) int(value []byte) int64 {
 
 func (p *fieldParser) duration(value []byte) time.Duration {
 	return time.Duration(p.int(value)) * time.Millisecond
+}
+
+func (p *fieldParser) threshold(value []byte) Threshold {
+	return Threshold{
+		Duration: p.duration(value),
+		Known:    true,
+	}
 }
 
 func (p *fieldParser) time(value []byte) time.Time {

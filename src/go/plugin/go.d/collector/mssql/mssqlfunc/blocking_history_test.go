@@ -49,7 +49,9 @@ func TestBlockingHistory(t *testing.T) {
 	}
 	covered := func(samples ...sample) []sample {
 		for at := 10; at <= 120; at += 10 {
-			if !slices.ContainsFunc(samples, func(s sample) bool { return s.at == at }) {
+			if !slices.ContainsFunc(samples, func(s sample) bool {
+				return at <= s.at && at > s.at-max(s.interval, 10)
+			}) {
 				samples = append(samples, sample{
 					at: at,
 				})
@@ -186,15 +188,15 @@ func TestBlockingHistory(t *testing.T) {
 			gaps: []sessionhistory.Gap{
 				{From: time.Unix(20, 0), To: time.Unix(90, 0), Result: sessionhistory.GapOpen},
 				{
-					From:     time.Unix(20, 0),
-					To:       time.Unix(90, 0),
-					Result:   sessionhistory.GapComplete,
-					Samples:  2,
-					MinBlock: 20 * time.Second,
+					From:    time.Unix(20, 0),
+					To:      time.Unix(90, 0),
+					Result:  sessionhistory.GapComplete,
+					Samples: 2,
+					MinWait: 20 * time.Second,
 				},
 			},
 			want: []string{
-				"Not recorded 20-90: Every block of 20s or longer is in the history",
+				"Not recorded 20-90: Every lock wait of 20s or longer is in the history",
 				"Session 77: 80 3 40 35, 40-60, app-77, SQL Server reports",
 				"Session 51: 30 1 30 21, 20-40, app-51, samples and SQL Server reports",
 			},
@@ -213,9 +215,12 @@ func TestBlockingHistory(t *testing.T) {
 			start := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
 			at := func(offset time.Time) time.Time { return start.Add(time.Duration(offset.Unix()) * time.Second) }
 			for i, s := range test.samples {
-				source := sessionhistory.SourceAgent
+				id, source := strconv.Itoa(i), sessionhistory.SourceAgent
 				if s.reported {
-					source = sessionhistory.SourceReport
+					gap := sessionhistory.Gap{
+						From: at(test.gaps[0].From),
+					}
+					id, source = gap.SampleIDPrefix()+id, sessionhistory.SourceReport
 				}
 				var blocked int
 				for _, session := range s.sessions {
@@ -226,7 +231,7 @@ func TestBlockingHistory(t *testing.T) {
 					interval = s.interval
 				}
 				require.NoError(t, recorder.AddSample(t.Context(), sessionhistory.Sample{
-					ID:       strconv.Itoa(i),
+					ID:       id,
 					Source:   source,
 					Time:     start.Add(time.Duration(s.at) * time.Second),
 					Interval: time.Duration(interval) * time.Second,

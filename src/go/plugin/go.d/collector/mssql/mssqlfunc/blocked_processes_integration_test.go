@@ -39,6 +39,7 @@ func newHistoryLab(t *testing.T, lab *sessionLab) *historyLab {
 		login: lab.newLogin(t),
 	}
 	lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", permission, h.login.name))
+	h.login.db.SetMaxIdleConns(0) // a read that uses the pool twice would connect again
 	h.sampler = NewSessionSampler(h.login.db, h.serverInfo)
 	var err error
 	h.stream, err = sessionhistorytest.Run(t).Record(t.Context(), "local", sessionhistory.DefaultPolicy())
@@ -86,6 +87,7 @@ func TestIntegration_BlockingHistory(t *testing.T) {
 
 	t.Run("a client that times out and retries", func(t *testing.T) {
 		lab.requireNothingOpen(t)
+		h.sample(t, time.Second) // the first one can take seconds, because SQL Server compiles the statements
 		start := time.Now()
 		h.last = nil
 		root, client := lab.open(t, "root"), lab.open(t, "client")
@@ -145,6 +147,7 @@ DROP EVENT SESSION [%s] ON SERVER; EXEC sp_configure 'blocked process threshold'
 				ServerFrom: from.ServerTime,
 				ServerTo:   to.ServerTime.Add(-10 * time.Second),
 				Result:     sessionhistory.GapOpen,
+				Threshold:  to.Threshold,
 			}
 		}
 
@@ -169,12 +172,14 @@ DROP EVENT SESSION [%s] ON SERVER; EXEC sp_configure 'blocked process threshold'
 		root.exec("ROLLBACK")
 		gap := gapOf(before, after)
 
+		connections := h.login.db.Stats().MaxIdleClosed
 		fills, err = filler.Fill(t.Context(), openReportGaps(gap))
 		require.NoError(t, err)
 		require.Len(t, fills, 1)
 		fill := fills[0]
 		assert.Equal(t, sessionhistory.GapComplete, fill.Result, fill.Reason)
-		assert.Equal(t, 10*time.Second, fill.MinBlock)
+		assert.Equal(t, 10*time.Second, fill.MinWait)
+		assert.Equal(t, connections+1, h.login.db.Stats().MaxIdleClosed, "one connection for all reads")
 		require.InDelta(t, 3, len(fill.Samples), 1)
 		last := fill.Samples[len(fill.Samples)-1]
 		require.Len(t, last.Sessions, 3)
@@ -194,6 +199,14 @@ DROP EVENT SESSION [%s] ON SERVER; EXEC sp_configure 'blocked process threshold'
 		assert.Equal(t, middle.spid(), third.BlockedBy)
 		assert.Contains(t, third.Query, "/* < &")
 		assert.Contains(t, third.Query, "é */")
+
+		lab.exec(t, fmt.Sprintf(`USE master;
+ALTER EVENT SESSION [%[1]s] ON SERVER DROP EVENT sqlserver.blocked_process_report;
+ALTER EVENT SESSION [%[1]s] ON SERVER ADD EVENT sqlserver.blocked_process_report (WHERE duration > 1000)`, eventSession))
+		filtered, err := filler.Fill(t.Context(), openReportGaps(gap))
+		require.NoError(t, err)
+		assert.Equal(t, sessionhistory.GapIncomplete, filtered[0].Result)
+		assert.Equal(t, "the event session has a filter for the reports", filtered[0].Reason)
 
 		for _, sample := range fill.Samples {
 			require.NoError(t, h.stream.AddSample(t.Context(), sample.Sample, sample.Sessions))

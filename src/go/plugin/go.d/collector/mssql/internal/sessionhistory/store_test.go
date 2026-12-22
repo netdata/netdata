@@ -83,10 +83,14 @@ func TestStream_Rows(t *testing.T) {
 		ServerTime:      time.Date(2026, 12, 1, 13, 0, 0, 1000, time.UTC),
 		Sessions:        5,
 		BlockedSessions: 2,
+		Threshold: Threshold{
+			Known: true,
+		},
 	}
 	// It is written later, for a time before the other sample.
 	reported := sample
 	reported.ID, reported.Source, reported.Time = "r1", SourceReport, at.Add(-time.Hour)
+	reported.Threshold = Threshold{}
 	failure := Failure{
 		Time:        at.Add(time.Second),
 		Reason:      "timeout",
@@ -102,8 +106,12 @@ func TestStream_Rows(t *testing.T) {
 		Result:     GapPartial,
 		FilledTo:   at.Add(-90 * time.Minute),
 		Samples:    3,
-		MinBlock:   40 * time.Second,
-		Reason:     "too many reports",
+		Threshold: Threshold{
+			Duration: 20 * time.Second,
+			Known:    true,
+		},
+		MinWait: 40 * time.Second,
+		Reason:  "too many reports",
 	}
 
 	recorder := newTestRecorder(t, newTestStore(t, t.TempDir()), "local", DefaultPolicy())
@@ -119,6 +127,7 @@ func TestStream_Rows(t *testing.T) {
 		// A session row leaves out what is only in the row of its sample.
 		s := sample
 		s.Sessions, s.StoredSessions, s.BlockedSessions = 0, 0, session.BlockedSessions
+		s.Threshold = Threshold{}
 		return StoredSession{
 			Sample:  s,
 			Session: session,
@@ -292,6 +301,10 @@ func TestStore_Record(t *testing.T) {
 		_, err := store.Record(t.Context(), "local", DefaultPolicy())
 		assert.ErrorIs(t, err, eventjournal.ErrClosed)
 	})
+}
+
+func TestAwait_Panic(t *testing.T) {
+	assert.ErrorContains(t, await(t.Context(), func() error { panic("bug") }), "internal error")
 }
 
 func TestStreamName(t *testing.T) {

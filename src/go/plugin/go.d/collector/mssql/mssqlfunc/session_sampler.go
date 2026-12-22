@@ -33,13 +33,16 @@ const (
 // SessionSampler reads samples for the session history: what runs, what is blocked, and by whom. It uses the reads and
 // rules of Running Queries, so both agree on who blocks whom.
 type SessionSampler struct {
-	db         Queryer
-	serverInfo func(version string, edition int) ServerInfo
+	db         *sql.DB
+	serverInfo ServerInfoFunc
 }
 
-// NewSessionSampler returns a sampler. It reads the version of the server with every sample, because the server
-// behind an address can change, and serverInfo interprets it.
-func NewSessionSampler(db Queryer, serverInfo func(version string, edition int) ServerInfo) *SessionSampler {
+// ServerInfoFunc interprets the properties of a server.
+type ServerInfoFunc func(version string, edition int) ServerInfo
+
+// NewSessionSampler returns a sampler. The server behind an address can change between two statements when db connects
+// again. So every sample uses one connection and reads the version of its server.
+func NewSessionSampler(db *sql.DB, serverInfo ServerInfoFunc) *SessionSampler {
 	return &SessionSampler{
 		db:         db,
 		serverInfo: serverInfo,
@@ -53,6 +56,7 @@ SELECT SYSUTCDATETIME(),
   i.sqlserver_start_time,
   CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')),
   CONVERT(int, SERVERPROPERTY('EngineEdition')),
+  (SELECT CONVERT(int, c.value_in_use) FROM sys.configurations AS c WHERE c.name = N'blocked process threshold (s)'),
   w.tasks, w.workers
 FROM sys.dm_os_sys_info AS i
 CROSS JOIN (
@@ -70,24 +74,30 @@ type sampledServer struct {
 	sessionhistory.Server
 	info            ServerInfo
 	now             time.Time
+	threshold       sessionhistory.Threshold
 	lockWaits       int // tasks that wait for a lock
 	parallelWorkers int // of these, the workers of parallel queries
 }
 
-func (s *SessionSampler) readServer(ctx context.Context) (sampledServer, error) {
+func readSampledServer(ctx context.Context, db Queryer, serverInfo ServerInfoFunc) (sampledServer, error) {
 	var server sampledServer
 	var name, version sql.NullString
+	var threshold sql.NullInt64
 	var edition int
 	var start time.Time
-	err := s.db.QueryRowContext(ctx, querySampledServer).
-		Scan(&server.now, &name, &start, &version, &edition, &server.lockWaits, &server.parallelWorkers)
+	err := db.QueryRowContext(ctx, querySampledServer).
+		Scan(&server.now, &name, &start, &version, &edition, &threshold, &server.lockWaits, &server.parallelWorkers)
 	if err != nil {
 		return sampledServer{}, err
 	}
 	server.Name = name.String
 	server.Start = start.Format(serverStartLayout)
 	server.now = server.now.Truncate(time.Microsecond)
-	server.info = s.serverInfo(version.String, edition)
+	server.threshold = sessionhistory.Threshold{
+		Duration: time.Duration(threshold.Int64) * time.Second,
+		Known:    threshold.Valid,
+	}
+	server.info = serverInfo(version.String, edition)
 	return server, nil
 }
 
@@ -97,12 +107,17 @@ func (s *SessionSampler) Read(ctx context.Context) (sessionhistory.Sample, []ses
 	fail := func(err error) (sessionhistory.Sample, []sessionhistory.Session, error) {
 		return sessionhistory.Sample{}, nil, err
 	}
-	server, err := s.readServer(ctx)
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fail(fmt.Errorf("connecting: %w", err))
+	}
+	defer func() { _ = conn.Close() }()
+	server, err := readSampledServer(ctx, conn, s.serverInfo)
 	if err != nil {
 		return fail(fmt.Errorf("reading the state of the server: %w", err))
 	}
 	reader := sessionReader{
-		db:     s.db,
+		db:     conn,
 		server: server.info,
 	}
 
@@ -134,6 +149,7 @@ func (s *SessionSampler) Read(ctx context.Context) (sessionhistory.Sample, []ses
 		ServerTime:      server.now,
 		Sessions:        len(sampled),
 		BlockedSessions: countBlockedSessions(rows),
+		Threshold:       server.threshold,
 	}
 	sampled = sampled[:min(len(sampled), maxSampleSessions)]
 	stored := make([]*sessionRow, len(sampled))

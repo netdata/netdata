@@ -28,7 +28,8 @@ const (
 	sessionHistoryWarnEvery = time.Hour
 )
 
-// gapFillRetries are the times to wait after every failed read of reports. After the last one the gap stays unfilled.
+// gapFillRetries are the times to wait after every failed fill. When reports cannot be read after the last one, the gap
+// stays unfilled. When the history cannot be written, the last one repeats.
 var gapFillRetries = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute}
 
 // SessionHistory stores the session history of all jobs of the process.
@@ -130,12 +131,15 @@ type sessionRecorder struct {
 	resumed bool // what the stream holds from before is known
 	last    *sessionhistory.Sample
 	lastAt  time.Time               // of the last sample, with the monotonic clock; zero when an earlier run took it
-	failure *sessionhistory.Failure // the last one stored since the last sample
-	gaps    []sessionhistory.Gap    // still to fill, in order of time
+	failure *sessionhistory.Failure // the last one since the last sample
+	// unstored is the first failure that could not be written. It goes to the history before the next row.
+	unstored *sessionhistory.Failure
+	gaps     []sessionhistory.Gap // still to fill, in order of time
 
-	filling      chan gapFillResult // of the fill that runs now, otherwise nil
-	fillFailures int                // since the last fill that worked
-	nextFill     time.Time
+	filling chan gapFillResult // of the fill that runs now, otherwise nil
+	// Since the last fill that worked.
+	readFailures, storageFailures int
+	nextFill                      time.Time
 }
 
 type gapFillResult struct {
@@ -245,19 +249,33 @@ func (r *sessionRecorder) store(
 	sessions []sessionhistory.Session,
 	gap *sessionhistory.Gap,
 ) error {
-	if err := r.stream.AddSample(ctx, sample, sessions); err != nil {
-		return err
-	}
-	if gap != nil {
-		if err := r.stream.AddGap(ctx, *gap); err != nil {
+	return r.write(ctx, func() error {
+		if err := r.stream.AddSample(ctx, sample, sessions); err != nil || gap == nil {
+			return err
+		}
+		return r.stream.AddGap(ctx, *gap)
+	})
+}
+
+// write adds rows to the history, after the failure that is still to write, and returns when they are on disk.
+func (r *sessionRecorder) write(ctx context.Context, add func() error) error {
+	if r.unstored != nil {
+		if err := r.stream.AddFailure(ctx, *r.unstored); err != nil {
 			return err
 		}
 	}
-	return r.stream.Flush(ctx)
+	if err := add(); err != nil {
+		return err
+	}
+	if err := r.stream.Flush(ctx); err != nil {
+		return err
+	}
+	r.unstored = nil
+	return nil
 }
 
-// startFill starts to read reports for the open gaps unless that runs already or has to wait. It needs a server that
-// answers: an outage must not use up the retries.
+// startFill starts to read reports for the open gaps unless that runs already or has to wait. The last sample must be
+// in the history: an outage must not use up the retries, and SQL Server must not read files for nothing.
 func (r *sessionRecorder) startFill(ctx context.Context) {
 	if r.filling != nil || len(r.gaps) == 0 || r.failure != nil || time.Now().Before(r.nextFill) {
 		return
@@ -286,9 +304,8 @@ func (r *sessionRecorder) finishFill(ctx context.Context, result gapFillResult) 
 	if ctx.Err() != nil {
 		return
 	}
-	r.nextFill = time.Now().Add(gapFillRetries[0]) // unless all goes well
 	if result.storageErr != nil {
-		r.storageFailed(ctx, result.storageErr)
+		r.fillNotStored(ctx, result.storageErr)
 		return
 	}
 	fills := result.fills
@@ -296,9 +313,9 @@ func (r *sessionRecorder) finishFill(ctx context.Context, result gapFillResult) 
 		reason, number := mssqlfunc.ReadFailure(result.err)
 		r.Limit("mssql:session_history_fill", 1, sessionHistoryWarnEvery).
 			Warningf("session history: reading blocked process reports failed: %s (SQL Server error %d)", reason, number)
-		if r.fillFailures < len(gapFillRetries) {
-			r.nextFill = time.Now().Add(gapFillRetries[r.fillFailures])
-			r.fillFailures++
+		if r.readFailures < len(gapFillRetries) {
+			r.nextFill = time.Now().Add(gapFillRetries[r.readFailures])
+			r.readFailures++
 			return
 		}
 		for _, gap := range result.gaps {
@@ -306,33 +323,42 @@ func (r *sessionRecorder) finishFill(ctx context.Context, result gapFillResult) 
 		}
 	}
 	if err := r.storeFills(ctx, fills); err != nil {
-		r.storageFailed(ctx, err)
+		r.fillNotStored(ctx, err)
 		return
 	}
-	r.fillFailures, r.nextFill = 0, time.Time{}
+	r.readFailures, r.storageFailures, r.nextFill = 0, 0, time.Time{}
 	r.gaps = slices.DeleteFunc(r.gaps, func(gap sessionhistory.Gap) bool {
 		return slices.ContainsFunc(fills, func(fill mssqlfunc.GapFill) bool { return fill.From.Equal(gap.From) })
 	})
 }
 
+// fillNotStored leaves the gaps open, also after the last retry: the reports are still in the files of SQL Server.
+func (r *sessionRecorder) fillNotStored(ctx context.Context, err error) {
+	r.storageFailed(ctx, err)
+	r.nextFill = time.Now().Add(gapFillRetries[min(r.storageFailures, len(gapFillRetries)-1)])
+	r.storageFailures++
+}
+
 // storeFills writes the samples of all gaps before it closes the first one. A gap that stays open is read again, and
 // rows in order of time need fewer files.
 func (r *sessionRecorder) storeFills(ctx context.Context, fills []mssqlfunc.GapFill) error {
-	for _, fill := range fills {
-		for _, sample := range fill.Samples {
-			if err := r.stream.AddSample(ctx, sample.Sample, sample.Sessions); err != nil {
+	return r.write(ctx, func() error {
+		for _, fill := range fills {
+			for _, sample := range fill.Samples {
+				if err := r.stream.AddSample(ctx, sample.Sample, sample.Sessions); err != nil {
+					return err
+				}
+			}
+		}
+		for _, fill := range fills {
+			gap := fill.Gap
+			gap.Time = wallClock(time.Now())
+			if err := r.stream.AddGap(ctx, gap); err != nil {
 				return err
 			}
 		}
-	}
-	for _, fill := range fills {
-		gap := fill.Gap
-		gap.Time = wallClock(time.Now())
-		if err := r.stream.AddGap(ctx, gap); err != nil {
-			return err
-		}
-	}
-	return r.stream.Flush(ctx)
+		return nil
+	})
 }
 
 // addFailure stores the first failure after a sample and every change of its reason.
@@ -340,20 +366,18 @@ func (r *sessionRecorder) addFailure(ctx context.Context, at time.Time, reason s
 	if r.failure != nil && r.failure.Reason == reason && r.failure.ErrorNumber == number {
 		return
 	}
-	failure := sessionhistory.Failure{
+	failure := &sessionhistory.Failure{
 		Time:        wallClock(at),
 		Reason:      reason,
 		ErrorNumber: number,
 	}
-	err := r.stream.AddFailure(ctx, failure)
-	if err == nil {
-		err = r.stream.Flush(ctx)
-	}
-	if err != nil {
+	r.failure = failure
+	if err := r.write(ctx, func() error { return r.stream.AddFailure(ctx, *failure) }); err != nil {
 		r.storageFailed(ctx, err)
-		return
+		if r.unstored == nil {
+			r.unstored = failure
+		}
 	}
-	r.failure = &failure
 }
 
 // storageFailed reports a problem with the journal. It returns false when the process or the job only ends.
@@ -374,6 +398,9 @@ func (r *sessionRecorder) gapBefore(sample sessionhistory.Sample) *sessionhistor
 		Server:   sample.Server,
 		ServerTo: sample.ServerTime.Add(-sampleEvery),
 		Result:   sessionhistory.GapOpen,
+	}
+	if r.last != nil && r.last.Threshold == sample.Threshold {
+		gap.Threshold = sample.Threshold
 	}
 	if r.last == nil {
 		// The event files of the server can go back to before the history was turned on.

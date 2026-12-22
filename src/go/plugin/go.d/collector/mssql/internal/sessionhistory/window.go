@@ -6,7 +6,10 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
 const (
@@ -18,7 +21,8 @@ const (
 
 // Window is what the history of a job says about a time frame.
 type Window struct {
-	// Blocking has the interval of every complete sample that found blocked sessions, by sample ID.
+	// Blocking has every complete sample that found blocked sessions, by sample ID, with the time that it stands for.
+	// No time counts twice, also when a clock was set back.
 	Blocking map[string]time.Duration
 	// Unsampled are the parts of the time frame without samples of the Agent, in order of time.
 	Unsampled []Unsampled
@@ -35,28 +39,40 @@ type span struct{ from, to time.Time }
 // Window reads the samples and gaps of a time frame. An empty history, a window before its oldest row and one after
 // its last row are times without samples too.
 func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error) {
-	w := &Window{
-		Blocking: make(map[string]time.Duration),
-	}
-	var covered []span
-	sampledAfter := false
-	for sample, err := range s.Samples(ctx, from) {
-		if err != nil {
-			return nil, err
-		}
-		if sample.Time.After(to) {
-			sampledAfter = true
-			// It can stand for the end of the window.
-		} else if sample.BlockedSessions > 0 {
-			w.Blocking[sample.ID] = sample.Interval
-		}
-		covered = append(covered, span{sample.Time.Add(-sample.Interval), sample.Time})
-	}
-
+	// First, because a gap that is closed later has samples that the reads below can miss.
 	gaps, err := s.gaps(ctx, from)
 	if err != nil {
 		return nil, err
 	}
+	if err := s.checkFilled(ctx, gaps); err != nil {
+		return nil, err
+	}
+	var samples []Sample
+	for sample, err := range s.Samples(ctx, from) {
+		if err != nil {
+			return nil, err
+		}
+		samples = append(samples, sample)
+	}
+	slices.SortStableFunc(samples, func(a, b Sample) int { return a.Time.Compare(b.Time) })
+
+	w := &Window{
+		Blocking: make(map[string]time.Duration),
+	}
+	covered := make([]span, 0, len(samples)+len(gaps))
+	var last time.Time
+	for _, sample := range samples {
+		interval := span{sample.Time.Add(-sample.Interval), sample.Time}
+		covered = append(covered, interval)
+		counted := sample.Time.Sub(later(interval.from, last))
+		last = sample.Time
+		if sample.BlockedSessions > 0 && counted > 0 && !sample.Time.After(to) {
+			w.Blocking[sample.ID] = counted
+		}
+	}
+	// A later sample can stand for the end of the window.
+	sampledAfter := last.After(to)
+
 	least := min(minHole, to.Sub(from)) // a short window can lie inside a gap
 	for _, gap := range gaps {
 		covered = append(covered, span{gap.From, gap.To})
@@ -86,6 +102,55 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 	}
 	slices.SortFunc(w.Unsampled, func(a, b Unsampled) int { return a.From.Compare(b.From) })
 	return w, nil
+}
+
+// checkFilled corrects gaps that were filled when some of their samples are no longer there. The row that closes a gap
+// is newer than these samples, so the limits of the history delete it last.
+func (s *Stream) checkFilled(ctx context.Context, gaps []Gap) error {
+	filled := make(map[string]*Gap)
+	var from time.Time
+	for i := range gaps {
+		if gap := &gaps[i]; gap.Samples > 0 {
+			filled[gap.SampleIDPrefix()] = gap
+			if from.IsZero() || gap.From.Before(from) {
+				from = gap.From
+			}
+		}
+	}
+	if len(filled) == 0 {
+		return nil
+	}
+	found := make(map[*Gap]map[string]bool, len(filled))
+	for sample, err := range s.samples(
+		ctx,
+		from,
+		eventjournal.FieldMatch{
+			Name:  FieldEvent,
+			Value: EventSample,
+		},
+		eventjournal.FieldMatch{
+			Name:  FieldSource,
+			Value: SourceReport,
+		},
+	) {
+		if err != nil {
+			return err
+		}
+		gap := filled[sample.ID[:strings.LastIndexByte(sample.ID, '-')+1]]
+		if gap == nil {
+			continue
+		}
+		if found[gap] == nil {
+			found[gap] = make(map[string]bool)
+		}
+		found[gap][sample.ID] = true
+	}
+	for _, gap := range filled {
+		if len(found[gap]) < gap.Samples {
+			gap.Result, gap.Reason = GapIncomplete, "the limits of the history have deleted some of them"
+		}
+	}
+	return nil
 }
 
 // holesOf returns the parts of a time frame that no span covers.

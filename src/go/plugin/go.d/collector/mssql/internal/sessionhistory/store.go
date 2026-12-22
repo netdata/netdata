@@ -471,10 +471,20 @@ func (r *Recorder) use(ctx context.Context, f func(*journalWriter) error) error 
 	})
 }
 
-// await runs f and stops waiting for it when ctx ends, because a stalled disk can hold f for any time.
+// await runs f and stops waiting for it when ctx ends, because a stalled disk can hold f for any time. A panic of f is
+// an error, because nobody else can recover from it in this goroutine.
 func await(ctx context.Context, f func() error) error {
 	done := make(chan error, 1)
-	go func() { done <- f() }()
+	go func() {
+		err := errors.New("internal error")
+		defer func() {
+			if v := recover(); v != nil {
+				err = fmt.Errorf("internal error: %v", v)
+			}
+			done <- err
+		}()
+		err = f()
+	}()
 	select {
 	case err := <-done:
 		return err

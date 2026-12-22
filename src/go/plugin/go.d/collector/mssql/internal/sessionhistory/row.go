@@ -5,6 +5,7 @@ package sessionhistory
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
@@ -59,6 +60,7 @@ const (
 
 	FieldSessions       = "MSSQL_SESSIONS"
 	FieldStoredSessions = "MSSQL_STORED_SESSIONS"
+	FieldThreshold      = "MSSQL_BLOCKED_PROCESS_THRESHOLD_MS"
 
 	FieldReason      = "MSSQL_REASON"
 	FieldErrorNumber = "MSSQL_ERROR_NUMBER"
@@ -70,7 +72,7 @@ const (
 	FieldGapResult     = "MSSQL_GAP_RESULT"
 	FieldGapFilledTo   = "MSSQL_GAP_FILLED_TO"
 	FieldGapSamples    = "MSSQL_GAP_SAMPLES"
-	FieldGapMinBlock   = "MSSQL_GAP_MIN_BLOCK_MS"
+	FieldGapMinWait    = "MSSQL_GAP_MIN_WAIT_MS"
 
 	fieldPriority = "PRIORITY"
 	// The journal time of a row that was written late is not the time it is about, so readers use this one.
@@ -135,6 +137,14 @@ type Sample struct {
 	Sessions        int
 	BlockedSessions int
 	StoredSessions  int
+	Threshold       Threshold
+}
+
+// Threshold is how long a session must wait for a lock before SQL Server reports it. The zero value means that it is
+// not known. A known zero means that SQL Server writes no reports.
+type Threshold struct {
+	Duration time.Duration
+	Known    bool
 }
 
 // Session is a request, or a session without one, as a sample found it. Zero times, empty strings and nil pointers
@@ -207,7 +217,7 @@ type Failure struct {
 // Results of a gap.
 const (
 	GapOpen       = "open"       // to be filled
-	GapComplete   = "complete"   // every block of at least MinBlock is in the history
+	GapComplete   = "complete"   // every lock wait of at least MinWait is in the history
 	GapPartial    = "partial"    // the same up to FilledTo
 	GapIncomplete = "incomplete" // reports are in the history, but some can be missing
 	GapNotFilled  = "not filled"
@@ -223,9 +233,16 @@ type Gap struct {
 	Result     string
 	FilledTo   time.Time // on the clock of the Agent; only for GapPartial
 	Samples    int       // samples made from reports
-	// MinBlock is how long a block must last to be reported for certain, zero when it is not known.
-	MinBlock time.Duration
-	Reason   string // why the gap is not complete
+	// Threshold is known only when it was the same before and after the gap.
+	Threshold Threshold
+	// MinWait is how long a wait must last to be reported for certain, zero when it is not known.
+	MinWait time.Duration
+	Reason  string // why the gap is not complete
+}
+
+// SampleIDPrefix starts the IDs of the samples that were made from reports for the gap.
+func (g *Gap) SampleIDPrefix() string {
+	return "r" + strconv.FormatInt(g.From.UnixMicro(), 36) + "-"
 }
 
 // row is one journal entry: a sample, one of its sessions, a failure or a gap.
@@ -262,6 +279,7 @@ func (rowEncoder) Encode(r *row, f *eventjournal.Fields) error {
 		f.AddInt(FieldSessions, int64(r.sample.Sessions))
 		f.AddInt(FieldStoredSessions, int64(r.sample.StoredSessions))
 		f.AddInt(FieldBlockedSessions, int64(r.sample.BlockedSessions))
+		r.sample.Threshold.encode(f)
 	case r.failure != nil:
 		r.encode(f, r.failure.Time, EventFailed, priorityWarning, r.failure.message())
 		f.AddString(FieldReason, r.failure.Reason)
@@ -292,6 +310,12 @@ func (s *Sample) encode(f *eventjournal.Fields) {
 	addDuration(f, FieldInterval, s.Interval)
 	s.Server.encode(f)
 	addTime(f, FieldServerTime, s.ServerTime)
+}
+
+func (t Threshold) encode(f *eventjournal.Fields) {
+	if t.Known {
+		addDuration(f, FieldThreshold, t.Duration)
+	}
 }
 
 func (s Server) encode(f *eventjournal.Fields) {
@@ -365,8 +389,9 @@ func (g *Gap) encode(f *eventjournal.Fields) {
 	if g.Result != GapOpen {
 		f.AddInt(FieldGapSamples, int64(g.Samples))
 	}
-	if g.MinBlock > 0 {
-		addDuration(f, FieldGapMinBlock, g.MinBlock)
+	g.Threshold.encode(f)
+	if g.MinWait > 0 {
+		addDuration(f, FieldGapMinWait, g.MinWait)
 	}
 	addText(f, FieldReason, g.Reason)
 }
@@ -435,15 +460,15 @@ func (g *Gap) Summary() string {
 	var text string
 	switch {
 	case g.Result == GapOpen:
-		return "The blocks that SQL Server reported for this time are not read yet"
+		return "The lock waits that SQL Server reported for this time are not read yet"
 	case g.Result == GapNotFilled:
 		text = "Nothing is known about this time"
-	case g.Result == GapIncomplete || g.MinBlock == 0:
-		text = "Blocks that SQL Server reported are in the history, but some can be missing"
+	case g.Result == GapIncomplete || g.MinWait == 0:
+		text = "Lock waits that SQL Server reported are in the history, but some can be missing"
 	case g.Samples == 0:
-		text = fmt.Sprintf("SQL Server reported no block of %s or longer", g.MinBlock)
+		text = fmt.Sprintf("SQL Server reported no lock wait of %s or longer", g.MinWait)
 	default:
-		text = fmt.Sprintf("Every block of %s or longer is in the history", g.MinBlock)
+		text = fmt.Sprintf("Every lock wait of %s or longer is in the history", g.MinWait)
 	}
 	if g.Result == GapPartial {
 		text += " up to " + g.FilledTo.UTC().Format(displayLayout) + " UTC"

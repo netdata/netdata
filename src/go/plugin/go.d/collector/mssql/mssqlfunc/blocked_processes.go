@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 // SQL Server can write a blocked process report for every session that waits for a lock longer than its setting
@@ -32,6 +33,10 @@ const (
 
 	reportReadTimeout  = 30 * time.Second
 	reportReadMaxBytes = 256 << 20
+	// maxClockDifference is how much longer a gap can be on one clock than on the other. A sample reads the clock of the
+	// server up to 5 seconds after the one of the Agent.
+	maxClockDifference = 6 * time.Second
+
 	// reportReadMaxGaps is how many gaps one statement selects.
 	reportReadMaxGaps = 50
 )
@@ -57,7 +62,7 @@ func ReportGaps(
 			Gap:      gap,
 			sessions: make(map[string]map[int]bool),
 		}
-		byPrefix[reportSamplePrefix(gap)] = &found[i]
+		byPrefix[gap.SampleIDPrefix()] = &found[i]
 	}
 	for row, err := range reported {
 		if err != nil {
@@ -79,12 +84,6 @@ func ReportGaps(
 		}
 	}
 	return found, nil
-}
-
-// reportSamplePrefix starts the IDs of the samples for a gap. The rest is the time of the reports, so the same
-// reports always give the same ID.
-func reportSamplePrefix(gap sessionhistory.Gap) string {
-	return "r" + strconv.FormatInt(gap.From.UnixMicro(), 36) + "-"
 }
 
 // NotFilled closes the gap without reading reports.
@@ -113,20 +112,16 @@ type ReportSample struct {
 
 // GapFiller fills gaps of the session history with blocked process reports.
 type GapFiller struct {
-	db           Queryer
-	sampler      *SessionSampler
+	db           *sql.DB
+	serverInfo   ServerInfoFunc
 	eventSession string
 	maxBytes     int // of reports for one Fill
 }
 
-func NewGapFiller(
-	db Queryer,
-	serverInfo func(version string, edition int) ServerInfo,
-	eventSession string,
-) *GapFiller {
+func NewGapFiller(db *sql.DB, serverInfo ServerInfoFunc, eventSession string) *GapFiller {
 	return &GapFiller{
 		db:           db,
-		sampler:      NewSessionSampler(db, serverInfo),
+		serverInfo:   serverInfo,
 		eventSession: eventSession,
 		maxBytes:     reportReadMaxBytes,
 	}
@@ -136,8 +131,20 @@ func NewGapFiller(
 // the last one to its files. It returns at least the first gap, and leaves out those that it did not come to. After an
 // error a later try can succeed.
 func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, error) {
+	// One connection for all reads: a new one can reach another server.
+	conn, err := f.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("connecting: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	reader := reportReader{
+		db:           conn,
+		eventSession: f.eventSession,
+		maxBytes:     f.maxBytes,
+	}
+
 	gaps = gaps[:min(len(gaps), reportReadMaxGaps)]
-	server, err := f.readServer(ctx)
+	server, err := reader.readServer(ctx, f.serverInfo)
 	if err != nil {
 		return nil, fmt.Errorf("reading the state of the server: %w", err)
 	}
@@ -154,36 +161,46 @@ func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, erro
 		return fills, nil
 	}
 
-	source, reason, err := f.readSource(ctx, server)
-	if err == nil && reason == "" {
-		written := readable[len(readable)-1].ServerTo.Add(source.latency + reportSettleTime)
-		if wait := written.Sub(server.now); wait > 0 {
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(wait):
-			}
-			source, reason, err = f.readSource(ctx, server) // what it lost can have changed
+	notFilled := func(reason string) []GapFill {
+		for _, gap := range readable {
+			fills = append(fills, gap.NotFilled(reason))
 		}
+		return fills
 	}
+
+	source, reason, err := reader.readSource(ctx, server)
 	if err != nil {
 		return nil, fmt.Errorf("reading the event session: %w", err)
 	}
 	if reason != "" {
-		for _, gap := range readable {
-			fills = append(fills, gap.NotFilled(reason))
+		return notFilled(reason), nil
+	}
+	written := readable[len(readable)-1].ServerTo.Add(source.latency + reportSettleTime)
+	if wait := written.Sub(server.now); wait > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
 		}
-		return fills, nil
 	}
-
-	if err := f.readCoverage(ctx, source, readable[0].ServerFrom); err != nil {
-		return nil, fmt.Errorf("listing the event files: %w", err)
-	}
-	read, err := f.readReports(ctx, source, readable)
+	read, err := reader.readReports(ctx, source.target, readable)
 	if err != nil {
 		return nil, fmt.Errorf("reading the event files: %w", err)
 	}
-	names, err := f.readDatabaseNames(ctx)
+
+	// What proves that no report is missing comes after the reports: SQL Server can drop events and delete the oldest
+	// file at any time.
+	source, reason, err = reader.readSource(ctx, server)
+	if err != nil {
+		return nil, fmt.Errorf("reading the event session again: %w", err)
+	}
+	if reason != "" {
+		return notFilled(reason), nil
+	}
+	if err := reader.readCoverage(ctx, source, readable[0].ServerFrom); err != nil {
+		return nil, fmt.Errorf("listing the event files: %w", err)
+	}
+	names, err := reader.readDatabaseNames(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading database names: %w", err)
 	}
@@ -200,13 +217,20 @@ func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, erro
 	return fills, nil
 }
 
-func (f *GapFiller) readServer(ctx context.Context) (sampledServer, error) {
-	ctx, cancel := context.WithTimeout(ctx, reportReadTimeout)
-	defer cancel()
-	return f.sampler.readServer(ctx)
+// reportReader makes the reads of one fill.
+type reportReader struct {
+	db           Queryer // a single connection
+	eventSession string
+	maxBytes     int
 }
 
-func (f *GapFiller) readDatabaseNames(ctx context.Context) (map[int]string, error) {
+func (f *reportReader) readServer(ctx context.Context, serverInfo ServerInfoFunc) (sampledServer, error) {
+	ctx, cancel := context.WithTimeout(ctx, reportReadTimeout)
+	defer cancel()
+	return readSampledServer(ctx, f.db, serverInfo)
+}
+
+func (f *reportReader) readDatabaseNames(ctx context.Context) (map[int]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, reportReadTimeout)
 	defer cancel()
 	return readDatabaseNames(ctx, f.db)
@@ -221,8 +245,8 @@ type reportSource struct {
 	serverStart time.Time
 	target      mssqlXEventReadTarget
 
-	threshold   time.Duration // zero when SQL Server writes no reports
 	latency     time.Duration
+	filtered    bool // the event has a predicate
 	flushesLate bool // events can stay in memory until its buffer is full
 	started     time.Time
 	dropped     int64  // events since it was started
@@ -232,7 +256,7 @@ type reportSource struct {
 }
 
 // readSource returns the event session, or the reason why there are no reports to read.
-func (f *GapFiller) readSource(ctx context.Context, server sampledServer) (*reportSource, string, error) {
+func (f *reportReader) readSource(ctx context.Context, server sampledServer) (*reportSource, string, error) {
 	switch {
 	case server.info.AzureSQLDatabase:
 		return nil, "this is not supported on Azure SQL Database", nil
@@ -244,7 +268,7 @@ func (f *GapFiller) readSource(ctx context.Context, server sampledServer) (*repo
 	source := &reportSource{
 		server: server,
 	}
-	var threshold, latencyMs, dropped sql.NullInt64
+	var latencyMs, dropped sql.NullInt64
 	var file, target sql.NullString
 	var hasEvent bool
 	var started sql.NullTime
@@ -252,7 +276,7 @@ func (f *GapFiller) readSource(ctx context.Context, server sampledServer) (*repo
 		ctx,
 		server.info.sessionQueries().blockedProcessSession,
 		sql.Named("sessionName", f.eventSession),
-	).Scan(&threshold, &source.serverStart, &latencyMs, &file, &hasEvent, &started, &dropped, &target)
+	).Scan(&source.serverStart, &latencyMs, &file, &hasEvent, &source.filtered, &started, &dropped, &target)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, fmt.Sprintf("there is no event session %q", f.eventSession), nil
@@ -265,7 +289,6 @@ func (f *GapFiller) readSource(ctx context.Context, server sampledServer) (*repo
 	if source.target.filePath == "" {
 		return nil, fmt.Sprintf("the event session %q writes no event file", f.eventSession), nil
 	}
-	source.threshold = time.Duration(threshold.Int64) * time.Second
 	source.latency = milliseconds(latencyMs.Int64)
 	source.flushesLate = latencyMs.Int64 == 0
 	source.started, source.dropped = started.Time.UTC(), dropped.Int64
@@ -277,7 +300,6 @@ func (f *GapFiller) readSource(ctx context.Context, server sampledServer) (*repo
 
 const queryBlockedProcessSession = `
 SELECT
-  (SELECT CONVERT(int, c.value_in_use) FROM sys.configurations AS c WHERE c.name = N'blocked process threshold (s)'),
   %s,
   ses.max_dispatch_latency,
   (SELECT TOP (1) CONVERT(nvarchar(2048), fld.value)
@@ -288,6 +310,10 @@ SELECT
   CASE WHEN EXISTS (
     SELECT * FROM sys.server_event_session_events AS e
     WHERE e.event_session_id = ses.event_session_id AND e.name = N'blocked_process_report'
+  ) THEN 1 ELSE 0 END,
+  CASE WHEN EXISTS (
+    SELECT * FROM sys.server_event_session_events AS e
+    WHERE e.event_session_id = ses.event_session_id AND e.name = N'blocked_process_report' AND e.predicate IS NOT NULL
   ) THEN 1 ELSE 0 END,
   %s,
   CONVERT(bigint, x.dropped_event_count) + x.dropped_buffer_count,
@@ -324,7 +350,7 @@ SELECT DISTINCT file_name FROM sys.fn_xe_file_target_read_file(@filePath, NULL, 
 
 // readCoverage finds out since when the files have every event. A file holds all events from its creation until the
 // next file, and SQL Server deletes the oldest one first.
-func (f *GapFiller) readCoverage(ctx context.Context, source *reportSource, from time.Time) error {
+func (f *reportReader) readCoverage(ctx context.Context, source *reportSource, from time.Time) error {
 	source.filesFrom = eventFileCreated(source.currentFile)
 	if source.currentFile == "" || !source.filesFrom.After(from) {
 		return nil
@@ -358,10 +384,20 @@ func (t mssqlXEventReadTarget) wrote(file string) bool {
 	return ok && number != "" && strings.Trim(number, "0123456789") == ""
 }
 
-// missing tells why the files can lack reports of the gap, or nothing when they have all of them.
+// threshold is the one that applied during the gap or, when that is not known, the one that applies now.
+func (s *reportSource) threshold(gap ReportGap) time.Duration {
+	if gap.Threshold.Known {
+		return gap.Threshold.Duration
+	}
+	return s.server.threshold.Duration
+}
+
+// missing tells why the files can lack reports of the gap. Nothing means that every condition for a complete list of
+// reports is met: a condition that cannot be checked belongs here too.
 func (s *reportSource) missing(gap ReportGap) string {
+	clocks := gap.To.Sub(gap.From) - gap.ServerTo.Sub(gap.ServerFrom)
 	switch {
-	case s.threshold == 0:
+	case s.threshold(gap) == 0:
 		return "the blocked process threshold is 0, which turns the reports off"
 	case s.currentFile == "":
 		return "the event session does not run"
@@ -373,6 +409,12 @@ func (s *reportSource) missing(gap ReportGap) string {
 		return "the event session has dropped events"
 	case s.flushesLate:
 		return "the event session has no limit for its dispatch latency, so events can still be in memory"
+	case s.filtered:
+		return "the event session has a filter for the reports"
+	case !gap.Threshold.Known:
+		return "the blocked process threshold was changed, or it is not known what it was"
+	case clocks.Abs() > maxClockDifference:
+		return "the clock of the Agent or of the server was changed"
 	default:
 		return ""
 	}
@@ -383,6 +425,9 @@ type blockedProcessReport struct {
 	at       time.Time
 	blocked  reportedProcess
 	blocking reportedProcess
+
+	waiter  int
+	blocker int // unknownBlocker when SQL Server cannot name it
 }
 
 type reportedProcess struct {
@@ -412,13 +457,17 @@ type readReports struct {
 	to      time.Time // up to which every report was read, when it stopped
 }
 
-func (f *GapFiller) readReports(ctx context.Context, source *reportSource, gaps []ReportGap) (*readReports, error) {
+func (f *reportReader) readReports(
+	ctx context.Context,
+	target mssqlXEventReadTarget,
+	gaps []ReportGap,
+) (*readReports, error) {
 	query := &strings.Builder{}
 	query.WriteString(`
 SELECT file_name, CAST(timestamp_utc AS datetime2(7)), event_data
 FROM sys.fn_xe_file_target_read_file(@filePath, NULL, NULL, NULL)
 WHERE object_name = N'blocked_process_report' AND (`)
-	args := []any{sql.Named("filePath", source.target.filePath)}
+	args := []any{sql.Named("filePath", target.filePath)}
 	for i, gap := range gaps {
 		if i > 0 {
 			query.WriteString(" OR ")
@@ -451,7 +500,7 @@ WHERE object_name = N'blocked_process_report' AND (`)
 		if err := rows.Scan(&file, &at, &event); err != nil {
 			return err
 		}
-		if !source.target.wrote(file) {
+		if !target.wrote(file) {
 			return nil
 		}
 		at = at.UTC().Truncate(time.Microsecond)
@@ -461,9 +510,10 @@ WHERE object_name = N'blocked_process_report' AND (`)
 			newest = at
 		}
 		report, err := parser.parse(event)
-		if err != nil {
+		switch {
+		case err != nil:
 			read.damaged++
-		} else {
+		case isBlocker(report.blocker, report.waiter):
 			report.at = at
 			read.reports = append(read.reports, report)
 		}
@@ -515,8 +565,13 @@ func (p reportParser) parse(event string) (blockedProcessReport, error) {
 	if err := xml.Unmarshal([]byte(text), &parsed); err != nil {
 		return blockedProcessReport{}, err
 	}
-	if id, err := strconv.Atoi(parsed.Blocked.Session); err != nil || id <= 0 {
+	waiter, err := strconv.Atoi(parsed.Blocked.Session)
+	if err != nil || waiter <= 0 {
 		return blockedProcessReport{}, errors.New("no blocked session")
+	}
+	blocker, err := strconv.Atoi(parsed.Blocking.Session)
+	if err != nil || blocker == 0 {
+		blocker = unknownBlocker
 	}
 	for _, process := range []*reportedProcess{&parsed.Blocked, &parsed.Blocking} {
 		process.Query = strings.TrimSpace(process.Query)
@@ -530,6 +585,8 @@ func (p reportParser) parse(event string) (blockedProcessReport, error) {
 	return blockedProcessReport{
 		blocked:  parsed.Blocked,
 		blocking: parsed.Blocking,
+		waiter:   waiter,
+		blocker:  blocker,
 	}, nil
 }
 
@@ -581,7 +638,8 @@ func (s *reportSource) fill(
 	ahead := gap.To.Sub(gap.ServerTo) // the clock of the Agent
 	agentTime := func(t time.Time) time.Time { return earliest(later(t.Add(ahead), gap.From), gap.To) }
 
-	round := max(reportedRound, s.threshold)
+	threshold := s.threshold(gap)
+	round := max(reportedRound, threshold)
 	reports := reportsBetween(read.reports, from, to)
 	for len(reports) > 0 {
 		// SQL Server looks for blocked processes in rounds and reports all of a round within some milliseconds. A
@@ -596,7 +654,7 @@ func (s *reportSource) fill(
 			return GapFill{}, err
 		}
 		at := reports[n-1].at
-		sample.ID = reportSamplePrefix(gap.Gap) + strconv.FormatInt(at.UnixMicro(), 36)
+		sample.ID = gap.SampleIDPrefix() + strconv.FormatInt(at.UnixMicro(), 36) // the same reports give the same ID
 		sample.Time, sample.ServerTime = agentTime(at), at
 		sample.Interval = min(round, at.Sub(from))
 		sample.Server.Name = s.server.Name
@@ -614,12 +672,12 @@ func (s *reportSource) fill(
 	}
 
 	fill.Gap.Samples = gap.stored + len(fill.Samples)
-	fill.MinBlock = 2 * s.threshold
+	fill.MinWait = 2 * threshold
 	fill.Reason = s.missing(gap)
 	switch {
 	case fill.Reason != "":
 		fill.Result = sessionhistory.GapIncomplete
-		if fill.Gap.Samples == 0 && (s.threshold == 0 || s.currentFile == "") {
+		if fill.Gap.Samples == 0 && (threshold == 0 || s.currentFile == "") {
 			fill.Result = sessionhistory.GapNotFilled
 		}
 	case read.damaged > 0:
@@ -654,42 +712,41 @@ func newReportSample(
 	reports []blockedProcessReport,
 	databases map[int]string,
 ) (ReportSample, error) {
-	type task struct{ session, request, id string }
+	type task struct {
+		session     int
+		request, id string
+	}
 	last := make(map[task]*blockedProcessReport)
 	for i := range reports {
-		p := &reports[i].blocked
-		last[task{p.Session, p.Request, p.Task}] = &reports[i]
+		r := &reports[i]
+		last[task{r.waiter, r.blocked.Request, r.blocked.Task}] = r
 	}
 	tasks := slices.SortedFunc(maps.Values(last), func(a, b *blockedProcessReport) int {
 		return cmp.Or(
 			cmp.Compare(b.blocked.WaitTimeMs, a.blocked.WaitTimeMs),
-			strings.Compare(a.blocked.Session, b.blocked.Session),
+			cmp.Compare(a.waiter, b.waiter),
 			strings.Compare(a.blocked.Task, b.blocked.Task),
 		)
 	})
 
 	bySession := make(map[int]*sessionRow)
 	for _, report := range tasks {
-		id, _ := strconv.Atoi(report.blocked.Session)
-		row := bySession[id]
+		row := bySession[report.waiter]
 		if row == nil {
-			row = report.blocked.row(id, databases)
+			row = report.blocked.row(report.waiter, databases)
 			row.wait = report.blocked.wait()
-			bySession[id] = row
+			bySession[report.waiter] = row
 		}
 		blocker := sessionBlocker{
-			sessionID: unknownBlocker,
+			sessionID: report.blocker,
 			wait:      report.blocked.wait(),
-		}
-		if id, err := strconv.Atoi(report.blocking.Session); err == nil && id != 0 {
-			blocker.sessionID = id
 		}
 		if !slices.ContainsFunc(row.blockers, func(b sessionBlocker) bool { return b.sessionID == blocker.sessionID }) {
 			row.blockers = append(row.blockers, blocker)
 		}
 	}
 	for _, report := range tasks {
-		id, _ := strconv.Atoi(report.blocking.Session)
+		id := report.blocker
 		if id <= 0 || bySession[id] != nil {
 			continue
 		}
@@ -741,7 +798,7 @@ func (p *reportedProcess) row(id int, databases map[int]string) *sessionRow {
 		transactionID:    p.Transaction,
 		database:         cmp.Or(p.Database, databases[p.DatabaseID]),
 		text: sessionText{
-			sql: p.Query,
+			sql: strmutil.TruncateText(p.Query, maxQueryTextLength),
 		},
 		session: &sessionInfo{
 			userProcess: true,
