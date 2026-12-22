@@ -1,7 +1,7 @@
 version: v1
 context_namespace: ipfs
 
-# Keep the existing chart IDs and priorities.
+# The explicit chart IDs and priorities keep the history and order of charts from earlier releases.
 groups:
   - family: bandwidth
     metrics:

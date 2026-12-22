@@ -28,29 +28,3 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 		recursivePins:        meter.Gauge("recursive_pins"),
 	}
 }
-
-func (m *collectorMetrics) write(stats *ipfsStats) {
-	m.bandwidthIn.ObserveTotal(float64(stats.bandwidth.TotalIn))
-	m.bandwidthOut.ObserveTotal(float64(stats.bandwidth.TotalOut))
-	m.peers.Observe(float64(stats.peers))
-
-	if repo := stats.repo; repo != nil {
-		var used int64
-		if repo.StorageMax > 0 {
-			used = repo.RepoSize * 100 / repo.StorageMax
-		}
-		m.datastoreUsedPercent.Observe(float64(used))
-		m.repoSize.Observe(float64(repo.RepoSize))
-		m.repoObjects.Observe(float64(repo.NumObjects))
-	}
-	if pins := stats.pins; pins != nil {
-		var recursive int
-		for _, pin := range pins.Keys {
-			if pin.Type == "recursive" {
-				recursive++
-			}
-		}
-		m.pinnedObjects.Observe(float64(len(pins.Keys)))
-		m.recursivePins.Observe(float64(recursive))
-	}
-}

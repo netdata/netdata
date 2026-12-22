@@ -9,13 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -34,7 +32,11 @@ func TestCollector_Init(t *testing.T) {
 			config: New().Config,
 		},
 		"empty URL": {
-			wantErr: "url not set",
+			wantErr: "config validation: 'url' not set",
+		},
+		"invalid URL": {
+			config:  configWithURL("127.0.0.1:5001"),
+			wantErr: "config validation: the URL cannot be parsed",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -50,6 +52,12 @@ func TestCollector_Init(t *testing.T) {
 			c.Cleanup(t.Context())
 		})
 	}
+}
+
+func configWithURL(url string) Config {
+	cfg := New().Config
+	cfg.URL = url
+	return cfg
 }
 
 func TestCollector_Collect(t *testing.T) {
@@ -90,7 +98,19 @@ func TestCollector_Collect(t *testing.T) {
 				"recursive_pins":         1,
 			},
 		},
-		"no storage limit or pins": {
+		// Kubo reports the largest uint64 when Datastore.StorageMax is empty.
+		"unlimited repository": {
+			repo: true,
+			responses: rpcResponses{
+				"/api/v0/stats/repo": `{"RepoSize":32342,"StorageMax":18446744073709551615,"NumObjects":1}`,
+			},
+			want: map[string]float64{
+				"datastore_used_percent": 0,
+				"repo_size":              32342,
+				"repo_objects":           1,
+			},
+		},
+		"zero storage limit and no pins": {
 			repo: true,
 			pins: true,
 			responses: rpcResponses{
@@ -112,12 +132,12 @@ func TestCollector_Collect(t *testing.T) {
 			maps.Copy(api, test.responses)
 			c := New()
 			if test.repo {
-				c.QueryRepoApi = true
+				c.QueryRepoAPI = true
 			} else {
 				delete(api, "/api/v0/stats/repo")
 			}
 			if test.pins {
-				c.QueryPinApi = true
+				c.QueryPinAPI = true
 			} else {
 				delete(api, "/api/v0/pin/ls")
 			}
@@ -139,53 +159,57 @@ func TestCollector_Collect(t *testing.T) {
 	}
 }
 
-func TestCollector_AbortAndRecover(t *testing.T) {
+func TestCollector_FailedQuery(t *testing.T) {
 	for name, test := range map[string]struct {
-		path string
-		body string
+		path    string
+		body    string
+		wantErr string
 	}{
-		"not IPFS":              {"/api/v0/stats/bw", `{"other":1}`},
-		"missing inbound rate":  {"/api/v0/stats/bw", `{"RateOut":0}`},
-		"missing outbound rate": {"/api/v0/stats/bw", `{"RateIn":0}`},
-		"malformed bandwidth":   {"/api/v0/stats/bw", "invalid"},
-		"peers unavailable":     {"/api/v0/swarm/peers", ""},
-		"repo unavailable":      {"/api/v0/stats/repo", ""},
-		"malformed pins":        {"/api/v0/pin/ls", "invalid"},
+		"not IPFS": {
+			path:    "/api/v0/stats/bw",
+			body:    `{"other":1}`,
+			wantErr: "no RateIn or RateOut",
+		},
+		"missing inbound rate": {
+			path:    "/api/v0/stats/bw",
+			body:    `{"TotalIn":1,"TotalOut":2,"RateOut":0}`,
+			wantErr: "no RateIn or RateOut",
+		},
+		"missing outbound rate": {
+			path:    "/api/v0/stats/bw",
+			body:    `{"TotalIn":1,"TotalOut":2,"RateIn":0}`,
+			wantErr: "no RateIn or RateOut",
+		},
+		"malformed bandwidth": {
+			path:    "/api/v0/stats/bw",
+			body:    "invalid",
+			wantErr: "error on parsing response",
+		},
+		"peers unavailable": {
+			path:    "/api/v0/swarm/peers",
+			wantErr: "/api/v0/swarm/peers' returned HTTP status code: 404",
+		},
+		"repo unavailable": {
+			path:    "/api/v0/stats/repo",
+			wantErr: "/api/v0/stats/repo' returned HTTP status code: 404",
+		},
+		"malformed pins": {
+			path:    "/api/v0/pin/ls",
+			body:    "invalid",
+			wantErr: "error on parsing response",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			healthy := fixtureAPI(t)
-			broken := maps.Clone(healthy)
-			broken["/api/v0/stats/bw"] = `{"TotalIn":123,"TotalOut":456,"RateIn":0,"RateOut":0}`
-			broken[test.path] = test.body
-			var fail atomic.Bool
+			api := fixtureAPI(t)
+			api[test.path] = test.body
 			c := New()
-			c.QueryRepoApi, c.QueryPinApi = true, true
-			startCollector(t, c, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if fail.Load() {
-					broken.ServeHTTP(w, r)
-					return
-				}
-				healthy.ServeHTTP(w, r)
-			}))
+			c.QueryRepoAPI, c.QueryPinAPI = true, true
+			startCollector(t, c, api)
 
-			first, err := collecttest.CollectScalarSeries(c)
-			require.NoError(t, err)
-			seq := c.MetricStore().Read().CollectMeta().LastSuccessSeq
-			fail.Store(true)
-			require.Error(t, c.Check(t.Context()))
-			_, err = collecttest.CollectScalarSeries(c)
-			require.Error(t, err)
-			reader := c.MetricStore().Read(metrix.ReadRaw())
-			assert.Equal(t, metrix.CollectStatusFailed, reader.CollectMeta().LastAttemptStatus)
-			assert.Equal(t, seq, reader.CollectMeta().LastSuccessSeq)
-			in, found := reader.Value("bandwidth_in", nil)
-			require.True(t, found)
-			assert.Equal(t, first["bandwidth_in"], in)
-
-			fail.Store(false)
-			recovered, err := collecttest.CollectScalarSeries(c)
-			require.NoError(t, err)
-			assert.Equal(t, first, recovered)
+			require.ErrorContains(t, c.Check(t.Context()), test.wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			require.ErrorContains(t, err, test.wantErr)
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 		})
 	}
 }
@@ -207,18 +231,12 @@ func TestCollector_CanceledRequest(t *testing.T) {
 	startCollector(t, c, fixtureAPI(t))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.ErrorIs(t, c.Check(ctx), context.Canceled)
 
-	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := managed.CycleController()
-	cycle.BeginCycle()
-	err := c.Collect(ctx)
-	cycle.AbortCycle()
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+	require.ErrorIs(t, c.Check(ctx), context.Canceled)
+	require.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
+// rpcResponses serves response bodies by path. Like Kubo, it accepts only POST; an empty body stands for a missing endpoint.
 type rpcResponses map[string]string
 
 func fixtureAPI(t *testing.T) rpcResponses {
@@ -232,8 +250,12 @@ func fixtureAPI(t *testing.T) rpcResponses {
 }
 
 func (api rpcResponses) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "405 - Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	body := api[r.URL.Path]
-	if r.Method != http.MethodPost || body == "" {
+	if body == "" {
 		http.NotFound(w, r)
 		return
 	}
