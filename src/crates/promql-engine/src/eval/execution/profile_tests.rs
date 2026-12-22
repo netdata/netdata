@@ -702,3 +702,107 @@ fn an_empty_label_name_fails_where_a_row_loses_its_name() {
         ),
     ]);
 }
+
+#[test]
+fn the_error_of_the_operand_that_runs_first_is_the_answer() {
+    check(&[
+        (
+            "topk(scalar(m), m + on(a) m)",
+            INSTANT,
+            true,
+            &[
+                r#"error: found duplicate series for the match group {a="x"} on the right hand-side of the operation: [{__name__="m", __type__="counter", a="x"}, {__name__="m", __type__="gauge", a="x"}];many-to-many matching not allowed: matching labels must be unique on one side"#,
+            ],
+            None,
+        ),
+        (
+            "n + topk(scalar(m), m * on(a) m)",
+            INSTANT,
+            false,
+            &[
+                r#"error: found duplicate series for the match group {a="x"} on the right hand-side of the operation: [{__name__="m", __type__="counter", a="x"}, {__name__="m", __type__="gauge", a="x"}];many-to-many matching not allowed: matching labels must be unique on one side"#,
+            ],
+            None,
+        ),
+        (
+            r#"sum_over_time({__name__=~"m|n"}[1s]) + on(a) last_over_time(m[1s] anchored)"#,
+            INSTANT,
+            false,
+            &["error: vector cannot contain metrics with the same labelset"],
+            None,
+        ),
+        (
+            "(m + on(a) m) + on(a) last_over_time(m[1s] anchored)",
+            INSTANT,
+            true,
+            &[
+                r#"error: found duplicate series for the match group {a="x"} on the right hand-side of the operation: [{__name__="m", __type__="counter", a="x"}, {__name__="m", __type__="gauge", a="x"}];many-to-many matching not allowed: matching labels must be unique on one side"#,
+            ],
+            None,
+        ),
+        (
+            "(m + on(a) m) + on(a) last_over_time(m[1s] anchored)",
+            RANGE,
+            true,
+            &[
+                r#"error: found duplicate series for the match group {a="x"} on the right hand-side of the operation: [{__name__="m", __type__="counter", a="x"}, {__name__="m", __type__="gauge", a="x"}];many-to-many matching not allowed: matching labels must be unique on one side"#,
+            ],
+            None,
+        ),
+        (
+            "last_over_time(m[1s] anchored) + on(a) (m + on(a) m)",
+            INSTANT,
+            true,
+            &[
+                "error: anchored modifier can only be used with: changes, delta, increase, rate, resets - not with last_over_time",
+            ],
+            None,
+        ),
+        (
+            "n + on(a) (last_over_time(m[1s] anchored) + on(a) topk(scalar(m), m))",
+            INSTANT,
+            true,
+            &[
+                "error: anchored modifier can only be used with: changes, delta, increase, rate, resets - not with last_over_time",
+            ],
+            None,
+        ),
+        (
+            r#"sum_over_time(({__name__=~"m|n"} * 1)[1s:1s]) + on(a) topk(scalar(m), m)"#,
+            INSTANT,
+            false,
+            &["error: vector cannot contain metrics with the same labelset"],
+            None,
+        ),
+        (
+            r#"limit_ratio(NaN, sum_over_time({__name__=~"m|n"}[1s]))"#,
+            INSTANT,
+            false,
+            &["error: vector cannot contain metrics with the same labelset"],
+            None,
+        ),
+        (
+            r#"sum_over_time({__name__=~"m|n"}[1s]) + on() topk(scalar(m + on() m), n)"#,
+            INSTANT,
+            false,
+            &["error: vector cannot contain metrics with the same labelset"],
+            None,
+        ),
+        (
+            r#"topk(scalar(sum_over_time({__name__=~"m|n"}[1s])), m + on(a) m)"#,
+            INSTANT,
+            false,
+            &["error: vector cannot contain metrics with the same labelset"],
+            None,
+        ),
+        (
+            "topk(scalar(n + on() sum by(__type__)(m)), n)",
+            INSTANT,
+            true,
+            &[
+                r#"error: found duplicate series for the match group {} on the right hand-side of the operation: [{__type__="counter"}, {__type__="gauge"}];many-to-many matching not allowed: matching labels must be unique on one side"#,
+            ],
+            None,
+        ),
+    ]);
+}

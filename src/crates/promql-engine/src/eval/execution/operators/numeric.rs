@@ -203,6 +203,12 @@ impl FoldRun<'_> {
         if !self.plan.dynamic_smoothing() || !deferrable(&error) {
             return Err(error);
         }
+        self.keep_range_error(ordinal, tick, error);
+        Ok(())
+    }
+
+    /// Keeps the first error in Go's order, series before ticks, for `finish_node`.
+    pub(super) fn keep_range_error(&mut self, ordinal: usize, tick: i64, error: ExecutionError) {
         if self
             .range_failure
             .as_ref()
@@ -217,7 +223,6 @@ impl FoldRun<'_> {
                 &AllocationContext::new(self.account, MemoryKind::Workspace),
             ));
         }
-        Ok(())
     }
 }
 

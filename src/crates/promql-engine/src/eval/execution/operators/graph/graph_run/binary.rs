@@ -192,6 +192,10 @@ impl BinaryState {
         self.fixed_complete && self.complete
     }
 
+    pub(super) fn keeps_failure(&self) -> bool {
+        self.matching_error.is_some()
+    }
+
     pub(crate) fn finish<Q: QueryProvider>(
         &mut self,
         runs: &Runs<'_, '_, Q>,

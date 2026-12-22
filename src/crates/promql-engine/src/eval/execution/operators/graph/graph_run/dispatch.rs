@@ -85,7 +85,8 @@ where
         frame: EvaluationFrame,
         row: &mut Row,
     ) -> Result<Produced, ExecutionError> {
-        Graph::evaluate_operator(
+        let node = frame.node;
+        let produced = Graph::evaluate_operator(
             runs,
             self.nodes,
             &mut self.states,
@@ -104,7 +105,8 @@ where
             frame.input,
             &mut self.run,
             row,
-        )
+        )?;
+        Ok(self.settle(node, produced))
     }
 
     fn complete_tick(&mut self, time: i64, produced: Produced) -> Result<Produced, ExecutionError> {
@@ -292,7 +294,11 @@ where
                         let blocked = arguments
                             .as_ref()
                             .is_some_and(|args| args.blocked_before_input());
-                        let finish = Self::enter(input, ctx, arguments, chain + 1 < initial.len())?;
+                        let finish = {
+                            let nested = chain + 1 < initial.len();
+                            let follows = runs.iter().any(Option::is_some);
+                            Self::enter(input, ctx, arguments, nested, follows)?
+                        };
                         if let Some(id) = first.filter(|_| !blocked) {
                             bindings.push(finish);
                             stack.push(frame(TickAction::BindOpen));
@@ -472,7 +478,10 @@ where
                 // still advance on the request clock and can supply the first error.
                 while args.next_active(&mut index, at).is_some() {
                     args.tick(index - 1);
-                    if let arguments::ScalarRead::Child(id, time) = args.read(index - 1, at) {
+                    // On one step the failed argument completed this tick when its owner opened.
+                    if let arguments::ScalarRead::Child(id, time) = args.read(index - 1, at)
+                        && children[id].as_ref().and_then(|child| child.complete) != Some(time)
+                    {
                         stack.push(frame(TickAction::BlockedArguments {
                             index,
                             previous: Some((id, time)),
@@ -700,14 +709,15 @@ where
                     unreachable!("binary operand")
                 };
                 if let Some(left) = left {
-                    *returned = Some(state.evaluate(
+                    let produced = state.evaluate(
                         children,
                         owner.nodes[node].ast,
                         at,
                         &mut owner.run,
                         left,
                         value,
-                    ));
+                    )?;
+                    *returned = Some(Ok(owner.settle(node, produced)));
                 } else {
                     let child = state.right;
                     stack.push(frame(TickAction::Binary {
@@ -755,7 +765,13 @@ where
                         .progress
                         .add(child.logical_units(operands, child.run.plan.last));
                 }
-                *returned = Some(Ok(if state.blocked {
+                // The function above a subquery runs after every step of it.
+                let failed = owner.single_step
+                    && children[..=id]
+                        .iter()
+                        .flatten()
+                        .any(|run| (0..run.nodes.len()).any(|node| run.keeps_failure(node)));
+                *returned = Some(Ok(if state.blocked || failed {
                     Produced::Blocked
                 } else {
                     Produced::Vector(node)

@@ -111,6 +111,11 @@ of the repository.
   and `test_exact_boolean_values` (`test_compare.py`).
 - **Reason.** One bit of difference can flip a threshold, a selected series or a ranking. Numerical closeness never
   excuses a different boolean, series or error.
+- **Which error.** When several parts of a query fail, the answer is the error that Prometheus meets first: it
+  evaluates an operand completely before the next one, and before the operator above. An operator that completes a
+  range keeps its error for `finish_node`. On one step, such an operator blocks what runs after it, so its error is the
+  first (`GraphRun::settle`, `operators/graph/graph_run/mod.rs`). Class `N8` has what still differs. Pinned by
+  `the_error_of_the_operand_that_runs_first_is_the_answer` and the `output_label` cases `first-error:*`.
 - **Known differences.** `known_differences.json` records, for each case list, the ids of the cases that still
   differ, by class: engine differences that wait for a fix, storage-fault cases that the harness cannot key to the
   engine's calls, and cases where Prometheus's own answer varies. The harness fails on a new difference, on a

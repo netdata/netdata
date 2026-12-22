@@ -164,3 +164,26 @@ def empty_name_cases():
         "sum_over_time(({})[2s:1s])", "rate(({})[2s:1s])", "deriv(({})[1s:1s])", "count(rate(({})[1s:1s]))",
         "quantile_over_time(0.5, ({})[2s:1s])", "histogram_count(({}) or n)", "absent(abs({}))",
     )])
+
+
+def first_error_cases():
+    """Two operands that fail: the error of the operand that Prometheus evaluates first is the answer."""
+    twice = "sum_over_time({__name__=~\"m|n\"}[1s])"
+    many = "(m + on(a) m)"
+    names = "last_over_time(({__name__=~\"m|n\"} + 1)[2s:1s])"
+    nan = "topk(scalar(nosuch), {})"
+    # An error that names rows of `names` as the right operand varies: they come in the order of a Go map.
+    calls = [f"{left} + on(a) {right}" for left in (twice, many, names) for right in (twice, many)]
+    calls += [f"{many} + on(a) {names}"]
+    calls += [nan.format(operand) for operand in (twice, many, names)]
+    calls += [f"{left} + {nan.format('m')}" for left in (twice, many, names)]
+    calls += [f"limit_ratio(NaN, {operand})" for operand in (twice, many, names)]
+    calls += [f"{left} + on(a) last_over_time(m[1s] anchored)" for left in (twice, many, names)]
+    calls += [f"last_over_time(m[1s] smoothed) + on(a) {right}" for right in (twice, many, names)]
+    calls += [f"quantile(scalar(m), {operand})" for operand in (many, f"abs({many})")]
+    calls += [f"{left} + on() topk(scalar({operand}), n)"
+              for left, operand in ((twice, many), (many, twice), (names, many))]
+    # A parameter runs before the operand of its aggregation. A range query can differ there: class N8.
+    parameters = [f"topk(scalar({operand}), {many})" for operand in (twice, names, "n + on() sum by(__type__)(m)")]
+    return _typed_cases("first-error", calls) + [
+        case for case in _typed_cases("first-error-parameter", parameters) if case["request"]["mode"] == "instant"]

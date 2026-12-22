@@ -244,6 +244,7 @@ struct Context<'r, 'q, Q: QueryProvider> {
     scope: EvaluationScope<'r>,
     control: &'r Control,
     account: &'r QueryAccounting,
+    single_step: bool,
 }
 
 type Inputs<'r, 'q> = [Option<Initial<'r, 'q>>];
@@ -278,6 +279,7 @@ where
     group_marks: Option<AccountedBox<AccountedVec<GroupMarkSlot>>>,
     bound: AccountedVec<usize>,
     skip: bool,
+    single_step: bool,
     complete: Option<i64>,
     has_binary: bool,
     has_info: bool,
@@ -310,6 +312,9 @@ where
             scope,
             control,
             account,
+            single_step: chains
+                .last()
+                .is_some_and(|root| root.root_plan.first == root.root_plan.last),
         };
         if let [graph] = chains {
             let input = Initial {
@@ -317,7 +322,7 @@ where
                 resource: &mut resources[0],
                 table: &mut tables[0],
             };
-            let mut runtime = Self::enter(input, &ctx, None, false)?(&mut [])?;
+            let mut runtime = Self::enter(input, &ctx, None, false, false)?(&mut [])?;
             return runtime.drive(&ctx, &mut [], &mut [], &[], completed_body, sink);
         }
         let root = chains.len() - 1;
@@ -357,6 +362,7 @@ where
         ctx: &Context<'r, 'q, Q>,
         arguments: Option<AccountedBox<Arguments>>,
         nested: bool,
+        follows: bool,
     ) -> Result<
         impl FnOnce(&mut Runs<'r, 'q, Q>) -> Result<Self, ExecutionError> + use<'r, 'q, Q>,
         ExecutionError,
@@ -372,6 +378,7 @@ where
             scope,
             control,
             account,
+            single_step,
             ..
         } = *ctx;
         let blocked_before_input = arguments
@@ -408,17 +415,7 @@ where
             progress.keep_private();
         }
         let generic_raw = matches!(plan.matrix_call, MatrixCall::Generic(_)) && storage.is_some();
-        if !blocked_before_input && plan.matrix_call == MatrixCall::RejectedModifier {
-            let error = crate::plan::rules::matrix_modifier_error(
-                &compiled.expression,
-                scope.prepared,
-                plan.fold,
-                control,
-                account,
-            )?
-            .expect("bound matrix modifier");
-            return Err(error.evaluation_error(control, account).into());
-        }
+        let rejected = !blocked_before_input && plan.matrix_call == MatrixCall::RejectedModifier;
         if !blocked_before_input && generic_raw && plan.map_grid.start_ms != plan.map_grid.end_ms {
             let text = crate::model::label_sets::formatted(
                 format_args!("cannot do range evaluation of matrix selector"),
@@ -429,6 +426,18 @@ where
         }
         let expansion = if blocked_before_input {
             Ok(())
+        } else if rejected {
+            // Go raises this error when it reaches the call, after the operands before it.
+            Err(crate::plan::rules::matrix_modifier_error(
+                &compiled.expression,
+                scope.prepared,
+                plan.fold,
+                control,
+                account,
+            )?
+            .expect("bound matrix modifier")
+            .evaluation_error(control, account)
+            .into())
         } else {
             Graph::expand_input(
                 storage,
@@ -442,7 +451,14 @@ where
             )
         };
         let expansion_failure = match expansion {
-            Err(error) if plan.dynamic_smoothing() && numeric::deferrable(&error) => Some(error),
+            // An operand before a rejected call can still fail. The call's own scalar operands have
+            // finished, and without another operand no source needs to open.
+            Err(error)
+                if (rejected && follows && arguments.is_none())
+                    || (!rejected && plan.dynamic_smoothing() && numeric::deferrable(&error)) =>
+            {
+                Some(error)
+            }
             other => {
                 other?;
                 None
@@ -565,7 +581,7 @@ where
             range_failure: None,
         };
         if let Some(error) = expansion_failure {
-            run.range_error(0, i64::MIN, error)?;
+            run.keep_range_error(0, i64::MIN, error);
         }
         if let Some(selection) = selection_labels.as_mut()
             && run.range_failure.is_none()
@@ -1121,6 +1137,7 @@ where
                 evaluation_stack: AccountedVec::new(account, MemoryKind::Workspace),
                 bound,
                 skip,
+                single_step: single_step && plan.first == plan.last,
                 complete: None,
                 has_binary,
                 has_info,
@@ -1410,6 +1427,38 @@ where
             }
         }
         Ok(())
+    }
+
+    /// Go meets the errors of one step in the order of its operands. There an operator that keeps an
+    /// error for `finish_node` blocks what runs after it, which could fail first otherwise.
+    fn settle(&self, node: usize, produced: Produced) -> Produced {
+        if self.single_step && self.keeps_failure(node) {
+            Produced::Blocked
+        } else {
+            produced
+        }
+    }
+
+    /// Whether `node` found an error that it raises in `finish_node`.
+    fn keeps_failure(&self, node: usize) -> bool {
+        match &self.states[node] {
+            RuntimeState::Window(state) => {
+                state.duplicate
+                    || state
+                        .label_checks
+                        .as_ref()
+                        .is_some_and(group::LabelChecks::failed)
+            }
+            RuntimeState::ComputedWindow(state) => state.duplicate,
+            RuntimeState::Binary(state) => state.keeps_failure(),
+            RuntimeState::Histogram(state) => state.duplicate,
+            RuntimeState::Map(state) => {
+                state.duplicate
+                    || state.encoding_failed
+                    || state.invariant_error(MatrixConsumer::Invariant)
+            }
+            _ => false,
+        }
     }
 
     fn finish_marks(&mut self, runs: &Runs<'r, 'q, Q>) -> Result<(), ExecutionError> {
