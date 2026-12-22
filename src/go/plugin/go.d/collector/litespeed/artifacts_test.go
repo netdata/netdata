@@ -27,7 +27,5 @@ func TestArtifacts(t *testing.T) {
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	// The form offers the directory of the stock job. The constructor keeps its original /opt/litespeed for file jobs
-	// that omit reports_dir.
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["litespeed"], New().Config, "reports_dir")
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["litespeed"], New().Config)
 }

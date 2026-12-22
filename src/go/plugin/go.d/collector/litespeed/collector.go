@@ -34,7 +34,7 @@ func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
-			ReportsDir: "/opt/litespeed",
+			ReportsDir: "/tmp/lshttpd/",
 		},
 		store:  store,
 		totals: newTotalsGauge(store),

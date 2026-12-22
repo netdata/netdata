@@ -70,8 +70,6 @@ modules:
               group: Target
               detailed_description: |
                 The files in `/tmp/lshttpd/` are usually links to the directory where the server keeps the reports, such as `/dev/shm/lsws/status` for LiteSpeed Web Server or `/dev/shm/ols/status` for OpenLiteSpeed. If Netdata runs in a container, mount that directory into the container and set `reports_dir` to the path where you mounted it.
-
-                Always set this option in `go.d/litespeed.conf`: a job there without it reads `/opt/litespeed`, not `/tmp/lshttpd/`.
             - name: update_every
               description: Data collection interval, in seconds.
               default_value: 10
