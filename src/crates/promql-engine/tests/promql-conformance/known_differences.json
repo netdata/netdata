@@ -11,7 +11,7 @@
    "query": "^quantile_over_time\\(scalar\\(|__type__"
   },
   "N5": {
-   "description": "Two or more parts of one query raise the same annotation text, at different positions. Prometheus and the engine both keep one annotation for each text: the one added last. Prometheus evaluates each operand over the whole range before the next, and an aggregation after its expression, so it names the part that is last in this order. The engine evaluates all parts step by step, so it names the last part that raises the text at the latest step. The positions can differ only where a part has several steps (a range query or a subquery). The rest of the answer is equal.",
+   "description": "Two or more parts of one query raise the same annotation text, at different positions. Prometheus and the engine both keep one annotation for each text: the one added last. Prometheus evaluates each operand over the whole range before the next, and an aggregation after its expression, so it names the part that is last in this order. The engine evaluates all parts step by step, so it names the last part that raises the text at the latest step. The positions differ where a part has several steps (a range query or a subquery), and also in an instant query below or and unless, for example v </ (v or (1 </ v)). The rest of the answer is equal.",
    "example": "sum by(id)(m) and sum by(id)(m @ end()) as a range query, where m mixes floats and histograms",
    "difference": "^place of the (warnings|infos): "
   },
