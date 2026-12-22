@@ -5,12 +5,9 @@ package puppet
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -33,83 +30,58 @@ func init() {
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			HTTPConfig: web.HTTPConfig{
-				RequestConfig: web.RequestConfig{
-					URL: "https://127.0.0.1:8140",
-				},
-				ClientConfig: web.ClientConfig{
-					Timeout: confopt.Duration(time.Second),
-				},
-			},
-		},
+		Config:  defaultConfig(),
 		store:   store,
-		metrics: newCollectorMetrics(store),
+		metrics: newMetrics(store),
 	}
-}
-
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	web.HTTPConfig     `       yaml:",inline"                       json:""`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store      metrix.CollectorStore
-	metrics    collectorMetrics
+	store   metrix.CollectorStore
+	metrics metrics
+
 	httpClient *http.Client
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
-
-func (c *Collector) MetricStore() metrix.CollectorStore {
-	return c.store
-}
-
-func (c *Collector) ChartTemplateYAML() string {
-	return chartTemplateYAML
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if c.URL == "" {
-		return errors.New("url not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 
-	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
+	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("create http client: %v", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
-	c.httpClient = client
-
-	c.Debugf("using URL %s", c.RedactedURL())
-	c.Debugf("using timeout: %s", c.Timeout)
+	c.httpClient = httpClient
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.queryJVMMetrics(ctx)
+	_, err := c.fetchJVMMetrics(ctx)
 	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	jvm, err := c.queryJVMMetrics(ctx)
+	jvm, err := c.fetchJVMMetrics(ctx)
 	if err != nil {
 		return err
 	}
-
-	c.metrics.observe(jvm)
+	c.metrics.write(jvm)
 	return nil
 }
 
-func (c *Collector) Cleanup(ctx context.Context) {
+func (c *Collector) Cleanup(context.Context) {
 	if c.httpClient != nil {
 		c.httpClient.CloseIdleConnections()
 	}
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
