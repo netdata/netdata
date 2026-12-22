@@ -391,7 +391,8 @@ static void test_packets(int fd, int writable, JVM_OWNER owner) {
     CHECK(jvm_cache_scan(c, inventory(1, 1, 1), &owner, NULL));
     JVM_REPLY r = begin(c, owner, 1, 2), reply;
     JVM_JOB job;
-    CHECK(jvm_receive_job(pair[1], &job, &received) == JVM_IO_AGAIN && received == -1);
+    size_t size;
+    CHECK(jvm_receive_job(pair[1], &job, &received, &size) == JVM_IO_AGAIN && received == -1);
     CHECK(jvm_send_job(pair[0], &r.job, writable) == JVM_IO_INVALID);
     CHECK(jvm_send_job(pair[0], &r.job, pair[0]) == JVM_IO_INVALID);
     job = r.job;
@@ -405,18 +406,18 @@ static void test_packets(int fd, int writable, JVM_OWNER owner) {
         if (rights == 1)
             continue;
         inject(pair[0], frame, request, fd, rights);
-        CHECK(jvm_receive_job(pair[1], &job, &received) == JVM_IO_INVALID && received == -1);
+        CHECK(jvm_receive_job(pair[1], &job, &received, &size) == JVM_IO_INVALID && received == -1);
         CHECK(descriptor_count() == before);
     }
     inject(pair[0], frame, request, writable, 1);
-    CHECK(jvm_receive_job(pair[1], &job, &received) == JVM_IO_INVALID && received == -1);
+    CHECK(jvm_receive_job(pair[1], &job, &received, &size) == JVM_IO_INVALID && received == -1);
     inject(pair[0], frame, request - 1, fd, 1);
-    CHECK(jvm_receive_job(pair[1], &job, &received) == JVM_IO_INVALID && received == -1);
+    CHECK(jvm_receive_job(pair[1], &job, &received, &size) == JVM_IO_INVALID && received == -1);
     frame[1]++;
     inject(pair[0], frame, request, fd, 1);
-    CHECK(jvm_receive_job(pair[1], &job, &received) == JVM_IO_INCOMPATIBLE && received == -1);
+    CHECK(jvm_receive_job(pair[1], &job, &received, &size) == JVM_IO_INCOMPATIBLE && received == -1);
     inject(pair[0], frame, 0, fd, 1);
-    CHECK(jvm_receive_job(pair[1], &job, &received) == JVM_IO_LOST && received == -1);
+    CHECK(jvm_receive_job(pair[1], &job, &received, &size) == JVM_IO_LOST && received == -1);
     CHECK(descriptor_count() == before);
 
     CHECK(jvm_send_reply(pair[1], &r) == JVM_IO_OK);
@@ -468,7 +469,8 @@ static void decode_one(int socket) {
     int fd;
     JVM_REPLY reply = {0};
     wait_input(socket);
-    CHECK(jvm_receive_job(socket, &reply.job, &fd) == JVM_IO_OK);
+    size_t size;
+    CHECK(jvm_receive_job(socket, &reply.job, &fd, &size) == JVM_IO_OK && size == FIXTURE_BYTES);
     CHECK((fcntl(fd, F_GETFD) & FD_CLOEXEC) && (fcntl(fd, F_GETFL) & O_ACCMODE) == O_RDONLY);
     uint8_t bytes[JVM_PERFDATA_MAX_BYTES];
     JVM_PERFDATA_HEADER check;
@@ -533,7 +535,14 @@ static void test_channel(void) {
     CHECK(close(pathfd) == 0);
     CHECK(ftruncate(writable, JVM_PERFDATA_MAX_BYTES + 1) == 0);
     CHECK(jvm_send_job(pair[0], &job, fd) == JVM_IO_INVALID);
-    CHECK(ftruncate(writable, FIXTURE_BYTES) == 0 && unlink(name) == 0);
+    CHECK(ftruncate(writable, FIXTURE_BYTES) == 0);
+    CHECK(jvm_send_job(pair[0], &job, fd) == JVM_IO_OK);
+    CHECK(unlink(name) == 0);
+    int received;
+    size_t size;
+    JVM_JOB changed;
+    CHECK(jvm_receive_job(pair[1], &changed, &received, &size) == JVM_IO_SOURCE_CHANGED);
+    CHECK(received == -1 && jvm_job_equal(&changed, &job));
     CHECK(jvm_send_job(pair[0], &job, fd) == JVM_IO_INVALID);
     CHECK(close(pair[0]) == 0 && close(pair[1]) == 0 && close(fd) == 0 && close(writable) == 0);
     CHECK(descriptor_count() == before);

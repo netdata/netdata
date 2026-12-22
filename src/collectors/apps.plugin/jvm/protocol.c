@@ -105,23 +105,25 @@ bool jvm_channel_open(int pair[2]) {
     return socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair) == 0;
 }
 
-size_t jvm_source_size(int fd, JVM_OWNER owner) {
+static JVM_IO source_size(int fd, JVM_OWNER owner, size_t *size) {
     struct stat st;
     int flags = fcntl(fd, F_GETFL);
     if (flags < 0 || (flags & (O_ACCMODE | O_PATH)) != O_RDONLY)
-        return 0;
+        return JVM_IO_INVALID;
 #if defined(NETDATA_JVM_READER) && defined(SYS_fstat) && defined(__LP64__)
     // The sandbox allows descriptor-only metadata checks. libc may use a path-based syscall.
     if (syscall(SYS_fstat, fd, &st))
-        return 0;
+        return JVM_IO_INVALID;
 #else
     if (fstat(fd, &st))
-        return 0;
+        return JVM_IO_INVALID;
 #endif
-    if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_uid != owner.uid ||
-        st.st_size < JVM_PERFDATA_HEADER_BYTES || st.st_size > JVM_PERFDATA_MAX_BYTES)
-        return 0;
-    return (size_t)st.st_size;
+    if (!S_ISREG(st.st_mode) || st.st_uid != owner.uid)
+        return JVM_IO_INVALID;
+    if (st.st_nlink != 1 || st.st_size < JVM_PERFDATA_HEADER_BYTES || st.st_size > JVM_PERFDATA_MAX_BYTES)
+        return JVM_IO_SOURCE_CHANGED;
+    *size = (size_t)st.st_size;
+    return JVM_IO_OK;
 }
 
 JVM_IO jvm_io_error(int error) {
@@ -191,22 +193,23 @@ static JVM_IO check_header(const HEADER *header, uint64_t kind) {
 }
 
 JVM_IO jvm_send_job(int socket, const JVM_JOB *job, int fd) {
-    if (!job_valid(job) || !jvm_source_size(fd, job->owner))
+    size_t size;
+    if (!job_valid(job) || source_size(fd, job->owner, &size) != JVM_IO_OK)
         return JVM_IO_INVALID;
     HEADER frame = {REQUEST, VERSION, *job};
     return send_frame(socket, &frame, sizeof(frame), fd);
 }
 
-JVM_IO jvm_receive_job(int socket, JVM_JOB *job, int *fd) {
+JVM_IO jvm_receive_job(int socket, JVM_JOB *job, int *fd, size_t *size) {
     HEADER frame;
     JVM_IO result = receive_frame(socket, &frame, sizeof(frame), fd);
     if (result == JVM_IO_OK)
         result = check_header(&frame, REQUEST);
-    if (result == JVM_IO_OK && !jvm_source_size(*fd, frame.job.owner))
-        result = JVM_IO_INVALID;
-    if (result == JVM_IO_OK)
+    if (result == JVM_IO_OK) {
         *job = frame.job;
-    else if (*fd >= 0) {
+        result = source_size(*fd, job->owner, size);
+    }
+    if (result != JVM_IO_OK && *fd >= 0) {
         close(*fd);
         *fd = -1;
     }

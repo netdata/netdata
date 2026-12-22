@@ -46,15 +46,16 @@ typedef enum {
     JVM_IO_ERROR,
     JVM_IO_INCOMPATIBLE,
     JVM_IO_INVALID,
+    JVM_IO_SOURCE_CHANGED, // Valid request, but the file changed during descriptor transfer.
 } JVM_IO;
 
 JVM_IO jvm_io_error(int error);
 
 // Private Linux socket pair. Send borrows the descriptor. Only a successful receive transfers ownership.
 // The broker must independently verify process and file association before dispatch and after acquisition.
-size_t jvm_source_size(int fd, JVM_OWNER owner);
 bool jvm_channel_open(int pair[2]);
 JVM_IO jvm_send_job(int socket, const JVM_JOB *job, int fd);
-JVM_IO jvm_receive_job(int socket, JVM_JOB *job, int *fd);
+// SOURCE_CHANGED returns the job for an error reply. Only OK returns a descriptor and size.
+JVM_IO jvm_receive_job(int socket, JVM_JOB *job, int *fd, size_t *size);
 JVM_IO jvm_send_reply(int socket, const JVM_REPLY *reply);
 JVM_IO jvm_receive_reply(int socket, const JVM_JOB *expected, JVM_REPLY *reply);

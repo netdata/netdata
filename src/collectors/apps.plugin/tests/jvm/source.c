@@ -8,6 +8,7 @@
 #include "perfdata_fixture.h"
 
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -205,6 +206,8 @@ typedef struct {
     _Atomic pid_t stopped;
     _Atomic unsigned attempts;
     _Atomic unsigned reaped;
+    bool watch_queue;
+    _Atomic bool queued;
 } REAP_CONTROL;
 
 static REAP_CONTROL *control;
@@ -238,6 +241,11 @@ static char path[128], alt[128];
 
 JVM_IO __real_jvm_send_job(int socket, const JVM_JOB *job, int fd);
 JVM_IO __wrap_jvm_send_job(int socket, const JVM_JOB *job, int fd) {
+    if (control && control->watch_queue) {
+        JVM_IO result = __real_jvm_send_job(socket, job, fd);
+        control->queued = result == JVM_IO_OK;
+        return result;
+    }
     if (control && control->fault != JVM_BAD_RESULT && atomic_fetch_add(&control->attempts, 1) == 0) {
         if (control->fault == JVM_WORKER_EXIT)
             _exit(17);
@@ -363,6 +371,69 @@ static void test_delayed_reap(JVM_OWNER owner) {
     control = NULL;
 }
 
+static void receive_packet(int fd, void *data, size_t size) {
+    struct pollfd input = {.fd = fd, .events = POLLIN};
+    CHECK(poll(&input, 1, 2500) == 1 && recv(fd, data, size, MSG_TRUNC) == (ssize_t)size);
+}
+
+// Pause the real decoder in its idle wait. Queue a descriptor before invalidating its source.
+static void test_reader_resume(JVM_OWNER owner, int file) {
+    char executable[PATH_MAX];
+    ssize_t length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
+    CHECK(length > 0 && (size_t)length < sizeof(executable) - 1);
+    executable[length] = 0;
+    char *name = strrchr(executable, '/');
+    CHECK(name && strlen(name) >= strlen("/apps-jvm-reader"));
+    memcpy(name, "/apps-jvm-reader", sizeof("/apps-jvm-reader"));
+
+    control = mmap(NULL, sizeof(*control), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    CHECK(control != MAP_FAILED);
+    control->watch_queue = true;
+    JVM_PAIR pair = {.control = -1};
+    CHECK(jvm_pair_start(&pair, executable));
+    uint64_t hello;
+    receive_packet(pair.control, &hello, sizeof(hello));
+    CHECK(hello == JVM_READER_HELLO);
+
+    JVM_JOB job = {.owner = owner, .producer = 1, .reader = 1, .scan = 1};
+    for (unsigned i = 1; i <= 3; i++) {
+        if (i < 3) {
+            poll(NULL, 0, 20);
+            CHECK(!kill(pair.decoder, SIGSTOP));
+            int status;
+            CHECK(waitpid(pair.decoder, &status, WUNTRACED) == pair.decoder && WIFSTOPPED(status));
+        }
+        control->queued = false;
+        job.request = i;
+        CHECK(jvm_time_now(&job.started));
+        CHECK(send(pair.control, &job, sizeof(job), MSG_NOSIGNAL) == sizeof(job));
+        if (i < 3) {
+            for (unsigned n = 0; n < WAIT_POLLS && !control->queued; n++)
+                poll(NULL, 0, POLL_MS);
+            CHECK(control->queued);
+            if (i == 2)
+                CHECK(!ftruncate(file, 0));
+            CHECK(!kill(pair.decoder, SIGCONT));
+        }
+        JVM_COMPLETION result;
+        receive_packet(pair.control, &result, sizeof(result));
+        if (i == 2) {
+            CHECK(result.result == JVM_AMBIGUOUS);
+            CHECK(!ftruncate(file, SIZE) && lseek(file, 0, SEEK_SET) == 0 && write_perfdata_fixture(file));
+        }
+        else {
+            CHECK(result.result == JVM_ACCEPTED);
+            CHECK(result.reply.data.live_threads.value == FIXTURE_LIVE_THREADS);
+        }
+    }
+    jvm_pair_stop(&pair);
+    for (unsigned n = 0; n < WAIT_POLLS && !jvm_pair_reaped(&pair); n++)
+        poll(NULL, 0, POLL_MS);
+    CHECK(!pair.broker && !pair.decoder);
+    CHECK(!munmap(control, sizeof(*control)));
+    control = NULL;
+}
+
 static void test_worker_lifecycle(JVM_OWNER owner) {
     test_supervision(owner);
     test_overlapping_scan(owner);
@@ -415,6 +486,7 @@ int main(void) {
     CHECK(!ftruncate(fd, SIZE + 4096));
     CHECK(jvm_source_open(owner, &second) == JVM_AMBIGUOUS);
     CHECK(!ftruncate(fd, SIZE));
+    test_reader_resume(owner, fd);
     test_worker_lifecycle(owner);
 
     CHECK(!rename(path, alt) && !mkfifo(path, 0600));

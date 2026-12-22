@@ -39,7 +39,7 @@ static bool sandbox(void) {
         PERMIT(recvmsg), PERMIT(sendmsg), PERMIT(close), PERMIT(pread64),
         PERMIT(clock_gettime), PERMIT(ppoll), PERMIT(exit_group), PERMIT(exit), PERMIT(rt_sigreturn),
 #ifdef SYS_poll
-        PERMIT(poll),
+        PERMIT(poll), PERMIT(restart_syscall), // Linux resumes an interrupted poll after SIGCONT.
 #endif
 #ifdef SYS_fstat
         PERMIT(fstat),
@@ -80,19 +80,22 @@ static bool isolated(void) {
 static bool decode_one(void) {
     int fd;
     JVM_REPLY reply = {0};
-    if (jvm_receive_job(CHANNEL, &reply.job, &fd) != JVM_IO_OK)
+    size_t size;
+    JVM_IO result = jvm_receive_job(CHANNEL, &reply.job, &fd, &size);
+    if (result != JVM_IO_OK && result != JVM_IO_SOURCE_CHANGED)
+        return false;
+    if (!jvm_time_now(&reply.observed))
         return false;
 
-    uint8_t bytes[JVM_PERFDATA_MAX_BYTES];
-    JVM_PERFDATA_HEADER check;
-    size_t size = jvm_source_size(fd, reply.job.owner);
-    bool ok = size && jvm_time_now(&reply.observed) &&
-              pread(fd, bytes, size, 0) == (ssize_t)size &&
-              pread(fd, &check, sizeof(check), 0) == sizeof(check);
-    close(fd);
-    if (!ok)
-        return false;
-    reply.status = jvm_perfdata_decode(bytes, size, &check, &reply.data);
+    reply.status = JVM_PERFDATA_CHANGED;
+    if (result == JVM_IO_OK) {
+        uint8_t bytes[JVM_PERFDATA_MAX_BYTES];
+        JVM_PERFDATA_HEADER check;
+        bool complete = pread(fd, bytes, size, 0) == (ssize_t)size &&
+                        pread(fd, &check, sizeof(check), 0) == sizeof(check);
+        close(fd);
+        reply.status = complete ? jvm_perfdata_decode(bytes, size, &check, &reply.data) : JVM_PERFDATA_INCOMPLETE;
+    }
     return jvm_send_reply(CHANNEL, &reply) == JVM_IO_OK;
 }
 
