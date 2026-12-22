@@ -16,99 +16,207 @@ modules:
         description: ""
       keywords:
         - openldap
-        - RBAC
-        - Directory access
+        - slapd
+        - ldap
+        - ldaps
+        - lightweight directory access protocol
+        - directory service
+        - cn=monitor
+        - back-monitor
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors OpenLDAP metrics about connections, operations, referrals and more.
+          Monitor the load of an OpenLDAP server: client connections, operations by type, and the data it sends.
+
+          The charts show how many clients are connected and how fast new ones arrive, how many binds, searches and changes the server completes, whether it completes operations as fast as they start, and how many entries, referrals and bytes it returns.
         method_description: |
-          It gathers the metrics using the [go-ldap](https://github.com/go-ldap/ldap) module and the [Monitor backend](https://www.openldap.org/doc/admin24/monitoringslapd.html) of OpenLDAP.
+          Netdata connects to the server over LDAP, by default at `ldap://127.0.0.1:389`, logs in with a DN and a password (simple bind), and keeps the connection open between collections. It also supports LDAP over TLS (`ldaps://`) and the Unix socket of a local server (`ldapi://`).
+
+          On every collection, it sends two searches to the [monitor database](https://www.openldap.org/doc/admin26/monitoringslapd.html) of the server, `cn=Monitor`: one for the counters and one for the operations. It only reads, and it does not read the entries of your directory.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | Read access to `cn=Monitor` and everything below it, for the LDAP account in `username` | Always. |
+          | Read access to the files in `tls_ca`, `tls_cert`, and `tls_key`, for the `netdata` user | You set them. |
+
+          `cn=Monitor` also lists the open connections, with the address and the DN of each client. Netdata does not request those entries.
       default_behavior:
         auto_detection:
-          description: "The collector cannot auto-detect OpenLDAP instances, because credential configuration is required."
+          description: |
+            The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) finds a local OpenLDAP server, but cannot monitor it without credentials: the `net_listeners` discoverer matches a process named `slapd` that listens on a TCP port, and creates a job named `local` with that address and no `username`, which does not start. The rule is in `go.d/sd/net_listeners.conf`.
+
+            To collect metrics, add a job with the DN and the password of an LDAP account. A job named `local` replaces the discovered one.
         limits:
-          description: ""
+          description: |
+            - The operation charts count bind, unbind, search, compare, add, modify and delete operations. They do not include modify DN (rename), abandon and extended operations.
+            - The charts include the activity of Netdata itself: one connection, and two searches on every collection.
+            - A failed collection leaves a gap in the charts, not a zero.
         performance_impact:
-          description: ""
+          description: |
+            On every collection, the server goes through all its open connections to answer the search for the counters, so the cost grows with the number of clients. In a test with OpenLDAP 2.6, this search used about 1 ms of CPU time on an idle server and about 14 ms with 900 open connections.
+
+            If the server has thousands of open connections, increase `update_every`.
     setup:
       prerequisites:
         list:
-          - title: Enable the openLDAP Monitor Backend.
+          - title: Enable the monitor database
             description: |
-              Follow instructions from https://www.openldap.org/doc/admin24/monitoringslapd.html to activate monitoring interface.
+              OpenLDAP publishes its counters in a database of its own, `cn=Monitor`, which many installations do not enable.
+
+              1. On the LDAP server, check whether the database exists:
+
+                 ```bash
+                 sudo ldapsearch -Q -LLL -Y EXTERNAL -H ldapi:/// -b cn=config '(olcDatabase=monitor)' 1.1
+                 ```
+
+                 The command prints the DN of the database, for example `olcDatabase={2}monitor,cn=config`. The last step needs it.
+
+              2. If the command prints nothing, add the database, then repeat the first step to get its DN. OpenLDAP does not need a restart:
+
+                 ```bash
+                 sudo ldapadd -Q -Y EXTERNAL -H ldapi:/// <<'EOF'
+                 dn: olcDatabase=monitor,cn=config
+                 objectClass: olcDatabaseConfig
+                 olcDatabase: monitor
+                 EOF
+                 ```
+
+              If your server uses `slapd.conf` instead of `cn=config`, add the line `database monitor` below your other databases. [Let the account read the monitor database](#let-the-account-read-the-monitor-database) shows the complete section. The [OpenLDAP guide](https://www.openldap.org/doc/admin26/monitoringslapd.html) covers builds that load the monitor backend as a module.
+          - title: Create an LDAP account for Netdata
+            description: |
+              Netdata needs a DN and a password to log in with. Use an account of its own instead of the administrator.
+
+              1. Hash the password of the new account. The command asks for the password and prints the hash:
+
+                 ```bash
+                 sudo slappasswd
+                 ```
+
+              2. Add the account. Replace `dc=example,dc=com` with the suffix of your directory, `cn=admin` with your administrator, and `PASSWORD_HASH` with the hash:
+
+                 ```bash
+                 ldapadd -x -W -H ldap://127.0.0.1 -D cn=admin,dc=example,dc=com <<'EOF'
+                 dn: cn=netdata,dc=example,dc=com
+                 objectClass: applicationProcess
+                 objectClass: simpleSecurityObject
+                 cn: netdata
+                 userPassword: PASSWORD_HASH
+                 EOF
+                 ```
+          - title: Let the account read the monitor database
+            description: |
+              Without an access rule, OpenLDAP hides the monitor database from the account.
+
+              1. Add the rule. Replace `olcDatabase={2}monitor,cn=config` with the DN from the first step, and `cn=netdata,dc=example,dc=com` with your account. The rule comes before the existing ones, and `by * break` keeps them in effect for everyone else:
+
+                 ```bash
+                 sudo ldapmodify -Q -Y EXTERNAL -H ldapi:/// <<'EOF'
+                 dn: olcDatabase={2}monitor,cn=config
+                 changetype: modify
+                 add: olcAccess
+                 olcAccess: {0}to dn.subtree="cn=Monitor" by dn.exact="cn=netdata,dc=example,dc=com" read by * break
+                 EOF
+                 ```
+
+                 With `slapd.conf`, use this section and restart OpenLDAP:
+
+                 ```text
+                 database monitor
+                 access to dn.subtree="cn=Monitor"
+                     by dn.exact="cn=netdata,dc=example,dc=com" read
+                     by * none
+                 ```
+
+              2. Check the access. The command asks for the password of the account and prints a list of counters:
+
+                 ```bash
+                 ldapsearch -x -W -LLL -H ldap://127.0.0.1 -D cn=netdata,dc=example,dc=com -b cn=Monitor '(objectClass=monitorCounterObject)' monitorCounter
+                 ```
+
+                 If it prints `No such object (32)`, the database is not enabled, or the rule does not match the account.
       configuration:
         file:
           name: go.d/openldap.conf
         options:
           description: |
-            The following options can be defined globally: update_every.
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: LDAP server URL.
+              description: URL of the LDAP server.
               default_value: ldap://127.0.0.1:389
               required: true
               group: Target
+              detailed_description: |
+                The scheme selects the connection:
+
+                | URL | Connection |
+                |---|---|
+                | `ldap://127.0.0.1:389` | Unencrypted. The password crosses the network as plain text, so use it for a server on the same host. |
+                | `ldaps://ldap.example.com:636` | Encrypted with TLS. The `tls_` options apply only to this scheme. |
+                | `ldapi:///run/slapd/ldapi` | The Unix socket of a server on the same host. |
+
+                Without a port, Netdata uses 389 for `ldap://` and 636 for `ldaps://`. StartTLS is not supported: when the server requires encryption, use `ldaps://`.
             - name: timeout
-              description: Connection and communication timeout (seconds).
+              description: Connection and read/write timeout, in seconds.
               default_value: 2
               required: false
               group: Target
 
             - name: username
-              description: Distinguished Name (DN) of the user authorized to query the monitor database.
+              description: Distinguished name (DN) of the LDAP account that Netdata logs in with. The account needs read access to the monitor database.
               default_value: ""
               required: true
               group: Auth
             - name: password
-              description: Password for the DN user.
+              description: Password of the LDAP account. OpenLDAP refuses a login without a password unless you allow it.
               default_value: ""
-              required: true
+              required: false
               group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it if the LDAP server can start later than Netdata. Without retries, a job that cannot connect when Netdata starts stays off until you restart Netdata.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -121,36 +229,161 @@ modules:
                 A job is identified by the host and port of `url`.
         examples:
           folding:
-            title: ""
-            enabled: false
+            title: Config
+            enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: OpenLDAP on the same host, with the account from Prerequisites. The password comes from the environment of the Netdata service.
               config: |
                 jobs:
                   - name: local
-                    url: ldap://localhost:389
-                    username: cn=netdata,dc=example,dc=com 
-                    password: secret
+                    url: ldap://127.0.0.1:389
+                    username: cn=netdata,dc=example,dc=com
+                    password: ${env:LDAP_PASSWORD}
+            - name: Unix socket
+              description: OpenLDAP on the same host, through its Unix socket. `slapd` creates the socket when its `-h` option includes `ldapi:///`.
+              config: |
+                jobs:
+                  - name: local
+                    url: ldapi:///run/slapd/ldapi
+                    username: cn=netdata,dc=example,dc=com
+                    password: ${env:LDAP_PASSWORD}
+            - name: LDAPS with a private CA
+              description: A server on another host, with a certificate that your own certificate authority signed.
+              config: |
+                jobs:
+                  - name: ldap1
+                    url: ldaps://ldap1.example.com:636
+                    username: cn=netdata,dc=example,dc=com
+                    password: ${env:LDAP_PASSWORD}
+                    tls_ca: /etc/ssl/certs/internal-ca.pem
+            - name: LDAPS with self-signed certificate
+              description: Netdata does not check the certificate, so use this only for connections that you trust.
+              config: |
+                jobs:
+                  - name: ldap1
+                    url: ldaps://192.0.2.10:636
+                    username: cn=netdata,dc=example,dc=com
+                    password: ${env:LDAP_PASSWORD}
+                    tls_skip_verify: yes
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+              description: Two servers that replicate the same directory. Job names must be unique.
               config: |
                 jobs:
-                  - name: local
-                    url: ldap://localhost:389
-                    username: cn=netdata,dc=example,dc=com 
-                    password: secret
-                
-                  - name: remote
-                    url: ldap://192.0.2.1:389
-                    username: cn=netdata,dc=example,dc=com 
-                    password: secret
+                  - name: ldap1
+                    url: ldaps://ldap1.example.com:636
+                    username: cn=netdata,dc=example,dc=com
+                    password: ${env:LDAP_PASSWORD}
+
+                  - name: ldap2
+                    url: ldaps://ldap2.example.com:636
+                    username: cn=netdata,dc=example,dc=com
+                    password: ${env:LDAP_PASSWORD}
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: username is not set"
+            cause: The job has no `username`. The job that service discovery creates for a local OpenLDAP server has none.
+            fix: Add a job with the DN and the password of an LDAP account, as the examples show. Name it `local` to replace the discovered job.
+          - error: "config validation: url is not set"
+            cause: The job has an empty `url`.
+            fix: Set `url` to the address of the LDAP server, for example `ldap://127.0.0.1:389`.
+          - error: "connect to the LDAP server: LDAP Result Code 200 \"Network Error\": unknown scheme '`scheme`'"
+            cause: The `url` does not start with `ldap://`, `ldaps://` or `ldapi://`.
+            fix: Correct the scheme, for example `ldap://127.0.0.1:389`.
+          - error: "connect to the LDAP server: LDAP Result Code 200 \"Network Error\": parse \"`url`\": first path segment in URL cannot contain colon"
+            cause: The `url` is an address without a scheme, for example `127.0.0.1:389`.
+            fix: Add the scheme, for example `ldap://127.0.0.1:389`.
+          - error: "connect to the LDAP server: LDAP Result Code 200 \"Network Error\": dial tcp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `url`.
+            fix: Correct the host name, or use the IP address.
+          - error: "connect to the LDAP server: LDAP Result Code 200 \"Network Error\": dial tcp `host:port`: connect: connection refused"
+            cause: Nothing listens on that address and port. OpenLDAP does not run, or its `-h` option does not include that address.
+            fix: Start OpenLDAP, or set `url` to an address and a port that `slapd` listens on. `sudo ss -tlnp` on the LDAP server lists them.
+          - error: "connect to the LDAP server: LDAP Result Code 200 \"Network Error\": dial tcp `host:port`: i/o timeout"
+            cause: The host did not answer within `timeout`. A firewall drops the connection, or the host is down.
+            fix: Allow the port from the Netdata host in the firewall of the LDAP server, and check that the host is up.
+          - error: "connect to the LDAP server: LDAP Result Code 200 \"Network Error\": dial unix `path`: connect: no such file or directory"
+            cause: No Unix socket exists at the path in `url`. OpenLDAP does not run, or its `-h` option does not include `ldapi:///`.
+            fix: Correct the path, or use the TCP address of the server, for example `ldap://127.0.0.1:389`.
+          - error: "connect to the LDAP server: LDAP Result Code 200 \"Network Error\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            when: The `url` starts with `ldaps://`.
+            cause: The Netdata host does not trust the authority that signed the certificate of the server, or the certificate is self-signed.
+            fix: |
+              Set `tls_ca` to the certificate of the authority, or to the self-signed certificate itself.
+
+              :::caution
+
+              `tls_skip_verify: yes` also removes the error, but Netdata then sends the password to a server that it did not verify.
+
+              :::
+          - error: "connect to the LDAP server: LDAP Result Code 200 \"Network Error\": tls: failed to verify certificate: x509: certificate is valid for `names`, not `host`"
+            when: The `url` starts with `ldaps://`.
+            cause: The certificate of the server does not include the host name or the IP address in `url`.
+            fix: Use one of the names in the message in `url`, or issue a certificate that includes the host in `url`.
+          - error: "connect to the LDAP server: LDAP Result Code 200 \"Network Error\": EOF"
+            when: The `url` starts with `ldaps://`.
+            cause: The port in `url` does not use TLS. Port 389 is usually the unencrypted port.
+            fix: Use the TLS port of the server, usually 636, or start the `url` with `ldap://`.
+          - error: "connect to the LDAP server: LDAP Result Code 200 \"Network Error\": context deadline exceeded"
+            when: The `url` starts with `ldaps://`.
+            cause: The server accepted the connection, but did not complete the TLS handshake within `timeout`. It is overloaded, or the port belongs to another service.
+            fix: Check the port in `url`. If it is the TLS port of the LDAP server, increase `timeout`.
+          - error: "create TLS config: could not read certificate \"`file`\": `reason`"
+            cause: A file in `tls_ca`, `tls_cert` or `tls_key` does not exist, or the `netdata` user cannot read it.
+            fix: Correct the path, or give the `netdata` user read access to the file and to the directories above it.
+          - error: "create TLS config: could not parse any PEM certificates \"`file`\""
+            cause: The file in `tls_ca` has no certificate in PEM format.
+            fix: Convert the certificate to PEM. A PEM certificate starts with the line `-----BEGIN CERTIFICATE-----`.
+          - error: "bind: unable to read LDAP response packet: EOF"
+            when: The `url` starts with `ldap://`.
+            cause: The server closed the connection instead of answering. The port in `url` usually expects TLS.
+            fix: Start the `url` with `ldaps://`, or use the unencrypted port of the server, usually 389.
+          - error: "bind: LDAP Result Code 200 \"Network Error\": ldap: connection timed out"
+            cause: The server accepted the connection, but did not answer within `timeout`. It is overloaded, or the port belongs to another service.
+            fix: Check the port in `url`. If it is the port of the LDAP server, increase `timeout`.
+          - error: "bind: LDAP result code 49 \"Invalid Credentials\""
+            cause: The account in `username` does not exist, or `password` is wrong. OpenLDAP gives the same answer for both.
+            fix: |
+              Check the DN and the password on the LDAP server. The command prints the DN when both are correct:
+
+              ```bash
+              ldapwhoami -x -W -H ldap://127.0.0.1 -D cn=netdata,dc=example,dc=com
+              ```
+          - error: "bind: LDAP result code 34 \"Invalid DN Syntax\": invalid DN"
+            cause: The `username` is not a DN, for example `netdata` instead of `cn=netdata,dc=example,dc=com`.
+            fix: Set `username` to the full DN of the account.
+          - error: "bind: LDAP result code 53 \"Unwilling To Perform\": unauthenticated bind (DN with no password) disallowed"
+            cause: The job has no `password`, or the password is empty.
+            fix: Set `password` to the password of the account.
+          - error: "bind: LDAP result code 13 \"Confidentiality Required\": `reason`"
+            cause: The server accepts a login only over an encrypted connection, and the `url` starts with `ldap://`.
+            fix: Use the TLS address of the server, for example `ldaps://ldap.example.com:636`.
+          - error: "search cn=Monitor: LDAP result code 32 \"No Such Object\""
+            cause: The monitor database is not enabled, or the account in `username` has no access to it. OpenLDAP gives the same answer for both.
+            fix: Enable the monitor database and let the account read it, as Prerequisites shows.
+          - error: "search cn=Operations,cn=Monitor: LDAP result code 32 \"No Such Object\""
+            cause: The access rule gives the account only a part of the monitor database.
+            fix: Give the account read access to the whole subtree with `dn.subtree="cn=Monitor"`, as Prerequisites shows.
+          - error: "search cn=Monitor: LDAP result code 50 \"Insufficient Access Rights\""
+            cause: The access rule gives the account less than read access to the monitor database, for example `search`.
+            fix: Give the account `read` access, as Prerequisites shows.
+          - error: no metrics collected
+            cause: The account can see the entries of the monitor database, but not their values, because the access rule covers only some attributes.
+            fix: Remove `attrs=` from the access rule, or use the rule that Prerequisites shows.
+          - error: "search cn=Monitor: unable to read LDAP response packet: EOF"
+            cause: |
+              The server closed the connection that Netdata keeps open between collections:
+
+              - OpenLDAP restarted. The next collection connects again, so the error does not repeat.
+              - The server closes idle connections (`olcIdleTimeout`, or `idletimeout` in `slapd.conf`) sooner than `update_every`. Then every second collection fails, and the charts have gaps.
+            fix: If the error repeats, set `update_every` to less than the idle timeout of the server, or increase the idle timeout.
+          - error: "search cn=Monitor: LDAP Result Code 200 \"Network Error\": ldap: connection timed out"
+            cause: The server did not answer a search within `timeout`. A server with many open connections needs more time for it.
+            fix: Increase `timeout`, and increase `update_every` to reduce the load.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: The job failed, and it takes its `password` from a secret reference such as `${env:LDAP_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. An answer of the LDAP server, such as result code 49, still shows its own message.
+            fix: To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
     metrics:
       folding:
         title: Metrics
@@ -159,7 +392,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: "These metrics refer to the entire monitored application."
+          description: The OpenLDAP server.
           labels: []
           metrics:
             - name: openldap.current_connections

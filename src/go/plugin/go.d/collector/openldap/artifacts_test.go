@@ -18,11 +18,14 @@ func TestArtifacts(t *testing.T) {
 
 	template := New().ChartTemplateYAML()
 	collecttest.AssertChartTemplateSchema(t, template)
+	collecttest.NewChartEngine(t, New())
 	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	// Keep the existing DynCfg retry interval distinct from the file job default.
-	creator := collectorapi.DefaultRegistry["openldap"]
-	collecttest.AssertConfigSchemaDefaults(t, creator, New().Config, "autodetection_retry")
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["openldap"], New().Config)
 }
