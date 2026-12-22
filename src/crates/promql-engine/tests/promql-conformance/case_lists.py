@@ -12,9 +12,9 @@ A failing id is a case whose answer differs, a case the helper answers "unsuppor
 program stops, and, for a row with `strict_bits`, a case with a paired binary64 difference.
 
 Each replay also compares the engine's sample statistics with Prometheus's for the cases whose answer is a success
-that passes (statistics_verdict): the total queryable samples must be equal, apart from the ids recorded in the
-"statistics" object of `known_differences.json`; read and peak samples are only counted. A list compares at least
-one case, unless its row gives the reason why it compares none (`statistics_exempt`).
+that passes (statistics_verdict): the total queryable samples and the samples read must be equal, apart from the ids
+recorded in the "statistics" object of `known_differences.json`; the peak samples are only counted. A list compares
+at least one case, unless its row gives the reason why it compares none (`statistics_exempt`).
 """
 import base64
 import hashlib
@@ -33,16 +33,13 @@ from typing import Callable
 
 import case_capture
 from build import directory
-from compare import checked_results, engine_statistics
+from compare import JUDGED, checked_results, engine_statistics, statistics_apart
 from difference import covers, described, request_text
 import layout
 from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
 
 KNOWN = layout.ROOT / "known_differences.json"
-# The sample statistics of a query, as the oracle and the query helper print them. Only the total is judged: read
-# and peak follow definitions of each engine's own and are only counted.
 STATISTICS = case_capture.STATISTICS
-JUDGED = "total_queryable_samples"
 # How often, at most, a differing id is asked again before it counts as a real change (see recheck).
 RECHECKS = 24
 # How many cases of a list may stop the helper program at one page size; more mean that the helper itself is broken.
@@ -370,13 +367,15 @@ def statistics_differences():
     """The recorded statistics differences of every row ({row: {class: [ids]}}), checked as known_differences().
 
     The "statistics" object of the file has its own "classes" and "lists": cases whose answer is equal to
-    Prometheus's but whose JUDGED figure is not. Each class also names that figure.
+    Prometheus's but one or more JUDGED figures are not. Each class also names those figures.
     """
     record = _record()["statistics"]
     for name, entry in record["classes"].items():
-        if type(entry) is dict and entry.get("figure") != JUDGED:
-            raise ValueError(f"known_differences.json: statistics: class {name}: the figure must be {JUDGED}")
-    return _checked_record("statistics: ", record["classes"], record["lists"], {"figure", "description", "example"})
+        figures = entry.get("figures") if type(entry) is dict else None
+        if type(figures) is not list or not figures or figures != [one for one in JUDGED if one in figures]:
+            raise ValueError(f"known_differences.json: statistics: class {name}: the figures must be some of "
+                             f"{', '.join(JUDGED)}, in this order")
+    return _checked_record("statistics: ", record["classes"], record["lists"], {"figures", "description", "example"})
 
 
 # -- case lists -----------------------------------------------------------------------------------------------------
@@ -704,18 +703,20 @@ def decide(row, judge, recheck, stored, outcomes, recorded, described_classes):
     return failing, report, new - varying, fixed - varying, varying
 
 
-def statistics_verdict(row, rows, answers, prometheus, outcomes, failing, varying, recorded, recorded_statistics):
-    """Compare the sample statistics of one replay with Prometheus's; the verdict judges only the total.
+def statistics_verdict(row, rows, answers, prometheus, outcomes, failing, varying, recorded, recorded_statistics,
+                       classes):
+    """Compare the sample statistics of one replay with Prometheus's; the verdict judges the JUDGED figures.
 
     A case is compared when its answer is a success that passes (it is not in `failing`, and `answers`, Prometheus's
     answers by id, does not hold an error), it has no storage fault, and it is neither recorded under class R nor
     found varying in this replay. The figures of a wrong answer, of storage reads that fail at other points, or of a
     query that stopped at an error describe each engine's own order of work, and the Agent prints statistics only
     with a successful answer. `prometheus` holds the oracle's figures by id, `outcomes` the helper's answers by id.
-    Returns the summary, with the cases whose total differs and that `recorded_statistics` ({class: [ids]}) does not
-    list, and the listed ones that are equal now. A case with figures on one side only differs too. Every helper
-    answer of a query that ran must hold the statistics (engine_statistics), compared or not. The summary's
-    `coverage` names a list that compares no case without `statistics_exempt`, or one that has it and compares some.
+    Returns the summary, with the cases that differ and that `recorded_statistics` ({class: [ids]}) does not list, and
+    the listed ones that are equal now. A listed case must differ in exactly the figures of its class (`classes`, the
+    descriptions). A case with figures on one side only differs in all. Every helper answer of a query that ran must
+    hold the statistics (engine_statistics), compared or not. The summary's `coverage` names a list that compares no
+    case without `statistics_exempt`, or one that has it and compares some.
     """
     by_id = {case["request"]["id"]: case for case in rows}
     listed = {ident: name for name, members in recorded_statistics.items() for ident in members}
@@ -749,9 +750,10 @@ def statistics_verdict(row, rows, answers, prometheus, outcomes, failing, varyin
         if expected is not None and actual is not None:
             for figure, mine, theirs in zip(STATISTICS, actual, expected):
                 summary["equal"][figure] += mine == theirs
-        if expected is None or actual is None or expected[0] != actual[0]:
-            differences.append({"id": ident, "prometheus": expected, "engine": actual})
-            if ident not in listed:
+        apart = statistics_apart(expected, actual)
+        if apart:
+            differences.append({"id": ident, "prometheus": expected, "engine": actual, "figures": apart})
+            if ident not in listed or apart != classes[listed[ident]]["figures"]:
                 summary["new_failures"].append(ident)
         elif ident in listed:
             summary["now_passing"][ident] = listed[ident]
@@ -776,9 +778,9 @@ def statistics_message(rows, statistics, differences, shown=10):
     new, now_passing = statistics["new_failures"], statistics["now_passing"]
     message = f"statistics: {statistics['coverage']}. " if statistics["coverage"] else ""
     if new or now_passing or not message:
-        message += (f"statistics: {len(new)} cases whose {JUDGED} differs from Prometheus's that the \"statistics\" "
-                    f"record of known_differences.json does not list: {new}; {len(now_passing)} listed cases are "
-                    f"now equal: {now_passing}. ")
+        message += (f"statistics: {len(new)} cases whose {' or '.join(JUDGED)} differs from Prometheus's in a way that "
+                    f"the \"statistics\" record of known_differences.json does not list: {new}; {len(now_passing)} "
+                    f"listed cases are now equal: {now_passing}. ")
     if new:
         datasets = {rows[index]["request"]["id"]: f"dataset-{number}"
                     for number, members in enumerate(case_capture.dataset_groups(rows)) for index in members}
@@ -789,9 +791,11 @@ def statistics_message(rows, statistics, differences, shown=10):
             request, difference = requests[ident], figures[ident]
             when = (f"instant at {request.get('time_ms', 0)} ms" if request["mode"] == "instant" else
                     f"range {request['start_ms']}..{request['end_ms']} ms step {request['step_ms']} ms")
-            total = [None if side is None else side[0] for side in (difference["prometheus"], difference["engine"])]
+            values = [dict(zip(STATISTICS, side or ())) for side in (difference["prometheus"], difference["engine"])]
+            apart = ", ".join(f"{figure}: Prometheus {values[0].get(figure)}, engine {values[1].get(figure)}"
+                              for figure in difference["figures"])
             details.append(f"{ident}: {_query_text(request)!r} ({request['profile']}, {when}, {datasets[ident]}): "
-                           f"Prometheus {total[0]}, engine {total[1]}")
+                           f"{apart}")
         message += "First new ones: " + "; ".join(details) + ". "
     return message
 
@@ -906,7 +910,7 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
     # A row's own comparator checks the answers it is given; the others rely on the check made on arrival.
     recheck = Recheck(stored, oracle_asker(oracle, rows, task),
                       (lambda document: None) if row.comparator else checked_results)
-    described_classes = descriptions()
+    described_classes, described_statistics = descriptions(), descriptions(statistics=True)
     recorded = known_differences().get(row.name, {})
     recorded_statistics = statistics_differences().get(row.name, {})
     classes = {ident: name for name, members in recorded.items() for ident in members}
@@ -921,7 +925,7 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
         failing, report, new, fixed, varying = decide(row, judge, recheck, stored, outcomes, recorded,
                                                      described_classes)
         statistics, differences = statistics_verdict(row, rows, stored, prometheus, outcomes, failing, varying,
-                                                     recorded, recorded_statistics)
+                                                     recorded, recorded_statistics, described_statistics)
         changed = bool(new or fixed or statistics["new_failures"] or statistics["now_passing"]
                        or statistics["coverage"])
         summary = {"list": row.name, "page_size": page_size, "cases": len(rows), "failing": len(failing),

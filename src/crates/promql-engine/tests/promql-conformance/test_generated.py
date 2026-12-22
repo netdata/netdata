@@ -101,10 +101,10 @@ def test_a_planted_wrong_answer_is_found(engines):
         return result(outcome, rows=[first | {"points": [point | {"float": "4059000000000000"}]},
                                      *outcome["result"]["rows"][1:]])
 
-    def counted(outcome):
+    def counted(outcome, *figures):
         statistics = outcome["observations"]["statistics"]
         return outcome | {"observations": outcome["observations"] | {
-            "statistics": statistics | {"total_queryable_samples": statistics["total_queryable_samples"] + 1}}}
+            "statistics": statistics | {figure: statistics[figure] + 1 for figure in figures}}}
 
     assert found(lambda outcome: outcome) == {}
     for change, parts in (
@@ -117,8 +117,12 @@ def test_a_planted_wrong_answer_is_found(engines):
              ["refused: no"]),
             (lambda outcome: {"id": ident, "stopped": "panicked at x.rs:1:2:\nbound"},
              ["stopped: panicked at x.rs:#:#: bound"]),
-            (counted, [generated.SAMPLES])):
-        assert found(change) == {ident: parts}
+            (lambda outcome: counted(outcome, "total_queryable_samples"), ["total samples"]),
+            (lambda outcome: counted(outcome, "samples_read"), ["samples read"]),
+            (lambda outcome: counted(outcome, "total_queryable_samples", "samples_read", "peak_samples"),
+             ["total samples", "samples read"]),
+            (lambda outcome: counted(outcome, "peak_samples"), [])):
+        assert found(change) == ({ident: parts} if parts else {})
 
 
 def test_a_case_that_prometheus_never_answers_is_left_out(engines):

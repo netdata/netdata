@@ -66,8 +66,9 @@ Enforced by the harness (a run fails):
 - A changed case count of a test group or case list (`cases` in the tables).
 - A failing id of a case list that `src/crates/promql-engine/tests/promql-conformance/known_differences.json` does not
   record, or a recorded id that passes.
-- A case whose answer is a passing success and whose total queryable samples differ from Prometheus's, unless the
-  `statistics` record of that file lists it; or a listed id that is equal now.
+- A case whose answer is a passing success and whose total queryable samples or samples read differ from
+  Prometheus's, unless the `statistics` record of that file lists it with the same figures; or a listed id that is
+  equal now.
 - A case list that compares the statistics of no case and has no `statistics_exempt` reason, or that has one and
   compares cases.
 - An "unsupported" answer fails its case, as a different answer does.

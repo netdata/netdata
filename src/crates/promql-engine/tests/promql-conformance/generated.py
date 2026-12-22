@@ -45,7 +45,8 @@ PAGE = ROW.page_sizes[0]
 CHUNK = 1000
 # How many failures with one description are shrunk: one description may have several causes.
 EXAMPLES = 4
-SAMPLES = "total samples"
+# How a failure in the sample statistics alone is described.
+SAMPLES = {"total_queryable_samples": "total samples", "samples_read": "samples read"}
 
 
 @dataclass(frozen=True)
@@ -60,9 +61,9 @@ class Engines:
 class Compared:
     answer: dict        # Prometheus's
     outcome: dict       # the engine's, as the helper gives it
-    parts: list         # how they differ (difference.described, or SAMPLES); empty when they do not
+    parts: list         # how they differ (difference.described, or of SAMPLES); empty when they do not
     varies: bool        # Prometheus's own answer changes too much to judge the case, so it counts as no failure
-    samples: list       # the total samples of both, when only they differ
+    samples: dict       # {part: the figure of both} of the sample statistics, when only they differ
 
 
 def compared(rows, engines, recheck=True):
@@ -102,16 +103,20 @@ def _compared(rows, engines, recheck, seconds):
                 if any(difference(first, other, ordered=ordered)[0] for other in others):
                     parts[ident] = [part for part in parts[ident] if not about_rows(part)]
             varying |= {ident for ident in failing if not parts[ident]}
-    _, differences = case_lists.statistics_verdict(ROW, rows, answers, statistics, outcomes, failing, varying, {}, {})
-    samples = {one["id"]: [side and side[0] for side in (one["prometheus"], one["engine"])] for one in differences}
-    parts |= dict.fromkeys(samples, [SAMPLES]) | dict.fromkeys(varying, [])
+    _, differences = case_lists.statistics_verdict(ROW, rows, answers, statistics, outcomes, failing, varying, {}, {},
+                                                   {})
+    samples = {one["id"]: {SAMPLES[figure]: [side and side[case_lists.STATISTICS.index(figure)]
+                                             for side in (one["prometheus"], one["engine"])]
+                           for figure in one["figures"]} for one in differences}
+    parts |= {ident: list(figures) for ident, figures in samples.items()} | dict.fromkeys(varying, [])
     return {ident: Compared(answers[ident], outcomes[ident], parts.get(ident, []), ident in varying,
                             samples.get(ident)) for ident in answers}
 
 
 def class_of(parts, request):
     """The recorded class that covers a failure, or None."""
-    entries, text = case_lists.descriptions(statistics=parts == [SAMPLES]), request_text(request, request["query"])
+    entries = case_lists.descriptions(statistics=set(parts) <= set(SAMPLES.values()))
+    text = request_text(request, request["query"])
     return next((name for name, entry in entries.items() if covers(entry, parts, text)), None)
 
 
@@ -218,8 +223,8 @@ def case_text(case, result, data=True):
             lines += ["engine: stopped", *("  " + line for line in outcome["stopped"].splitlines()[:3])]
         elif "result" in outcome and not result.parts[0].startswith("malformed"):
             lines += ["engine:", *("  " + line for line in _answer(result_base64(outcome["result"])))]
-        if result.samples:
-            lines.append("total samples: Prometheus {}, engine {}".format(*result.samples))
+        for part, figures in (result.samples or {}).items():
+            lines.append("{}: Prometheus {}, engine {}".format(part, *figures))
         lines += ["difference: " + "; ".join(result.parts),
                   f"recorded class: {class_of(result.parts, request) or 'none'}"]
     else:

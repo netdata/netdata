@@ -496,15 +496,15 @@ of the repository.
 | Field | Meaning | Compared with Prometheus |
 |---|---|---|
 | `total_queryable_samples` | Prometheus's `totalQueryableSamples`: the samples of the query's windows, a sample once in each window that holds it | yes, exactly, for every passing successful case |
-| `samples_read` | Prometheus's `samplesRead`: the samples that the query needs, a sample once for all overlapping windows (see below) | no: counted, not compared |
+| `samples_read` | Prometheus's `samplesRead`: the samples that the query needs, a sample once for all overlapping windows (see below) | yes, exactly, in the same cases |
 | `peak_samples` | the peak of simultaneously owned sample units: a float is 1, a native histogram `floor((176 + 8 × slice lengths) / 16)`, as pinned Go AMD64's `FloatHistogram.Size` | no: the engine's own definition |
 
 - **Where.** `Samples` and `weight` (`base/statistics.rs`); the counts in `base/accounting/mod.rs`. The harness
   rules are in [the harness guide](README.md#sample-statistics); `known_differences.json` (`statistics`) records a
-  different total.
-- **Comparison.** A different total fails its case; a different `samples_read` or `peak_samples` is counted, not
-  judged. Pinned by `test_a_total_difference_fails_and_names_both_figures` and
-  `test_read_and_peak_differences_are_counted_not_judged` (`test_case_lists.py`).
+  different total or a different number of samples read.
+- **Comparison.** A different total or a different `samples_read` fails its case; a different `peak_samples` is
+  counted, not judged. Pinned by `test_a_difference_of_a_judged_figure_fails_and_is_named` and
+  `test_a_peak_difference_is_counted_not_judged` (`test_case_lists.py`).
 - **What `samples_read` counts.** It is what Prometheus's evaluator counts (`IncrementSamplesReadAtStep`,
   `promql/engine.go`), not the work of the storage: `samples_fetched` counts every sample that the provider delivers,
   a replayed one again. A native histogram counts as its weight.
@@ -523,7 +523,7 @@ of the repository.
     inner step and keeps it in `QueryAccounting::reads_unused`.
   - Pinned by `samples_read_counts_a_selected_sample_at_each_step_and_a_window_sample_once` and
     `samples_read_leaves_out_the_subquery_steps_between_two_windows` (`eval/execution/tests/statistics.rs`), with the
-    figures of Prometheus. `fresh_ranked_windows_count_the_first_digit_on_delivery` and
+    figures of Prometheus, and by each case list. `fresh_ranked_windows_count_the_first_digit_on_delivery` and
     `overlapping_numeric_windows_keep_tick_local_results_and_unique_reads` pin that a replay counts nothing. In
     `tests/query-corpus`, `TestPromQLGeneratedCorpus` pins the figures of a running Agent for `last_over_time` and
     `quantile_over_time`.

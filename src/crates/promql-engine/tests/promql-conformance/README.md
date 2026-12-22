@@ -375,10 +375,10 @@ query again on the same dataset that the engine gets. The query helper gives the
 | Number | Prometheus | Engine | Part of the verdict |
 |---|---|---|---|
 | total queryable samples | `totalQueryableSamples` | `total_queryable_samples` | yes, exact |
-| samples read | `samplesRead` | `samples_read` | no: the run only counts the equal cases |
+| samples read | `samplesRead` | `samples_read` | yes, exact |
 | peak samples | `peakSamples` | `peak_samples` | no: the run only counts the equal cases |
 
-The engine defines the samples read and the peak samples in its own way, so the run does not judge them.
+The engine defines the peak samples in its own way, so the run does not judge them.
 
 The other test groups do not compare statistics. Most of them do not run queries. Six groups run queries, but
 their references do not have the statistics of Prometheus. `precision`, `public_hour`, `netdata_composition` and
@@ -406,9 +406,10 @@ error has no `stats`. In the answers of the query helper, a parse error and a ra
 `observations`, so it must have the statistics too. An answer without them stops the test with an error: the
 helper program or the oracle is older than the harness.
 
-A test fails when the total of a compared case is not equal and `known_differences.json` does not record the case
-for its statistics. A test also fails when a recorded case is now equal. `known_differences.json` has no record for
-`upstream_evaluation`: a different total fails its case, as a different answer does.
+A test fails when the total or the samples read of a compared case are not equal and `known_differences.json` does
+not record the case for its statistics. A test also fails when a recorded case is now equal, or when it differs in
+other numbers than its class names. `known_differences.json` has no record for `upstream_evaluation`: a different
+number fails its case, as a different answer does.
 
 A case list and `upstream_evaluation` must compare at least one case at each page size. When a case list can
 compare none, its row in `ROWS` gives the reason in `statistics_exempt`. A test fails when a list without this
@@ -423,9 +424,10 @@ answers. The file has three objects:
 
 - `classes`: one entry for each class of difference, with a description and an example query.
 - `lists`: for each case list, the ids of its failing cases, by class.
-- `statistics`: the differences of the total queryable samples (see [Sample statistics](#sample-statistics)). It
-  has its own `classes` and `lists`, with the same form. Each class also names its `figure`, which must be
-  `total_queryable_samples`.
+- `statistics`: the differences of the total queryable samples and of the samples read (see
+  [Sample statistics](#sample-statistics)). It has its own `classes` and `lists`, with the same form. Each class also
+  names its `figures`: a list with `total_queryable_samples`, `samples_read` or both, in this order. Each case of the
+  class must differ in exactly these numbers.
 
 A class can also have two regular expressions (Python `re.search`):
 
@@ -443,8 +445,8 @@ difference and names the class that fits.
 A recorded case whose class has `difference` also fails when it differs in another way. So the record does not hide
 a second difference of that case. There are limits: the harness cannot see a second difference that has the same
 description. For a class without `difference` (`E3`, `N11`, `F` and `R`) it accepts each wrong answer, but not a
-case that stops the engine or gives an answer that cannot be read. For the total of a case in `statistics` it checks
-only the id.
+case that stops the engine or gives an answer that cannot be read. For a case in `statistics` it checks which numbers
+differ, but not their values.
 
 The classes, in short. The description in the file is the full text.
 
@@ -461,8 +463,8 @@ The `E` and `N` classes are engine differences of one kind: the letter and the n
 there is no `E1`, `E2`, `E5`, `N1`, `N2`, `N3`, `N4`, `N6`, `N7`, `N9` or `N10`. They wait for a fix in the engine. Class `F` is a
 limit of the harness: its faults are keyed to the storage calls of Prometheus. Class `R` comes from Prometheus.
 
-The `statistics` record has no class now: every compared total is equal to the total of Prometheus. As for the
-answer classes, the letter and the number only identify a class. The names `S1` and `S2` were used before. Do not
+The `statistics` record has no class now: every compared total and every compared number of samples read is equal to
+that of Prometheus. As for the answer classes, the letter and the number only identify a class. The names `S1` and `S2` were used before. Do not
 use them again.
 
 When a case starts or stops failing, the replay asks the oracle again for that case, up to 24 times
@@ -485,9 +487,9 @@ Remove a class from `classes` when no list uses it. This command gives the ids f
 python3 -m pytest tests/promql-conformance -k 'test_case_list and (page17-generated or generated_findings)'
 ```
 
-A difference of the total queryable samples is recorded in the same way, in `statistics`. The replay also refuses an
-id in `statistics` that the list never compares: an id that is not a case of the list, an id with storage faults, an
-id whose answer is an error, or an id that the answer record has.
+A difference of the total queryable samples or of the samples read is recorded in the same way, in `statistics`. The
+replay also refuses an id in `statistics` that the list never compares: an id that is not a case of the list, an id
+with storage faults, an id whose answer is an error, or an id that the answer record has.
 
 ## Add a case or a case list
 
@@ -677,18 +679,20 @@ Example: a case list fails at page size 17.
    - `statistics`: the [sample statistics](#sample-statistics) of the replay: `compared` (the number of compared
      cases), `equal` (for each of the three numbers, the number of compared cases where it is equal),
      `not_compared` (the other cases, by reason: `answer`, `fault`, `R`, `error`), `new_failures` and
-     `now_passing` (as above, for the total);
-   - `statistics_differences`: each compared case whose total is not equal, with the three numbers of Prometheus and
-     of the engine, in the order total, read, peak. `null` means that one side has no statistics.
+     `now_passing` (as above, for the total and the samples read);
+   - `statistics_differences`: each compared case whose total or samples read are not equal, with the three numbers of
+     Prometheus and of the engine, in the order total, read, peak, and with `figures`, the names of the judged numbers
+     that differ. `null` means that one side has no statistics.
 
 A case list can also fail on its statistics. Then the message names the ids, and for the first 10 new ones it
-gives the query, the profile, the time, the dataset and the two totals. For example:
+gives the query, the profile, the time, the dataset and the two values of each judged number that differs. For
+example:
 
 ```text
-frame at page size 17: statistics: 1 cases whose total_queryable_samples differs from Prometheus's that the
-"statistics" record of known_differences.json does not list: ['frame-map-ticks16']; 0 listed cases are now equal:
-{}. First new ones: frame-map-ticks16: 'rate(m[4s])' (server-default, instant at 4000 ms, dataset-3): Prometheus 48,
-engine 37. Run it again keeping the evidence: ...
+frame at page size 17: statistics: 1 cases whose total_queryable_samples or samples_read differs from Prometheus's in
+a way that the "statistics" record of known_differences.json does not list: ['frame-map-ticks16']; 0 listed cases are
+now equal: {}. First new ones: frame-map-ticks16: 'rate(m[4s])' (server-default, instant at 4000 ms, dataset-3):
+total_queryable_samples: Prometheus 48, engine 37. Run it again keeping the evidence: ...
 ```
 
 The dataset name, here `dataset-3`, is the name of the dataset line in the `inputs.jsonl` of the capture and in the

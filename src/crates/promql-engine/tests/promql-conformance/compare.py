@@ -356,6 +356,8 @@ def difference(expected, actual, ordered=False, exact_numeric=False):
 
 # The sample statistics of a query, as the oracle, the evaluation capture and the query helper print them.
 STATISTICS = ("total_queryable_samples", "samples_read", "peak_samples")
+# Those that must be equal to Prometheus's. The peak samples follow a definition of each engine's own.
+JUDGED = STATISTICS[:2]
 
 
 def checked_statistics(value):
@@ -364,6 +366,13 @@ def checked_statistics(value):
             or any(type(value[key]) is not int or value[key] < 0 for key in STATISTICS)):
         raise ValueError("the sample statistics are malformed")
     return tuple(value[key] for key in STATISTICS)
+
+
+def statistics_apart(expected, actual):
+    """The JUDGED figures that differ; all of them when one side has no statistics."""
+    if expected is None or actual is None:
+        return list(JUDGED)
+    return [figure for figure, theirs, mine in zip(JUDGED, expected, actual) if theirs != mine]
 
 
 def engine_statistics(outcome):

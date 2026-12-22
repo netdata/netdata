@@ -104,7 +104,7 @@ def figures(total, read=1, peak=1):
 
 
 class StatisticsTests(unittest.TestCase):
-    """The upstream evaluation compares the total of passing successful answers, as the case lists do."""
+    """The upstream evaluation judges total and read of passing successful answers, as the case lists do."""
 
     def setUp(self):
         self.entries, self.outcomes = [], []
@@ -119,12 +119,15 @@ class StatisticsTests(unittest.TestCase):
         report, _ = qualify_outputs(self.entries, self.outcomes)
         return statistics_verdict(self.entries, self.outcomes, report)
 
-    def test_equal_totals_pass_and_differences_are_listed(self):
-        self.outcomes[1]["observations"]["statistics"] = figures(4, 9, 9)
+    def test_equal_figures_pass_and_differences_are_listed(self):
+        self.outcomes[1]["observations"]["statistics"] = figures(4)
+        self.outcomes[2]["observations"]["statistics"] = figures(3, 9)
+        self.outcomes[3]["observations"]["statistics"] = figures(3, 1, 9)
         summary, differences = self.verdict()
         self.assertEqual(summary["compared"], 4)
         self.assertEqual(summary["equal"], {"total_queryable_samples": 3, "samples_read": 3, "peak_samples": 3})
-        self.assertEqual(differences, [{"id": "b", "prometheus": (3, 1, 1), "engine": (4, 9, 9)}])
+        self.assertEqual(differences, [{"id": "b", "prometheus": (3, 1, 1), "engine": (4, 1, 1)},
+                                       {"id": "c", "prometheus": (3, 1, 1), "engine": (3, 9, 1)}])
 
     def test_failing_and_error_answers_are_not_compared(self):
         self.outcomes[0]["result"]["rows"][0]["points"][0]["float"] = "4000000000000000"

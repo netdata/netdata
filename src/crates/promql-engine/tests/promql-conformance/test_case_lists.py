@@ -171,15 +171,16 @@ class KnownDifferenceTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "statistics"):
             case_lists.known_differences()
 
-    def test_the_statistics_record_is_checked_as_the_answer_record_and_names_the_judged_figure(self):
-        described = {"S1": {"figure": "total_queryable_samples", "description": "d", "example": "q"}}
+    def test_the_statistics_record_is_checked_as_the_answer_record_and_names_the_judged_figures(self):
+        described = {"S1": {"figures": ["samples_read"], "description": "d", "example": "q"}}
         answers = {"lists": {}, "classes": {}}
         for record in ({"lists": {"no-such-row": {"S1": ["x"]}}, "classes": described},
                        {"lists": {"topk": {"S2": ["x"]}}, "classes": described},
                        {"lists": {"topk": {"S1": ["x"]}}, "classes": described | {"S2": described["S1"]}},
                        {"lists": {"topk": {"S1": ["x"]}}, "classes": {"S1": described["S1"] | {"description": " "}}},
                        {"lists": {"topk": {"S1": ["x"]}},
-                        "classes": {"S1": described["S1"] | {"figure": "samples_read"}}},
+                        "classes": {"S1": described["S1"] | {"figures": ["samples_read", "peak_samples"]}}},
+                       {"lists": {"topk": {"S1": ["x"]}}, "classes": {"S1": described["S1"] | {"figures": []}}},
                        {"lists": {"topk": {"S1": ["x"]}}, "classes": {"S1": {"description": "d", "example": "q"}}},
                        {"lists": {"topk": {"S1": ["x"], "S2": ["x"]}}, "classes": described | {"S2": described["S1"]}},
                        {"lists": {"topk": {"S1": ["x"]}}}):
@@ -189,7 +190,7 @@ class KnownDifferenceTests(unittest.TestCase):
         with patch("pathlib.Path.read_text", return_value=json.dumps(
                 answers | {"statistics": {"lists": {"topk": {"S1": ["x"]}}, "classes": described}})):
             self.assertEqual(case_lists.statistics_differences(), {"topk": {"S1": ["x"]}})
-        # A record without classes is valid: every compared total is equal.
+        # A record without classes is valid: every judged figure is equal.
         with patch("pathlib.Path.read_text", return_value=json.dumps(
                 answers | {"statistics": {"lists": {}, "classes": {}}})):
             self.assertEqual(case_lists.statistics_differences(), {})
@@ -306,7 +307,7 @@ def figures(total, read=0, peak=0):
 
 
 class StatisticsTests(unittest.TestCase):
-    """statistics_verdict(): the total decides, read and peak are counted; only passing successful answers count."""
+    """statistics_verdict(): total and read decide, the peak is counted; only passing successful answers count."""
 
     def setUp(self):
         self.row = case_lists.Row("test", "test_module", (), cases=None)
@@ -320,7 +321,9 @@ class StatisticsTests(unittest.TestCase):
     def verdict(self, failing=(), varying=(), recorded=None, statistics=None, row=None):
         return case_lists.statistics_verdict(row or self.row, self.rows, self.answers, self.prometheus,
                                              self.outcomes, set(failing), set(varying), recorded or {},
-                                             statistics or {})
+                                             statistics or {},
+                                             {"S1": {"figures": ["total_queryable_samples"]},
+                                              "S2": {"figures": ["samples_read"]}})
 
     def error(self, ident, phase="execution"):
         """Both engines answer the same error, as a passing answer guarantees."""
@@ -339,23 +342,33 @@ class StatisticsTests(unittest.TestCase):
         self.assertEqual(summary["not_compared"], {"answer": 0, "fault": 1, "R": 0, "error": 0})
         self.assertEqual(summary["equal"], {"total_queryable_samples": 5, "samples_read": 5, "peak_samples": 5})
 
-    def test_a_total_difference_fails_and_names_both_figures(self):
+    def test_a_difference_of_a_judged_figure_fails_and_is_named(self):
         self.engine("b", 7, 1, 2)
         summary, differences = self.verdict()
         self.assertEqual(summary["new_failures"], ["b"])
-        self.assertEqual(differences, [{"id": "b", "prometheus": (5, 5, 5), "engine": (7, 1, 2)}])
+        self.assertEqual(differences, [{"id": "b", "prometheus": (5, 5, 5), "engine": (7, 1, 2),
+                                        "figures": ["total_queryable_samples", "samples_read"]}])
         self.assertEqual(summary["equal"], {"total_queryable_samples": 4, "samples_read": 4, "peak_samples": 4})
+        for figures_, apart in (((7, 5, 5), "total_queryable_samples"), ((5, 6, 5), "samples_read")):
+            self.engine("b", *figures_)
+            summary, differences = self.verdict()
+            self.assertEqual((summary["new_failures"], differences[0]["figures"]), (["b"], [apart]))
 
-    def test_read_and_peak_differences_are_counted_not_judged(self):
-        self.engine("a", 5, 9, 9)
+    def test_a_peak_difference_is_counted_not_judged(self):
+        self.engine("a", 5, 5, 9)
         summary, differences = self.verdict()
         self.assertEqual((summary["new_failures"], differences), ([], []))
-        self.assertEqual(summary["equal"], {"total_queryable_samples": 5, "samples_read": 4, "peak_samples": 4})
+        self.assertEqual(summary["equal"], {"total_queryable_samples": 5, "samples_read": 5, "peak_samples": 4})
 
     def test_a_recorded_difference_is_expected(self):
         self.engine("b", 7)
         summary, differences = self.verdict(statistics={"S1": ["b"]})
         self.assertEqual((summary["new_failures"], summary["now_passing"], len(differences)), ([], {}, 1))
+
+    def test_a_recorded_case_that_differs_in_another_figure_fails(self):
+        for read, recorded in ((5, "S2"), (6, "S1"), (6, "S2")):
+            self.engine("b", 7, read)
+            self.assertEqual(self.verdict(statistics={recorded: ["b"]})[0]["new_failures"], ["b"])
 
     def test_a_recorded_difference_that_is_now_equal_is_reported(self):
         summary, _ = self.verdict(statistics={"S1": ["b"]})
@@ -476,11 +489,11 @@ class StatisticsTests(unittest.TestCase):
         summary, differences = self.verdict(statistics={"S1": ["c"]})
         self.engine("c", 7)
         text = case_lists.statistics_message(self.rows, summary, differences)
-        self.assertIn("1 cases whose total_queryable_samples differs", text)
+        self.assertIn("1 cases whose total_queryable_samples or samples_read differs", text)
         self.assertIn("['b']", text)
         self.assertIn("{'c': 'S1'}", text)
-        self.assertIn("b: 'irate(m_total[4s])' (server-default, instant at 0 ms, dataset-0): Prometheus 5, engine 7",
-                      text)
+        self.assertIn("b: 'irate(m_total[4s])' (server-default, instant at 0 ms, dataset-0): "
+                      "total_queryable_samples: Prometheus 5, engine 7", text)
         message = case_lists.failure_message("frame", 17, set(), {}, "/run/page17", False, (), text)
         self.assertTrue(message.startswith("frame at page size 17: statistics: 1 cases"), message)
 

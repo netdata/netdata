@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from build import directory
-from compare import STATISTICS, checked_results, compare, engine_statistics
+from compare import STATISTICS, checked_results, compare, engine_statistics, statistics_apart
 import layout
 from upstream_capture import oracle_packages, source_commands, validate_evaluation, verify_facade
 from upstream_inventory import REFERENCE, inventory
@@ -349,15 +349,16 @@ def check(capture, upstream, oracle, binary, *, page_size, output):
     verdict = Verdict.from_report(report, [*report["semantic_failures"], *report["open"]],
                                   [difference["id"] for difference in report["bitwise_differences"]],
                                   cases=report["required"], evidence=task, summary=summary)
-    # This group records no known difference: a different total fails its case as a different answer does.
+    # This group records no known difference: a different judged figure fails its case as a different answer does.
     return replace(verdict, failing=verdict.failing + tuple(difference["id"] for difference in differences))
 
 
 def statistics_verdict(entries, outcomes, report):
-    """Compare the total queryable samples of the passing successful answers with Prometheus's, as the case lists do.
+    """Compare the sample statistics of the passing successful answers with Prometheus's, as the case lists do.
 
-    The group has no storage faults and no case of class R. Returns the counts and the cases whose total differs (a
-    case with figures on one side only differs too). Every helper answer of a query that ran must hold statistics.
+    The group has no storage faults and no case of class R. Returns the counts and the cases whose judged figures
+    differ (a case with figures on one side only differs too). Every helper answer of a query that ran must hold
+    statistics.
     """
     engine = {outcome["id"]: engine_statistics(outcome) for outcome in outcomes}
     summary = {"compared": 0, "equal": dict.fromkeys(STATISTICS, 0), "not_compared": {"answer": 0, "error": 0}}
@@ -377,7 +378,7 @@ def statistics_verdict(entries, outcomes, report):
         if actual is not None:
             for figure, mine, theirs in zip(STATISTICS, actual, expected):
                 summary["equal"][figure] += mine == theirs
-        if actual is None or actual[0] != expected[0]:
+        if statistics_apart(expected, actual):
             differences.append({"id": ident, "prometheus": expected, "engine": actual})
     if not summary["compared"]:
         raise ValueError(f"upstream_evaluation compares the statistics of no case: {summary['not_compared']}")
