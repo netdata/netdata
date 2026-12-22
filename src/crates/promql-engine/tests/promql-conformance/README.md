@@ -430,8 +430,8 @@ The classes, in short. The description in the file is the full text.
 |---|---|
 | `E3` | Label sets built to share one 64-bit hash. |
 | `E4` | A failed selection in a function's matrix argument after an earlier argument warned: Prometheus also returns that warning. |
-| `N5` | The position in the expression that a warning names. |
-| `N8` | Two errors in one query (storage faults, equal label sets, a parenthesized raw matrix in a range query): both fail, but with different errors. |
+| `N5` | The position that an annotation names, when several parts of a query over several steps raise the same text. |
+| `N8` | Two errors in one query (storage faults, equal label sets, a NaN parameter, a parenthesized raw matrix in a range query): both fail, but with different errors. No storage fault is necessary. |
 | `N11` | The order of the groups of an aggregation over several steps, when a series has no point on the grid, or when a series of a subquery gets its first point at a later step. |
 | `F` | Storage faults: they fire at different points, because the two engines read the storage at different points. |
 | `R` | Prometheus's own answer changes from run to run. These cases are not part of the verdict. |

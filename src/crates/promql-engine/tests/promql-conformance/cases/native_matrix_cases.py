@@ -564,7 +564,8 @@ def _unvisited_supplement():
     # Known difference N8: two errors can occur and both engines fail, with different errors. Prometheus
     # evaluates each operand over the whole range before the next and meets a selector's storage error only
     # when it reaches the selector; the engine expands every selector when the query opens and evaluates
-    # step by step. abs({__name__=~"L1|L2"}) has two equal label sets at 3 s only.
+    # step by step. abs({__name__=~"L1|L2"}) has two equal label sets at 3 s only. The last case has no fault:
+    # Prometheus checks the parameter's value after the expression, the engine before it.
     ticks = range(0, 6001, 1000)
     ordered = [
         series({"__name__": "a", "job": "x"}, [(t, 1.0 + t / 1000, "float") for t in ticks]),
@@ -666,6 +667,8 @@ def _unvisited_supplement():
          {"q": iteration("q", 5000)}, "upstream-tests", "range"),
         ("raw-matrix-in-range", "subquery-parameter-iterator-5s", f"max_over_time(({raw_in_parameter})[3s:1s])",
          {"q": iteration("q", 5000)}, "upstream-tests", "i6"),
+        ("no-fault", "topk-nan-parameter-duplicates",
+         'topk(scalar({__name__=~"a|b"}),sum_over_time({__name__=~"L1|L2"}[1s]))', {}, "server-default", "i3"),
     ):
         add(
             "reported-error",
@@ -1528,8 +1531,8 @@ _INPUTS = {
         "2d87ed65e4cdc9709c6c11f8551927af92b64ce04fcd5ab561717f01ba4f2513",
     ),
     "unvisited-supplement": (
-        1258,
-        "f0f2a4bfb3d7f3340d95696090c343b86a5610ce8cab976e38def18977bb622c",
+        1259,
+        "06b48c218702723ba4acb4b5e177c26004fcd48faa9a365abde16dd1bb1a4268",
     ),
     "unvisited-phases": (
         336,
