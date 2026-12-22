@@ -131,10 +131,15 @@ UPSTREAM = [
     ("start-timestamp-of-an-empty-label-name", 'absent(start_timestamp(histogram_quantiles(m, "", 1)))',
      floats('m{le="1"} 1@10'), INSTANT | REMOVE_NAMES_AT_ONCE),
 ]
+# The same with storage faults.
+UPSTREAM_FAULTS = [
+    ("storage-warning-beside-a-selection-error", "double_exponential_smoothing(m[4s], scalar(n), 0.5)", TWO_NAMES, RANGE,
+     {"m": {"set_error": "m is gone", "warning": "m is slow"}}),
+]
 
 
 def cases():
+    lists = (("server-default", STANDARD), ("upstream-tests", UPSTREAM), ("upstream-tests", UPSTREAM_FAULTS))
     return [{"request": {"id": name, "query": query, "profile": profile, "subquery_step_ms": 1000} | request,
-             "dataset": wire(data)}
-            for profile, entries in (("server-default", STANDARD), ("upstream-tests", UPSTREAM))
-            for name, query, data, request in entries]
+             "dataset": wire(data), "faults": faults[0] if faults else {}}
+            for profile, entries in lists for name, query, data, request, *faults in entries]

@@ -81,7 +81,7 @@ def test_the_generated_queries_have_the_right_types(engines, tmp_path):
 
 def test_a_planted_wrong_answer_is_found(engines):
     ident, run_helper = "subquery-row-order-sort", case_lists.run_helper
-    rows = [case | {"faults": {}} for case in generated_findings_cases.cases()
+    rows = [case for case in generated_findings_cases.cases()
             if case["request"]["id"] in (ident, "empty-subquery-timestamp")]
 
     def found(change):
@@ -122,7 +122,7 @@ def test_a_planted_wrong_answer_is_found(engines):
 
 
 def test_a_case_that_prometheus_never_answers_is_left_out(engines):
-    rows = [case | {"faults": {}} for case in generated_findings_cases.cases()[:5]]
+    rows = generated_findings_cases.cases()[:5]
     ids, ask = [case["request"]["id"] for case in rows], case_lists.ask_oracle
 
     def looping(oracle, asked, *arguments):

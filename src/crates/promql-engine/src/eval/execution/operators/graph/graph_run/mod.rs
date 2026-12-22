@@ -1656,6 +1656,10 @@ where
                 }
                 Ok(None) => Ok(()),
                 Err(error) => {
+                    if let Some(own) = current.own.take() {
+                        // A merge that fails must not hide the error.
+                        let _ = owner.run.merge_notes(own);
+                    }
                     if matches!(current.phase, Phase::Arguments(..))
                         && owner.run.plan.dynamic_smoothing()
                     {
