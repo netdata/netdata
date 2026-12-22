@@ -146,6 +146,10 @@ pub(super) fn bindings<'r, 'q: 'r, Q: QueryProvider + 'q>(
             account,
             &mut emit,
         )?;
+        if range.join_failed() {
+            // The query ends with that error. Until then no consumer may see two rows with equal labels.
+            ids.fill(None);
+        }
     }
     Ok(ids)
 }

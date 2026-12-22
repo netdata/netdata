@@ -40,6 +40,8 @@ JOINED_BY_A_SERIES_WITHOUT_A_POINT = floats('m{__type__="c",a="x"} 1@5', 'm{__ty
 GROUPS_JOINED_BY_AN_EARLIER_GROUP = floats('m{__type__="c",a="x"} 1@9 1@10', 'm{__type__="c",a="x",b="1"} 1@8',
                                            'm{a="y",b="1"} 1@4 1@5 1@6', 'm{a="z",b="2"} 1@8 1@9')
 INFO_WITH_A_TYPE = floats('m{instance="a"} 1@10', 'target_info{instance="a",__type__="gauge",v="1"} 1@10')
+HISTOGRAM_WITH_INFO = [Series("h", {"instance": "a"}, [histogram(10000, {0: 1})]),
+                       *floats('target_info{instance="a",v="1"} 1@10')]
 TWO_NAMES = floats('m{a="x"} 1@9 1@10', 'n{a="x"} 2@9 2@10')
 SAME_AFTER_NAME = floats('m{a="x"} 1@10', 'm{a="y"} 1@10', 'n{a="x"} 1@10')
 FIRST_SERIES_LATE = floats('m{a="x"} 1@10', 'm{a="y"} 1@8')
@@ -230,6 +232,9 @@ UPSTREAM = [
     ("operator-drops-the-type-of-an-info-series", "info(abs(m)) * 2", INFO_WITH_A_TYPE, INSTANT | REMOVE_NAMES_AT_ONCE),
     ("label-function-keeps-the-type-of-an-info-series", 'label_replace(info(abs(m)), "z", "v", "", "")', INFO_WITH_A_TYPE,
      INSTANT | REMOVE_NAMES_AT_ONCE),
+    ("equal-labels-after-info-fail-before-a-histogram-function",
+     'histogram_quantile(1, info(sum_over_time({__name__=~"h|target_info"}[1s])))', HISTOGRAM_WITH_INFO,
+     RANGE | REMOVE_NAMES_AT_ONCE),
     ("storage-warning-beside-a-selection-error", "double_exponential_smoothing(m[4s], scalar(n), 0.5)", TWO_NAMES, RANGE,
      {"m": {"set_error": "m is gone", "warning": "m is slow"}}),
 ]

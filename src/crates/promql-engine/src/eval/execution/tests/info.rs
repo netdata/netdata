@@ -174,6 +174,58 @@ fn info_checks_native_samples_without_a_simultaneous_base_but_skips_empty_step_j
 }
 
 #[test]
+fn a_histogram_function_meets_no_row_of_a_step_whose_info_join_failed() {
+    use crate::histogram::FloatHistogram;
+    use crate::testing::samples::{Sample, SampleValue};
+    fn native(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(FloatHistogram::default()),
+        }
+    }
+    // Without its name, `target_info` has the labels that the other series gets from it.
+    let mut provider = FixtureProvider::new(3, 1, 2);
+    provider.series[0].source.sample = native;
+    provider.series[1].labels = vec![
+        (b"__name__".to_vec(), b"target_info".to_vec()),
+        (b"data".to_vec(), b"enriched".to_vec()),
+        (b"instance".to_vec(), b"0".to_vec()),
+        (b"job".to_vec(), b"worker".to_vec()),
+    ];
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut settings = options(false);
+    settings.parser.experimental_functions = true;
+    let query = engine
+        .compile(
+            br#"histogram_quantile(0.5, info(sum_over_time({__name__=~"counter_total|target_info"}[1s])))"#,
+            settings,
+            &control,
+        )
+        .unwrap();
+    let result = query.collect(
+        &provider,
+        QueryRequest::Range {
+            start_ms: 1000,
+            end_ms: 3000,
+            step_ms: 1000,
+        },
+        &control,
+    );
+    assert!(
+        matches!(
+            &result,
+            Err(ExecutionError::Evaluation(EvaluationError::Invalid(message)))
+                if *message == crate::histogram::call::DUPLICATE_LABELSET
+        ),
+        "{:?}",
+        result.err()
+    );
+    provider.assert_closed();
+}
+
+#[test]
 fn info_reference_cancellation_discards_partial_request_flags() {
     let engine = Engine::default();
     let query = engine
