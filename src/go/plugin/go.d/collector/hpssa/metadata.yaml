@@ -59,9 +59,8 @@ modules:
         limits:
           description: |
             - Only controllers that `ssacli` lists as `Smart Array` or `HPE Smart Array` are supported. Others, such as `Smart HBA H240` or `Dynamic Smart Array B140i`, are not. On a host with both kinds, the devices of an unsupported controller can appear under the Smart Array listed before it, or replace its arrays with the same ID.
-            - If an array has several logical drives, only the last one in the report is monitored.
+            - If an array has several logical drives, its physical drives appear only under the last one in the report.
             - The drives of an array without logical drives appear under the logical drive listed before them.
-            - For controllers listed as `HPE Smart Array`, the `model` label is `HPE` and the `slot` label is the model, such as `P408i-a`. If a host has two of the same model, only the last one in the report is monitored.
             - Temperature, cache module, and battery charts exist only if the reading was there when Netdata first saw the device. After you add a cache module or a battery, restart Netdata.
             - A device that is missing from the report loses its charts at once, and gets them back when it returns. If `ssacli` fails, the charts stay and have gaps.
             - A drive replaced between two collections keeps the labels of the old one, such as its model, until Netdata restarts.
@@ -185,9 +184,9 @@ modules:
           description: One controller. If its cache module is no longer present, the other cache module charts have gaps.
           labels:
             - name: slot
-              description: Slot of the controller, for example `0`. For controllers listed as `HPE Smart Array`, their model.
+              description: Slot of the controller, for example `0`.
             - name: model
-              description: Controller model, for example `P440ar`. For controllers listed as `HPE Smart Array`, it is `HPE`.
+              description: Controller model, for example `P440ar` or `P408i-a SR Gen10`.
           metrics:
             - name: hpssa.controller_status
               description: Controller status
@@ -249,7 +248,7 @@ modules:
                 - name: ok
                 - name: nok
         - name: logical drive
-          description: One logical drive. If an array has several, only the last one in the report is monitored.
+          description: One logical drive.
           labels:
             - name: slot
               description: Slot of the controller, as in the controller charts.
@@ -277,7 +276,7 @@ modules:
             - name: array_id
               description: ID of the array the drive belongs to, or `na` if it is unassigned.
             - name: logical_drive_id
-              description: Number of the logical drive the drive belongs to, or `na` if it is unassigned.
+              description: Number of the logical drive on the array of the drive, the last one if the array has several, or `na` if the drive is unassigned.
             - name: location
               description: Location of the drive as port, box, and bay, for example `1I:1:1`.
             - name: interface_type

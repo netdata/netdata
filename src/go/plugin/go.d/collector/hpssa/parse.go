@@ -72,13 +72,17 @@ func (p *reportParser) parseLine(line, prevLine string) error {
 }
 
 func (p *reportParser) startController(line string) error {
-	parts := strings.Fields(strings.TrimPrefix(line, "Smart Array "))
-	if len(parts) < 4 {
+	// For example, "HPE Smart Array P408i-a SR Gen10 in Slot 0 (Embedded)".
+	name, location, _ := strings.Cut(line, " in Slot ")
+	_, model, _ := strings.Cut(name, "Smart Array")
+	model = strings.TrimSpace(model)
+	slot, _, _ := strings.Cut(location, " ")
+	if model == "" || slot == "" {
 		return fmt.Errorf("malformed controller line %q", line)
 	}
 	ctrl := &controller{
-		model:            parts[0],
-		slot:             parts[3],
+		model:            model,
+		slot:             slot,
 		arrays:           make(map[string]*array),
 		unassignedDrives: make(map[string]*physicalDrive),
 	}
@@ -104,7 +108,7 @@ func (p *reportParser) startLogicalDrive(line string) {
 		id:             valueAfterColon(line),
 		physicalDrives: make(map[string]*physicalDrive),
 	}
-	p.array.logicalDrives[p.array.id] = ld
+	p.array.logicalDrives[ld.id] = ld
 	p.logicalDrive = ld
 	p.fieldIndent, p.setField = "         ", ld.setField
 }

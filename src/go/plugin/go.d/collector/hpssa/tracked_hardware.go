@@ -58,13 +58,13 @@ func (c *Collector) trackArray(slot string, arr, prev *array) {
 		prev = &array{}
 		arr.labels = c.metrics.arrayLabels(slot, arr)
 	}
-	for key, ld := range arr.logicalDrives {
-		c.trackLogicalDrive(slot, arr.id, ld, prev.logicalDrives[key])
+	for id, ld := range arr.logicalDrives {
+		c.trackLogicalDrive(slot, arr.id, ld, prev.logicalDrives[id])
 	}
 }
 
 func (c *Collector) trackLogicalDrive(slot, arrayID string, ld, prev *logicalDrive) {
-	if prev != nil && prev.id == ld.id {
+	if prev != nil {
 		ld.labels = prev.labels
 	} else {
 		prev = &logicalDrive{}

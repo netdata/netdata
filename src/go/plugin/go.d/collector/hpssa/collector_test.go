@@ -105,17 +105,16 @@ func TestCollector_Collect(t *testing.T) {
 			},
 		},
 		"P408i-a": {
-			// The HPE-prefixed header has historically used the model token as the slot label.
 			controllers: map[string]map[string]float64{
-				"P408i-a": {
+				"0": {
 					"controller_temperature": 52,
 					"cache_status_ok":        1, "cache_status_nok": 0,
 					"cache_battery_status_ok": 1, "cache_battery_status_nok": 0,
 				},
 			},
 			drives: map[string]float64{
-				"P408i-a/A/1/2I:1:1": 34, "P408i-a/A/1/2I:1:2": 34,
-				"P408i-a/A/1/2I:1:3": 28, "P408i-a/A/1/2I:1:4": 30,
+				"0/A/1/2I:1:1": 34, "0/A/1/2I:1:2": 34,
+				"0/A/1/2I:1:3": 28, "0/A/1/2I:1:4": 30,
 			},
 		},
 	} {
@@ -154,6 +153,43 @@ func TestCollector_Collect(t *testing.T) {
 			assert.Equal(t, want, readings(c))
 		})
 	}
+}
+
+func TestCollector_ControllerLabels(t *testing.T) {
+	report := "Smart Array P440ar in Slot 0 (Embedded)\n\n" +
+		"HPE Smart Array P408i-p SR Gen10 in Slot 1\n\n" +
+		"HPE Smart Array P408i-p SR Gen10 in Slot 3\n"
+
+	got := make(map[string]string) // models by slot
+	for _, labels := range chartsOf(t, []byte(report)) {
+		got[labels["slot"]] = labels["model"]
+	}
+	assert.Equal(t, map[string]string{
+		"0": "P440ar",
+		"1": "P408i-p SR Gen10",
+		"3": "P408i-p SR Gen10",
+	}, got)
+}
+
+// ssacli lists the logical drives of an array before its physical drives, which get the ID of the last logical drive.
+func TestCollector_ArrayWithSeveralLogicalDrives(t *testing.T) {
+	report := strings.Replace(
+		healthyReport,
+		"      Logical Drive: 1\n",
+		"      Logical Drive: 1\n         Status: Failed\n\n"+
+			"      Logical Drive: 2\n",
+		1,
+	)
+	c := newTestCollector(&fakeSsacli{
+		report: []byte(report),
+	})
+	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+
+	got := readings(c)
+	assert.Equal(t, map[string]float64{"logical_drive_status/ok": 0, "logical_drive_status/nok": 1}, got["0/A/1"])
+	assert.Equal(t, map[string]float64{"logical_drive_status/ok": 1, "logical_drive_status/nok": 0}, got["0/A/2"])
+	assert.NotContains(t, got, "0/A/1/1I:1:1")
+	assert.Contains(t, got, "0/A/2/1I:1:1")
 }
 
 func TestCollector_StatusAndTemperature(t *testing.T) {
@@ -218,6 +254,10 @@ func TestCollector_FailedReport(t *testing.T) {
 		"malformed controller": {
 			report:  "Smart Array",
 			wantErr: `parse the ssacli report: malformed controller line "Smart Array"`,
+		},
+		"controller without a slot": {
+			report:  "Smart Array P212 (Embedded)",
+			wantErr: `parse the ssacli report: malformed controller line "Smart Array P212 (Embedded)"`,
 		},
 		"malformed physical drive": {
 			report:  "Smart Array P212 in Slot 5\n\n      physicaldrive\n",

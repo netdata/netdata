@@ -31,7 +31,7 @@ type array struct {
 	status        string
 	interfaceType string
 	arrayType     string
-	logicalDrives map[string]*logicalDrive // by array ID: only the last logical drive of an array is kept
+	logicalDrives map[string]*logicalDrive // by ID
 
 	labels metrix.LabelSet
 }
