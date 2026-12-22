@@ -1854,6 +1854,8 @@ modules:
             - `Blocking Time` counts for as long as anybody waited. It includes clients that cancel at their timeout and try
               again, which no single wait shows.
             - The numbers come from samples, 10 seconds apart. Blocks that end between two samples are not listed.
+            - Times that SQL Server reported have lower numbers: a wait is in them only after it has reached the blocked
+              process threshold.
             - Some blocks have no session at the top, and their row says so: an orphaned distributed transaction, sessions
               that wait for each other, or a parallel query while more than 250 sessions wait for locks.
 
@@ -1967,7 +1969,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Samples of Netdata, or reports of SQL Server for a time without samples. SQL Server reports only long blocks."
+                description: "Samples of Netdata, or reports of SQL Server for a time without samples. Reports begin when a wait has reached the threshold, so their times are lower."
               - name: Row ID
                 type: string
                 unit: ""

@@ -483,7 +483,7 @@ var blockingHistoryColumns = func() []blockingHistoryColumn {
 		column(
 			textColumnMeta(
 				"Source",
-				"Samples of Netdata, or reports of SQL Server for a time without samples. SQL Server reports only long blocks.",
+				"Samples of Netdata, or reports of SQL Server for a time without samples. Reports begin when a wait has reached the threshold, so their times are lower.",
 			),
 			func(l *blockerLine) any { return optional(l.source()) },
 		),
