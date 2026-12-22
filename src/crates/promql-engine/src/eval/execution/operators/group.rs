@@ -2123,6 +2123,13 @@ where
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         let plan = &spec.plan;
+        // With @ on a subquery, its clock runs on past the fixed time (engine.go:1982), but the
+        // query reads no data after it: every window here can lie beyond the data.
+        if bounds.start_ms > bounds.end_ms {
+            self.members.clear();
+            self.ordinals = Some(AccountedVec::new(account, MemoryKind::Workspace));
+            return Ok(());
+        }
         if let Some(initial) = spec.initial_matrix {
             let workspace = AllocationContext::new(account, MemoryKind::Workspace);
             let mut readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));

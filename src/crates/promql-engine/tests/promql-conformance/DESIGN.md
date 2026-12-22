@@ -65,6 +65,11 @@ of the repository.
      provider still sees the selections of the whole query, as Prometheus's querier does.
      - Pinned by `a_subquery_without_a_step_evaluates_and_refuses_nothing_below_it` and the case list
        `subquery_matrix`.
+   - With `@` on a subquery, its grid still ends as far after the fixed time as the outer range is long, but the
+     query reads no data after the fixed time. A window that lies beyond the data opens no reader
+     (`WindowState::open_readers`, `operators/group.rs`).
+     - Pinned by `a_fixed_subquery_reads_nothing_from_windows_beyond_the_data_of_the_query` and the case list
+       `subquery_matrix`.
 5. **Read.** Each use of a series has its own reader (`eval/series/`; see
    [The series reader](#the-series-reader)). A stored series reads one point at a time from a provider cursor
    (`eval/series/cursor/`); a computed series keeps its completed values in an accounted ring

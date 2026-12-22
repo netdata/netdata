@@ -4199,6 +4199,54 @@ fn a_subquery_without_a_step_evaluates_and_refuses_nothing_below_it() {
 }
 
 #[test]
+fn a_fixed_subquery_reads_nothing_from_windows_beyond_the_data_of_the_query() {
+    // The clock of `[1s:5s] @ 4` over 6s..18s starts at 5s, but the query reads no data after
+    // 4s (engine.go:1982). Expected answers: Prometheus v0.315.0 through the conformance oracle.
+    let control = Control::default();
+    let engine = Engine::default();
+    let one = 1f64.to_bits();
+    let absent = [(6000, one), (12000, one), (18000, one)];
+    for page in [1, 17, 1024] {
+        for input in [
+            "last_over_time(counter_total[1s])",
+            "abs(last_over_time(counter_total[1s]))",
+            "sum by (instance) (rate(counter_total[1s]))",
+            "quantile_over_time(0.5, counter_total[1s])",
+            "deriv(counter_total[1s])",
+        ] {
+            for (call, expected) in [
+                (format!("predict_linear({input}[1s:5s] @ 4, 5)"), None),
+                (
+                    format!("quantile_over_time(1 / time(), {input}[1s:5s] @ 4)"),
+                    None,
+                ),
+                (
+                    format!("absent(predict_linear({input}[1s:5s] @ 4, time()))"),
+                    Some(absent.to_vec()),
+                ),
+            ] {
+                let query = engine
+                    .compile(call.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
+                let provider = FixtureProvider::new(20, page, 2);
+                let (answer, cost) = collect(&query, &provider, range(6000, 18000, 6000));
+                let rows: Vec<_> = answer.series.iter().map(floats).collect();
+                assert_eq!(
+                    rows,
+                    expected.into_iter().collect::<Vec<_>>(),
+                    "{call}/{page}"
+                );
+                assert!(answer.annotations.is_empty(), "{call}/{page}");
+                assert_eq!(cost.statistics.samples.total_queryable_samples, 0);
+                assert_eq!(cost.samples_fetched, 0, "{call}/{page}");
+                drop(answer);
+                cost.assert_memory_released();
+            }
+        }
+    }
+}
+
+#[test]
 fn computed_windows_keep_fixed_and_offset_membership_on_the_prepared_grid() {
     let control = Control::default();
     let engine = Engine::default();
