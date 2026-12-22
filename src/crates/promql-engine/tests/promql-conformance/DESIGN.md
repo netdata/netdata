@@ -200,8 +200,8 @@ of the repository.
   unit, because another label function wrote the name of the others. Prometheus takes the mark of the first series in
   the finished matrix; the engine knows only the series that it has read so far. When the first series starts later
   than the others, the labels at the steps before it can be wrong, or an error of equal label sets comes or is missing.
-  This needs three label functions on top of each other, and a range query or an `or` below a subquery. Not pinned by a
-  test.
+  This needs three label functions on top of each other, and a range query, or an `or`, `and` or `unless` below a
+  subquery. Not pinned by a test.
 - **Reason.** Pinned Go returns the vector of one step as it is and leaves the check to its last cleanup
   ([engine.go:1580](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L1580), [4345](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L4345)).
 - **Code.** `NodeClock` (the steps of the evaluator that Go runs a node with), `Node::copies` and `Graph::bind_copies`
