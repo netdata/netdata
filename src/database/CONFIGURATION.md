@@ -180,6 +180,9 @@ tight, or whose response turns out larger than expected and cannot grow, is abor
 503 and its memory released. Response headers and label metadata are covered by a fixed allowance
 rather than an exact bound, and the raw samples that the `median`, `percentile` and `trimmed-mean`
 time groupings keep are not counted, so such queries can still use more than they reserved.
+The weights API (metric correlations and the anomaly advisor) budgets each metric query it runs,
+but not the scores it keeps across metrics or its response, so a request over very many metrics
+can use more memory than `max query memory` in total.
 
 Health checks are exempt from the shared limits (`max total queries memory` and
 `queries memory protection`), so alerts, including the RAM alerts, keep being evaluated when
