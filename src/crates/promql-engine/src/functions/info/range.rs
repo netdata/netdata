@@ -29,6 +29,8 @@ struct Candidate<C: VectorCursor> {
     eligible: bool,
     alias: bool,
     units: u64,
+    /// How many of `units` come from steps whose reads no outer window holds. Fits in the padding.
+    unused: u32,
     failure: Option<Failure>,
     tie: Option<AccountedBox<Tie>>,
 }
@@ -142,6 +144,7 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
                 eligible: false,
                 alias: false,
                 units: 0,
+                unused: 0,
                 failure: None,
                 tie: None,
             };
@@ -257,6 +260,7 @@ impl<C: VectorCursor> Range<C> {
                 } else {
                     let first = member.units == 0;
                     crate::base::statistics::add_units(&mut member.units, 1, account);
+                    member.unused = member.unused.saturating_add(account.reads_unused().into());
                     if first && member.alias {
                         let hash = self.plan.info[i].hash;
                         // Go's hash-only signature owner is the last productive catalog ordinal.
@@ -381,7 +385,7 @@ impl<C: VectorCursor> Range<C> {
                 continue;
             }
             crate::base::statistics::add_units(units, member.units, account);
-            row.samples_read(member.units);
+            row.samples_read(member.units - u64::from(member.unused));
             match member.failure.take() {
                 Some(Failure::Histogram) => {
                     return Err(

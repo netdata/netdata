@@ -517,11 +517,13 @@ of the repository.
   - An expression that `@` makes independent of the step counts its samples once. The parameter of an aggregation is
     the exception: Prometheus evaluates it at each step, so a selector with `@` in it counts at each step
     (`FixedRaw::reads_per_tick`, `eval/execution/operators/mod.rs`). A range function there reads its window once.
-  - One rule is missing: the engine also counts the steps of a subquery between two outer windows. Prometheus does
-    not (`MergeSamplesReadFromSubquery`, `util/stats/query_stats.go`).
-  - Pinned by `samples_read_counts_a_selected_sample_at_each_step_and_a_window_sample_once`
-    (`eval/execution/tests/statistics.rs`), with the figures of Prometheus.
-    `fresh_ranked_windows_count_the_first_digit_on_delivery` and
+  - A subquery gives the samples of an inner step to the first outer step at or after it. When the window of that
+    outer step does not hold the inner step, the samples do not count (`MergeSamplesReadFromSubquery`,
+    `util/stats/query_stats.go`; `OuterWindows`, `operators/subquery.rs`). The engine finds this out once for each
+    inner step and keeps it in `QueryAccounting::reads_unused`.
+  - Pinned by `samples_read_counts_a_selected_sample_at_each_step_and_a_window_sample_once` and
+    `samples_read_leaves_out_the_subquery_steps_between_two_windows` (`eval/execution/tests/statistics.rs`), with the
+    figures of Prometheus. `fresh_ranked_windows_count_the_first_digit_on_delivery` and
     `overlapping_numeric_windows_keep_tick_local_results_and_unique_reads` pin that a replay counts nothing. In
     `tests/query-corpus`, `TestPromQLGeneratedCorpus` pins the figures of a running Agent for `last_over_time` and
     `quantile_over_time`.

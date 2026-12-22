@@ -116,6 +116,14 @@ impl<'a> Row<'a> {
         self.flush();
     }
 
+    /// `QueryAccounting::set_reads_unused` for the samples that the row reads from here on.
+    pub(crate) fn set_reads_unused(&self, unused: bool) {
+        if self.account.reads_unused() != unused {
+            self.flush();
+            self.account.set_reads_unused(unused);
+        }
+    }
+
     fn flush(&self) {
         #[cfg(test)]
         let _transfer = crate::testing::test_storage::unit_transfer();

@@ -28,6 +28,46 @@ impl Clock {
     }
 }
 
+/// The outer steps of a range function over a subquery. Go gives the reads of an inner step to the
+/// first outer step at or after it, and to none when the window of that step does not hold it
+/// (query_stats.go MergeSamplesReadFromSubquery).
+#[derive(Clone, Copy)]
+pub(super) struct OuterWindows {
+    start_ms: i64,
+    interval_ms: i64,
+    last_step: i64,
+    range_ms: i64,
+    /// The offset as written, also with `@`.
+    offset_ms: i64,
+}
+
+impl OuterWindows {
+    /// `None` when one evaluation holds every inner step.
+    pub(super) fn new(parent: Grid, range_ms: i64, offset_ns: i64) -> Option<Self> {
+        let last_step = parent.steps().ok()? - 1;
+        (last_step > 0 && range_ms > 0).then_some(Self {
+            start_ms: parent.start_ms,
+            interval_ms: parent.interval_ms,
+            last_step,
+            range_ms,
+            offset_ms: offset_ns / 1_000_000,
+        })
+    }
+
+    /// The time of the outer step that gets the reads of an inner step.
+    pub(super) fn reader(self, inner_time: i64) -> Option<i64> {
+        let time = inner_time.wrapping_add(self.offset_ms);
+        let after = time.saturating_sub(self.start_ms);
+        let step = if after <= 0 {
+            0
+        } else {
+            ((after - 1) / self.interval_ms + 1).min(self.last_step)
+        };
+        let outer = self.start_ms + step * self.interval_ms;
+        (time > outer - self.range_ms).then_some(outer)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ComputedRange {
     pub(super) node: NodeId,
@@ -40,6 +80,7 @@ pub(super) struct ComputedRange {
     pub(super) ring_capacity: usize,
     pub(super) inner: Grid,
     pub(super) clock: Clock,
+    pub(super) windows: Option<OuterWindows>,
     pub(super) last: i64,
 }
 
@@ -78,6 +119,16 @@ impl ComputedRange {
             .checked_sub(schedule.width)
             .ok_or_else(unsupported)?;
         let inner = prepared.subquery_scope(argument, control, account)?;
+        // A call that is fixed as a whole runs once.
+        let windows = (!prepared.flags().invariants[node.0])
+            .then(|| {
+                OuterWindows::new(
+                    grid,
+                    prepared.range(argument, *range) / 1_000_000,
+                    prepared.offset(argument, modifiers.original_offset),
+                )
+            })
+            .flatten();
         let ring_capacity =
             computed_ring_capacity(schedule.width, inner.interval_ms).ok_or_else(unsupported)?;
         Ok(Self {
@@ -89,6 +140,7 @@ impl ComputedRange {
             parameter_nodes,
             inner,
             clock,
+            windows,
             last,
             schedule,
             ring_capacity,
@@ -454,6 +506,7 @@ pub(super) struct SubqueryState {
     ring_capacity: Option<usize>,
     outer_width_ms: i64,
     clock: Clock,
+    pub(super) windows: Option<OuterWindows>,
     matrix_use: MatrixUse,
     delayed: bool,
     // Equal label sets of one tick are series of their own: Go merges them in its label calls and
@@ -490,6 +543,7 @@ impl SubqueryState {
             ring_capacity: spec.ring_capacity,
             outer_width_ms: spec.outer_width_ms,
             clock: spec.clock,
+            windows: spec.windows,
             matrix_use: if spec.bare {
                 MatrixUse::Publish
             } else if spec.ring_capacity.is_some() {

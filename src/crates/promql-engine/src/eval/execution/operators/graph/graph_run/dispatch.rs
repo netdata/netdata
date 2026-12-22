@@ -17,7 +17,9 @@ enum TickAction {
         previous: Option<(usize, usize, Option<i64>)>,
     },
     ThenOpen,
-    BindOpen,
+    BindOpen {
+        subquery: Option<InnerStep>,
+    },
     AfterOpen {
         index: usize,
         previous: Option<(usize, usize)>,
@@ -45,9 +47,62 @@ enum TickAction {
     },
     Subquery {
         node: usize,
-        received: bool,
+        visited: Option<InnerStep>,
     },
     Complete,
+}
+
+/// What decides whether the reads of a subquery's inner step count.
+#[derive(Clone, Copy)]
+struct InnerStep {
+    windows: Option<subquery::OuterWindows>,
+    /// The outer step that evaluates the inner one, and its `QueryAccounting::reads_unused`.
+    outer: i64,
+    outer_unused: bool,
+}
+
+impl InnerStep {
+    fn new(windows: Option<subquery::OuterWindows>, outer: i64, account: &QueryAccounting) -> Self {
+        Self {
+            windows,
+            outer,
+            outer_unused: account.reads_unused(),
+        }
+    }
+
+    /// Whether the reads at `inner` do not count, below the subqueries of `stack`.
+    fn unused(self, inner: i64, stack: &[TickFrame]) -> bool {
+        let Some(reader) = self.windows.map(|windows| windows.reader(inner)) else {
+            return self.outer_unused;
+        };
+        let mut reader = match reader {
+            None => return true,
+            Some(step) if step == self.outer => return self.outer_unused,
+            Some(step) => step,
+        };
+        // Go gives the reads to another outer step than the one that evaluates them here: with `@`,
+        // or when an operand opens before its first step.
+        for frame in stack.iter().rev() {
+            let (TickAction::Subquery {
+                visited: Some(step),
+                ..
+            }
+            | TickAction::BindOpen {
+                subquery: Some(step),
+            }) = &frame.action
+            else {
+                continue;
+            };
+            let Some(windows) = step.windows else {
+                return step.outer_unused;
+            };
+            let Some(outer) = windows.reader(reader) else {
+                return true;
+            };
+            reader = outer;
+        }
+        false
+    }
 }
 
 struct ScalarSource {
@@ -180,7 +235,7 @@ where
                     | TickAction::CheckOpen(_)
                     | TickAction::Before { .. }
                     | TickAction::ThenOpen
-                    | TickAction::BindOpen
+                    | TickAction::BindOpen { .. }
                     | TickAction::AfterOpen { .. }
             );
             let step = (|| -> Result<Option<TickFrame>, ExecutionError> {
@@ -291,6 +346,11 @@ where
                             .map(|b| b.left)
                             .or_else(|| input.graph.subquery.as_ref().map(|s| s.child));
                         let second = input.graph.binary.as_ref().map(|b| b.right);
+                        // What an operand reads while it opens belongs to its first step.
+                        let subquery = input.graph.subquery.as_ref().map(|spec| {
+                            let step = InnerStep::new(spec.windows, plan.first, ctx.account);
+                            (step, step.unused(spec.inner.start_ms, &stack))
+                        });
                         let blocked = arguments
                             .as_ref()
                             .is_some_and(|args| args.blocked_before_input());
@@ -301,7 +361,12 @@ where
                         };
                         if let Some(id) = first.filter(|_| !blocked) {
                             bindings.push(finish);
-                            stack.push(frame(TickAction::BindOpen));
+                            if let Some((_, unused)) = subquery {
+                                ctx.account.set_reads_unused(unused);
+                            }
+                            stack.push(frame(TickAction::BindOpen {
+                                subquery: subquery.map(|(step, _)| step),
+                            }));
                             if let Some(id) = second {
                                 stack.push(TickFrame {
                                     chain: id,
@@ -331,7 +396,10 @@ where
                         opened.take().expect("previous operand")?;
                         return Ok(Some(frame(TickAction::Open)));
                     }
-                    TickAction::BindOpen => {
+                    TickAction::BindOpen { subquery } => {
+                        if let Some(step) = subquery {
+                            ctx.account.set_reads_unused(step.outer_unused);
+                        }
                         let finish = bindings.pop().expect("pending operand binding");
                         opened.take().expect("opened operand")?;
                         runs[chain] = Some(bind(finish, runs)?);
@@ -664,7 +732,7 @@ where
                             time: local.time,
                             action: TickAction::Subquery {
                                 node: local.node,
-                                received: false,
+                                visited: None,
                             },
                         }));
                     }
@@ -733,13 +801,14 @@ where
                     )));
                 }
             }
-            TickAction::Subquery { node, received } => {
+            TickAction::Subquery { node, visited } => {
                 let RuntimeState::Subquery(state) = &mut owner.states[node] else {
                     unreachable!("subquery operand")
                 };
                 let id = state.child;
                 let child = children[id].as_mut().expect("subquery producer");
-                if received {
+                if let Some(step) = visited {
+                    row.set_reads_unused(step.outer_unused);
                     let result = returned.take().expect("completed subquery operand");
                     if let Err(error) = result
                         .and_then(|value| state.receive(child, value, at, &mut owner.run, row))
@@ -750,9 +819,11 @@ where
                     }
                 }
                 if let Some(inner) = state.next_time(at) {
+                    let step = InnerStep::new(state.windows, at, owner.run.account);
+                    row.set_reads_unused(step.unused(inner, stack));
                     stack.push(frame(TickAction::Subquery {
                         node,
-                        received: true,
+                        visited: Some(step),
                     }));
                     return Ok(Some(visit_child(stack, id, child.root, inner)));
                 }

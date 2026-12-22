@@ -778,6 +778,7 @@ pub(super) struct SubquerySpec {
     pub(super) forward_window: Option<subquery::ForwardWindow>,
     pub(super) outer_width_ms: i64,
     pub(super) clock: subquery::Clock,
+    pub(super) windows: Option<subquery::OuterWindows>,
     pub(super) bare: bool,
 }
 
@@ -3929,6 +3930,7 @@ impl<'q> Graph<'q> {
                     offset_ns: 0,
                     fixed: false,
                 },
+                windows: None,
                 bare: true,
             }),
         )
@@ -4013,6 +4015,7 @@ impl<'q> Graph<'q> {
                 forward_window,
                 outer_width_ms: average.schedule.width,
                 clock: average.clock,
+                windows: average.windows,
                 bare: false,
             }),
         )

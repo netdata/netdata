@@ -923,3 +923,85 @@ fn samples_read_counts_a_selected_sample_at_each_step_and_a_window_sample_once()
         ],
     );
 }
+
+#[test]
+fn samples_read_leaves_out_the_subquery_steps_between_two_windows() {
+    assert_sample_figures(
+        300_000,
+        &[
+            ("sum_over_time(p[2s:500ms])", 4000, 12000, 1000, 36, 20),
+            ("sum_over_time(p[1s:500ms])", 4000, 12000, 4000, 6, 6),
+            ("rate(p[1s:500ms])", 4000, 12000, 4000, 6, 6),
+            (
+                "quantile_over_time(0.5, p[1s:500ms])",
+                4000,
+                12000,
+                4000,
+                6,
+                6,
+            ),
+            (
+                "sum_over_time(p[1s:500ms] offset 1s)",
+                4000,
+                12000,
+                4000,
+                6,
+                6,
+            ),
+            // The first step, at 5 s, is in no window.
+            ("sum_over_time(p[300ms:1s])", 4500, 12000, 1500, 3, 3),
+            // What it reads before the first step does not count either.
+            (
+                "sum_over_time(quantile_over_time(scalar(p), p[2s])[300ms:1s])",
+                4500,
+                12000,
+                1500,
+                3,
+                6,
+            ),
+            // With `@` the call runs once, so all steps of its subquery are in its window.
+            ("sum_over_time(p[1s:500ms] @ 7)", 4000, 12000, 4000, 6, 2),
+            (
+                "sum_over_time(rate(p[2s])[1s:500ms])",
+                4000,
+                12000,
+                4000,
+                6,
+                5,
+            ),
+            (
+                "sum_over_time(info(counter_total)[1s:1s])",
+                3000,
+                9000,
+                3000,
+                6,
+                9,
+            ),
+            (
+                "sum_over_time(sum_over_time(p[1s:500ms])[1s:500ms])",
+                4000,
+                12000,
+                4000,
+                6,
+                7,
+            ),
+            // Go gives the steps of a subquery with `@` to the windows that it would have without.
+            (
+                "predict_linear(p[2s:500ms] @ 5, 1)",
+                4000,
+                6000,
+                1000,
+                12,
+                8,
+            ),
+            (
+                "sum_over_time(predict_linear(p[500ms:1s] @ 5, 1)[1s:500ms])",
+                4000,
+                12000,
+                4000,
+                0,
+                3,
+            ),
+        ],
+    );
+}

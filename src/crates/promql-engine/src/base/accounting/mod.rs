@@ -10,7 +10,7 @@ use std::{
     ops::{Deref, DerefMut, Range, RangeBounds},
     sync::{
         Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -162,6 +162,7 @@ impl EngineAccounting {
                 observations: Mutex::new(observations),
                 current_samples: AtomicU64::new(0),
                 work: AtomicU64::new(0),
+                reads_unused: AtomicBool::new(false),
                 timers: Mutex::new([TimerState::default(); PHASES]),
             },
             self,
@@ -182,6 +183,7 @@ struct QueryState {
     observations: Mutex<QueryObservations>,
     current_samples: AtomicU64,
     work: AtomicU64,
+    reads_unused: AtomicBool,
     timers: Mutex<[TimerState; PHASES]>,
 }
 #[derive(Clone, Copy, Debug, Default)]
@@ -224,7 +226,17 @@ impl QueryAccounting {
             phase,
         }
     }
+    /// Whether a subquery evaluates a step that no outer window holds. Go does not count the
+    /// samples that such a step reads (query_stats.go MergeSamplesReadFromSubquery).
+    pub(crate) fn reads_unused(&self) -> bool {
+        self.0.reads_unused.load(Ordering::Relaxed)
+    }
+    /// While a row is open, call `Row::set_reads_unused` instead.
+    pub(crate) fn set_reads_unused(&self, unused: bool) {
+        self.0.reads_unused.store(unused, Ordering::Relaxed);
+    }
     pub(crate) fn row_observations(&self, calls: u64, fetched: u64, read: u64, overflow: bool) {
+        let read = if self.reads_unused() { 0 } else { read };
         if calls == 0 && fetched == 0 && read == 0 && !overflow {
             return;
         }
