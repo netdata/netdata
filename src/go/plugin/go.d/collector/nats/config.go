@@ -3,6 +3,7 @@
 package nats
 
 import (
+	"errors"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -29,4 +30,11 @@ func defaultConfig() Config {
 		},
 		HealthzCheck: "default",
 	}
+}
+
+func (c *Collector) validateConfig() error {
+	if c.URL == "" {
+		return errors.New("'url' not set")
+	}
+	return nil
 }

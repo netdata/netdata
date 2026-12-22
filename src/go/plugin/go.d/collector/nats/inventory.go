@@ -3,204 +3,100 @@
 package nats
 
 import (
-	"strconv"
+	"slices"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
+// pollMode says what a poll may change in the entity inventory and whether it writes readings.
 type pollMode int
 
 const (
-	probe    pollMode = iota // discover labels without recording samples
-	complete                 // replace membership
-	partial                  // keep the last complete membership
+	// probe admits the entities of a detection poll and writes no readings.
+	probe pollMode = iota
+	// complete admits new entities, writes their readings and retires the entities that are gone.
+	complete
+	// partial keeps the last complete inventory: it writes the readings it has and gaps for the rest.
+	partial
 )
 
-type inventory struct {
-	serverID          string
-	serverLabels      []metrix.Label
-	server            metrix.LabelSet
-	endpoints         map[string]metrix.LabelSet
-	accounts          members[string]
-	routes            members[uint64]
-	inbound, outbound members[gatewayKey]
-	leaves            members[leafKey]
+// entityGroup is the inventory of one entity kind: accounts, routes, gateway connections of one direction or leaf
+// node connections.
+type entityGroup struct {
+	readings
+	members map[entityKey]*entity
 }
 
-type gatewayKey struct {
-	remote string
-	cid    uint64
+// entityKey holds the values of the labels that identify an entity within its group.
+type entityKey [4]string
+
+type entity struct {
+	labels metrix.LabelSet // the labels of the entity and of the server
+	seen   bool            // reported by the current poll
 }
 
-type leafKey struct {
-	name, account, ip string
-	port              int
-}
+// updateEntities writes the readings of a poll as its mode allows and updates the inventory. Only a probe or
+// complete poll adds or retires entities. A partial poll never reuses a previous reading: a known entity without a
+// reading gets a gap.
+func (c *Collector) updateEntities(res *pollResult, mode pollMode) {
+	if res.accounts != nil {
+		c.writeAccounts(res.accounts.Accounts, mode)
+	}
+	if res.routes != nil {
+		c.writeRoutes(res.routes.Routes, mode)
+	}
+	if res.gateways != nil {
+		c.writeGateways(res.gateways, mode)
+	}
+	if res.leafNodes != nil {
+		c.writeLeafNodes(res.leafNodes.LeafNodes, mode)
+	}
 
-type members[K comparable] map[K]*member
-
-type member struct {
-	labels metrix.LabelSet
-	seen   bool
-}
-
-func newInventory() inventory {
-	return inventory{
-		endpoints: make(map[string]metrix.LabelSet),
-		accounts:  make(members[string]),
-		routes:    make(members[uint64]),
-		inbound:   make(members[gatewayKey]),
-		outbound:  make(members[gatewayKey]),
-		leaves:    make(members[leafKey]),
+	m := &c.metrics
+	for _, group := range [...]*entityGroup{&m.accounts, &m.routes, &m.inbound, &m.outbound, &m.leafNodes} {
+		for key, e := range group.members {
+			switch {
+			case e.seen:
+				e.seen = false
+			case mode == partial:
+				group.observeGap(e.labels)
+			default:
+				delete(group.members, key)
+			}
+		}
 	}
 }
 
-func (c *Collector) setServerLabels(meta serverMeta) {
-	inv := &c.inventory
-	inv.serverID = meta.ID
-	inv.serverLabels = []metrix.Label{
-		{Key: "cluster_name", Value: meta.Cluster.Name},
-		{Key: "server_id", Value: meta.ID},
-		{Key: "server_name", Value: meta.Name},
-	}
-	inv.server = c.metrics.meter.LabelSet(inv.serverLabels...)
-	for _, path := range httpEndpoints {
-		labels := append(inv.serverLabels, metrix.Label{
-			Key:   "http_endpoint",
-			Value: path,
-		})
-		inv.endpoints[path] = c.metrics.meter.LabelSet(labels...)
-	}
-}
-
-// track returns a member only if this poll may publish its readings.
-func (m members[K]) track(c *Collector, mode pollMode, key K, labels ...metrix.Label) *member {
-	e := m[key]
+// writeEntity marks the entity with these labels as seen, admitting it unless the poll is partial, and writes its
+// readings unless the poll is a probe.
+func (c *Collector) writeEntity(
+	group *entityGroup,
+	mode pollMode,
+	labels []metrix.Label,
+	fields map[string]metrix.SampleValue,
+) {
+	key := newEntityKey(labels)
+	e := group.members[key]
 	if e == nil {
 		if mode == partial {
-			return nil
+			return
 		}
-		e = &member{
-			labels: c.metrics.meter.LabelSet(append(labels, c.inventory.serverLabels...)...),
+		e = &entity{
+			labels: c.metrics.meter.LabelSet(slices.Concat(labels, c.server.labels)...),
 		}
-		m[key] = e
+		group.members[key] = e
 	}
+
 	e.seen = true
-	if mode == probe {
-		return nil
-	}
-	return e
-}
-
-func (m members[K]) finish(mode pollMode, r readings) {
-	for key, e := range m {
-		switch {
-		case e.seen:
-			e.seen = false
-		case mode == partial:
-			r.observeGap(e.labels)
-		default:
-			delete(m, key)
-		}
+	if mode != probe {
+		group.ObserveFields(fields, e.labels)
 	}
 }
 
-func (c *Collector) updateEntities(res *pollResult, mode pollMode) {
-	inv := &c.inventory
-	for _, a := range res.accounts {
-		if e := inv.accounts.track(c, mode, a.Account, metrix.Label{
-			Key:   "account",
-			Value: a.Account,
-		}); e != nil {
-			c.metrics.account.ObserveFields(accountFields(a), e.labels)
-		}
+func newEntityKey(labels []metrix.Label) entityKey {
+	var key entityKey
+	for i, label := range labels {
+		key[i] = label.Value
 	}
-	inv.accounts.finish(mode, c.metrics.account)
-
-	for _, r := range res.routes {
-		if e := inv.routes.track(c, mode, r.Rid,
-			metrix.Label{
-				Key:   "route_id",
-				Value: strconv.FormatUint(r.Rid, 10),
-			},
-			metrix.Label{
-				Key:   "remote_id",
-				Value: r.RemoteID,
-			}); e != nil {
-			c.metrics.route.ObserveFields(routeFields(r), e.labels)
-		}
-	}
-	inv.routes.finish(mode, c.metrics.route)
-
-	for remote, gw := range res.gateways.OutboundGateways {
-		c.updateGateway(mode, inv.outbound, c.metrics.outbound, res.gateways.Name, remote, gw)
-	}
-	inv.outbound.finish(mode, c.metrics.outbound)
-	for remote, gateways := range res.gateways.InboundGateways {
-		for _, gw := range gateways {
-			c.updateGateway(mode, inv.inbound, c.metrics.inbound, res.gateways.Name, remote, gw)
-		}
-	}
-	inv.inbound.finish(mode, c.metrics.inbound)
-
-	for _, l := range res.leaves {
-		key := leafKey{
-			name:    l.Name,
-			account: l.Account,
-			ip:      l.IP,
-			port:    l.Port,
-		}
-		if e := inv.leaves.track(c, mode, key,
-			metrix.Label{
-				Key:   "remote_name",
-				Value: l.Name,
-			},
-			metrix.Label{
-				Key:   "account",
-				Value: l.Account,
-			},
-			metrix.Label{
-				Key:   "ip",
-				Value: l.IP,
-			},
-			metrix.Label{
-				Key:   "port",
-				Value: strconv.Itoa(l.Port),
-			}); e != nil {
-			c.metrics.leaf.ObserveFields(leafFields(l), e.labels)
-		}
-	}
-	inv.leaves.finish(mode, c.metrics.leaf)
-}
-
-func (c *Collector) updateGateway(
-	mode pollMode,
-	group members[gatewayKey],
-	r readings,
-	local, remote string,
-	gw *remoteGatewayInfo,
-) {
-	if gw == nil {
-		return
-	}
-	conn := gw.Connection
-	key := gatewayKey{
-		remote: remote,
-		cid:    conn.Cid,
-	}
-	if e := group.track(c, mode, key,
-		metrix.Label{
-			Key:   "gateway",
-			Value: local,
-		},
-		metrix.Label{
-			Key:   "remote_gateway",
-			Value: remote,
-		},
-		metrix.Label{
-			Key:   "cid",
-			Value: strconv.FormatUint(conn.Cid, 10),
-		}); e != nil {
-		r.ObserveFields(gatewayFields(conn), e.labels)
-	}
+	return key
 }

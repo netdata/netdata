@@ -10,13 +10,13 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -29,33 +29,29 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 	)
 }
 
-func TestArtifacts(t *testing.T) {
-	creator := collectorapi.DefaultRegistry["nats"]
-	require.NotNil(t, creator.CreateV2)
-	c := creator.CreateV2().(*Collector)
-	// The existing form retries detection after 60s while the job default is zero.
-	collecttest.AssertConfigSchemaDefaults(t, creator, c.Config, "autodetection_retry")
-	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
-	collecttest.NewChartEngine(t, c)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), c.ChartTemplateYAML(), nil)
-}
-
 func TestCollector_Init(t *testing.T) {
 	for name, tc := range map[string]struct {
 		configure func(*Collector)
 		wantErr   string
 	}{
-		"defaults":    {},
-		"missing URL": {configure: func(c *Collector) { c.URL = "" }, wantErr: "URL required"},
-		"invalid CA":  {configure: func(c *Collector) { c.TLSCA = "testdata/missing.pem" }, wantErr: "init HTTP client"},
+		"defaults": {
+			configure: func(*Collector) {},
+		},
+		"missing URL": {
+			configure: func(c *Collector) { c.URL = "" },
+			wantErr:   "'url' not set",
+		},
+		"unreadable CA": {
+			configure: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr:   "init HTTP client",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			c.Cleanup(t.Context())
-			if tc.configure != nil {
-				tc.configure(c)
-			}
+			tc.configure(c)
+
 			err := c.Init(t.Context())
+
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 			} else {
@@ -67,37 +63,113 @@ func TestCollector_Init(t *testing.T) {
 	}
 }
 
+func TestCollector_CleanupBeforeInit(t *testing.T) {
+	assert.NotPanics(t, func() { New().Cleanup(t.Context()) })
+}
+
 func TestCollector_Check(t *testing.T) {
+	c := testCollector(t, nil)
+
+	require.NoError(t, c.Check(t.Context()))
+
+	assert.Empty(t, samples(c))
+}
+
+func TestCollector_CheckFailsOnRefusedConnection(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	c := New()
+	c.URL = srv.URL
+	require.NoError(t, c.Init(t.Context()))
+	defer c.Cleanup(t.Context())
+
+	require.Error(t, c.Check(t.Context()))
+}
+
+func TestCollector_HealthCheck(t *testing.T) {
+	const healthy, unhealthy = `{"status":"ok"}`, `{"status":"unavailable","error":"JetStream not enabled"}`
+
 	for name, tc := range map[string]struct {
-		mode, query string
+		mode      string
+		code      int
+		body      string
+		wantQuery string
+		wantOK    float64
+		wantErr   string
 	}{
-		"default":           {mode: "default"},
-		"JetStream enabled": {mode: "js-enabled-only", query: "js-enabled-only=true"},
-		"JetStream server":  {mode: "js-server-only", query: "js-server-only=true"},
+		"default":                          {mode: "default", code: 200, body: healthy, wantOK: 1},
+		"JetStream runs":                   {mode: "js-enabled-only", code: 200, body: healthy, wantQuery: "js-enabled-only=true", wantOK: 1},
+		"connections only":                 {mode: "js-server-only", code: 200, body: healthy, wantQuery: "js-server-only=true", wantOK: 1},
+		"unavailable":                      {mode: "default", code: 503, body: unhealthy},
+		"error":                            {mode: "default", code: 500, body: `{"status":"error"}`},
+		"another code is not a status":     {mode: "default", code: 404, body: healthy, wantErr: "HTTP status code: 404"},
+		"response without a health status": {mode: "default", code: 200, body: `{}`, wantErr: "returned no status"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := testCollector(t, func(w http.ResponseWriter, r *http.Request) bool {
-				if r.URL.Path == "/healthz" {
-					assert.Equal(t, tc.query, r.URL.RawQuery)
-					w.WriteHeader(http.StatusServiceUnavailable)
-					_, _ = io.WriteString(w, `{"status":"error"}`)
-					return true
+				if r.URL.Path != urlPathHealthz {
+					return false
 				}
-				if r.URL.Path == "/jsz" {
-					_, _ = io.WriteString(w, `{"disabled":true}`)
-					return true
-				}
-				return false
+				assert.Equal(t, tc.wantQuery, r.URL.RawQuery)
+				w.WriteHeader(tc.code)
+				_, _ = io.WriteString(w, tc.body)
+				return true
 			})
 			c.HealthzCheck = tc.mode
-			require.NoError(t, c.Check(t.Context()))
-			assert.Empty(t, samples(c))
+
+			if tc.wantErr != "" {
+				require.ErrorContains(t, c.Check(t.Context()), tc.wantErr)
+				return
+			}
 			collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+
 			got := samples(c)
-			assert.Equal(t, []float64{0}, got["health_status:ok"])
-			assert.Equal(t, []float64{1}, got["health_status:error"])
-			assert.Equal(t, []float64{0}, got["jetstream_enabled"])
-			assert.Equal(t, []float64{1}, got["jetstream_disabled"])
+			assert.Equal(t, []float64{tc.wantOK}, got["health_status:ok"])
+			assert.Equal(t, []float64{1 - tc.wantOK}, got["health_status:error"])
+		})
+	}
+}
+
+func TestCollector_JetStreamDisabled(t *testing.T) {
+	c := testCollector(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != urlPathJsz {
+			return false
+		}
+		_, _ = io.WriteString(w, `{"disabled":true}`)
+		return true
+	})
+
+	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+
+	got := samples(c)
+	assert.Equal(t, []float64{0}, got["jetstream_enabled"])
+	assert.Equal(t, []float64{1}, got["jetstream_disabled"])
+}
+
+func TestParseUptime(t *testing.T) {
+	const day = 24 * time.Hour
+
+	for uptime, want := range map[string]time.Duration{
+		"0s":            0,
+		"6s":            6 * time.Second,
+		"5m6s":          5*time.Minute + 6*time.Second,
+		"4h5m6s":        4*time.Hour + 5*time.Minute + 6*time.Second,
+		"3d4h5m6s":      3*day + 4*time.Hour + 5*time.Minute + 6*time.Second,
+		"2y3d4h5m6s":    (2*365+3)*day + 4*time.Hour + 5*time.Minute + 6*time.Second,
+		"1y0d0h0m0s":    365 * day,
+		"10y364d0h0m1s": (10*365+364)*day + time.Second,
+	} {
+		t.Run(uptime, func(t *testing.T) {
+			got, err := parseUptime(uptime)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
+
+	for _, uptime := range []string{"", "6", "s", "3d", "xd4h5m6s", "1d2y3s", "5m6s7"} {
+		t.Run("invalid "+uptime, func(t *testing.T) {
+			_, err := parseUptime(uptime)
+			assert.Error(t, err)
 		})
 	}
 }

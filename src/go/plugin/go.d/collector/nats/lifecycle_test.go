@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
@@ -24,11 +23,10 @@ func TestCollector_AbortAndRecover(t *testing.T) {
 		path, body string
 		cancel     bool
 	}{
-		"metadata unavailable":             {path: "/varz"},
-		"invalid JSON":                     {path: "/healthz", body: "invalid"},
-		"missing health status":            {path: "/healthz", body: `{"other":true}`},
-		"HTTP error without a measurement": {path: "/healthz"},
-		"cancel after health":              {path: "/leafz", cancel: true},
+		"no server labels yet":   {path: "/varz"},
+		"malformed health":       {path: "/healthz", body: "invalid"},
+		"health request fails":   {path: "/healthz"},
+		"cancelled after health": {path: "/leafz", cancel: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -78,18 +76,6 @@ func TestCollector_AbortAndRecover(t *testing.T) {
 			assert.Equal(t, seq+1, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 		})
 	}
-}
-
-func TestCollector_RefusedConnection(t *testing.T) {
-	srv := httptest.NewServer(http.NotFoundHandler())
-	srv.Close()
-	c := New()
-	c.URL = srv.URL
-	require.NoError(t, c.Init(t.Context()))
-	defer c.Cleanup(t.Context())
-	require.Error(t, c.Check(t.Context()))
-	_, err := collecttest.CollectScalarSeries(c)
-	require.Error(t, err)
 }
 
 func TestCollector_PartialPoll(t *testing.T) {

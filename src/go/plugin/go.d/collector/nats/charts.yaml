@@ -1,8 +1,8 @@
 version: v1
 context_namespace: nats
 
-# Keep the server chart IDs and priorities. Cumulative fields use incremental
-# charts so a failed endpoint can supply gaps in the same measure set.
+# Metrics that count up are gauges, because only gauges can publish the gaps of a failed request. Their charts set
+# algorithm: incremental to show rates.
 groups:
   - metrics:
       - server_in_bytes
@@ -70,10 +70,7 @@ groups:
         units: status
         priority: 70005
         dimensions:
-          - selector: health_status{health_status="ok"}
-            name: ok
-          - selector: health_status{health_status="error"}
-            name: error
+          - selector: health_status
       - id: server_cpu_usage
         context: server_cpu_usage
         family: rusage
@@ -285,7 +282,7 @@ groups:
         dimensions:
           - selector: account_connections
             name: active
-      # Avoid colliding with the active connections chart of an account named rate_<name>.
+      # The default ID of this chart for the account "x" is also the ID of account_connections for "rate_x".
       - id: nats_account_new_connections
         context: account_connections_rate
         family: acc connections
