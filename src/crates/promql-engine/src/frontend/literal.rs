@@ -3,8 +3,9 @@
 // util/strutil/quote.go. See NOTICE, LICENSE-APACHE-2.0 and LICENSE-GO-BSD.
 use std::fmt;
 
-use super::{bytes::Bytes, quote::decode_rune, work::Work};
+use super::{bytes::Bytes, work::Work};
 use crate::storage::Interrupted;
+use go_regex::decode_rune;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SyntaxError;

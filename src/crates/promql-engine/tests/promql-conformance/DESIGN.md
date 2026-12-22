@@ -31,7 +31,7 @@ of the repository.
 ## How a query runs
 
 1. **Compile** (`Engine::compile_accounted`, `eval/execution/mod.rs`). `frontend::parser::parse_in` lexes, parses and
-   validates the source and compiles each regex matcher (`frontend/selector/`, `frontend/regex/`).
+   validates the source and compiles each regex matcher (`go_regex::Selector`, the crate `src/crates/go-regex`).
    `histogram::stats::configure` marks the selectors under `histogram_count`, `histogram_sum` or `histogram_avg`
    whose histogram buckets need not be decoded (`skip_histogram_buckets`).
    `plan::preprocess::preprocess` resolves the evaluation scope of each node as Prometheus's preprocessing does. The
@@ -150,18 +150,22 @@ of the repository.
     Pinned by `parse_error` and `a_syntax_error_recovers_as_the_generated_parser_of_go_does`.
   - Pinned by: `upstream_lexer`, `upstream_parser`, `parser_cases`, `literals`, `float_literals`;
     `deep_parse_counts_its_work`.
-- **Regex.** The crate owns Go-compatible syntax, byte and Unicode handling, captures, replacement expansion and the
-  selector optimizations (`frontend/regex/`, `frontend/selector/`). It executes them with the `regex-automata`
-  PikeVM and encodes ranges with `regex-syntax`; `Cargo.toml` requires compatible versions and `src/crates/Cargo.lock`
-  fixes them.
+- **Regex.** A crate of its own, `src/crates/go-regex`, which does not depend on the engine, owns Go-compatible
+  syntax, byte and Unicode handling, captures, replacement expansion and the label matcher with its optimizations
+  (`Selector`). It executes them with the `regex-automata` PikeVM and encodes ranges with `regex-syntax`; its
+  `Cargo.toml` requires compatible versions and `src/crates/Cargo.lock` fixes them.
   - Reason: Rust `regex` or RE2 alone do not reproduce Go's ASCII `\w`, duplicate capture names or replacement
     references such as `$1x`. The backend does not define the accepted grammar.
+  - Compiling a pattern and matching one value run to the end and count no work: the engine checks its control before
+    each match and charges the value's length. Prometheus cancels neither step.
+  - Accepted: a repeated Unicode class is stored once per repeat, so a short pattern can take much memory and time
+    (`\pL{1000}`: 0.3 s and 280 MB in a dev build).
   - Pinned by: `regex_cases`, `generated_regex_tables`; `deeply_nested_groups_compile_execute_and_drop`.
 - **UTF-8 validation** runs in 1,024-byte batches; a scalar that crosses a batch edge is decoded whole, and malformed
   input charges work up to its first invalid byte (`frontend/work.rs`, `Work::valid_utf8`). Pinned by the
   `utf8_validation_*` tests in that file.
 - **Printability.** `netdata_promql_api_rune_is_print` exports the generated Go 1.27.1 `strconv.IsPrint` table
-  (`frontend/unicode.rs`) that the frontend's quoting uses, so the Agent quotes diagnostics the same way
+  (`go_regex::is_print`) that the frontend's quoting uses, so the Agent quotes diagnostics the same way
   (`src/web/api/promql/json.c`). Pinned by `native_diagnostic_printability_checks_pinned_boundaries_and_pointer_shape`.
 
 ### Grouping labels
@@ -398,8 +402,8 @@ of the repository.
 
 ### Control
 
-- Every loop whose length depends on the input MUST check the cancellation flag at each item and read the deadline
-  clock at least once per `CONTROL_STRIDE` (1,024) items. `Control::check` reads the clock once per `CLOCK_CHECKS`
+- Every loop of the engine whose length depends on the input MUST check the cancellation flag at each item and read
+  the deadline clock at least once per `CONTROL_STRIDE` (1,024) items; the crate `go-regex` checks neither. `Control::check` reads the clock once per `CLOCK_CHECKS`
   (64) full checks; `Control::check_now` reads it before provider calls (`storage/mod.rs`).
   [CONTROL_POLLING.md](CONTROL_POLLING.md) owns the sites, the known exceptions and the tests. Those tests pin the
   listed sites; no test checks the rule for every loop.

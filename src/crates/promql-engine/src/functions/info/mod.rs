@@ -6,7 +6,6 @@ use crate::{
     frontend::{
         ast::{Expr, MatchType, Matcher, NodeId, ParsedExpression},
         number,
-        selector::Selector,
     },
     model::annotations::AnnotationBuilder,
     model::label_hash,
@@ -23,6 +22,7 @@ use crate::{
     },
     support::{heap_sort, position_index::PositionIndex},
 };
+use go_regex::Selector;
 use std::io::Write;
 use std::sync::Arc;
 

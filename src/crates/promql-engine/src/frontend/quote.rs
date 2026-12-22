@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Go-compatible diagnostics, derived from Go 1.27.1 strconv/quote.go and fmt/format.go.
 // Copyright 2009 The Go Authors. See LICENSE-GO-BSD.
-use super::unicode::is_print;
+use go_regex::{decode_rune, is_print};
 use std::fmt::{self, Write};
 
 pub(crate) fn valid_utf8(
@@ -10,28 +10,6 @@ pub(crate) fn valid_utf8(
     control: &crate::storage::Control,
 ) -> Result<bool, crate::storage::Interrupted> {
     super::work::Work::new(Some(account), Some(control)).valid_utf8(bytes)
-}
-
-pub(super) fn decode_rune(bytes: &[u8]) -> (i32, usize) {
-    let Some(&first) = bytes.first() else {
-        return (-1, 0);
-    };
-    if first < 0x80 {
-        return (i32::from(first), 1);
-    }
-    let width = match first {
-        0xc2..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf4 => 4,
-        _ => 1,
-    };
-    if width > 1
-        && bytes.len() >= width
-        && let Ok(text) = std::str::from_utf8(&bytes[..width])
-    {
-        return (text.chars().next().unwrap() as i32, width);
-    }
-    (0xfffd, 1)
 }
 
 fn write_escaped(r: u32, delimiter: char, out: &mut impl std::fmt::Write) -> std::fmt::Result {

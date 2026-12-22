@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Derived from pinned Prometheus promql/parser/ast.go; see NOTICE.
-use super::{Span, functions::Function, selector::Selector, token as token_types};
+use super::{Span, functions::Function, token as token_types};
 use crate::base::accounting::QueryAccounting;
+use go_regex::Selector;
 use std::sync::Arc;
 use token_types::TokenKind;
 

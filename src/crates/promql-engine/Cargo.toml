@@ -11,12 +11,11 @@ autobins = false
 workspace = true
 
 [features]
-fixtures = ["dep:serde_json"]
+fixtures = ["dep:serde_json", "go-regex/fixtures"]
 netdata-provider = []
 
 [dependencies]
-regex-automata = "0.4.16"
-regex-syntax = "0.8.11"
+go-regex = { workspace = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]

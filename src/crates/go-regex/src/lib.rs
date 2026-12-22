@@ -1,19 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Go-compatible frontend over an explicit regex-automata NFA; see NOTICE.
+//! Regular expressions that behave as Go's `regexp` package, over bytes: its syntax, errors, captures and
+//! replacement text. [`Selector`] matches label values as Prometheus's `FastRegexMatcher` does. The search runs on
+//! an NFA of `regex-automata` that this crate builds from Go's program; see NOTICE.
+//!
+//! Compiling and matching run to the end: a caller that must stop a long query checks between two calls. There
+//! is no limit on the compiled size, and a repeated Unicode class is stored once per repeat, so a short pattern
+//! such as `\pL{1000}` can take hundreds of megabytes.
 use std::ops::Range;
 
 use regex_automata::{Input, nfa::thompson::pikevm::PikeVM, util::captures::Captures};
 
-use crate::frontend::quote::decode_rune;
-
 mod nfa;
+mod printable;
 mod program;
-pub(super) mod runes;
-pub(super) mod string;
-pub(super) mod syntax;
-pub(super) mod unicode;
+mod runes;
+mod selector;
+mod string;
+mod syntax;
+mod unicode;
 
-pub(super) fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
+pub use printable::is_print;
+pub use runes::decode_rune;
+pub use selector::Selector;
+#[cfg(feature = "fixtures")]
+pub use selector::inspect_normalization;
+
+fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() {
         return Some(0);
     }
@@ -85,8 +97,8 @@ impl<'a> Subject<'a> {
 
 #[derive(Debug)]
 pub struct GoRegex {
-    pub(super) program: PikeVM,
-    pub(super) prefix: Vec<u8>,
+    program: PikeVM,
+    prefix: Vec<u8>,
     names: Vec<Vec<u8>>,
 }
 
@@ -102,7 +114,7 @@ impl GoRegex {
         Self::compile_anchored(pattern, true)
     }
 
-    pub(super) fn compile_anchored(pattern: &[u8], capture_groups: bool) -> Result<Self, Vec<u8>> {
+    fn compile_anchored(pattern: &[u8], capture_groups: bool) -> Result<Self, Vec<u8>> {
         let anchored = [b"^(?s:", pattern, b")$"].concat();
         Self::compile_groups(&anchored, capture_groups)
     }
@@ -129,7 +141,7 @@ impl GoRegex {
         self.captures_at(&Subject::new(original), 0)
     }
 
-    pub(super) fn is_match(&self, original: &[u8]) -> bool {
+    fn is_match(&self, original: &[u8]) -> bool {
         self.search(&Subject::new(original), 0, None)
     }
 
@@ -167,7 +179,7 @@ impl GoRegex {
         }
     }
 
-    /// Supplemental Go FindAll qualification; production label replacement uses one anchored match.
+    /// Supplemental Go FindAll qualification; label replacement uses one anchored match.
     #[cfg(feature = "fixtures")]
     pub fn captures_all(&self, original: &[u8]) -> Vec<Vec<Option<Range<usize>>>> {
         let subject = Subject::new(original);
@@ -304,8 +316,7 @@ pub fn inspect_syntax(
 
 #[cfg(test)]
 mod tests {
-    use super::GoRegex;
-    use crate::frontend::selector::Selector;
+    use super::{GoRegex, Selector};
 
     #[test]
     fn expansion_stops_at_the_length_limit() {

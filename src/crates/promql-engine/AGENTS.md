@@ -18,7 +18,8 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
 
 `src/` is arranged by role.
 
-- `frontend/`: lexer, parser, AST, validation, float literals, regex and selector programs.
+- `frontend/`: lexer, parser, AST, validation, float literals. The Go-compatible regexes and the label matcher built
+  on them are a crate of their own, [go-regex](../go-regex/src/lib.rs), which must not depend on the engine.
 - `model/`: values, points, owned results and output, sample labels, label sets with their hashing and encoding,
   annotations.
 - `plan/`: query time, bounds, catalog, preparation and scopes; evaluation rules, preprocessing, series and group
@@ -80,7 +81,7 @@ Other runtime rules:
 Run these from this directory:
 
 - Build: cargo build --locked.
-- Fixture units: cargo test --locked --features fixtures.
+- Fixture units: cargo test --locked --features fixtures -p netdata-promql-engine -p go-regex.
 - Build profile: use the default dev profile. You MUST NOT run a `--release` or `--profile release-min` build or
   test unless the user asks for one.
   - When the user asks: add `--release`, or `--profile release-min` with `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.

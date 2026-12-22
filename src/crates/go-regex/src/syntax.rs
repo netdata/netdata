@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Owned Go regexp syntax and ordered diagnostics, derived from syntax/parse.go; see NOTICE.
-use super::find;
-use super::runes::{self, Class};
-use crate::frontend::quote::decode_rune;
+use crate::{
+    find,
+    runes::{self, Class, decode_rune},
+};
 
 pub type Id = usize;
 pub type Flags = u16;

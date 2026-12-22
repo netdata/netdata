@@ -13,7 +13,7 @@ import refresh
 def test_output_inside_the_sources_or_the_test_data_is_refused(tmp_path):
     data = tmp_path / "testdata"
     roots = refresh.forbidden(data)
-    for directory in (layout.ROOT, layout.CRATE / "src", layout.CRATE / "src/frontend", data, data / "out"):
+    for directory in (layout.ROOT, *layout.SOURCES, layout.CRATE / "src/frontend", data, data / "out"):
         with pytest.raises(ValueError, match="is inside"):
             refresh.output_targets(directory, ["x.json"], [], roots)
 

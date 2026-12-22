@@ -1387,6 +1387,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "go-regex"
+version = "0.1.0"
+dependencies = [
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "h2"
 version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2365,8 +2373,7 @@ dependencies = [
 name = "netdata-promql-engine"
 version = "0.1.0"
 dependencies = [
- "regex-automata",
- "regex-syntax",
+ "go-regex",
  "serde_json",
 ]
 

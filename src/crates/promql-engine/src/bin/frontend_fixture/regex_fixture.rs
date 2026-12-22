@@ -2,8 +2,7 @@
 //! Byte-preserving transport for independently captured regex qualification.
 use std::ops::Range;
 
-use netdata_promql_engine::frontend::regex::{self, GoRegex};
-use netdata_promql_engine::frontend::selector::{self, Selector};
+use go_regex::{GoRegex, Selector};
 use serde_json::{Value, json};
 
 use super::{decode, output::bytes};
@@ -34,7 +33,7 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, Box<dyn std::error::Error
     let mode = request["mode"].as_str().ok_or("missing regex mode")?;
     let mut expected = json!({"error": null});
     if mode == "program" {
-        match regex::inspect_program(&pattern) {
+        match go_regex::inspect_program(&pattern) {
             Err(error) => expected["error"] = json!(bytes(&error)),
             Ok(program) => {
                 expected["start"] = json!(program.start);
@@ -61,12 +60,12 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, Box<dyn std::error::Error
                 .as_str()
                 .ok_or("missing normalization subject")?,
         )?;
-        let (normalized, lower) = selector::inspect_normalization(&subject);
+        let (normalized, lower) = go_regex::inspect_normalization(&subject);
         expected["normalized"] = json!(bytes(&normalized));
         expected["lower"] = json!(bytes(&lower));
     } else if matches!(mode, "syntax" | "standard-syntax") {
         let flags = u16::try_from(request["flags"].as_u64().ok_or("missing syntax flags")?)?;
-        match regex::inspect_syntax(&pattern, flags, mode == "standard-syntax") {
+        match go_regex::inspect_syntax(&pattern, flags, mode == "standard-syntax") {
             Ok(inspection) => {
                 expected["names"] = json!(
                     inspection

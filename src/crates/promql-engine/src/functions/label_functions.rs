@@ -2,15 +2,13 @@
 //! Whole-series label operations derive from pinned promql/functions.go:2483-2571.
 use crate::{
     base::accounting::QueryAccounting,
-    frontend::{
-        ast::{Expr, NodeId, ParsedExpression},
-        regex::GoRegex,
-    },
+    frontend::ast::{Expr, NodeId, ParsedExpression},
     model::result::{OwnedLabels, append_bytes_checked},
     plan::preparation::Prepared,
     plan::rules::EvaluationError,
     storage::Control,
 };
+use go_regex::GoRegex;
 
 pub(crate) fn is_label_call(expression: &Expr) -> bool {
     matches!(expression, Expr::Call { function: Some(function), .. }

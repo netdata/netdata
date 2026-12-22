@@ -4,6 +4,7 @@ use crate::{
     base::accounting::QueryAccounting,
     storage::{Control, Interrupted},
 };
+use go_regex::Selector;
 use std::fmt;
 use std::sync::Arc;
 
@@ -17,7 +18,6 @@ use super::{
     functions::function,
     lexer::{Item, Lexer},
     literal, number, quote,
-    selector::Selector,
     token::{TokenKind, TokenKind::*},
     work::Work,
 };
@@ -1722,7 +1722,7 @@ impl fmt::Display for Description<'_, '_> {
                 if end == item.value.len() {
                     break;
                 }
-                end += quote::decode_rune(&item.value[end..]).1;
+                end += go_regex::decode_rune(&item.value[end..]).1;
             }
         }
         write!(

@@ -130,13 +130,12 @@ fn construct(program: &Program, capture_groups: bool) -> Result<Built, Box<Build
             _ => {
                 let mut ranges = if instruction.runes.len() == 1 {
                     let rune = instruction.runes[0];
-                    let rune = if prefix_instructions.iter().any(|&id| id == pc)
-                        && (0xd800..=0xdfff).contains(&rune)
-                    {
-                        0xfffd
-                    } else {
-                        rune
-                    };
+                    let rune =
+                        if prefix_instructions.contains(&pc) && (0xd800..=0xdfff).contains(&rune) {
+                            0xfffd
+                        } else {
+                            rune
+                        };
                     if instruction.arg & 1 != 0 {
                         runes::folded(vec![(rune, rune)])
                     } else {

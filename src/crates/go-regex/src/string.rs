@@ -90,7 +90,7 @@ fn calc(tree: &Tree) -> (Vec<u8>, u8, u8) {
 }
 
 fn escape(output: &mut Vec<u8>, rune: u32, force: bool) {
-    if crate::frontend::unicode::is_print(rune) {
+    if crate::is_print(rune) {
         if force || rune < 128 && b"\\.+*?()|[]{}^$".contains(&(rune as u8)) {
             output.push(b'\\');
         }

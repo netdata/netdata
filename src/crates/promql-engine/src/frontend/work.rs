@@ -70,7 +70,7 @@ impl Work<'_> {
                 Err(error) => {
                     let prefix = error.valid_up_to();
                     // A scalar may cross the batch edge; malformed Go runes consume one byte.
-                    let (rune, width) = super::quote::decode_rune(&bytes[prefix..]);
+                    let (rune, width) = go_regex::decode_rune(&bytes[prefix..]);
                     (prefix + width, rune != 0xfffd || width != 1)
                 }
             };

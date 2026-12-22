@@ -18,6 +18,12 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def source_identity():
+    """The digest of every source file of the helper programs, by its path below src/crates."""
+    return {path.relative_to(layout.WORKSPACE).as_posix(): digest(path)
+            for folder in layout.SOURCES for path in sorted(folder.rglob("*.rs"))}
+
+
 def hex_bytes(value):
     return base64.b64decode(value, validate=True).hex()
 
@@ -105,9 +111,7 @@ def compare(binary, reference, output):
     task = Path(tempfile.mkdtemp(prefix="protocol-primitives-", dir=output))
     raw = b"".join(json.dumps(value).encode() + b"\n" for value in inputs)
     (task / "candidate-input.jsonl").write_bytes(raw)
-    sources = {path.relative_to(layout.CRATE).as_posix(): digest(path)
-               for path in sorted((layout.CRATE / "src").rglob("*.rs"))}
-    identity = digest(binary)
+    sources, identity = source_identity(), digest(binary)
     process = subprocess.run([str(binary)], input=raw, capture_output=True, timeout=600, check=False)
     (task / "candidate-output.jsonl").write_bytes(process.stdout)
     (task / "candidate.stderr").write_bytes(process.stderr)
@@ -123,10 +127,7 @@ def compare(binary, reference, output):
         left, right = projections(want, got)
         if left != right:
             failures.append({"id": want["id"], "original": left, "candidate": right})
-    if digest(binary) != identity or sources != {
-        path.relative_to(layout.CRATE).as_posix(): digest(path)
-        for path in sorted((layout.CRATE / "src").rglob("*.rs"))
-    }:
+    if digest(binary) != identity or source_identity() != sources:
         raise ValueError("candidate source or binary changed during replay")
     result = {
         "schema_version": 1,

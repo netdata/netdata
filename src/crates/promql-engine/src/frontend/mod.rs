@@ -10,11 +10,7 @@ pub mod literal;
 pub mod number;
 pub mod parser;
 pub(crate) mod quote;
-pub mod regex;
-pub mod selector;
 pub mod token;
-mod unicode;
-pub(crate) use unicode::is_print;
 pub mod validate;
 mod work;
 

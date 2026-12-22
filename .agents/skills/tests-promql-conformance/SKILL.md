@@ -11,8 +11,8 @@ Keep the engine's answers equal to the pinned Prometheus, and keep the evidence 
 Paths below are relative to the repository root. Run Cargo and conformance commands from the crate directory,
 `src/crates/promql-engine`. Root instructions govern authorization and review.
 
-- Use for `src/crates/promql-engine/src/`, `src/crates/promql-engine/include/netdata-promql.h`, Cargo profiles and
-  `src/crates/promql-engine/tests/promql-conformance/`.
+- Use for `src/crates/promql-engine/src/`, `src/crates/go-regex/`, `src/crates/promql-engine/include/netdata-promql.h`,
+  Cargo profiles and `src/crates/promql-engine/tests/promql-conformance/`.
 - Netdata metadata, dbengine formats, HTTP transports and rule scheduling are caller integration work
   (`tests/promql-integration/`).
 
@@ -131,7 +131,8 @@ Rules with no code owner:
      value is dropped at the provider boundary, and only there.
    - Inputs: native histograms, mixed float/histogram timelines and stale samples take part in every path.
    - Statistics: they describe actual paged ownership, in sample units.
-4. Run `cargo test --locked --features fixtures` from the crate directory for owned core behavior.
+4. Run `cargo test --locked --features fixtures -p netdata-promql-engine -p go-regex` from the crate directory for
+   owned core behavior.
 5. Use the conformance tests that cover the area while you work (case lists are named after their modules), then the
    complete run of the Conformance rule. All page sizes (1, 17, 1024) run by default; keep them.
 6. When the ABI or a header layout changes, the C program tests rebuild real C and C++ callers

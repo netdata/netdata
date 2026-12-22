@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/promql-conformance.yml'
+      - 'src/crates/go-regex/**'
       - 'src/crates/promql-engine/**'
       - 'src/crates/Cargo.toml'
       - 'src/crates/Cargo.lock'
@@ -11,6 +12,7 @@ on:
     branches: [master]
     paths:
       - '.github/workflows/promql-conformance.yml'
+      - 'src/crates/go-regex/**'
       - 'src/crates/promql-engine/**'
       - 'src/crates/Cargo.toml'
       - 'src/crates/Cargo.lock'
@@ -105,7 +107,7 @@ jobs:
       - name: Rust tests with fixtures
         id: unit
         # The features of the helper programs that the run below builds: the run reuses this library build.
-        run: cargo test --locked --features fixtures
+        run: cargo test --locked --features fixtures -p netdata-promql-engine -p go-regex
       - name: Complete conformance run
         id: conformance
         if: ${{ !cancelled() && steps.unit.outcome != 'skipped' }}

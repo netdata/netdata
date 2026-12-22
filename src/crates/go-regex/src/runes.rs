@@ -5,6 +5,30 @@ use super::unicode::{self, Table};
 pub const MAX_RUNE: u32 = 0x10ffff;
 pub type Class = Vec<(u32, u32)>;
 
+/// The first rune of `bytes` and its width, as Go's `utf8.DecodeRune` returns them: U+FFFD and 1 for a malformed
+/// byte. No bytes give -1 and 0.
+pub fn decode_rune(bytes: &[u8]) -> (i32, usize) {
+    let Some(&first) = bytes.first() else {
+        return (-1, 0);
+    };
+    if first < 0x80 {
+        return (i32::from(first), 1);
+    }
+    let width = match first {
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => 1,
+    };
+    if width > 1
+        && bytes.len() >= width
+        && let Ok(text) = std::str::from_utf8(&bytes[..width])
+    {
+        return (text.chars().next().unwrap() as i32, width);
+    }
+    (0xfffd, 1)
+}
+
 pub fn fold(rune: u32) -> u32 {
     unicode::SIMPLE_FOLD
         .binary_search_by_key(&rune, |pair| pair.0)
@@ -113,9 +137,7 @@ pub fn property(name: &[u8], insensitive: bool, standard: bool) -> Option<Class>
     if standard {
         match name {
             b"Assigned" => {
-                let Some(ranges) = lookup(unicode::CATEGORIES, b"Cn") else {
-                    return None;
-                };
+                let ranges = lookup(unicode::CATEGORIES, b"Cn")?;
                 return Some(complement(table(ranges)));
             }
             b"Ascii" => {
@@ -157,9 +179,7 @@ pub fn property(name: &[u8], insensitive: bool, standard: bool) -> Option<Class>
     let (ranges, folds) = if let Some(ranges) = lookup(unicode::CATEGORIES, name) {
         (ranges, lookup(unicode::FOLD_CATEGORIES, name))
     } else {
-        let Some(ranges) = lookup(unicode::SCRIPTS, name) else {
-            return None;
-        };
+        let ranges = lookup(unicode::SCRIPTS, name)?;
         (ranges, lookup(unicode::FOLD_SCRIPTS, name))
     };
     let mut result = table(ranges);

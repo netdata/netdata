@@ -6,16 +6,11 @@ from copy import deepcopy
 from pathlib import Path
 
 import layout
-from protocol_primitives import digest
+from protocol_primitives import digest, source_identity
 from query import result_base64
 from verdict import Verdict
 
 REFERENCE = layout.DATA / "precision-original.json"
-
-
-def source_identity():
-    return {path.relative_to(layout.CRATE).as_posix(): digest(path)
-            for path in sorted((layout.CRATE / "src").rglob("*.rs"))}
 
 
 def check(binary, *, output):

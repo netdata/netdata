@@ -7,7 +7,7 @@
     refresh.py NAME --write                replace the stored file with the result
 
 Equal means byte for byte, unless --list names another rule for the mode. DIRECTORY must not be inside this
-directory, the crate's src/ or the test data directory, and must not already hold a file the mode makes. --write
+directory, src/ of either crate or the test data directory, and must not already hold a file the mode makes. --write
 replaces every file of a mode or none; a file in the test data directory also needs --testdata, and then the line
 it prints for testdata.sha256. This is the only way to rewrite these files; no test runs it. It finds the pinned Go,
 the module cache, the oracle and the test data the way the conformance run does, and it needs the same: run it from
@@ -141,7 +141,7 @@ def literal_cases(found, work):
 
 
 def unicode_print_ranges(found, work):
-    stored = layout.CRATE / "src/frontend/unicode.rs"
+    stored = layout.REGEX_CRATE / "src/printable.rs"
     data = json.loads(go_run(layout.GO_CAPTURE / "go_tables.go", layout.GO_CAPTURE, found["go"]["modcache"]))
     if (data["go_version"], data["unicode_version"]) != ("go1.27.1", "17.0.0"):
         raise ValueError("unexpected Go or Unicode version")
@@ -190,7 +190,7 @@ def same_deciding_answers(stored, made):
 class Refresh:
     name: str
     make: Callable      # (inputs, work directory) -> {stored file: bytes}
-    files: tuple        # the stored files: a path below the crate, or TESTDATA + a name in the test data directory
+    files: tuple        # the stored files: a path below src/crates, or TESTDATA + a name in the test data directory
     rule: str = "bytes"  # what "equal" means; shown by --list
     compare: Callable = None  # the rule when it is looser than bytes: (stored, made) -> (equal, lines)
     reads_stored: bool = False  # make() reads the stored file, so it needs one
@@ -201,8 +201,8 @@ class Refresh:
 
 
 def data_file(name):
-    """A stored reference of the harness, named as Refresh.files names it: its path below the crate."""
-    return (layout.DATA / name).relative_to(layout.CRATE).as_posix()
+    """A stored reference of the harness, named as Refresh.files names it: its path below src/crates."""
+    return (layout.DATA / name).relative_to(layout.WORKSPACE).as_posix()
 
 
 def ledger_refresh(name, module, file, histogram_first=False, **rule):
@@ -221,13 +221,13 @@ REFRESHES = [
     ledger_refresh("numerical-ledger", "numerical_capture", "numerical-original-inputs.json.gz",
                    histogram_first=True),
     ledger_refresh("classic-ledger", "classic_capture", "classic-original-inputs.json.gz"),
-    Refresh("histogram-bounds", generated(histogram_bounds_tables), ("src/histogram/bounds_table.rs",)),
+    Refresh("histogram-bounds", generated(histogram_bounds_tables), ("promql-engine/src/histogram/bounds_table.rs",)),
     Refresh("regex-tables", generated(regex_tables),
-            ("src/frontend/regex/unicode.rs", "src/frontend/selector/normalization_data.rs")),
+            ("go-regex/src/unicode.rs", "go-regex/src/selector/normalization_data.rs")),
     Refresh("api-limits", api_limits, (data_file("api-limit-original.json"),)),
     Refresh("parser-cases", parser_cases, (TESTDATA + "parser-cases.json.gz",)),
     Refresh("literal-cases", literal_cases, (data_file("literal-cases.json"),), reads_stored=True),
-    Refresh("unicode-print-ranges", unicode_print_ranges, ("src/frontend/unicode.rs",), reads_stored=True),
+    Refresh("unicode-print-ranges", unicode_print_ranges, ("go-regex/src/printable.rs",), reads_stored=True),
     Refresh("nesting", nesting, (TESTDATA + "netdata-nesting-capture.json.gz",),
             rule="same deciding answers: the exact flag and insertion-order answer of every case",
             compare=same_deciding_answers),
@@ -236,7 +236,7 @@ BY_NAME = {refresh.name: refresh for refresh in REFRESHES}
 
 
 def stored_paths(refresh):
-    return [testdata(name[len(TESTDATA):]) if name.startswith(TESTDATA) else layout.CRATE / name
+    return [testdata(name[len(TESTDATA):]) if name.startswith(TESTDATA) else layout.WORKSPACE / name
             for name in refresh.files]
 
 
@@ -245,8 +245,8 @@ def inside(path, folder):
 
 
 def forbidden(data):
-    """Where no output directory may be: the harness sources, the crate's sources and the test data directory."""
-    return (layout.ROOT, layout.CRATE / "src", Path(data))
+    """Where no output directory may be: the harness sources, the crates' sources and the test data directory."""
+    return (layout.ROOT, *layout.SOURCES, Path(data))
 
 
 def output_targets(directory, names, stored, forbidden):

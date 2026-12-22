@@ -3,11 +3,12 @@
 // FastRegexMatcher; see NOTICE.
 use std::collections::{HashMap, HashSet};
 
-use super::regex::{
-    GoRegex, find, runes, string,
+use crate::{
+    GoRegex, find,
+    runes::{self, decode_rune},
+    string,
     syntax::{self, FOLD_CASE, Id, Op, Tree},
 };
-use crate::frontend::quote::decode_rune;
 
 mod normalization;
 mod normalization_data;

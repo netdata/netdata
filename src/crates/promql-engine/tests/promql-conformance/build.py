@@ -85,11 +85,10 @@ def generated_rust(files, output):
     files maps each target path to its generated text, which is formatted below `output` first. refresh.py rewrites
     the files.
     """
-    crate = directory(layout.CRATE)
     formatted = {target: formatted_rust(target.name, text, output) for target, text in files.items()}
     current = {}
     for target, text in formatted.items():
-        name = target.relative_to(crate).as_posix()
+        name = target.relative_to(layout.WORKSPACE).as_posix()
         committed = target.read_bytes() if target.exists() else b""
         current[name] = True
         if committed == text:
