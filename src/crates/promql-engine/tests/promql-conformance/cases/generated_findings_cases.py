@@ -42,6 +42,7 @@ GROUPS_JOINED_BY_AN_EARLIER_GROUP = floats('m{__type__="c",a="x"} 1@9 1@10', 'm{
 INFO_WITH_A_TYPE = floats('m{instance="a"} 1@10', 'target_info{instance="a",__type__="gauge",v="1"} 1@10')
 HISTOGRAM_WITH_INFO = [Series("h", {"instance": "a"}, [histogram(10000, {0: 1})]),
                        *floats('target_info{instance="a",v="1"} 1@10')]
+TWO_SIGNS_OF_ZERO = floats('m{a="x"} 0@2 0@3 0@4', 'm{a="y"} -0@1 -0@2 -0@3 -0@4')
 TWO_NAMES = floats('m{a="x"} 1@9 1@10', 'n{a="x"} 2@9 2@10')
 SAME_AFTER_NAME = floats('m{a="x"} 1@10', 'm{a="y"} 1@10', 'n{a="x"} 1@10')
 FIRST_SERIES_LATE = floats('m{a="x"} 1@10', 'm{a="y"} 1@8')
@@ -190,6 +191,8 @@ UPSTREAM = [
      BUCKETS, INSTANT),
     ("histogram-quantiles-of-a-fixed-rate-and-a-clock", 'histogram_quantiles(rate(b[2s] @ 9), "q", time() * 0 + 0.7)',
      BUCKETS_FROM_ZERO, RANGE),
+    ("quantile-of-two-signs-of-zero-follows-the-rows-of-a-subquery", "1 / quantile(1, last_over_time(m[3s:1s]))",
+     TWO_SIGNS_OF_ZERO, RANGE | {"start_ms": 1000, "end_ms": 4000}),
     ("subquery-row-order-limitk", "limitk(1, last_over_time(m[5s:]))", FIRST_SERIES_LATE, INSTANT),
     ("or-drops-the-name-below-topk", "topk(1, abs(m) or n)", TWO_NAMES, INSTANT),
     ("or-drops-the-name-below-a-filter", "(abs(m) or n) > 0", TWO_NAMES, INSTANT),
