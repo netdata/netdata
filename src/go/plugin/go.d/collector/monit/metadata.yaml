@@ -24,18 +24,19 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors status of Monit's service checks.
+          Monitor Monit uptime and the status of each service check.
         method_description: |
-          It sends HTTP requests to the Monit `/_status?format=xml&level=full` endpoint.
+          The collector requests `/_status?format=xml&level=full` from the Monit HTTP server.
       default_behavior:
         auto_detection:
           description: |
-            By default, it detects Monit instances running on localhost that are listening on port 2812.
-            On startup, it tries to collect metrics from:
-
-            - http://127.0.0.1:2812
+            The `net_listeners` discoverer creates a job for a local listener on port 2812 or a process named `monit`.
+            Edit `go.d/sd/net_listeners.conf` to change this rule.
         limits:
-          description: ""
+          description: |
+            For checks of the same type, choose names that remain distinct after Netdata replaces dots, spaces
+            and backslashes with underscores and removes single quotes. If two names share a chart ID, such as
+            `app.one` and `app_one`, Netdata shows only the first check it discovered while both are present.
         performance_impact:
           description: ""
       additional_permissions:
@@ -191,7 +192,7 @@ modules:
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1:2812
+                    url: https://127.0.0.1:2812
                     tls_skip_verify: yes
             - name: Multi-instance
               description: |
@@ -215,8 +216,18 @@ modules:
       description: ""
       availability: []
       scopes:
+        - name: global
+          description: Uptime measures how long the Monit server has been running.
+          labels: []
+          metrics:
+            - name: monit.uptime
+              description: Uptime
+              unit: seconds
+              chart_type: line
+              dimensions:
+                - name: uptime
         - name: service
-          description: These metrics refer to the monitored Service.
+          description: Each service check configured in Monit has a status.
           labels:
             - name: server_hostname
               description: Hostname of the Monit server.

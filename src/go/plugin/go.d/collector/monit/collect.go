@@ -3,89 +3,74 @@
 package monit
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"net/url"
-
-	"context"
+	"strings"
+	"time"
 
 	"golang.org/x/net/html/charset"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-var (
-	urlPathStatus  = "/_status"
-	urlQueryStatus = url.Values{"format": {"xml"}, "level": {"full"}}.Encode()
-)
-
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	mx := make(map[string]int64)
-
-	if err := c.collectStatus(ctx, mx); err != nil {
-		return nil, err
-	}
-
-	return mx, nil
-}
-
-func (c *Collector) collectStatus(ctx context.Context, mx map[string]int64) error {
-	status, err := c.fetchStatus(ctx)
+func (c *Collector) readStatus(ctx context.Context) (*statusServer, error) {
+	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, "/_status")
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("create Monit status request: %w", err)
 	}
-
-	if status.Server == nil {
-		// not Monit
-		return errors.New("invalid Collector status response: missing server data")
-	}
-
-	mx["uptime"] = status.Server.Uptime
-
-	seen := make(map[string]bool)
-
-	for _, svc := range status.Services {
-		seen[svc.id()] = true
-
-		if _, ok := c.seenServices[svc.id()]; !ok {
-			c.seenServices[svc.id()] = svc
-			c.addServiceCheckCharts(svc, status.Server)
-		}
-
-		px := fmt.Sprintf("service_check_type_%s_name_%s_status_", svc.svcType(), svc.Name)
-
-		for _, v := range []string{"not_monitored", "ok", "initializing", "error"} {
-			mx[px+v] = 0
-			if svc.status() == v {
-				mx[px+v] = 1
-			}
-		}
-	}
-
-	for id, svc := range c.seenServices {
-		if !seen[id] {
-			delete(c.seenServices, id)
-			c.removeServiceCharts(svc)
-		}
-	}
-
-	return nil
-}
-
-func (c *Collector) fetchStatus(ctx context.Context) (*monitStatus, error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathStatus)
-	if err != nil {
-		return nil, err
-	}
-	req.URL.RawQuery = urlQueryStatus
+	req.URL.RawQuery = "format=xml&level=full"
 
 	var status monitStatus
 	if err := web.DoHTTP(c.httpClient).RequestXML(req, &status, func(d *xml.Decoder) {
 		d.CharsetReader = charset.NewReaderLabel
 	}); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("fetch Monit status: %w", err)
+	}
+	if status.Server == nil {
+		return nil, errors.New("invalid Monit status response: missing server data")
 	}
 
-	return &status, nil
+	c.services = c.selectServices(&status)
+	return status.Server, nil
+}
+
+type serviceKey struct {
+	typ  string
+	name string
+}
+
+// Match chartengine's instance suffix so checks like app.one and app_one cannot add their states together.
+var chartNameReplacer = strings.NewReplacer("\\", "_", "'", "", " ", "_", ".", "_")
+
+func (c *Collector) selectServices(status *monitStatus) map[serviceKey]serviceReading {
+	selected := make(map[serviceKey]serviceReading, len(status.Services))
+	for i := range status.Services {
+		svc := &status.Services[i]
+		key := serviceKey{
+			typ:  svc.svcType(),
+			name: chartNameReplacer.Replace(svc.Name),
+		}
+		if key.name == "" {
+			key.name = "empty"
+		}
+
+		prev, known := c.services[key]
+		if other, ok := selected[key]; ok && other.name != svc.Name {
+			c.Limit("monit:duplicate-service", 1, time.Hour).Warningf(
+				"service checks %q and %q share a chart ID, reporting only the first discovered", other.name, svc.Name)
+			// Keep the original check even when Monit changes the order of its response.
+			if !known || prev.name != svc.Name {
+				continue
+			}
+		}
+
+		if !known || prev.name != svc.Name || prev.hostname != status.Server.LocalHostname {
+			prev = c.metrics.newService(status.Server.LocalHostname, key.typ, svc.Name)
+		}
+		prev.state = svc.status()
+		selected[key] = prev
+	}
+	return selected
 }

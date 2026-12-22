@@ -36,10 +36,6 @@ type statusServiceCheck struct {
 	PendingAction int `xml:"pendingaction"`
 }
 
-func (s *statusServiceCheck) id() string {
-	return s.svcType() + ":" + s.Name
-}
-
 func (s *statusServiceCheck) svcType() string {
 	// See enum Service_Type https://bitbucket.org/tildeslash/monit/src/master/src/monit.h
 
@@ -70,84 +66,14 @@ func (s *statusServiceCheck) svcType() string {
 func (s *statusServiceCheck) status() string {
 	// https://bitbucket.org/tildeslash/monit/src/5467d37d70c3c63c5760cddb93831bde4e17c14b/src/http/cervlet.c#lines-2866
 
-	switch st := s.monitoringStatus(); st {
-	case "not_monitored", "initializing":
-		return st
-	default:
-		if s.Status != 0 {
-			return "error"
-		}
-		return "ok"
-	}
-}
-
-func (s *statusServiceCheck) monitoringStatus() string {
 	switch s.MonitoringStatus {
 	case 0:
 		return "not_monitored"
-	case 1:
-		return "monitored"
 	case 2:
 		return "initializing"
-	case 4:
-		return "waiting"
-	default:
-		return "unknown"
 	}
-}
-
-func (s *statusServiceCheck) monitorMode() string {
-	switch s.MonitorMode {
-	case 0:
-		return "active"
-	case 1:
-		return "passive"
-	default:
-		return "unknown"
+	if s.Status != 0 {
+		return "error"
 	}
-}
-
-func (s *statusServiceCheck) onReboot() string {
-	switch s.OnReboot {
-	case 0:
-		return "start"
-	case 1:
-		return "no_start"
-	default:
-		return "unknown"
-	}
-}
-
-func (s *statusServiceCheck) pendingAction() string {
-	switch s.PendingAction {
-	case 0:
-		return "ignored"
-	case 1:
-		return "alert"
-	case 2:
-		return "restart"
-	case 3:
-		return "stop"
-	case 4:
-		return "exec"
-	case 5:
-		return "unmonitor"
-	case 6:
-		return "start"
-	case 7:
-		return "monitor"
-	default:
-		return "unknown"
-	}
-}
-
-func (s *statusServiceCheck) hasServiceStatus() bool {
-	// https://bitbucket.org/tildeslash/monit/src/5467d37d70c3c63c5760cddb93831bde4e17c14b/src/util.c#lines-1721
-
-	const eventNonExist = 512
-	const eventData = 2048
-
-	return s.monitoringStatus() == "monitored" &&
-		!(s.Status&eventNonExist != 0) &&
-		!(s.Status&eventData != 0)
+	return "ok"
 }
