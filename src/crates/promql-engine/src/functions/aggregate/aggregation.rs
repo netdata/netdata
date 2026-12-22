@@ -413,6 +413,27 @@ mod tests {
     }
 
     #[test]
+    fn each_finished_group_checks_for_a_cancelled_query() {
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let descriptor = GroupDescriptor {
+            hash: 0,
+            labels: OwnedLabels::new(&account, MemoryKind::Workspace),
+        };
+        let work = HistogramWork::new(&control, &account);
+        let mut group = Group::new(&descriptor, 0);
+        let one = SampleValueRef::Float(1.0);
+        group
+            .add_sample_with(TokenKind::SUM, one, false, work)
+            .unwrap();
+        control.cancellation.cancel();
+        assert!(matches!(
+            group.finish(TokenKind::SUM, 0, &control, &account),
+            Err(StorageError::Interrupted(Interrupted::Cancelled))
+        ));
+    }
+
+    #[test]
     fn sequential_schema_failure_and_mixed_kind_precedence_match_source() {
         let engine = EngineAccounting::default();
         let account = engine.query();
