@@ -456,6 +456,8 @@ groups:
         title: Unprocessed messages in the vnode message queues of Search in the past minute
         units: messages
         priority: 70018
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: riak_search_vnodeq_mean
             name: mean
