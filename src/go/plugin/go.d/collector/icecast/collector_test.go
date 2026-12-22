@@ -14,6 +14,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartemit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
@@ -85,6 +86,18 @@ func TestCollector_Collect(t *testing.T) {
 			want: map[string]float64{
 				`source_listeners{source="abc"}`: 1,
 				`source_listeners{source="efg"}`: 10,
+			},
+		},
+		"leading tab and trailing ASCII space keep distinct IDs": {
+			body: `{"icestats":{"source":[
+				{"server_name":"Rock","listeners":1},
+				{"server_name":"\tRock","listeners":2},
+				{"server_name":"Rock ","listeners":3}
+			]}}`,
+			want: map[string]float64{
+				`source_listeners{source="Rock"}`:   1,
+				`source_listeners{source="\tRock"}`: 2,
+				`source_listeners{source="Rock "}`:  3,
 			},
 		},
 		"skip unnamed sources and use the last count for repeated names": {
@@ -191,10 +204,13 @@ func TestCollector_SourceCollision(t *testing.T) {
 		first string
 		other string
 	}{
-		"dot":        {first: "radio.one", other: "radio_one"},
-		"space":      {first: "radio one", other: "radio_one"},
-		"backslash":  {first: `Rock\FM`, other: "Rock_FM"},
-		"apostrophe": {first: "Rock'FM", other: "RockFM"},
+		"dot":                 {first: "radio.one", other: "radio_one"},
+		"space":               {first: "radio one", other: "radio_one"},
+		"backslash":           {first: `Rock\FM`, other: "Rock_FM"},
+		"apostrophe":          {first: "Rock'FM", other: "RockFM"},
+		"blank suffix":        {first: "\u00a0", other: "\u2003"},
+		"trailing whitespace": {first: "Rock", other: "Rock\u00a0"},
+		"line breaks":         {first: "Rock\rFM", other: "Rock\nFM"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, respond := testCollector(t, fmt.Sprintf(pair, tc.first, tc.other))
@@ -218,10 +234,20 @@ func TestCollector_SourceCollision(t *testing.T) {
 			respond(fmt.Sprintf(single, tc.other))
 			assert.Equal(t, []string{created[tc.first]}, removedCharts(collecttest.CollectPlan(t, c, engine)))
 			next := collecttest.CollectPlan(t, c, engine)
-			assert.Equal(t, created[tc.first], sourceCharts(next)[tc.other])
-			assert.Equal(t, []int64{8}, chartReadings(next, created[tc.first]))
+			otherID := sourceCharts(next)[tc.other]
+			require.NotEmpty(t, otherID)
+			assert.Equal(t, []int64{8}, chartReadings(next, otherID))
+			assert.Equal(t, wireChartID(t, plan), wireChartID(t, next))
 		})
 	}
+}
+
+func wireChartID(t *testing.T, plan chartengine.Plan) string {
+	t.Helper()
+	got, err := chartemit.InspectPlan(plan, chartemit.EmitEnv{TypeID: "icecast_test"})
+	require.NoError(t, err)
+	require.Len(t, got.Charts, 1)
+	return got.Charts[0].WireChartID
 }
 
 func chartReadings(plan chartengine.Plan, id string) []int64 {

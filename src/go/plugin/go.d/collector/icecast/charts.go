@@ -5,8 +5,10 @@ package icecast
 import (
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
 )
 
 type trackedSource struct {
@@ -15,13 +17,21 @@ type trackedSource struct {
 	seen   bool
 }
 
-// Match chartengine's instance suffix so names like "radio.one" and "radio_one"
-// never contribute to the same listener count. The first source keeps its chart
-// until it disappears, even if Icecast changes the order of the sources.
-var sourceChartKey = strings.NewReplacer("\\", "_", "'", "", " ", "_", ".", "_")
+var sourceIDReplacer = strings.NewReplacer("\\", "_", "'", "", " ", "_", ".", "_")
 
+// chartengine omits blank suffixes. chartemit trims the whole ID, so only
+// trailing whitespace in a nonblank suffix is trimmed before wire sanitization.
+func sourceChartKey(name string) string {
+	suffix := strings.TrimRightFunc(sourceIDReplacer.Replace(name), unicode.IsSpace)
+	if suffix == "" {
+		return ""
+	}
+	return netdataapi.SanitizeWireValue("_" + suffix)
+}
+
+// Keep the first source until it disappears, even if Icecast changes the order.
 func (c *Collector) trackSource(name string) *trackedSource {
-	key := sourceChartKey.Replace(name)
+	key := sourceChartKey(name)
 	if src := c.sources[key]; src != nil {
 		if src.name != name {
 			c.Limit("icecast:duplicate-source", 1, time.Hour).

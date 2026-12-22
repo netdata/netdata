@@ -36,9 +36,11 @@ modules:
           description: |
             Netdata identifies each source by its `server_name` and skips unnamed sources. If several sources have the same name, Netdata uses the last listener count in the response.
 
-            Choose names that produce distinct chart IDs. Netdata replaces spaces, dots and backslashes with underscores and removes apostrophes from chart IDs. For example, `Rock\FM` and `Rock_FM` share an ID, as do `Rock'FM` and `RockFM`.
+            Choose names that produce distinct chart IDs. Netdata replaces spaces, dots and backslashes with underscores, removes apostrophes and trims any remaining trailing whitespace. For example, `Rock\FM` and `Rock_FM` share an ID, as do `Rock'FM` and `RockFM`.
 
             When different names share an ID, Netdata charts only the first source it finds and logs a warning. It never adds their listener counts together.
+
+            Keep the combined job and chart ID, such as `icecast_local.icecast_listeners_Rock_FM`, within 1,200 bytes. If any ID exceeds this limit, Netdata stops publishing listener counts for the entire job. Shorten the job or source name, or remove the affected source, to resume reporting.
         performance_impact:
           description: ""
     setup:
