@@ -1079,9 +1079,8 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q, FoldSeed> {
             if let Some(result) = effect {
                 match result {
                     Ok(Some(note)) => {
-                        if let Err(error) =
-                            run.group_annotation(aggregate.root, note, membership.name)
-                        {
+                        let name = run.member_name(membership.name, drop_name);
+                        if let Err(error) = run.group_annotation(aggregate.root, note, name) {
                             failure = Some(error);
                         }
                     }
@@ -2547,7 +2546,8 @@ impl<'d, 'r> AggregateState<'d, 'r> {
             crate::histogram::work::HistogramWork::streaming(row),
         )?;
         if let Some(kind) = annotation {
-            run.group_annotation(self.root, kind, member.name)?;
+            let name = run.member_name(member.name, drop_name);
+            run.group_annotation(self.root, kind, name)?;
         }
         Ok(())
     }

@@ -347,6 +347,33 @@ def selected_reset_hint_cases():
             for offset in (-2, -1, 0, 1) for end in (9, 10, 11, 12)]
 
 
+def mixed_schema_cases():
+    """An aggregation of exponential and custom buckets warns with the metric name that its input still has: a range
+    function removes the name, at once or (upstream-tests) at the end of the query."""
+    records = []
+    for name in ('exponential', 'custom'):
+        record = series({'__name__': 'h', 'id': name},
+                        [(time * 1000, float(time + 1), 'float_histogram') for time in range(6)])
+        for point in record['points'] if name == 'custom' else ():
+            point['float_histogram'].update(
+                schema=-53, zero_threshold=bits(0.0), zero_count=bits(0.0), count=bits(3.0),
+                positive_spans=[{'offset': 0, 'length': 2}], positive_buckets=[bits(1.0), bits(2.0)],
+                custom_values=[bits(1.0)])
+        records.append(record)
+    dataset = {'schema_version': 1, 'series': records}
+    return [{'shape': 'control', 'dataset': dataset,
+             'request': {'id': f'geometry-mixed-schema-{shape}-{profile}-{mode}', 'mode': mode, 'query': query,
+                         'profile': profile, 'time_ms': 5000, 'start_ms': 3000, 'end_ms': 5000, 'step_ms': 1000,
+                         'lookback_ms': 300000, 'subquery_step_ms': 1000}}
+            for shape, query in (
+                ('rate', 'sum(rate(h[3s]))'), ('average', 'avg(delta(h[3s]))'), ('kept', 'sum(last_over_time(h[3s]))'),
+                ('selected', 'avg(h)'), ('negated', 'sum(-h)'), ('fixed', 'sum(rate(h[3s] @ 5))'),
+                ('grouped', 'sum by (id) (rate(h[3s]))'), ('subquery', 'sum(rate(h[3s:1s]))'),
+                ('renamed', 'sum(label_replace(rate(h[3s]), "__name__", "z", "", ""))'),
+                ('header', 'histogram_count(sum(sum_over_time(h[3s])))'))
+            for profile in ('server-default', 'upstream-tests') for mode in ('instant', 'range')]
+
+
 def _subquery_records():
     """`float`, `blend` (floats and histograms in turn) and `size` (custom buckets), at each second."""
     def record(name, native, custom=False):

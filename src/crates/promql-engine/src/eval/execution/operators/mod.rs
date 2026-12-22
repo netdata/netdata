@@ -336,6 +336,16 @@ impl FoldRun<'_> {
         Ok(())
     }
 
+    /// The metric name that an aggregation sees on a member. A function that drops the name has
+    /// removed it, unless the removal is delayed to the end of the query.
+    fn member_name<'n>(&self, name: &'n [u8], drop_name: bool) -> &'n [u8] {
+        if drop_name && !self.compiled.options.delayed_name_removal {
+            b""
+        } else {
+            name
+        }
+    }
+
     fn group_annotation(
         &mut self,
         root: NodeId,
