@@ -1,12 +1,14 @@
 version: v1
 context_namespace: nsd
 
-# Keep the existing chart IDs and priorities. Server counters use explicit rates so that
-# unavailable readings can be emitted as gaps alongside the other server fields.
+# The explicit chart ids keep the IDs that existing charts have; the derived ones would start with nsd_.
+#
+# The collector stores the server_* totals as gauges, so a field missing from a reply is a gap, even in the first one.
+# Charts of these counters therefore set their algorithm.
 groups:
   - family: queries
     metrics:
-      - server_num.queries
+      - server_num_queries
       - query_type_A
       - query_type_NS
       - query_type_MD
@@ -83,12 +85,12 @@ groups:
       - query_class_CS
       - query_class_CH
       - query_class_HS
-      - server_num.udp
-      - server_num.udp6
-      - server_num.tcp
-      - server_num.tcp6
-      - server_num.tls
-      - server_num.tls6
+      - server_num_udp
+      - server_num_udp6
+      - server_num_tcp
+      - server_num_tcp6
+      - server_num_tls
+      - server_num_tls6
     charts:
       - id: queries
         context: queries
@@ -96,7 +98,7 @@ groups:
         units: queries/s
         algorithm: incremental
         dimensions:
-          - selector: server_num.queries
+          - selector: server_num_queries
             name: queries
       - id: queries_by_type
         context: queries_by_type
@@ -279,17 +281,17 @@ groups:
         priority: 70004
         algorithm: incremental
         dimensions:
-          - selector: server_num.udp
+          - selector: server_num_udp
             name: udp
-          - selector: server_num.udp6
+          - selector: server_num_udp6
             name: udp6
-          - selector: server_num.tcp
+          - selector: server_num_tcp
             name: tcp
-          - selector: server_num.tcp6
+          - selector: server_num_tcp6
             name: tcp6
-          - selector: server_num.tls
+          - selector: server_num_tls
             name: tls
-          - selector: server_num.tls6
+          - selector: server_num_tls6
             name: tls6
 
   - family: answers
@@ -356,8 +358,8 @@ groups:
 
   - family: errors
     metrics:
-      - server_num.rxerr
-      - server_num.txerr
+      - server_num_rxerr
+      - server_num_txerr
     charts:
       - id: errors
         context: errors
@@ -366,16 +368,16 @@ groups:
         priority: 70006
         algorithm: incremental
         dimensions:
-          - selector: server_num.rxerr
+          - selector: server_num_rxerr
             name: query
-          - selector: server_num.txerr
+          - selector: server_num_txerr
             name: answer
             options:
               multiplier: -1
 
   - family: drops
     metrics:
-      - server_num.dropped
+      - server_num_dropped
     charts:
       - id: drops
         context: drops
@@ -384,16 +386,16 @@ groups:
         priority: 70007
         algorithm: incremental
         dimensions:
-          - selector: server_num.dropped
+          - selector: server_num_dropped
             name: query
 
   - family: zones
     metrics:
-      - server_zone.master
-      - server_zone.slave
-      - server_num.raxfr
-      - server_num.rixfr
-      - server_size.xfrd.mem
+      - server_zone_master
+      - server_zone_slave
+      - server_num_raxfr
+      - server_num_rixfr
+      - server_size_xfrd_mem
     charts:
       - id: zones
         context: zones
@@ -401,9 +403,9 @@ groups:
         units: zones
         priority: 70008
         dimensions:
-          - selector: server_zone.master
+          - selector: server_zone_master
             name: master
-          - selector: server_zone.slave
+          - selector: server_zone_slave
             name: slave
       - id: zone_transfers_requests
         context: zone_transfers_requests
@@ -412,9 +414,9 @@ groups:
         priority: 70009
         algorithm: incremental
         dimensions:
-          - selector: server_num.raxfr
+          - selector: server_num_raxfr
             name: AXFR
-          - selector: server_num.rixfr
+          - selector: server_num_rixfr
             name: IXFR
       - id: zone_transfer_memory
         context: zone_transfer_memory
@@ -422,13 +424,13 @@ groups:
         units: bytes
         priority: 70010
         dimensions:
-          - selector: server_size.xfrd.mem
+          - selector: server_size_xfrd_mem
             name: used
 
   - family: database
     metrics:
-      - server_size.db.disk
-      - server_size.db.mem
+      - server_size_db_disk
+      - server_size_db_mem
     charts:
       - id: database_size
         context: database_size
@@ -436,14 +438,14 @@ groups:
         units: bytes
         priority: 70011
         dimensions:
-          - selector: server_size.db.disk
+          - selector: server_size_db_disk
             name: disk
-          - selector: server_size.db.mem
+          - selector: server_size_db_mem
             name: mem
 
   - family: uptime
     metrics:
-      - server_time.boot
+      - server_time_boot
     charts:
       - id: uptime
         context: uptime
@@ -451,5 +453,5 @@ groups:
         units: seconds
         priority: 70012
         dimensions:
-          - selector: server_time.boot
+          - selector: server_time_boot
             name: uptime

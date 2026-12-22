@@ -33,12 +33,13 @@ func init() {
 
 func New() *Collector {
 	store := metrix.NewCollectorStore()
+
 	return &Collector{
 		Config: Config{
 			Timeout: confopt.Duration(2 * time.Second),
 		},
 		store:   store,
-		metrics: newCollectorMetrics(store),
+		metrics: newNSDMetrics(store),
 	}
 }
 
@@ -47,39 +48,27 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics collectorMetrics
-	exec    nsdControlBinary
+	metrics nsdMetrics
+
+	nsdControl nsdControlCLI
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
-
-func (c *Collector) MetricStore() metrix.CollectorStore {
-	return c.store
-}
-
-func (c *Collector) ChartTemplateYAML() string {
-	return chartTemplateYAML
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
-	c.exec = newNsdControlExec(c.Timeout.Duration(), c.Logger)
-	return nil
-}
-
-func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.readStats(ctx)
-	return err
-}
-
-func (c *Collector) Collect(ctx context.Context) error {
-	stats, err := c.readStats(ctx)
-	if err != nil {
-		return err
+	c.nsdControl = &ndsudoNSDControl{
+		Logger:  c.Logger,
+		timeout: c.Timeout.Duration(),
 	}
-	c.metrics.write(stats)
 	return nil
 }
+
+func (c *Collector) Check(ctx context.Context) error { return c.check(ctx) }
+
+func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }
 
 func (c *Collector) Cleanup(context.Context) {}
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
