@@ -246,6 +246,34 @@ func TestCollector_ChangedLeaseFile(t *testing.T) {
 	}
 }
 
+// The last line of the file can be incomplete, for example while dhcpd writes it or after the disk became full.
+func TestCollector_IncompleteLastLine(t *testing.T) {
+	const active = "lease 192.0.2.1 {\n  binding state active;\n}\n"
+
+	tests := map[string]string{
+		"lease keyword":               "lease",
+		"start of a lease address":    "lease 1",
+		"lease address without brace": "lease 192.0.2.2",
+		"iaaddr keyword":              "iaaddr",
+		"start of an iaaddr address":  "iaaddr 2",
+		"binding state keyword":       "lease 192.0.2.2 {\n  binding state",
+		"start of a binding state":    "lease 192.0.2.2 {\n  binding state a",
+		"binding state, no semicolon": "lease 192.0.2.2 {\n  binding state active",
+	}
+
+	for name, tail := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newFileCollector(t)
+			writeLeaseFile(t, c.LeasesPath, active+tail)
+
+			got, err := collecttest.CollectScalarSeries(c)
+
+			require.NoError(t, err)
+			assert.Equal(t, 1.0, got["active_leases_total"])
+		})
+	}
+}
+
 func TestCollector_MissingLeaseFile(t *testing.T) {
 	c := newFileCollector(t)
 	assert.ErrorIs(t, c.Check(t.Context()), os.ErrNotExist)
