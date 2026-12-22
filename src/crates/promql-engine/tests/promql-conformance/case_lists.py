@@ -175,7 +175,7 @@ ROWS = [
          "late_cleanup_cases", "equal_label_set_cases", "mixed_name_cases", "empty_name_cases", "first_error_cases"),
         **SCRIPTED, construction_errors=False, cases=954),
     Row("parse_error", "parse_error_cases", ("parse_error_cases",), **SCRIPTED,
-        statistics_exempt="every case is a parse error, which has no statistics", cases=88),
+        statistics_exempt="every case is a parse error, which has no statistics", cases=92),
     Row("scalar_trim", "scalar_trim_cases", ("cases", "rejected_element_cases", "fault_cases"), **SCRIPTED,
         cases=100),
     Row("info", "info_cases", ("cases", "fixed_window_cases"), **SCRIPTED | {"ordered": False, "exact_numeric": False},

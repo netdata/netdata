@@ -653,10 +653,9 @@ where
             match (self.compile)(&value)? {
                 Ok(compiled) => Some(compiled),
                 Err(error) => {
-                    let start = label.span.start + usize::from(label.kind == STRING);
                     self.errors.push(ParseError {
                         span: Span {
-                            start,
+                            start: label.span.start,
                             end: item.span.end,
                         },
                         message: error.into(),
