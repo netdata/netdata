@@ -14,7 +14,6 @@ unsafe fn visit(
     let callback = callback.ok_or(Invalid("missing histogram bucket callback"))?;
     let control = unsafe { checked::callback(raw_control) }?;
     let histogram = unsafe { provider::float_histogram(raw_histogram) }?;
-    let mut report = Report::new(false);
     let work = HistogramWork::new(control.control, control.account);
     let value = (|| {
         let mut iterator = AllFloatBucketIterator::new_with(histogram, false, work)
@@ -39,10 +38,14 @@ unsafe fn visit(
         Ok(())
     })();
     let status = execution_status(&value);
-    let slot = Arc::get_mut(&mut report).expect("unpublished histogram report");
-    slot.outcome = Outcome::Execute(value);
-    slot.observations = control.account.snapshot();
-    unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
+    unsafe {
+        give_report(
+            out_report,
+            Outcome::Execute(value),
+            control.account.snapshot(),
+            Annotations::default(),
+        )
+    };
     Ok(status)
 }
 

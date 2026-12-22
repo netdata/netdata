@@ -120,7 +120,6 @@ export! {
         let mut selectors = Vec::new();
         let control = unsafe { control(raw_control) }?;
         let provider = unsafe { provider::Provider::new(raw_provider, &account) }?;
-        let mut report = Report::new(false);
         let observation = account.execution();
         control.begin_scope();
         let mut annotations = Annotations::default();
@@ -148,11 +147,7 @@ export! {
         drop(observation);
         if matches!(&result, Err(ExecutionError::Internal)) { annotations = Annotations::default(); }
         let status = execution_status(&result);
-        let slot = Arc::get_mut(&mut report).expect("unpublished discovery report");
-        slot.outcome = Outcome::Execute(result);
-        slot.annotations = annotations;
-        slot.observations = account.snapshot();
-        unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
+        unsafe { give_report(out_report, Outcome::Execute(result), account.snapshot(), annotations) };
         Ok(status)
     }
 }

@@ -6,7 +6,7 @@ use super::*;
 fn compilation_counts_into_the_account_it_is_given() {
     let engine = Engine::default();
     let account = engine.accounting.query();
-    let query = engine
+    engine
         .compile_accounted(
             b"sum(counter_total)",
             EngineOptions::default(),
@@ -14,7 +14,7 @@ fn compilation_counts_into_the_account_it_is_given() {
             &account,
         )
         .unwrap();
-    assert!(query.accounting.same_query(&account));
+    assert_ne!(account.snapshot().work, 0);
 }
 
 #[test]
@@ -268,14 +268,16 @@ fn provider_and_core_regex_filtering_do_not_count_as_compilation() {
             series.labels[1].1 = instance.to_vec();
         }
         let control = Control::default();
+        let account = engine.accounting.query();
         let query = engine
-            .compile(
+            .compile_accounted(
                 b"counter_total{instance=~\"a[^0-9]+c\"}",
                 EngineOptions::default(),
                 &control,
+                &account,
             )
             .unwrap();
-        let compiled = query.accounting.snapshot();
+        let compiled = account.snapshot();
         let (result, _) = query
             .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
             .unwrap();
@@ -284,7 +286,7 @@ fn provider_and_core_regex_filtering_do_not_count_as_compilation() {
             assert_eq!(series.points.len(), 1);
             assert_eq!(float_bits(&series.points[0]), 1.0f64.to_bits());
         }
-        assert_eq!(query.accounting.snapshot(), compiled);
+        assert_eq!(account.snapshot(), compiled);
         provider.assert_closed();
     }
 }

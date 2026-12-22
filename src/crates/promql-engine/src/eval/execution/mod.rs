@@ -167,7 +167,6 @@ pub struct CompiledQuery {
     timestamp_selectors: Vec<bool>,
     options: EngineOptions,
     engine: EngineAccounting,
-    accounting: QueryAccounting,
 }
 
 #[derive(Clone, Copy)]
@@ -229,7 +228,6 @@ impl Engine {
                 timestamp_selectors,
                 options,
                 engine: self.accounting.clone(),
-                accounting: account.clone(),
             })
         }))
         .unwrap_or(Err(CompileError::Internal))
@@ -237,9 +235,6 @@ impl Engine {
 }
 
 impl CompiledQuery {
-    pub(crate) fn compilation_accounting(&self) -> &QueryAccounting {
-        &self.accounting
-    }
     pub(crate) fn execution_accounting(&self) -> QueryAccounting {
         self.engine.query()
     }

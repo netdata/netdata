@@ -51,7 +51,7 @@ use crate::{
 };
 use checked::Invalid;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::ptr::NonNull;
 
 struct Engine {
     core: CoreEngine,
@@ -67,18 +67,23 @@ struct Report {
     observations: QueryObservations,
     annotations: Annotations,
 }
-impl Report {
-    fn new(compile: bool) -> Arc<Self> {
-        Arc::new(Self {
-            outcome: if compile {
-                Outcome::Compile(Ok(()))
-            } else {
-                Outcome::Execute(Ok(()))
-            },
-            observations: QueryObservations::default(),
-            annotations: Annotations::default(),
-        })
-    }
+
+/// Hands `value` to C, which owns it until the paired release (`release`).
+unsafe fn give<T, H>(out: NonNull<*mut H>, value: T) {
+    unsafe { out.write(Box::into_raw(Box::new(value)).cast()) };
+}
+unsafe fn give_report(
+    out: NonNull<*mut types::Report>,
+    outcome: Outcome,
+    observations: QueryObservations,
+    annotations: Annotations,
+) {
+    let report = Report {
+        outcome,
+        observations,
+        annotations,
+    };
+    unsafe { give(out, report) };
 }
 
 fn contain(operation: impl FnOnce() -> Result<u32, Invalid>) -> u32 {
@@ -138,7 +143,7 @@ unsafe fn borrow<'a, T, H>(value: *const H) -> Result<&'a T, Invalid> {
 unsafe fn release<T, H>(value: *mut H) -> Result<u32, Invalid> {
     let value = value.cast::<T>();
     checked::region(value, 1)?;
-    drop(unsafe { Arc::<T>::from_raw(value) });
+    drop(unsafe { Box::<T>::from_raw(value) });
     Ok(types::OK)
 }
 enum CallControl<'a> {
@@ -306,15 +311,17 @@ unsafe fn execute(
         provider.next_scalar = http;
         provider
     };
-    let mut report = Report::new(false);
-    let slot = Arc::get_mut(&mut report).expect("unpublished execution report");
     let completed =
         query.execute_request_reported_in(&provider, request, &control, &mut sink, &account);
     let status = execution_status(&completed.result);
-    slot.outcome = Outcome::Execute(completed.result);
-    slot.annotations = completed.annotations;
-    slot.observations = completed.observations;
-    unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
+    unsafe {
+        give_report(
+            out_report,
+            Outcome::Execute(completed.result),
+            completed.observations,
+            completed.annotations,
+        )
+    };
     Ok(status)
 }
 unsafe fn collect(
@@ -335,8 +342,6 @@ unsafe fn collect(
     let control = unsafe { control(raw_control) }?;
     let account = query.execution_accounting();
     let provider = unsafe { provider::Provider::new(raw_provider, &account) }?;
-    let mut report = Report::new(false);
-    let report_slot = Arc::get_mut(&mut report).expect("unpublished collection report");
     let completed = match request {
         crate::plan::time::Request::Milliseconds(request) => {
             query.collect_reported_in(&provider, request, &control, &account)
@@ -345,18 +350,18 @@ unsafe fn collect(
             query.collect_precise_reported_in(&provider, request, &control, &account)
         }
     };
-    let (result, outcome) = match completed.result {
-        Ok(value) => (Some(Arc::new(value)), Ok(())),
-        Err(error) => (None, Err(error)),
-    };
+    let outcome = completed
+        .result
+        .map(|result| unsafe { give(out_result, result) });
     let status = execution_status(&outcome);
-    report_slot.outcome = Outcome::Execute(outcome);
-    report_slot.annotations = completed.annotations;
-    report_slot.observations = account.snapshot();
-    if let Some(result) = result {
-        unsafe { out_result.write(Arc::into_raw(result).cast_mut().cast()) };
-    }
-    unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
+    unsafe {
+        give_report(
+            out_report,
+            Outcome::Execute(outcome),
+            account.snapshot(),
+            completed.annotations,
+        )
+    };
     Ok(status)
 }
 
@@ -378,8 +383,7 @@ export! {
         unsafe { out.write(std::ptr::null_mut()) };
         let options = if options.is_null() { EngineOptions::default() } else { engine_options(unsafe { checked::versioned(options) }?)? };
         let core = CoreEngine::default();
-        let engine = Arc::new(Engine { core, options });
-        unsafe { out.write(Arc::into_raw(engine).cast_mut().cast()) };
+        unsafe { give(out, Engine { core, options }) };
         Ok(types::OK)
     }
     fn netdata_promql_engine_release(value: *mut types::Engine) { unsafe { release::<Engine, _>(value) } }
@@ -392,8 +396,7 @@ export! {
             if options.nanoseconds >= 1_000_000_000 { return Err(Invalid("invalid deadline nanoseconds")); }
             Some(std::time::Instant::now().checked_add(std::time::Duration::new(options.seconds, options.nanoseconds)).ok_or(Invalid("unrepresentable deadline"))?)
         } else { None };
-        let value = Arc::new(CoreControl { cancellation: Default::default(), deadline });
-        unsafe { out.write(Arc::into_raw(value).cast_mut().cast()) };
+        unsafe { give(out, CoreControl { cancellation: Default::default(), deadline }) };
         Ok(types::OK)
     }
     fn netdata_promql_control_cancel(value: *const types::Control) {
@@ -420,18 +423,10 @@ export! {
         let source = unsafe { checked::bytes(source) }?;
         let control = unsafe { control(raw_control) }?;
         let account = engine.core.accounting.query();
-        let mut report = Report::new(true);
-        let slot = Arc::get_mut(&mut report).expect("unpublished compile report");
-        let query = match engine.core.compile_accounted(source, engine.options, &control, &account) {
-            Ok(query) => Some(Arc::new(query)),
-            Err(error) => { slot.outcome = Outcome::Compile(Err(error)); None },
-        };
-        let Outcome::Compile(outcome) = &slot.outcome else { unreachable!() };
-        let status = compile_status(outcome);
-        slot.observations = account.snapshot();
-        drop(control);
-        if let Some(query) = query { unsafe { out_query.write(Arc::into_raw(query).cast_mut().cast()) }; }
-        unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
+        let outcome = engine.core.compile_accounted(source, engine.options, &control, &account)
+            .map(|query| unsafe { give(out_query, query) });
+        let status = compile_status(&outcome);
+        unsafe { give_report(out_report, Outcome::Compile(outcome), account.snapshot(), Annotations::default()) };
         Ok(status)
     }
     fn netdata_promql_query_release(value: *mut types::Query) { unsafe { release::<CompiledQuery, _>(value) } }

@@ -8,7 +8,6 @@ use crate::{
     },
     storage::{LabelRef, matches_checked, validate_labels_checked},
 };
-use std::sync::Arc;
 
 pub(super) struct Selector {
     expression: ParsedExpression,
@@ -35,10 +34,9 @@ export! {
         let source = unsafe { checked::bytes(source) }?;
         let control = unsafe { control(raw_control) }?;
         let account = engine.core.accounting.query();
-        let mut report = Report::new(true);
         let timing = account.compilation();
         control.begin_scope();
-        let value = (|| -> Result<Arc<Selector>, CompileError> {
+        let value = (|| -> Result<Selector, CompileError> {
             control.check().map_err(CompileError::Interrupted)?;
             let parsed = parser::parse_metric_selector_in(source, engine.options.parser,
                 |pattern| Regex::compile_checked(pattern, Some(&account), Some(&control)), Some(&account), Some(&control))
@@ -46,18 +44,12 @@ export! {
             if !parsed.errors.is_empty() { return Err(CompileError::Parse(parsed.errors)); }
             let mut owned = Vec::with_capacity(source.len());
             crate::model::result::append_bytes_checked(&mut owned, source, &account, &control).map_err(CompileError::Interrupted)?;
-            Ok(Arc::new(Selector { expression: ParsedExpression { source: owned, arena: parsed.arena, root: parsed.root.expect("valid selector root") }, account: account.clone() }))
+            Ok(Selector { expression: ParsedExpression { source: owned, arena: parsed.arena, root: parsed.root.expect("valid selector root") }, account: account.clone() })
         })();
         drop(timing);
-        let outcome = match value {
-            Ok(selector) => { unsafe { out.write(Arc::into_raw(selector).cast_mut().cast()) }; Ok(()) },
-            Err(error) => Err(error),
-        };
+        let outcome = value.map(|selector| unsafe { give(out, selector) });
         let status = compile_status(&outcome);
-        let slot = Arc::get_mut(&mut report).expect("unpublished selector report");
-        slot.outcome = Outcome::Compile(outcome);
-        slot.observations = account.snapshot();
-        unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
+        unsafe { give_report(out_report, Outcome::Compile(outcome), account.snapshot(), Annotations::default()) };
         Ok(status)
     }
     fn netdata_promql_selector_release(value: *mut types::Selector) { unsafe { release::<Selector, _>(value) } }

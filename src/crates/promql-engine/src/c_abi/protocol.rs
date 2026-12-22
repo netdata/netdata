@@ -36,7 +36,6 @@ unsafe fn parse<T: Copy + Default>(
     let source = unsafe { checked::bytes(source) }?;
     let control = unsafe { control(raw_control) }?;
     let account = engine.core.accounting.query();
-    let mut report = Report::new(true);
     let timing = account.compilation();
     control.begin_scope();
     let value = match operation(source, &account, &control) {
@@ -49,10 +48,14 @@ unsafe fn parse<T: Copy + Default>(
     };
     drop(timing);
     let status = status(&value);
-    let slot = Arc::get_mut(&mut report).expect("unpublished protocol report");
-    slot.outcome = Outcome::Protocol(value);
-    slot.observations = account.snapshot();
-    unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
+    unsafe {
+        give_report(
+            out_report,
+            Outcome::Protocol(value),
+            account.snapshot(),
+            Annotations::default(),
+        )
+    };
     Ok(status)
 }
 

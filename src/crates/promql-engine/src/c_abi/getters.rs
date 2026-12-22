@@ -130,12 +130,6 @@ export! {
         unsafe { out.write(value) };
         Ok(types::OK)
     }
-    fn netdata_promql_query_compilation_observations(value: *const types::Query, out: *mut types::QueryObservations) {
-        let out = checked::object(out)?;
-        let value = observations::query(&unsafe { borrow::<CompiledQuery, _>(value) }?.compilation_accounting().snapshot());
-        unsafe { out.write(value) };
-        Ok(types::OK)
-    }
     fn netdata_promql_report_status(value: *const types::Report, out: *mut u32) {
         let out = checked::object(out)?;
         let value = unsafe { borrow::<Report, _>(value) }?.status();

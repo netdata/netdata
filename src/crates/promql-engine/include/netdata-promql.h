@@ -607,7 +607,6 @@ uint32_t netdata_promql_compile(const netdata_promql_engine_t *, netdata_promql_
 uint32_t netdata_promql_query_release(netdata_promql_query_t *);
 uint32_t netdata_promql_query_source(const netdata_promql_query_t *, netdata_promql_bytes_t *);
 uint32_t netdata_promql_query_type(const netdata_promql_query_t *, uint32_t *);
-uint32_t netdata_promql_query_compilation_observations(const netdata_promql_query_t *, netdata_promql_query_observations_t *);
 uint32_t netdata_promql_execute(const netdata_promql_query_t *, const netdata_promql_provider_t *, const netdata_promql_request_t *, const netdata_promql_control_t *, const netdata_promql_output_t *, netdata_promql_report_t **);
 uint32_t netdata_promql_collect(const netdata_promql_query_t *, const netdata_promql_provider_t *, const netdata_promql_request_t *, const netdata_promql_control_t *, netdata_promql_result_t **, netdata_promql_report_t **);
 uint32_t netdata_promql_execute_precise(const netdata_promql_query_t *, const netdata_promql_provider_t *, const netdata_promql_precise_request_t *, const netdata_promql_control_t *, const netdata_promql_output_t *, netdata_promql_report_t **);

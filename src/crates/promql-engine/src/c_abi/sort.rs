@@ -23,7 +23,6 @@ unsafe fn sort(
     unsafe { out_report.write(std::ptr::null_mut()) };
     let callback = callback.ok_or(Invalid("missing sort comparator"))?;
     let control = unsafe { checked::callback(raw_control) }?;
-    let mut report = Report::new(false);
     let value = (|| {
         control.control.check()?;
         let data = if count == 0 {
@@ -60,10 +59,14 @@ unsafe fn sort(
         Ok(())
     })();
     let status = execution_status(&value);
-    let slot = Arc::get_mut(&mut report).expect("unpublished sorting report");
-    slot.outcome = Outcome::Execute(value);
-    slot.observations = control.account.snapshot();
-    unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
+    unsafe {
+        give_report(
+            out_report,
+            Outcome::Execute(value),
+            control.account.snapshot(),
+            Annotations::default(),
+        )
+    };
     Ok(status)
 }
 

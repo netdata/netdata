@@ -304,12 +304,10 @@ static netdata_promql_query_t *compile(netdata_promql_engine_t *engine, const ch
     netdata_promql_report_t *report = NULL;
     assert(netdata_promql_compile(engine, bytes(text, strlen(text)), NULL, &query, &report) == NETDATA_PROMQL_OK);
     assert(query && report);
-    netdata_promql_query_observations_t compilation, reported;
-    assert(netdata_promql_query_compilation_observations(query, &compilation) == NETDATA_PROMQL_OK);
+    netdata_promql_query_observations_t reported;
     assert(netdata_promql_report_observations(report, &reported) == NETDATA_PROMQL_OK);
     netdata_promql_statistics_t empty;
     memset(&empty, 0, sizeof(empty));
-    statistics_equal(&compilation.statistics, &empty);
     statistics_equal(&reported.statistics, &empty);
     assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
     return query;
