@@ -481,7 +481,7 @@ struct rrdengine_instance {
 #define ctx_current_disk_space_decrease(ctx, size) __atomic_sub_fetch(&(ctx)->atomic.current_disk_space, size, __ATOMIC_RELAXED)
 #define ctx_pending_deletion_bytes_get(ctx) __atomic_load_n(&(ctx)->atomic.pending_deletion_bytes, __ATOMIC_RELAXED)
 
-int rrdeng_file_deletion_schedule(struct rrdengine_instance *ctx, const char *path, size_t bytes, bool datafile);
+void rrdeng_file_deletion_schedule(struct rrdengine_instance *ctx, const char *path, size_t bytes, bool datafile);
 bool rrdeng_file_deletion_drain(struct rrdengine_instance *ctx);
 bool rrdeng_file_deletion_defer_context_cleanup(struct rrdengine_instance *ctx);
 

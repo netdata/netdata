@@ -276,20 +276,16 @@ int close_data_file(struct rrdengine_datafile *datafile)
     return ret;
 }
 
-int unlink_data_file(struct rrdengine_datafile *datafile)
+void unlink_data_file(struct rrdengine_datafile *datafile)
 {
-    struct rrdengine_instance *ctx = datafile_ctx(datafile);
-    int ret;
     char path[RRDENG_PATH_MAX];
 
     generate_datafilepath(datafile, path, sizeof(path));
 
-    ret = rrdeng_file_deletion_schedule(ctx, path, 0, true);
-
-    return ret;
+    rrdeng_file_deletion_schedule(datafile_ctx(datafile), path, 0, true);
 }
 
-int destroy_data_file_unsafe(struct rrdengine_datafile *datafile, bool accounted)
+void destroy_data_file_unsafe(struct rrdengine_datafile *datafile, bool accounted)
 {
     struct rrdengine_instance *ctx = datafile_ctx(datafile);
     int ret;
@@ -298,9 +294,8 @@ int destroy_data_file_unsafe(struct rrdengine_datafile *datafile, bool accounted
     generate_datafilepath(datafile, path, sizeof(path));
 
     CLOSE_FILE(ctx, path,  datafile->file, ret);
-    ret = rrdeng_file_deletion_schedule(ctx, path, accounted ? datafile_accounted_size_get(datafile) : 0, true);
-
-    return ret;
+    (void)ret;
+    rrdeng_file_deletion_schedule(ctx, path, accounted ? datafile_accounted_size_get(datafile) : 0, true);
 }
 
 int create_data_file(struct rrdengine_datafile *datafile)
@@ -535,11 +530,9 @@ static int scan_data_files(struct rrdengine_instance *ctx)
                     1U,
                     (unsigned)idx);
 
-                ret = rrdeng_file_deletion_schedule(ctx, path, 0, false);
-                if (ret == 0) {
-                    netdata_log_info("DBENGINE: scheduled deletion of journal file without matching data file: %s", path);
-                    scheduled_journals++;
-                }
+                rrdeng_file_deletion_schedule(ctx, path, 0, false);
+                netdata_log_info("DBENGINE: scheduled deletion of journal file without matching data file: %s", path);
+                scheduled_journals++;
 
                 (void)snprintfz(
                     path,
@@ -549,11 +542,9 @@ static int scan_data_files(struct rrdengine_instance *ctx)
                     1U,
                     (unsigned)idx);
 
-                ret = rrdeng_file_deletion_schedule(ctx, path, 0, false);
-                if (ret == 0) {
-                    netdata_log_info("DBENGINE: scheduled deletion of journal file without matching data file: %s", path);
-                    scheduled_journals++;
-                }
+                rrdeng_file_deletion_schedule(ctx, path, 0, false);
+                netdata_log_info("DBENGINE: scheduled deletion of journal file without matching data file: %s", path);
+                scheduled_journals++;
             }
         }
 
@@ -596,22 +587,17 @@ static int scan_data_files(struct rrdengine_instance *ctx)
             size_t journal_v2_size = journalfile_v2_deletion_size_get(
                 journalfile, __atomic_load_n(&datafile->rejected_v2_size, __ATOMIC_RELAXED));
             (void)journalfile_close(journalfile, datafile);
-            ret = journalfile_v2_unlink(journalfile, journal_v2_size);
-            if (!ret) {
-                journalfile_v2_generate_path(datafile, path, sizeof(path));
-                netdata_log_info("DBENGINE: scheduled deletion of journal file \"%s\".", path);
-            }
+            journalfile_v2_unlink(journalfile, journal_v2_size);
+            journalfile_v2_generate_path(datafile, path, sizeof(path));
+            netdata_log_info("DBENGINE: scheduled deletion of journal file \"%s\".", path);
 
-            ret = journalfile_unlink(journalfile);
-            if (!ret) {
-                journalfile_v1_generate_path(datafile, path, sizeof(path));
-                netdata_log_info("DBENGINE: scheduled deletion of journal file \"%s\".", path);
-            }
-            ret = unlink_data_file(datafile);
-            if (!ret) {
-                generate_datafilepath(datafile, path, sizeof(path));
-                netdata_log_info("DBENGINE: scheduled deletion of data file \"%s\".", path);
-            }
+            journalfile_unlink(journalfile);
+            journalfile_v1_generate_path(datafile, path, sizeof(path));
+            netdata_log_info("DBENGINE: scheduled deletion of journal file \"%s\".", path);
+
+            unlink_data_file(datafile);
+            generate_datafilepath(datafile, path, sizeof(path));
+            netdata_log_info("DBENGINE: scheduled deletion of data file \"%s\".", path);
             // the v1 replay may have charged samples to this datafile already
             rrdeng_datafile_samples_uncharge(datafile);
             freez(journalfile);

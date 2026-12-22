@@ -300,18 +300,14 @@ void journalfile_v2_generate_path(struct rrdengine_datafile *datafile, char *str
 struct rrdengine_journalfile *journalfile_alloc_and_init(struct rrdengine_datafile *datafile);
 int journalfile_v1_extent_write(struct rrdengine_instance *ctx, struct rrdengine_datafile *datafile, struct wal *wal);
 int journalfile_close(struct rrdengine_journalfile *journalfile, struct rrdengine_datafile *datafile);
-int journalfile_unlink(struct rrdengine_journalfile *journalfile);
-int journalfile_v2_unlink(struct rrdengine_journalfile *journalfile, size_t journal_v2_bytes);
-#define JOURNALFILE_DELETED_V1  (1u << 0) // .njf was deleted
-#define JOURNALFILE_DELETED_V2  (1u << 1) // .njfv2 was deleted
-#define JOURNALFILE_DELETED_ALL (JOURNALFILE_DELETED_V1 | JOURNALFILE_DELETED_V2)
+void journalfile_unlink(struct rrdengine_journalfile *journalfile);
+void journalfile_v2_unlink(struct rrdengine_journalfile *journalfile, size_t journal_v2_bytes);
 /*
- * Destroys the journal file and returns a JOURNALFILE_DELETED_* bitmask
- * indicating which journal files were accepted by the asynchronous deletion
- * queue. Completion updates the on-disk accounting and deletion statistics.
+ * Closes the journal file and hands its .njfv2 and .njf to the asynchronous deletion queue.
+ * Completion updates the on-disk accounting and deletion statistics.
  */
-uint8_t journalfile_destroy_unsafe(struct rrdengine_journalfile *journalfile, struct rrdengine_datafile *datafile,
-                                   size_t journal_v2_bytes);
+void journalfile_destroy_unsafe(struct rrdengine_journalfile *journalfile, struct rrdengine_datafile *datafile,
+                                size_t journal_v2_bytes);
 int journalfile_create(struct rrdengine_journalfile *journalfile, struct rrdengine_datafile *datafile);
 int journalfile_load(struct rrdengine_instance *ctx, struct rrdengine_journalfile *journalfile,
                      struct rrdengine_datafile *datafile);

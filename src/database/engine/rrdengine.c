@@ -388,9 +388,11 @@ static void rrdeng_file_deletion_after(uv_work_t *work, int status __maybe_unuse
         rrdeng_file_deletion_start(next);
 }
 
-int rrdeng_file_deletion_schedule(struct rrdengine_instance *ctx, const char *path, size_t bytes, bool datafile) {
-    if (unlikely(!ctx || !path || !*path))
-        return UV_EINVAL;
+void rrdeng_file_deletion_schedule(struct rrdengine_instance *ctx, const char *path, size_t bytes, bool datafile) {
+    if (unlikely(!ctx || !path || !*path)) {
+        internal_fatal(true, "DBENGINE: file deletion scheduled without a context or a path");
+        return;
+    }
 
     struct rrdeng_file_deletion *deletion = callocz(1, sizeof(*deletion));
     deletion->work.data = deletion;
@@ -421,8 +423,6 @@ int rrdeng_file_deletion_schedule(struct rrdengine_instance *ctx, const char *pa
 
     if (start)
         rrdeng_enq_cmd(ctx, RRDENG_OPCODE_FILE_DELETE, deletion, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
-
-    return 0;
 }
 
 // Wait for every queued file deletion to complete. Returns true when the
@@ -1941,12 +1941,8 @@ void datafile_delete(
         worker_is_busy(UV_EVENT_DBENGINE_DATAFILE_DELETE);
 
     struct rrdengine_journalfile *journal_file;
-    size_t scheduled_bytes, journal_file_bytes, datafile_bytes;
-    uint8_t scheduled_journal_files = 0;
-    uint8_t expected_journal_files = JOURNALFILE_DELETED_V1;
-    bool scheduled_datafile = false;
+    size_t journal_file_bytes, datafile_bytes;
     unsigned datafile_tier = datafile->tier;
-    int ret;
 
     netdata_rwlock_wrlock(&ctx->datafiles.rwlock);
     datafile_list_delete_unsafe(ctx, datafile);
@@ -1961,20 +1957,12 @@ void datafile_delete(
     journal_file_bytes = journalfile_accounted_size_get(journal_file);
     size_t journal_v2_bytes = journalfile_v2_deletion_size_get(
         journal_file, __atomic_load_n(&datafile->rejected_v2_size, __ATOMIC_RELAXED));
-    if (journalfile_v2_data_available(journal_file))
-        expected_journal_files |= JOURNALFILE_DELETED_V2;
-    scheduled_bytes = 0;
+    bool has_njfv2 = journalfile_v2_data_available(journal_file);
 
-    scheduled_journal_files = journalfile_destroy_unsafe(journal_file, datafile, journal_v2_bytes);
-    if (scheduled_journal_files & JOURNALFILE_DELETED_V1)
-        scheduled_bytes += journal_file_bytes;
-    if (scheduled_journal_files & JOURNALFILE_DELETED_V2)
-        scheduled_bytes += journal_v2_bytes;
-    ret = destroy_data_file_unsafe(datafile, true);
-    if (!ret) {
-        scheduled_datafile = true;
-        scheduled_bytes += datafile_bytes;
-    }
+    // scheduling cannot fail: the deletion queue owns the files from here on
+    journalfile_destroy_unsafe(journal_file, datafile, journal_v2_bytes);
+    destroy_data_file_unsafe(datafile, true);
+    size_t scheduled_bytes = journal_file_bytes + journal_v2_bytes + datafile_bytes;
 
     cleanup_datafile_epdl_structures(datafile);
 
@@ -1987,47 +1975,8 @@ void datafile_delete(
     char size_for_humans[128];
     size_snprintf(size_for_humans, sizeof(size_for_humans), scheduled_bytes, "B", false);
 
-    bool del_ndf = scheduled_datafile;
-    bool del_njf = scheduled_journal_files & JOURNALFILE_DELETED_V1;
-    bool del_njfv2 = scheduled_journal_files & JOURNALFILE_DELETED_V2;
-    bool exp_njf = expected_journal_files & JOURNALFILE_DELETED_V1;
-    bool exp_njfv2 = expected_journal_files & JOURNALFILE_DELETED_V2;
-
-    if (del_ndf && del_njf && del_njfv2)
-        netdata_log_info("DBENGINE: tier %u: scheduled deletion of " DATAFILE_PREFIX RRDENG_FILE_NUMBER_PRINT_TMPL " (.ndf, .njf, .njfv2), reclaiming %s after completion.",
-                         tier, datafile_tier, fileno, size_for_humans);
-    else if (del_ndf && del_njf && !exp_njfv2)
-        netdata_log_info("DBENGINE: tier %u: scheduled deletion of " DATAFILE_PREFIX RRDENG_FILE_NUMBER_PRINT_TMPL " (.ndf, .njf), reclaiming %s after completion.",
-                         tier, datafile_tier, fileno, size_for_humans);
-    else if (del_ndf || del_njf || del_njfv2) {
-        BUFFER *removed = buffer_create(0, NULL);
-        BUFFER *failed = buffer_create(0, NULL);
-        const char *sep;
-
-        sep = "";
-        if (del_ndf)   { buffer_strcat(removed, sep); buffer_strcat(removed, ".ndf");   sep = ", "; }
-        if (del_njf)   { buffer_strcat(removed, sep); buffer_strcat(removed, ".njf");   sep = ", "; }
-        if (del_njfv2) { buffer_strcat(removed, sep); buffer_strcat(removed, ".njfv2"); }
-
-        sep = "";
-        if (!del_ndf)   { buffer_strcat(failed, sep); buffer_strcat(failed, ".ndf");   sep = ", "; }
-        if (exp_njf && !del_njf)   { buffer_strcat(failed, sep); buffer_strcat(failed, ".njf");   sep = ", "; }
-        if (exp_njfv2 && !del_njfv2) { buffer_strcat(failed, sep); buffer_strcat(failed, ".njfv2"); }
-
-        if(buffer_strlen(failed))
-            netdata_log_error("DBENGINE: tier %u: partial deletion scheduling of " DATAFILE_PREFIX RRDENG_FILE_NUMBER_PRINT_TMPL
-                              " - queued: %s, failed: %s, reclaiming %s after completion.",
-                              tier, datafile_tier, fileno,
-                              buffer_tostring(removed), buffer_tostring(failed), size_for_humans);
-        else
-            netdata_log_info("DBENGINE: tier %u: scheduled deletion of " DATAFILE_PREFIX RRDENG_FILE_NUMBER_PRINT_TMPL " (%s), reclaiming %s after completion.",
-                             tier, datafile_tier, fileno, buffer_tostring(removed), size_for_humans);
-        buffer_free(removed);
-        buffer_free(failed);
-    }
-    else
-        netdata_log_error("DBENGINE: tier %u: failed to delete " DATAFILE_PREFIX RRDENG_FILE_NUMBER_PRINT_TMPL " to maintain %s.",
-                          tier, datafile_tier, fileno, disk_time ? "disk quota" : "time retention");
+    netdata_log_info("DBENGINE: tier %u: scheduled deletion of " DATAFILE_PREFIX RRDENG_FILE_NUMBER_PRINT_TMPL " (%s), reclaiming %s after completion.",
+                     tier, datafile_tier, fileno, has_njfv2 ? ".ndf, .njf, .njfv2" : ".ndf, .njf", size_for_humans);
 }
 
 static void *database_rotate_tp_worker(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t *uv_work_req __maybe_unused) {
