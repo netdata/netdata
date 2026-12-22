@@ -469,31 +469,6 @@ pub(super) enum Map {
     },
 }
 
-/// Outer request maps consume a completed invariant child on its caller's clock.
-pub(super) fn request_map_depth(
-    maps: &[Map],
-    invariant_depth: Option<usize>,
-    root: SeriesRoot,
-) -> Option<usize> {
-    let depth = invariant_depth?;
-    let outer = &maps[..depth];
-    let dynamic = outer.iter().copied().any(Map::dynamic);
-    (matches!(root, SeriesRoot::Values)
-        && !outer.iter().copied().any(Map::needs_tick_diagnostics)
-        && (dynamic
-            || matches!(
-                outer.last(),
-                Some(Map::Function(
-                    PointwiseFunction::Timestamp { .. }
-                        | PointwiseFunction::Float(
-                            crate::functions::float::FloatFunction::Calendar(_),
-                            _
-                        )
-                ))
-            )))
-    .then_some(depth)
-}
-
 pub(super) fn map_child(
     query: &CompiledQuery,
     prepared: &Prepared<'_>,
@@ -739,18 +714,6 @@ impl Map {
     /// other map again, step by step.
     pub(super) fn keeps_matrix(self) -> bool {
         matches!(self, Self::Negate | Self::Labels(_))
-    }
-
-    pub(super) fn needs_tick_diagnostics(self) -> bool {
-        // A left-hand scalar trim can reject both floats and histograms with different messages.
-        matches!(
-            self,
-            Self::Scalar {
-                operator: TokenKind::TRIM_LOWER | TokenKind::TRIM_UPPER,
-                scalar_left: true,
-                ..
-            }
-        )
     }
 
     fn scalar_argument(

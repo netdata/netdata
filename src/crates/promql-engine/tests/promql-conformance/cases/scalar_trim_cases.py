@@ -61,6 +61,11 @@ def rejected_element_cases():
         "absent(1 </ blend)",
         "max_over_time((1 </ blend)[3s:1s])",
         "(1 </ blend @ 4) or (1 </ blend)",
+        # The scalar moves and the vector is fixed.
+        "time() </ blend @ 4",
+        "time() </ last_over_time(blend[1s] @ 4)",
+        "scalar(floats{id='0'}) >/ last_over_time(blend[1s] @ 5)",
+        "sum(time() </ last_over_time(blend[1s] @ 4))",
     )
     return [
         {

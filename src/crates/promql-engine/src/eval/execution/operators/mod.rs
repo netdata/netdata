@@ -1076,8 +1076,8 @@ impl Plan {
             let request_maps = if fixed && dynamic_range {
                 0
             } else if fixed && !root_invariant && !per_tick {
-                maps::request_map_depth(&maps, invariant_depth, series_root)
-                    .ok_or_else(unsupported)?
+                // The maps above the invariant part run on every request tick.
+                invariant_depth.ok_or_else(unsupported)?
             } else {
                 0
             };

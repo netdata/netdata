@@ -154,7 +154,7 @@ ROWS = [
         statistics_exempt="every case is an error answer (histograms with malformed spans), and an error "
                           "answer is not compared", cases=96),
     Row("output_label", "output_label_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=200),
-    Row("scalar_trim", "scalar_trim_cases", ("cases", "rejected_element_cases"), **SCRIPTED, cases=80),
+    Row("scalar_trim", "scalar_trim_cases", ("cases", "rejected_element_cases"), **SCRIPTED, cases=96),
     Row("info", "info_cases", ("cases", "fixed_window_cases"), **SCRIPTED | {"ordered": False, "exact_numeric": False},
         validator=checked_answers("info_cases"), cases=255),
     Row("histogram_call", "histogram_call_cases", ("cases", "provider_fault_cases", "fixed_window_cases"),
@@ -182,7 +182,7 @@ ROWS = [
       for size, cases in {8: 5, 32: 5}.items()),
     # Lists no script ran.
     *(Row(module[:-len("_cases")], module, producers, cases=cases) for module, (producers, cases) in {
-        "absence_argument_cases": (("cases",), 212),
+        "absence_argument_cases": (("cases",), 236),
         "aligned_merge_cases": (("aligned_merge_cases", "aligned_merge_performance_cases"), 332),
         "atomic_work_cases": (("atomic_work_cases", "atomic_work_performance_cases"), 74),
         "boolean_rate_cases": (("boolean_rate_cases", "boolean_rate_performance_cases"), 624),

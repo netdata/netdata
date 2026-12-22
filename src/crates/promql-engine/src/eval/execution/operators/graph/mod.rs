@@ -2874,7 +2874,7 @@ impl<'q> Graph<'q> {
                     return Ok(None);
                 }
                 let request_maps = if fixed && !prepared.flags().invariants[root_ast.0] {
-                    let Some(depth) = maps::request_map_depth(&maps, invariant_depth, root) else {
+                    let Some(depth) = invariant_depth else {
                         return Ok(None);
                     };
                     depth

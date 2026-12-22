@@ -50,6 +50,15 @@ def cases():
         f'max_over_time(absent_over_time({both}[1s:1s])[3s:1s])',
         f'present_over_time({both}[2s:1s])',
     )]
+    # The absence of a moving map over a step-invariant window.
+    forms += [(expression, False) for expression in (
+        'absent(last_over_time(m{id="a"}[2s] @ 2) + time())',
+        'absent(last_over_time(m{id="a"}[2s] @ 2) > time())',
+        'absent(day_of_week(last_over_time(m{id="a"}[2s] @ 2)))',
+        'absent(timestamp(-last_over_time(m{id="a"}[2s] @ 2)) > 1)',
+        'absent(time() </ last_over_time(m{id="a"}[2s] @ 2))',
+        'absent(last_over_time(missing{job="a"}[2s] @ 2) + time())',
+    )]
     base = [series({'__name__': 'm', 'id': name, 'job': 'worker'},
                    [(1000, value, 'float'), (2000, value, 'float')])
             for name, value in [('a', 1), ('b', 2), ('c', 3)]]

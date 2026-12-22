@@ -160,3 +160,56 @@ fn a_scalar_operation_keeps_the_last_incompatible_element_of_each_step() {
         });
     }
 }
+
+#[test]
+fn a_map_that_moves_applies_to_a_fixed_input_under_every_parent() {
+    let histogram = |position| vec![incompatible("histogram", position)];
+    for (source, request, value, samples, expected) in [
+        (
+            "absent(last_over_time(m[1s] @ 5) + time())",
+            RANGE,
+            None,
+            3,
+            vec![],
+        ),
+        (
+            "absent(day_of_week(last_over_time(m[1s] @ 5)))",
+            RANGE,
+            None,
+            3,
+            vec![],
+        ),
+        ("absent(m @ 5 > time())", RANGE, Some(1.0), 3, vec![]),
+        (
+            "time() </ last_over_time(blend[1s] @ 4)",
+            RANGE,
+            None,
+            33,
+            histogram("1:1"),
+        ),
+        (
+            "absent(time() </ last_over_time(blend[1s] @ 4))",
+            INSTANT,
+            Some(1.0),
+            11,
+            histogram("1:8"),
+        ),
+    ] {
+        evaluate(source, request, |result, total| {
+            let times: &[i64] = match request {
+                QueryRequest::Instant { .. } => &[10_000],
+                _ => &[8000, 9000, 10_000],
+            };
+            let points: Vec<_> = times
+                .iter()
+                .filter_map(|&time| value.map(|value| (time, value)))
+                .collect();
+            assert_eq!(floats(result), points, "{source}");
+            assert_eq!(
+                (notes(result), total),
+                (expected.clone(), samples),
+                "{source}"
+            );
+        });
+    }
+}
