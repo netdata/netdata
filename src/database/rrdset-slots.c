@@ -77,7 +77,8 @@ static inline void rrdset_clear_host_chart_slot_mapping(RRDSET *st, int32_t last
 //
 // Safe to call from:
 // - The collector thread itself (collector_tid == gettid_cached()): borrows the array, detaches under the spinlock
-// - Any thread when no collector is active (collector_tid == 0): takes a reference, detaches under the spinlock
+// - Any thread when no collector is active (collector_tid == 0): takes a reference and detaches under the
+//   spinlock only if the refcount is exactly 2; otherwise it warns and skips detaching
 // Skips with a warning if a DIFFERENT thread's collector is active; the host's slot mapping is still cleared.
 
 void rrdset_pluginsd_receive_unslot(RRDSET *st) {

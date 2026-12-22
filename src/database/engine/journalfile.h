@@ -82,8 +82,10 @@ struct journal_v2_block_trailer {
 /*
  * Journal File V2 Format
  *
- * Sections in file order. Offsets are from the start of the file; the header stores them, except the samples
- * section's, which is in its descriptor.
+ * Sections in file order. Offsets are from the start of the file. The header stores the offsets of the extent
+ * list, the metric list and the start of the page lists; each metric list entry stores the offset of its own
+ * page list (page_offset); the samples descriptor stores the samples section's offset; the file trailer has
+ * no stored offset: it is the last 4 bytes of the file (journal_v2_file_size - 4).
  *
  *   1. Header block, RRDENG_BLOCK_SIZE (4 KiB), zero-filled:
  *        - struct journal_v2_header. Its size depends on the ABI (it ends with a pointer and may have

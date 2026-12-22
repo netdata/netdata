@@ -200,7 +200,9 @@ void dictionary_print_still_allocated_stacktraces(void);
 //   dictionary_set_and_acquire_item*() / dictionary_view_set_and_acquire_item*() - return NULL
 //       on failure and an acquired item on success, so they are the forms that tell success from
 //       failure. Callers that can race a dictionary_destroy() must check it. They do not tell refusal
-//       from invalid input (bad or over-long name, over-long value): both return NULL.
+//       from invalid input (bad or over-long name, over-long value): both return NULL. On a view, if the
+//       name is already bound to a different master item, the existing binding is kept (an error is
+//       logged) and that item is returned, so check the returned item when the binding matters.
 //   dictionary_set() / dictionary_set_advanced() / dictionary_view_set() / dictionary_view_set_advanced() -
 //       return the item's value, so NULL is AMBIGUOUS: failure, or success with a NULL value (e.g. a
 //       copied value set with value_len == 0). Use the *_and_acquire_item*() form to tell them apart.

@@ -14,8 +14,12 @@
 // alive; it does not protect the entries. Moving entries to a new array and detaching the array from the chart
 // happen under st->pluginsd.spinlock; RRDDIM_ACQUIRED references are released after unlocking.
 //
+// - Lifecycle, not locking, keeps the collector and cleanup apart: cleanup MUST run only after the chart's
+//   collector has stopped (on receiver teardown, rrdhost_pluginsd_receive_chart_slots_free() clears
+//   collector_tid once the receiver has been stopped). A collector registers by storing collector_tid without
+//   the spinlock, so the collector_tid checks below are a safety net, not a guarantee.
 // - The active collector (st->pluginsd.collector_tid == its tid) reads the array and writes its entries
-//   without the spinlock or a reference: unslot and cleanup called from other threads check collector_tid
+//   without the spinlock or a reference. Unslot and cleanup called from other threads check collector_tid
 //   under the spinlock and skip while a different thread is registered as the collector.
 // - Growth is not lock-free. The collector allocates the larger array outside the spinlock, re-checks the size
 //   under it, then copies the entries, clears them in the old array, swaps the pointer and releases the old

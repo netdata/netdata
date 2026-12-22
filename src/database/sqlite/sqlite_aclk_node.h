@@ -51,8 +51,8 @@ static inline uint64_t manifest_publication_key(uint64_t hash, usec_t session)
 // the timer period (it is skipped while alert_push_running) lowers B*W further.
 //
 // So the cutoff below favors older deadlines across passes instead of the lowest index: a host that is not
-// served keeps its deadline while hosts that re-arm get later ones, whatever the fleet size, and the budget
-// itself stays fixed. Within a pass, eligible hosts are served in traversal order until the budget runs out.
+// served keeps its deadline (unless a node id change re-sets it to now) while hosts that re-arm get later
+// ones, whatever the fleet size, and the budget itself stays fixed. Within a pass, eligible hosts are served in traversal order until the budget runs out.
 //
 // `cutoff` is carried from the previous pass, because the deadlines that decide it are only known once the
 // walk that collects them has finished. Each pass tracks up to MAX_NODE_MANIFESTS_PER_SCAN of the oldest
