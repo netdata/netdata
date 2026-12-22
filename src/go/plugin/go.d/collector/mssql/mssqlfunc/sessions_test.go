@@ -142,6 +142,15 @@ func TestSessionReader_ReadSessions(t *testing.T) {
 				resource:  "KEY: y",
 			}.values(),
 			fixtureRequest{
+				id:        56,
+				status:    "suspended",
+				command:   "SELECT",
+				blockedBy: -5,
+				waitType:  "PAGEIOLATCH_SH",
+				waitMs:    12,
+				resource:  "7:1:100",
+			}.values(),
+			fixtureRequest{
 				id:           57,
 				status:       "suspended",
 				command:      "SELECT",
@@ -185,6 +194,7 @@ func TestSessionReader_ReadSessions(t *testing.T) {
 			fixtureSession(7, false, "idle system", 1),
 			fixtureSession(12, false, "broker", 0),
 			fixtureSession(13, false, "only waits", 0),
+			fixtureSession(56, true, "reads a page", 0),
 			fixtureSession(57, true, "report", 1),
 			fixtureSession(58, true, "self", 0),
 			// 59 ended after its request was read.
@@ -230,6 +240,24 @@ func TestSessionReader_ReadSessions(t *testing.T) {
 			host:         "host of only waits",
 			application:  "only waits",
 			loginTime:    serverNow.Add(-time.Hour),
+		},
+		{
+			sessionID:    56,
+			userProcess:  true,
+			status:       "suspended",
+			command:      "SELECT",
+			requestStart: serverNow,
+			hasDuration:  true,
+			wait: sessionWait{
+				waitType: "PAGEIOLATCH_SH",
+				time:     12 * time.Millisecond,
+				resource: "7:1:100",
+			},
+			blockers:    []sessionBlocker{},
+			login:       "login of reads a page",
+			host:        "host of reads a page",
+			application: "reads a page",
+			loginTime:   serverNow.Add(-time.Hour),
 		},
 		{
 			sessionID:    57,
@@ -358,9 +386,14 @@ func TestOrderBlockers(t *testing.T) {
 			want:  []sessionBlocker{{61, wait("B", time.Second)}, {62, wait("A", time.Second)}},
 		},
 		"a session that can be named comes before one that cannot": {
+			reported: -4,
+			waits:    []sessionBlocker{{-3, wait("A", 9*time.Second)}, {61, wait("B", time.Second)}},
+			want:     []sessionBlocker{{61, wait("B", time.Second)}, {-4, own}, {-3, wait("A", 9*time.Second)}},
+		},
+		"a latch without a tracked owner has no blocker": {
 			reported: -5,
-			waits:    []sessionBlocker{{-4, wait("A", 9*time.Second)}, {61, wait("B", time.Second)}},
-			want:     []sessionBlocker{{61, wait("B", time.Second)}, {-5, own}, {-4, wait("A", 9*time.Second)}},
+			waits:    []sessionBlocker{{-5, wait("A", 9*time.Second)}, {61, wait("B", time.Second)}},
+			want:     []sessionBlocker{{61, wait("B", time.Second)}},
 		},
 		"its own session does not block it": {
 			reported: 57,

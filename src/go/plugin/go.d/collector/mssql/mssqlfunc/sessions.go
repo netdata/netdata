@@ -186,6 +186,10 @@ func (r *sessionRow) parentSessionID() int {
 	return max(0, r.blockers[0].sessionID)
 }
 
+// latchOwnerNotTracked is the blocker ID of a wait for an asynchronous action, such as reading a
+// page from disk. It is common and does not mean that another session blocks this one.
+const latchOwnerNotTracked = -5
+
 // orderBlockers merges the blocker that a request reports with those its tasks wait for. The
 // first one decides the wait to show: a session that can be named goes before one that cannot,
 // then the reported one, then the longest wait. A blocked parallel query reports no blocker and
@@ -200,7 +204,8 @@ func orderBlockers(row *sessionRow, waits []sessionBlocker) []sessionBlocker {
 	seen := make(map[int]bool)
 	blockers = slices.DeleteFunc(blockers, func(b sessionBlocker) bool {
 		// A session that waits for itself, as in a parallel plan, is not blocked by another one.
-		if b.sessionID == 0 || b.sessionID == row.sessionID || seen[b.sessionID] {
+		blocked := b.sessionID != 0 && b.sessionID != latchOwnerNotTracked && b.sessionID != row.sessionID
+		if !blocked || seen[b.sessionID] {
 			return true
 		}
 		seen[b.sessionID] = true

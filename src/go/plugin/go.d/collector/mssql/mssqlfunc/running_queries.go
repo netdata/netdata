@@ -416,8 +416,6 @@ func blockerName(sessionID int) string {
 		return "deferred recovery transaction (-3)"
 	case -4:
 		return "latch owner in transition (-4)"
-	case -5:
-		return "latch owner not tracked (-5)"
 	default:
 		return strconv.Itoa(sessionID)
 	}
