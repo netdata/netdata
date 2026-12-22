@@ -27,12 +27,7 @@ func functionPool(db *sql.DB) mssqlfunc.Queryer {
 }
 
 func (d functionDeps) ServerInfo() mssqlfunc.ServerInfo {
-	info := d.collector.currentServerInfo()
-	return mssqlfunc.ServerInfo{
-		MajorVersion:            info.majorVersion,
-		AzureSQLDatabase:        info.engineEdition == engineEditionAzureSQLDatabase,
-		AzureSQLManagedInstance: info.engineEdition == engineEditionAzureSQLManagedInstance,
-	}
+	return d.collector.currentServerInfo().forDiagnostics()
 }
 
 func (d functionDeps) EnsureServerInfo(ctx context.Context, db mssqlfunc.Queryer) error {

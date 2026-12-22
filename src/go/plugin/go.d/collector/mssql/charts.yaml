@@ -33,6 +33,8 @@ groups:
   - family: processes
     metrics:
       - blocked_processes
+      - longest_block_duration
+      - oldest_transaction_age
     charts:
       - context: blocked_processes
         title: Blocked processes
@@ -43,6 +45,24 @@ groups:
         dimensions:
           - selector: blocked_processes
             name: blocked
+      - context: longest_block_duration
+        title: Longest current block
+        units: seconds
+        priority: 70002
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: longest_block_duration
+            name: duration
+      - context: oldest_transaction_age
+        title: Oldest open transaction
+        units: seconds
+        priority: 70002
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: oldest_transaction_age
+            name: age
 
   - family: queries
     metrics:

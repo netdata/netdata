@@ -97,7 +97,7 @@ type sessionReader struct {
 // the raw datetimes for identity comparisons across reads. SQL Server 2022+
 // and Azure expose the server zone ID. Earlier releases supply the current offset.
 type sessionQueries struct {
-	requests, transactions, info string
+	requests, transactions, info, oldestTransaction string
 }
 
 var (
@@ -114,10 +114,12 @@ var (
 func buildSessionQueries(declareZone, format string) sessionQueries {
 	timestamp := func(column string) string { return fmt.Sprintf(format, column) }
 	const lastActivity = "CASE WHEN s.status = N'sleeping' THEN s.last_request_end_time ELSE s.last_request_start_time END"
+	const transactionStart = "MIN(a.transaction_begin_time)"
 	return sessionQueries{
-		requests:     declareZone + fmt.Sprintf(querySessionRequests, timestamp("r.start_time")),
-		transactions: declareZone + fmt.Sprintf(querySessionTransactions, timestamp("MIN(a.transaction_begin_time)")),
-		info:         declareZone + fmt.Sprintf(querySessionInfo, timestamp("s.login_time"), timestamp(lastActivity), sessionIDSlots),
+		requests:          declareZone + fmt.Sprintf(querySessionRequests, timestamp("r.start_time")),
+		transactions:      declareZone + fmt.Sprintf(querySessionTransactions, timestamp(transactionStart)),
+		info:              declareZone + fmt.Sprintf(querySessionInfo, timestamp("s.login_time"), timestamp(lastActivity), sessionIDSlots),
+		oldestTransaction: declareZone + fmt.Sprintf(queryOldestTransaction, timestamp(transactionStart)),
 	}
 }
 
@@ -128,8 +130,8 @@ func (s ServerInfo) sessionQueries() sessionQueries {
 	return fixedOffsetSessionQueries
 }
 
-// readSessions returns every user request, every session in a blocking chain, and every idle
-// user session that holds an open transaction, ordered by session and request.
+// readSessions returns every user request, every session that blocks or is blocked, and every
+// idle user session that holds an open transaction, ordered by session and request.
 func (r sessionReader) readSessions(ctx context.Context) ([]*sessionRow, error) {
 	// Even when the coordinator names no blocker, a parallel worker may be waiting.
 	// Read these first. Unlike requests, this DMV fails on a missing server state grant.
@@ -203,7 +205,7 @@ func (r sessionReader) readSessions(ctx context.Context) ([]*sessionRow, error) 
 		}
 	}
 	rows = slices.DeleteFunc(rows, func(row *sessionRow) bool {
-		return !row.session.userProcess && !blocking[row.sessionID] && row.parentSessionID() == 0
+		return !row.session.userProcess && !blocking[row.sessionID] && len(row.blockers) == 0
 	})
 	for _, row := range rows {
 		if txn, ok := transactions[row.sessionID]; ok && txn.loginLocal.Equal(row.session.loginLocal) {

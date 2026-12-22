@@ -9,6 +9,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,6 +45,8 @@ func TestCollector_Collect(t *testing.T) {
 				"session_connections_user":     15,
 				"session_connections_internal": 26,
 				"blocked_processes":            4,
+				"longest_block_duration":       62.5,
+				"oldest_transaction_age":       725,
 				"batch_requests":               502,
 				"sql_compilations":             20,
 				"sql_recompilations":           9,
@@ -149,7 +152,7 @@ func TestCollector_FailedCycleIsDiscarded(t *testing.T) {
 	require.NoError(t, collectCycle(t, c, t.Context()))
 
 	m.ExpectQuery(querySessions).WillReturnRows(sqlmock.NewRows([]string{"user", "system"}).AddRow(999, 20))
-	m.ExpectQuery(queryBlockedProcesses).WillReturnError(errors.New("permission denied"))
+	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).WillReturnError(errors.New("permission denied"))
 	require.ErrorContains(t, collectCycle(t, c, t.Context()), "blocked processes query failed: permission denied")
 	value, ok := c.MetricStore().Read(metrix.ReadRaw()).Value("user_connections", nil)
 	require.True(t, ok)

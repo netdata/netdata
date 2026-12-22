@@ -39,6 +39,7 @@ func TestIntegration_RunningQueries(t *testing.T) {
 		lab.waitBlocked(t, leaf)
 
 		rows := lab.call(t, "")
+		lab.requireSameBlockedSessions(t, rows, middle, leaf)
 		assert.Equal(t, map[string]blockingView{
 			"root": {
 				BlockedSessions: 2,
@@ -177,6 +178,7 @@ func TestIntegration_RunningQueries(t *testing.T) {
 				assert.Equal(t, start.UnixMilli(), rows.byApp["holder"]["Login Time"])
 				assert.Equal(t, start.UnixMilli(), rows.byApp["holder"]["Transaction Start"])
 				assert.Equal(t, tc.elapsed.Milliseconds(), rows.byApp["holder"]["Duration"])
+				assert.Equal(t, tc.elapsed, lab.oldestTransaction(t, db))
 			})
 		}
 	})
@@ -210,6 +212,7 @@ func TestIntegration_RunningQueries(t *testing.T) {
 WHERE session_id = @id AND blocking_session_id = 0 AND wait_type LIKE 'CX%'`, reader)
 
 		rows := lab.call(t, "")
+		lab.requireSameBlockedSessions(t, rows, reader)
 		got := rows.blocking("holder", "parallel")
 		assert.True(
 			t,
@@ -255,6 +258,7 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 		system := rows.byID[leaf["Parent"]]
 		require.NotNil(t, system, "the system session between the two user sessions is missing")
 		assert.Nil(t, system["Application"])
+		assert.Equal(t, 2, lab.requireSameBlockedSessions(t, rows, waiter))
 		assert.Equal(t, "UPDATE dbo.t SET v = 5 WHERE id = 10", system["Query"])
 		assert.Equal(t, 1, system["Blocked Sessions"])
 		assert.Equal(t, rows.byApp["broker-holder"]["Row ID"], system["Parent"])
