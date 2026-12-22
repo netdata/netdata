@@ -33,7 +33,12 @@ modules:
         auto_detection:
           description: By default, it detects Icecast instances running on localhost that are listening on port 8000.
         limits:
-          description: ""
+          description: |
+            Netdata identifies each source by its `server_name` and skips unnamed sources. If several sources have the same name, Netdata uses the last listener count in the response.
+
+            Choose names that produce distinct chart IDs. Netdata replaces spaces, dots and backslashes with underscores and removes apostrophes from chart IDs. For example, `Rock\FM` and `Rock_FM` share an ID, as do `Rock'FM` and `RockFM`.
+
+            When different names share an ID, Netdata charts only the first source it finds and logs a warning. It never adds their listener counts together.
         performance_impact:
           description: ""
     setup:

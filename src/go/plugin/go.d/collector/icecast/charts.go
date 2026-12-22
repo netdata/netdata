@@ -3,63 +3,38 @@
 package icecast
 
 import (
-	"fmt"
 	"strings"
+	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-const (
-	prioSourceListeners = collectorapi.Priority + iota
-)
-
-var sourceChartsTmpl = collectorapi.Charts{
-	sourceListenersChartTmpl.Copy(),
+type trackedSource struct {
+	name   string
+	labels metrix.LabelSet
+	seen   bool
 }
 
-var (
-	sourceListenersChartTmpl = collectorapi.Chart{
-		ID:       "icecast_%s_listeners",
-		Title:    "Icecast Listeners",
-		Units:    "listeners",
-		Fam:      "listeners",
-		Ctx:      "icecast.listeners",
-		Type:     collectorapi.Line,
-		Priority: prioSourceListeners,
-		Dims: collectorapi.Dims{
-			{ID: "source_%s_listeners", Name: "listeners"},
-		},
-	}
-)
+// Match chartengine's instance suffix so names like "radio.one" and "radio_one"
+// never contribute to the same listener count. The first source keeps its chart
+// until it disappears, even if Icecast changes the order of the sources.
+var sourceChartKey = strings.NewReplacer("\\", "_", "'", "", " ", "_", ".", "_")
 
-func (c *Collector) addSourceCharts(name string) {
-	chart := sourceListenersChartTmpl.Copy()
-
-	chart.ID = fmt.Sprintf(chart.ID, cleanSource(name))
-	chart.Labels = []collectorapi.Label{
-		{Key: "source", Value: name},
-	}
-	for _, dim := range chart.Dims {
-		dim.ID = fmt.Sprintf(dim.ID, name)
-	}
-
-	if err := c.Charts().Add(chart); err != nil {
-		c.Warning(err)
-	}
-
-}
-
-func (c *Collector) removeSourceCharts(name string) {
-	px := fmt.Sprintf("icecast_%s_", cleanSource(name))
-	for _, chart := range *c.Charts() {
-		if strings.HasPrefix(chart.ID, px) {
-			chart.MarkRemove()
-			chart.MarkNotCreated()
+func (c *Collector) trackSource(name string) *trackedSource {
+	key := sourceChartKey.Replace(name)
+	if src := c.sources[key]; src != nil {
+		if src.name != name {
+			c.Limit("icecast:duplicate-source", 1, time.Hour).
+				Warningf("skipping source %q: its chart ID is taken by %q", name, src.name)
+			return nil
 		}
+		return src
 	}
-}
 
-func cleanSource(name string) string {
-	r := strings.NewReplacer(" ", "_", ".", "_", ",", "_")
-	return r.Replace(name)
+	src := &trackedSource{
+		name:   name,
+		labels: c.meter.LabelSet(metrix.Label{Key: "source", Value: name}),
+	}
+	c.sources[key] = src
+	return src
 }

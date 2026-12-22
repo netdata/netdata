@@ -4,7 +4,7 @@ package icecast
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 )
 
 type (
@@ -22,24 +22,19 @@ type (
 )
 
 func (i *iceSource) UnmarshalJSON(data []byte) error {
-	var v any
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
-	}
-
-	switch v.(type) {
-	case []any:
-		type plain iceSource
-		return json.Unmarshal(data, (*plain)(i))
-	case map[string]any:
-		var s sourceStats
-		if err := json.Unmarshal(data, &s); err != nil {
+	// Icecast sends an object for one source and an array for several.
+	// encoding/json passes a complete JSON value without leading whitespace.
+	switch data[0] {
+	case '[':
+		return json.Unmarshal(data, (*[]sourceStats)(i))
+	case '{':
+		var src sourceStats
+		if err := json.Unmarshal(data, &src); err != nil {
 			return err
 		}
-		*i = []sourceStats{s}
+		*i = iceSource{src}
+		return nil
 	default:
-		return fmt.Errorf("invalid source data type: expected array or object")
+		return errors.New("invalid source data type: expected array or object")
 	}
-
-	return nil
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -18,15 +19,20 @@ import (
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("icecast", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
+	meter := store.Write().SnapshotMeter("")
 	return &Collector{
 		Config: Config{
 			HTTPConfig: web.HTTPConfig{
@@ -34,13 +40,14 @@ func New() *Collector {
 					URL: "http://127.0.0.1:8000",
 				},
 				ClientConfig: web.ClientConfig{
-					Timeout: confopt.Duration(time.Second * 1),
+					Timeout: confopt.Duration(time.Second),
 				},
 			},
 		},
-		charts: &collectorapi.Charts{},
-
-		seenSources: make(map[string]bool),
+		store:     store,
+		meter:     meter,
+		listeners: meter.Gauge("source_listeners"),
+		sources:   make(map[string]*trackedSource),
 	}
 }
 
@@ -55,9 +62,10 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
-
-	seenSources map[string]bool
+	store     metrix.CollectorStore
+	meter     metrix.SnapshotMeter
+	listeners metrix.SnapshotGauge
+	sources   map[string]*trackedSource
 
 	httpClient *http.Client
 }
@@ -84,33 +92,19 @@ func (c *Collector) Init(ctx context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect(ctx)
-	if err != nil {
-		return err
-	}
-
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-
-	return nil
+	return c.collect(ctx, true)
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.collect(ctx, false)
 }
 
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
-	if err != nil {
-		c.Error(err)
-	}
+func (c *Collector) MetricStore() metrix.CollectorStore {
+	return c.store
+}
 
-	if len(mx) == 0 {
-		return nil
-	}
-
-	return mx
+func (c *Collector) ChartTemplateYAML() string {
+	return chartTemplateYAML
 }
 
 func (c *Collector) Cleanup(ctx context.Context) {

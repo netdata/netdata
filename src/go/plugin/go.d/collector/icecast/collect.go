@@ -4,7 +4,7 @@ package icecast
 
 import (
 	"context"
-	"fmt"
+	"errors"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
@@ -13,55 +13,41 @@ const (
 	urlPathServerStats = "/status-json.xsl" // https://icecast.org/docs/icecast-trunk/server_stats/
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	mx := make(map[string]int64)
-
-	if err := c.collectServerStats(ctx, mx); err != nil {
-		return nil, err
-	}
-
-	return mx, nil
-}
-
-func (c *Collector) collectServerStats(ctx context.Context, mx map[string]int64) error {
+func (c *Collector) collect(ctx context.Context, checkOnly bool) error {
 	stats, err := c.queryServerStats(ctx)
 	if err != nil {
 		return err
 	}
 	if stats.IceStats == nil {
-		return fmt.Errorf("unexpected response: no icestats found")
+		return errors.New("unexpected response: no icestats found")
 	}
 	if len(stats.IceStats.Source) == 0 {
-		return fmt.Errorf("no icecast sources found")
+		return errors.New("no icecast sources found")
 	}
-
-	seen := make(map[string]bool)
 
 	for _, src := range stats.IceStats.Source {
-		name := src.ServerName
-		if name == "" {
+		if src.ServerName == "" {
 			continue
 		}
-
-		seen[name] = true
-
-		if !c.seenSources[name] {
-			c.seenSources[name] = true
-			c.addSourceCharts(name)
+		source := c.trackSource(src.ServerName)
+		if source == nil {
+			continue
 		}
-
-		px := fmt.Sprintf("source_%s_", name)
-
-		mx[px+"listeners"] = src.Listeners
-	}
-
-	for name := range c.seenSources {
-		if !seen[name] {
-			delete(c.seenSources, name)
-			c.removeSourceCharts(name)
+		source.seen = true
+		if !checkOnly {
+			c.listeners.Observe(float64(src.Listeners), source.labels)
 		}
 	}
 
+	for key, source := range c.sources {
+		if !source.seen {
+			delete(c.sources, key)
+		}
+		source.seen = false
+	}
+	if checkOnly && len(c.sources) == 0 {
+		return errors.New("no metrics collected")
+	}
 	return nil
 }
 
