@@ -201,6 +201,14 @@ static void pipe_write_cb(uv_write_t* req, int status)
     uv_pipe_t *clientp = req->data;
     shutdown_req.data = clientp->data;
 
+#if defined(OS_WINDOWS)
+    // Named pipes cannot be half-closed: libuv's uv_shutdown() only starts a 50 ms timer that
+    // reports EOF if no reply arrives by then. The command ends with a NUL byte instead, so
+    // read the reply right away.
+    shutdown_cb(&shutdown_req, 0);
+    return;
+#endif
+
     ret = uv_shutdown(&shutdown_req, (uv_stream_t *)&client_pipe, shutdown_cb);
     if (ret) {
         fprintf(stderr, "uv_shutdown(): %s\n", uv_strerror(ret));
@@ -231,6 +239,9 @@ static void connect_cb(uv_connect_t* req, int status)
     write_req.data = &client_pipe;
     write_buf.base = command_string;
     write_buf.len = command_string_size;
+#if defined(OS_WINDOWS)
+    write_buf.len++; // send the terminating NUL: it marks the end of the command (see pipe_write_cb())
+#endif
     ret = uv_write(&write_req, (uv_stream_t *)&client_pipe, &write_buf, 1, pipe_write_cb);
     if (ret) {
         fprintf(stderr, "uv_write(): %s\n", uv_strerror(ret));
