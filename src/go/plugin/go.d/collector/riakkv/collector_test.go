@@ -191,21 +191,33 @@ func TestCollector_LateStatistic(t *testing.T) {
 }
 
 func TestCollector_SearchChartsSurviveRestart(t *testing.T) {
-	withSearch := readFile(t, "testdata/v2.2.3/stats-search.json")
-	withoutSearch := readFile(t, "testdata/v2.2.3/stats.json")
+	tests := map[string]struct{ withSearch, withoutSearch []byte }{
+		"Search": {
+			withSearch:    readFile(t, "testdata/v2.2.3/stats-search.json"),
+			withoutSearch: readFile(t, "testdata/v2.2.3/stats.json"),
+		},
+		"older Search engine": {
+			withSearch:    []byte(`{"node_gets_total":4,"riak_search_vnodeq_mean":0.0,"riak_search_vnodeq_median":0}`),
+			withoutSearch: []byte(`{"node_gets_total":4}`),
+		},
+	}
 
-	response := withSearch
-	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(response) })
-	engine := collecttest.NewChartEngine(t, c)
-	collecttest.CollectPlan(t, c, engine)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			response := test.withSearch
+			c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(response) })
+			engine := collecttest.NewChartEngine(t, c)
+			collecttest.CollectPlan(t, c, engine)
 
-	// More polls than the default expiry of a chart.
-	response = withoutSearch
-	for range 7 {
-		for _, action := range collecttest.CollectPlan(t, c, engine).Actions {
-			_, removed := action.(chartengine.RemoveChartAction)
-			assert.False(t, removed, "%+v", action)
-		}
+			// More polls than the default expiry of a chart.
+			response = test.withoutSearch
+			for range 7 {
+				for _, action := range collecttest.CollectPlan(t, c, engine).Actions {
+					_, removed := action.(chartengine.RemoveChartAction)
+					assert.False(t, removed, "%+v", action)
+				}
+			}
+		})
 	}
 }
 
