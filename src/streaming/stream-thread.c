@@ -487,9 +487,8 @@ void stream_thread(void *ptr) {
                                       WORKER_METRIC_INCREMENTAL_TOTAL);
 
 
-    // Both ends non-blocking: a full channel must not block the sender
-    // (stream_thread_send_pipe_signal() treats EAGAIN as delivered).
-    if (!nd_wakeup_create(sth->pipe.fds, true, true)) {
+    // On Windows both ends are non-blocking: stream_thread_send_pipe_signal() treats EAGAIN as delivered
+    if (!nd_wakeup_create(sth->pipe.fds, ND_WAKEUP_NONBLOCK_ON_WINDOWS, ND_WAKEUP_NONBLOCK_ON_WINDOWS, false)) {
         nd_log(NDLS_DAEMON, NDLP_ERR, "STREAM THREAD[%zu]: cannot create required pipe.", sth->id);
         stream_thread_startup_failed(sth);
         return;

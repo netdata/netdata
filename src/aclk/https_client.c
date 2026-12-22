@@ -1015,7 +1015,7 @@ https_client_resp_t https_request(https_req_t *request, https_req_response_t *re
 
     if (!netdata_ssl_load_default_ca_certs(ctx->ssl_ctx)) {
         rc = HTTPS_CLIENT_RESP_NO_SSL_VERIFY_PATHS;
-        netdata_log_error("ACLK: cannot load the default CA certificates");
+        netdata_log_error("ACLK: error setting default verify paths");
         goto exit_CTX;
     }
     SSL_CTX_set_verify(ctx->ssl_ctx, SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE, cert_verify_callback);

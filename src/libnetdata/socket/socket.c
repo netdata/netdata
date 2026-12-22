@@ -70,21 +70,23 @@ fail:
 // --------------------------------------------------------------------------------------------------------------------
 // wake-up channels between threads
 
-bool nd_wakeup_create(int fds[2], bool nonblock_read, bool nonblock_write) {
+bool nd_wakeup_create(int fds[2], bool nonblock_read, bool nonblock_write, bool cloexec) {
     if (!fds)
         return false;
 
     fds[0] = fds[1] = -1;
 
 #if defined(OS_WINDOWS)
+    (void)cloexec;
     if (!sock_create_loopback_pair(fds))
         return false;
-#else
+#elif defined(__APPLE__)
+    (void)cloexec;
     if (pipe(fds) != 0)
         return false;
-
-    if (sock_setcloexec(fds[0], true) != 1 || sock_setcloexec(fds[1], true) != 1)
-        goto fail;
+#else
+    if ((cloexec ? pipe2(fds, O_CLOEXEC) : pipe(fds)) != 0)
+        return false;
 #endif
 
     if ((nonblock_read && sock_setnonblock(fds[0], true) != 1) ||
