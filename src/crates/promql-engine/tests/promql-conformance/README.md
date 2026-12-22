@@ -454,12 +454,6 @@ The classes, in short. The description in the file is the full text.
 | `E4` | A failed selection in a function's matrix argument after an earlier argument warned: Prometheus also returns that warning. |
 | `N8` | Two errors in one query (storage faults, equal label sets, a NaN parameter, a parenthesized raw matrix in a range query): both fail, but with different errors. Without a storage fault, this needs several steps, or a range function with a scalar operand. |
 | `N11` | The order of the groups of an aggregation over several steps, when a series has no point on the grid, or when a series of a subquery gets its first point at a later step. |
-| `N12` | The engine refuses a query that Prometheus answers. |
-| `N13` | The engine stops (a panic or an internal error) where Prometheus returns an error. |
-| `N14` | The metric name and the type label in the profile `upstream-tests`. |
-| `N15` | `histogram_quantiles` with equal quantiles, an empty label name or an input fixed by `@`. |
-| `N16` | `info` of the result of `info`, with a negative matcher of the name. |
-| `N17` | The label sets in the text of an error about two series in one match group. |
 | `F` | Storage faults: they fire at different points, because the two engines read the storage at different points. |
 | `R` | Prometheus's own answer changes from run to run. These cases are not part of the verdict. |
 
@@ -571,8 +565,8 @@ builds the helper programs, or uses those of `--helpers DIR`. It prints:
 
 The exit status is 1 when a failure has no recorded class and occurs again each time. The search finds the class from
 the description of the difference and the request. So a new defect that looks like a recorded class counts as that
-class. Look at the counts: a class that grows much can hide something. In 500,000 cases `N12` has about 2,100
-failures, and each other class fewer than 30.
+class. Look at the counts: a class that grows much can hide something. In 1,000,000 cases `N8` has fewer than 10
+failures, and the other classes none.
 
 A case is "not judged" when Prometheus gives different rows from one run to the next and the engine gives other
 rows again. This occurs when values are equal and Prometheus reads a Go map. A case is also not judged when

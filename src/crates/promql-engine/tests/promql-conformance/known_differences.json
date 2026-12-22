@@ -20,41 +20,6 @@
    "description": "The order of the groups of an aggregation evaluated over several steps. Prometheus numbers the groups once per evaluation, each at its first input series that has a point anywhere on the grid; a series with no point on the grid does not place its group. The engine places each group at its first stored series, also one with no point. Over the rows of a subquery, in a range query, it places each group at its first row with a point so far, so a group moves when an earlier row gets its first point at a later step. The order shows where a consumer depends on it: which groups limitk keeps (also without ties), which tied groups topk and bottomk keep, and the low bits of a parent sum, avg, stddev or stdvar. This holds when the aggregation's input is a selector; over a function or a binary operation Prometheus's own order changes from run to run (class R). A one-step evaluation has the same order in both, and so has a subquery in an instant query.",
    "example": "topk(1, avg by(job)(m)) as a range query, where the first stored series of job y has no point on the grid"
   },
-  "N12": {
-   "description": "The engine refuses the query (\"streaming evaluator does not cover this expression\") and Prometheus answers it. Known shapes: an anchored or smoothed selector below an aggregation or absent; an anchored selector as an operand of an operation between two vectors, or in a subquery; histogram_count and its like over changes or resets of an anchored selector.",
-   "example": "sum(m smoothed)",
-   "difference": "^refused: streaming evaluator does not cover this expression$",
-   "request": "smoothed|anchored"
-  },
-  "N13": {
-   "description": "The engine stops where Prometheus returns an error of the query: a panic for a modifier that a function refuses, when the function is an operand below another function, and an internal error for a smoothing factor of double_exponential_smoothing that is out of range over a subquery.",
-   "example": "abs(last_over_time(m[1s] anchored) + n)",
-   "difference": "^stopped: (.* panicked at .*graph_run/mod\\.rs.* bound matrix modifier|Error: \\\"fixture execution failed: Internal\\\")",
-   "request": "anchored|smoothed|double_exponential_smoothing\\("
-  },
-  "N14": {
-   "description": "The metric name and the type label in the profile upstream-tests. The engine keeps a name below or, and drops one below label_join, where Prometheus does not; and it returns two series whose labels became equal where Prometheus reports an error. With delayed_name_removal off, it drops the name of a smoothed selector below sort.",
-   "example": "topk(1, abs(m) or n); with delayed_name_removal off: sort(m smoothed)",
-   "difference": "^(labels of the rows|malformed result: empty row or invalid vector point count|an answer for the error: vector cannot contain metrics with the same labelset)$",
-   "request": "^upstream-tests .*(\\bor\\b|\\bsort|label_join\\(|__type__)"
-  },
-  "N15": {
-   "description": "histogram_quantiles that makes two equal label sets, because a quantile is given twice or the label name is empty. Whether that is an error depends on the number of steps that are evaluated together; the engine decides it by another rule than Prometheus, returns other warnings and infos with the error, or reports an index error. Over an input fixed by @ in a range query, its info about buckets that are not monotonic counts the samples of every step, where Prometheus counts one evaluation.",
-   "example": "sum(histogram_quantiles(m @ 9, \"q\", 0.5, 0.5)) as a range query",
-   "difference": "^(an answer for the error|an error for the answer): vector cannot contain metrics with the same labelset$|index out of range|^another error: .*histogram_quantiles|^(missing|extra) (warnings|infos) beside the error: |^details of the infos( beside the error)?: PromQL info: input to histogram_quantile",
-   "request": "histogram_quantiles\\("
-  },
-  "N16": {
-   "description": "info over the result of info, with a negative matcher of the metric name beside a matcher that the series does not fit: the engine loses a row.",
-   "example": "info(abs(info(-b_info)), {os=\"linux\",__name__!=\"target_info\"}), where b_info has another value of os",
-   "difference": "^labels of the rows$",
-   "request": "info\\(.*info\\("
-  },
-  "N17": {
-   "description": "The error of a binary operation that finds two series for one match group, when the operand is a function of a part that is fixed by @, in the profile upstream-tests: Prometheus names the series with their metric name, which it removes at the end of the query; the engine names them without it.",
-   "example": "hour() + ignoring (b) hour(sum_over_time(m[1s] @ 10)), where m has two values of b",
-   "difference": "^details of the error: found duplicate series for the match group "
-  },
   "F": {
    "description": "The case injects storage faults keyed to Prometheus's Seek and Next calls. The two engines seek and read at different points, so the fault does not fire at the same point in both, and often fires in only one; without the faults both answers are equal.",
    "example": null
@@ -106,100 +71,6 @@
    ]
   },
   "generated": {
-   "N12": [
-    "2:10032",
-    "2:10386",
-    "2:10430",
-    "2:10690",
-    "2:1076",
-    "2:10843",
-    "2:10943",
-    "2:11045",
-    "2:11761",
-    "2:11850",
-    "2:12253",
-    "2:12885",
-    "2:13235",
-    "2:13247",
-    "2:13425",
-    "2:13470",
-    "2:14457",
-    "2:15215",
-    "2:15313",
-    "2:15397",
-    "2:15455",
-    "2:16079",
-    "2:16454",
-    "2:16536",
-    "2:16582",
-    "2:16791",
-    "2:16929",
-    "2:1696",
-    "2:17068",
-    "2:17270",
-    "2:17598",
-    "2:17780",
-    "2:17862",
-    "2:18010",
-    "2:18034",
-    "2:18214",
-    "2:18601",
-    "2:18933",
-    "2:18946",
-    "2:19148",
-    "2:19182",
-    "2:19331",
-    "2:19431",
-    "2:19559",
-    "2:1974",
-    "2:19756",
-    "2:2037",
-    "2:2442",
-    "2:2575",
-    "2:2682",
-    "2:2876",
-    "2:2968",
-    "2:3105",
-    "2:3202",
-    "2:3278",
-    "2:3373",
-    "2:3502",
-    "2:3596",
-    "2:3614",
-    "2:3984",
-    "2:4217",
-    "2:4258",
-    "2:4596",
-    "2:466",
-    "2:4783",
-    "2:5002",
-    "2:523",
-    "2:5299",
-    "2:5360",
-    "2:576",
-    "2:5916",
-    "2:6043",
-    "2:6447",
-    "2:6544",
-    "2:6560",
-    "2:680",
-    "2:686",
-    "2:7363",
-    "2:744",
-    "2:7458",
-    "2:8037",
-    "2:8203",
-    "2:8213",
-    "2:8356",
-    "2:8694",
-    "2:8776",
-    "2:8783",
-    "2:9051",
-    "2:9341"
-   ],
-   "N8": [
-    "2:2869"
-   ],
    "R": [
     "2:10466",
     "2:10508",
@@ -218,47 +89,6 @@
     "2:4507",
     "2:5209",
     "2:9778"
-   ]
-  },
-  "generated_findings": {
-   "E4": [
-    "equal-series-error-comes-with-the-infos"
-   ],
-   "N12": [
-    "anchored-selector-below-topk",
-    "histogram-count-of-anchored-resets",
-    "smoothed-selector-below-an-aggregation"
-   ],
-   "N13": [
-    "refused-modifier-below-a-function-of-a-sum",
-    "smoothing-factor-of-one-in-a-subquery"
-   ],
-   "N14": [
-    "equal-labels-after-the-type-is-dropped-below-a-filter",
-    "equal-labels-after-the-type-is-dropped-below-topk",
-    "label-join-keeps-the-type-of-a-sorted-vector",
-    "or-drops-the-name-below-a-filter",
-    "or-drops-the-name-below-topk",
-    "sort-keeps-the-name-of-a-smoothed-selector"
-   ],
-   "N15": [
-    "equal-quantiles-below-sum-in-a-subquery",
-    "equal-quantiles-in-a-subquery-of-one-step",
-    "equal-quantiles-of-fixed-buckets-below-sum",
-    "equal-quantiles-of-mixed-samples-warn-before-the-error",
-    "equal-quantiles-out-of-range-in-a-subquery",
-    "equal-quantiles-out-of-range-warn-before-the-error",
-    "histogram-quantiles-of-a-fixed-window-count-its-samples",
-    "histogram-quantiles-with-an-empty-label-name"
-   ],
-   "N16": [
-    "info-of-info-with-a-negative-name-matcher"
-   ],
-   "N17": [
-    "equal-series-error-names-the-metric"
-   ],
-   "N8": [
-    "first-error-parameter-or-operand"
    ]
   },
   "group_contributor": {
