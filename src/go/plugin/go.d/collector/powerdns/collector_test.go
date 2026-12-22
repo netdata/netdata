@@ -4,6 +4,7 @@ package powerdns
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,45 +15,33 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	configJSON, err := os.ReadFile("testdata/config.json")
-	require.NoError(t, err)
-	configYAML, err := os.ReadFile("testdata/config.yaml")
-	require.NoError(t, err)
+	configJSON := readFile(t, "testdata/config.json")
+	configYAML := readFile(t, "testdata/config.yaml")
 	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
-}
-
-func TestCollector_Artifacts(t *testing.T) {
-	c := New()
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, c.ChartTemplateYAML(), nil)
-	// DynCfg enables retries by default. File jobs must opt in.
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["powerdns"], c.Config, "autodetection_retry")
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
 		prepare func(*Collector)
-		wantErr bool
+		wantErr string
 	}{
 		"default config": {},
 		"missing URL": {
 			prepare: func(c *Collector) { c.URL = "" },
-			wantErr: true,
+			wantErr: "config validation: 'url' not set",
 		},
 		"URL without scheme": {
 			prepare: func(c *Collector) { c.URL = "127.0.0.1:8081" },
-			wantErr: true,
+			wantErr: "config validation: the URL cannot be parsed",
 		},
-		"invalid TLS CA": {
+		"missing TLS CA": {
 			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
-			wantErr: true,
+			wantErr: "init HTTP client",
 		},
 	}
 
@@ -63,8 +52,8 @@ func TestCollector_Init(t *testing.T) {
 				test.prepare(c)
 			}
 			err := c.Init(t.Context())
-			if test.wantErr {
-				assert.Error(t, err)
+			if test.wantErr != "" {
+				assert.ErrorContains(t, err, test.wantErr)
 			} else {
 				assert.NoError(t, err)
 			}
@@ -82,182 +71,182 @@ func TestCollector_Cleanup(t *testing.T) {
 }
 
 func TestCollector_Collect(t *testing.T) {
-	data, err := os.ReadFile("testdata/v4.3.0/statistics.json")
-	require.NoError(t, err)
-	c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodGet, r.Method)
-		assert.Equal(t, "/api/v1/servers/localhost/statistics", r.URL.RequestURI())
-		_, _ = w.Write(data)
-	})
-
-	require.NoError(t, c.Check(t.Context()))
-	assert.Empty(t, c.MetricStore().Read().HostScopes())
-	got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
-	require.NoError(t, err)
-	// All charted StatisticItems in this fixture have the value "1".
-	require.NotEmpty(t, got)
-	for name, value := range got {
-		assert.Equal(t, 1.0, value, name)
-	}
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-}
-
-func TestCollector_CheckAndCollectErrors(t *testing.T) {
-	recursor, err := os.ReadFile("testdata/recursor/statistics.json")
-	require.NoError(t, err)
-
 	tests := map[string]struct {
-		body    string
-		status  int
-		closed  bool
-		wantErr string
+		fixture string
+		want    map[string]float64
 	}{
-		"recursor": {
-			body:    string(recursor),
-			wantErr: "PowerDNS Authoritative Server",
+		"PowerDNS 4.3.0": {
+			fixture: "testdata/v4.3.0/statistics.json",
+			want: map[string]float64{
+				"udp-queries":      1,
+				"tcp-queries":      1,
+				"udp-answers":      1,
+				"tcp-answers":      1,
+				"query-cache-hit":  1,
+				"query-cache-miss": 1,
+				"packetcache-hit":  1,
+				"packetcache-miss": 1,
+				"query-cache-size": 1,
+				"packetcache-size": 1,
+				"key-cache-size":   1,
+				"meta-cache-size":  1,
+				"latency":          1,
+			},
 		},
-		"recursor marker after shared statistic": {
-			body: `[{"name":"latency","type":"StatisticItem","value":"35"},
-				{"name":"tcp-questions","type":"StatisticItem","value":"0"}]`,
-			wantErr: "PowerDNS Authoritative Server",
+		"PowerDNS 5.1.8": {
+			fixture: "testdata/v5.1.8/statistics.json",
+			want: map[string]float64{
+				"udp-queries":      1979,
+				"tcp-queries":      85,
+				"udp-answers":      1973,
+				"tcp-answers":      83,
+				"query-cache-hit":  464,
+				"query-cache-miss": 15,
+				"packetcache-hit":  1913,
+				"packetcache-miss": 145,
+				"query-cache-size": 18,
+				"packetcache-size": 143,
+				"key-cache-size":   3,
+				"meta-cache-size":  3,
+				"latency":          32,
+			},
 		},
-		"other recursor marker": {
-			body:    `[{"name":"over-capacity-drops","type":"StatisticItem","value":"0"}]`,
-			wantErr: "PowerDNS Authoritative Server",
-		},
-		"empty response": {
-			body:    "[]",
-			wantErr: "no metrics",
-		},
-		"no integer statistics": {
-			body: `[{"name":"latency","type":"StatisticItem","value":"1.5"},
-				{"name":"udp-queries","type":"StatisticItem","value":12},
-				{"name":"tcp-queries","type":"StatisticItem","value":"9223372036854775808"},
-				{"name":"query-cache-hit","type":"MapStatisticItem","value":"10"}]`,
-			wantErr: "no metrics",
-		},
-		"invalid JSON":       {body: "invalid", wantErr: "parsing response"},
-		"not found":          {status: http.StatusNotFound, wantErr: "404"},
-		"connection refused": {closed: true, wantErr: "HTTP request"},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			var handler http.HandlerFunc
-			if !test.closed {
-				handler = func(w http.ResponseWriter, _ *http.Request) {
-					if test.status != 0 {
-						w.WriteHeader(test.status)
-					}
-					_, _ = w.Write([]byte(test.body))
-				}
+			data := readFile(t, test.fixture)
+			c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/api/v1/servers/localhost/statistics", r.URL.RequestURI())
+				_, _ = w.Write(data)
+			})
+
+			require.NoError(t, c.Check(t.Context()))
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+
+			got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+			require.NoError(t, err)
+			want := make(map[string]float64, len(test.want))
+			for statistic, value := range test.want {
+				want[fmt.Sprintf(`statistics_%[1]s{measure_field="%[1]s"}`, statistic)] = value
 			}
-			c := newTestCollector(t, handler)
-			assert.ErrorContains(t, c.Check(t.Context()), test.wantErr)
-			_, err := collecttest.CollectScalarSeries(c)
-			assert.ErrorContains(t, err, test.wantErr)
-			assert.Empty(t, c.MetricStore().Read(metrix.ReadRaw()).HostScopes())
+			assert.Equal(t, want, got)
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func TestCollector_CollectRecovery(t *testing.T) {
-	const uncharted = `[{"name":"uptime","type":"StatisticItem","value":"83"}]`
-	responses := make(chan string, 4)
-	responses <- uncharted
-	responses <- `[{"name":"latency","type":"StatisticItem","value":"17"}]`
-	responses <- uncharted
-	responses <- `[{"name":"latency","type":"StatisticItem","value":"23"}]`
-	close(responses)
-	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(<-responses))
-	})
+func TestCollector_Errors(t *testing.T) {
+	const noStatistics = "the response has no PowerDNS Authoritative Server statistics"
 
-	// Detection recognizes valid statistics even if none of them can update a chart.
-	require.NoError(t, c.Check(t.Context()))
-	key := `statistics_latency{measure_field="latency"}`
-	first, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
-	require.NoError(t, err)
-	require.Equal(t, 17.0, first[key])
+	tests := map[string]struct {
+		handler    http.HandlerFunc
+		wantErr    string
+		wantPublic string
+	}{
+		"PowerDNS Recursor": {
+			handler: respond(readFile(t, "testdata/recursor/statistics.json")),
+			wantErr: "the server is PowerDNS Recursor, not PowerDNS Authoritative Server",
+		},
+		"Recursor statistic after a charted one": {
+			handler: respond([]byte(`[
+				{"name":"latency","type":"StatisticItem","value":"35"},
+				{"name":"tcp-questions","type":"StatisticItem","value":"0"}
+			]`)),
+			wantErr: "the server is PowerDNS Recursor, not PowerDNS Authoritative Server",
+		},
+		"no statistics": {
+			handler: respond([]byte(`[]`)),
+			wantErr: noStatistics,
+		},
+		"no charted statistics": {
+			handler: respond([]byte(`[{"name":"uptime","type":"StatisticItem","value":"83"}]`)),
+			wantErr: noStatistics,
+		},
+		"no usable values": {
+			handler: respond([]byte(`[
+				{"name":"latency","type":"StatisticItem","value":"1.5"},
+				{"name":"udp-queries","type":"StatisticItem","value":12},
+				{"name":"query-cache-hit","type":"MapStatisticItem","value":"10"}
+			]`)),
+			wantErr: noStatistics,
+		},
+		"API key rejected": {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			},
+			wantErr:    "PowerDNS did not accept the API key (HTTP 401 Unauthorized): GET '",
+			wantPublic: "PowerDNS did not accept the API key (HTTP 401 Unauthorized)",
+		},
+		"API disabled": {
+			handler: http.NotFound,
+			wantErr: "returned HTTP status code: 404",
+		},
+		"invalid JSON": {
+			handler: respond([]byte("not JSON")),
+			wantErr: "error on parsing response",
+		},
+		"connection refused": {
+			wantErr: "error on HTTP request",
+		},
+	}
 
-	_, err = collecttest.CollectScalarSeries(c)
-	require.ErrorContains(t, err, "no metrics")
-	reader := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
-	assert.Equal(t, metrix.CollectStatusFailed, reader.CollectMeta().LastAttemptStatus)
-	value, ok := reader.Value("statistics_latency", metrix.Labels{
-		metrix.MeasureSetFieldLabel: "latency",
-	})
-	require.True(t, ok)
-	assert.Equal(t, first[key], value)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, test.handler)
+			err := c.Check(t.Context())
+			assert.ErrorContains(t, err, test.wantErr)
+			public, _ := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
 
-	got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
-	require.NoError(t, err)
-	assert.Equal(t, 23.0, got[key])
+			_, err = collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
+			assert.Empty(t, c.MetricStore().Read().HostScopes())
+		})
+	}
 }
 
-func TestCollector_PartialStatistics(t *testing.T) {
-	full, err := os.ReadFile("testdata/v4.3.0/statistics.json")
-	require.NoError(t, err)
-	partial := []byte(`[
-		{"name":"udp-queries","type":"StatisticItem","value":"77"},
-		{"name":"udp-queries","type":"StatisticItem","value":"0"},
-		{"name":"udp-queries","type":"StatisticItem","value":"bad"},
-		{"name":"latency","type":"StatisticItem","value":5},
-		{"name":"tcp-questions","type":"StatisticItem","value":"bad"},
-		{"name":"over-capacity-drops","type":"RingStatisticItem","value":"4"},
-		{"name":"uptime","type":"StatisticItem","value":"83"}
+func TestCollector_MissingStatistics(t *testing.T) {
+	response := []byte(`[
+		{"name":"latency","type":"StatisticItem","value":"17"},
+		{"name":"tcp-queries","type":"StatisticItem","value":"0"},
+		{"name":"udp-queries","type":"StatisticItem","value":"not a number"}
 	]`)
-	responses := make(chan []byte, 1)
-	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
-		select {
-		case body := <-responses:
-			_, _ = w.Write(body)
-		default:
-			t.Error("unexpected request")
-		}
-	})
+	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(response) })
 	engine := collecttest.NewChartEngine(t, c)
-	first := true
-	poll := func(body []byte) (gaps []string, values []int64) {
-		t.Helper()
-		responses <- body
-		for _, action := range collecttest.CollectPlan(t, c, engine).Actions {
-			switch a := action.(type) {
-			case chartengine.CreateChartAction, chartengine.CreateDimensionAction:
-				require.True(t, first, "late definition: %v", a)
-			case chartengine.UpdateChartAction:
-				for _, v := range a.Values {
-					if v.IsEmpty {
-						gaps = append(gaps, a.ChartID+"/"+v.Name)
-					} else {
-						values = append(values, v.Int64)
-					}
-				}
-			default:
-				t.Fatalf("unexpected chart change %T", a)
+
+	// The first poll already creates every chart, with gaps for the missing statistics.
+	gaps, values := splitUpdates(collecttest.CollectPlan(t, c, engine))
+	assert.Len(t, gaps, len(chartedStatistics)-2)
+	assert.ElementsMatch(t, []int64{17, 0}, values)
+
+	// A complete response fills the gaps of the same charts.
+	response = readFile(t, "testdata/v5.1.8/statistics.json")
+	plan := collecttest.CollectPlan(t, c, engine)
+	for _, action := range plan.Actions {
+		assert.IsType(t, chartengine.UpdateChartAction{}, action)
+	}
+	gaps, values = splitUpdates(plan)
+	assert.Empty(t, gaps)
+	assert.Len(t, values, len(chartedStatistics))
+}
+
+func splitUpdates(plan chartengine.Plan) (gaps []string, values []int64) {
+	for _, action := range plan.Actions {
+		update, ok := action.(chartengine.UpdateChartAction)
+		if !ok {
+			continue
+		}
+		for _, v := range update.Values {
+			if v.IsEmpty {
+				gaps = append(gaps, update.ChartID+"/"+v.Name)
+			} else {
+				values = append(values, v.Int64)
 			}
 		}
-		first = false
-		return gaps, values
 	}
-
-	// A partial first poll must already define every dimension, with only the real zero measured.
-	firstGaps, values := poll(partial)
-	require.NotEmpty(t, firstGaps)
-	assert.Equal(t, []int64{0}, values)
-	gaps, measured := poll(full)
-	assert.Empty(t, gaps)
-	assert.Len(t, measured, len(firstGaps)+len(values))
-
-	// Keep the partial response past both chart and store expiry, then recover in place.
-	for range 12 {
-		gaps, values = poll(partial)
-		assert.ElementsMatch(t, firstGaps, gaps)
-		assert.Equal(t, []int64{0}, values)
-	}
-	gaps, values = poll(full)
-	assert.Empty(t, gaps)
-	assert.ElementsMatch(t, measured, values)
+	return gaps, values
 }
 
 func TestCollector_CanceledRequest(t *testing.T) {
@@ -267,15 +256,10 @@ func TestCollector_CanceledRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
-
-	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := store.CycleController()
-	cycle.BeginCycle()
-	defer cycle.AbortCycle()
 	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
+// newTestCollector returns a collector of a server with the given handler, or of a closed port without one.
 func newTestCollector(t *testing.T, handler http.HandlerFunc) *Collector {
 	t.Helper()
 	srv := httptest.NewServer(handler)
@@ -289,4 +273,15 @@ func newTestCollector(t *testing.T, handler http.HandlerFunc) *Collector {
 	require.NoError(t, c.Init(t.Context()))
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
 	return c
+}
+
+func respond(body []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }
+}
+
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return data
 }

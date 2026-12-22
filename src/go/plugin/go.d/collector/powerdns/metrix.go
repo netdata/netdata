@@ -8,34 +8,40 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-// Keep the API's names so the response can fill the declared fields directly.
-var statisticFields = []metrix.MeasureFieldSpec{
-	{Name: "udp-queries"},
-	{Name: "tcp-queries"},
-	{Name: "udp-answers"},
-	{Name: "tcp-answers"},
-	{Name: "query-cache-hit"},
-	{Name: "query-cache-miss"},
-	{Name: "packetcache-hit"},
-	{Name: "packetcache-miss"},
-	{Name: "query-cache-size"},
-	{Name: "packetcache-size"},
-	{Name: "key-cache-size"},
-	{Name: "meta-cache-size"},
-	{Name: "latency"},
+// chartedStatistics are the PowerDNS statistics that the charts show, by their names in the API
+// (https://doc.powerdns.com/authoritative/performance.html#counters).
+var chartedStatistics = []string{
+	"udp-queries",
+	"tcp-queries",
+	"udp-answers",
+	"tcp-answers",
+	"query-cache-hit",
+	"query-cache-miss",
+	"packetcache-hit",
+	"packetcache-miss",
+	"query-cache-size",
+	"packetcache-size",
+	"key-cache-size",
+	"meta-cache-size",
+	"latency",
 }
 
-// A snapshot gauge measure set can represent missing fields even on the first poll.
-// The template applies the incremental algorithm to the cumulative statistics.
-func newStatistics(store metrix.CollectorStore) metrix.SnapshotMeasureSetGauge {
-	meter := store.Write().SnapshotMeter("")
-	return meter.MeasureSetGauge("statistics", metrix.WithMeasureSetFields(statisticFields...))
+// newStatisticsMetric returns a measure set of gauges with a field per charted statistic. Unlike counters, they can
+// carry a gap for a statistic that PowerDNS did not return, also on the first poll. The template turns the cumulative
+// statistics into rates (incremental algorithm).
+func newStatisticsMetric(store metrix.CollectorStore) metrix.SnapshotMeasureSetGauge {
+	fields := make([]metrix.MeasureFieldSpec, len(chartedStatistics))
+	for i, name := range chartedStatistics {
+		fields[i].Name = name
+	}
+	return store.Write().SnapshotMeter("").MeasureSetGauge("statistics", metrix.WithMeasureSetFields(fields...))
 }
 
+// newStatisticValues returns NaN, a gap, for every charted statistic.
 func newStatisticValues() map[string]metrix.SampleValue {
-	values := make(map[string]metrix.SampleValue, len(statisticFields))
-	for _, field := range statisticFields {
-		values[field.Name] = math.NaN()
+	values := make(map[string]metrix.SampleValue, len(chartedStatistics))
+	for _, name := range chartedStatistics {
+		values[name] = math.NaN()
 	}
 	return values
 }

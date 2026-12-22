@@ -5,70 +5,48 @@ package powerdns
 import (
 	"context"
 	"errors"
-	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-const urlPathLocalStatistics = "/api/v1/servers/localhost/statistics"
+// recursorStatistics are statistics that PowerDNS Recursor has and the Authoritative Server does not. Recursor serves
+// its statistics at the same path.
+var recursorStatistics = []string{"over-capacity-drops", "tcp-questions"}
 
-// A nil destination probes for any valid statistic, including uncharted ones.
-func (c *Collector) readStatistics(ctx context.Context, values map[string]metrix.SampleValue) error {
-	stats, err := c.scrapeStatistics(ctx)
+// collectStatistics returns the value of every charted statistic by name. A statistic that PowerDNS did not return, or
+// returned without an integer value, stays NaN.
+func (c *Collector) collectStatistics(ctx context.Context) (map[string]metrix.SampleValue, error) {
+	items, err := c.fetchStatistics(ctx)
 	if err != nil {
-		return fmt.Errorf("fetch PowerDNS statistics: %w", err)
+		return nil, err
 	}
 
-	var found bool
-	for _, s := range stats {
-		if s.Type != "StatisticItem" {
+	values := newStatisticValues()
+	found := false
+	for _, item := range items {
+		if item.Type != itemTypeSingleValue {
 			continue
 		}
-		value, ok := s.Value.(string)
-		if !ok {
-			c.Debugf("ignoring non-string statistic %q", s.Name)
+		if slices.Contains(recursorStatistics, item.Name) {
+			return nil, errors.New("the server is PowerDNS Recursor, not PowerDNS Authoritative Server")
+		}
+		if _, charted := values[item.Name]; !charted {
 			continue
 		}
-		v, err := strconv.ParseInt(value, 10, 64)
+
+		text, _ := item.Value.(string)
+		value, err := strconv.ParseInt(text, 10, 64)
 		if err != nil {
-			c.Debugf("ignoring non-integer statistic %q", s.Name)
+			c.Debugf("statistic '%s' has no integer value: %v", item.Name, item.Value)
 			continue
 		}
-
-		// Recursor uses the same endpoint and can return these markers after shared statistics.
-		if s.Name == "over-capacity-drops" || s.Name == "tcp-questions" {
-			return errors.New("returned metrics aren't PowerDNS Authoritative Server metrics")
-		}
-
-		if values == nil {
-			found = true
-			continue
-		}
-		if _, ok := values[s.Name]; ok {
-			values[s.Name] = float64(v)
-			found = true
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
+		values[item.Name] = metrix.SampleValue(value)
+		found = true
 	}
 	if !found {
-		return errors.New("no metrics collected")
+		return nil, errors.New("the response has no PowerDNS Authoritative Server statistics")
 	}
-	return nil
-}
-
-func (c *Collector) scrapeStatistics(ctx context.Context) (statisticMetrics, error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathLocalStatistics)
-	if err != nil {
-		return nil, err
-	}
-
-	var stats statisticMetrics
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &stats); err != nil {
-		return nil, err
-	}
-	return stats, nil
+	return values, nil
 }

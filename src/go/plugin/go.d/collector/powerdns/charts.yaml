@@ -1,7 +1,7 @@
 version: v1
 context_namespace: powerdns
 
-# Preserve chart history and order. Missing statistics leave gaps in these fixed charts.
+# Keep the existing chart IDs and default order.
 groups:
   - family: questions
     metrics:

@@ -32,7 +32,7 @@ func New() *Collector {
 	return &Collector{
 		Config:     defaultConfig(),
 		store:      store,
-		statistics: newStatistics(store),
+		statistics: newStatisticsMetric(store),
 	}
 }
 
@@ -53,21 +53,23 @@ func (c *Collector) Init(ctx context.Context) error {
 		return fmt.Errorf("config validation: %w", err)
 	}
 
-	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
+	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
 		return fmt.Errorf("init HTTP client: %w", err)
 	}
-	c.httpClient = client
+	c.httpClient = httpClient
+
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	return c.readStatistics(ctx, nil)
+	_, err := c.collectStatistics(ctx)
+	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	values := newStatisticValues()
-	if err := c.readStatistics(ctx, values); err != nil {
+	values, err := c.collectStatistics(ctx)
+	if err != nil {
 		return err
 	}
 	c.statistics.ObserveFields(values)
