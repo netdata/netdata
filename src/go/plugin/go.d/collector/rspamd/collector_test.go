@@ -73,7 +73,7 @@ func TestCollector_Collect(t *testing.T) {
 		response []byte
 		want     map[string]float64
 	}{
-		"Rspamd 3.4 omits some actions": {
+		"Rspamd 3.4": {
 			response: readFile(t, "testdata/v3.4-stat.json"),
 			want: map[string]float64{
 				"ham_total":                     1,
@@ -83,9 +83,6 @@ func TestCollector_Collect(t *testing.T) {
 				"actions_rewrite_subject_total": 1,
 				"actions_add_header_total":      1,
 				"actions_greylist_total":        1,
-				"actions_custom_total":          0,
-				"actions_discard_total":         0,
-				"actions_quarantine_total":      0,
 				"actions_no_action_total":       1,
 				"scanned_total":                 1,
 				"learned_total":                 1,
@@ -99,7 +96,7 @@ func TestCollector_Collect(t *testing.T) {
 				"connections": 92, "control_connections": 11,
 				"actions": {
 					"reject": 1, "soft reject": 2, "rewrite subject": 3, "add header": 5,
-					"greylist": 6, "custom": 7, "discard": 8, "quarantine": 9, "no action": 59
+					"greylist": 6, "no action": 59
 				}
 			}`),
 			want: map[string]float64{
@@ -110,9 +107,6 @@ func TestCollector_Collect(t *testing.T) {
 				"actions_rewrite_subject_total": 3,
 				"actions_add_header_total":      5,
 				"actions_greylist_total":        6,
-				"actions_custom_total":          7,
-				"actions_discard_total":         8,
-				"actions_quarantine_total":      9,
 				"actions_no_action_total":       59,
 				"scanned_total":                 100,
 				"learned_total":                 4,
@@ -243,7 +237,7 @@ func TestCollector_CanceledRequest(t *testing.T) {
 
 func TestCollector_Recovery(t *testing.T) {
 	responses := make(chan string, 3)
-	responses <- `{"scanned": 20, "learned": 3, "actions": {"custom": 4}}`
+	responses <- `{"scanned": 20, "learned": 3, "actions": {"greylist": 4}}`
 	responses <- `{"scanned": 99}`
 	responses <- `{"scanned": 0, "learned": 0}`
 	close(responses)
@@ -254,7 +248,7 @@ func TestCollector_Recovery(t *testing.T) {
 	first, err := collecttest.CollectScalarSeries(c)
 	require.NoError(t, err)
 	require.Equal(t, 20.0, first["scanned_total"])
-	require.Equal(t, 4.0, first["actions_custom_total"])
+	require.Equal(t, 4.0, first["actions_greylist_total"])
 
 	_, err = collecttest.CollectScalarSeries(c)
 	require.Error(t, err)

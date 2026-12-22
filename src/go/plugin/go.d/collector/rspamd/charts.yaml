@@ -27,9 +27,6 @@ groups:
       - actions_rewrite_subject_total
       - actions_add_header_total
       - actions_greylist_total
-      - actions_custom_total
-      - actions_discard_total
-      - actions_quarantine_total
       - actions_no_action_total
     charts:
       - id: actions
@@ -49,12 +46,6 @@ groups:
             name: add_header
           - selector: actions_greylist_total
             name: greylist
-          - selector: actions_custom_total
-            name: custom
-          - selector: actions_discard_total
-            name: discard
-          - selector: actions_quarantine_total
-            name: quarantine
           - selector: actions_no_action_total
             name: no_action
 
