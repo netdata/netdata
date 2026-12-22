@@ -2904,7 +2904,7 @@ impl Plan {
                 run.account,
             );
             member.restore_raw(state);
-            // Fixed input has one lookup; its watermark also completes the failure-only drain.
+            // Fixed input has one lookup, also where the failure-only drain asks for another time.
             member.examined(
                 ordinal,
                 fixed.map_or(tick, |_| time.max(tick)),
@@ -3184,8 +3184,13 @@ impl Plan {
         ordinals: Option<&[usize]>,
         run: &mut FoldRun<'_>,
     ) -> ExecutionError {
+        // A fixed member is read once, unless its function runs at every step.
+        let once = self.fixed.is_some_and(|fixed| !fixed.per_tick);
         let (winner, error) = first_member_failure(error, ordinal, |earlier| {
-            while members[earlier].through.is_none_or(|time| time < self.last) {
+            while members[earlier]
+                .through
+                .is_none_or(|time| time < self.last && !once)
+            {
                 let tick = match members[earlier].through {
                     None => Ok(self.first),
                     Some(previous) => previous

@@ -34,6 +34,8 @@ FLOAT_THEN_MIXED = [*floats('m{a="x"} 1@9 1@10'),
 FLOAT_THEN_HISTOGRAM = [*floats('h{a="x"} 1@8'), Series("h", {"a": "y"}, [histogram(10000, {0: 2})])]
 BUCKETS_FROM_ZERO = floats('b{le="0.1"} 0@8 4@9', 'b{le="1"} 4@8 8@9', 'b{le="+Inf"} 4@8 8@9')
 HISTOGRAM_AT_THE_END = [Series("h", {}, [histogram(15000, {0: 1}), histogram(16000, {0: 2})])]
+SECOND_SERIES_FAILS = floats('m{a="x"} 5@5 6@6 8@8 9@9', 'm{a="y"} 5@5 6@6 7@7 8@8 9@9')
+AT_SEVEN = {"m": {"next_times": [7000], "message": "a lost block"}}
 CUSTOM_BUCKETS = [Series("h", {}, [histogram(10000, {0: 1, 1: 2}, bounds=[1, 2])])]
 MIXED_AT_ONE_END = [Series("g", {"a": "x"}, [histogram(8000, {0: 1}), number(9000, 1.0), number(10000, 1.0)]),
                     Series("h", {"a": "x"}, [number(8000, 1.0), number(9000, 1.0), histogram(10000, {0: 1})]),
@@ -43,7 +45,7 @@ INSTANT = {"mode": "instant", "time_ms": 10000}
 RANGE = {"mode": "range", "start_ms": 8000, "end_ms": 10000, "step_ms": 1000}
 REMOVE_NAMES_AT_ONCE = {"delayed_name_removal": False}
 
-# Name, query, data, request. The profile is server-default.
+# Name, query, data, request, and storage faults if there are any. The profile is server-default.
 STANDARD = [
     ("empty-subquery-range-function", "last_over_time(last_over_time(m[1s])[2s:7s])", COUNT, INSTANT),
     ("empty-subquery-timestamp", "last_over_time(timestamp(m)[2s:7s])", COUNT, INSTANT),
@@ -87,6 +89,12 @@ STANDARD = [
     ("fixed-parameter-reads-its-own-range-only", "quantile(scalar(m @ 8), m)", COUNT, RANGE),
     ("timestamp-of-a-fixed-selector-reads-its-own-range-only", "timestamp(m @ 9 offset -1s) + m", COUNT,
      RANGE | {"lookback_ms": 500}),
+    ("storage-error-below-an-aggregation-of-a-fixed-selector", "sum(m @ 9)", SECOND_SERIES_FAILS,
+     INSTANT | {"lookback_ms": 5000}, AT_SEVEN),
+    ("storage-error-below-an-aggregation-with-a-wide-step", "sum(m @ 9)", SECOND_SERIES_FAILS,
+     RANGE | {"end_ms": 11000, "step_ms": 2000, "lookback_ms": 5000}, AT_SEVEN),
+    ("storage-error-below-an-aggregation-of-a-fixed-window", "sum(changes(m[4s] @ 9))", SECOND_SERIES_FAILS, RANGE,
+     AT_SEVEN),
 ]
 # The same for the profile upstream-tests.
 UPSTREAM = [
@@ -139,16 +147,13 @@ UPSTREAM = [
      floats('m{le="1"} 1@10'), INSTANT | REMOVE_NAMES_AT_ONCE),
     ("three-rows-with-equal-labels-in-a-subquery", "count(last_over_time((m * on (__type__, a) m)[1s:1s]))", THREE_TYPES,
      INSTANT),
-]
-# The same with storage faults.
-UPSTREAM_FAULTS = [
     ("storage-warning-beside-a-selection-error", "double_exponential_smoothing(m[4s], scalar(n), 0.5)", TWO_NAMES, RANGE,
      {"m": {"set_error": "m is gone", "warning": "m is slow"}}),
 ]
 
 
 def cases():
-    lists = (("server-default", STANDARD), ("upstream-tests", UPSTREAM), ("upstream-tests", UPSTREAM_FAULTS))
     return [{"request": {"id": name, "query": query, "profile": profile, "subquery_step_ms": 1000} | request,
              "dataset": wire(data), "faults": faults[0] if faults else {}}
-            for profile, entries in lists for name, query, data, request, *faults in entries]
+            for profile, entries in (("server-default", STANDARD), ("upstream-tests", UPSTREAM))
+            for name, query, data, request, *faults in entries]
