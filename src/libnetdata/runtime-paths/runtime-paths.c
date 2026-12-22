@@ -39,32 +39,24 @@ char *nd_windows_install_prefix_from_executable_path(const char *executable_path
 }
 
 static bool nd_windows_directory_exists(const char *path) {
-    int wpath_length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
-    if (wpath_length <= 0)
+    wchar_t *wpath = os_utf8_to_utf16_strdupz(path);
+    if (!wpath)
         return false;
 
-    wchar_t *wpath = mallocz((size_t)wpath_length * sizeof(*wpath));
-    DWORD attributes = INVALID_FILE_ATTRIBUTES;
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, wpath_length) > 0)
-        attributes = GetFileAttributesW(wpath);
-
+    DWORD attributes = GetFileAttributesW(wpath);
     bool exists = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     freez(wpath);
     return exists;
 }
 
 static bool nd_windows_create_directory_utf8(const char *path) {
-    int wpath_length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
-    if (wpath_length <= 0)
+    wchar_t *wpath = os_utf8_to_utf16_strdupz(path);
+    if (!wpath)
         return false;
 
-    wchar_t *wpath = mallocz((size_t)wpath_length * sizeof(*wpath));
-    bool created = false;
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, wpath_length) > 0) {
-        created = CreateDirectoryW(wpath, NULL) != 0;
-        if (!created && GetLastError() == ERROR_ALREADY_EXISTS)
-            created = nd_windows_directory_exists(path);
-    }
+    bool created = CreateDirectoryW(wpath, NULL) != 0;
+    if (!created && GetLastError() == ERROR_ALREADY_EXISTS)
+        created = nd_windows_directory_exists(path);
     freez(wpath);
     return created;
 }

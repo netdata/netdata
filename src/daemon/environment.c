@@ -59,43 +59,16 @@ void nd_env_normalize_dir_path(const char *src, char *dst, size_t dst_size) {
     if (!src || !*src) return;
 
 #if defined(OS_WINDOWS)
-    // Translate package-relative POSIX paths (for example /etc/netdata)
-    // before passing them to UCRT/Win32 filesystem calls.
-    char translated_src[FILENAME_MAX + 1] = {0};
-    os_translate_path(translated_src, src, sizeof(translated_src));
-    src = translated_src;
-    if (!*src)
-        return;
+    // Translate package-relative POSIX paths (for example /etc/netdata) and /c/... drive
+    // paths to native form for UCRT/Win32 filesystem calls, then use forward slashes.
+    os_translate_path(dst, src, dst_size);
+    for (char *p = dst; *p; p++)
+        if (*p == '\\') *p = '/';
 
-    if (isalpha((unsigned char)src[0]) && src[1] == ':') {
-        // Windows-native: upper-case drive, \ → /
-        if (dst_size < 4) { dst[0] = '\0'; return; }
-        dst[0] = (char)toupper((unsigned char)src[0]);
-        dst[1] = ':';
-        if (src[2] == '\0') {
-            // Bare "C:" → "C:/" (drive-relative otherwise)
-            dst[2] = '/'; dst[3] = '\0';
-        } else {
-            size_t i = 2, j = 2;
-            for (; src[i] && j < dst_size - 1; i++, j++)
-                dst[j] = (src[i] == '\\') ? '/' : src[i];
-            dst[j] = '\0';
-        }
-    } else if (src[1] && isalpha((unsigned char)src[1]) && (src[2] == '/' || src[2] == '\0')) {
-        // POSIX (/c/... or bare /c): extract drive letter, keep forward slashes.
-        if (dst_size < 4) { dst[0] = '\0'; return; }
-        dst[0] = (char)toupper((unsigned char)src[1]);
-        dst[1] = ':';
-        if (src[2] == '\0') {
-            dst[2] = '/'; dst[3] = '\0';
-        } else {
-            strncpyz(dst + 2, src + 2, dst_size - 3);
-        }
-    } else {
-        size_t i = 0;
-        for (; i < dst_size - 1 && src[i]; i++)
-            dst[i] = (src[i] == '\\') ? '/' : src[i];
-        dst[i] = '\0';
+    // a bare drive ("C:") is drive-relative; use the drive root
+    if (isalpha((unsigned char)dst[0]) && dst[1] == ':' && dst[2] == '\0' && dst_size >= 4) {
+        dst[2] = '/';
+        dst[3] = '\0';
     }
 #else
     strncpyz(dst, src, dst_size - 1);

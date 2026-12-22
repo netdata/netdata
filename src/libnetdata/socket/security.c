@@ -837,16 +837,10 @@ int ssl_security_location_for_context(SSL_CTX *ctx, const char *file, const char
         }
     }
 
-    if(!SSL_CTX_set_default_verify_paths(ctx)) {
-        netdata_log_info("Can not verify default OpenSSL configuration to validate certificates!");
+    if(!netdata_ssl_load_default_ca_certs(ctx)) {
+        netdata_log_info("Can not load the default CA certificates to validate certificates!");
         load_default = 0;
     }
-
-#if defined(OS_WINDOWS)
-    // OpenSSL's default paths point at the build machine; trust the Windows store instead
-    if (netdata_ssl_load_windows_ca_certs(ctx))
-        load_default = 1;
-#endif
 
     if (load_custom  == 0 && load_default == 0)
         return -1;
@@ -858,7 +852,7 @@ int ssl_security_location_for_context(SSL_CTX *ctx, const char *file, const char
 // Load CA certificates from the Windows system certificate store into an SSL context.
 // SSL_CTX_set_default_verify_paths() relies on OpenSSL's compiled-in OPENSSLDIR path
 // which does not exist on deployed Windows systems (only on the MSYS2 dev toolchain).
-bool netdata_ssl_load_windows_ca_certs(SSL_CTX *ctx) {
+static bool netdata_ssl_load_windows_ca_certs(SSL_CTX *ctx) {
     // Services normally run under an account whose user store does not contain
     // the enterprise roots installed for the machine.  Load both stores: the
     // machine store is authoritative for service deployments, while retaining
@@ -912,6 +906,14 @@ bool netdata_ssl_load_windows_ca_certs(SSL_CTX *ctx) {
     return count > 0;
 }
 #endif // OS_WINDOWS
+
+bool netdata_ssl_load_default_ca_certs(SSL_CTX *ctx) {
+#if defined(OS_WINDOWS)
+    return netdata_ssl_load_windows_ca_certs(ctx);
+#else
+    return SSL_CTX_set_default_verify_paths(ctx) == 1;
+#endif
+}
 
 void netdata_ssl_log_verify_error(X509_STORE_CTX *ctx) {
     int err   = X509_STORE_CTX_get_error(ctx);

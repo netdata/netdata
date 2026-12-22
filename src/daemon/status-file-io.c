@@ -28,8 +28,7 @@ static int status_file_io_unlink_path(const char *path) {
     DWORD error = removed ? ERROR_SUCCESS : GetLastError();
     freez(native_path);
     if (!removed) {
-        errno = (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) ? ENOENT :
-                (error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION) ? EACCES : EIO;
+        errno = nd_errno_from_win32(error);
         return -1;
     }
     return 0;

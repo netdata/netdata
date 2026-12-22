@@ -111,22 +111,33 @@ char *os_translate_msys_to_windows_path(const char *src) {
     return os_translate_windows_path_fallback(src, package_prefix);
 }
 
+wchar_t *os_utf8_to_utf16_strdupz(const char *src) {
+    if (!src) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, src, -1, NULL, 0);
+    if (length <= 0)
+        return NULL;
+
+    wchar_t *dst = mallocz((size_t)length * sizeof(*dst));
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, src, -1, dst, length) <= 0) {
+        DWORD error = GetLastError();
+        freez(dst);
+        SetLastError(error);
+        return NULL;
+    }
+
+    return dst;
+}
+
 wchar_t *os_translate_msys_to_windows_pathW(const char *src) {
     if (!src)
         return NULL;
 
     CLEAN_CHAR_P *translated = os_translate_msys_to_windows_path(src);
-    int converted_size = MultiByteToWideChar(CP_UTF8, 0, translated, -1, NULL, 0);
-    if (converted_size <= 0)
-        return NULL;
-
-    wchar_t *converted_path = mallocz((size_t)converted_size * sizeof(*converted_path));
-    if (MultiByteToWideChar(CP_UTF8, 0, translated, -1, converted_path, converted_size) <= 0) {
-        freez(converted_path);
-        return NULL;
-    }
-
-    return converted_path;
+    return os_utf8_to_utf16_strdupz(translated);
 }
 
 int os_rename(const char *oldpath, const char *newpath) {
@@ -148,29 +159,7 @@ int os_rename(const char *oldpath, const char *newpath) {
     if (moved)
         return 0;
 
-    switch (error) {
-        case ERROR_FILE_NOT_FOUND:
-        case ERROR_PATH_NOT_FOUND:
-            errno = ENOENT;
-            break;
-        case ERROR_ACCESS_DENIED:
-        case ERROR_SHARING_VIOLATION:
-            errno = EACCES;
-            break;
-        case ERROR_ALREADY_EXISTS:
-        case ERROR_FILE_EXISTS:
-            errno = EEXIST;
-            break;
-        case ERROR_NOT_SAME_DEVICE:
-            errno = EXDEV;
-            break;
-        case ERROR_INVALID_PARAMETER:
-            errno = EINVAL;
-            break;
-        default:
-            errno = EIO;
-            break;
-    }
+    errno = nd_errno_from_win32(error);
     return -1;
 }
 
@@ -300,23 +289,7 @@ int nd_open_no_follow(const char *path, int flags, int mode) {
         LocalFree(descriptor);
     freez(native_path);
     if (handle == INVALID_HANDLE_VALUE) {
-        switch (GetLastError()) {
-            case ERROR_FILE_EXISTS:
-            case ERROR_ALREADY_EXISTS:
-                errno = EEXIST;
-                break;
-            case ERROR_FILE_NOT_FOUND:
-            case ERROR_PATH_NOT_FOUND:
-                errno = ENOENT;
-                break;
-            case ERROR_ACCESS_DENIED:
-            case ERROR_SHARING_VIOLATION:
-                errno = EACCES;
-                break;
-            default:
-                errno = EIO;
-                break;
-        }
+        errno = nd_errno_from_win32(GetLastError());
         return -1;
     }
 
@@ -536,43 +509,6 @@ int os_windows_path_translation_unittest(void) {
 
     fprintf(stderr, "%s() %s\n", __FUNCTION__, errors ? "FAILED" : "passed");
     return errors;
-}
-
-char *os_translate_windows_to_msys_path(const char *src) {
-    if (!src)
-        return strdupz("");
-
-    // Keep already POSIX-style paths unchanged.
-    if (src[0] == '/')
-        return strdupz(src);
-
-    size_t src_len = strnlen(src, OS_WINDOWS_PATH_TRANSLATION_MAX);
-    char *converted_path = mallocz(src_len + 3);
-    size_t converted_size_fallback = src_len + 3;
-    size_t i = 0;
-    size_t j = 0;
-
-    if (src_len >= 2 && isalpha((unsigned char)src[0]) && src[1] == ':') {
-        converted_path[j++] = '/';
-        converted_path[j++] = (char)tolower((unsigned char)src[0]);
-
-        i = 2;
-        if (src[i] == '\\' || src[i] == '/') {
-            converted_path[j++] = '/';
-            i++; // consume the separator so the loop below doesn't emit it again
-        }
-    }
-    else if (src_len >= 2 && ((src[0] == '\\' && src[1] == '\\') || (src[0] == '/' && src[1] == '/'))) {
-        converted_path[j++] = '/';
-        converted_path[j++] = '/';
-        i = 2;
-    }
-
-    for (; i < src_len && j < converted_size_fallback - 1; i++)
-        converted_path[j++] = (src[i] == '\\') ? '/' : src[i];
-
-    converted_path[j] = '\0';
-    return converted_path;
 }
 
 #endif

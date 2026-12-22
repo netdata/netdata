@@ -1266,17 +1266,10 @@ static void command_pipe_queue_close_all(void) {
 }
 
 static int command_pipe_server_start(const char *pipename) {
-    int wide_len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, pipename, -1, NULL, 0);
-    if (!wide_len) {
+    wchar_t *wide_name = os_utf8_to_utf16_strdupz(pipename);
+    if (!wide_name) {
         netdata_log_error("COMMAND: invalid UTF-8 in named-pipe path (Win32 error %lu).",
                           (unsigned long)GetLastError());
-        return UV_EINVAL;
-    }
-    wchar_t *wide_name = mallocz((size_t)wide_len * sizeof(*wide_name));
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, pipename, -1, wide_name, wide_len)) {
-        netdata_log_error("COMMAND: cannot convert named-pipe path (Win32 error %lu).",
-                          (unsigned long)GetLastError());
-        freez(wide_name);
         return UV_EINVAL;
     }
 

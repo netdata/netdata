@@ -35,12 +35,6 @@
 #define MIB_TCP_STATE_DELETE_TCB 12
 #endif
 
-// Windows-native AF_ values for the IP Helper API calls.
-// Cygwin POSIX headers define AF_INET6=10; the Windows API expects 23.
-// AF_INET=2 happens to be the same on both.
-#define LS_WIN_AF_INET  2
-#define LS_WIN_AF_INET6 23
-
 // --------------------------------------------------------------------------------------------------------------------
 // per-collection-pass process table (Toolhelp snapshot):
 // pid -> ppid, exe base name, SID-account username (resolved lazily and cached)
@@ -257,7 +251,7 @@ static inline void local_sockets_read_all_system_sockets(LS_STATE *ls) {
 
     // TCP IPv4
     if(ls->config.tcp4) {
-        MIB_TCPTABLE_OWNER_PID *t = (MIB_TCPTABLE_OWNER_PID *)ls_win_fetch_tcp_table(LS_WIN_AF_INET);
+        MIB_TCPTABLE_OWNER_PID *t = (MIB_TCPTABLE_OWNER_PID *)ls_win_fetch_tcp_table(AF_INET);
         if(t) {
             for(DWORD i = 0; i < t->dwNumEntries; i++) {
                 MIB_TCPROW_OWNER_PID *r = &t->table[i];
@@ -278,7 +272,7 @@ static inline void local_sockets_read_all_system_sockets(LS_STATE *ls) {
 
     // TCP IPv6
     if(ls->config.tcp6) {
-        MIB_TCP6TABLE_OWNER_PID *t = (MIB_TCP6TABLE_OWNER_PID *)ls_win_fetch_tcp_table(LS_WIN_AF_INET6);
+        MIB_TCP6TABLE_OWNER_PID *t = (MIB_TCP6TABLE_OWNER_PID *)ls_win_fetch_tcp_table(AF_INET6);
         if(t) {
             for(DWORD i = 0; i < t->dwNumEntries; i++) {
                 MIB_TCP6ROW_OWNER_PID *r = &t->table[i];
@@ -299,7 +293,7 @@ static inline void local_sockets_read_all_system_sockets(LS_STATE *ls) {
 
     // UDP IPv4
     if(ls->config.udp4) {
-        MIB_UDPTABLE_OWNER_PID *t = (MIB_UDPTABLE_OWNER_PID *)ls_win_fetch_udp_table(LS_WIN_AF_INET);
+        MIB_UDPTABLE_OWNER_PID *t = (MIB_UDPTABLE_OWNER_PID *)ls_win_fetch_udp_table(AF_INET);
         if(t) {
             for(DWORD i = 0; i < t->dwNumEntries; i++) {
                 MIB_UDPROW_OWNER_PID *r = &t->table[i];
@@ -323,7 +317,7 @@ static inline void local_sockets_read_all_system_sockets(LS_STATE *ls) {
 
     // UDP IPv6
     if(ls->config.udp6) {
-        MIB_UDP6TABLE_OWNER_PID *t = (MIB_UDP6TABLE_OWNER_PID *)ls_win_fetch_udp_table(LS_WIN_AF_INET6);
+        MIB_UDP6TABLE_OWNER_PID *t = (MIB_UDP6TABLE_OWNER_PID *)ls_win_fetch_udp_table(AF_INET6);
         if(t) {
             for(DWORD i = 0; i < t->dwNumEntries; i++) {
                 MIB_UDP6ROW_OWNER_PID *r = &t->table[i];

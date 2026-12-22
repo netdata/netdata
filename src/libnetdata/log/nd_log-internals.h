@@ -101,7 +101,6 @@ struct nd_log_source {
 
 #if defined(OS_WINDOWS)
     ND_LOG_SOURCES source;
-    HANDLE hEventLog;
     USHORT channelID;
     UCHAR Opcode;
     USHORT Task;
@@ -139,7 +138,6 @@ struct nd_log {
     } syslog;
 
     struct {
-        bool etw;
         bool initialized;
     } eventlog;
 

@@ -67,6 +67,68 @@ fail:
 #endif
 }
 
+// --------------------------------------------------------------------------------------------------------------------
+// wake-up channels between threads
+
+bool nd_wakeup_create(int fds[2], bool nonblock_read, bool nonblock_write) {
+    if (!fds)
+        return false;
+
+    fds[0] = fds[1] = -1;
+
+#if defined(OS_WINDOWS)
+    if (!sock_create_loopback_pair(fds))
+        return false;
+#else
+    if (pipe(fds) != 0)
+        return false;
+
+    if (sock_setcloexec(fds[0], true) != 1 || sock_setcloexec(fds[1], true) != 1)
+        goto fail;
+#endif
+
+    if ((nonblock_read && sock_setnonblock(fds[0], true) != 1) ||
+        (nonblock_write && sock_setnonblock(fds[1], true) != 1))
+        goto fail;
+
+    return true;
+
+fail:
+    nd_wakeup_close(&fds[0]);
+    nd_wakeup_close(&fds[1]);
+    return false;
+}
+
+void nd_wakeup_close(int *fd) {
+    if (!fd || *fd == -1)
+        return;
+
+    sock_close(*fd);
+    *fd = -1;
+}
+
+ssize_t nd_wakeup_write(int fd, const void *buf, size_t size) {
+#if defined(OS_WINDOWS)
+    ssize_t rc = send(fd, buf, MIN(size, (size_t)INT_MAX), 0);
+    if (rc < 0 && errno == EWOULDBLOCK)
+        errno = EAGAIN;
+    return rc;
+#else
+    return write(fd, buf, size);
+#endif
+}
+
+ssize_t nd_wakeup_read(int fd, void *buf, size_t size) {
+#if defined(OS_WINDOWS)
+    ssize_t rc = recv(fd, buf, MIN(size, (size_t)INT_MAX), 0);
+    if (rc < 0 && errno == EWOULDBLOCK)
+        errno = EAGAIN;
+    return rc;
+#else
+    return read(fd, buf, size);
+#endif
+}
+
 bool ip_to_hostname(const char *ip, char *dst, size_t dst_len) {
     if(!dst || !dst_len)
         return false;

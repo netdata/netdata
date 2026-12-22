@@ -55,8 +55,7 @@ void spawn_server_destroy(SPAWN_SERVER *server) {
 
 static BUFFER *argv_to_windows(const char **argv) {
     // argv[0] is the path
-    CLEAN_CHAR_P *translated_argv0 = os_translate_msys_to_windows_path(argv[0]);
-    CLEAN_CHAR_P *b = strdupz(translated_argv0);
+    CLEAN_CHAR_P *b = os_translate_msys_to_windows_path(argv[0]);
 
     BUFFER *wb = buffer_create(0, NULL);
 
@@ -107,14 +106,6 @@ static BUFFER *argv_to_windows(const char **argv) {
     }
 
     return wb;
-}
-
-int set_fd_blocking(int fd) {
-    // Windows anonymous pipes are blocking by default.  The fcntl(F_SETFL)
-    // stub in os/os-ucrt64-compat.h uses ioctlsocket, which only accepts socket handles;
-    // calling it on a pipe handle yields WSAENOTSOCK (10038).  Nothing to do.
-    (void)fd;
-    return 0;
 }
 
 static void spawn_server_release_stderr_fd(SPAWN_SERVER *server, SPAWN_INSTANCE *si) {
@@ -368,16 +359,8 @@ SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd __maybe_un
         goto cleanup;
     }
 
-    // Ensure pipes are in blocking mode; the stderr read end is left to the log forwarder,
-    // which makes it non-blocking (its worker must never block on it)
-    if (set_fd_blocking(pipe_stdin[PIPE_READ]) == -1 || set_fd_blocking(pipe_stdin[PIPE_WRITE]) == -1 ||
-        set_fd_blocking(pipe_stdout[PIPE_READ]) == -1 || set_fd_blocking(pipe_stdout[PIPE_WRITE]) == -1 ||
-        set_fd_blocking(pipe_stderr[PIPE_WRITE]) == -1) {
-        nd_log(NDLS_COLLECTORS, NDLP_ERR,
-               "SPAWN PARENT: Failed to set blocking I/O on pipes for request No %zu, command: %s",
-               instance->request_id, command);
-        goto cleanup;
-    }
+    // The pipes are blocking: Windows anonymous pipes start that way (fcntl() cannot change a pipe
+    // handle here). The stderr read end is left to the log forwarder, which polls it without blocking.
 
     job = spawn_server_job_create();
     if(!job) {
