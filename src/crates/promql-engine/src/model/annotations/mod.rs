@@ -6,8 +6,12 @@ use crate::{
     },
     base::shared::Strong,
     frontend::{Span, token as tokens},
+    model::label_hash,
     storage::{Control, Interrupted},
-    support::float_text::{FloatTextStyle, float_text},
+    support::{
+        float_text::{FloatTextStyle, float_text},
+        position_index::PositionIndex,
+    },
 };
 use std::fmt::{self, Write};
 
@@ -64,6 +68,14 @@ pub enum AnnotationKind {
     SortInRangeQuery,
 }
 impl AnnotationKind {
+    /// Whether two annotations with one text become one that counts both.
+    fn counts_occurrences(self) -> bool {
+        matches!(
+            self,
+            Self::StartTimeOverlap | Self::HistogramQuantileForcedMonotonicity
+        )
+    }
+
     fn severity(self) -> Severity {
         match self {
             Self::Provider(severity) => severity,
@@ -229,6 +241,8 @@ pub struct AnnotationRef<'a> {
 struct Annotation {
     kind: AnnotationKind,
     raw_message: AccountedVec<u8>,
+    /// Of `raw_message`: equal texts are one annotation.
+    hash: u64,
     message: AccountedVec<u8>,
     span: Option<Span>,
     occurrences: i64,
@@ -329,15 +343,20 @@ impl Annotations {
 
 pub(crate) struct AnnotationBuilder {
     entries: AccountedVec<Annotation>,
+    /// The entries by the hash of their text.
+    index: PositionIndex,
 }
 
 // The non-matrix call closure and rangeEval can retain the same special error object.
 pub(crate) struct CallbackAnnotations {
     values: AnnotationBuilder,
     counts: AccountedVec<CallbackCount>,
+    /// The number of `values` that have been looked at for `counts`.
+    counted: usize,
 }
 
 struct CallbackCount {
+    entry: usize,
     shared_excess: i64,
     unshared_sum: i64,
 }
@@ -346,6 +365,7 @@ impl CallbackAnnotations {
         Self {
             values: AnnotationBuilder::new(account),
             counts: AccountedVec::new(account, MemoryKind::Workspace),
+            counted: 0,
         }
     }
 
@@ -359,26 +379,27 @@ impl CallbackAnnotations {
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
         self.values.merge(local, query, Some(control), account)?;
-        let counts = &mut self.counts;
-        let mut index = 0;
-        for entry in &self.values.entries {
+        let entries = &self.values.entries;
+        for count in &mut *self.counts {
             control.check()?;
             account.work(1);
-            if entry.kind == AnnotationKind::HistogramQuantileForcedMonotonicity {
-                // With a pre-existing warning, each callback adds its cumulative local
-                // count. With a shared warning, Go doubles it after merging new samples.
-                let local = entry.occurrences;
-                if let Some(count) = counts.get_mut(index) {
-                    count.shared_excess = count.shared_excess.wrapping_mul(2).wrapping_add(local);
-                    count.unshared_sum = count.unshared_sum.wrapping_add(local);
-                } else {
-                    counts.push(CallbackCount {
-                        shared_excess: 0,
-                        unshared_sum: local,
-                    });
-                }
-                index += 1;
+            // With a pre-existing warning, each callback adds its cumulative local
+            // count. With a shared warning, Go doubles it after merging new samples.
+            let local = entries[count.entry].occurrences;
+            count.shared_excess = count.shared_excess.wrapping_mul(2).wrapping_add(local);
+            count.unshared_sum = count.unshared_sum.wrapping_add(local);
+        }
+        for (entry, value) in entries.iter().enumerate().skip(self.counted) {
+            control.check()?;
+            account.work(1);
+            if value.kind == AnnotationKind::HistogramQuantileForcedMonotonicity {
+                self.counts.push(CallbackCount {
+                    entry,
+                    shared_excess: 0,
+                    unshared_sum: value.occurrences,
+                });
             }
+            self.counted = entry + 1;
         }
         Ok(())
     }
@@ -391,23 +412,14 @@ impl CallbackAnnotations {
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
         let mut counts = self.counts.drain(..);
-        for mut entry in self.values.entries.drain(..) {
+        self.counted = 0;
+        let values = std::mem::replace(&mut self.values, AnnotationBuilder::new(account));
+        for mut entry in values.entries {
             if entry.kind == AnnotationKind::HistogramQuantileForcedMonotonicity {
                 let count = counts.next().expect("count for each special warning");
-                let mut inherited = false;
-                for child in &outer.entries {
-                    if child.kind == entry.kind
-                        && crate::model::label_sets::equal(
-                            &child.raw_message,
-                            &entry.raw_message,
-                            control,
-                            account,
-                        )?
-                    {
-                        inherited = true;
-                        break;
-                    }
-                }
+                let inherited = outer
+                    .position(&entry, control, account)?
+                    .is_some_and(|position| outer.entries[position].kind == entry.kind);
                 entry.occurrences = if inherited {
                     count.unshared_sum
                 } else {
@@ -429,8 +441,34 @@ impl AnnotationBuilder {
     pub(crate) fn new(account: &QueryAccounting) -> Self {
         Self {
             entries: AccountedVec::new(account, MemoryKind::Result),
+            index: PositionIndex::new(account),
         }
     }
+
+    /// The entry with the text of `other`.
+    fn position(
+        &self,
+        other: &Annotation,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Option<usize>, Interrupted> {
+        self.index.find(
+            other.hash,
+            |position| {
+                let entry = &self.entries[position];
+                Ok(entry.hash == other.hash
+                    && crate::model::label_sets::equal(
+                        &entry.raw_message,
+                        &other.raw_message,
+                        control,
+                        account,
+                    )?)
+            },
+            control,
+            account,
+        )
+    }
+
     pub(crate) fn add(
         &mut self,
         kind: AnnotationKind,
@@ -588,6 +626,7 @@ impl AnnotationBuilder {
     ) -> Result<(), Interrupted> {
         let mut entry = Annotation {
             kind,
+            hash: label_hash::bytes(&raw_message, control, account)?,
             raw_message,
             span: Some(span),
             occurrences: 1,
@@ -599,8 +638,17 @@ impl AnnotationBuilder {
                 )
             }),
         };
+        let found = self.position(&entry, control, account)?;
+        // A series raises the same text at each step: do not format it again.
+        if let Some(position) = found
+            && !kind.counts_occurrences()
+            && self.entries[position].kind == kind
+            && self.entries[position].span == entry.span
+        {
+            return Ok(());
+        }
         entry.format(query, Some(control), account)?;
-        self.merge_one(entry, query, Some(control), account, true)
+        self.merge_at(found, entry, query, Some(control), account, true)
     }
     pub(crate) fn add_provider(
         &mut self,
@@ -622,9 +670,13 @@ impl AnnotationBuilder {
                 account,
             )?;
         }
+        let hash = checked(control, |control| {
+            label_hash::bytes(&raw_message, control, account)
+        })?;
         self.merge_one(
             Annotation {
                 kind: AnnotationKind::Provider(diagnostic.severity),
+                hash,
                 raw_message,
                 message,
                 span: diagnostic.position,
@@ -637,10 +689,26 @@ impl AnnotationBuilder {
             false,
         )
     }
-    /// The last of two equal texts stays, but that of an outer part stays over that of an inner one: Go evaluates
-    /// the inner part over the whole range before the outer part, the engine evaluates both step by step.
     fn merge_one(
         &mut self,
+        incoming: Annotation,
+        query: &[u8],
+        control: Option<&Control>,
+        account: &QueryAccounting,
+        one_graph: bool,
+    ) -> Result<(), Interrupted> {
+        let found = checked(control, |control| {
+            self.position(&incoming, control, account)
+        })?;
+        self.merge_at(found, incoming, query, control, account, one_graph)
+    }
+
+    /// `found`: the entry with the text of `incoming`.
+    /// The last of two equal texts stays, but that of an outer part stays over that of an inner one: Go evaluates
+    /// the inner part over the whole range before the outer part, the engine evaluates both step by step.
+    fn merge_at(
+        &mut self,
+        found: Option<usize>,
         incoming: Annotation,
         query: &[u8],
         control: Option<&Control>,
@@ -650,39 +718,8 @@ impl AnnotationBuilder {
         if let Some(control) = control {
             control.check()?;
         }
-        let mut found = None;
-        for (index, entry) in self.entries.iter().enumerate() {
-            if let Some(control) = control {
-                control.check()?;
-            }
-            account.work(1);
-            let equal = if let Some(control) = control {
-                crate::model::label_sets::equal(
-                    &entry.raw_message,
-                    &incoming.raw_message,
-                    control,
-                    account,
-                )?
-            } else {
-                account.work(entry.raw_message.len().min(incoming.raw_message.len()) as u64);
-                *entry.raw_message == *incoming.raw_message
-            };
-            if equal {
-                found = Some(index);
-                break;
-            }
-        }
-        if let Some(control) = control {
-            control.check()?;
-        }
         if let Some(index) = found {
-            if incoming.kind == self.entries[index].kind
-                && matches!(
-                    incoming.kind,
-                    AnnotationKind::StartTimeOverlap
-                        | AnnotationKind::HistogramQuantileForcedMonotonicity
-                )
-            {
+            if incoming.kind == self.entries[index].kind && incoming.kind.counts_occurrences() {
                 // Special merges retain the previous object's first position.
                 let previous = &mut self.entries[index];
                 let occurrences = previous.occurrences;
@@ -706,6 +743,12 @@ impl AnnotationBuilder {
                 self.entries[index] = incoming;
             }
         } else {
+            let entries = &self.entries;
+            let hash_of = |prior: usize| Ok(entries[prior].hash);
+            checked(control, |control| {
+                self.index
+                    .insert_new(incoming.hash, entries.len(), hash_of, control, account)
+            })?;
             self.entries.push(incoming);
         }
         Ok(())
@@ -744,6 +787,13 @@ impl AnnotationBuilder {
     }
 }
 
+/// Without a control the notes of a failed query are kept, whatever stopped it.
+fn checked<R>(control: Option<&Control>, run: impl FnOnce(&Control) -> R) -> R {
+    match control {
+        Some(control) => run(control),
+        None => run(&Control::default()),
+    }
+}
 fn append(
     out: &mut AccountedVec<u8>,
     bytes: &[u8],
@@ -868,27 +918,33 @@ mod tests {
     }
 
     #[test]
-    fn deferred_callbacks_charge_each_distinct_warning_on_later_ticks() {
+    fn deferred_callbacks_visit_only_the_warnings_that_they_count_on_later_ticks() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
         let mut callbacks = CallbackAnnotations::deferred(&account);
+        let span = Span { start: 0, end: 1 };
         for metric in [b"a", b"b", b"a"] {
             let mut local = AnnotationBuilder::new(&account);
             local
                 .add(
                     AnnotationKind::NativeHistogramNotCounter,
                     metric,
-                    Span { start: 0, end: 1 },
+                    span,
                     b"m",
                     &control,
                     &account,
                 )
                 .unwrap();
+            let details = Monotonicity::new(1, 1.0, 2.0, 1.0);
+            local
+                .add_monotonicity(metric, span, details, b"m", &control, &account)
+                .unwrap();
             callbacks.collect(local, b"m", &control, &account).unwrap();
         }
+        assert_eq!(callbacks.values.entries.len(), 4);
 
-        // An empty tick has no incoming merge work. It still visits a and b once each.
+        // An empty tick has no incoming merge work. It adds to the two counts, once each.
         let empty = AnnotationBuilder::new(&account);
         let before = account.snapshot().work;
         callbacks.collect(empty, b"m", &control, &account).unwrap();
@@ -898,35 +954,49 @@ mod tests {
     }
 
     #[test]
-    fn callback_diagnostic_merge_stops_during_long_equal_prefix_search() {
+    fn callback_diagnostic_merge_stops_while_it_compares_long_equal_texts() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut local = AnnotationBuilder::new(&account);
-        for index in 0..16 {
-            let mut metric = vec![b'x'; 16_384];
-            metric.extend_from_slice(index.to_string().as_bytes());
+        let local = || {
+            let mut local = AnnotationBuilder::new(&account);
+            for index in 0..16 {
+                let mut metric = vec![b'x'; 16_384];
+                metric.extend_from_slice(index.to_string().as_bytes());
+                local
+                    .add(
+                        AnnotationKind::NativeHistogramNotCounter,
+                        &metric,
+                        Span {
+                            start: index,
+                            end: index + 1,
+                        },
+                        b"m",
+                        &control,
+                        &account,
+                    )
+                    .unwrap();
+            }
             local
-                .add(
-                    AnnotationKind::NativeHistogramNotCounter,
-                    &metric,
-                    Span { start: 0, end: 1 },
-                    b"m",
-                    &control,
-                    &account,
-                )
-                .unwrap();
-        }
+        };
         let mut callbacks = CallbackAnnotations::deferred(&account);
+        callbacks
+            .collect(local(), b"m", &control, &account)
+            .unwrap();
+        let mut again = local();
+        for entry in &mut *again.entries {
+            entry.span = Some(Span { start: 20, end: 21 });
+        }
         let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
-            callbacks.collect(local, b"m", &control, &account)
+            callbacks.collect(again, b"m", &control, &account)
         });
         assert_eq!(result, Err(Interrupted::Cancelled));
-        assert!(
-            callbacks.values.entries.len() < 16,
-            "the unchecked prelude must not merge the entire diagnostic roster"
+        let last = callbacks.values.entries.last().unwrap();
+        assert_eq!(
+            last.span,
+            Some(Span { start: 15, end: 16 }),
+            "the merge must stop before the last text"
         );
-        assert!(callbacks.counts.is_empty());
         drop(callbacks);
         account.snapshot().assert_memory_released();
     }

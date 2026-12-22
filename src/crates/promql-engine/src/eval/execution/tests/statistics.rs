@@ -1039,7 +1039,15 @@ fn the_work_of_a_query_does_not_grow_with_the_square_of_the_series() {
         }
     }
     let provider = |count: usize| {
-        let names = ["m", "n", "native", "bucket", "bucket", "target_info"];
+        let names = [
+            "m",
+            "n",
+            "native",
+            "bucket",
+            "bucket",
+            "target_info",
+            "named",
+        ];
         let mut provider = FixtureProvider::new(8, 1024, names.len() * count);
         provider.filter_selectors = true;
         for (index, series) in provider.series.iter_mut().enumerate() {
@@ -1058,6 +1066,8 @@ fn the_work_of_a_query_does_not_grow_with_the_square_of_the_series() {
                 series.labels.push((b"le".to_vec(), bound.into()));
             } else if name == "target_info" {
                 series.labels.push((b"version".to_vec(), b"1".to_vec()));
+            } else if name == "named" {
+                series.labels[0].1 = format!("named{index}").into_bytes();
             }
         }
         provider
@@ -1085,6 +1095,9 @@ fn the_work_of_a_query_does_not_grow_with_the_square_of_the_series() {
         "histogram_quantiles(bucket, 'q', 0.1, 0.9)",
         "info(m)",
         "info(m, {version='1'})",
+        // A note for each name.
+        "rate({__name__=~'named.*'}[3s])",
+        "histogram_quantile(0.5, {__name__=~'named.*'}) or m",
     ] {
         // The aggregation keeps the collector of these tests out of the figure.
         let expression = format!("count({expression})");
@@ -1107,6 +1120,44 @@ fn the_work_of_a_query_does_not_grow_with_the_square_of_the_series() {
                 observed.work
             });
             // Eight times the series. A sort takes a little more, a scan for each series 64 times.
+            assert!(work[1] < 14 * work[0], "{expression}: {work:?}");
+        }
+    }
+}
+
+#[test]
+fn the_work_of_a_query_does_not_grow_with_the_square_of_the_steps() {
+    // Every step has a new value: a new row of count_values, or a note with a new parameter.
+    let mut provider = FixtureProvider::new(801, 1024, 1);
+    provider.series[0].labels[0].1 = b"m".to_vec();
+    for expression in [
+        "count_values('v', m)",
+        "topk(2, count_values('v', m))",
+        "quantile_over_time(time(), m[2s])",
+        "histogram_quantile(time(), m) or m",
+    ] {
+        let expression = format!("count({expression})");
+        for delayed in [false, true] {
+            let work = [100, 800].map(|steps| {
+                let engine = Engine::default();
+                let control = Control::default();
+                let query = engine
+                    .compile(expression.as_bytes(), options(delayed), &control)
+                    .unwrap();
+                let request = QueryRequest::Range {
+                    start_ms: 1_000,
+                    end_ms: steps * 1_000,
+                    step_ms: 1_000,
+                };
+                let (result, observed) = query.collect(&provider, request, &control).unwrap();
+                assert_eq!(
+                    result.series[0].points.len(),
+                    steps as usize,
+                    "{expression}"
+                );
+                observed.work
+            });
+            // Eight times the steps. A scan of the rows or the notes at each step takes 64 times.
             assert!(work[1] < 14 * work[0], "{expression}: {work:?}");
         }
     }
