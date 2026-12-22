@@ -47,6 +47,7 @@ type sessionRow struct {
 	databaseID       int
 	openTransactions int
 	transactionStart time.Time // of the oldest open transaction of the session
+	transactionID    int64     // of the same transaction
 
 	textKey sessionTextKey
 
@@ -67,7 +68,7 @@ type sessionWait struct {
 }
 
 // sessionBlocker is a session that another one waits for. A negative ID is one of the values
-// that SQL Server reports when it cannot name the session.
+// that SQL Server reports when it cannot name the session, or unknownBlocker.
 type sessionBlocker struct {
 	sessionID int
 	wait      sessionWait
@@ -139,6 +140,16 @@ func (r sessionReader) readSessions(ctx context.Context) ([]*sessionRow, error) 
 	if err != nil {
 		return nil, fmt.Errorf("reading waiting tasks: %w", err)
 	}
+	return r.readSessionRows(ctx, waits, true)
+}
+
+// readSessionRows returns the sessions of readSessions for the waits of tasks that were read before. Idle sessions that
+// only hold an open transaction are optional.
+func (r sessionReader) readSessionRows(
+	ctx context.Context,
+	waits map[requestKey][]observedBlocker,
+	idleTransactions bool,
+) ([]*sessionRow, error) {
 	requests, err := r.readRequests(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading requests: %w", err)
@@ -149,8 +160,8 @@ func (r sessionReader) readSessions(ctx context.Context) ([]*sessionRow, error) 
 	}
 
 	var ids []int
-	for id := range transactions {
-		ids = append(ids, id)
+	if idleTransactions {
+		ids = slices.Collect(maps.Keys(transactions))
 	}
 	for _, req := range requests {
 		ids = append(ids, req.sessionID)
@@ -198,8 +209,8 @@ func (r sessionReader) readSessions(ctx context.Context) ([]*sessionRow, error) 
 			continue
 		}
 		txn, ok := transactions[id]
-		idleTransaction := session.userProcess && session.sleeping() && session.openTransactions > 0 &&
-			ok && txn.loginLocal.Equal(session.loginLocal)
+		idleTransaction := idleTransactions && session.userProcess && session.sleeping() &&
+			session.openTransactions > 0 && ok && txn.loginLocal.Equal(session.loginLocal)
 		if blocking[id] || idleTransaction {
 			rows = append(rows, session.rowWithoutRequest(id))
 		}
@@ -209,7 +220,7 @@ func (r sessionReader) readSessions(ctx context.Context) ([]*sessionRow, error) 
 	})
 	for _, row := range rows {
 		if txn, ok := transactions[row.sessionID]; ok && txn.loginLocal.Equal(row.session.loginLocal) {
-			row.transactionStart = txn.start.Time
+			row.transactionStart, row.transactionID = txn.start.Time, txn.id
 		}
 	}
 	slices.SortFunc(rows, compareSessionRows)
@@ -440,12 +451,14 @@ func (s *sessionInfo) rowWithoutRequest(id int) *sessionRow {
 type sessionTransaction struct {
 	start      sql.NullTime
 	loginLocal time.Time
+	id         int64
 }
 
-// The join hint keeps the cost in line with the number of transactions: the server expects few of
-// them and would read the second view once for each.
+// Transaction IDs only grow, so the lowest one belongs to the oldest transaction. The join hint keeps the
+// cost in line with the number of transactions: the server expects few of them and would read the second
+// view once for each.
 const querySessionTransactions = `
-SELECT s.session_id, %s, owner.login_time
+SELECT s.session_id, %s, owner.login_time, MIN(a.transaction_id)
 FROM sys.dm_tran_session_transactions AS s
 INNER HASH JOIN sys.dm_tran_active_transactions AS a ON a.transaction_id = s.transaction_id
 INNER HASH JOIN sys.dm_exec_sessions AS owner ON owner.session_id = s.session_id
@@ -453,13 +466,13 @@ WHERE s.session_id <> @@SPID
 GROUP BY s.session_id, owner.login_time;
 `
 
-// readTransactions returns the start of the oldest open transaction of each session that has one.
+// readTransactions returns the oldest open transaction of each session that has one.
 func (r sessionReader) readTransactions(ctx context.Context) (map[int]sessionTransaction, error) {
 	starts := make(map[int]sessionTransaction)
 	err := r.query(ctx, func(rows *sql.Rows) error {
 		var id int
 		var txn sessionTransaction
-		if err := rows.Scan(&id, &txn.start, &txn.loginLocal); err != nil {
+		if err := rows.Scan(&id, &txn.start, &txn.loginLocal, &txn.id); err != nil {
 			return err
 		}
 		starts[id] = txn

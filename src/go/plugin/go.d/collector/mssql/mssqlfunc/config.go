@@ -3,16 +3,21 @@
 package mssqlfunc
 
 import (
+	"cmp"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
 type FunctionsConfig struct {
 	TopQueries     TopQueriesConfig     `yaml:"top_queries,omitempty"     json:"top_queries"`
 	QueryHistory   QueryHistoryConfig   `yaml:"query_history,omitempty"   json:"query_history"`
 	RunningQueries RunningQueriesConfig `yaml:"running_queries,omitempty" json:"running_queries"`
+	SessionHistory SessionHistoryConfig `yaml:"session_history,omitempty" json:"session_history"`
 	DeadlockInfo   DeadlockInfoConfig   `yaml:"deadlock_info,omitempty"   json:"deadlock_info"`
 	ErrorInfo      ErrorInfoConfig      `yaml:"error_info,omitempty"      json:"error_info"`
 }
@@ -33,6 +38,59 @@ type QueryHistoryConfig struct {
 type RunningQueriesConfig struct {
 	Disabled bool             `yaml:"disabled"          json:"disabled"`
 	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
+}
+
+// SessionHistoryConfig belongs to two Functions, Blocking History and Session History, which read what the job stores.
+type SessionHistoryConfig struct {
+	Enabled          bool                          `yaml:"enabled"                      json:"enabled"`
+	EventSessionName string                        `yaml:"event_session_name,omitempty" json:"event_session_name"`
+	Retention        SessionHistoryRetentionConfig `yaml:"retention,omitempty"          json:"retention"`
+}
+
+type SessionHistoryRetentionConfig struct {
+	MaxSize     string `yaml:"max_size,omitempty"     json:"max_size"`
+	MaxDuration string `yaml:"max_duration,omitempty" json:"max_duration"`
+}
+
+const defaultBlockedProcessSessionName = "netdata_blocked_processes"
+
+// DefaultSessionHistoryConfig returns the options of a job that does not set them.
+func DefaultSessionHistoryConfig() SessionHistoryConfig {
+	return SessionHistoryConfig{
+		EventSessionName: defaultBlockedProcessSessionName,
+		Retention: SessionHistoryRetentionConfig{
+			MaxSize:     "2GB",
+			MaxDuration: "30d",
+		},
+	}
+}
+
+// BlockedProcessSessionName is the Extended Events session with the blocked process reports.
+func (c SessionHistoryConfig) BlockedProcessSessionName() string {
+	return cmp.Or(strings.TrimSpace(c.EventSessionName), defaultBlockedProcessSessionName)
+}
+
+// Policy returns the limits of the stream. The history holds query text, so its age is always limited.
+func (c SessionHistoryRetentionConfig) Policy() (eventjournal.Policy, error) {
+	const minSize, minDuration = 256 << 20, 24 * time.Hour // a stream needs room for about 20 files
+	policy := sessionhistory.DefaultPolicy()
+	configured, err := eventjournal.RetentionConfig{
+		MaxSize:     &c.MaxSize,
+		MaxDuration: &c.MaxDuration,
+	}.Policy(policy.MaxSize)
+	if err != nil {
+		return eventjournal.Policy{}, err
+	}
+	if configured.MaxSize < minSize {
+		return eventjournal.Policy{}, errors.New("retention.max_size must be at least 256MB")
+	}
+	if strings.TrimSpace(c.MaxDuration) == "" {
+		configured.MaxDuration = policy.MaxDuration
+	}
+	if configured.MaxDuration < minDuration {
+		return eventjournal.Policy{}, errors.New("retention.max_duration must be at least 1d")
+	}
+	return configured, nil
 }
 
 type DeadlockInfoConfig struct {

@@ -407,7 +407,7 @@ func runningQueryBlockedBy(r *sessionRow) string {
 	return strings.Join(names, ", ")
 }
 
-// blockerName explains the IDs that sys.dm_exec_requests uses when it cannot name the session.
+// blockerName explains the IDs that stand for a blocker without a name.
 func blockerName(sessionID int) string {
 	switch sessionID {
 	case -2:
@@ -416,6 +416,8 @@ func blockerName(sessionID int) string {
 		return "deferred recovery transaction (-3)"
 	case -4:
 		return "latch owner in transition (-4)"
+	case unknownBlocker:
+		return "unknown session"
 	default:
 		return strconv.Itoa(sessionID)
 	}

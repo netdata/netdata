@@ -690,7 +690,7 @@ func (f *sessionClockFixture) QueryContext(ctx context.Context, query string, ar
 		"r.start_time", local,
 		"s.login_time", local,
 		"b.login_time", local,
-		", owner.login_time\nFROM", ", "+local+"\nFROM",
+		", owner.login_time, MIN(", ", "+local+", MIN(",
 		"s.last_request_start_time", local,
 		"s.last_request_end_time", local,
 		"a.transaction_begin_time", local,

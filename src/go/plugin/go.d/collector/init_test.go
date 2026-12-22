@@ -13,6 +13,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/pipeline"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/redfish"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp"
@@ -208,6 +209,15 @@ func fieldPath(t *testing.T, obj any, names ...string) reflect.Value {
 		require.True(t, value.IsValid(), "field path %q not found", strings.Join(names, "."))
 	}
 	return value
+}
+
+func TestMSSQLRegistrationUsesTheRegistrySessionHistory(t *testing.T) {
+	registry, services := NewRegistry(t.TempDir())
+	require.NotNil(t, services.SessionHistory)
+
+	collr, ok := requireCreator(t, registry, "mssql").CreateV2().(*mssql.Collector)
+	require.True(t, ok)
+	assert.Equal(t, reflect.ValueOf(services.SessionHistory).Pointer(), pointerField(t, collr, "sessionHistory"))
 }
 
 func TestPostgresRegistrationUsesTheRegistryPlanHistory(t *testing.T) {

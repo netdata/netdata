@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -69,5 +68,5 @@ func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
 	// The form names the provider the constructor leaves empty; both mean no cloud authentication.
 	want.CloudAuth.Provider = want.CloudAuth.ProviderName()
 	// A Function resolves the options the constructor leaves empty when it runs.
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["mssql"], want, "functions")
+	collecttest.AssertConfigSchemaDefaults(t, Creator(NewSessionHistory()), want, "functions")
 }
