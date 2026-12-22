@@ -39,7 +39,7 @@ class PrepareFleetTests(unittest.TestCase):
         self.put('system/install-or-update.sh', (ROOT / 'packaging/makeself/install-or-update.sh').read_text())
         self.put('etc/netdata/custom.conf', 'secret stays in file')
         self.put('var/lib/netdata/state', 'state')
-        for plugin in ('apps.plugin', 'network-viewer.plugin', 'go.d.plugin', 'local-listeners',
+        for plugin in ('apps.plugin', 'apps-jvm-reader', 'network-viewer.plugin', 'go.d.plugin', 'local-listeners',
                        'snmp-trap-profile-gen', 'ndsudo', 'loopsleepms.sh.inc'):
             self.put('usr/libexec/netdata/plugins.d/' + plugin, plugin)
         self.put('usr/lib/netdata/conf.d/go.d/custom.conf', 'stock')
@@ -207,7 +207,7 @@ class PrepareFleetTests(unittest.TestCase):
 
     def test_dependency_and_shared_user_unknown_preservation(self):
         target, _ = self.prepare('network')
-        for name in ('apps.plugin', 'network-viewer.plugin', 'ndsudo', 'loopsleepms.sh.inc'):
+        for name in ('apps.plugin', 'apps-jvm-reader', 'network-viewer.plugin', 'ndsudo', 'loopsleepms.sh.inc'):
             self.assertTrue((target / 'usr/libexec/netdata/plugins.d' / name).exists())
         self.assertFalse((target / 'usr/libexec/netdata/plugins.d/go.d.plugin').exists())
         self.assertFalse((target / 'usr/lib/netdata/conf.d/go.d').exists())
@@ -235,6 +235,31 @@ class PrepareFleetTests(unittest.TestCase):
         target, result = self.prepare(success=False)
         self.assertFalse(target.exists())
         self.assertIn('package path inventory must be a regular file', result.stderr)
+
+    def test_apps_reader_follows_apps(self):
+        target, _ = self.prepare('none')
+        plugins = target / 'usr/libexec/netdata/plugins.d'
+        for name in ('apps.plugin', 'apps-jvm-reader'):
+            self.assertFalse((plugins / name).exists())
+
+        other = self.root / 'incomplete-apps'
+        shutil.copytree(self.source, other, symlinks=True,
+                        ignore=lambda directory, names: ['apps-jvm-reader'])
+        for keep in ('apps', 'network', 'all'):
+            with self.subTest(keep=keep):
+                result = self.run_script('--source', other, '--keep', keep, success=False)
+                self.assertIn('incomplete capability apps', result.stderr)
+                self.assertIn('apps-jvm-reader', result.stderr)
+
+        self.source = other
+        path, sha = self.installer()
+        result = self.run_script('--input', path, '--sha256', sha, '--keep', 'apps', success=False)
+        self.assertIn('apps-jvm-reader', result.stderr)
+
+        # The documented older packages predate JVM support.
+        installer = other / 'system/install-or-update.sh'
+        installer.write_text(installer.read_text().replace('apps-jvm-reader', 'legacy-fixture'))
+        self.run_script('--source', other, '--keep', 'apps')
 
     def test_missing_capability_companion_refused(self):
         other = self.root / 'incomplete-go'
