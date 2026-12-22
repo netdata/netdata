@@ -1719,7 +1719,7 @@ struct MapState {
     encoding_failed: bool,
     may_have_unavailable: bool,
     unavailable: Option<AccountedBox<AccountedVec<usize>>>,
-    // Rows with an empty first label name, which Go's label drop fails on once they have a value.
+    // Rows with an empty first label name, which Go's label drop fails on.
     undroppable: Option<AccountedBox<AccountedVec<usize>>>,
     labels: Option<MapLabels>,
     scalar_values: AccountedVec<(NodeId, f64)>,
@@ -1888,6 +1888,25 @@ impl MapState {
         )
     }
 
+    /// Go fails where it drops the reserved labels of a row whose first label has an empty name.
+    fn check_label_drop(
+        &self,
+        input: &TickVector,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        let Some(rows) = &self.undroppable else {
+            return Ok(());
+        };
+        for sample in &input.samples {
+            control.check()?;
+            if rows.binary_search(&sample.ordinal).is_ok() {
+                return Err(crate::plan::rules::reserved_name_failure(account, control)?.into());
+            }
+        }
+        Ok(())
+    }
+
     fn evaluate(
         &mut self,
         operator: &MapOperator,
@@ -1961,6 +1980,15 @@ impl MapState {
             return self.check_copies(input, defer_failure, control);
         }
         debug_assert!(matches!(operator, MapOperator::Value(_)));
+        if matches!(
+            operator,
+            MapOperator::Value(Map::Function(
+                crate::functions::pointwise::PointwiseFunction::StartTimestamp { .. }
+            ))
+        ) {
+            // Go drops the labels of a row here before it finds that the row has no value.
+            self.check_label_drop(input, control, account)?;
+        }
         let mut retained = 0;
         for index in 0..input.samples.len() {
             let sample = &mut input.samples[index];
@@ -2025,14 +2053,7 @@ impl MapState {
         }
         input.samples.truncate(retained);
         input.set_computed_time(time);
-        if let Some(rows) = &self.undroppable {
-            for sample in &input.samples {
-                control.check()?;
-                if rows.binary_search(&sample.ordinal).is_ok() {
-                    return Err(crate::plan::rules::reserved_name_failure(account, control)?.into());
-                }
-            }
-        }
+        self.check_label_drop(input, control, account)?;
         self.remember_productive(input, account, control)?;
         // Label calls and immediate negation merge a matrix, where each sample
         // kind has its own timestamp lane.

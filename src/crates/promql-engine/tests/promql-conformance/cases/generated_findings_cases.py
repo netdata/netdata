@@ -126,6 +126,8 @@ UPSTREAM = [
      floats('b_info{i="a",os="z"} 1@10'), INSTANT),
     ("failed-parameter-in-a-subquery-beside-an-operand",
      "n + max_over_time(topk(scalar(last_over_time(m[1s] anchored)), n)[1s:1s])", TWO_NAMES, INSTANT),
+    ("start-timestamp-of-an-empty-label-name", 'absent(start_timestamp(histogram_quantiles(m, "", 1)))',
+     floats('m{le="1"} 1@10'), INSTANT | REMOVE_NAMES_AT_ONCE),
 ]
 
 

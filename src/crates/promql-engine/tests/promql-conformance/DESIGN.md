@@ -183,8 +183,9 @@ of the repository.
   `label_join` with the target `__name__` take the mark back (`Graph::rebind_map`, `operators/graph/mod.rs`).
 - **An empty label name.** `histogram_quantiles` can give a label with an empty name, and pinned Go then fails where it
   drops the reserved labels: without delayed removal at the function that drops them, and only for a row with a
-  value (`MapState::undroppable`). A range function over a subquery drops them before it reads the first window of a
-  row (`TypedRow::check_label_drop`, `operators/subquery.rs`).
+  value (`MapState::undroppable`). Two functions drop them earlier: `start_timestamp`, before it finds that a row has
+  no value, and a range function over a subquery, before it reads the first window of a row
+  (`TypedRow::check_label_drop`, `operators/subquery.rs`).
 - **Pinned by** `a_label_call_reads_what_the_last_cleanup_will_drop`,
   `an_empty_label_name_fails_where_a_row_loses_its_name` and the `output_label` cases `late-cleanup:*` and
   `empty-name:*`.

@@ -650,7 +650,8 @@ fn a_fixed_label_call_that_joins_a_float_and_a_histogram_fails_without_annotatio
 
 #[test]
 fn an_empty_label_name_fails_where_a_row_loses_its_name() {
-    // The row must have a value. A range function drops the labels before it reads its window.
+    // A row that gets no value keeps its labels, except in start_timestamp(). A range function drops the labels
+    // before it reads its window.
     check(&[
         (
             r#"histogram_count(histogram_quantiles(b, "", 1))"#,
@@ -687,6 +688,13 @@ fn an_empty_label_name_fails_where_a_row_loses_its_name() {
                 "error: unexpected error: runtime error: index out of range [0] with length 0",
                 r#"PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) for metric name "b", from buckets 1 to 1, with a max diff of 10, over 1 samples from 1970-01-01T00:00:10Z to 1970-01-01T00:00:10Z (1:25)"#,
             ],
+            None,
+        ),
+        (
+            r#"absent(start_timestamp(histogram_quantiles(b, "", 1)))"#,
+            INSTANT,
+            false,
+            &["error: unexpected error: runtime error: index out of range [0] with length 0"],
             None,
         ),
         (
