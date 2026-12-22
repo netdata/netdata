@@ -33,7 +33,7 @@ so the job cannot start. Charts appear only for what the instance actually has a
 
 | Area | Charts appear |
 |:-----|:--------------|
-| Instance: connections, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
+| Instance: connections, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
 | Database: transactions, transaction log usage and growth, data and log file sizes, I/O stall, state | For every database; data file sizes and I/O stall need `VIEW ANY DEFINITION` |
 | Locks and waits | For every lock resource type and wait type observed |
 | SQL Server Agent jobs: enabled state, last execution result, duration, age, current run time | When the instance has SQL Server Agent (not on Express) and the login can read `msdb` |
@@ -58,6 +58,7 @@ by `timeout`:
 | Area | Views |
 |:-----|:------|
 | Counters, sessions, waits, locks | `sys.dm_os_performance_counters`, `sys.dm_exec_sessions`, `sys.dm_exec_requests`, `sys.dm_os_wait_stats`, `sys.dm_tran_locks` |
+| Blocking and transactions | `sys.dm_exec_requests`, `sys.dm_os_tasks`, `sys.dm_os_workers`, `sys.dm_os_sys_info`, `sys.dm_tran_session_transactions`, `sys.dm_tran_active_transactions`, `sys.dm_exec_sessions` |
 | Memory and files | `sys.dm_os_process_memory`, `sys.dm_os_sys_memory`, `sys.dm_io_virtual_file_stats`, `sys.master_files`, `sys.databases` |
 | SQL Server Agent | `msdb.dbo.sysjobs`, `msdb.dbo.sysjobhistory`, `msdb.dbo.sysjobactivity` |
 | Replication | `distribution.dbo.MSreplication_monitordata`, `distribution.dbo.MSpublications`, `distribution.dbo.MSsubscriptions` |
@@ -109,6 +110,18 @@ This integration doesn't support auto-detection.
 - A job that succeeded with failed intermediate steps is reported as `warning` only while that step history
   still exists; if the history is purged before collection, it is reported as `ok`.
 - Whether Always On is enabled is checked once, when the job starts. Restart the job after enabling it.
+- The blocking and open transaction charts show the moment of each collection. A block that starts and ends
+  between two collections is not seen, and a session that waits again starts from 0. Before SQL Server 2022,
+  the age of a transaction that was open during a clock change is off by the size of the change. Later versions
+  show one hour too much for a transaction that starts in the second pass of the repeated hour.
+- A session that waits by design, such as for an application lock (`sp_getapplock`) that another session keeps,
+  counts as blocked. On such a server, raise the thresholds of the blocking alert or silence it.
+- The blocking alert uses the average of the longest block over 5 minutes, so it also covers clients that cancel at
+  their command timeout and try again. It is not raised when no wait gets longer than a few seconds, such as with
+  a command timeout of 5 seconds.
+- When blocked requests use all worker threads of SQL Server, it does not answer the collector. The charts
+  then have a gap, and the blocking alert keeps its last state until SQL Server answers again: a raised alert
+  stays raised, and a new one is not raised.
 - The redo rate of an availability database is SQL Server's average over the time it has spent redoing since
   startup, not the rate right now.
 - `top-queries` returns at most `functions.top_queries.limit` query patterns (500) from the last
@@ -128,13 +141,13 @@ queries grow with the number of databases and replicas but typically finish in m
 `update_every` to lower the query rate.
 
 Functions run only when requested. `running-queries` is light: a few small reads of in-memory system views,
-usually a few milliseconds in total and tens of milliseconds when hundreds of sessions run queries or hold
-transactions. The others are heavier: `top-queries` aggregates Query Store runtime statistics or
-scans the plan cache, `query-history` aggregates Query Store over the selected timeframe, and `error-info` and
-`deadlock-info` read Extended Events files, which for the built-in `system_health` session can hold about
-1 GB. They do not use the metrics connection but compete with your workload for SQL Server CPU and I/O. Lower
-`functions.top_queries.time_window_days`, or set `functions.<name>.disabled: yes` for Functions you do not
-need.
+usually a few milliseconds in total, tens of milliseconds when hundreds of sessions run queries or hold
+transactions, and a few hundred when hundreds of sessions wait for the same lock. The others are heavier:
+`top-queries` aggregates Query Store runtime statistics or scans the plan cache, `query-history` aggregates
+Query Store over the selected timeframe, and `error-info` and `deadlock-info` read Extended Events files,
+which for the built-in `system_health` session can hold about 1 GB. They do not use the metrics connection but
+compete with your workload for SQL Server CPU and I/O. Lower `functions.top_queries.time_window_days`, or set
+`functions.<name>.disabled: yes` for Functions you do not need.
 
 
 ## Setup
@@ -606,6 +619,8 @@ The following alerts are available:
 | Alert name  | On metric | Description |
 |:------------|:----------|:------------|
 | [ mssql_database_log_percent_used ](https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf) | mssql.database_log_percent_used | SQL Server transaction log percent used has been above 90% for the last 15 minutes |
+| [ mssql_longest_block_duration_average ](https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf) | mssql.longest_block_duration | Average over the last 5 minutes of the time that the longest-blocked SQL Server session has waited. The Running Queries Function shows which session blocks which |
+| [ mssql_deadlocks ](https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf) | mssql.lock_stats_deadlocks | Number of SQL Server deadlocks on ${label:resource} locks in the last 10 minutes. The Deadlock Info Function shows the latest deadlock |
 | [ mssql_sql_agent_job_last_execution_warning ](https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf) | mssql.job_last_execution_status | Enabled SQL Server Agent job succeeded, but at least one step failed in the last completed execution |
 | [ mssql_sql_agent_job_last_execution_failed ](https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf) | mssql.job_last_execution_status | Enabled SQL Server Agent job failed in the last completed execution |
 
@@ -635,6 +650,8 @@ Metrics:
 | mssql.user_connections | User connections | user | connections |
 | mssql.session_connections | Session connections | user, internal | connections |
 | mssql.blocked_processes | Blocked processes | blocked | processes |
+| mssql.longest_block_duration | Longest current block | duration | seconds |
+| mssql.oldest_transaction_age | Oldest open transaction | age | seconds |
 | mssql.batch_requests | Batch requests | batch | requests/s |
 | mssql.compilations | SQL compilations | compilations | compilations/s |
 | mssql.recompilations | SQL re-compilations | recompilations | recompilations/s |
@@ -1206,7 +1223,7 @@ blocks the most others comes first, and every blocked session is nested under th
 |:---|:---|
 | A user session with a running request | Always |
 | An idle user session | When it blocks another session or holds an open transaction |
-| A system session | When it blocks a session or waits for one |
+| A system session | When it blocks a session or is blocked itself |
 
 - An idle session can block others with a transaction that it left open. `Query` then shows the last text that
   it ran, which may not be the statement that took the lock.
