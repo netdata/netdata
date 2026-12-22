@@ -1462,6 +1462,9 @@ verify_deadlock_info() {
 verify_deadlock_info_no_deadlock
 verify_deadlock_info
 
+# Rows depend on what runs at that moment, so only the response is validated.
+run_mssql_function_with_retry running-queries '__job:local' 'false' > /dev/null
+
 assert_top_queries_error_attribution_not_enabled "$WORKDIR/mssql-top-queries.json"
 
 error_output="$(run_mssql_function_with_retry error-info '__job:local' 'false')"

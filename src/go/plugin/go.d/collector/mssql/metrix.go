@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
 )
 
 // metrics groups the instruments by the part of SQL Server they describe. Labels are passed
@@ -318,7 +319,7 @@ func (m *metrics) lockResourceLabels(resource string) metrix.LabelSet {
 }
 
 func (m *metrics) waitTypeLabels(waitType string) metrix.LabelSet {
-	return m.meter.LabelSet(label("wait_type", waitType), label("wait_category", waitCategory(waitType)))
+	return m.meter.LabelSet(label("wait_type", waitType), label("wait_category", waitcategory.Of(waitType)))
 }
 
 func (m *metrics) jobLabels(job string) metrix.LabelSet {

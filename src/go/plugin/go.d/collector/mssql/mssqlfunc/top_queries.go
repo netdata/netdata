@@ -62,7 +62,7 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]fun
 	case topQueriesMethodID:
 		paramsCtx, cancel := context.WithTimeout(ctx, f.router.cfg.topQueriesTimeout().value)
 		defer cancel()
-		if err := f.router.deps.EnsureServerInfo(paramsCtx); err != nil {
+		if err := f.router.deps.EnsureServerInfo(paramsCtx, f.router.deps.DB()); err != nil {
 			// Handle owns the final 499/500/504 response classification.
 			return nil, nil
 		}
@@ -77,7 +77,7 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 	switch method {
 	case topQueriesMethodID:
 		r := f.router
-		return r.runFunction(ctx, r.cfg.topQueriesTimeout(), func(queryCtx context.Context) *funcapi.FunctionResponse {
+		return r.runFunction(ctx, r.deps.DB(), r.cfg.topQueriesTimeout(), func(queryCtx context.Context) *funcapi.FunctionResponse {
 			return f.collectData(queryCtx, params.Column(paramSort))
 		})
 	default:
@@ -120,7 +120,7 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 		if response := timeout.contextError(ctx, err); response != nil {
 			return response
 		}
-		if isDeadlockPermissionError(err) {
+		if isPermissionError(err) {
 			return funcapi.ErrorResponse(403, "%s", f.router.topQueriesPermissionMessage())
 		}
 		if errors.Is(err, errTopQueriesNoSource) {
@@ -148,7 +148,7 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 		if response := timeout.contextError(ctx, err); response != nil {
 			return response
 		}
-		if isDeadlockPermissionError(err) {
+		if isPermissionError(err) {
 			return funcapi.ErrorResponse(403, "%s", f.router.topQueriesPermissionMessage())
 		}
 		colIDs := make([]string, len(cols))
@@ -466,12 +466,13 @@ FROM (
              ORDER BY qs.last_execution_time DESC, qs.plan_handle, qs.statement_start_offset
            ) AS execution_rank,
            DB_NAME(qt.dbid) AS database_name,
-           SUBSTRING(qt.text,
+           -- The offsets count UTF-16 bytes. Slice in code units, then aggregate in the database collation.
+           SUBSTRING(qt.text COLLATE Latin1_General_100_BIN2,
                      (qs.statement_start_offset / 2) + 1,
                      ((CASE qs.statement_end_offset
                          WHEN -1 THEN DATALENGTH(qt.text)
                          ELSE qs.statement_end_offset
-                       END - qs.statement_start_offset) / 2) + 1) AS query_sql_text
+                       END - qs.statement_start_offset) / 2) + 1) COLLATE DATABASE_DEFAULT AS query_sql_text
     FROM sys.dm_exec_query_stats AS qs
     CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS qt
     WHERE (DB_NAME(qt.dbid) IS NULL OR DB_NAME(qt.dbid) NOT IN ('master', 'tempdb', 'model', 'msdb'))

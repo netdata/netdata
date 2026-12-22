@@ -20,6 +20,10 @@
       "timeout": 20,
       "limit": 1000
     },
+    "running_queries": {
+      "disabled": true,
+      "timeout": 25
+    },
     "deadlock_info": {
       "disabled": false,
       "timeout": 0,

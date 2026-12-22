@@ -10,36 +10,42 @@ import (
 )
 
 type FunctionsConfig struct {
-	TopQueries   TopQueriesConfig   `yaml:"top_queries,omitempty" json:"top_queries"`
-	QueryHistory QueryHistoryConfig `yaml:"query_history,omitempty" json:"query_history"`
-	DeadlockInfo DeadlockInfoConfig `yaml:"deadlock_info,omitempty" json:"deadlock_info"`
-	ErrorInfo    ErrorInfoConfig    `yaml:"error_info,omitempty" json:"error_info"`
+	TopQueries     TopQueriesConfig     `yaml:"top_queries,omitempty"     json:"top_queries"`
+	QueryHistory   QueryHistoryConfig   `yaml:"query_history,omitempty"   json:"query_history"`
+	RunningQueries RunningQueriesConfig `yaml:"running_queries,omitempty" json:"running_queries"`
+	DeadlockInfo   DeadlockInfoConfig   `yaml:"deadlock_info,omitempty"   json:"deadlock_info"`
+	ErrorInfo      ErrorInfoConfig      `yaml:"error_info,omitempty"      json:"error_info"`
 }
 
 type TopQueriesConfig struct {
-	Disabled       bool             `yaml:"disabled" json:"disabled"`
-	Timeout        confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit          int              `yaml:"limit,omitempty" json:"limit"`
+	Disabled       bool             `yaml:"disabled"                   json:"disabled"`
+	Timeout        confopt.Duration `yaml:"timeout,omitempty"          json:"timeout"`
+	Limit          int              `yaml:"limit,omitempty"            json:"limit"`
 	TimeWindowDays int              `yaml:"time_window_days,omitempty" json:"time_window_days"`
 }
 
 type QueryHistoryConfig struct {
-	Disabled bool             `yaml:"disabled" json:"disabled"`
+	Disabled bool             `yaml:"disabled"          json:"disabled"`
 	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit    int              `yaml:"limit,omitempty" json:"limit"`
+	Limit    int              `yaml:"limit,omitempty"   json:"limit"`
+}
+
+type RunningQueriesConfig struct {
+	Disabled bool             `yaml:"disabled"          json:"disabled"`
+	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 }
 
 type DeadlockInfoConfig struct {
-	Disabled      bool             `yaml:"disabled" json:"disabled"`
+	Disabled      bool             `yaml:"disabled"          json:"disabled"`
 	Timeout       confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	UseRingBuffer bool             `yaml:"use_ring_buffer" json:"use_ring_buffer"`
+	UseRingBuffer bool             `yaml:"use_ring_buffer"   json:"use_ring_buffer"`
 }
 
 type ErrorInfoConfig struct {
-	Disabled      bool             `yaml:"disabled" json:"disabled"`
-	Timeout       confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
+	Disabled      bool             `yaml:"disabled"               json:"disabled"`
+	Timeout       confopt.Duration `yaml:"timeout,omitempty"      json:"timeout"`
 	SessionName   string           `yaml:"session_name,omitempty" json:"session_name,omitempty"`
-	UseRingBuffer bool             `yaml:"use_ring_buffer" json:"use_ring_buffer"`
+	UseRingBuffer bool             `yaml:"use_ring_buffer"        json:"use_ring_buffer"`
 }
 
 // Function timeouts default independently of the metrics timeout: a slow diagnostic query
@@ -74,6 +80,10 @@ func (c FunctionsConfig) topQueriesLimit() int {
 
 func (c FunctionsConfig) queryHistoryTimeout() mssqlFunctionTimeout {
 	return newMSSQLFunctionTimeout("query_history", c.QueryHistory.Timeout)
+}
+
+func (c FunctionsConfig) runningQueriesTimeout() mssqlFunctionTimeout {
+	return newMSSQLFunctionTimeout("running_queries", c.RunningQueries.Timeout)
 }
 
 func (c FunctionsConfig) queryHistoryLimit() int {
