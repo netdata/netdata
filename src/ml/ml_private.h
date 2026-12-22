@@ -34,6 +34,13 @@ void ml_chart_stats_add(ml_machine_learning_stats_t *dst, const ml_machine_learn
 // critical section.
 bool ml_dimension_accept_downstream_model(const ml_dimension_t *dim, const ml_kmeans_inlined_t &km);
 
+// When `km` is stored, the models of its dimension that end before this time are deleted from ml.db. It is negative
+// when the clock is close to 1970, so it must not be computed in the model's unsigned type.
+static inline time_t ml_models_delete_before(const ml_kmeans_inlined_t &km, unsigned num_models, unsigned train_every)
+{
+    return (time_t) ((int64_t) km.before - (int64_t) num_models * train_every);
+}
+
 // One create-model step of a training thread: acquire the dimension and train it. `worker` is used only once the
 // dimension is acquired.
 enum ml_worker_result ml_worker_create_new_model(ml_worker_t *worker, const ml_request_create_new_model_t &req);
