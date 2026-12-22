@@ -343,19 +343,15 @@ func TestGetSysInfoReturnsPacketErrors(t *testing.T) {
 			wantError:  "GenErr",
 		},
 		"no such name with zero index": {
+			version:   gosnmp.Version2c,
 			status:    gosnmp.NoSuchName,
 			wantError: "invalid error index 0",
 		},
 		"no such name with out-of-range index": {
+			version:    gosnmp.Version3,
 			status:     gosnmp.NoSuchName,
 			errorIndex: 6,
 			wantError:  "invalid error index 6",
-		},
-		"no such name for configured v2c": {
-			version:    gosnmp.Version2c,
-			status:     gosnmp.NoSuchName,
-			errorIndex: 2,
-			wantError:  "unexpected response error NoSuchName for requested SNMP version 2c",
 		},
 	}
 
@@ -400,30 +396,34 @@ func TestGetSysInfoReturnsPartialResultForExceptionPDUs(t *testing.T) {
 }
 
 func TestGetSysInfoRetriesIndexedNoSuchName(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	for _, version := range []gosnmp.Version{gosnmp.Version1, gosnmp.Version2c, gosnmp.Version3} {
+		t.Run(version.String(), func(t *testing.T) {
+			client := snmpmock.NewMockSession(gomock.NewController(t))
+			gomock.InOrder(
+				client.EXPECT().Get(gomock.Any(), []string{OidSysDescr, OidSysObject}).Return(testSysInfoResponse([]gosnmp.VarBind{
+					{Name: OidSysDescr, Value: gosnmp.OctetStringValue([]byte("network device"))},
+					{Name: OidSysObject, Value: gosnmp.ObjectIdentifierValue(".1.3.6.1.4.1.9.1.1166")},
+				}), nil),
+				client.EXPECT().Get(gomock.Any(), []string{OidSysContact, OidSysName}).
+					Return(nil, &gosnmp.StatusError{Status: gosnmp.NoSuchName, Index: 1}),
+				client.EXPECT().Get(gomock.Any(), []string{OidSysName}).Return(testSysInfoResponse([]gosnmp.VarBind{
+					{Name: OidSysName, Value: gosnmp.OctetStringValue([]byte("router"))},
+				}), nil),
+				client.EXPECT().Get(gomock.Any(), []string{OidSysLocation}).Return(testSysInfoResponse([]gosnmp.VarBind{
+					{Name: OidSysLocation, Value: gosnmp.OctetStringValue([]byte("datacenter"))},
+				}), nil),
+			)
 
-	client := snmpmock.NewMockSession(ctrl)
-	gomock.InOrder(
-		client.EXPECT().Get(gomock.Any(), []string{OidSysDescr, OidSysObject}).Return(testSysInfoResponse([]gosnmp.VarBind{
-			{Name: OidSysDescr, Value: gosnmp.OctetStringValue([]byte("network device"))},
-			{Name: OidSysObject, Value: gosnmp.ObjectIdentifierValue(".1.3.6.1.4.1.9.1.1166")},
-		}), nil),
-		client.EXPECT().Get(gomock.Any(), []string{OidSysContact, OidSysName}).Return(nil, &gosnmp.StatusError{Status: gosnmp.NoSuchName, Index: 1}),
-		client.EXPECT().Get(gomock.Any(), []string{OidSysName}).Return(testSysInfoResponse([]gosnmp.VarBind{
-			{Name: OidSysName, Value: gosnmp.OctetStringValue([]byte("router"))},
-		}), nil),
-		client.EXPECT().Get(gomock.Any(), []string{OidSysLocation}).Return(testSysInfoResponse([]gosnmp.VarBind{
-			{Name: OidSysLocation, Value: gosnmp.OctetStringValue([]byte("datacenter"))},
-		}), nil),
-	)
-
-	si, err := GetSysInfo(context.Background(), client, gosnmp.Version1, 2)
-	require.NoError(t, err)
-	require.NotNil(t, si)
-	assert.Equal(t, "1.3.6.1.4.1.9.1.1166", si.SysObjectID)
-	assert.False(t, si.Probe.SeenSysContact)
-	assert.Equal(t, 4, si.Probe.PDUCount)
+			si, err := GetSysInfo(t.Context(), client, version, 2)
+			require.NoError(t, err)
+			require.NotNil(t, si)
+			assert.Equal(t, "1.3.6.1.4.1.9.1.1166", si.SysObjectID)
+			assert.Equal(t, "router", si.Name)
+			assert.Equal(t, "datacenter", si.Location)
+			assert.False(t, si.Probe.SeenSysContact)
+			assert.Equal(t, 4, si.Probe.PDUCount)
+		})
+	}
 }
 
 func TestGetSysInfoNoSuchNameRetriesAreBounded(t *testing.T) {
