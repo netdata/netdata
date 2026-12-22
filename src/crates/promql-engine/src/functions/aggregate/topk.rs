@@ -8,7 +8,7 @@ use crate::{
         ast::{Expr, NodeId, ParsedExpression},
         token::TokenKind,
     },
-    functions::aggregate::FirstPresent,
+    functions::aggregate::StepGroups,
     model::annotations::{AnnotationBuilder, AnnotationKind},
     model::label_sets,
     model::result::OwnedValue,
@@ -212,7 +212,6 @@ pub(crate) struct Plan {
     operator: TokenKind,
     inputs: AccountedVec<Descriptor>,
     bindings: AccountedVec<Binding>,
-    groups: usize,
     hashes: AccountedVec<u64>,
     index: PositionIndex,
 }
@@ -222,7 +221,6 @@ impl Plan {
             operator,
             inputs: AccountedVec::new(account, MemoryKind::Workspace),
             bindings: AccountedVec::new(account, MemoryKind::Workspace),
-            groups: 0,
             hashes: AccountedVec::new(account, MemoryKind::Workspace),
             index: PositionIndex::new(account),
         }
@@ -299,7 +297,6 @@ impl Plan {
             self.inputs.push(row);
             self.bindings.push(Binding { group });
         }
-        self.groups = self.hashes.len();
         Ok(())
     }
 
@@ -307,7 +304,6 @@ impl Plan {
         self.inputs = AccountedVec::new(account, MemoryKind::Workspace);
         self.bindings = AccountedVec::new(account, MemoryKind::Workspace);
         self.hashes = AccountedVec::new(account, MemoryKind::Workspace);
-        self.groups = 0;
         self.index = PositionIndex::new(account);
     }
 
@@ -327,7 +323,8 @@ struct Heap {
     indices: AccountedVec<usize>,
 }
 struct Snapshot {
-    heaps: AccountedVec<Heap>,
+    /// Each with its group.
+    heaps: AccountedVec<(usize, Heap)>,
     ignored: bool,
 }
 #[derive(Clone, Copy)]
@@ -365,7 +362,7 @@ pub(crate) struct Step<'a> {
     plan: &'a Plan,
     options: EvaluationOptions,
     stage: Stage,
-    heaps: AccountedVec<Heap>,
+    heaps: StepGroups<Heap>,
     snapshot: Option<Strong<Snapshot>>,
     k: usize,
     parameter: f64,
@@ -387,7 +384,7 @@ pub(crate) struct Step<'a> {
     emit_group: usize,
     emit_position: usize,
     emitted: Option<EvaluatedSample<'a>>,
-    presence: Option<FirstPresent>,
+    follow_presence: bool,
 }
 impl<'a> Step<'a> {
     pub(crate) fn new_current(
@@ -404,7 +401,7 @@ impl<'a> Step<'a> {
             snapshot: None,
             k: Self::capacity(plan, parameter),
             parameter,
-            heaps: AccountedVec::new(account, MemoryKind::Workspace),
+            heaps: StepGroups::new(account),
             input: 0,
             group: 0,
             waiting: false,
@@ -422,13 +419,13 @@ impl<'a> Step<'a> {
             emit_group: 0,
             emit_position: 0,
             emitted: None,
-            presence: None,
+            follow_presence: false,
         }
     }
 
     /// Publish groups in the order present inputs reach them, as a one-step evaluation must.
-    pub(crate) fn follow_presence(&mut self, account: &QueryAccounting) {
-        self.presence = Some(FirstPresent::new(account));
+    pub(crate) fn follow_presence(&mut self) {
+        self.follow_presence = true;
     }
 
     fn capacity(plan: &Plan, parameter: f64) -> usize {
@@ -505,10 +502,11 @@ impl<'a> Step<'a> {
     }
     fn publish(&mut self, control: &Control, account: &QueryAccounting) -> Result<(), Interrupted> {
         control.check()?;
-        let heaps = std::mem::replace(
-            &mut self.heaps,
-            AccountedVec::new(account, MemoryKind::Workspace),
-        );
+        let heaps = std::mem::replace(&mut self.heaps, StepGroups::new(account)).finish(
+            self.follow_presence,
+            control,
+            account,
+        )?;
         let snapshot = Strong::new_in(
             Snapshot {
                 heaps,
@@ -532,20 +530,8 @@ impl<'a> Step<'a> {
         loop {
             control.check()?;
             account.work(1);
-            let Some(heap) = snapshot.heaps.get(self.emit_group) else {
+            let Some((_, heap)) = snapshot.heaps.get(self.emit_group) else {
                 return Ok(None);
-            };
-            // Reached groups come first; the visit count, and so the work, stays one per heap.
-            let heap = match &self.presence {
-                Some(presence) => match presence.order().get(self.emit_group) {
-                    Some(&group) => &snapshot.heaps[group],
-                    None => {
-                        self.emit_group += 1;
-                        self.emit_position = 0;
-                        continue;
-                    }
-                },
-                None => heap,
             };
             let Some(&input) = heap.indices.get(self.emit_position) else {
                 self.emit_group += 1;
@@ -556,7 +542,8 @@ impl<'a> Step<'a> {
             return Ok(Some(input));
         }
     }
-    pub(crate) fn advance(
+    #[cfg(test)]
+    fn advance(
         &mut self,
         control: &Control,
         account: &QueryAccounting,
@@ -580,15 +567,6 @@ impl<'a> Step<'a> {
                     self.publish(control, account)?;
                     return Ok(Action::Continue);
                 }
-                if self.heaps.is_empty() {
-                    for _ in 0..self.plan.groups {
-                        control.check()?;
-                        account.work(1);
-                        self.heaps.push(Heap {
-                            indices: AccountedVec::new(account, MemoryKind::Workspace),
-                        });
-                    }
-                }
                 if self.input == count {
                     self.group = 0;
                     self.stage = Stage::Sort;
@@ -603,15 +581,18 @@ impl<'a> Step<'a> {
                     return Ok(self.request(candidate));
                 }
                 self.waiting = false;
-                let group = self.plan.bindings[candidate].group;
                 let pending_samples = self.pending_samples.take();
-                if let Some(presence) = &mut self.presence
-                    && !matches!(self.pending, Pending::Empty)
-                {
-                    presence.reach(group);
+                let pending = std::mem::replace(&mut self.pending, Pending::Empty);
+                if matches!(pending, Pending::Empty) {
+                    self.input += 1;
+                    return Ok(Action::Continue);
                 }
-                match std::mem::replace(&mut self.pending, Pending::Empty) {
-                    Pending::Empty => self.input += 1,
+                let group = self
+                    .heaps
+                    .reach(self.plan.bindings[candidate].group, || Heap {
+                        indices: AccountedVec::new(account, MemoryKind::Workspace),
+                    });
+                match pending {
                     Pending::Histogram if !self.native() => {
                         self.ignored = true;
                         self.input += 1;
@@ -1377,7 +1358,7 @@ mod preparation_tests {
                                 .unwrap();
                                 let after = account.snapshot();
                                 assert_eq!(fixture::identities(&plan.inputs), expected);
-                                assert_eq!(plan.groups, if unique { count } else { 1 });
+                                assert_eq!(plan.hashes.len(), if unique { count } else { 1 });
                                 assert_eq!(
                                     plan.bindings
                                         .iter()
@@ -1428,7 +1409,7 @@ mod preparation_tests {
                 plan.prepare_current_rows(rows, &expression, expression.root, &control, &account)
                     .unwrap();
                 assert_eq!(fixture::identities(&plan.inputs), expected);
-                assert_eq!(plan.groups, groups.len());
+                assert_eq!(plan.hashes.len(), groups.len());
                 assert_eq!(
                     plan.bindings
                         .iter()
@@ -1502,7 +1483,11 @@ mod preparation_tests {
                         result,
                         Err(EvaluationError::Interrupted(Interrupted::Cancelled))
                     );
-                    assert!(plan.inputs.is_empty() && plan.bindings.is_empty() && plan.groups == 0);
+                    assert!(
+                        plan.inputs.is_empty()
+                            && plan.bindings.is_empty()
+                            && plan.hashes.is_empty()
+                    );
                     assert_eq!(
                         account.snapshot().memory[MemoryKind::Workspace as usize].current,
                         inputless
@@ -1516,7 +1501,7 @@ mod preparation_tests {
                     result.unwrap();
                     assert_eq!(plan.inputs.len(), 8);
                     assert_eq!(plan.bindings.len(), 8);
-                    assert_eq!(plan.groups, 1);
+                    assert_eq!(plan.hashes.len(), 1);
                     assert!(account.snapshot().work - before.work >= 8 * hash_work);
                     let validated = parameters.validate(TokenKind::TOPK, &control, &account);
                     if parameter == 0.0 {
@@ -1571,7 +1556,7 @@ mod preparation_tests {
                     assert!(plan.inputs.is_empty() && plan.bindings.is_empty());
                 } else {
                     result.unwrap();
-                    assert_eq!(plan.groups, count);
+                    assert_eq!(plan.hashes.len(), count);
                     assert_eq!(plan.inputs.len(), count);
                     assert_eq!(plan.bindings.len(), count);
                 }

@@ -1105,9 +1105,15 @@ fn a_group_first_productive_later_still_precedes_a_first_step_group() {
     }
     let engine = Engine::default();
     let control = Control::default();
-    for delayed in [false, true] {
+    for (delayed, inner) in [false, true].into_iter().flat_map(|delayed| {
+        ["min by(group)(m)", "quantile by(group)(0.5, m)"].map(|q| (delayed, q))
+    }) {
         let query = engine
-            .compile(b"min(min by(group)(m))", options(delayed), &control)
+            .compile(
+                format!("min({inner})").as_bytes(),
+                options(delayed),
+                &control,
+            )
             .unwrap();
         let (result, _) = query
             .collect(
@@ -1127,7 +1133,8 @@ fn a_group_first_productive_later_still_precedes_a_first_step_group() {
                 .iter()
                 .map(float_bits)
                 .collect::<Vec<_>>(),
-            vec![0, 0]
+            vec![0, 0],
+            "{inner}"
         );
     }
     provider.assert_closed();

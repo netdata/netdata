@@ -1136,6 +1136,10 @@ fn the_work_of_a_query_does_not_grow_with_the_square_of_the_steps() {
         "count_values('v', m) and count_values('v', m)",
         "m * on () group_right () count_values('v', m)",
         "topk(2, count_values('v', m))",
+        "topk by (v) (2, count_values('v', m))",
+        "limitk by (v) (1, count_values('v', m))",
+        "quantile(0.5, count_values('v', m))",
+        "quantile by (v) (0.5, count_values('v', m))",
         "quantile_over_time(time(), m[2s])",
         "histogram_quantile(time(), m) or m",
     ] {
@@ -1144,8 +1148,10 @@ fn the_work_of_a_query_does_not_grow_with_the_square_of_the_steps() {
             let work = [100, 800].map(|steps| {
                 let engine = Engine::default();
                 let control = Control::default();
+                let mut settings = options(delayed);
+                settings.parser.experimental_functions = true;
                 let query = engine
-                    .compile(expression.as_bytes(), options(delayed), &control)
+                    .compile(expression.as_bytes(), settings, &control)
                     .unwrap();
                 let request = QueryRequest::Range {
                     start_ms: 1_000,

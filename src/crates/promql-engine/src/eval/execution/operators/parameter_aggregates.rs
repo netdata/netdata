@@ -376,6 +376,8 @@ impl State {
         self.first.settle(&key, control)?;
         let options = self.clock.options(run, time);
         let parameter = self.parameter.unwrap_or(0.0);
+        let present = input.map_or(&[][..], |input| &input.samples);
+        let ordinal = |index: usize| present[index].ordinal;
         let output = self.output.as_mut().expect("rule output");
         output.samples.clear();
         match &mut self.kind {
@@ -384,19 +386,10 @@ impl State {
                     plan, options, parameter, account,
                 );
                 if self.clock.one_step() {
-                    step.follow_presence(account);
+                    step.follow_presence();
                 }
                 loop {
-                    let action = if let Some(vector) = input {
-                        step.advance_in_order(
-                            vector.samples.len(),
-                            |index| vector.samples[index].ordinal,
-                            control,
-                            account,
-                        )?
-                    } else {
-                        step.advance(control, account)?
-                    };
+                    let action = step.advance_in_order(present.len(), ordinal, control, account)?;
                     match action {
                         crate::functions::aggregate::topk::Action::Continue => {}
                         crate::functions::aggregate::topk::Action::Child { ordinal } => {
@@ -448,18 +441,10 @@ impl State {
                     account,
                 );
                 if self.clock.one_step() {
-                    step.follow_presence(account);
+                    step.follow_presence();
                 }
                 loop {
-                    let action = match input {
-                        Some(vector) if self.clock.one_step() => step.advance_in_order(
-                            vector.samples.len(),
-                            |index| vector.samples[index].ordinal,
-                            control,
-                            account,
-                        )?,
-                        _ => step.advance(control, account)?,
-                    };
+                    let action = step.advance_in_order(present.len(), ordinal, control, account)?;
                     match action {
                         crate::functions::aggregate::quantile_aggregate::Action::Continue => {}
                         crate::functions::aggregate::quantile_aggregate::Action::Child {

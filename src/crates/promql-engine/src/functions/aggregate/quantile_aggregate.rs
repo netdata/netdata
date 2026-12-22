@@ -4,7 +4,7 @@ use crate::{
     base::accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     base::shared::Strong,
     frontend::ast::{Expr, NodeId, ParsedExpression},
-    functions::aggregate::FirstPresent,
+    functions::aggregate::StepGroups,
     model::annotations::AnnotationKind,
     model::result::OwnedValue,
     model::sample_labels::SampleLabels,
@@ -148,7 +148,8 @@ struct Group {
     drop_name: bool,
 }
 struct Snapshot {
-    groups: AccountedVec<Group>,
+    /// Each with its ordinal.
+    groups: AccountedVec<(usize, Group)>,
     ignored: bool,
 }
 #[derive(Clone, Copy)]
@@ -181,7 +182,7 @@ pub(crate) struct Step<'a> {
     descriptors: &'a [GroupDescriptor],
     options: EvaluationOptions,
     stage: Stage,
-    groups: AccountedVec<Group>,
+    groups: StepGroups<Group>,
     snapshot: Option<Strong<Snapshot>>,
     parameter: f64,
     input: usize,
@@ -198,7 +199,7 @@ pub(crate) struct Step<'a> {
     reply: Option<bool>,
     weight: f64,
     ignored: bool,
-    presence: Option<FirstPresent>,
+    follow_presence: bool,
 }
 impl<'a> Step<'a> {
     pub(crate) fn new_current(
@@ -214,7 +215,7 @@ impl<'a> Step<'a> {
             descriptors,
             options,
             stage: Stage::Scan,
-            groups: AccountedVec::new(account, MemoryKind::Workspace),
+            groups: StepGroups::new(account),
             snapshot: None,
             parameter,
             input: 0,
@@ -230,22 +231,13 @@ impl<'a> Step<'a> {
             reply: None,
             weight: 0.0,
             ignored: false,
-            presence: None,
+            follow_presence: false,
         }
     }
 
     /// Publish groups in the order present inputs reach them, as a one-step evaluation must.
-    pub(crate) fn follow_presence(&mut self, account: &QueryAccounting) {
-        self.presence = Some(FirstPresent::new(account));
-    }
-
-    /// The group the Emit stage visits at position `self.group`. Reached groups come first; the
-    /// positions after them stand for the unreached groups, which hold no input.
-    fn emitted_group(&self) -> Option<usize> {
-        match &self.presence {
-            Some(presence) => presence.order().get(self.group).copied(),
-            None => Some(self.group),
-        }
+    pub(crate) fn follow_presence(&mut self) {
+        self.follow_presence = true;
     }
 
     fn request(&mut self, input: usize) -> Action<'a> {
@@ -287,10 +279,11 @@ impl<'a> Step<'a> {
     }
     fn publish(&mut self, control: &Control, account: &QueryAccounting) -> Result<(), Interrupted> {
         control.check()?;
-        let groups = std::mem::replace(
-            &mut self.groups,
-            AccountedVec::new(account, MemoryKind::Workspace),
-        );
+        let groups = std::mem::replace(&mut self.groups, StepGroups::new(account)).finish(
+            self.follow_presence,
+            control,
+            account,
+        )?;
         let snapshot = Strong::new_in(
             Snapshot {
                 groups,
@@ -304,11 +297,11 @@ impl<'a> Step<'a> {
         Ok(())
     }
     fn emit(&mut self, value: f64, account: &QueryAccounting) -> Action<'a> {
-        let ordinal = self.emitted_group().expect("emitted quantile group");
+        let snapshot = self.snapshot.as_ref().expect("quantile snapshot");
+        let (ordinal, ref group) = snapshot.groups[self.group];
+        let step_flag = group.drop_name;
         self.group += 1;
         let descriptor = &self.descriptors[ordinal];
-        let step_flag =
-            self.snapshot.as_ref().expect("quantile snapshot").groups[ordinal].drop_name;
         Action::Sample(EvaluatedSample {
             ordinal,
             labels: SampleLabels::Borrowed(&descriptor.labels),
@@ -319,7 +312,8 @@ impl<'a> Step<'a> {
             drop_name: step_flag,
         })
     }
-    pub(crate) fn advance(
+    #[cfg(test)]
+    fn advance(
         &mut self,
         control: &Control,
         account: &QueryAccounting,
@@ -340,16 +334,6 @@ impl<'a> Step<'a> {
         account.work(1);
         match self.stage {
             Stage::Scan => {
-                if self.groups.is_empty() {
-                    for _ in self.descriptors {
-                        control.check()?;
-                        account.work(1);
-                        self.groups.push(Group {
-                            indices: AccountedVec::new(account, MemoryKind::Workspace),
-                            drop_name: false,
-                        });
-                    }
-                }
                 if self.input == count {
                     self.stage = Stage::Sort;
                     return Ok(Action::Continue);
@@ -363,15 +347,15 @@ impl<'a> Step<'a> {
                     return Ok(self.request(candidate));
                 }
                 self.waiting = false;
-                let binding = self.plan.bindings[candidate];
-                let group = &mut self.groups[binding];
                 let _pending_samples = self.pending_samples.take();
                 match std::mem::replace(&mut self.pending, Pending::Empty) {
                     Pending::Empty => (),
                     value => {
-                        if let Some(presence) = &mut self.presence {
-                            presence.reach(binding);
-                        }
+                        let place = self.groups.reach(self.plan.bindings[candidate], || Group {
+                            indices: AccountedVec::new(account, MemoryKind::Workspace),
+                            drop_name: false,
+                        });
+                        let group = &mut self.groups[place];
                         let flag = self.pending_drop_name;
                         if group.indices.is_empty() {
                             group.drop_name = flag;
@@ -458,13 +442,8 @@ impl<'a> Step<'a> {
             }
             Stage::Emit => {
                 let snapshot = self.snapshot.as_ref().expect("quantile snapshot");
-                if self.group >= snapshot.groups.len() {
+                let Some((_, group)) = snapshot.groups.get(self.group) else {
                     self.stage = Stage::Done;
-                    return Ok(Action::Continue);
-                }
-                let Some(group) = self.emitted_group().map(|group| &snapshot.groups[group]) else {
-                    // One visit per group keeps the work of the scan in group order.
-                    self.group += 1;
                     return Ok(Action::Continue);
                 };
                 if group.indices.is_empty() {
@@ -888,7 +867,7 @@ mod tests {
         );
         let mut indices = AccountedVec::new(account, MemoryKind::Workspace);
         indices.push(0);
-        step.groups.push(Group { indices, drop_name });
+        step.groups.reach(0, || Group { indices, drop_name });
         step.publish(&Control::default(), account).unwrap();
         step
     }
