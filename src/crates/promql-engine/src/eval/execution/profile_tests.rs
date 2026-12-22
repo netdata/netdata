@@ -10,6 +10,11 @@ use crate::testing::{
 };
 
 const INSTANT: QueryRequest = QueryRequest::Instant { time_ms: 10_000 };
+const ONE_STEP: QueryRequest = QueryRequest::Range {
+    start_ms: 10_000,
+    end_ms: 10_000,
+    step_ms: 1000,
+};
 const BETWEEN: QueryRequest = QueryRequest::Instant { time_ms: 9500 };
 const RANGE: QueryRequest = range(1000);
 const WIDE_RANGE: QueryRequest = range(2000);
@@ -820,6 +825,13 @@ fn the_error_of_the_operand_that_runs_first_is_the_answer() {
             &[
                 "error: anchored modifier can only be used with: changes, delta, increase, rate, resets - not with last_over_time",
             ],
+            None,
+        ),
+        (
+            "info(m * on(__type__, a) m) + on() topk(scalar(m), n)",
+            ONE_STEP,
+            false,
+            &["error: vector cannot contain metrics with the same labelset"],
             None,
         ),
         (

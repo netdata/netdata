@@ -331,6 +331,11 @@ impl<C: VectorCursor> Range<C> {
         Ok(())
     }
 
+    /// `finish` then returns this error or one that precedes it.
+    pub(crate) fn join_failed(&self) -> bool {
+        self.join_error.is_some()
+    }
+
     /// Candidate type errors precede all joins. Only a selected candidate contributes
     /// its float prefix to Go's series-major count on a failure.
     pub(crate) fn finish(

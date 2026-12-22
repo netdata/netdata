@@ -35,6 +35,10 @@ impl<C: VectorCursor> State<C> {
         }
     }
 
+    pub(super) fn keeps_failure(&self) -> bool {
+        self.range.as_ref().is_some_and(|range| range.join_failed())
+    }
+
     pub(super) fn finish(&mut self, run: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
         if let Some(mut range) = self.range.take() {
             let row = Row::new(run.control, run.account);

@@ -1456,6 +1456,7 @@ where
             }
             RuntimeState::ComputedWindow(state) => state.duplicate,
             RuntimeState::Binary(state) => state.keeps_failure(),
+            RuntimeState::Info(state) => state.keeps_failure(),
             RuntimeState::Histogram(state) => state.duplicate,
             RuntimeState::Map(state) => {
                 state.duplicate
