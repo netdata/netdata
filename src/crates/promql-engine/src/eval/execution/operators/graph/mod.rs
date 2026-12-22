@@ -2140,13 +2140,21 @@ impl MapState {
 
 struct AbsenceState {
     labels: OwnedLabels,
+    drop_name: bool,
     output: Option<TickVector>,
     fixed_complete: bool,
     _sample: crate::base::statistics::OwnedSamples,
 }
 
 impl AbsenceState {
+    // Go marks the row of `absent_over_time` like any range function's, but not that of `absent`.
+    fn drops_name(query: &CompiledQuery, call: NodeId) -> bool {
+        matches!(&query.expression.arena[call].expression,
+            Expr::Call { function: Some(function), .. } if function.name == "absent_over_time")
+    }
+
     fn new(
+        call: NodeId,
         argument: NodeId,
         compiled: &CompiledQuery,
         control: &Control,
@@ -2156,6 +2164,7 @@ impl AbsenceState {
             crate::functions::absence::labels(&compiled.expression, argument, account, control)?;
         Ok(Self {
             labels,
+            drop_name: Self::drops_name(compiled, call),
             output: Some(TickVector::with_capacity(0, 1, account)),
             fixed_complete: false,
             _sample: crate::base::statistics::OwnedSamples::new(account, 1),
@@ -2167,7 +2176,6 @@ impl AbsenceState {
         input: &TickVector,
         time: i64,
         fixed: bool,
-        drop_name: bool,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
@@ -2180,7 +2188,7 @@ impl AbsenceState {
                 // Duplicate matchers may have removed a provisional label before this point.
                 crate::model::label_encoding::finalized(&self.labels, control, account)?;
                 let mut sample = TickSample::synthetic_float(0, 1.0, time);
-                sample.drop_name = drop_name;
+                sample.drop_name = self.drop_name;
                 output.samples.push(sample);
             }
             self.fixed_complete = fixed;
@@ -2796,12 +2804,7 @@ impl<'q> Graph<'q> {
                 }
                 Operation::Map(MapOperator::HistogramCall(_)) => Drop,
                 Operation::Map(_) | Operation::Info => child,
-                Operation::Absence(_)
-                    if matches!(&query.expression.arena[node.ast].expression,
-                        Expr::Call { function: Some(function), .. } if function.name == "absent_over_time") =>
-                {
-                    Drop
-                }
+                Operation::Absence(_) if AbsenceState::drops_name(query, node.ast) => Drop,
                 Operation::Selector(_)
                 | Operation::Absence(_)
                 | Operation::Scalar(_)
@@ -4498,7 +4501,6 @@ impl<'q> Graph<'q> {
                     inputs[owner].output(),
                     time,
                     nodes[index].fixed,
-                    nodes[index].name_policy == NamePolicy::Drop,
                     run.control,
                     run.account,
                 )?;

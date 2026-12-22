@@ -108,6 +108,13 @@ STANDARD = [
     ("rows-of-a-subquery-that-keep-their-type",
      'sum(last_over_time((label_replace(m, "__type__", "gauge", "", "") or n)[2s:1s]))', ONE_AFTER_THE_OTHER,
      INSTANT | {"lookback_ms": 500}),
+    ("type-written-above-absent-over-time-in-a-subquery",
+     'last_over_time((label_replace(absent_over_time(m[1s]), "__type__", "gauge", "", ""))[1s:])', [], INSTANT),
+    ("type-written-above-absent-in-a-subquery",
+     'last_over_time((label_replace(absent(m), "__type__", "gauge", "", ""))[1s:])', [], INSTANT),
+    ("type-written-above-a-window-that-a-product-stripped",
+     'last_over_time((label_join(last_over_time((last_over_time(m[2s]) * 1)[1s:]), "__type__", "", "a"))[1s:])',
+     ONE_AFTER_THE_OTHER, INSTANT),
 ]
 # The same for the profile upstream-tests.
 UPSTREAM = [

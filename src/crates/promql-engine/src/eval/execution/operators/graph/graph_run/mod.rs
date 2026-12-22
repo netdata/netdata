@@ -946,7 +946,7 @@ where
                             account,
                         )?),
                         Operation::Absence(argument) => RuntimeState::Absence(AbsenceState::new(
-                            *argument, compiled, control, account,
+                            node.ast, *argument, compiled, control, account,
                         )?),
                         Operation::Scalar(plan) => RuntimeState::Scalar(plan.clone()),
                         Operation::ToScalar | Operation::ToVector => {

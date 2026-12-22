@@ -551,12 +551,11 @@ impl Plan {
         }
     }
 
-    /// Whether this leaf's rows carry a name removal: its function drops the name, or it still
-    /// publishes every label (a nested leaf under delayed removal) and a fused map drops it.
+    /// Whether this leaf's rows carry a name removal: its function or a fused map drops the name.
+    /// This holds for a leaf that already removed the labels too: a label call can write a type or
+    /// a unit again, and a range function above it removes them by the mark.
     fn marks_name_drop(&self) -> bool {
-        self.operator.labels() != LabelProjection::All
-            || (self.projection == LabelProjection::All
-                && map_labels(&self.maps, LabelProjection::All, false) != LabelProjection::All)
+        map_labels(&self.maps, self.operator.labels(), false) != LabelProjection::All
     }
 
     fn graph_window_maps(&self, delayed: bool) -> bool {
