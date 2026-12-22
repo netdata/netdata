@@ -836,6 +836,69 @@ pub(super) struct SmoothSpec {
     pub(super) moving: Option<(MovingScan, crate::eval::series::MatrixInterval)>,
 }
 
+impl SmoothSpec {
+    /// A smoothed instant selector over `schedule`, or `None` where a bound does not fit the clock.
+    /// `moving` tells whether several steps share one read of each series.
+    pub(super) fn new(
+        schedule: crate::eval::series::selector::SelectorSchedule,
+        offset_ms: i64,
+        lookback_ns: i64,
+        moving: bool,
+        statistics_only: bool,
+    ) -> Option<Self> {
+        let lookback = schedule.lookback_ms;
+        lookback_ns.checked_mul(2)?;
+        let lower_ms = schedule.start_ms.checked_sub(lookback)?;
+        let last = schedule.end_ms.checked_add(lookback)?;
+        let moving = if moving {
+            let width = lookback.checked_mul(2)?;
+            let span = schedule.end_ms - schedule.start_ms;
+            last.checked_add(schedule.step_ms)?;
+            span.checked_add(width)?;
+            let first = schedule.start_ms + lookback;
+            Some((
+                MovingScan {
+                    ticks: TimeBounds {
+                        start_ms: first,
+                        end_ms: last,
+                    },
+                    schedule: WindowSchedule {
+                        step_ms: schedule.step_ms,
+                        width,
+                        range_ns: lookback_ns,
+                        max_windows: usize::try_from((width.max(1) - 1) / schedule.step_ms + 1)
+                            .ok()?,
+                    },
+                    statistics_only,
+                },
+                crate::eval::series::MatrixInterval {
+                    lower_ms,
+                    end_ms: first,
+                    seek_ms: lower_ms.checked_sub(span)?,
+                },
+            ))
+        } else {
+            None
+        };
+        Some(Self {
+            schedule,
+            offset_ms,
+            lookback_ns,
+            moving,
+        })
+    }
+
+    /// Makes `plan` read the leaf's windows instead of plain lookups.
+    pub(super) fn bind(&self, plan: &mut Plan) {
+        plan.operator = Operator::Window(WindowOperator::SmoothedSelector);
+        if let Some((scan, _)) = self.moving {
+            plan.schedule = scan.schedule;
+            plan.first = scan.ticks.start_ms;
+            plan.last = scan.ticks.end_ms;
+        }
+    }
+}
+
 impl WindowSpec {
     fn member_operator(&self) -> WindowOperator {
         match self.plan.operator {
@@ -968,6 +1031,15 @@ impl Operation {
             Self::Window(spec) if !spec.computed => Some(&spec.plan),
             Self::Stored(spec) => Some(&spec.plan),
             _ => None,
+        }
+    }
+
+    /// Whether the leaf's series can enter the parent's groups without a complete vector first.
+    fn has_members(&self) -> bool {
+        match self {
+            Self::Selector(_) => true,
+            Self::Window(spec) => !spec.computed && spec.smooth.is_none(),
+            _ => false,
         }
     }
 }
@@ -2870,7 +2942,6 @@ impl<'q> Graph<'q> {
                     return Ok(None);
                 }
                 if clock_values && root.absence().is_some()
-                    || smoothed && !matches!(root, SeriesRoot::Values)
                     || (!fixed && selector.modifiers.start_or_end.is_some())
                 {
                     return Ok(None);
@@ -2919,7 +2990,6 @@ impl<'q> Graph<'q> {
                 let lookback_ns = prepared.lookback_ns(query.options.lookback_ms);
                 if start_ms.checked_sub(lookback_ms).is_none()
                     || selector.smoothed && end_ms.checked_add(lookback_ms).is_none()
-                    || smoothed && lookback_ns.checked_mul(2).is_none()
                 {
                     return Ok(None);
                 }
@@ -2929,52 +2999,18 @@ impl<'q> Graph<'q> {
                     step_ms: lookup.interval_ms,
                     lookback_ms,
                 };
-                let moving_smooth = if smoothed
-                    && !fixed
-                    && (scope.is_some() || prepared.header.step_ms != 0)
-                {
-                    let lookback = schedule.lookback_ms;
-                    let width = lookback.checked_mul(2);
-                    let lower_ms = width.and_then(|width| schedule.start_ms.checked_sub(width / 2));
-                    let first = width.and_then(|width| schedule.start_ms.checked_add(width / 2));
-                    let last = width.and_then(|width| schedule.end_ms.checked_add(width / 2));
-                    let (Some(width), Some(lower_ms), Some(first), Some(last)) =
-                        (width, lower_ms, first, last)
-                    else {
+                let smooth = if smoothed {
+                    let moving = !fixed && (scope.is_some() || prepared.header.step_ms != 0);
+                    let Some(smooth) = SmoothSpec::new(
+                        schedule,
+                        offset_ms,
+                        lookback_ns,
+                        moving,
+                        selector.skip_histogram_buckets,
+                    ) else {
                         return Ok(None);
                     };
-                    if last.checked_add(schedule.step_ms).is_none()
-                        || (grid.end_ms - grid.start_ms).checked_add(width).is_none()
-                    {
-                        return Ok(None);
-                    }
-                    let Some(seek_ms) = lower_ms.checked_sub(grid.end_ms - grid.start_ms) else {
-                        return Ok(None);
-                    };
-                    let interval = crate::eval::series::MatrixInterval {
-                        lower_ms,
-                        end_ms: first,
-                        seek_ms,
-                    };
-                    let scan = MovingScan {
-                        ticks: TimeBounds {
-                            start_ms: first,
-                            end_ms: last,
-                        },
-                        schedule: WindowSchedule {
-                            step_ms: schedule.step_ms,
-                            width,
-                            range_ns: lookback_ns,
-                            max_windows: usize::try_from((width.max(1) - 1) / schedule.step_ms + 1)
-                                .ok()
-                                .unwrap_or(0),
-                        },
-                        statistics_only: selector.skip_histogram_buckets,
-                    };
-                    if scan.schedule.max_windows == 0 {
-                        return Ok(None);
-                    }
-                    Some((scan, interval))
+                    Some(smooth)
                 } else {
                     None
                 };
@@ -3006,11 +3042,7 @@ impl<'q> Graph<'q> {
                     argument: node,
                     root,
                     fold: node,
-                    operator: if smoothed {
-                        Operator::Window(WindowOperator::SmoothedSelector)
-                    } else {
-                        Operator::Raw
-                    },
+                    operator: Operator::Raw,
                     matrix_call: MatrixCall::Window,
                     statistics_only: selector.skip_histogram_buckets,
                     projection: LabelProjection::All,
@@ -3025,16 +3057,15 @@ impl<'q> Graph<'q> {
                     map_grid: grid,
                     schedule: WindowSchedule {
                         step_ms: schedule.step_ms,
-                        width: moving_smooth
-                            .map_or(schedule.lookback_ms, |(scan, _)| scan.schedule.width),
+                        width: schedule.lookback_ms,
                         range_ns: lookback_ns,
-                        max_windows: moving_smooth.map_or(0, |(scan, _)| scan.schedule.max_windows),
+                        max_windows: 0,
                     },
-                    first: moving_smooth.map_or(schedule.start_ms, |(scan, _)| scan.ticks.start_ms),
-                    last: moving_smooth.map_or(schedule.end_ms, |(scan, _)| scan.ticks.end_ms),
+                    first: schedule.start_ms,
+                    last: schedule.end_ms,
                 };
-                if let Some((scan, _)) = moving_smooth {
-                    plan.schedule = scan.schedule;
+                if let Some(smooth) = &smooth {
+                    smooth.bind(&mut plan);
                 }
                 let request_last = grid.end_ms - (grid.end_ms - grid.start_ms) % grid.interval_ms;
                 let direct = (!smoothed).then_some(DirectSpec {
@@ -3045,12 +3076,6 @@ impl<'q> Graph<'q> {
                     } else {
                         DirectKind::Values
                     },
-                });
-                let smooth = smoothed.then_some(SmoothSpec {
-                    schedule,
-                    offset_ms,
-                    lookback_ns,
-                    moving: moving_smooth,
                 });
                 // A distribution creates its own roster. Bind later labels to those output rows.
                 let selection_roster = !graph_maps
@@ -3134,6 +3159,47 @@ impl<'q> Graph<'q> {
             debug_assert_eq!(child, arena.unparenthesized(map_child, control, account)?);
             node = child;
         }
+    }
+
+    /// The graph of a smoothed selector below the operators that `Graph::raw` puts above a leaf.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn smoothed(
+        mut plan: Plan,
+        smooth: SmoothSpec,
+        maps: AccountedVec<(NodeId, MapOperator)>,
+        grid: Grid,
+        query: &'q CompiledQuery,
+        prepared: &Prepared<'_>,
+        control: &Control,
+        root_ast: NodeId,
+        account: &'q QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        smooth.bind(&mut plan);
+        let mut graph = Self::raw(
+            plan,
+            maps,
+            grid,
+            query.options.delayed_name_removal,
+            query,
+            prepared,
+            control,
+            root_ast,
+            account,
+            GraphInput::Storage,
+        )?;
+        graph.root_plan.first = grid.start_ms;
+        graph.root_plan.last = grid.last_or_end();
+        graph.root_plan.schedule = WindowSchedule {
+            step_ms: grid.interval_ms,
+            width: smooth.schedule.lookback_ms,
+            range_ns: 0,
+            max_windows: 0,
+        };
+        let Operation::Window(spec) = &mut graph.nodes[0].operation else {
+            unreachable!("smoothed selector leaf")
+        };
+        spec.smooth = Some(smooth);
+        Ok(graph)
     }
 
     fn argument_graphs(

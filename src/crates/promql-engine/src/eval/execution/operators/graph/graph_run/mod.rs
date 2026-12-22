@@ -629,16 +629,7 @@ where
                         descriptor_nodes.push(None);
                         membership_nodes.push(None);
                     }
-                    Operation::Rule
-                        if nodes[nodes[index].children[0]]
-                            .operation
-                            .storage_input()
-                            .is_some()
-                            && matches!(
-                                nodes[nodes[index].children[0]].operation,
-                                Operation::Selector(_) | Operation::Window(_)
-                            ) =>
-                    {
+                    Operation::Rule if nodes[nodes[index].children[0]].operation.has_members() => {
                         let input = nodes[index].children[0];
                         let membership = match &nodes[input].operation {
                             Operation::Selector(_) => {
@@ -662,11 +653,7 @@ where
                     }
                     Operation::Aggregate => {
                         let input = nodes[index].children[0];
-                        let direct = nodes[input].operation.storage_input().is_some()
-                            && matches!(
-                                nodes[input].operation,
-                                Operation::Selector(_) | Operation::Window(_)
-                            );
+                        let direct = nodes[input].operation.has_members();
                         let (mut descriptors, membership) = if direct {
                             match &nodes[input].operation {
                                 Operation::Selector(spec)

@@ -518,3 +518,24 @@ def anchored_statistics_cases():
         'histogram_count(changes({__name__=~"h|m"}[2s] anchored))',
         'last_over_time(histogram_count(resets(h[2s] anchored))[2s:500ms])',
     ))
+
+
+def smoothed_selector_cases():
+    """Smoothed and anchored instant selectors below every kind of parent."""
+    return _extended_cases('smoothed-selector', (
+        'm smoothed', 'm anchored', 'm smoothed offset 300ms', 'm smoothed @ 9.1', 'e smoothed', 'h smoothed',
+        'sum(m smoothed)', 'sum by(job)(m smoothed)', 'avg by(job)(m smoothed offset 300ms)', 'sum(m smoothed @ 9.1)',
+        'sum(m anchored)', 'topk(1, m smoothed)', 'topk by(job)(1, m anchored)', 'bottomk(2, m smoothed)',
+        'quantile by(job)(0.5, m smoothed)', 'count_values("v", m smoothed)', 'limitk(2, m smoothed)',
+        'stddev(e smoothed)', 'count(e smoothed)', 'sum(h smoothed)', 'sum(histogram_count(h smoothed))',
+        'histogram_quantile(0.5, b smoothed)', 'histogram_quantiles(b smoothed, "q", 0.5, 0.9)',
+        'histogram_count(h smoothed)', 'absent(m smoothed)', 'absent(e{id="1"} smoothed)', 'absent(x smoothed)',
+        'scalar(m{id="1"} smoothed)', 'sort(m smoothed)', 'sort_desc(m smoothed)', 'sort_by_label(m smoothed, "id")',
+        'sort(sum by(job)(m smoothed))', 'abs(m smoothed)', '-(m smoothed)', 'timestamp(m smoothed)',
+        'day_of_week(m smoothed)', 'clamp_max(m smoothed, time())', 'round(m smoothed) > 2',
+        'label_replace(m smoothed, "a", "$1", "id", "(.*)")', 'label_join(sort(m smoothed), "__name__", "-", "id")',
+        'm smoothed + n smoothed', 'sum by(job)(m smoothed) / sum by(job)(n smoothed)', 'm smoothed + sum(m anchored)',
+        'm smoothed or n anchored', 'max_over_time((m smoothed)[2s:500ms])',
+        'sum(max_over_time((m smoothed)[2s:500ms]))',
+        'max_over_time(sum by(job)(m smoothed)[2s:500ms])', 'sum(sum by(job)(m smoothed))',
+    ))

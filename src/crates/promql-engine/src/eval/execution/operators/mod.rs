@@ -165,7 +165,7 @@ impl Operator {
             Self::Raw => return LabelProjection::All,
             Self::Single(window) => return window.labels(),
             Self::Window(WindowOperator::Select(kind)) => kind.preserves_name(),
-            Self::Window(WindowOperator::Last) => true,
+            Self::Window(WindowOperator::Last | WindowOperator::SmoothedSelector) => true,
             _ => false,
         };
         if preserves_name {
@@ -760,8 +760,6 @@ impl Plan {
                     && prepared.preprocessing.visited[node.0]
                     && selector.modifiers.start_or_end.is_some())
                 || (fixed && fixed_lookup.is_none())
-                || selector.anchored
-                || selector.smoothed
                 || graph_grid.interval_ms <= 0
                 || span.is_none()
                 || graph_grid.start_ms.checked_sub(lookback_ms).is_none()
@@ -775,6 +773,28 @@ impl Plan {
                 per_tick: false,
             });
             let last = graph_grid.last_or_end();
+            let smooth = if selector.smooths_values(source_clock) {
+                let (start_ms, end_ms) = fixed.map_or((graph_grid.start_ms, last), |raw| {
+                    (raw.lookup_ms, raw.lookup_ms)
+                });
+                Some(
+                    graph::SmoothSpec::new(
+                        crate::eval::series::selector::SelectorSchedule {
+                            start_ms,
+                            end_ms,
+                            step_ms: graph_grid.interval_ms,
+                            lookback_ms,
+                        },
+                        offset_ns / 1_000_000,
+                        prepared.lookback_ns(query.options.lookback_ms),
+                        fixed.is_none() && !instant,
+                        selector.skip_histogram_buckets,
+                    )
+                    .ok_or_else(unsupported)?,
+                )
+            } else {
+                None
+            };
             let plan = Self {
                 selector: node,
                 argument: node,
@@ -798,6 +818,11 @@ impl Plan {
                 first: graph_grid.start_ms,
                 last,
             };
+            if let Some(smooth) = smooth {
+                return Ok(Fragment::Ready(graph::Graph::smoothed(
+                    plan, smooth, graph_maps, map_grid, query, prepared, control, root_ast, account,
+                )?));
+            }
             return Ok(Fragment::Ready(graph::Graph::raw(
                 plan,
                 graph_maps,

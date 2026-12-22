@@ -278,3 +278,112 @@ fn a_call_that_reads_only_statistics_takes_an_anchored_range() {
         ),
     ]);
 }
+
+#[test]
+fn a_smoothed_instant_selector_stands_below_every_parent() {
+    // Between two samples, a smoothed value lies on the line that joins them.
+    check(&[
+        ("sum(m smoothed)", BETWEEN, true, &["{} 28.5@9.5s"], Some(0)),
+        ("sum(m anchored)", BETWEEN, true, &["{} 27@9.5s"], Some(2)),
+        (
+            "sum(m smoothed)",
+            RANGE,
+            true,
+            &["{} 24@8s 27@9s 30@10s"],
+            Some(0),
+        ),
+        (
+            "sum by(a)(m smoothed @ 9.5)",
+            RANGE,
+            true,
+            &[r#"{a="x"} 28.5@8s 28.5@9s 28.5@10s"#],
+            Some(0),
+        ),
+        (
+            "topk(1, m smoothed)",
+            BETWEEN,
+            true,
+            &[r#"m{__type__="gauge",a="x"} 19@9.5s"#],
+            Some(0),
+        ),
+        (
+            r#"count_values("v", m smoothed)"#,
+            BETWEEN,
+            true,
+            &[r#"{v="9.5"} 1@9.5s"#, r#"{v="19"} 1@9.5s"#],
+            Some(0),
+        ),
+        (
+            "quantile(0.5, m smoothed)",
+            BETWEEN,
+            false,
+            &["{} 14.25@9.5s"],
+            Some(0),
+        ),
+        ("absent(m smoothed)", BETWEEN, true, &["(empty)"], Some(0)),
+        (
+            "absent(nosuch smoothed)",
+            BETWEEN,
+            true,
+            &["{} 1@9.5s"],
+            Some(0),
+        ),
+        (
+            "sort(m smoothed)",
+            BETWEEN,
+            false,
+            &[
+                r#"m{__type__="counter",a="x"} 9.5@9.5s"#,
+                r#"m{__type__="gauge",a="x"} 19@9.5s"#,
+            ],
+            Some(0),
+        ),
+        (
+            "sort_desc(m smoothed)",
+            BETWEEN,
+            true,
+            &[
+                r#"m{__type__="gauge",a="x"} 19@9.5s"#,
+                r#"m{__type__="counter",a="x"} 9.5@9.5s"#,
+            ],
+            Some(0),
+        ),
+        (
+            "histogram_quantile(1, b smoothed)",
+            BETWEEN,
+            true,
+            &[
+                r#"{a="x"} 1@9.5s"#,
+                r#"PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) for metric name "b", from buckets 1 to 1, with a max diff of 9.5, over 1 samples from 1970-01-01T00:00:09Z to 1970-01-01T00:00:09Z (1:23)"#,
+            ],
+            Some(0),
+        ),
+        (
+            r#"label_replace(m smoothed, "c", "d", "", "")"#,
+            BETWEEN,
+            false,
+            &[
+                r#"m{__type__="counter",a="x",c="d"} 9.5@9.5s"#,
+                r#"m{__type__="gauge",a="x",c="d"} 19@9.5s"#,
+            ],
+            Some(0),
+        ),
+        (
+            "last_over_time((m smoothed)[1s:500ms])",
+            BETWEEN,
+            true,
+            &[
+                r#"m{__type__="counter",a="x"} 9.5@9.5s"#,
+                r#"m{__type__="gauge",a="x"} 19@9.5s"#,
+            ],
+            Some(4),
+        ),
+        (
+            "sum(last_over_time((m smoothed)[1s:500ms]))",
+            BETWEEN,
+            true,
+            &["{} 28.5@9.5s"],
+            Some(4),
+        ),
+    ]);
+}
