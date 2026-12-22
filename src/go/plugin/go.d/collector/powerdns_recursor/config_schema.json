@@ -243,7 +243,7 @@
       ]
     },
     "url": {
-      "ui:help": "The address in the `webservice.address` and `webservice.port` settings of PowerDNS Recursor (`webserver-address` and `webserver-port` in the old configuration format). Netdata adds `/api/v1/servers/localhost/statistics`, so leave out the path, unless a reverse proxy serves PowerDNS Recursor under one, for example `https://dns1.example.com/recursor`."
+      "ui:help": "The address in the `webservice.address` and `webservice.port` settings of PowerDNS Recursor (`webserver-address` and `webserver-port` in the old configuration format), or in `webservice.listen`, which replaces both if you set it (version 5.3 and later). Netdata adds `/api/v1/servers/localhost/statistics`, so leave out the path, unless a reverse proxy serves PowerDNS Recursor under one, for example `https://dns1.example.com/recursor`."
     },
     "timeout": {
       "ui:help": "Accepts decimals, for example `1.5`."

@@ -165,6 +165,16 @@ func TestCollector_Collect(t *testing.T) {
 	}
 }
 
+func TestCollector_URLWithPath(t *testing.T) {
+	data := readFile(t, "testdata/v5.4.9/statistics.json")
+	c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/recursor/api/v1/servers/localhost/statistics", r.RequestURI)
+		_, _ = w.Write(data)
+	})
+	c.URL += "/recursor/"
+	assert.NoError(t, c.Check(t.Context()))
+}
+
 func TestCollector_Errors(t *testing.T) {
 	const (
 		noStatistics = "the response has no PowerDNS Recursor statistics"
