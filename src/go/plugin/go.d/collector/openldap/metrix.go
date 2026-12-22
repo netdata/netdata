@@ -2,9 +2,13 @@
 
 package openldap
 
-import "github.com/netdata/netdata/go/plugins/pkg/metrix"
+import (
+	"math"
 
-// The same indices bind the LDAP entries to their fields in the monitor snapshot.
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+)
+
+// Positions of the fields in monitorFields and monitorValues.
 const (
 	fieldCurrentConnections = iota
 	fieldTotalConnections
@@ -13,38 +17,65 @@ const (
 	fieldReferralsSent
 	fieldReadWaiters
 	fieldWriteWaiters
-	fieldInitiated
-	fieldCompleted
-	fieldCompletedBind
-	fieldCompletedUnbind
-	fieldCompletedSearch
-	fieldCompletedAdd
-	fieldCompletedDelete
-	fieldCompletedModify
-	fieldCompletedCompare
+	fieldInitiatedOperations
+	fieldCompletedOperations
+	fieldCompletedBindOperations
+	fieldCompletedUnbindOperations
+	fieldCompletedSearchOperations
+	fieldCompletedAddOperations
+	fieldCompletedDeleteOperations
+	fieldCompletedModifyOperations
+	fieldCompletedCompareOperations
 )
 
 var monitorFields = [...]metrix.MeasureFieldSpec{
-	fieldCurrentConnections: {Name: "current_connections"},
-	fieldTotalConnections:   {Name: "total_connections"},
-	fieldBytesSent:          {Name: "bytes_sent"},
-	fieldEntriesSent:        {Name: "entries_sent"},
-	fieldReferralsSent:      {Name: "referrals_sent"},
-	fieldReadWaiters:        {Name: "read_waiters"},
-	fieldWriteWaiters:       {Name: "write_waiters"},
-	fieldInitiated:          {Name: "initiated_operations"},
-	fieldCompleted:          {Name: "completed_operations"},
-	fieldCompletedBind:      {Name: "completed_bind_operations"},
-	fieldCompletedUnbind:    {Name: "completed_unbind_operations"},
-	fieldCompletedSearch:    {Name: "completed_search_operations"},
-	fieldCompletedAdd:       {Name: "completed_add_operations"},
-	fieldCompletedDelete:    {Name: "completed_delete_operations"},
-	fieldCompletedModify:    {Name: "completed_modify_operations"},
-	fieldCompletedCompare:   {Name: "completed_compare_operations"},
+	fieldCurrentConnections:         {Name: "current_connections"},
+	fieldTotalConnections:           {Name: "total_connections"},
+	fieldBytesSent:                  {Name: "bytes_sent"},
+	fieldEntriesSent:                {Name: "entries_sent"},
+	fieldReferralsSent:              {Name: "referrals_sent"},
+	fieldReadWaiters:                {Name: "read_waiters"},
+	fieldWriteWaiters:               {Name: "write_waiters"},
+	fieldInitiatedOperations:        {Name: "initiated_operations"},
+	fieldCompletedOperations:        {Name: "completed_operations"},
+	fieldCompletedBindOperations:    {Name: "completed_bind_operations"},
+	fieldCompletedUnbindOperations:  {Name: "completed_unbind_operations"},
+	fieldCompletedSearchOperations:  {Name: "completed_search_operations"},
+	fieldCompletedAddOperations:     {Name: "completed_add_operations"},
+	fieldCompletedDeleteOperations:  {Name: "completed_delete_operations"},
+	fieldCompletedModifyOperations:  {Name: "completed_modify_operations"},
+	fieldCompletedCompareOperations: {Name: "completed_compare_operations"},
 }
 
-func newMonitorMetrics(store metrix.CollectorStore) metrix.SnapshotMeasureSetGauge {
-	// Only snapshot measure set gauges support unavailable fields. The charts apply
-	// the incremental algorithm to the raw totals.
-	return store.Write().SnapshotMeter("").MeasureSetGauge("monitor", metrix.WithMeasureSetFields(monitorFields[:]...))
+// newMonitorGauges declares the server totals as gauges too: counters cannot represent a missing total. The charts
+// apply the incremental algorithm.
+func newMonitorGauges(meter metrix.SnapshotMeter) metrix.SnapshotMeasureSetGauge {
+	return meter.MeasureSetGauge("monitor", metrix.WithMeasureSetFields(monitorFields[:]...))
+}
+
+// monitorValues are the values of one poll. NaN marks a missing one, which the charts show as a gap.
+type monitorValues [len(monitorFields)]metrix.SampleValue
+
+func newMonitorValues() *monitorValues {
+	var values monitorValues
+	for field := range values {
+		values[field] = math.NaN()
+	}
+	return &values
+}
+
+func (v *monitorValues) add(field int, value metrix.SampleValue) {
+	if math.IsNaN(v[field]) {
+		v[field] = 0
+	}
+	v[field] += value
+}
+
+func (v *monitorValues) empty() bool {
+	for _, value := range v {
+		if !math.IsNaN(value) {
+			return false
+		}
+	}
+	return true
 }

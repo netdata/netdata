@@ -3,6 +3,8 @@
 package openldap
 
 import (
+	"errors"
+
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
 )
@@ -16,4 +18,14 @@ type Config struct {
 	Username           string           `yaml:"username"                      json:"username"`
 	Password           string           `yaml:"password"                      json:"password"`
 	tlscfg.TLSConfig   `yaml:",inline" json:""`
+}
+
+func (c *Collector) validateConfig() error {
+	if c.URL == "" {
+		return errors.New("url is not set")
+	}
+	if c.Username == "" {
+		return errors.New("username is not set")
+	}
+	return nil
 }

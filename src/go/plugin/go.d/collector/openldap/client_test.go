@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package openldap
+
+import (
+	"net"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+)
+
+func TestLDAPClient_ServerResults(t *testing.T) {
+	const (
+		success            = 0
+		noSuchObject       = 32
+		invalidCredentials = 49
+		unwillingToPerform = 53
+	)
+	tests := map[string]struct {
+		replies    [][]byte
+		wantErr    string
+		wantPublic string
+	}{
+		"success": {
+			replies: [][]byte{bindReply(success, ""), searchDoneReply(success, "")},
+		},
+		"rejected bind": {
+			replies:    [][]byte{bindReply(invalidCredentials, "")},
+			wantErr:    `bind: LDAP result code 49 "Invalid Credentials"`,
+			wantPublic: `bind: LDAP result code 49 "Invalid Credentials"`,
+		},
+		"the text of the server is not public": {
+			replies:    [][]byte{bindReply(unwillingToPerform, "text of the server")},
+			wantErr:    `bind: LDAP result code 53 "Unwilling To Perform": text of the server`,
+			wantPublic: `bind: LDAP result code 53 "Unwilling To Perform"`,
+		},
+		"rejected search": {
+			replies:    [][]byte{bindReply(success, ""), searchDoneReply(noSuchObject, "")},
+			wantErr:    `search cn=Monitor: LDAP result code 32 "No Such Object"`,
+			wantPublic: `search cn=Monitor: LDAP result code 32 "No Such Object"`,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := connectAndSearch(t, serveReplies(t, test.replies...), 5*time.Second)
+			if test.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, test.wantErr)
+			public, ok := dyncfg.PublicMessage(err)
+			assert.True(t, ok)
+			assert.Equal(t, test.wantPublic, public)
+		})
+	}
+}
+
+func connectAndSearch(t *testing.T, address string, timeout time.Duration) error {
+	t.Helper()
+	conn := newLDAPConn(Config{
+		URL:      "ldap://" + address,
+		Timeout:  confopt.Duration(timeout),
+		Username: "cn=reader",
+		Password: "secret",
+	})
+	defer conn.disconnect()
+	if err := conn.connect(t.Context()); err != nil {
+		return err
+	}
+	_, err := conn.search(counterSearch)
+	return err
+}
+
+// serveReplies answers each request on a connection with the next reply, and does not answer after the last one.
+func serveReplies(t *testing.T, replies ...[]byte) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		request := make([]byte, 4096)
+		for {
+			if _, err := conn.Read(request); err != nil {
+				return
+			}
+			if len(replies) > 0 {
+				_, _ = conn.Write(replies[0])
+				replies = replies[1:]
+			}
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// go-ldap numbers its requests from 1: the bind, then the search.
+func bindReply(code byte, diagnostic string) []byte { return resultReply(1, 0x61, code, diagnostic) }
+func searchDoneReply(code byte, diagnostic string) []byte {
+	return resultReply(2, 0x65, code, diagnostic)
+}
+
+// resultReply encodes an LDAPMessage with an LDAPResult (RFC 4511, section 4.1.9) shorter than 128 bytes.
+func resultReply(messageID, operationTag, code byte, diagnostic string) []byte {
+	element := func(tag byte, value ...byte) []byte {
+		return append([]byte{tag, byte(len(value))}, value...)
+	}
+	const integer, octetString, enumerated, sequence = 0x02, 0x04, 0x0a, 0x30
+
+	result := element(enumerated, code)
+	result = append(result, element(octetString)...) // matchedDN
+	result = append(result, element(octetString, []byte(diagnostic)...)...)
+	message := append(element(integer, messageID), element(operationTag, result...)...)
+	return element(sequence, message...)
+}

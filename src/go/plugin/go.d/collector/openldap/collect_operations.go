@@ -2,64 +2,41 @@
 
 package openldap
 
-import (
-	"github.com/go-ldap/ldap/v3"
-
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-)
+import "github.com/go-ldap/ldap/v3"
 
 const (
-	attrMonitorOpInitiated = "monitorOpInitiated"
-	attrMonitorOpCompleted = "monitorOpCompleted"
+	attrOpInitiated = "monitorOpInitiated"
+	attrOpCompleted = "monitorOpCompleted"
 )
 
+var operationSearch = newMonitorSearch(
+	"cn=Operations,cn=Monitor", "monitorOperation", attrOpInitiated, attrOpCompleted,
+)
+
+// completedOperationFields maps the DN of an operation entry to the field that shows its completed operations. The
+// totals count only the operations listed here.
 var completedOperationFields = map[string]int{
-	"cn=Bind,cn=Operations,cn=Monitor":    fieldCompletedBind,
-	"cn=Unbind,cn=Operations,cn=Monitor":  fieldCompletedUnbind,
-	"cn=Add,cn=Operations,cn=Monitor":     fieldCompletedAdd,
-	"cn=Delete,cn=Operations,cn=Monitor":  fieldCompletedDelete,
-	"cn=Modify,cn=Operations,cn=Monitor":  fieldCompletedModify,
-	"cn=Compare,cn=Operations,cn=Monitor": fieldCompletedCompare,
-	"cn=Search,cn=Operations,cn=Monitor":  fieldCompletedSearch,
+	"cn=Bind,cn=Operations,cn=Monitor":    fieldCompletedBindOperations,
+	"cn=Unbind,cn=Operations,cn=Monitor":  fieldCompletedUnbindOperations,
+	"cn=Search,cn=Operations,cn=Monitor":  fieldCompletedSearchOperations,
+	"cn=Add,cn=Operations,cn=Monitor":     fieldCompletedAddOperations,
+	"cn=Delete,cn=Operations,cn=Monitor":  fieldCompletedDeleteOperations,
+	"cn=Modify,cn=Operations,cn=Monitor":  fieldCompletedModifyOperations,
+	"cn=Compare,cn=Operations,cn=Monitor": fieldCompletedCompareOperations,
 }
 
-func (c *Collector) collectOperations(entries []*ldap.Entry, values []metrix.SampleValue) {
-	// An operation can report either attribute independently, including a real zero.
-	var initiated, completed int64
-	var haveInitiated, haveCompleted bool
+func (c *Collector) readOperations(entries []*ldap.Entry, values *monitorValues) {
 	for _, entry := range entries {
 		field, ok := completedOperationFields[entry.DN]
 		if !ok {
 			continue
 		}
-		if v, ok := c.readAttribute(entry, attrMonitorOpInitiated); ok {
-			initiated += v
-			haveInitiated = true
+		if v, ok := c.readAttribute(entry, attrOpInitiated); ok {
+			values.add(fieldInitiatedOperations, v)
 		}
-		if v, ok := c.readAttribute(entry, attrMonitorOpCompleted); ok {
-			completed += v
-			haveCompleted = true
-			values[field] = float64(v)
+		if v, ok := c.readAttribute(entry, attrOpCompleted); ok {
+			values.add(fieldCompletedOperations, v)
+			values[field] = v
 		}
 	}
-	if haveInitiated {
-		values[fieldInitiated] = float64(initiated)
-	}
-	if haveCompleted {
-		values[fieldCompleted] = float64(completed)
-	}
-}
-
-func newLdapOperationsSearchRequest() *ldap.SearchRequest {
-	return ldap.NewSearchRequest(
-		"cn=Operations,cn=Monitor",
-		ldap.ScopeWholeSubtree,
-		ldap.NeverDerefAliases,
-		0,
-		0,
-		false,
-		"(objectclass=monitorOperation)",
-		[]string{attrMonitorOpInitiated, attrMonitorOpCompleted},
-		nil,
-	)
 }

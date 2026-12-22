@@ -5,8 +5,6 @@ package openldap
 import (
 	"context"
 	"errors"
-	"fmt"
-	"math"
 	"strconv"
 
 	"github.com/go-ldap/ldap/v3"
@@ -14,58 +12,77 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) readMonitor(ctx context.Context) ([]metrix.SampleValue, error) {
+func (c *Collector) collect(ctx context.Context) error {
+	values, err := c.queryMonitor(ctx)
+	if err != nil {
+		return err
+	}
+	c.monitor.ObservePoint(metrix.MeasureSetPoint{
+		Values: values[:],
+	})
+	return nil
+}
+
+// queryMonitor reads the counters and the operations of the monitor database over the connection kept between polls.
+// A failed search closes the connection, and the next poll opens a new one.
+func (c *Collector) queryMonitor(ctx context.Context) (*monitorValues, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if c.conn == nil {
 		conn := c.newConn(c.Config)
 		if err := conn.connect(ctx); err != nil {
-			return nil, fmt.Errorf("connect to LDAP server: %w", err)
+			return nil, err
 		}
 		c.conn = conn
 	}
 
-	counters, err := c.search(ctx, newLdapMonitorCountersSearchRequest())
+	counters, err := c.search(ctx, counterSearch)
 	if err != nil {
 		return nil, err
 	}
-	operations, err := c.search(ctx, newLdapOperationsSearchRequest())
+	operations, err := c.search(ctx, operationSearch)
 	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	// All charts are static. A missing reading leaves a gap even on the first poll.
-	values := make([]metrix.SampleValue, len(monitorFields))
-	for i := range values {
-		values[i] = math.NaN()
+	values := newMonitorValues()
+	c.readCounters(counters, values)
+	c.readOperations(operations, values)
+	if values.empty() {
+		return nil, errors.New("no metrics collected")
 	}
-	c.collectMonitorCounters(counters, values)
-	c.collectOperations(operations, values)
-	for _, v := range values {
-		if !math.IsNaN(v) {
-			return values, nil
-		}
-	}
-	return nil, errors.New("no metrics collected")
+	return values, nil
 }
 
 func (c *Collector) search(ctx context.Context, req *ldap.SearchRequest) ([]*ldap.Entry, error) {
-	if err := ctx.Err(); err != nil {
+	entries, err := c.conn.search(req)
+	if err != nil {
+		c.disconnect()
 		return nil, err
 	}
-	resp, err := c.conn.search(req)
-	if err != nil {
-		c.Cleanup(ctx)
-		return nil, fmt.Errorf("search %s: %w", req.BaseDN, err)
-	}
-	return resp.Entries, nil
+	return entries, ctx.Err()
 }
 
-func (c *Collector) readAttribute(entry *ldap.Entry, name string) (int64, bool) {
+func (c *Collector) disconnect() {
+	if c.conn != nil {
+		c.conn.disconnect()
+		c.conn = nil
+	}
+}
+
+// newMonitorSearch asks for the attributes of every entry of an object class, at baseDN and below it.
+func newMonitorSearch(baseDN, objectClass string, attributes ...string) *ldap.SearchRequest {
+	return &ldap.SearchRequest{
+		BaseDN:       baseDN,
+		Scope:        ldap.ScopeWholeSubtree,
+		DerefAliases: ldap.NeverDerefAliases,
+		Filter:       "(objectClass=" + objectClass + ")",
+		Attributes:   attributes,
+	}
+}
+
+func (c *Collector) readAttribute(entry *ldap.Entry, name string) (metrix.SampleValue, bool) {
 	s := entry.GetAttributeValue(name)
 	if s == "" {
 		c.Debugf("entry '%s' does not have attribute '%s'", entry.DN, name)
@@ -76,5 +93,5 @@ func (c *Collector) readAttribute(entry *ldap.Entry, name string) (int64, bool) 
 		c.Debugf("invalid integer for attribute '%s' in entry '%s'", name, entry.DN)
 		return 0, false
 	}
-	return v, true
+	return metrix.SampleValue(v), true
 }
