@@ -6,11 +6,8 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -31,75 +28,55 @@ func init() {
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			HTTPConfig: web.HTTPConfig{
-				RequestConfig: web.RequestConfig{
-					URL: "http://127.0.0.1/status?full&json",
-				},
-				ClientConfig: web.ClientConfig{
-					Timeout: confopt.Duration(time.Second),
-				},
-			},
-			FcgiPath: "/status",
-		},
+		Config:  defaultConfig(),
 		store:   store,
 		metrics: newCollectorMetrics(store),
 	}
-}
-
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	web.HTTPConfig     `       yaml:",inline"                       json:""`
-	Socket             string `yaml:"socket,omitempty"              json:"socket"`
-	Address            string `yaml:"address,omitempty"             json:"address"`
-	FcgiPath           string `yaml:"fcgi_path,omitempty"           json:"fcgi_path"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	client  client
 	store   metrix.CollectorStore
 	metrics collectorMetrics
+
+	client statusClient
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	cli, err := c.initClient(ctx)
-	if err != nil {
-		return fmt.Errorf("init client: %v", err)
+	if err := c.validateConfig(ctx); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
-	c.client = cli
+
+	client, err := newStatusClient(ctx, c.Config)
+	if err != nil {
+		return fmt.Errorf("init HTTP client: %w", err)
+	}
+	c.client = client
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.client.getStatus(ctx)
+	_, err := c.client.fetchStatus(ctx)
 	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	st, err := c.client.getStatus(ctx)
+	status, err := c.client.fetchStatus(ctx)
 	if err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	c.metrics.observe(st)
+	c.metrics.observe(status)
 	return nil
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	if cli, ok := c.client.(*httpClient); ok {
-		cli.client.CloseIdleConnections()
+	if c.client != nil {
+		c.client.closeIdleConnections()
 	}
 }
 
