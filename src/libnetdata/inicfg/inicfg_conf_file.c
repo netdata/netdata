@@ -248,8 +248,8 @@ int inicfg_load(struct config *root, char *filename, int overwrite_used, const c
         }
 
         if(!sect) {
-            // line outside a section
-            netdata_log_error("CONFIG: ignoring line %d ('%s') of file '%s', it is outside all sections.", line, s, filename);
+            // Do not log the line itself: options of a rejected exporting section land here, credentials included.
+            netdata_log_error("CONFIG: ignoring line %d of file '%s', it is outside all sections.", line, filename);
             continue;
         }
 

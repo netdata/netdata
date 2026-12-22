@@ -45,6 +45,13 @@ static int tests_failed = 0;
     } \
 } while (0)
 
+// AcquiredDimension releases its acquired references in its destructor; a copy or a move would release them twice
+static_assert(!std::is_copy_constructible<AcquiredDimension>::value &&
+              !std::is_copy_assignable<AcquiredDimension>::value &&
+              !std::is_move_constructible<AcquiredDimension>::value &&
+              !std::is_move_assignable<AcquiredDimension>::value,
+              "AcquiredDimension must be neither copyable nor movable");
+
 // Test: diff transform with diff_n=1
 // Input: [1, 3, 6, 10, 15, 9, 9, 9, 9]
 // Expected diff (high - low with lag 1): [2, 3, 4, 5, -6, 0, 0, 0]

@@ -212,11 +212,11 @@ int rrdcontext_find_chart_uuid(RRDSET *st, nd_uuid_t *store_uuid) {
     }
 
     RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
-    uuidmap_uuid(ri->uuid, *store_uuid);
+    int ret = rrdinstance_uuid_copy(ri, *store_uuid) ? 0 : 5;
 
     rrdinstance_release(ria);
     rrdcontext_release(rca);
-    return 0;
+    return ret;
 }
 
 int rrdcontext_foreach_instance_with_rrdset_in_context(RRDHOST *host, const char *context, int (*callback)(RRDSET *st, void *data), void *data) {

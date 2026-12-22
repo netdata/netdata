@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//go:build !windows
+//go:build linux || freebsd || openbsd || netbsd || dragonfly
 
 package nvidia_smi
 
