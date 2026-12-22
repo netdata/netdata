@@ -345,7 +345,7 @@ bool query_memory_is_essential(QUERY_TARGET *qt) {
 // size_snprintf() renders 0 as "off", which reads wrong inside a sentence: a limit of 0 is
 // disabled, so say that instead.
 void query_memory_budget_describe(char *dst, size_t dst_size, uint64_t max_query, uint64_t max_total, uint64_t reserve) {
-    char b_q[64], b_t[64], b_r[64], floor[192];
+    char b_q[64], b_t[64], floor[192];
 
     if(max_query) size_snprintf(b_q, sizeof(b_q), max_query, "B", false);
     else strncpyz(b_q, "any amount (no limit)", sizeof(b_q) - 1);
@@ -354,6 +354,7 @@ void query_memory_budget_describe(char *dst, size_t dst_size, uint64_t max_query
     else strncpyz(b_t, "any amount (no limit)", sizeof(b_t) - 1);
 
     if(reserve) {
+        char b_r[64];
         size_snprintf(b_r, sizeof(b_r), reserve, "B", false);
         snprintfz(floor, sizeof(floor), "queries are refused when less than %s of system RAM would remain available", b_r);
     }
