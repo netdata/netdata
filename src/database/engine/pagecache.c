@@ -950,13 +950,6 @@ ALWAYS_INLINE_HOT void rrdeng_prep_query(struct page_details_control *pdc, bool 
     if(worker)
         worker_is_busy(UV_EVENT_DBENGINE_QUERY);
 
-    if(pdc->demand_page) {
-        completion_mark_complete(&pdc->prep_completion);
-        pdc_route_asynchronously(pdc->ctx, pdc);
-        if(worker) worker_is_idle();
-        return;
-    }
-
     pdc->page_list_JudyL = get_page_list(pdc->ctx, pdc->metric,
                                                  pdc->start_time_s * USEC_PER_SEC,
                                                  pdc->end_time_s * USEC_PER_SEC,

@@ -400,10 +400,16 @@ static void fixture_offer_peers(void *context, struct rrdeng_read_ahead *ahead) 
                                     account->peer_through)) break;
 }
 
-// Read the two pages of `count` metrics side by side, each reader offering all of them at a disk read.
-// With `collide`, a failed page already sits in the cache where the second page of each metric belongs.
+typedef enum {
+    PEER_CASE_SHARED,    // the first demand read may cache both pages of every metric
+    PEER_CASE_STAGED,    // it may cache only the first pages; the readers have consumed those at the second demand read
+    PEER_CASE_COLLISION, // a failed page already sits in the cache where the second page of each metric belongs
+} PEER_CASE;
+
+// Read the two pages of `count` metrics side by side, each reader offering all of them at a demand read.
 static int fixture_peer_extents(struct rrdengine_instance *ctx, const RRDENG_PEER_RANGE *ranges, size_t count,
-                                READ_TEST_ACCOUNT *account, RRDENG_READ_OPERATION op, bool collide) {
+                                READ_TEST_ACCOUNT *account, RRDENG_READ_OPERATION op, PEER_CASE test) {
+    static const char *const names[] = {"shared", "staged", "collision"};
     const time_t starts[] = {FIXTURE_START, FIXTURE_START + 6};
     Word_t section = (Word_t)ctx;
     RRDENG_READ_PROMISE promises[PEER_FIXTURE_METRICS] = {0};
@@ -416,7 +422,7 @@ static int fixture_peer_extents(struct rrdengine_instance *ctx, const RRDENG_PEE
     for(size_t i = 0; i < count; i++) {
         Word_t id = mrg_metric_id(main_mrg, ranges[i].metric);
         for(size_t k = 0; k < _countof(starts); k++) errors += fixture_evict_clean(main_cache, section, id, starts[k]);
-        if(collide) {
+        if(test == PEER_CASE_COLLISION) {
             RRDENG_PAGE_PROVENANCE provenance = {.origin = RRDENG_PAGE_FAILED, .error = {.code = RRDENG_READ_PAYLOAD}};
             bool added = false;
             collisions[i] = pgc_page_add_and_acquire(main_cache, (PGC_ENTRY){
@@ -432,13 +438,13 @@ static int fixture_peer_extents(struct rrdengine_instance *ctx, const RRDENG_PEE
     account->peers = peers;
     account->peer_readers = readers;
     account->peer_count = count;
-    account->peer_through = FIXTURE_START + 11;
     op.read_ahead = fixture_offer_peers;
     unsigned before = account->offers;
     for(size_t i = 0; i < count; i++)
         errors += !rrdeng_reader_open(peers[i].metric, peers[i].promise, peers[i].first, peers[i].last, &op, &readers[i], &err);
     unsigned pages = 0;
-    for(size_t k = 0; !errors && k < _countof(starts); k++)
+    for(size_t k = 0; !errors && k < _countof(starts); k++) {
+        account->peer_through = test == PEER_CASE_STAGED ? starts[k] + 5 : FIXTURE_START + 11;
         for(size_t i = 0; i < count; i++) {
             RRDENG_DEMAND_PAGE page;
             if(rrdeng_reader_window_next(readers[i], starts[k], &op, &page, &err) != RRDENG_DEMAND_READY ||
@@ -458,6 +464,7 @@ static int fixture_peer_extents(struct rrdengine_instance *ctx, const RRDENG_PEE
                 }
             }
         }
+    }
     unsigned reads = account->offers - before;
     errors += __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED) != initial_queries + count;
     for(size_t i = 0; i < count; i++) {
@@ -476,8 +483,55 @@ static int fixture_peer_extents(struct rrdengine_instance *ctx, const RRDENG_PEE
     account->peer_count = 0;
     read_test_drain(account);
     errors += __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED) != initial_queries;
-    fixture_json("{\"extent_peers\":%zu,\"collisions\":%s,\"pages\":%u,\"disk_reads\":%u,\"errors\":%d}\n",
-                 count, collide ? "true" : "false", pages, reads, errors);
+    fixture_json("{\"extent_peers\":\"%s\",\"metrics\":%zu,\"pages\":%u,\"demand_reads\":%u,\"errors\":%d}\n",
+                 names[test], count, pages, reads, errors);
+    return errors;
+}
+
+// The query is cancelled, or the memory of the read command is refused, after the look-ahead has run.
+static void fixture_fail_after_offer(void *context, struct rrdeng_read_ahead *ahead) {
+    READ_TEST_ACCOUNT *account = context;
+    fixture_offer_peers(context, ahead);
+    netdata_mutex_lock(&account->lock);
+    if(account->mode == READ_TEST_REFUSE_GROWTH) account->armed = true;
+    else __atomic_store_n(&account->cancelled, true, __ATOMIC_RELEASE);
+    netdata_mutex_unlock(&account->lock);
+}
+
+static int fixture_dispatch_failure(struct rrdengine_instance *ctx, const RRDENG_PEER_RANGE *range,
+                                    READ_TEST_ACCOUNT *account, RRDENG_READ_OPERATION op, bool refuse) {
+    Word_t section = (Word_t)ctx, id = mrg_metric_id(main_mrg, range->metric);
+    size_t initial_queries = __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED);
+    int errors = fixture_evict_clean(main_cache, section, id, FIXTURE_START);
+    op.read_ahead = fixture_fail_after_offer;
+    netdata_mutex_lock(&account->lock);
+    account->mode = refuse ? READ_TEST_REFUSE_GROWTH : READ_TEST_ACCEPT;
+    account->fault_kind = RRDENG_READ_MEMORY_WORKSPACE;
+    account->fault_hits = 0;
+    netdata_mutex_unlock(&account->lock);
+    RRDENG_READER *reader = NULL;
+    RRDENG_READ_ERROR err = {0};
+    RRDENG_DEMAND_PAGE page;
+    unsigned before = account->offers;
+    if(rrdeng_reader_open(range->metric, NULL, range->first, range->last, &op, &reader, &err))
+        errors += rrdeng_reader_window_next(reader, range->first, &op, &page, &err) != RRDENG_DEMAND_ERROR;
+    errors += account->offers != before + 1;
+    errors += err.code != (refuse ? RRDENG_READ_ACCOUNTING : RRDENG_READ_CANCELLED);
+    rrdeng_reader_close(reader, &op);
+    netdata_mutex_lock(&account->lock);
+    errors += refuse != (account->fault_hits != 0);
+    account->mode = READ_TEST_ACCEPT;
+    account->armed = false;
+    __atomic_store_n(&account->cancelled, false, __ATOMIC_RELEASE);
+    netdata_mutex_unlock(&account->lock);
+    read_test_drain(account);
+    errors += __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED) != initial_queries;
+    // The request was stopped before its extent was loaded.
+    PGC_PAGE *cached = pgc_page_get_and_acquire(main_cache, section, id, FIXTURE_START, PGC_SEARCH_EXACT);
+    errors += cached != NULL;
+    if(cached) pgc_page_release(main_cache, cached);
+    if(errors) fprintf(stderr, "%s after the look-ahead: storage error %u, errors %d\n",
+                       refuse ? "refusal" : "cancellation", err.code, errors);
     return errors;
 }
 
@@ -563,8 +617,11 @@ static int fixture_extent_peers(struct rrdengine_instance *ctx, bool write, READ
         }
     }
     if(!write && !errors) {
-        errors += fixture_peer_extents(ctx, ranges, PEER_FIXTURE_METRICS, account, op, false);
-        errors += fixture_peer_extents(ctx, ranges, 2, account, op, true);
+        errors += fixture_peer_extents(ctx, ranges, PEER_FIXTURE_METRICS, account, op, PEER_CASE_SHARED);
+        errors += fixture_peer_extents(ctx, ranges, PEER_FIXTURE_METRICS, account, op, PEER_CASE_STAGED);
+        errors += fixture_peer_extents(ctx, ranges, 2, account, op, PEER_CASE_COLLISION);
+        errors += fixture_dispatch_failure(ctx, &ranges[0], account, op, false);
+        errors += fixture_dispatch_failure(ctx, &ranges[0], account, op, true);
         errors += fixture_peer_demand(ctx, ranges, account, op, false);
         errors += fixture_peer_demand(ctx, ranges, account, op, true);
     }

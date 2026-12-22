@@ -2721,21 +2721,10 @@ static inline void worker_dispatch_query_prep(struct rrdeng_cmd cmd, bool from_w
     struct rrdengine_instance *ctx = cmd.ctx;
     PDC *pdc = cmd.data;
 
-    if(from_worker) {
+    if(from_worker)
         rrdeng_prep_query(pdc, true);
-        rrdeng_read_lease_release(&cmd.allocation);
-    }
-    else if(pdc->demand_page) {
-        RRDENG_READ_ERROR_CODE failure = RRDENG_READ_OK;
-        if(!work_dispatch_allocated(ctx, pdc, NULL, cmd.opcode, query_prep_tp_worker, NULL,
-                                    &cmd.allocation, &failure)) {
-            rrdeng_read_lease_release(&cmd.allocation);
-            if(!pdc->demand_page->error.code) pdc->demand_page->error.code = failure;
-            pdc_page_status_set(pdc->demand_page, PDC_PAGE_FAILED);
-            pdc_release_and_destroy_if_unreferenced(pdc, true, true);
-        }
-    }
-    else work_dispatch(ctx, pdc, NULL, cmd.opcode, query_prep_tp_worker, NULL);
+    else
+        work_dispatch(ctx, pdc, NULL, cmd.opcode, query_prep_tp_worker, NULL);
 }
 
 uint64_t rrdeng_get_directory_free_bytes_space(struct rrdengine_instance *ctx)

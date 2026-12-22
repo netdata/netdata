@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "pdc.h"
-#include "demand.h"
 #include "dbengine-compression.h"
 
 struct extent_page_details_list {

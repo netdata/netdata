@@ -404,13 +404,14 @@ def check_journal_order(rows, result, codec, root):
 
 def check_rows(rows, result, codec, phase, root):
     """The closed set of cases of the write, read and append phases."""
-    # Twenty metrics share their extents: the look-ahead of one disk read caches pages for the others. With two metrics
-    # whose second pages collide with a cached page, each second page needs its own disk read after the shared first.
-    peers = [(row["extent_peers"], row["collisions"], row["pages"], row["errors"]) for row in rows if "extent_peers" in row]
-    reads = [row["disk_reads"] for row in rows if "extent_peers" in row]
-    expected_peers = [(20, False, 40, 0), (2, True, 4, 0)] if phase == "read" else []
-    if peers != expected_peers or (reads and (not 1 <= reads[0] <= 4 or reads[1] != 3)):
-        raise RuntimeError(f"{codec}/{phase}: the shared extent read differs: {peers}, disk reads {reads}")
+    # The 40 pages of 20 metrics share one extent. The look-ahead of one demand read caches them all, or in two stages.
+    # A page that collides with a cached one stays with its own demand read.
+    peers = [tuple(row[key] for key in ("extent_peers", "metrics", "pages", "demand_reads", "errors"))
+             for row in rows if "extent_peers" in row]
+    expected_peers = [("shared", 20, 40, 1, 0), ("staged", 20, 40, 2, 0), ("collision", 2, 4, 3, 0)] \
+        if phase == "read" else []
+    if peers != expected_peers:
+        raise RuntimeError(f"{codec}/{phase}: the shared extent read differs: {peers}")
     geometry = [row for row in rows if "storage_geometry" in row]
     prefix_rows = [row for row in rows if "prefix_cost" in row]
     expected_prefix = {(name, repeat) for name in ("cost_native", "cost_legacy", "cost_gauge")
