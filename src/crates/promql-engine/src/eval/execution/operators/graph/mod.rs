@@ -341,12 +341,14 @@ struct FirstSeen {
 }
 
 impl FirstSeen {
-    fn rank(&mut self, ordinal: usize) -> usize {
+    /// `first`: the first of the ordinals that are one row with `ordinal`. They share its rank.
+    fn rank(&mut self, ordinal: usize, first: usize) -> usize {
+        let shared = (first != ordinal).then(|| self.rank(first, first));
         if self.ranks.is_empty() {
-            if ordinal < self.count {
+            if shared.is_none() && ordinal < self.count {
                 return ordinal;
             }
-            if ordinal == self.count {
+            if shared.is_none() && ordinal == self.count {
                 self.count += 1;
                 return ordinal;
             }
@@ -359,8 +361,8 @@ impl FirstSeen {
             self.ranks.resize(ordinal + 1, usize::MAX);
         }
         if self.ranks[ordinal] == usize::MAX {
-            self.ranks[ordinal] = self.count;
-            self.count += 1;
+            self.ranks[ordinal] = shared.unwrap_or(self.count);
+            self.count += usize::from(shared.is_none());
         }
         self.ranks[ordinal]
     }
@@ -368,6 +370,7 @@ impl FirstSeen {
     fn arrange(
         &mut self,
         row: &mut TickVector,
+        first: impl Fn(usize) -> usize,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
@@ -375,7 +378,7 @@ impl FirstSeen {
         let mut sorted = true;
         for sample in &row.samples {
             control.check()?;
-            let rank = self.rank(sample.ordinal);
+            let rank = self.rank(sample.ordinal, first(sample.ordinal));
             sorted &= previous.is_none_or(|last| last <= rank);
             previous = Some(rank);
         }
@@ -384,7 +387,8 @@ impl FirstSeen {
                 if self.ranks.is_empty() {
                     a.ordinal.cmp(&b.ordinal)
                 } else {
-                    self.ranks[a.ordinal].cmp(&self.ranks[b.ordinal])
+                    let rank = |sample: &TickSample| (self.ranks[sample.ordinal], sample.ordinal);
+                    rank(a).cmp(&rank(b))
                 }
             })?;
         }
@@ -1127,6 +1131,24 @@ where
         }
     }
 
+    /// The first ordinal that is one row with `ordinal` because their labels are equal here.
+    fn first_equal(&self, ordinal: usize) -> usize {
+        let classes = match self {
+            Self::Map(state) => state.labels.as_ref().and_then(MapLabels::collision_classes),
+            Self::Window(state) => state
+                .label_checks
+                .as_ref()
+                .map(group::LabelChecks::output_classes),
+            Self::Stored(state) => state
+                .label_checks
+                .as_ref()
+                .map(group::LabelChecks::output_classes),
+            Self::Histogram(state) => return state.cache.borrow().first_equal(ordinal),
+            _ => None,
+        };
+        classes.map_or(ordinal, |classes| classes.first_of(ordinal))
+    }
+
     fn has_deferred_collisions(&self) -> bool {
         match self {
             Self::Stored(state) => state.has_deferred_collisions(),
@@ -1280,6 +1302,8 @@ struct CollisionGrowth {
 
 pub(super) struct CollisionState {
     by_ordinal: AccountedVec<usize>,
+    /// The first ordinal of each class.
+    first: AccountedVec<usize>,
     stamps: AccountedVec<u64>,
     generation: u64,
     growth: Option<AccountedBox<CollisionGrowth>>,
@@ -1289,6 +1313,7 @@ impl CollisionState {
     pub(super) fn empty(account: &QueryAccounting) -> Self {
         Self {
             by_ordinal: AccountedVec::new(account, MemoryKind::Workspace),
+            first: AccountedVec::new(account, MemoryKind::Workspace),
             stamps: AccountedVec::new(account, MemoryKind::Workspace),
             generation: 0,
             growth: None,
@@ -1336,7 +1361,7 @@ impl CollisionState {
             by_ordinal.resize(count, usize::MAX);
         }
         let mut positions = crate::support::position_index::PositionIndex::new(account);
-        let mut classes: usize = 0;
+        let mut first = AccountedVec::new(account, MemoryKind::Workspace);
         for ordinal in 0..count {
             if !available(ordinal) {
                 continue;
@@ -1358,8 +1383,8 @@ impl CollisionState {
                     by_ordinal.resize(count, usize::MAX);
                 }
                 let class = if by_ordinal[prior] == usize::MAX {
-                    let class = classes;
-                    classes = classes.checked_add(1).expect("collision class overflow");
+                    let class = first.len();
+                    first.push(prior);
                     by_ordinal[prior] = class;
                     class
                 } else {
@@ -1376,12 +1401,13 @@ impl CollisionState {
                 )?;
             }
         }
-        let mut stamps = AccountedVec::with_capacity_in(classes, Some(&workspace));
-        for _ in 0..classes {
+        let mut stamps = AccountedVec::with_capacity_in(first.len(), Some(&workspace));
+        for _ in 0..first.len() {
             stamps.push(0);
         }
         Ok(Self {
             by_ordinal,
+            first,
             stamps,
             generation: 0,
             growth: appendable.then(|| {
@@ -1426,6 +1452,7 @@ impl CollisionState {
                 let class = if self.by_ordinal[prior] == usize::MAX {
                     let class = self.stamps.len();
                     self.stamps.push(0);
+                    self.first.push(prior);
                     self.by_ordinal[prior] = class;
                     class
                 } else {
@@ -1456,6 +1483,13 @@ impl CollisionState {
             .copied()
             .filter(|_| self.has_collisions())
             .filter(|class| *class != usize::MAX)
+    }
+
+    /// The first ordinal with the labels of `ordinal`. Only it can have had a point before a
+    /// growing roster showed the class, so it names the row for the whole query.
+    fn first_of(&self, ordinal: usize) -> usize {
+        self.class_of(ordinal)
+            .map_or(ordinal, |class| self.first[class])
     }
 
     pub(super) fn begin(&mut self) {
@@ -2681,6 +2715,25 @@ impl<'q> Graph<'q> {
         }
     }
 
+    /// The node that gives the rows of `index` their labels. Selections and maps without classes of
+    /// equal rows pass on the ordinals and the labels of their input.
+    fn row_labels<Q: QueryProvider>(
+        nodes: &[Node<'_>],
+        states: &[RuntimeState<'_, '_, '_, Q>],
+        mut index: usize,
+    ) -> usize {
+        while match &states[index] {
+            RuntimeState::Map(state) => {
+                matches!(&state.labels, Some(labels) if labels.collision_classes().is_none())
+            }
+            RuntimeState::Rule(state) => state.forwards_ordinals(),
+            _ => false,
+        } {
+            index = nodes[index].children[0];
+        }
+        index
+    }
+
     fn order_matrix<Q: QueryProvider>(
         nodes: &[Node<'_>],
         index: usize,
@@ -2694,9 +2747,14 @@ impl<'q> Graph<'q> {
         };
         match &nodes[index].order {
             MatrixOrder::FirstSeen(order) => {
-                order
+                let mut output = states[owner].take_output();
+                let rows = &states[Self::row_labels(nodes, states, index)];
+                let first = |ordinal| rows.first_equal(ordinal);
+                let result = order
                     .borrow_mut()
-                    .arrange(states[owner].output_mut(), control, account)?;
+                    .arrange(&mut output, first, control, account);
+                states[owner].restore_output(output);
+                result?;
             }
             MatrixOrder::Groups(GroupOrder::Sorted) => {
                 let mut output = states[owner].take_output();

@@ -173,6 +173,9 @@ pub(crate) struct Binding {
     key: BindingKey,
     occurrence: usize,
     labels: OwnedLabels,
+    hash: u64,
+    /// The first binding with these labels.
+    first: usize,
 }
 struct NativePending {
     key: AccountedVec<u8>,
@@ -484,6 +487,12 @@ impl Cache {
 
     pub(crate) fn binding_labels(&self, ordinal: usize) -> Option<&OwnedLabels> {
         self.bindings.get(ordinal).map(|binding| &binding.labels)
+    }
+
+    pub(crate) fn first_equal(&self, ordinal: usize) -> usize {
+        self.bindings
+            .get(ordinal)
+            .map_or(ordinal, |binding| binding.first)
     }
 
     pub(crate) fn binding_count(&self) -> usize {
@@ -1070,7 +1079,7 @@ impl<'a> Step<'a> {
         let key = self.choice.expect("chosen histogram");
         // Delayed instant parents may consume repeated labels before final cleanup.
         let occurrence = self.occurrence(control, account)?;
-        let (ordinal, labels) = {
+        let (ordinal, hash) = {
             let mut cache = preparation.cache.borrow_mut();
             let mut found = None;
             for (position, entry) in cache.bindings.iter().enumerate() {
@@ -1085,25 +1094,26 @@ impl<'a> Step<'a> {
                 ordinal
             } else {
                 let labels = self.labels(options, control, account)?;
+                let hash = label_hash::full(&labels, control, account)?;
                 let ordinal = cache.bindings.len();
+                let mut first = ordinal;
+                for (position, entry) in cache.bindings.iter().enumerate() {
+                    control.check()?;
+                    if entry.hash == hash && entry.labels.same(&labels) {
+                        first = position;
+                        break;
+                    }
+                }
                 cache.bindings.push(Binding {
                     key,
                     occurrence,
                     labels,
+                    hash,
+                    first,
                 });
                 ordinal
             };
-            (ordinal, OwnedLabels::new(account, MemoryKind::Workspace))
-        };
-        let hash = {
-            let cache = preparation.cache.borrow();
-            label_hash::full(
-                cache
-                    .binding_labels(ordinal)
-                    .expect("current histogram binding"),
-                control,
-                account,
-            )?
+            (ordinal, cache.bindings[ordinal].hash)
         };
         for previous in &*self.seen {
             control.check()?;
@@ -1114,7 +1124,7 @@ impl<'a> Step<'a> {
         self.phase = Phase::Choose;
         Ok(EvaluatedSample {
             ordinal,
-            labels: labels.into(),
+            labels: OwnedLabels::new(account, MemoryKind::Workspace).into(),
             float_samples: Some(
                 samples.unwrap_or_else(|| crate::base::statistics::OwnedSamples::new(account, 1)),
             ),

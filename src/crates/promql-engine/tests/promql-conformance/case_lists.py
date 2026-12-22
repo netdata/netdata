@@ -299,7 +299,7 @@ ROWS = [
     # A fixed sample of 4,087 of the 4,074,560 scalar-argument requests (STRIDE in the module).
     Row("scalar_arguments", "netdata_scalar_arguments", ("cases",), strict_bits=True, cases=4087),
     Row("generated", "generated_cases", ("cases",), ordered=sorted_root, page_sizes=(17,), cases=20000),
-    Row("generated_findings", "generated_findings_cases", ("cases",), **SCRIPTED, cases=86),
+    Row("generated_findings", "generated_findings_cases", ("cases",), **SCRIPTED, cases=88),
     Row("rate_root_label", "rate_root_label_cases", ("cases", "filter_cases", "metadata_cases"), seeded=True,
         cases=5854),
 ]

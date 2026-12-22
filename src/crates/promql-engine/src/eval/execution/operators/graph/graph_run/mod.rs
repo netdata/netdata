@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Runtime state for an operand chain on the root evaluation clock.
 use super::*;
-use crate::eval::execution::operators::group::LabelChecks;
 use crate::plan::rules::is_reserved_name_failure;
 pub(crate) mod binary;
 pub(crate) use binary::BinaryState;
@@ -101,57 +100,19 @@ impl Publication {
 struct ClassSeries {
     chain: Option<usize>,
     node: usize,
-    first: Option<AccountedVec<usize>>,
 }
 
 impl ClassSeries {
     fn id<'r, 'q, Q: QueryProvider>(
-        &mut self,
+        &self,
         owner: &GraphRun<'r, 'q, Q>,
         runs: &Runs<'r, 'q, Q>,
         ordinal: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<usize, ExecutionError> {
+    ) -> usize {
         let owner = self.chain.map_or(owner, |id| {
             runs[id].as_ref().expect("bare subquery producer")
         });
-        let classes = match &owner.states[self.node] {
-            RuntimeState::Map(state) => {
-                state.labels.as_ref().and_then(MapLabels::collision_classes)
-            }
-            RuntimeState::Window(state) => {
-                state.label_checks.as_ref().map(LabelChecks::output_classes)
-            }
-            RuntimeState::Stored(state) => {
-                state.label_checks.as_ref().map(LabelChecks::output_classes)
-            }
-            _ => return Err(ExecutionError::Internal),
-        };
-        let Some(classes) = classes else {
-            return Ok(ordinal);
-        };
-        let Some(class) = classes.class_of(ordinal) else {
-            return Ok(ordinal);
-        };
-        let first = self
-            .first
-            .get_or_insert_with(|| AccountedVec::new(account, MemoryKind::Workspace));
-        if first.len() <= class {
-            // Classes only grow by appended ordinals; earlier entries stay valid.
-            let known = first.len();
-            first.resize(classes.stamps.len(), usize::MAX);
-            for (member, &member_class) in classes.by_ordinal.iter().enumerate() {
-                control.check()?;
-                if member_class != usize::MAX
-                    && member_class >= known
-                    && first[member_class] == usize::MAX
-                {
-                    first[member_class] = member;
-                }
-            }
-        }
-        Ok(first[class])
+        owner.states[self.node].first_equal(ordinal)
     }
 }
 
@@ -2207,17 +2168,12 @@ where
                             if merge_classes {
                                 // Labels exist once a sample does, also in a bare subquery.
                                 merge_classes = false;
-                                class_series =
-                                    self.identity_map(runs).map(|(chain, node)| ClassSeries {
-                                        chain,
-                                        node,
-                                        first: None,
-                                    });
+                                class_series = self
+                                    .identity_map(runs)
+                                    .map(|(chain, node)| ClassSeries { chain, node });
                             }
-                            let id = match &mut class_series {
-                                Some(classes) => {
-                                    classes.id(self, runs, sample.ordinal, control, account)?
-                                }
+                            let id = match &class_series {
+                                Some(classes) => classes.id(self, runs, sample.ordinal),
                                 None => sample.ordinal,
                             };
                             if let Some((projection, labels)) = &mut source_labels {
