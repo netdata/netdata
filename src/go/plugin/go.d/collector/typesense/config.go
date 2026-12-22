@@ -3,7 +3,6 @@
 package typesense
 
 import (
-	"context"
 	"errors"
 	"time"
 
@@ -32,11 +31,10 @@ func defaultConfig() Config {
 	}
 }
 
-func (c *Collector) validateConfig(ctx context.Context) error {
+func (c *Collector) validateConfig() error {
 	if c.URL == "" {
 		return errors.New("'url' not set")
 	}
-	// Building a request checks the URL and reads the bearer token file.
-	_, err := web.NewHTTPRequest(ctx, c.RequestConfig)
+	_, err := web.ParseURL(c.URL)
 	return err
 }

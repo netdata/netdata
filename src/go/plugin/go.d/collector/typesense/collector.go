@@ -56,7 +56,7 @@ type Collector struct {
 func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if err := c.validateConfig(ctx); err != nil {
+	if err := c.validateConfig(); err != nil {
 		return fmt.Errorf("check configuration: %w", err)
 	}
 
