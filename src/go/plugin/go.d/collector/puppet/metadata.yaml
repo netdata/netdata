@@ -27,7 +27,7 @@ modules:
         metrics_description: |
           Monitor the memory, CPU, and file descriptor usage of the Java process that runs Puppet Server or OpenVox Server.
 
-          You see how much heap and non-heap memory the server uses, how much CPU time it uses, how much of it goes to garbage collection, and how many files and connections it has open. Use them to size the Java heap, and to notice a server that spends its CPU time on garbage collection.
+          You see how much heap and non-heap memory the server uses, how much CPU time it uses, how long garbage collection takes, and how many files and connections it has open. Use them to size the Java heap, and to notice a heap that is too small for the load.
         method_description: |
           Every time Netdata collects data, it sends one HTTPS `GET` request to the [status API](https://docs.openvoxproject.org/openvox-server/latest/status-api/v1/services.html) of the server, usually on port 8140:
 
@@ -57,7 +57,7 @@ modules:
             These jobs use HTTPS, do not verify the server certificate, and send no client certificate. To change that, add a job with the same name, such as `local`, to `go.d/puppet.conf`; it replaces the discovered job.
         limits:
           description: |
-            Puppet Server measures its CPU usage every 5 seconds by default. The `puppet.cpu` chart repeats each value until the next measurement.
+            Puppet Server measures its CPU usage every 5 seconds by default. The `puppet.cpu` chart repeats each value until the next measurement. The chart stays empty if `cpu-metrics-interval-seconds` is 0 in the `status` section of the Puppet Server configuration, which turns the measurement off.
         performance_impact:
           description: |
             Puppet Server answers one status request every second. The `debug` level, which the Java metrics need, costs the server more than a plain health check, because every service reports its details. On a busy server, raise `update_every`, for example to 5 seconds.
@@ -68,19 +68,31 @@ modules:
             description: |
               Skip this step if Puppet Server uses its default `auth.conf`. You need it when Puppet Server answers the request of Netdata with HTTP status 403.
 
-              1. On the host of the Puppet certificate authority, create a certificate for Netdata:
+              1. On the host of the Puppet certificate authority, while Puppet Server runs, create a certificate for Netdata:
 
                  ```bash
                  sudo /opt/puppetlabs/bin/puppetserver ca generate --certname netdata.example.com
                  ```
 
-              2. Copy these files from `/etc/puppetlabs/puppet/ssl` to the Netdata host. The `netdata` user must be able to read them, and nobody else needs to read the key.
+              2. On the Netdata host, create a directory that only root and the `netdata` user can read:
+
+                 ```bash
+                 sudo install -d -o root -g netdata -m 0750 /etc/netdata/ssl
+                 ```
+
+                 Copy these files to it from `/etc/puppetlabs/puppet/ssl` on the host of the certificate authority:
 
                  | File | Copy to |
                  |---|---|
                  | `certs/ca.pem` | `/etc/netdata/ssl/puppet-ca.pem` |
                  | `certs/netdata.example.com.pem` | `/etc/netdata/ssl/puppet-client.pem` |
                  | `private_keys/netdata.example.com.pem` | `/etc/netdata/ssl/puppet-client.key` |
+
+                 Then let the `netdata` user read them:
+
+                 ```bash
+                 sudo sh -c 'chown root:netdata /etc/netdata/ssl/puppet-* && chmod 0640 /etc/netdata/ssl/puppet-*'
+                 ```
 
               3. In `/etc/puppetlabs/puppetserver/conf.d/auth.conf`, add this rule to the `rules` list. Its `sort-order` must be lower than that of the rule that restricts the path:
 
@@ -99,11 +111,14 @@ modules:
 
               4. Restart Puppet Server.
 
-              5. Request the status from the Netdata host. The answer must be a JSON document that contains `jvm-metrics`:
+              5. Request the status from the Netdata host, as the `netdata` user. The answer must be a JSON document that contains `jvm-metrics`:
 
                  ```bash
-                 cd /etc/netdata/ssl
-                 sudo curl --cacert puppet-ca.pem --cert puppet-client.pem --key puppet-client.key 'https://puppet.example.com:8140/status/v1/services?level=debug'
+                 sudo -u netdata curl \
+                   --cacert /etc/netdata/ssl/puppet-ca.pem \
+                   --cert /etc/netdata/ssl/puppet-client.pem \
+                   --key /etc/netdata/ssl/puppet-client.key \
+                   'https://puppet.example.com:8140/status/v1/services?level=debug'
                  ```
 
               Then set `tls_ca`, `tls_cert`, and `tls_key` in the job, as in the client certificate example.
@@ -129,7 +144,7 @@ modules:
                 openssl s_client -connect puppet.example.com:8140 </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName
                 ```
 
-                By default, these are the full name of the server and `puppet`. An IP address works only if `dns_alt_names` had it, with the `IP:` prefix, when the certificate was created.
+                By default, this is the full name of the server. The server that runs the certificate authority also has the name `puppet`. An IP address works only if `dns_alt_names` had it, with the `IP:` prefix, when the certificate was created.
             - name: timeout
               description: HTTP request timeout, in seconds.
               default_value: 1
@@ -326,14 +341,19 @@ modules:
               The host name in `url` is not in the certificate of Puppet Server.
             fix: |
               Use one of the names that the message lists.
-          - error: "error on HTTP request to '`url`/status/v1/services?level=debug': Get \"`url`/status/v1/services?level=debug\": EOF"
+          - error: "error on HTTP request to '`url`/status/v1/services?level=debug': Get \"`url`/status/v1/services?level=debug\": net/http: HTTP/1.x transport connection broken: malformed HTTP response `bytes`"
             cause: |
-              `url` starts with `http://`, but the port serves HTTPS. The message can also end with `connection reset by peer`. With `https://` in `url`, that ending means that Puppet Server requires a client certificate (`client-auth: need` in `webserver.conf`).
+              `url` starts with `http://`, but the port serves HTTPS. The message can also end with `EOF` or `connection reset by peer`.
             fix: |
-              Start `url` with `https://`. If Puppet Server requires a client certificate, set `tls_cert` and `tls_key`.
-          - error: "error on HTTP request to '`url`/status/v1/services?level=debug': Get \"`url`/status/v1/services?level=debug\": tls: first record does not look like a TLS handshake"
+              Start `url` with `https://`, for example `https://127.0.0.1:8140`.
+          - error: "error on HTTP request to '`url`/status/v1/services?level=debug': Get \"`url`/status/v1/services?level=debug\": remote error: tls: certificate required"
             cause: |
-              `url` starts with `https://`, but the server at this port does not use TLS.
+              Puppet Server accepts only connections with a client certificate: `client-auth` is `need` in its `webserver.conf`. The message can also end with `connection reset by peer`.
+            fix: |
+              Follow Prerequisites to create a client certificate, and set `tls_cert` and `tls_key` in the job.
+          - error: "error on HTTP request to '`url`/status/v1/services?level=debug': Get \"`url`/status/v1/services?level=debug\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but the server at this port serves plain HTTP.
             fix: |
               Check the port in `url`. Start `url` with `http://` only if Puppet Server or a reverse proxy in front of it serves plain HTTP there.
           - error: "GET '`url`/status/v1/services?level=debug' returned HTTP status code: 403"
@@ -348,9 +368,9 @@ modules:
               Set `url` to the address of Puppet Server without a path, for example `https://127.0.0.1:8140`.
           - error: "GET '`url`/status/v1/services?level=debug' returned HTTP status code: 503"
             cause: |
-              A reverse proxy or load balancer in front of Puppet Server has no server to send the request to. Netdata accepts the 503 status that Puppet Server itself sends while one of its services is not running, and collects the metrics in it.
+              A reverse proxy or load balancer in front of Puppet Server has no server to send the request to, or Puppet Server could not check its own status in time. In the second case the message goes on with a reason in parentheses. Puppet Server also sends this status code when only another of its services has a problem. Netdata then still collects the metrics.
             fix: |
-              Check that Puppet Server runs and that the proxy reaches it, or set `url` to the address of Puppet Server itself.
+              Check that Puppet Server runs and that the proxy reaches it, or set `url` to the address of Puppet Server itself. If Puppet Server itself answers with 503, look for the failed status check in its log.
           - error: "error on parsing response from '`url`/status/v1/services?level=debug': `invalid character '<' looking for beginning of value`"
             cause: |
               Another web server answered with an HTML page: `url` points at a server other than Puppet Server, or a proxy between them returned its own page, such as a login page.
@@ -377,6 +397,11 @@ modules:
               The value of `url` has no scheme, for example `127.0.0.1:8140`, or its port is not a number. The message does not quote `url`, because it can contain a password.
             fix: |
               Write `url` as `https://`, the host, and the port: `https://127.0.0.1:8140`.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` has a user name and password but no scheme, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Write `url` as `https://puppet.example.com:8140`, and put the user name and password in the `username` and `password` options.
           - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
             cause: |
               The value of `url` does not start with `http://` or `https://`, for example `localhost:8140`.
@@ -400,7 +425,7 @@ modules:
         enabled: false
       description: |
         - Memory: `used` is what the Java process uses now, and `committed` is what the operating system has reserved for it. The heap grows up to the limit in the `-Xmx` option of Puppet Server.
-        - CPU: both dimensions are a share of all CPUs of the host, from 0 to 100%. `execution` is the CPU time of the whole Java process, including garbage collection. `GC` is the time that garbage collection takes, so do not add the two.
+        - CPU: `execution` is the CPU time of the whole Java process, including garbage collection, as a share of all CPUs that Java can use. `GC` is the elapsed time of garbage collection, divided by the number of these CPUs. It stays low even when collection stops the server: on 8 CPUs, constant garbage collection shows about 12.5%. Do not add the two values.
         - File descriptors: `used` counts the open files and network connections of the Java process.
       availability: []
       scopes:
