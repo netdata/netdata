@@ -31,6 +31,29 @@ static bool nd_log_is_default_file_path(const char *value, const char *source_na
 }
 #endif
 
+// Read a log destination setting. The default is the OS logging method when there is one and
+// the source may use it, otherwise <log dir>/<name>.log. On Windows, a value still holding the
+// legacy default file path is moved to the OS method (Windows events).
+static const char *log_destination_setting(const char *section, const char *key, const char *name,
+                                           const char *os_default_method, bool may_use_os_default) {
+    char filename[FILENAME_MAX + 1];
+    if(os_default_method && may_use_os_default)
+        snprintfz(filename, FILENAME_MAX, "%s", os_default_method);
+    else
+        snprintfz(filename, FILENAME_MAX, "%s/%s.log", netdata_configured_log_dir, name);
+
+    const char *s = inicfg_get_log_path_setting(&netdata_config, section, key, filename);
+
+#if defined(OS_WINDOWS) && defined(HAVE_ETW)
+    if (os_default_method && nd_log_is_default_file_path(s, name)) {
+        inicfg_set(&netdata_config, section, key, os_default_method);
+        s = os_default_method;
+    }
+#endif
+
+    return s;
+}
+
 void netdata_conf_section_logs(void) {
     FUNCTION_RUN_ONCE();
 
@@ -49,8 +72,6 @@ void netdata_conf_section_logs(void) {
 
     nd_log_set_priority_level(inicfg_get(&netdata_config, CONFIG_SECTION_LOGS, "level", netdata_log_level));
 
-    char filename[FILENAME_MAX + 1];
-    const char *s;
     char* os_default_method = NULL;
 #if defined(OS_LINUX)
     os_default_method = is_stderr_connected_to_journal() /* || nd_log_journal_socket_available() */ ? "journal" : NULL;
@@ -60,59 +81,21 @@ void netdata_conf_section_logs(void) {
 #endif
 #endif
 
-    if(os_default_method)
-        snprintfz(filename, FILENAME_MAX, "%s", os_default_method);
-    else
-        snprintfz(filename, FILENAME_MAX, "%s/daemon.log", netdata_configured_log_dir);
-    s = inicfg_get_log_path_setting(&netdata_config, CONFIG_SECTION_LOGS, "daemon", filename);
-#if defined(OS_WINDOWS) && defined(HAVE_ETW)
-    if (nd_log_is_default_file_path(s, "daemon")) {
-        inicfg_set(&netdata_config, CONFIG_SECTION_LOGS, "daemon", os_default_method);
-        s = os_default_method;
-    }
-#endif
-    nd_log_set_user_settings(NDLS_DAEMON, s);
-
-    if(os_default_method)
-        snprintfz(filename, FILENAME_MAX, "%s", os_default_method);
-    else
-        snprintfz(filename, FILENAME_MAX, "%s/collector.log", netdata_configured_log_dir);
-    s = inicfg_get_log_path_setting(&netdata_config, CONFIG_SECTION_LOGS, "collector", filename);
-#if defined(OS_WINDOWS) && defined(HAVE_ETW)
-    if (nd_log_is_default_file_path(s, "collector")) {
-        inicfg_set(&netdata_config, CONFIG_SECTION_LOGS, "collector", os_default_method);
-        s = os_default_method;
-    }
-#endif
-    nd_log_set_user_settings(NDLS_COLLECTORS, s);
-
 #if defined(OS_WINDOWS)
-    // on windows, access log goes to windows events
-    snprintfz(filename, FILENAME_MAX, "%s", os_default_method);
+    // on windows, the access and aclk logs also go to windows events
+    const bool all_use_os_default = true;
 #else
-    snprintfz(filename, FILENAME_MAX, "%s/access.log", netdata_configured_log_dir);
+    const bool all_use_os_default = false;
 #endif
-    s = inicfg_get_log_path_setting(&netdata_config, CONFIG_SECTION_LOGS, "access", filename);
-#if defined(OS_WINDOWS) && defined(HAVE_ETW)
-    if (nd_log_is_default_file_path(s, "access")) {
-        inicfg_set(&netdata_config, CONFIG_SECTION_LOGS, "access", os_default_method);
-        s = os_default_method;
-    }
-#endif
-    nd_log_set_user_settings(NDLS_ACCESS, s);
 
-    if(os_default_method)
-        snprintfz(filename, FILENAME_MAX, "%s", os_default_method);
-    else
-        snprintfz(filename, FILENAME_MAX, "%s/health.log", netdata_configured_log_dir);
-    s = inicfg_get_log_path_setting(&netdata_config, CONFIG_SECTION_LOGS, "health", filename);
-#if defined(OS_WINDOWS) && defined(HAVE_ETW)
-    if (nd_log_is_default_file_path(s, "health")) {
-        inicfg_set(&netdata_config, CONFIG_SECTION_LOGS, "health", os_default_method);
-        s = os_default_method;
-    }
-#endif
-    nd_log_set_user_settings(NDLS_HEALTH, s);
+    nd_log_set_user_settings(NDLS_DAEMON,
+        log_destination_setting(CONFIG_SECTION_LOGS, "daemon", "daemon", os_default_method, true));
+    nd_log_set_user_settings(NDLS_COLLECTORS,
+        log_destination_setting(CONFIG_SECTION_LOGS, "collector", "collector", os_default_method, true));
+    nd_log_set_user_settings(NDLS_ACCESS,
+        log_destination_setting(CONFIG_SECTION_LOGS, "access", "access", os_default_method, all_use_os_default));
+    nd_log_set_user_settings(NDLS_HEALTH,
+        log_destination_setting(CONFIG_SECTION_LOGS, "health", "health", os_default_method, true));
 
     // NDLS_ACLK is statically initialized to NDLM_FILE (unlike all other sources which use
     // NDLM_DEFAULT), so it bypasses the normal nd_log_open config path even when aclk
@@ -123,22 +106,9 @@ void netdata_conf_section_logs(void) {
 #endif
 
     aclklog_enabled = inicfg_get_boolean(&netdata_config, CONFIG_SECTION_CLOUD, "conversation log", CONFIG_BOOLEAN_NO);
-    if (aclklog_enabled) {
-#if defined(OS_WINDOWS)
-        // on windows, aclk log goes to windows events
-        snprintfz(filename, FILENAME_MAX, "%s", os_default_method);
-#else
-        snprintfz(filename, FILENAME_MAX, "%s/aclk.log", netdata_configured_log_dir);
-#endif
-        s = inicfg_get_log_path_setting(&netdata_config, CONFIG_SECTION_CLOUD, "conversation log file", filename);
-#if defined(OS_WINDOWS) && defined(HAVE_ETW)
-        if (nd_log_is_default_file_path(s, "aclk")) {
-            inicfg_set(&netdata_config, CONFIG_SECTION_CLOUD, "conversation log file", os_default_method);
-            s = os_default_method;
-        }
-#endif
-        nd_log_set_user_settings(NDLS_ACLK, s);
-    }
+    if (aclklog_enabled)
+        nd_log_set_user_settings(NDLS_ACLK,
+            log_destination_setting(CONFIG_SECTION_CLOUD, "conversation log file", "aclk", os_default_method, all_use_os_default));
 
     aclk_config_get_query_scope();
 }
