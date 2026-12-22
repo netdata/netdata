@@ -168,9 +168,9 @@ func TestCollector_StatusAndTemperature(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			report := strings.NewReplacer(
-				"Controller Status: OK", "Controller Status: "+tc.status,
-				"Cache Status: OK", "Cache Status: "+tc.status,
-				"         Status: OK", "         Status: "+tc.status,
+				// Without a status in the first report, the battery has no chart.
+				"Capacitor Status: OK", "Capacitor Status: OK",
+				"Status: OK", "Status: "+tc.status,
 				"Temperature (C): 47", "Temperature (C): "+tc.temperature,
 			).Replace(healthyReport)
 			c := newTestCollector(&fakeSsacli{
@@ -185,6 +185,10 @@ func TestCollector_StatusAndTemperature(t *testing.T) {
 				"controller_temperature": tc.celsius, "cache_temperature": 41,
 				"cache_battery_status_ok": 1, "cache_battery_status_nok": 0,
 			}, got["0"])
+			assert.Equal(t, map[string]float64{"array_status/ok": tc.ok, "array_status/nok": tc.nok}, got["0/A"])
+			assert.Equal(t, map[string]float64{
+				"logical_drive_status/ok": tc.ok, "logical_drive_status/nok": tc.nok,
+			}, got["0/A/1"])
 			assert.Equal(t, map[string]float64{
 				"physical_drive_status/ok": tc.ok, "physical_drive_status/nok": tc.nok,
 				"physical_drive_temperature": 27,

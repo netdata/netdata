@@ -55,17 +55,19 @@ modules:
           description: |
             The stock configuration runs one `hpssa` job that monitors all Smart Array controllers of the host.
 
-            The job does not start when `ssacli` is missing, fails, does not answer in time, or reports no Smart Array controller. It does not log the reason: to see it, run the collector in debug mode (see Diagnostics). After you fix the cause, for example by installing `ssacli`, restart Netdata.
+            The job does not start when `ssacli` is missing, fails, does not answer in time, or reports no Smart Array controller. The stock job does not log the reason: to see it, run the collector in debug mode (see Diagnostics). After you fix the cause, for example by installing `ssacli`, restart Netdata.
         limits:
           description: |
-            - Only controllers that `ssacli` lists as `Smart Array` or `HPE Smart Array` are supported. Others, such as `Smart HBA H240` or `Dynamic Smart Array B140i`, are not. On a host with both kinds, the devices of an unsupported controller can appear under the Smart Array listed before it.
+            - Only controllers that `ssacli` lists as `Smart Array` or `HPE Smart Array` are supported. Others, such as `Smart HBA H240` or `Dynamic Smart Array B140i`, are not. On a host with both kinds, the devices of an unsupported controller can appear under the Smart Array listed before it, or replace its arrays with the same ID.
             - If an array has several logical drives, only the last one in the report is monitored.
+            - The drives of an array without logical drives appear under the logical drive listed before them.
             - For controllers listed as `HPE Smart Array`, the `model` label is `HPE` and the `slot` label is the model, such as `P408i-a`. If a host has two of the same model, only the last one in the report is monitored.
             - Temperature, cache module, and battery charts exist only if the reading was there when Netdata first saw the device. After you add a cache module or a battery, restart Netdata.
             - A device that is missing from the report loses its charts at once, and gets them back when it returns. If `ssacli` fails, the charts stay and have gaps.
             - A drive replaced between two collections keeps the labels of the old one, such as its model, until Netdata restarts.
         performance_impact:
-          description: ""
+          description: |
+            Each collection runs `ssacli` once, every 10 seconds by default. Raise `update_every` to run it less often.
     setup:
       prerequisites:
         list:
@@ -139,23 +141,31 @@ modules:
             cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
             fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
           - error: "query controllers: RunNDSudo: `ndsudo` ssacli-controllers-info: context deadline exceeded (stderr: `message`)"
-            when: On Windows, the message has the `ssacli` command instead of `RunNDSudo`.
+            when: On Linux or BSD.
             cause: "`ssacli` did not answer within `timeout`. Controllers with many drives, busy controllers, and failing drives can make it slow."
             fix: Raise `timeout`, for example to `10`. If `ssacli` still does not answer, check the drives and the system log for controller errors.
+          - error: "query controllers: '`path` ctrl all show config detail' execution failed: RunDirect: `path` ctrl all show config detail: context deadline exceeded (stderr: `message`)"
+            when: On Windows.
+            cause: "`ssacli` did not answer within `timeout`. Controllers with many drives, busy controllers, and failing drives can make it slow."
+            fix: Raise `timeout`, for example to `10`. If `ssacli` still does not answer, check the drives and the system event log for controller errors.
           - error: "query controllers: RunNDSudo: `ndsudo` ssacli-controllers-info: a previous run that timed out has not exited (stderr: )"
             when: On Linux or BSD.
             cause: An earlier `ssacli` command timed out and still runs. It runs as root, so Netdata cannot stop it, and it does not start another one until it exits. The charts show gaps until then.
             fix: Check the kernel log (`dmesg`) for controller errors. To stop the command, find it with `ps aux | grep -i ssacli` and run `sudo kill` with its process ID. If `ssacli` is only slow, raise `timeout`.
           - error: "query controllers: RunNDSudo: `ndsudo` ssacli-controllers-info: exit status `code` (stderr: `message`)"
-            when: Without one of the messages above. On Windows, the message has the `ssacli` command instead of `RunNDSudo`.
+            when: On Linux or BSD, without one of the messages above.
             cause: "`ssacli` ran but could not report the controllers, for example because it found none."
-            fix: Run `ssacli ctrl all show config detail` as root, or as Administrator on Windows, and follow the message it prints. If it finds no controller, check that the operating system detects it, for example with `lspci | grep -iE 'raid|sas'` on Linux.
+            fix: Run `ssacli ctrl all show config detail` as root and follow the message it prints. If it finds no controller, check that the operating system detects it, for example with `lspci | grep -iE 'raid|sas'` on Linux.
+          - error: "query controllers: '`path` ctrl all show config detail' execution failed: RunDirect: `path` ctrl all show config detail: exit status `code` (stderr: `message`)"
+            when: On Windows.
+            cause: "`ssacli` ran but could not report the controllers, for example because it found none."
+            fix: Run `ssacli ctrl all show config detail` as Administrator and follow the message it prints. If it finds no controller, check that Device Manager shows it.
           - error: "parse the ssacli report: no controllers found"
             cause: "`ssacli` works, but its report has no controller that the collector supports. The supported controllers are described in Limits."
             fix: Run `ssacli ctrl all show config detail` as root, or as Administrator on Windows, and check how it names the controllers. This collector cannot monitor controllers with other names.
           - error: "parse the ssacli report: physical drive `location` has no logical drive"
             cause: The report lists a drive before any logical drive, and not as unassigned, for example because its array has no logical drive yet. This collection has no data for any controller.
-            fix: Run `ssacli ctrl all show config detail` as root, or as Administrator on Windows, and find the drive named in the message. If its array has no logical drive, monitoring starts working after you create one.
+            fix: Run `ssacli ctrl all show config detail` as root, or as Administrator on Windows, and find the drive named in the message. If its array has no logical drive, create one, then restart Netdata if the job did not start.
     metrics:
       folding:
         title: Metrics

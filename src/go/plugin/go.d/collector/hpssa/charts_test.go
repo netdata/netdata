@@ -44,6 +44,8 @@ func TestCollector_MissingReadings(t *testing.T) {
 		"0/A/1/1I:1:1": {"physical_drive_temperature"},
 	}
 	assert.Equal(t, wantGaps, gaps(c))
+	assert.Equal(t, 0.0, readings(c)["0"]["cache_presence_status/present"])
+	assert.Equal(t, 1.0, readings(c)["0"]["cache_presence_status/not_present"])
 
 	// More polls than the charts survive without an update.
 	for range 3 {

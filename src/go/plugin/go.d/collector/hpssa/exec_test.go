@@ -27,9 +27,8 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// runFakeSsacli answers the ndsudo command and the direct ssacli arguments the runners send, and fails on any other
-// arguments. Behaviors:
-//   - "ok": print the name of the report.
+// runFakeSsacli has these behaviors:
+//   - "ok": print the name of the report for the arguments that the runners send, and fail on any others.
 //   - "not-found": answer as ndsudo does when ssacli is not in its search path.
 //   - "hang": do not answer.
 func runFakeSsacli(behavior string, args []string) int {
