@@ -38,10 +38,11 @@ fn answer(
     lookback_ms: i64,
 ) -> (Vec<(i64, f64)>, u64, usize) {
     let engine = Engine::default();
-    let options = EngineOptions {
+    let mut options = EngineOptions {
         lookback_ms,
         ..EngineOptions::default()
     };
+    options.parser.experimental_functions = true;
     let control = Control::default();
     let query = engine
         .compile(source.as_bytes(), options, &control)
@@ -83,10 +84,18 @@ fn a_fixed_parameter_finds_no_sample_after_its_own_time() {
         for series in &mut provider.series {
             series.source.sample = from_eight_seconds;
         }
-        let (points, samples, notes) =
-            answer(&provider, "quantile(scalar(m @ 8), m)", request, 300_000);
-        assert_eq!(points, [(8000, 1.0), (9000, 2.0), (10_000, 3.0)]);
-        assert_eq!((samples, notes), (6, 0));
+        for source in [
+            "quantile(scalar(m @ 8), m)",
+            "quantile(scalar(info(p @ 8)), m)",
+        ] {
+            let (points, samples, notes) = answer(&provider, source, request, 300_000);
+            assert_eq!(
+                points,
+                [(8000, 1.0), (9000, 2.0), (10_000, 3.0)],
+                "{source}"
+            );
+            assert_eq!((samples, notes), (6, 0), "{source}");
+        }
     }
 }
 

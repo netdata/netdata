@@ -277,8 +277,8 @@ of the repository.
   selector: a fixed `@` below the parameter of an aggregation moves with the step, and `timestamp()` of a selector
   with `@` ignores its offset. The provider's cursor opens with the common part of the reader's bounds and the
   selector's range; where they share no time, no cursor opens.
-  - A series whose records are wider than the lookback (`series_selector_span`) keeps the wider start: a record that
-    ends before the range can still be the selected one.
+  - A series whose provider reports a record width (`series_selector_span`) keeps the wider start: a record that ends
+    before the range can still be the selected one.
   - **Code.** `selection_sites` (`plan/bounds.rs`) computes the ranges; `ObservedSeries::vector_cursor`
     (`storage/observed.rs`) is the only place that opens a provider's cursor, and holds the rule.
   - **Pinned by** `eval/execution/selector_range_tests.rs`, `a_foreign_cursor_opens_with_the_range_of_its_selector`

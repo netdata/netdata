@@ -12533,19 +12533,21 @@ fn nested_count_values_reads_each_child_once_per_activation() {
 #[test]
 fn a_fixed_clock_whose_lookup_wraps_selects_nothing() {
     // The evaluator's nanosecond clock wraps to 0, where a sample lies and which the anchor keeps in the bounds of the
-    // query. The range of the selector does not wrap, so the storage gives no sample for it.
+    // query. The range of the selector does not wrap, so the storage gives no sample for it: the ones at the fixed
+    // times are in that range, and the lookup never asks for them.
     use crate::testing::samples::{Sample, SampleValue};
-    fn sample(_: usize) -> Sample {
+    fn sample(index: usize) -> Sample {
+        let time_ms = (index as i64 - 1) * 18_446_744_073_709;
         Sample {
-            time_ms: 0,
-            start_time_ms: -1000,
+            time_ms,
+            start_time_ms: time_ms - 1000,
             value: SampleValue::Float(7.0),
         }
     }
     let engine = Engine::default();
     let control = Control::default();
     for page in [1, 17, 1024] {
-        let mut provider = FixtureProvider::new(1, page, 2);
+        let mut provider = FixtureProvider::new(3, page, 2);
         for (series, name) in provider.series.iter_mut().zip([b"m".as_slice(), b"anchor"]) {
             series.source.sample = sample;
             series.labels = vec![(b"__name__".to_vec(), name.to_vec())];
@@ -12566,32 +12568,36 @@ fn a_fixed_clock_whose_lookup_wraps_selects_nothing() {
                         } else {
                             format!("{function}({argument})")
                         };
-                        let source = format!("{clock} + scalar(anchor @0)*0");
-                        let query = engine
-                            .compile(source.as_bytes(), settings, &control)
-                            .unwrap();
-                        let (result, observations) = query
-                            .collect(
-                                &provider,
-                                QueryRequest::Range {
-                                    start_ms: 0,
-                                    end_ms: 1000,
-                                    step_ms: 1000,
-                                },
-                                &control,
-                            )
-                            .unwrap();
-                        assert!(result.series.is_empty(), "{source}");
-                        assert!(result.string.is_none());
-                        assert!(result.annotations.is_empty());
-                        for kind in [
-                            MemoryKind::Workspace,
-                            MemoryKind::ProviderHeld,
-                            MemoryKind::BorrowedView,
+                        for source in [
+                            format!("{clock} + scalar(anchor @0)*0"),
+                            format!("{clock} + on() anchor @0"),
                         ] {
-                            assert_eq!(observations.memory[kind as usize].current, 0);
+                            let query = engine
+                                .compile(source.as_bytes(), settings, &control)
+                                .unwrap();
+                            let (result, observations) = query
+                                .collect(
+                                    &provider,
+                                    QueryRequest::Range {
+                                        start_ms: 0,
+                                        end_ms: 1000,
+                                        step_ms: 1000,
+                                    },
+                                    &control,
+                                )
+                                .unwrap();
+                            assert!(result.series.is_empty(), "{source}");
+                            assert!(result.string.is_none());
+                            assert!(result.annotations.is_empty());
+                            for kind in [
+                                MemoryKind::Workspace,
+                                MemoryKind::ProviderHeld,
+                                MemoryKind::BorrowedView,
+                            ] {
+                                assert_eq!(observations.memory[kind as usize].current, 0);
+                            }
+                            provider.assert_closed();
                         }
-                        provider.assert_closed();
                     }
                 }
             }

@@ -605,6 +605,7 @@ static inline double netdata_promql_double_from_bits(uint64_t bits) {
  * Terminal diagnostics are returned only with END/error and live until selection_close.
  * cursor_open receives inclusive bounds within the time range of its selector (start_ms <= end_ms), which can be
  * narrower than those of query_open. Rust asks for no sample outside them and opens no cursor for an empty range.
+ * The one exception: a series whose series_selector_span reports a width can be opened from its first_ms.
  * Each cursor owns inclusive [from,to] anchors and strictly increasing samples. next(until_ms) returns
  * POINT only for a stored point at or before until_ms, consuming it as the new to. BEFORE_NEXT is interior-empty:
  * the successor is later, nothing is consumed, and C retains its forward decoder position without re-decoding.
