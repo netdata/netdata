@@ -24,14 +24,11 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Monitors the health of HPE Smart Arrays by tracking the status of controllers, arrays, logical and physical drives in your storage system.
-          It relies on the `ssacli` CLI tool but avoids directly executing the binary.
-          Instead, it utilizes `ndsudo`, a Netdata helper specifically designed to run privileged commands securely within the Netdata environment.
-          This approach eliminates the need to use `sudo`, improving security and potentially simplifying permission management.
-
-          Executed commands:
-          -  `ssacli ctrl all show config detail`
-        method_description: ""
+          Monitor the health of HPE Smart Array controllers, cache modules, arrays, logical drives and physical drives.
+          The collector tracks unassigned drives and reports controller, cache and physical drive temperatures when available.
+        method_description: |
+          Each poll runs `ssacli ctrl all show config detail` once. Netdata runs `ssacli` directly on Windows
+          and through the `ndsudo` helper on other platforms.
       supported_platforms:
         include: []
         exclude: []
@@ -40,7 +37,8 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The default job runs `ssacli` at startup. If it finds a Smart Array controller, Netdata starts monitoring the local controllers and their drives.
         limits:
           description: ""
         performance_impact:
@@ -53,7 +51,7 @@ modules:
               See [official installation instructions](https://support.hpe.com/connect/s/softwaredetails?language=en_US&collectionId=MTX-0cb3f808e2514d3d).
       configuration:
         file:
-          name: go.d/ssacli.conf
+          name: go.d/hpssa.conf
         options:
           description: |
             The following options can be defined globally: update_every.
@@ -62,11 +60,11 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, measured in seconds.
               default_value: 10
               required: false
             - name: timeout
-              description: ssacli binary execution timeout.
+              description: Timeout for executing the `ssacli` binary, specified in seconds.
               default_value: 2
               required: false
         examples:
@@ -205,7 +203,7 @@ modules:
                 - name: nok
             - name: hpssa.physical_drive_temperature
               description: Physical Drive temperature
-              unit: status
+              unit: Celsius
               chart_type: line
               dimensions:
                 - name: temperature

@@ -1,0 +1,154 @@
+version: v1
+context_namespace: hpssa
+
+# Each successful report is a full inventory. Retire missing devices on that poll.
+groups:
+  - family: controllers
+    chart_defaults:
+      instances:
+        by_labels: [slot, model]
+    metrics:
+      - controller_status
+      - controller_temperature
+    charts:
+      - context: controller_status
+        title: Controller status
+        units: status
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: 'controller_status{controller_status="ok"}'
+            name: ok
+          - selector: 'controller_status{controller_status="nok"}'
+            name: nok
+      - context: controller_temperature
+        title: Controller temperature
+        units: Celsius
+        priority: 70001
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: controller_temperature
+            name: temperature
+
+  - family: cache
+    chart_defaults:
+      instances:
+        by_labels: [slot, model]
+    metrics:
+      - cache_presence_status
+      - cache_status_ok
+      - cache_status_nok
+      - cache_temperature
+      - cache_battery_status_ok
+      - cache_battery_status_nok
+    charts:
+      - context: controller_cache_module_presence_status
+        title: Controller cache module presence
+        units: status
+        priority: 70002
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: 'cache_presence_status{cache_presence_status="present"}'
+            name: present
+          - selector: 'cache_presence_status{cache_presence_status="not_present"}'
+            name: not_present
+      - context: controller_cache_module_status
+        title: Controller cache module status
+        units: status
+        priority: 70003
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: cache_status_ok
+            name: ok
+          - selector: cache_status_nok
+            name: nok
+      - context: controller_cache_module_temperature
+        title: Controller cache module temperature
+        units: Celsius
+        priority: 70004
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: cache_temperature
+            name: temperature
+      - context: controller_cache_module_battery_status
+        title: Controller cache module battery status
+        units: status
+        priority: 70005
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: cache_battery_status_ok
+            name: ok
+          - selector: cache_battery_status_nok
+            name: nok
+
+  - family: arrays
+    chart_defaults:
+      instances:
+        by_labels: [slot, array_id]
+    metrics:
+      - array_status
+    charts:
+      - context: array_status
+        title: Array status
+        units: status
+        priority: 70006
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: 'array_status{array_status="ok"}'
+            name: ok
+          - selector: 'array_status{array_status="nok"}'
+            name: nok
+
+  - family: logical drives
+    chart_defaults:
+      instances:
+        by_labels: [slot, array_id, logical_drive_id]
+    metrics:
+      - logical_drive_status
+    charts:
+      - context: logical_drive_status
+        title: Logical Drive status
+        units: status
+        priority: 70007
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: 'logical_drive_status{logical_drive_status="ok"}'
+            name: ok
+          - selector: 'logical_drive_status{logical_drive_status="nok"}'
+            name: nok
+
+  - family: physical drives
+    chart_defaults:
+      instances:
+        by_labels: [slot, array_id, logical_drive_id, location]
+    metrics:
+      - physical_drive_status
+      - physical_drive_temperature
+    charts:
+      - context: physical_drive_status
+        title: Physical Drive status
+        units: status
+        priority: 70008
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: 'physical_drive_status{physical_drive_status="ok"}'
+            name: ok
+          - selector: 'physical_drive_status{physical_drive_status="nok"}'
+            name: nok
+      - context: physical_drive_temperature
+        title: Physical Drive temperature
+        units: Celsius
+        priority: 70009
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: physical_drive_temperature
+            name: temperature
