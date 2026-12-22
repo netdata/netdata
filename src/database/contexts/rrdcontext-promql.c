@@ -91,7 +91,7 @@ bool rrdcontext_promql_metric_lock(RRDCONTEXT_PROMQL_CURSOR *cursor, RRDCONTEXT_
     // Teardown unlinks the chart under this lock before destroying its labels.
     RRDSET *st = rrdinstance_rrdset_atomic_load(instance);
     view->chart_labels = st ? st->rrdlabels : instance->rrdlabels;
-    view->needs_labels = !st && rrd_flag_check_all(instance, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS);
+    view->needs_labels = rrdinstance_needs_own_labels(instance);
     return true;
 }
 

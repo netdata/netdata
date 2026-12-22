@@ -174,7 +174,6 @@ static bool rrdmetric_conflict_callback(const DICTIONARY_ITEM *item __maybe_unus
         rrd_flag_set_updated(rm, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
     }
 
-    rrdinstance_metadata_changed(rm->ri);
     spinlock_unlock(&rm->ri->spinlock);
 
     if(!rm->first_time_s || (rm_new->first_time_s && rm_new->first_time_s < rm->first_time_s)) {
@@ -408,7 +407,6 @@ inline void rrdmetric_rrddim_is_freed(RRDDIM *rd) {
             rrdmetric_set_archived(rm);
 
         rrdmetric_rrddim_atomic_store(rm, NULL);
-        rrdinstance_metadata_changed(rm->ri);
     }
     spinlock_unlock(&rm->ri->spinlock);
 
@@ -444,7 +442,6 @@ inline void rrdmetric_updated_rrddim_algorithm(RRDDIM *rd) {
     spinlock_lock(&rm->ri->spinlock);
     if(rrdmetric_rrddim_atomic_load(rm) == rd && rrdmetric_algorithm_atomic_load(rm) != rd->algorithm) {
         rrdmetric_algorithm_atomic_store(rm, rd->algorithm);
-        rrdinstance_metadata_changed(rm->ri);
         rrd_flag_set_updated(rm, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
     }
     spinlock_unlock(&rm->ri->spinlock);

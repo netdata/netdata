@@ -166,7 +166,6 @@ static uint32_t description_probe_row(void *context, const PROMQL_DESCRIPTION *d
         string_freez(probe->instance->title); string_freez(probe->instance->units);
         probe->instance->title = string_strdupz("Changed description");
         probe->instance->units = string_strdupz("changed units");
-        rrdinstance_metadata_changed(probe->instance);
         rrdinstance_metadata_unlock(probe->instance);
         probe->errors += description->help.len != strlen(probe->help_text) ||
             memcmp(description->help.data, probe->help_text, (size_t)description->help.len) ||
@@ -576,7 +575,7 @@ int promql_metadata_reference_fixture(netdata_promql_engine_t *engine, RRDSET *c
     rrdinstance_metadata_lock(instance);
     rrdlabels_flush(instance->rrdlabels);
     rrd_flag_set(instance, RRD_FLAG_DEMAND_LABELS | RRD_FLAG_OWN_LABELS);
-    rrdinstance_metadata_changed(instance);
+    instance->labels_generation++;
     rrdinstance_metadata_unlock(instance);
     result = (REFERENCE_RESULT){.instance = instance};
     selector = reference_selector(engine, "fixture_cached");

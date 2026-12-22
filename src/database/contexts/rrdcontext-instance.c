@@ -299,7 +299,6 @@ static bool rrdinstance_conflict_callback(const DICTIONARY_ITEM *item __maybe_un
             rrd_flag_clear(ri, RRD_FLAG_HIDDEN);
     }
 
-    rrdinstance_metadata_changed(ri);
     spinlock_unlock(&ri->spinlock);
 
     rrd_flag_set(ri, ri_new->flags & RRD_FLAGS_ALLOWED_EXTERNALLY_ON_NEW_OBJECTS); // no need for atomics on ri_new
@@ -355,7 +354,6 @@ void rrdinstance_trigger_updates(RRDINSTANCE *ri) {
         }
         if(unlikely(st->update_every != ri->update_every_s)) {
             ri->update_every_s = st->update_every;
-            rrdinstance_metadata_changed(ri);
             rrd_flag_set_updated(ri, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
         }
     }
@@ -464,7 +462,6 @@ inline void rrdinstance_from_rrdset(RRDSET *st) {
                     if(rrdmetric_rrddim_atomic_load(rm_old) == rd) {
                         rrdmetric_set_deleted_overwrite(rm_old, RRD_FLAG_UPDATED|RRD_FLAG_LIVE_RETENTION|RRD_FLAG_UPDATE_REASON_UNUSED|RRD_FLAG_UPDATE_REASON_ZERO_RETENTION);
                         rrdmetric_rrddim_atomic_store(rm_old, NULL);
-                        rrdinstance_metadata_changed(ri_old);
                         rm_old->first_time_s = 0;
                         rm_old->last_time_s = 0;
                     }
@@ -488,7 +485,6 @@ inline void rrdinstance_from_rrdset(RRDSET *st) {
 
             rrdinstance_set_deleted_overwrite(ri_old, RRD_FLAG_UPDATED|RRD_FLAG_OWN_LABELS|RRD_FLAG_LIVE_RETENTION|RRD_FLAG_UPDATE_REASON_UNUSED|RRD_FLAG_UPDATE_REASON_ZERO_RETENTION);
             rrdinstance_rrdset_atomic_store(ri_old, NULL);
-            rrdinstance_metadata_changed(ri_old);
             ri_old->first_time_s = 0;
             ri_old->last_time_s = 0;
         }
@@ -564,7 +560,6 @@ inline void rrdinstance_rrdset_is_freed(RRDSET *st) {
         rrd_flag_clear(ri, RRD_FLAG_DEMAND_LABELS); // the chart's labels are the current ones
 
         rrdinstance_rrdset_atomic_store(ri, NULL);
-        rrdinstance_metadata_changed(ri);
     }
     spinlock_unlock(&ri->spinlock);
 
@@ -603,7 +598,6 @@ inline void rrdinstance_updated_rrdset_name(RRDSET *st) {
     if(st->name != ri->name) {
         old = ri->name;
         ri->name = string_dup(st->name);
-        rrdinstance_metadata_changed(ri);
         rrd_flag_set_updated(ri, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
     }
     spinlock_unlock(&ri->spinlock);

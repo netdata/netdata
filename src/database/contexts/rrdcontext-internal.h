@@ -292,7 +292,6 @@ static ALWAYS_INLINE void rrdmetric_rrddim_unlock(RRDDIM *rd) {
 }
 
 typedef struct rrdinstance {
-    uint64_t metadata_generation;
     UUIDMAP_ID uuid;
     int update_every_s;                 // data collection frequency
 
@@ -363,7 +362,6 @@ RRDSET_ACQUIRED *rrdinstance_rrdset_acquire(RRDINSTANCE_ACQUIRED *ria);
 
 static inline void rrdinstance_metadata_lock(RRDINSTANCE *ri) { spinlock_lock(&ri->spinlock); }
 static inline void rrdinstance_metadata_unlock(RRDINSTANCE *ri) { spinlock_unlock(&ri->spinlock); }
-static inline void rrdinstance_metadata_changed(RRDINSTANCE *ri) { ri->metadata_generation++; }
 
 typedef struct rrdcontext {
     uint64_t version;
