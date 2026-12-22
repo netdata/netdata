@@ -114,6 +114,7 @@ Metrics grouped by *scope*.
 
 The scope defines the instance that the metric belongs to. An instance is uniquely identified by a set of labels.
 
+- `mem.pgfaults`: `major` is the `Pages/sec` counter (pages read from or written to disk to resolve hard page faults) and `minor` is the raw `Page Faults/sec` counter minus the raw `Pages/sec` counter, or zero when `Pages/sec` is the larger, before the rate is calculated. `major` is drawn as negative values.
 
 
 
@@ -139,5 +140,6 @@ Metrics:
 | mem.page_lists | Memory Page Lists | free, modified, standby_core, standby_normal, standby_reserve | bytes |
 | mem.system_code | System Code Memory | resident, total | bytes |
 | mem.system_drivers | System Driver Memory | resident, total | bytes |
+| mem.pgfaults | Memory Page Faults | minor, major | faults/s |
 | mem.page_faults_breakdown | Memory Page Fault Breakdown | cache, demand_zero, transition, write_copies | faults/s |
 | mem.transition_repurposed | Transition Pages Repurposed | repurposed | pages/s |
