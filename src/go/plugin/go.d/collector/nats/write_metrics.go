@@ -75,7 +75,7 @@ func (c *Collector) writeAccounts(accounts []accountInfo, mode pollMode) {
 	for i := range accounts {
 		a := &accounts[i]
 		c.writeEntity(&c.metrics.accounts, mode, []metrix.Label{
-			{Key: "account", Value: a.Name},
+			{Key: "account", Value: a.Account},
 		}, accountFields(a))
 	}
 }

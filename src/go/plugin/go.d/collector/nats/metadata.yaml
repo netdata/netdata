@@ -65,7 +65,7 @@ modules:
         limits:
           description: |
             - Netdata sends the requests in the order of the table above, and stops at the first one that fails. The charts of that request and of the requests after it show gaps until the next successful collection. Without an answer from `/healthz`, all charts show gaps.
-            - NATS creates a new server ID each time it starts, and uses it as the server name when `server_name` is not set. Netdata reads both when the job starts, so after a NATS restart the `server_id` and `server_name` labels keep the old values until the job restarts.
+            - Netdata reads the `cluster_name`, `server_id`, and `server_name` labels when the job starts, and keeps them until the job restarts. NATS creates a new server ID each time it starts, and uses it as the server name when `server_name` is not set, so these labels are out of date after a NATS restart. The name of a cluster without a configured name can also change when its servers connect to each other.
             - Accounts, gateways, or leaf nodes whose names differ only in dots, spaces, and underscores, such as the accounts `app.one` and `app_one`, share their charts, which then show the sum of their values.
         performance_impact:
           description: |
@@ -77,7 +77,7 @@ modules:
         list:
           - title: Enable the monitoring port
             description: |
-              NATS does not open its monitoring port by default. The official Docker image does, unless you replace its configuration file.
+              NATS does not open its monitoring port by default. The official Docker image does, unless you replace its configuration file or start it with your own arguments. For example, `docker run nats -js` does not open the port, and `docker run nats -js -m 8222` does.
 
               1. Add the port to the NATS configuration file. The monitoring port has no authentication, so listen only on the address that Netdata connects to:
 
@@ -137,7 +137,7 @@ modules:
                 |---|---|
                 | `default` | JetStream runs, has contact with the leader of the JetStream cluster, and the streams and consumers on this server are ready and up to date. |
                 | `js-enabled-only` | JetStream runs. |
-                | `js-server-only` | None. |
+                | `js-server-only` | None since NATS 2.11. Older versions make the checks of `default`, but skip the streams and consumers when the server is part of a JetStream cluster. |
 
                 On a server without JetStream in its configuration, all three give the same result. After a restart, `default` reports `error` until the streams have caught up. Choose `js-enabled-only` if you do not want that.
 
@@ -175,7 +175,7 @@ modules:
               required: false
               group: TLS
               detailed_description: |
-                The monitoring port of NATS never asks for a client certificate, even with `verify: true` in its TLS configuration. Set it only for a reverse proxy that asks for one.
+                The monitoring port of NATS does not ask for a client certificate, even with `verify: true` in its TLS configuration, unless NATS also checks client certificates with OCSP (`ocsp_peer`). Set it for such a server, or for a reverse proxy that asks for one.
             - name: tls_key
               description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
@@ -368,9 +368,14 @@ modules:
               A request after `/healthz` failed during collection. The charts of that request and of the requests after it show gaps. Netdata logs this warning at most once an hour.
             fix: |
               The reason names the request. For a timeout, increase `timeout`.
+          - error: "error on HTTP request to '`address`': Get \"`address`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:8222`, or it is a client address such as `nats://127.0.0.1:4222`.
+            fix: |
+              Set `url` to the address of the monitoring port, starting with `http://` or `https://`: `http://localhost:8222`.
           - error: "create '/healthz' request: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
             cause: |
-              The value of `url` has no scheme, for example `127.0.0.1:8222`, or its port is not a number. The message does not quote `url`, because it can contain a password.
+              The value of `url` is an IP address without a scheme, for example `127.0.0.1:8222`, or its port is not a number. The message does not quote `url`, because it can contain a password.
             fix: |
               Start `url` with `http://` or `https://`, and check the port.
           - error: "create '/healthz' request: bearer token file: open \"`path`\": `reason`"
@@ -402,7 +407,7 @@ modules:
           description: "These metrics refer to the NATS server and to JetStream on this server."
           labels:
             - name: cluster_name
-              description: "Name of the NATS cluster that the server belongs to. `[none]` when the server is not part of a cluster."
+              description: "Name of the NATS cluster that the server belongs to. NATS generates one when the cluster has no configured name. `[none]` when the server is not part of a cluster."
             - name: server_id
               description: "ID that NATS generates each time the server starts."
             - name: server_name
@@ -524,7 +529,7 @@ modules:
           description: "These metrics refer to an endpoint of the monitoring port. They include the requests of Netdata. NATS does not count the requests to `/stacksz`, `/ipqueuesz`, and `/raftz`, so their charts stay at zero."
           labels:
             - name: cluster_name
-              description: "Name of the NATS cluster that the server belongs to. `[none]` when the server is not part of a cluster."
+              description: "Name of the NATS cluster that the server belongs to. NATS generates one when the cluster has no configured name. `[none]` when the server is not part of a cluster."
             - name: server_id
               description: "ID that NATS generates each time the server starts."
             - name: server_name
@@ -542,13 +547,13 @@ modules:
           description: "These metrics refer to an [account](https://docs.nats.io/reference/system/monitor/accstatz) of the server."
           labels:
             - name: cluster_name
-              description: "Name of the NATS cluster that the server belongs to. `[none]` when the server is not part of a cluster."
+              description: "Name of the NATS cluster that the server belongs to. NATS generates one when the cluster has no configured name. `[none]` when the server is not part of a cluster."
             - name: server_id
               description: "ID that NATS generates each time the server starts."
             - name: server_name
               description: "Name of the server, set with `server_name` in the NATS configuration. Without it, the same as `server_id`."
             - name: account
-              description: "Name of the account. `$G` is the default account of NATS."
+              description: "Name of the account, or its public key when NATS runs in operator mode. `$G` is the default account of NATS."
           metrics:
             - name: nats.account_traffic
               description: Account Traffic
@@ -598,7 +603,7 @@ modules:
           description: "These metrics refer to a [route](https://docs.nats.io/reference/system/monitor/routez), a connection to another server of the same cluster. NATS opens several routes between two servers."
           labels:
             - name: cluster_name
-              description: "Name of the NATS cluster that the server belongs to. `[none]` when the server is not part of a cluster."
+              description: "Name of the NATS cluster that the server belongs to. NATS generates one when the cluster has no configured name. `[none]` when the server is not part of a cluster."
             - name: server_id
               description: "ID that NATS generates each time the server starts."
             - name: server_name
@@ -632,7 +637,7 @@ modules:
           description: "These metrics refer to a [gateway connection](https://docs.nats.io/reference/system/monitor/gatewayz) that a server of a remote cluster opened to this server."
           labels:
             - name: cluster_name
-              description: "Name of the NATS cluster that the server belongs to. `[none]` when the server is not part of a cluster."
+              description: "Name of the NATS cluster that the server belongs to. NATS generates one when the cluster has no configured name. `[none]` when the server is not part of a cluster."
             - name: server_id
               description: "ID that NATS generates each time the server starts."
             - name: server_name
@@ -674,7 +679,7 @@ modules:
           description: "These metrics refer to a [gateway connection](https://docs.nats.io/reference/system/monitor/gatewayz) that this server opened to a remote cluster."
           labels:
             - name: cluster_name
-              description: "Name of the NATS cluster that the server belongs to. `[none]` when the server is not part of a cluster."
+              description: "Name of the NATS cluster that the server belongs to. NATS generates one when the cluster has no configured name. `[none]` when the server is not part of a cluster."
             - name: server_id
               description: "ID that NATS generates each time the server starts."
             - name: server_name
@@ -716,7 +721,7 @@ modules:
           description: "These metrics refer to a [leaf node connection](https://docs.nats.io/reference/system/monitor/leafz), in which one of the two servers extends the other as a leaf node."
           labels:
             - name: cluster_name
-              description: "Name of the NATS cluster that the server belongs to. `[none]` when the server is not part of a cluster."
+              description: "Name of the NATS cluster that the server belongs to. NATS generates one when the cluster has no configured name. `[none]` when the server is not part of a cluster."
             - name: server_id
               description: "ID that NATS generates each time the server starts."
             - name: server_name

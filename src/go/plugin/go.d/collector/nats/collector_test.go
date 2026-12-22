@@ -5,6 +5,7 @@ package nats
 import (
 	"context"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -144,6 +145,104 @@ func TestCollector_JetStreamDisabled(t *testing.T) {
 	got := samples(c)
 	assert.Equal(t, []float64{0}, got["jetstream_enabled"])
 	assert.Equal(t, []float64{1}, got["jetstream_disabled"])
+}
+
+func TestCollector_IncompleteResponses(t *testing.T) {
+	gap := math.NaN()
+
+	for name, tc := range map[string]struct {
+		path, body string
+		want       map[string][]float64
+	}{
+		"server uptime": {
+			path: urlPathVarz,
+			body: `{"server_id":"a","uptime":"soon","cpu":1.9,"connections":3}`,
+			want: map[string][]float64{"server_uptime": {gap}, "server_cpu": {1}, "server_connections": {3}},
+		},
+		"gateway connection uptime": {
+			path: urlPathGatewayz,
+			body: `{"outbound_gateways":{"b":{"connection":{"cid":1,"uptime":"soon","in_bytes":5}}}}`,
+			want: map[string][]float64{"outbound_uptime": {gap}, "outbound_in_bytes": {5}},
+		},
+		"gateway without a connection": {
+			path: urlPathGatewayz,
+			body: `{"outbound_gateways":{"b":{"connection":null}},"inbound_gateways":{"b":[{"connection":null}]}}`,
+			want: map[string][]float64{"outbound_uptime": nil, "inbound_uptime": nil},
+		},
+		"leaf node round-trip time": {
+			path: urlPathLeafz,
+			body: `{"leafs":[{"account":"a","ip":"127.0.0.1","port":1,"rtt":"","in_bytes":5}]}`,
+			want: map[string][]float64{"leaf_rtt": {gap}, "leaf_in_bytes": {5}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := testCollector(t, func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != tc.path {
+					return false
+				}
+				_, _ = io.WriteString(w, tc.body)
+				return true
+			})
+
+			collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+
+			got := samples(c)
+			for metric, want := range tc.want {
+				assert.True(t, slices.EqualFunc(want, got[metric], func(a, b float64) bool {
+					return a == b || math.IsNaN(a) && math.IsNaN(b)
+				}), "%s: want %v, got %v", metric, want, got[metric])
+			}
+		})
+	}
+}
+
+func TestCollector_EntityLabels(t *testing.T) {
+	c := testCollector(t, func(w http.ResponseWriter, r *http.Request) bool {
+		body, ok := map[string]string{
+			urlPathVarz:     `{"server_id":"id","server_name":"name","cluster":{"name":"local"}}`,
+			urlPathAccstatz: `{"account_statz":[{"acc":"AKEY","name":"tag"}]}`,
+			urlPathRoutez:   `{"routes":[{"rid":5,"remote_id":"peer"}]}`,
+			urlPathGatewayz: `{"name":"local","outbound_gateways":{"out":{"connection":{"cid":6}}},` +
+				`"inbound_gateways":{"in":[{"connection":{"cid":7}}]}}`,
+			urlPathLeafz: `{"leafs":[{"name":"leaf","account":"app","ip":"192.0.2.1","port":8}]}`,
+		}[r.URL.Path]
+		if ok {
+			_, _ = io.WriteString(w, body)
+		}
+		return ok
+	})
+
+	got := make(map[string]map[string]string)
+	for _, a := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
+		if ch, ok := a.(chartengine.CreateChartAction); ok {
+			got[ch.Meta.Context] = ch.Labels
+		}
+	}
+
+	for context, want := range map[string]map[string]string{
+		"nats.server_traffic":  {},
+		"nats.account_traffic": {"account": "AKEY"},
+		"nats.route_traffic":   {"route_id": "5", "remote_id": "peer"},
+		"nats.outbound_gateway_conn_traffic": {
+			"gateway":        "local",
+			"remote_gateway": "out",
+			"cid":            "6",
+		},
+		"nats.inbound_gateway_conn_traffic": {
+			"gateway":        "local",
+			"remote_gateway": "in",
+			"cid":            "7",
+		},
+		"nats.leaf_node_conn_traffic": {
+			"remote_name": "leaf",
+			"account":     "app",
+			"ip":          "192.0.2.1",
+			"port":        "8",
+		},
+	} {
+		want["server_id"], want["server_name"], want["cluster_name"] = "id", "name", "local"
+		assert.Equal(t, want, got[context], context)
+	}
 }
 
 func TestParseUptime(t *testing.T) {

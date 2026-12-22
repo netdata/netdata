@@ -213,7 +213,7 @@
       "ui:options": {
         "inline": true
       },
-      "ui:help": "- `default`: NATS accepts connections. If JetStream is configured, it also runs, and the streams and consumers of this server are ready.\n- `js-enabled-only`: NATS accepts connections, and JetStream runs if it is configured. Choose it when a stream that still catches up should not count as an error.\n- `js-server-only`: NATS accepts connections. JetStream is not checked."
+      "ui:help": "- `default`: NATS accepts connections. If JetStream is configured, it also runs, and the streams and consumers of this server are ready.\n- `js-enabled-only`: NATS accepts connections, and JetStream runs if it is configured. Choose it when a stream that still catches up should not count as an error.\n- `js-server-only`: NATS accepts connections. NATS 2.11 and later do not check JetStream, older versions still do."
     },
     "password": {
       "ui:widget": "password"

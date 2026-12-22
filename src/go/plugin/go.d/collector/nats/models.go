@@ -2,8 +2,10 @@
 
 package nats
 
-// The response types hold the fields that the collector uses. NATS defines the responses in server/monitor.go:
+// The response types hold the fields that the collector uses. NATS defines the responses in server/monitor.go, and
+// AccountStat, the row of /accstatz, in server/events.go:
 // https://github.com/nats-io/nats-server/blob/v2.10.24/server/monitor.go
+// https://github.com/nats-io/nats-server/blob/v2.10.24/server/events.go
 
 type healthzResponse struct {
 	Status string `json:"status"` // "ok", "unavailable" or "error"
@@ -32,7 +34,7 @@ type (
 		Accounts []accountInfo `json:"account_statz"`
 	}
 	accountInfo struct {
-		Name       string `json:"acc"`
+		Account    string `json:"acc"`
 		Conns      int    `json:"conns"`
 		TotalConns int    `json:"total_conns"`
 		LeafNodes  int    `json:"leafnodes"`
