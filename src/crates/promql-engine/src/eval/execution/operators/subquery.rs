@@ -6,6 +6,7 @@ use crate::{
     base::statistics::ValueParts,
     eval::series::{DirectValueReader, direct_values},
     functions::range::step::Output,
+    histogram::work::HistogramWork,
     model::result::{OwnedLabel, OwnedLabels, OwnedValue},
     storage::LabelRef,
 };
@@ -819,8 +820,10 @@ impl SubqueryState {
                 self.values[binding] = Some(InnerValue::OutsideWindow(kinds | kind));
                 continue;
             }
-            let mut value =
-                OwnedValue::from_sample_checked(sample.value.as_ref(), run.control, run.account)?;
+            let mut value = OwnedValue::from_sample_with(
+                sample.value.as_ref(),
+                HistogramWork::new(run.control, run.account),
+            )?;
             value.clear_subquery_reset_hint();
             let float_samples = crate::base::statistics::hold_float(run.account, value.as_ref());
             let current = (

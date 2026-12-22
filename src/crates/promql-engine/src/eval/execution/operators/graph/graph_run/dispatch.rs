@@ -384,7 +384,7 @@ where
                     }
                     TickAction::CheckOpen(first) => {
                         if opened.as_ref().expect("operand activation").is_err() {
-                            ctx.close_order.release(runs, first, chain);
+                            runs[first..=chain].fill_with(|| None);
                         }
                         return Ok(None);
                     }

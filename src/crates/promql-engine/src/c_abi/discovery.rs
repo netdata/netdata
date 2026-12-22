@@ -5,10 +5,10 @@ use crate::{
     frontend::ast::ValueType,
     model::annotations::AnnotationBuilder,
     model::result::{OutputChunk, OutputHeader, OutputSink},
-    storage::bounded::BoundedQuery,
+    storage::bounded,
     storage::{
-        Provider, QueryProvider, SelectionHints, SelectionRequest, Series, SeriesSelection,
-        TimeBounds, matches_checked,
+        Provider, SelectionHints, SelectionRequest, Series, SeriesSelection, TimeBounds,
+        matches_checked,
     },
 };
 
@@ -38,13 +38,13 @@ fn enumerate(
         control.check_now()?;
         account.provider_call();
         let query = provider.open(bounds, control)?;
-        let query = BoundedQuery::new(query);
         for index in 0..selectors.len().max(1) {
             control.check_now()?;
             let selector = selectors.get(index).copied();
             let matchers = selector.map_or(&[][..], |value| value.matchers());
             account.provider_call();
-            let mut selected = query.select(
+            let mut selected = bounded::select(
+                &query,
                 SelectionRequest {
                     matchers,
                     bounds,

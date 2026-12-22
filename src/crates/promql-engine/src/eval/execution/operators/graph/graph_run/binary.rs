@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Current-tick vector Binary evaluation over the existing matcher protocol.
 use super::*;
+use crate::histogram::work::HistogramWork;
 use crate::support::position_index::PositionIndex;
 
 // A set emits an operand without changing its mark. If its child can finalize
@@ -314,10 +315,9 @@ impl BinaryState {
                     if let Some(position) = position {
                         let sample = &input.samples[position];
                         selected = (side, sample.ordinal, sample.drop_name);
-                        let value = OwnedValue::from_sample_checked(
+                        let value = OwnedValue::from_sample_with(
                             sample.value.as_ref(),
-                            run.control,
-                            run.account,
+                            HistogramWork::new(run.control, run.account),
                         )?;
                         step.receive(crate::base::statistics::ValueParts::new(value, run.account));
                     } else {

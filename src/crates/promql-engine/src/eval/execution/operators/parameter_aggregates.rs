@@ -3,6 +3,7 @@
 use super::graph::{NodeClock, TickSample, TickVector};
 use super::*;
 use crate::{
+    histogram::work::HistogramWork,
     model::result::{OwnedLabels, OwnedValue},
     storage::LabelRef,
 };
@@ -305,7 +306,10 @@ impl State {
         ) -> Result<(), ExecutionError>|
          -> Result<(), ExecutionError> {
             let sample = &input.samples[position];
-            let value = OwnedValue::from_sample_checked(sample.value.as_ref(), control, account)?;
+            let value = OwnedValue::from_sample_with(
+                sample.value.as_ref(),
+                HistogramWork::new(control, account),
+            )?;
             receive(crate::plan::rules::EvaluatedSample {
                 ordinal: sample.ordinal,
                 labels: crate::model::sample_labels::SampleLabels::Borrowed(labels(
@@ -486,10 +490,9 @@ impl State {
                 let mut step = crate::functions::aggregate::count_values::Step::new(plan);
                 if let Some(input) = input {
                     for sample in &input.samples {
-                        let value = OwnedValue::from_sample_checked(
+                        let value = OwnedValue::from_sample_with(
                             sample.value.as_ref(),
-                            control,
-                            account,
+                            HistogramWork::new(control, account),
                         )?;
                         step.receive(
                             crate::plan::rules::EvaluatedSample {

@@ -3,13 +3,15 @@
 use crate::storage::*;
 use std::cell::OnceCell;
 
-pub(crate) struct BoundedQuery<Q> {
-    value: Q,
-}
-impl<Q: QueryProvider> BoundedQuery<Q> {
-    pub(crate) fn new(value: Q) -> Self {
-        Self { value }
-    }
+/// The selection of `request`, held to what the engine reads.
+pub(crate) fn select<'a, Q: QueryProvider>(
+    query: &'a Q,
+    request: SelectionRequest<'_>,
+    control: &Control,
+) -> Result<BoundedSelection<Q::Selection<'a>>, StorageError> {
+    let range = request.bounds;
+    let value = query.select(request, control)?;
+    Ok(BoundedSelection { value, range })
 }
 pub(crate) struct BoundedSelection<S> {
     value: S,
@@ -29,51 +31,6 @@ pub(crate) struct BoundedCursor<V> {
     /// The current replay starts after the selector's range.
     replays_nothing: bool,
     range: TimeBounds,
-}
-impl<Q: QueryProvider> QueryProvider for BoundedQuery<Q> {
-    fn requests_tier_plan(&self) -> bool {
-        self.value.requests_tier_plan()
-    }
-    fn can_use_tier_lookback(&self) -> bool {
-        self.value.can_use_tier_lookback()
-    }
-    fn set_tier_plan_with_lookback(
-        &self,
-        ceiling_ms: i64,
-        last_ms: i64,
-        counter: bool,
-        average: bool,
-        implicit_first_ms: i64,
-    ) {
-        self.value.set_tier_plan_with_lookback(
-            ceiling_ms,
-            last_ms,
-            counter,
-            average,
-            implicit_first_ms,
-        );
-    }
-    fn set_forward_range(&self, first_ms: i64, step_ms: i64, window_ms: i64) -> bool {
-        self.value.set_forward_range(first_ms, step_ms, window_ms)
-    }
-
-    fn forward_range_work(&self, folds: u64, max_windows: u64, max_resets: u64) {
-        self.value
-            .forward_range_work(folds, max_windows, max_resets);
-    }
-    type Selection<'a>
-        = BoundedSelection<Q::Selection<'a>>
-    where
-        Self: 'a;
-    fn select(
-        &self,
-        request: SelectionRequest<'_>,
-        control: &Control,
-    ) -> Result<Self::Selection<'_>, StorageError> {
-        let range = request.bounds;
-        let value = self.value.select(request, control)?;
-        Ok(BoundedSelection { value, range })
-    }
 }
 
 impl<S: SeriesSelection> SeriesSelection for BoundedSelection<S> {
@@ -366,20 +323,16 @@ mod tests {
     }
 
     fn select_all<'a, Q: QueryProvider>(
-        query: &'a BoundedQuery<Q>,
+        query: &'a Q,
         bounds: TimeBounds,
         control: &Control,
-    ) -> <BoundedQuery<Q> as QueryProvider>::Selection<'a> {
-        query
-            .select(
-                SelectionRequest {
-                    matchers: &[],
-                    hints: Default::default(),
-                    bounds,
-                },
-                control,
-            )
-            .unwrap()
+    ) -> BoundedSelection<Q::Selection<'a>> {
+        let request = SelectionRequest {
+            matchers: &[],
+            hints: Default::default(),
+            bounds,
+        };
+        select(query, request, control).unwrap()
     }
 
     #[test]
@@ -400,7 +353,7 @@ mod tests {
             start_ms: 1000,
             end_ms: 9000,
         };
-        let query = BoundedQuery::new(provider.open(wide, &control).unwrap());
+        let query = provider.open(wide, &control).unwrap();
         let mut selection = select_all(
             &query,
             TimeBounds {
@@ -495,7 +448,7 @@ mod tests {
                 true,
             ),
         ] {
-            let query = BoundedQuery::new(Wide(span));
+            let query = Wide(span);
             let bounds = |start_ms| TimeBounds {
                 start_ms,
                 end_ms: 5,

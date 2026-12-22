@@ -23,7 +23,6 @@ use crate::{
     plan::preparation::Prepared,
     plan::rules::{EvaluationError, EvaluationOptions},
     plan::time::{Request as TimedRequest, Timing},
-    storage::bounded::BoundedQuery,
     storage::{Control, Interrupted, Provider, QueryProvider, Series, StorageError, TimeBounds},
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -506,7 +505,6 @@ impl CompiledQuery {
                 let query = provider
                     .open(data_bounds, control)
                     .map_err(EvaluationError::from)?;
-                let query = BoundedQuery::new(query);
                 let catalog = Catalog::new(
                     &query,
                     &self.expression,

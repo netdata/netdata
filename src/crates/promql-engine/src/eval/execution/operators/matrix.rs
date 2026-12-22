@@ -8,6 +8,7 @@ use crate::{
     eval::series::{MatrixInterval, Read, open_matrix, read_matrix},
     functions::range::extended::ForwardRange,
     functions::range::float::{RateInput, RateKind, RateWindow},
+    histogram::work::HistogramWork,
     model::result::OwnedValue,
 };
 
@@ -120,81 +121,72 @@ impl MatrixPlan {
         let progress = PrimaryProgress::new(account, 0, true);
         let mut source_row = crate::eval::series::Row::new(control, account);
         source_row.begin()?;
-        for ordinal in 0..catalog.len(self.selector) {
-            catalog
-                .with_series(
-                    self.selector,
-                    ordinal,
-                    |series| -> Result<(), ExecutionError> {
-                        control.check()?;
-                        let labels = series.label_views_checked(account, control)?;
-                        let mut statistics_pending = true;
-                        let mut check_statistics = || -> Result<(), ExecutionError> {
-                            if statistics_pending {
-                                prepared.sample_statistics_time(
-                                    self.root,
-                                    prepared.header.start_ms,
-                                    control,
-                                    account,
-                                )?;
-                                statistics_pending = false;
-                            }
-                            Ok(())
-                        };
-                        if let Some(extension) = self.extension {
-                            let units = extension.visit(
-                                series,
-                                self,
-                                scope,
-                                &mut source_row,
-                                check_statistics,
-                                |time, value| {
-                                    emit_point(
-                                        sink,
-                                        ordinal,
-                                        &labels,
-                                        time,
-                                        SampleValueRef::Float(value),
-                                        control,
-                                        account,
-                                    )
-                                },
-                            )?;
-                            progress.add(units);
-                            return Ok(());
-                        }
-                        let mut units = 0;
-                        read_matrix(
-                            series,
-                            scope.data_bounds,
-                            self.lower_ms,
-                            self.end_ms,
-                            &source_row,
-                            |sample| {
-                                if sample.value.is_stale() {
-                                    return Ok(());
-                                }
-                                let value = window_value(sample.value, sample.time_ms, self.end_ms);
-                                let sample_units = weight(value);
-                                add_units(&mut units, sample_units, account);
-                                check_statistics()?;
-                                emit_point(
-                                    sink,
-                                    ordinal,
-                                    &labels,
-                                    sample.time_ms,
-                                    value,
-                                    control,
-                                    account,
-                                )
-                            },
-                        )?;
-                        progress.add(units);
-                        check_statistics()?;
-                        Ok(())
+        for (ordinal, series) in catalog.roster_view(self.selector).iter().enumerate() {
+            control.check()?;
+            let labels = series.label_views_checked(account, control)?;
+            let mut statistics_pending = true;
+            let mut check_statistics = || -> Result<(), ExecutionError> {
+                if statistics_pending {
+                    prepared.sample_statistics_time(
+                        self.root,
+                        prepared.header.start_ms,
+                        control,
+                        account,
+                    )?;
+                    statistics_pending = false;
+                }
+                Ok(())
+            };
+            if let Some(extension) = self.extension {
+                let units = extension.visit(
+                    series,
+                    self,
+                    scope,
+                    &mut source_row,
+                    check_statistics,
+                    |time, value| {
+                        emit_point(
+                            sink,
+                            ordinal,
+                            &labels,
+                            time,
+                            SampleValueRef::Float(value),
+                            control,
+                            account,
+                        )
                     },
-                )
-                .expect("expanded matrix series")?;
+                )?;
+                progress.add(units);
+                continue;
+            }
+            let mut units = 0;
+            read_matrix(
+                series,
+                scope.data_bounds,
+                self.lower_ms,
+                self.end_ms,
+                &source_row,
+                |sample| {
+                    if sample.value.is_stale() {
+                        return Ok(());
+                    }
+                    let value = window_value(sample.value, sample.time_ms, self.end_ms);
+                    let sample_units = weight(value);
+                    add_units(&mut units, sample_units, account);
+                    check_statistics()?;
+                    emit_point(
+                        sink,
+                        ordinal,
+                        &labels,
+                        sample.time_ms,
+                        value,
+                        control,
+                        account,
+                    )
+                },
+            )?;
+            progress.add(units);
+            check_statistics()?;
         }
         source_row.end();
         *annotations = notes.finish();
@@ -267,7 +259,10 @@ fn emit_point(
 ) -> Result<(), ExecutionError> {
     // Matrix points carry no source start time. Float histograms already have the wire kind.
     let converted = if let SampleValueRef::IntegerHistogram(_) = value {
-        Some(OwnedValue::from_sample_checked(value, control, account)?)
+        Some(OwnedValue::from_sample_with(
+            value,
+            HistogramWork::new(control, account),
+        )?)
     } else {
         None
     };

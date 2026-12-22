@@ -158,44 +158,7 @@ struct Initial<'r, 'q> {
     table: &'r mut ChainTables<'r>,
 }
 
-// A chain releases its structural children, then its own cursors, then its scalar sources.
-// Chains without sourced scalars already have that order in the postorder arena.
-struct CloseOrder(Vec<usize>);
-
-impl CloseOrder {
-    fn new(chains: &[Graph<'_>]) -> Self {
-        let mut order = Vec::new();
-        if chains.iter().any(|chain| chain.arguments.is_some()) {
-            order.extend(0..chains.len());
-            order.sort_unstable_by_key(|&id| {
-                let first_scalar = chains[id]
-                    .arguments
-                    .as_ref()
-                    .and_then(|sources| sources.first())
-                    .map_or(id, |source| chains[source.graph].subtree_start);
-                (first_scalar, std::cmp::Reverse(id))
-            });
-        }
-        Self(order)
-    }
-
-    fn release<T>(&self, slots: &mut [Option<T>], first: usize, last: usize) {
-        if self.0.is_empty() {
-            for slot in &mut slots[first..=last] {
-                *slot = None;
-            }
-        } else {
-            for &id in &self.0 {
-                if (first..=last).contains(&id) {
-                    slots[id] = None;
-                }
-            }
-        }
-    }
-}
-
 struct Context<'r, 'q, Q: QueryProvider> {
-    close_order: CloseOrder,
     compiled: &'q CompiledQuery,
     catalog: &'r Catalog<'q, Q>,
     scope: EvaluationScope<'r>,
@@ -262,7 +225,6 @@ where
         sink: &mut S,
     ) -> Result<(), ExecutionError> {
         let ctx = Context {
-            close_order: CloseOrder::new(chains),
             compiled,
             catalog,
             scope,
@@ -303,7 +265,6 @@ where
             completed_body,
             sink,
         );
-        ctx.close_order.release(&mut runs, 0, root);
         result
     }
 

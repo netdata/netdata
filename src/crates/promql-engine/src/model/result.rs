@@ -487,24 +487,6 @@ impl OwnedHistogram {
         payload.value.add_or_sub_with(other, subtract, work)
     }
 
-    pub(crate) fn arithmetic_checked(
-        &mut self,
-        other: crate::histogram::FloatHistogramRef<'_>,
-        subtract: bool,
-        control: &crate::storage::Control,
-        account: &QueryAccounting,
-    ) -> Result<
-        crate::histogram::HistogramArithmetic,
-        crate::histogram::work::HistogramEvaluationError,
-    > {
-        let mut mutation = self.mutation();
-        let payload = &mut *mutation;
-        payload.value.add_or_sub_with(
-            other,
-            subtract,
-            crate::histogram::work::HistogramWork::new(control, account),
-        )
-    }
     #[cfg(test)]
     pub(crate) fn copy(&self) -> Self {
         let account = crate::base::accounting::EngineAccounting::default().query();
@@ -547,18 +529,6 @@ impl OwnedHistogram {
         })
     }
 
-    pub(crate) fn mul_checked(
-        &mut self,
-        factor: f64,
-        control: &crate::storage::Control,
-        account: &QueryAccounting,
-    ) -> Result<(), crate::storage::Interrupted> {
-        self.payload.value.mul_with(factor, || {
-            control.check()?;
-            account.work(1);
-            Ok(())
-        })
-    }
     pub(crate) fn div_with_work(
         &mut self,
         divisor: f64,
@@ -570,18 +540,6 @@ impl OwnedHistogram {
         })
     }
 
-    pub(crate) fn div_checked(
-        &mut self,
-        divisor: f64,
-        control: &crate::storage::Control,
-        account: &QueryAccounting,
-    ) -> Result<(), crate::storage::Interrupted> {
-        self.payload.value.div_with(divisor, || {
-            control.check()?;
-            account.work(1);
-            Ok(())
-        })
-    }
     pub(crate) fn compact_checked(
         &mut self,
         control: &crate::storage::Control,
@@ -728,19 +686,6 @@ impl OwnedValue {
             SampleValueRef::FloatHistogram(value) => value.to_owned_with(work)?,
         };
         Ok(Self::Histogram(OwnedHistogram::new(value, work.account())))
-    }
-    fn copy_result_with(
-        value: SampleValueRef<'_>,
-        work: HistogramWork<'_>,
-    ) -> Result<Self, Interrupted> {
-        Self::from_sample_with(value, work)
-    }
-    pub(crate) fn from_sample_checked(
-        value: SampleValueRef<'_>,
-        control: &crate::storage::Control,
-        account: &QueryAccounting,
-    ) -> Result<Self, Interrupted> {
-        Self::from_sample_with(value, HistogramWork::new(control, account))
     }
     pub(crate) fn from_sample_with(
         value: SampleValueRef<'_>,
@@ -971,7 +916,7 @@ impl Collector {
                     work.step(1)?;
                     result.series[index].points.push(OutputPoint {
                         time_ms: point.time_ms,
-                        value: OwnedValue::copy_result_with(point.value, work)?,
+                        value: OwnedValue::from_sample_with(point.value, work)?,
                     });
                     if matches!(point.value, SampleValueRef::Float(_)) {
                         result.float_samples.add(1);
@@ -1694,10 +1639,9 @@ mod tests {
             sum: 1.0,
             ..FloatHistogram::default()
         };
-        let OwnedValue::Histogram(mut value) = OwnedValue::from_sample_checked(
+        let OwnedValue::Histogram(mut value) = OwnedValue::from_sample_with(
             SampleValueRef::FloatHistogram(input.as_ref()),
-            &control,
-            &account,
+            HistogramWork::new(&control, &account),
         )
         .unwrap() else {
             unreachable!()
@@ -2684,7 +2628,11 @@ mod tests {
         let operand = histogram(CUSTOM_BUCKETS_SCHEMA, &[1.0, 2.0, 3.0], Some(&[2.0, 3.0]));
         let mut sum = own(&source);
         let flags = sum
-            .arithmetic_checked(operand.as_ref(), false, &Control::default(), &account)
+            .arithmetic_with(
+                operand.as_ref(),
+                false,
+                HistogramWork::new(&Control::default(), &account),
+            )
             .unwrap();
         assert!(flags.nhcb_bounds_reconciled);
         assert_eq!(sum.as_ref().custom_values, Some(&[2.0][..]));

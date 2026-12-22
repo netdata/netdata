@@ -292,52 +292,44 @@ impl Plan {
             notes.merge(warnings, &expression.source, Some(control), account)?;
         }
         // All selections expand before the source's series-major raw evaluation starts.
-        for site in &*sites {
-            for ordinal in 0..catalog.info_len(*site) {
-                let row = catalog
-                    .with_info_series(*site, ordinal, |series| {
-                        let views = series.label_views_checked(account, control)?;
-                        let labels = OwnedLabels::copy_from_checked(&views, account, control)?;
-                        let mut time_ms = scope.start_ms;
-                        let mut productive = false;
-                        loop {
-                            if let Some((_, histogram)) = read(
-                                series,
-                                info_window(
-                                    EvaluationOptions { time_ms, ..scope },
-                                    reference,
-                                    data_bounds,
-                                ),
-                            )? {
-                                if histogram {
-                                    return Err(E::from(info_type_error(
-                                        &labels, control, account,
-                                    )?));
-                                }
-                                progress.add(1);
-                                productive = true;
-                            }
-                            let Some(next) = time_ms
-                                .checked_add(scope.step_ms)
-                                .filter(|next| *next > time_ms && *next <= scope.end_ms)
-                            else {
-                                break;
-                            };
-                            time_ms = next;
-                        }
-                        let hash = label_hash::full(&labels, control, account)?;
-                        Ok(productive.then_some(InfoRow {
-                            labels,
-                            hash,
-                            signature: 0,
-                        }))
-                    })
-                    .expect("INFO series ordinal")?;
-                if let Some(row) = row {
-                    result.info.push(row);
+        for series in sites.iter().flat_map(|site| site.rows()) {
+            let views = series.label_views_checked(account, control)?;
+            let labels = OwnedLabels::copy_from_checked(&views, account, control)?;
+            let mut time_ms = scope.start_ms;
+            let mut productive = false;
+            loop {
+                if let Some((_, histogram)) = read(
+                    series,
+                    info_window(
+                        EvaluationOptions { time_ms, ..scope },
+                        reference,
+                        data_bounds,
+                    ),
+                )? {
+                    if histogram {
+                        return Err(E::from(info_type_error(&labels, control, account)?));
+                    }
+                    progress.add(1);
+                    productive = true;
                 }
+                let Some(next) = time_ms
+                    .checked_add(scope.step_ms)
+                    .filter(|next| *next > time_ms && *next <= scope.end_ms)
+                else {
+                    break;
+                };
+                time_ms = next;
+            }
+            let hash = label_hash::full(&labels, control, account)?;
+            if productive {
+                result.info.push(InfoRow {
+                    labels,
+                    hash,
+                    signature: 0,
+                });
             }
         }
+        drop(sites);
         let mut hashes = Hashes::new();
         let mut ids = Vec::new();
         let mut owners = Vec::new();

@@ -72,8 +72,10 @@ impl PointwiseFunction {
             SampleValueRef::IntegerHistogram(_)
                 if matches!(self, Self::HistogramStdVar | Self::HistogramStdDev) =>
             {
-                let OwnedValue::Histogram(value) =
-                    OwnedValue::from_sample_checked(sample.value, control, account)?
+                let OwnedValue::Histogram(value) = OwnedValue::from_sample_with(
+                    sample.value,
+                    HistogramWork::new(control, account),
+                )?
                 else {
                     unreachable!("integer histogram conversion");
                 };

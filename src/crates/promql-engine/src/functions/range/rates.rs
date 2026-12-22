@@ -501,7 +501,11 @@ impl NativeStep {
             .value
             .copy_to_schema_checked(self.schema, control, account)
             .map_err(|error| arithmetic_error(error, control, account))?;
-        match value.arithmetic_checked(self.effective_first().as_ref(), true, control, account) {
+        match value.arithmetic_with(
+            self.effective_first().as_ref(),
+            true,
+            HistogramWork::new(control, account),
+        ) {
             Ok(flags) => {
                 if flags.nhcb_bounds_reconciled {
                     self.output.note(AnnotationKind::MismatchedCustomBuckets(
@@ -589,7 +593,11 @@ impl NativeStep {
         let first = self.first.as_ref().expect("native first");
         if uses_first_start(self.input, self.kind, first.time, first.start) {
             if let Some(value) = &mut self.value {
-                match value.arithmetic_checked(first.value.as_ref(), false, control, account) {
+                match value.arithmetic_with(
+                    first.value.as_ref(),
+                    false,
+                    HistogramWork::new(control, account),
+                ) {
                     Ok(flags) => {
                         if flags.nhcb_bounds_reconciled {
                             self.output.note(AnnotationKind::MismatchedCustomBuckets(
@@ -633,7 +641,7 @@ impl NativeStep {
         ) else {
             return Ok(std::mem::take(&mut self.output));
         };
-        value.mul_checked(factor, control, account)?;
+        value.mul_with_work(factor, HistogramWork::new(control, account))?;
         self.output.value = Some(OwnedValue::Histogram(value));
         Ok(std::mem::take(&mut self.output))
     }
@@ -1186,7 +1194,8 @@ impl InstantPoint {
                             HistogramWork::new(control, account),
                         )?)
                 {
-                    match value.arithmetic_checked(first_h, true, control, account) {
+                    match value.arithmetic_with(first_h, true, HistogramWork::new(control, account))
+                    {
                         Ok(flags) => {
                             if flags.nhcb_bounds_reconciled {
                                 output.note(AnnotationKind::MismatchedCustomBuckets(
@@ -1206,7 +1215,10 @@ impl InstantPoint {
                 value.set_reset_hint(GAUGE);
                 value.compact_checked(control, account)?;
                 if counter {
-                    value.div_checked(interval as f64 / 1000.0, control, account)?;
+                    value.div_with_work(
+                        interval as f64 / 1000.0,
+                        HistogramWork::new(control, account),
+                    )?;
                 }
                 Some(OwnedValue::Histogram(value))
             }

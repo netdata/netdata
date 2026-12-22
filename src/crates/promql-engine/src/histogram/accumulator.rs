@@ -130,15 +130,18 @@ impl NativeAccumulator {
         control.check()?;
         account.work(1);
         if self.average && !self.incremental {
-            self.sum.div_checked(count, control, account)?;
+            self.sum
+                .div_with_work(count, HistogramWork::new(control, account))?;
             if let Some(compensation) = &mut self.compensation {
-                compensation.div_checked(count, control, account)?;
+                compensation.div_with_work(count, HistogramWork::new(control, account))?;
             }
         }
         if let Some(compensation) = &self.compensation {
-            let result =
-                self.sum
-                    .arithmetic_checked(compensation.as_ref(), false, control, account);
+            let result = self.sum.arithmetic_with(
+                compensation.as_ref(),
+                false,
+                HistogramWork::new(control, account),
+            );
             // Vector aggregation ignores final correction flags; range SUM retains them.
             match result {
                 Err(HistogramEvaluationError::Interrupted(error)) => return Err(error.into()),

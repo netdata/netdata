@@ -101,7 +101,7 @@ pub(crate) fn evaluate(
         }
         (OwnedValue::Float(factor), OwnedValue::Histogram(mut histogram)) if operator == MUL => {
             histogram.normalize_copy_fields();
-            histogram.mul_checked(factor, control, account)?;
+            histogram.mul_with_work(factor, HistogramWork::new(control, account))?;
             histogram.compact_checked(control, account)?;
             Pair::valid(OwnedValue::Histogram(histogram), true, None)
         }
@@ -110,8 +110,8 @@ pub(crate) fn evaluate(
         {
             histogram.normalize_copy_fields();
             match operator {
-                MUL => histogram.mul_checked(value, control, account)?,
-                DIV => histogram.div_checked(value, control, account)?,
+                MUL => histogram.mul_with_work(value, HistogramWork::new(control, account))?,
+                DIV => histogram.div_with_work(value, HistogramWork::new(control, account))?,
                 TRIM_LOWER | TRIM_UPPER => {
                     histogram.trim_checked(value, operator == TRIM_UPPER, control, account)?;
                 }
@@ -134,11 +134,10 @@ pub(crate) fn evaluate(
                 )
             } else if matches!(operator, ADD | SUB) {
                 left.normalize_copy_fields();
-                let result = match left.arithmetic_checked(
+                let result = match left.arithmetic_with(
                     right.as_ref(),
                     operator == SUB,
-                    control,
-                    account,
+                    HistogramWork::new(control, account),
                 ) {
                     Ok(result) => result,
                     Err(HistogramEvaluationError::Interrupted(error)) => return Err(error.into()),

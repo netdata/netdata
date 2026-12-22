@@ -7,6 +7,7 @@ use crate::{
     plan::bounds,
     plan::preparation::Prepared,
     plan::rules::{EvaluationError, EvaluationOptions},
+    storage::bounded::{self, BoundedSelection, BoundedSeries},
     storage::{
         Control, QueryProvider, SelectionRequest, Series, SeriesSelection, StorageError,
         matches_checked,
@@ -15,13 +16,14 @@ use crate::{
 use std::cell::{Cell, OnceCell, RefCell};
 
 pub(crate) type SelectedSeries<'q, Q> =
-    <<Q as QueryProvider>::Selection<'q> as SeriesSelection>::Series;
+    BoundedSeries<<<Q as QueryProvider>::Selection<'q> as SeriesSelection>::Series>;
 enum SiteSelection<'q, Q: QueryProvider + 'q> {
     Unopened,
-    Open(Q::Selection<'q>),
+    Open(BoundedSelection<Q::Selection<'q>>),
     Failed(Option<Vec<u8>>),
 }
-struct Site<'q, Q: QueryProvider + 'q> {
+/// A selection of the provider and the series that it gave.
+pub(crate) struct Site<'q, Q: QueryProvider + 'q> {
     // Retained descendants release before the provider selection and query.
     series: OnceCell<Vec<SelectedSeries<'q, Q>>>,
     selection: RefCell<SiteSelection<'q, Q>>,
@@ -37,7 +39,7 @@ impl<'q, Q: QueryProvider + 'q> Site<'q, Q> {
         }
     }
 
-    fn rows(&self) -> &[SelectedSeries<'q, Q>] {
+    pub(crate) fn rows(&self) -> &[SelectedSeries<'q, Q>] {
         if let Some(series) = self.series.get() {
             return series;
         }
@@ -50,10 +52,7 @@ pub(crate) struct Catalog<'q, Q: QueryProvider + 'q> {
     expression: &'q ParsedExpression,
     query: &'q Q,
     sites: Vec<Option<Site<'q, Q>>>,
-    info_sites: RefCell<Vec<Site<'q, Q>>>,
 }
-#[derive(Clone, Copy)]
-pub(crate) struct InfoSite(usize);
 #[derive(Clone, Copy)]
 enum ExpansionMode {
     Ordinary,
@@ -124,7 +123,8 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             let Expr::Selector(selector) = &expression.arena[request.node].expression else {
                 unreachable!("selection site")
             };
-            let selection = query.select(
+            let selection = bounded::select(
+                query,
                 SelectionRequest {
                     matchers: &selector.matchers,
                     bounds: request.bounds,
@@ -143,7 +143,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             expression,
             query,
             sites,
-            info_sites: RefCell::new(Vec::new()),
         })
     }
 
@@ -171,7 +170,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         request: SelectionRequest<'_>,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(InfoSite, AnnotationBuilder), EvaluationError> {
+    ) -> Result<(Site<'q, Q>, AnnotationBuilder), EvaluationError> {
         let site = Site::new(self.info_selection(request, control, account)?);
         let annotations = self
             .expand_site(
@@ -182,10 +181,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
                 account,
             )
             .map_err(|failure| failure.error)?;
-        let mut sites = self.info_sites.borrow_mut();
-        let id = InfoSite(sites.len());
-        sites.push(site);
-        Ok((id, annotations))
+        Ok((site, annotations))
     }
 
     fn info_selection(
@@ -196,7 +192,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
     ) -> Result<SiteSelection<'q, Q>, EvaluationError> {
         control.check_now()?;
         account.provider_call();
-        let selection = self.query.select(request, control)?;
+        let selection = bounded::select(self.query, request, control)?;
         Ok(SiteSelection::Open(selection))
     }
 
@@ -357,48 +353,13 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         Ok(annotations)
     }
 
-    pub(crate) fn len(&self, node: NodeId) -> usize {
-        self.roster_view(node).len()
-    }
     /// Backing factories do not borrow selector tables across a nested replay.
     pub(crate) fn query(&self) -> &'q Q {
         self.query
     }
-    pub(crate) fn with_series<R>(
-        &self,
-        node: NodeId,
-        ordinal: usize,
-        visit: impl for<'s> FnOnce(&'s SelectedSeries<'q, Q>) -> R,
-    ) -> Option<R> {
-        self.roster_view(node).get(ordinal).map(visit)
-    }
 
     pub(crate) fn roster_view(&self, node: NodeId) -> &[SelectedSeries<'q, Q>] {
         self.sites[node.0].as_ref().expect("selector site").rows()
-    }
-
-    pub(crate) fn with_roster<R>(
-        &self,
-        node: NodeId,
-        visit: impl for<'s> FnOnce(&'s [SelectedSeries<'q, Q>]) -> R,
-    ) -> R {
-        visit(self.roster_view(node))
-    }
-
-    pub(crate) fn info_len(&self, site: InfoSite) -> usize {
-        self.info_sites.borrow()[site.0].rows().len()
-    }
-
-    pub(crate) fn with_info_series<R>(
-        &self,
-        site: InfoSite,
-        ordinal: usize,
-        visit: impl for<'s> FnOnce(&'s SelectedSeries<'q, Q>) -> R,
-    ) -> Option<R> {
-        self.info_sites.borrow()[site.0]
-            .rows()
-            .get(ordinal)
-            .map(visit)
     }
 }
 

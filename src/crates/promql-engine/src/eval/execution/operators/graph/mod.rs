@@ -11,6 +11,7 @@ use crate::{
         selector::{SelectorPoint, SelectorValue},
     },
     frontend::ast::VectorMatching,
+    histogram::work::HistogramWork,
     model::result::{OwnedLabels, OwnedValue},
     storage::LabelRef,
 };
@@ -183,7 +184,7 @@ impl TickVector {
             };
             // The copy stands for the same histogram that Go shares between the two vectors, so it
             // keeps every field, also those that Go's own `Copy` drops for custom buckets.
-            let value = OwnedValue::from_sample_checked(source, control, account)?;
+            let value = OwnedValue::from_sample_with(source, HistogramWork::new(control, account))?;
             output.samples.push(TickSample {
                 ordinal: sample.ordinal,
                 value: TickValue::Computed {
@@ -619,52 +620,50 @@ impl<'q> SelectionLabels<'q> {
     ) -> Result<(), ExecutionError> {
         if !self.calls.is_empty() {
             let mut failed = None;
-            let collision =
-                catalog.with_roster(selector, |roster| -> Result<bool, ExecutionError> {
-                    let mut hashes = Vec::new();
-                    for (ordinal, member) in roster.iter().enumerate() {
-                        let mut label_depth = 0;
-                        let mut check = 0;
-                        let result = labels::rewrite_prepared(
-                            &self.maps,
-                            &self.calls,
-                            self.child,
-                            self.delayed,
-                            self.root_cleanup,
-                            member,
-                            |depth| label_depth = depth,
-                            control,
-                            account,
-                            |row| {
-                                if roster.len() > 1 {
-                                    if hashes.len() == check {
-                                        hashes.push(Vec::with_capacity(roster.len()));
-                                    }
-                                    hashes[check].push(crate::model::label_hash::full(
-                                        row, control, account,
-                                    )?);
-                                    check += 1;
-                                }
-                                Ok(())
-                            },
-                        );
-                        match result {
-                            Err(error) if crate::model::label_encoding::is_too_long(&error) => {
-                                let rows = failed.get_or_insert_with(|| Box::new(Vec::new()));
-                                rows.push((ordinal, label_depth));
+            let roster = catalog.roster_view(selector);
+            let mut hashes = Vec::new();
+            for (ordinal, member) in roster.iter().enumerate() {
+                let mut label_depth = 0;
+                let mut check = 0;
+                let result = labels::rewrite_prepared(
+                    &self.maps,
+                    &self.calls,
+                    self.child,
+                    self.delayed,
+                    self.root_cleanup,
+                    member,
+                    |depth| label_depth = depth,
+                    control,
+                    account,
+                    |row| {
+                        if roster.len() > 1 {
+                            if hashes.len() == check {
+                                hashes.push(Vec::with_capacity(roster.len()));
                             }
-                            other => {
-                                other?;
-                            }
+                            hashes[check]
+                                .push(crate::model::label_hash::full(row, control, account)?);
+                            check += 1;
                         }
+                        Ok(())
+                    },
+                );
+                match result {
+                    Err(error) if crate::model::label_encoding::is_too_long(&error) => {
+                        let rows = failed.get_or_insert_with(|| Box::new(Vec::new()));
+                        rows.push((ordinal, label_depth));
                     }
-                    for keys in hashes {
-                        if !MergeGuard::new(keys, control, account)?.is_empty() {
-                            return Ok(true);
-                        }
+                    other => {
+                        other?;
                     }
-                    Ok(false)
-                })?;
+                }
+            }
+            let mut collision = false;
+            for keys in hashes {
+                if !MergeGuard::new(keys, control, account)?.is_empty() {
+                    collision = true;
+                    break;
+                }
+            }
             self.encoding_failures = failed;
             if let Some(clock) = &mut self.selector_clock {
                 clock.productive_collisions = collision;
@@ -693,22 +692,20 @@ impl<'q> SelectionLabels<'q> {
                 if !projected_keys_collide(catalog, selector, projection, control, account)? {
                     return Ok(false);
                 }
-                catalog.with_roster(selector, |roster| {
-                    let labels = |i: usize| projected_labels(&roster[i], projection, control);
-                    let classes = CollisionState::new_with_growth(
-                        roster.len(),
-                        false,
-                        |_| true,
-                        |i| {
-                            projected_hash(&roster[i], projection, control, account)
-                                .map_err(Into::into)
-                        },
-                        |a, b| Ok(labels(a)?.1[..] == labels(b)?.1[..]),
-                        control,
-                        account,
-                    )?;
-                    Ok(classes.has_collisions())
-                })
+                let roster = catalog.roster_view(selector);
+                let labels = |i: usize| projected_labels(&roster[i], projection, control);
+                let classes = CollisionState::new_with_growth(
+                    roster.len(),
+                    false,
+                    |_| true,
+                    |i| {
+                        projected_hash(&roster[i], projection, control, account).map_err(Into::into)
+                    },
+                    |a, b| Ok(labels(a)?.1[..] == labels(b)?.1[..]),
+                    control,
+                    account,
+                )?;
+                Ok(classes.has_collisions())
             },
         )?;
         let clock = self.selector_clock.as_mut().expect("direct selector");
@@ -2423,10 +2420,9 @@ impl HistogramState {
                      -> Result<(), ExecutionError> {
                         let sample = &input.samples[position];
                         let labels = plan.labels(sample.ordinal);
-                        let value = OwnedValue::from_sample_checked(
+                        let value = OwnedValue::from_sample_with(
                             sample.value.as_ref(),
-                            control,
-                            account,
+                            HistogramWork::new(control, account),
                         )?;
                         step.receive(
                             crate::plan::rules::EvaluatedSample {

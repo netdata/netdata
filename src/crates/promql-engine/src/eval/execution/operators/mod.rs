@@ -1611,10 +1611,8 @@ fn projected_keys_collide<Q: QueryProvider>(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<bool, ExecutionError> {
-    catalog.with_roster(selector, |roster| {
-        label_keys_collide(roster, control, account, |series| {
-            projected_hash(series, projection, control, account)
-        })
+    label_keys_collide(catalog.roster_view(selector), control, account, |series| {
+        projected_hash(series, projection, control, account)
     })
 }
 

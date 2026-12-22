@@ -8,6 +8,7 @@ use crate::{
     functions::binary::value::Diagnostic,
     functions::pointwise::PointwiseFunction,
     histogram::functions::Distribution,
+    histogram::work::HistogramWork,
     model::result::OwnedValue,
     plan::scopes::Traversal,
 };
@@ -668,17 +669,13 @@ pub(super) fn check_histogram_roster<Q: QueryProvider>(
     account: &QueryAccounting,
 ) -> Result<(), ExecutionError> {
     if maps.iter().any(|map| matches!(map, Map::Histogram { .. })) {
-        catalog.with_roster(selector, |roster| {
-            for member in roster {
-                if series_label(member, b"le", control, account)?.is_some() {
-                    return Err(classic_buckets().into());
-                }
+        for member in catalog.roster_view(selector) {
+            if series_label(member, b"le", control, account)?.is_some() {
+                return Err(classic_buckets().into());
             }
-            Ok(())
-        })
-    } else {
-        Ok(())
+        }
     }
+    Ok(())
 }
 
 pub(super) fn classic_buckets() -> EvaluationError {
@@ -829,7 +826,10 @@ impl Map {
                     }
                     SampleValueRef::FloatHistogram(histogram) => histogram,
                     sample @ SampleValueRef::IntegerHistogram(_) => {
-                        converted = OwnedValue::from_sample_checked(sample, control, account)?;
+                        converted = OwnedValue::from_sample_with(
+                            sample,
+                            HistogramWork::new(control, account),
+                        )?;
                         let OwnedValue::Histogram(histogram) = &converted else {
                             unreachable!("converted histogram")
                         };
@@ -929,7 +929,9 @@ impl SelectorValue<'_> {
         account: &QueryAccounting,
     ) -> Result<OwnedValue, ExecutionError> {
         Ok(match self {
-            Self::Borrowed(value) => OwnedValue::from_sample_checked(value, control, account)?,
+            Self::Borrowed(value) => {
+                OwnedValue::from_sample_with(value, HistogramWork::new(control, account))?
+            }
             Self::Owned(parts) => parts.value,
         })
     }
@@ -942,7 +944,9 @@ impl SelectorValue<'_> {
             ));
         }
         let value = match self {
-            Self::Borrowed(value) => OwnedValue::from_sample_checked(value, control, account)?,
+            Self::Borrowed(value) => {
+                OwnedValue::from_sample_with(value, HistogramWork::new(control, account))?
+            }
             Self::Owned(value) => value.value,
         };
         let OwnedValue::Histogram(mut value) = value else {
@@ -950,7 +954,7 @@ impl SelectorValue<'_> {
         };
         value.normalize_copy_fields();
         value
-            .mul_checked(-1.0, control, account)
+            .mul_with_work(-1.0, HistogramWork::new(control, account))
             .map_err(EvaluationError::from)?;
         Ok(Self::Owned(ValueParts::new(
             OwnedValue::Histogram(value),

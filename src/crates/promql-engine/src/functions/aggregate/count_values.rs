@@ -415,7 +415,10 @@ fn insert_position(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{base::accounting::EngineAccounting, testing::test_storage::group_preparation};
+    use crate::{
+        base::accounting::EngineAccounting, histogram::work::HistogramWork,
+        testing::test_storage::group_preparation,
+    };
 
     fn plan() -> Plan {
         let destination = b"v".to_vec();
@@ -700,10 +703,9 @@ mod tests {
             zero_count: 1.0,
             ..FloatHistogram::default()
         };
-        let value = OwnedValue::from_sample_checked(
+        let value = OwnedValue::from_sample_with(
             SampleValueRef::FloatHistogram(histogram.as_ref()),
-            &control,
-            &account,
+            HistogramWork::new(&control, &account),
         )
         .unwrap();
         let crate::model::value::SampleValueRef::FloatHistogram(raw) = value.as_ref() else {
@@ -1068,10 +1070,9 @@ mod tests {
             zero_count: 1.0,
             ..FloatHistogram::default()
         };
-        let value = OwnedValue::from_sample_checked(
+        let value = OwnedValue::from_sample_with(
             SampleValueRef::FloatHistogram(histogram.as_ref()),
-            &control,
-            &account,
+            HistogramWork::new(&control, &account),
         )
         .unwrap();
         let error = step
@@ -1127,10 +1128,9 @@ mod tests {
         plan.without = true;
         let mut step = Step::new(&plan);
         let source = labels(&[(b"id", b"0")]);
-        let value = OwnedValue::from_sample_checked(
+        let value = OwnedValue::from_sample_with(
             SampleValueRef::FloatHistogram(histogram.as_ref()),
-            &control,
-            &account,
+            HistogramWork::new(&control, &account),
         )
         .unwrap();
         assert!(matches!(

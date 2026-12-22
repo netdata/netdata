@@ -270,7 +270,11 @@ mod tests {
             unreachable!()
         };
         let arithmetic = interrupt_during(&account, &control, || {
-            value.arithmetic_checked(histogram.as_ref(), false, &control, &account)
+            value.arithmetic_with(
+                histogram.as_ref(),
+                false,
+                HistogramWork::new(&control, &account),
+            )
         });
         assert!(matches!(
             arithmetic,

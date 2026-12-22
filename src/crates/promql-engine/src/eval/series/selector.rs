@@ -5,6 +5,7 @@ use crate::{
     base::accounting::QueryAccounting,
     base::statistics::{self, ValueParts},
     eval::execution::ExecutionError,
+    histogram::work::HistogramWork,
     model::result::OwnedValue,
     model::value::SampleRef,
     storage::{Control, SelectorSpan, Series, StorageError, TimeBounds},
@@ -95,7 +96,7 @@ impl crate::eval::instant_select::Projector for FullValue {
         account: &QueryAccounting,
     ) -> Result<ValueParts, ExecutionError> {
         Ok(ValueParts::new(
-            OwnedValue::from_sample_checked(value, control, account)?,
+            OwnedValue::from_sample_with(value, HistogramWork::new(control, account))?,
             account,
         ))
     }

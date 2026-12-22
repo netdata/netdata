@@ -6,6 +6,7 @@ use crate::{
     eval::instant_select::ProjectedSeed,
     eval::series::{CursorSource, Row, SeriesReader, SeriesSource, Vector},
     functions::aggregate::aggregation::Group,
+    histogram::work::HistogramWork,
     model::result::{OwnedLabels, OwnedValue},
     plan::descriptors::{GroupDescriptor, group_hash_refs},
     storage::{LabelRef, SelectorSpan},
@@ -1079,7 +1080,10 @@ impl SelectionValue for crate::eval::instant_statistics::OwnedProjection {
             return Ok(None);
         };
         let (time, _, value) = point.parts();
-        let owned = OwnedValue::from_sample_checked(value.as_ref(), run.control, run.account)?;
+        let owned = OwnedValue::from_sample_with(
+            value.as_ref(),
+            HistogramWork::new(run.control, run.account),
+        )?;
         Ok(Some(super::graph::TickSample::computed_value(
             ordinal,
             ValueParts::new(owned, run.account),

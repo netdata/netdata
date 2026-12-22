@@ -646,10 +646,9 @@ impl NativeOperands {
             }
         }
         if rate.kind == RateKind::Rate {
-            result.div_checked(
+            result.div_with_work(
                 crate::frontend::number::seconds(rate.input.window.range_ns),
-                row.control,
-                row.account,
+                HistogramWork::new(row.control, row.account),
             )?;
         }
         result.set_reset_hint(GAUGE);
