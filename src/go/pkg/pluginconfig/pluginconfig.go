@@ -346,13 +346,14 @@ func hostPrefix() string {
 }
 
 // Convert a POSIX absolute (/foo) to Windows under base (e.g., C:\msys64\foo).
-// If base is empty or p doesn’t start with '/', return p unchanged.
+// If base is empty or p doesn’t start with '/', return p unchanged. A network path (//server/share) is
+// unchanged, too: it is already a Windows path.
 func handleDirOnWin(base, p string, execDir string) string {
 	// TODO: Temporary workaround to preserve existing behavior for debug builds running under msys64.
 	if base == "" && strings.HasPrefix(execDir, "C:\\msys64") {
 		base = "C:\\msys64"
 	}
-	if base == "" || !strings.HasPrefix(p, "/") {
+	if base == "" || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
 		return p
 	}
 	// Clean in POSIX space first: parent components cannot traverse above its root.

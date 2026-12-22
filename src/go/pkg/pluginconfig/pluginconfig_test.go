@@ -121,6 +121,12 @@ func TestLogDir(t *testing.T) {
 			compiled: "/compiled/log",
 			want:     filepath.Clean(`C:/Program Files/Netdata/var/log/netdata`),
 		},
+		"network path is kept on Windows": {
+			base:     base,
+			runtime:  "//server/share/log",
+			compiled: "/compiled/log",
+			want:     filepath.Clean("//server/share/log"),
+		},
 		"POSIX compiled value is mapped on Windows": {
 			base:     base,
 			compiled: "/opt/netdata/var/log/netdata",
@@ -144,6 +150,18 @@ func TestLogDir(t *testing.T) {
 			assert.Equal(t, tc.want, LogDir())
 		})
 	}
+}
+
+func TestReadEnvKeepsNetworkPathsOnWindows(t *testing.T) {
+	const dir = "//server/share/netdata"
+	t.Setenv("NETDATA_CYGWIN_BASE_PATH", t.TempDir())
+	t.Setenv("NETDATA_CACHE_DIR", dir)
+	t.Setenv("NETDATA_STOCK_DATA_DIR", dir)
+
+	got := readEnvFromOS("")
+
+	assert.Equal(t, filepath.Clean(dir), got.cacheDir)
+	assert.Equal(t, filepath.Clean(dir), got.stockDataDir)
 }
 
 func TestHostPrefixReadsNetdataHostPrefix(t *testing.T) {
