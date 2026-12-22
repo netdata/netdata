@@ -18,19 +18,16 @@ func TestArtifacts(t *testing.T) {
 	health, err := os.ReadFile("../../../../../health/health.d/riakkv.conf")
 	require.NoError(t, err)
 
-	template := New().ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
-	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, template)
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, chartTemplateYAML)
 	collecttest.AssertHealthAlertsMatchMetadata(t, health, metadata)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	// The form suggests a retry interval, while file jobs default to no retry.
-	collecttest.AssertConfigSchemaDefaults(
-		t,
-		collectorapi.DefaultRegistry["riakkv"],
-		New().Config,
-		"autodetection_retry",
-	)
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["riakkv"], New().Config)
 }
