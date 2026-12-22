@@ -2447,7 +2447,7 @@ impl HistogramState {
                                 step: &mut crate::histogram::call::Step<'_>|
                      -> Result<(), ExecutionError> {
                         let sample = &input.samples[position];
-                        let labels = plan.labels_for_ordinal(sample.ordinal, control, account)?;
+                        let labels = plan.labels(sample.ordinal);
                         let value = OwnedValue::from_sample_checked(
                             sample.value.as_ref(),
                             control,

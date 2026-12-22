@@ -172,10 +172,16 @@ enum BindingKey {
 pub(crate) struct Binding {
     key: BindingKey,
     occurrence: usize,
+    /// The hash of what `binding_matches` compares.
+    place: u64,
     labels: OwnedLabels,
     hash: u64,
     /// The first binding with these labels.
     first: usize,
+    /// The first binding with this hash. Go finds repeated rows by the hash alone.
+    twin: usize,
+    /// The last step that gave a row with this hash. Only the twin's is kept.
+    step: u64,
 }
 struct NativePending {
     key: AccountedVec<u8>,
@@ -381,6 +387,7 @@ impl Plan {
                     }
                 }
             }
+            debug_assert_eq!(row.ordinal, self.rows.len());
             self.metadata.push(Row {
                 bound,
                 group,
@@ -401,76 +408,29 @@ impl Plan {
         Ok(())
     }
 
-    fn ordinal_position(
-        &self,
-        ordinal: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<usize, Interrupted> {
-        let (mut left, mut right) = (0, self.rows.len());
-        while left < right {
-            control.check()?;
-            account.work(1);
-            let middle = left + (right - left) / 2;
-            if self.rows[middle].ordinal < ordinal {
-                left = middle + 1;
-            } else {
-                right = middle;
-            }
-        }
-        Ok(left)
-    }
-    pub(crate) fn labels_for_ordinal(
-        &self,
-        ordinal: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<&OwnedLabels, EvaluationError> {
-        let position = self.ordinal_position(ordinal, control, account)?;
-        let row = self.rows.get(position).ok_or(EvaluationError::Invalid(
-            "histogram child replay row is missing",
-        ))?;
-        if row.ordinal != ordinal {
-            return Err(EvaluationError::Invalid(
-                "histogram child replay row is missing",
-            ));
-        }
-        Ok(&row.labels)
-    }
-
-    fn row(
-        &self,
-        sample: &EvaluatedSample<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<usize, EvaluationError> {
-        let left = self.ordinal_position(sample.ordinal, control, account)?;
-        for (position, row) in self.rows.iter().enumerate().skip(left) {
-            control.check()?;
-            account.work(1);
-            if row.ordinal != sample.ordinal {
-                break;
-            }
-            if row.ordinal == sample.ordinal
-                && label_sets::same(&row.labels, &sample.labels, control, account)?
-            {
-                return Ok(position);
-            }
-        }
-        Err(EvaluationError::Invalid(
-            "histogram child replay row is missing",
-        ))
+    /// The labels of a row of the input. The rows are numbered by position.
+    pub(crate) fn labels(&self, ordinal: usize) -> &OwnedLabels {
+        &self.rows[ordinal].labels
     }
 }
-struct Live {
-    group: usize,
-    dropped: bool,
+/// What the cache knows of a classic group between the steps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Live {
+    Absent,
+    Kept,
+    /// Its name, type and unit are gone.
+    Dropped,
 }
 pub(crate) const DUPLICATE_LABELSET: &str = "vector cannot contain metrics with the same labelset";
 
 pub(crate) struct Cache {
+    /// By group of the plan.
     live: AccountedVec<Live>,
     bindings: AccountedVec<Binding>,
+    by_place: PositionIndex,
+    /// The first binding of each label set.
+    by_labels: PositionIndex,
+    step: u64,
     pub(crate) callbacks: crate::model::annotations::CallbackAnnotations,
 }
 impl Cache {
@@ -481,6 +441,9 @@ impl Cache {
         Self {
             live: AccountedVec::new(account, MemoryKind::Workspace),
             bindings: AccountedVec::new(account, MemoryKind::Workspace),
+            by_place: PositionIndex::new(account),
+            by_labels: PositionIndex::new(account),
+            step: 0,
             callbacks,
         }
     }
@@ -580,7 +543,6 @@ pub(crate) struct Step<'a> {
     pending_samples: Option<crate::base::statistics::OwnedSamples>,
     parameter_samples: [Option<crate::base::statistics::OwnedSamples>; 10],
     notes: Option<AnnotationBuilder>,
-    seen: AccountedVec<u64>,
     duplicate: bool,
 }
 impl<'a> Step<'a> {
@@ -613,7 +575,6 @@ impl<'a> Step<'a> {
             pending_samples: None,
             parameter_samples: std::array::from_fn(|_| None),
             notes: Some(AnnotationBuilder::new(account)),
-            seen: AccountedVec::new(account, MemoryKind::Workspace),
             duplicate: false,
         }
     }
@@ -623,7 +584,9 @@ impl<'a> Step<'a> {
         sample: EvaluatedSample<'_>,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
+    ) -> Result<(), Interrupted> {
+        control.check()?;
+        account.work(1);
         match self.phase {
             Phase::Scalar(index) => {
                 if self.parameters[index].is_none()
@@ -634,8 +597,9 @@ impl<'a> Step<'a> {
                 }
             }
             Phase::Vector => {
+                self.plan.rows[sample.ordinal].debug_assert_own_sample(&sample);
                 self.active.push(Active {
-                    row: self.plan.row(&sample, control, account)?,
+                    row: sample.ordinal,
                     kind: sample.value.kind_bit(),
                     skip: false,
                 });
@@ -648,7 +612,7 @@ impl<'a> Step<'a> {
                 };
                 if self.pending.is_none()
                     && sample.value.kind_bit() == kind
-                    && self.plan.row(&sample, control, account)? == row
+                    && sample.ordinal == row
                 {
                     self.pending = Some(sample.value);
                     self.pending_samples = sample.float_samples;
@@ -691,6 +655,11 @@ impl<'a> Step<'a> {
                 )?;
             }
         }
+        {
+            let mut cache = preparation.cache.borrow_mut();
+            cache.step += 1;
+            cache.live.resize(self.plan.groups.len(), Live::Absent);
+        }
         let mut group_index = SignatureIndex::new(account);
         for active in &*self.active {
             control.check()?;
@@ -724,27 +693,13 @@ impl<'a> Step<'a> {
                     .expect("histogram bound count overflow");
                 continue;
             }
-            let mut dropped = false;
-            {
-                let mut cache = preparation.cache.borrow_mut();
-                let mut found = None;
-                for (index, entry) in cache.live.iter().enumerate() {
-                    control.check()?;
-                    account.work(1);
-                    if entry.group == group {
-                        found = Some(index);
-                        break;
-                    }
+            let dropped = {
+                let live = &mut preparation.cache.borrow_mut().live[group];
+                if *live == Live::Absent {
+                    *live = Live::Kept;
                 }
-                if let Some(index) = found {
-                    dropped = cache.live[index].dropped;
-                } else {
-                    cache.live.push(Live {
-                        group,
-                        dropped: false,
-                    });
-                }
-            }
+                *live == Live::Dropped
+            };
             self.groups.push(ActiveGroup {
                 group,
                 bounds: 0..1,
@@ -791,17 +746,7 @@ impl<'a> Step<'a> {
                 self.groups[position].skip = true;
                 skipped += 1;
                 active.skip = true;
-                {
-                    let mut cache = preparation.cache.borrow_mut();
-                    for index in 0..cache.live.len() {
-                        control.check()?;
-                        account.work(1);
-                        if cache.live[index].group == group {
-                            cache.live.remove(index);
-                            break;
-                        }
-                    }
-                }
+                preparation.cache.borrow_mut().live[group] = Live::Absent;
                 if let Some(notes) = &mut self.notes {
                     notes.add(
                         AnnotationKind::MixedClassicNativeHistograms,
@@ -1049,6 +994,27 @@ impl<'a> Step<'a> {
         }
         Ok(true)
     }
+    fn place(
+        &self,
+        key: BindingKey,
+        occurrence: usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<u64, Interrupted> {
+        let row = match key {
+            BindingKey::Classic(group) => 2 * group,
+            BindingKey::Native(row) => 2 * row + 1,
+        };
+        let place = label_hash::avalanche((row * self.parameters.len() + occurrence) as u64);
+        if self.destination().is_none() {
+            return Ok(place);
+        }
+        let text = float_text(
+            self.parameters[self.quantile].unwrap(),
+            FloatTextStyle::OpenMetrics,
+        );
+        Ok(place ^ label_hash::bytes(text.as_bytes(), control, account)?)
+    }
     fn occurrence(
         &self,
         control: &Control,
@@ -1067,6 +1033,57 @@ impl<'a> Step<'a> {
         }
         Ok(count)
     }
+    #[allow(clippy::too_many_arguments)]
+    fn bind(
+        &self,
+        cache: &mut Cache,
+        key: BindingKey,
+        occurrence: usize,
+        place: u64,
+        options: EvaluationOptions,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<usize, EvaluationError> {
+        let labels = self.labels(options, control, account)?;
+        let hash = label_hash::full(&labels, control, account)?;
+        let ordinal = cache.bindings.len();
+        let bindings = &cache.bindings;
+        let find = |labels: Option<&OwnedLabels>| {
+            let matches = |position: usize| {
+                let prior: &Binding = &bindings[position];
+                Ok(prior.hash == hash && labels.is_none_or(|labels| prior.labels.same(labels)))
+            };
+            cache.by_labels.find(hash, matches, control, account)
+        };
+        let first = find(Some(&labels))?;
+        let twin = match first {
+            Some(first) => Some(first),
+            None => find(None)?,
+        };
+        let twin = twin.map_or(ordinal, |prior| bindings[prior].twin);
+        cache.bindings.push(Binding {
+            key,
+            occurrence,
+            place,
+            labels,
+            hash,
+            first: first.unwrap_or(ordinal),
+            twin,
+            step: 0,
+        });
+        let bindings = &cache.bindings;
+        let place_of = |prior: usize| Ok(bindings[prior].place);
+        cache
+            .by_place
+            .insert_new(place, ordinal, place_of, control, account)?;
+        if first.is_none() {
+            let hash_of = |prior: usize| Ok(bindings[prior].hash);
+            cache
+                .by_labels
+                .insert_new(hash, ordinal, hash_of, control, account)?;
+        }
+        Ok(ordinal)
+    }
     fn emit(
         &mut self,
         value: f64,
@@ -1079,48 +1096,27 @@ impl<'a> Step<'a> {
         let key = self.choice.expect("chosen histogram");
         // Delayed instant parents may consume repeated labels before final cleanup.
         let occurrence = self.occurrence(control, account)?;
-        let (ordinal, hash) = {
-            let mut cache = preparation.cache.borrow_mut();
-            let mut found = None;
-            for (position, entry) in cache.bindings.iter().enumerate() {
-                control.check()?;
-                account.work(1);
-                if self.binding_matches(entry, key, occurrence, control, account)? {
-                    found = Some(position);
-                    break;
-                }
-            }
-            let ordinal = if let Some(ordinal) = found {
-                ordinal
-            } else {
-                let labels = self.labels(options, control, account)?;
-                let hash = label_hash::full(&labels, control, account)?;
-                let ordinal = cache.bindings.len();
-                let mut first = ordinal;
-                for (position, entry) in cache.bindings.iter().enumerate() {
-                    control.check()?;
-                    if entry.hash == hash && entry.labels.same(&labels) {
-                        first = position;
-                        break;
-                    }
-                }
-                cache.bindings.push(Binding {
-                    key,
-                    occurrence,
-                    labels,
-                    hash,
-                    first,
-                });
-                ordinal
+        let place = self.place(key, occurrence, control, account)?;
+        let ordinal = {
+            let cache = &mut *preparation.cache.borrow_mut();
+            let found = cache.by_place.find(
+                place,
+                |position| {
+                    let entry = &cache.bindings[position];
+                    self.binding_matches(entry, key, occurrence, control, account)
+                },
+                control,
+                account,
+            )?;
+            let ordinal = match found {
+                Some(ordinal) => ordinal,
+                None => self.bind(cache, key, occurrence, place, options, control, account)?,
             };
-            (ordinal, cache.bindings[ordinal].hash)
+            let twin = cache.bindings[ordinal].twin;
+            let last = std::mem::replace(&mut cache.bindings[twin].step, cache.step);
+            self.duplicate |= last == cache.step;
+            ordinal
         };
-        for previous in &*self.seen {
-            control.check()?;
-            account.work(1);
-            self.duplicate |= *previous == hash;
-        }
-        self.seen.push(hash);
         self.phase = Phase::Choose;
         Ok(EvaluatedSample {
             ordinal,
@@ -1136,32 +1132,15 @@ impl<'a> Step<'a> {
     }
     fn drop_live(
         &mut self,
+        position: usize,
         preparation: Preparation<'a>,
         options: EvaluationOptions,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
-        if !options.delayed_name_removal
-            && let BindingKey::Classic(group) = self.choice.expect("chosen histogram")
-        {
-            for entry in &mut *self.groups {
-                control.check()?;
-                account.work(1);
-                if entry.group == group {
-                    entry.dropped = true;
-                    break;
-                }
-            }
-            for entry in &mut *preparation.cache.borrow_mut().live {
-                control.check()?;
-                account.work(1);
-                if entry.group == group {
-                    entry.dropped = true;
-                    break;
-                }
-            }
+    ) {
+        if !options.delayed_name_removal {
+            let entry = &mut self.groups[position];
+            entry.dropped = true;
+            preparation.cache.borrow_mut().live[entry.group] = Live::Dropped;
         }
-        Ok(())
     }
     pub(crate) fn advance(
         &mut self,
@@ -1221,17 +1200,9 @@ impl<'a> Step<'a> {
                                 ordinal: Some(&self.plan.rows[row].ordinal),
                             });
                         }
-                        BindingKey::Classic(group) => {
-                            let mut position = None;
-                            for (index, active) in self.groups.iter().enumerate() {
-                                control.check()?;
-                                account.work(1);
-                                if active.group == group {
-                                    position = Some(index);
-                                    break;
-                                }
-                            }
-                            let position = position.expect("active classic group");
+                        BindingKey::Classic(_) => {
+                            // `choose` has just moved past it.
+                            let position = self.position - 1 - self.active.len();
                             if matches!(self.arguments.function, Function::Quantiles) {
                                 self.mutation = Some(Mutation::new(
                                     self.parameters[self.quantile].unwrap(),
@@ -1247,7 +1218,7 @@ impl<'a> Step<'a> {
                                 continue;
                             }
                             if matches!(self.arguments.function, Function::Fraction) {
-                                self.drop_live(preparation, options, control, account)?;
+                                self.drop_live(position, preparation, options);
                             }
                             let operation = match self.arguments.function {
                                 Function::Quantile => {
@@ -1372,7 +1343,7 @@ impl<'a> Step<'a> {
                                     account,
                                 )?;
                             }
-                            self.drop_live(preparation, options, control, account)?;
+                            self.drop_live(position, preparation, options);
                             self.replay = None;
                             return Ok(Action::Sample(self.emit(
                                 result.value,
@@ -2118,14 +2089,12 @@ mod tests {
             drop(cache);
             drop(plan);
             account.snapshot().assert_memory_released();
-            // Each new group also scans the cache's live list once: one unit per earlier group.
-            let live = (count * (count - 1) / 2) as u64;
-            measured.push((count, work, live));
+            measured.push((count, work));
         }
-        for (count, work, live) in measured {
+        for (count, work) in measured {
             assert!(
-                work - live <= (250 * count) as u64,
-                "{count} groups used Begin work {work}, live scan {live}"
+                work <= (250 * count) as u64,
+                "{count} groups used Begin work {work}"
             );
         }
     }
@@ -2168,11 +2137,13 @@ mod tests {
         let plan = Plan::new(rows, &control, &account).unwrap();
         assert_eq!(plan.groups.len(), 18);
         let cache = current_cache(&account);
+        cache.borrow_mut().live.resize(18, Live::Absent);
         for group in [7, 4, 13, 0] {
-            cache.borrow_mut().live.push(Live {
-                group,
-                dropped: group == 4,
-            });
+            cache.borrow_mut().live[group] = if group == 4 {
+                Live::Dropped
+            } else {
+                Live::Kept
+            };
         }
         let mut step = distribution_step(&plan, &account);
         for (row, kind) in [
@@ -2253,17 +2224,19 @@ mod tests {
             .borrow()
             .live
             .iter()
-            .map(|entry| (entry.group, entry.dropped))
+            .copied()
+            .enumerate()
+            .filter(|&(_, live)| live != Live::Absent)
             .collect();
         assert_eq!(
             live,
             [
-                (4, true),
-                (0, false),
-                (16, false),
-                (1, false),
-                (10, false),
-                (17, false)
+                (0, Live::Kept),
+                (1, Live::Kept),
+                (4, Live::Dropped),
+                (10, Live::Kept),
+                (16, Live::Kept),
+                (17, Live::Kept)
             ]
         );
         let notes = step.notes.take().unwrap().finish();
@@ -2316,13 +2289,8 @@ mod tests {
                 (total - 1).max(1),
                 total,
             ];
-            // New groups also scan the cache's live list; the later phases (ordering and bounds)
-            // keep their offsets after that scan.
-            let live = (count * (count - 1) / 2) as u64;
-            let later = total - live;
-            budgets.extend([later / 4, later / 2, later - 1].map(|budget| (live + budget).max(1)));
             // A run of consecutive budgets inside the ordering sort reaches every poll of a sift step.
-            budgets.extend((0..16).map(|offset| (live + later / 2 + offset).clamp(1, total)));
+            budgets.extend((0..16).map(|offset| (total / 2 + offset).clamp(1, total)));
             if total >= 8192 {
                 budgets.push(8192);
             }

@@ -1022,3 +1022,90 @@ fn samples_read_leaves_out_the_subquery_steps_between_two_windows() {
         ],
     );
 }
+
+#[test]
+fn the_work_of_a_query_does_not_grow_with_the_square_of_the_series() {
+    use crate::histogram::FloatHistogram;
+    use crate::testing::samples::{Sample, SampleValue};
+    fn native(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::FloatHistogram(FloatHistogram {
+                count: 2.0,
+                sum: 1.0,
+                zero_count: 2.0,
+                ..FloatHistogram::default()
+            }),
+            ..crate::testing::test_storage::counter(index)
+        }
+    }
+    let provider = |count: usize| {
+        let names = ["m", "n", "native", "bucket", "bucket", "target_info"];
+        let mut provider = FixtureProvider::new(8, 1024, names.len() * count);
+        provider.filter_selectors = true;
+        for (index, series) in provider.series.iter_mut().enumerate() {
+            let name = names[index % names.len()];
+            series.labels = vec![(b"__name__".to_vec(), name.into())];
+            let instance = (index / names.len()).to_string().into_bytes();
+            series.labels.push((b"instance".to_vec(), instance));
+            if name == "native" {
+                series.source.sample = native;
+            } else if name == "bucket" {
+                let bound: &[u8] = if index % names.len() == 3 {
+                    b"+Inf"
+                } else {
+                    b"1"
+                };
+                series.labels.push((b"le".to_vec(), bound.into()));
+            } else if name == "target_info" {
+                series.labels.push((b"version".to_vec(), b"1".to_vec()));
+            }
+        }
+        provider
+    };
+    let providers = [40, 320].map(provider);
+    for expression in [
+        "abs(m)",
+        "m > 1",
+        "m + on (instance) n",
+        "m or on (instance) n",
+        "sum by (instance) (m)",
+        "topk(1000, m)",
+        "topk by (instance) (1, m)",
+        "limitk(1000, m)",
+        "quantile by (instance) (0.5, m)",
+        "count_values by (instance) ('v', m)",
+        "sort(m)",
+        "label_replace(m, 'x', '$1', 'instance', '(.*)')",
+        "last_over_time((abs(m))[3s:1s])",
+        "histogram_count(native)",
+        "histogram_quantile(0.5, native)",
+        "histogram_quantile(0.5, bucket)",
+        "histogram_fraction(0, 1, bucket)",
+        "histogram_quantiles(native, 'q', 0.1, 0.9)",
+        "histogram_quantiles(bucket, 'q', 0.1, 0.9)",
+    ] {
+        // The aggregation keeps the collector of these tests out of the figure.
+        let expression = format!("count({expression})");
+        for delayed in [false, true] {
+            let work = providers.each_ref().map(|provider| {
+                let engine = Engine::default();
+                let control = Control::default();
+                let mut settings = options(delayed);
+                settings.parser.experimental_functions = true;
+                let query = engine
+                    .compile(expression.as_bytes(), settings, &control)
+                    .unwrap();
+                let request = QueryRequest::Range {
+                    start_ms: 4_000,
+                    end_ms: 8_000,
+                    step_ms: 1_000,
+                };
+                let (result, observed) = query.collect(provider, request, &control).unwrap();
+                assert_eq!(result.series[0].points.len(), 5, "{expression}");
+                observed.work
+            });
+            // Eight times the series. A sort takes a little more, a scan for each series 64 times.
+            assert!(work[1] < 14 * work[0], "{expression}: {work:?}");
+        }
+    }
+}
