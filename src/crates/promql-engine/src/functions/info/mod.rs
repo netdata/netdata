@@ -55,7 +55,7 @@ impl Cache {
         &mut self,
         labels: OwnedLabels,
         hash: u64,
-        _source: usize,
+        source: usize,
         drop_name: bool,
         control: &Control,
         account: &QueryAccounting,
@@ -68,7 +68,7 @@ impl Cache {
             hash,
             labels,
             drop_name,
-            source: _source,
+            source,
         });
         Ok(ordinal)
     }
