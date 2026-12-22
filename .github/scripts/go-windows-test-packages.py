@@ -41,6 +41,7 @@ WINDOWS_REQUIRED = [
     'pkg/executable',  # The plugin name in ownership unit identifiers MUST be equal on Windows pollers.
     'plugin/agent/jobmgr/ownershipgate',  # Shared jobs MUST follow ownership decisions on Windows pollers.
     'plugin/framework/ownershipunit',  # Ownership unit identifiers MUST be equal on Windows pollers.
+    'plugin/go.d/pkg/eventjournal',  # Event journals MUST be written, read and removed on Windows.
     'plugin/ha',
 ]
 

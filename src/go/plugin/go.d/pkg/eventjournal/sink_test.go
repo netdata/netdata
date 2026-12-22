@@ -4,6 +4,7 @@ package eventjournal
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -207,6 +208,73 @@ func TestRetentionScopeAcrossMachineIDs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A Function query keeps the files it reads mapped. The worker stops the stream at the first error, so rotation and
+// retention have to succeed on a mapped file too. Every write mode has its own deletion path.
+func TestRetentionRemovesFilesMappedByReaders(t *testing.T) {
+	modes := map[string]struct {
+		scope               RetentionScope
+		uniqueOwnerRealtime bool
+	}{
+		"owner":                 {scope: OwnerRetention},
+		"unique owner realtime": {scope: OwnerRetention, uniqueOwnerRealtime: true},
+		"machine":               {scope: MachineRetention},
+	}
+	limits := map[string]Policy{
+		"size": {MaxSize: 1, RotationDuration: time.Minute}, // Only the active file may exceed the size limit.
+		"age":  {MaxDuration: time.Hour, RotationDuration: time.Minute},
+	}
+
+	for modeName, mode := range modes {
+		for limitName, policy := range limits {
+			t.Run(modeName+"/"+limitName, func(t *testing.T) {
+				dir := t.TempDir()
+				sink, err := openSDKSink(t.Context(), dir, testSource, policy, mode.scope, newTestHost(), mode.uniqueOwnerRealtime)
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, sink.close()) })
+
+				// Each row is past the age limit and rotates the file of the previous one.
+				expired := time.Now().Add(-3 * time.Hour)
+				for i := range 4 {
+					writeObservedTestRow(t, sink, expired.Add(time.Duration(i)*2*time.Minute), fmt.Sprintf("expired row %d", i))
+					require.NoError(t, sink.sync())
+					mapJournalFile(t, sink.log.ActivePath())
+					require.NoError(t, sink.sweepRetention(), "sweep with %d mapped files", i+1)
+				}
+				writeObservedTestRow(t, sink, time.Now(), "current row")
+				require.NoError(t, sink.sync())
+				require.NoError(t, sink.sweepRetention())
+
+				files, err := filepath.Glob(filepath.Join(dir, "*", "*.journal"))
+				require.NoError(t, err)
+				var rows []string
+				for _, file := range files {
+					row, err := mapJournalFile(t, file).GetEntry()
+					require.NoError(t, err)
+					rows = append(rows, string(row.Fields["MESSAGE"]))
+				}
+				require.Contains(t, rows, "current row", "recording goes on")
+				// The machine mode names its first file by the time it was created, so that file is not past the age limit.
+				for i := 1; i < 4; i++ {
+					require.NotContains(t, rows, fmt.Sprintf("expired row %d", i), "retention removed the mapped file")
+				}
+			})
+		}
+	}
+}
+
+// mapJournalFile reads the first entry the way a Function query does and keeps the file open until the test ends.
+func mapJournalFile(t *testing.T, path string) *sdkjournal.Reader {
+	t.Helper()
+	reader, err := sdkjournal.OpenFile(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+	require.NoError(t, reader.Next())
+	stats := reader.AccessStats()
+	require.Equal(t, sdkjournal.ReaderAccessMmap, stats.SelectedAccessMode)
+	require.NotZero(t, stats.ActiveWindows)
+	return reader
 }
 
 func TestWriterReportsImplicitOwnerRetentionFailure(t *testing.T) {
