@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
@@ -53,22 +55,37 @@ func (c *Collector) sumReports(ctx context.Context) (reportTotals, error) {
 }
 
 func (c *Collector) findReports() ([]string, error) {
-	if c.checkDir {
-		if _, err := os.Stat(c.ReportsDir); err != nil {
-			return nil, err
-		}
-		c.checkDir = false
-	}
-
-	paths, err := filepath.Glob(filepath.Join(c.ReportsDir, ".rtreport*"))
+	entries, err := os.ReadDir(c.ReportsDir)
 	if err != nil {
 		return nil, fmt.Errorf("find reports: %w", err)
+	}
+
+	var paths []string
+	for _, entry := range entries {
+		if isWorkerReport(entry.Name()) {
+			paths = append(paths, filepath.Join(c.ReportsDir, entry.Name()))
+		}
 	}
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("no reports found in '%s'", c.ReportsDir)
 	}
 
 	return paths, nil
+}
+
+// isWorkerReport matches the text reports: .rtreport of the first worker, .rtreport.2 of the second, and so on.
+// LiteSpeed can also write .rtreport.json with the same readings, and writes each report to a .tmp file first.
+func isWorkerReport(name string) bool {
+	suffix, ok := strings.CutPrefix(name, ".rtreport")
+	if !ok || suffix == "" {
+		return ok
+	}
+	worker, ok := strings.CutPrefix(suffix, ".")
+	if !ok {
+		return false
+	}
+	_, err := strconv.ParseUint(worker, 10, 32)
+	return err == nil
 }
 
 func (c *Collector) addReport(totals *reportTotals, path string) error {

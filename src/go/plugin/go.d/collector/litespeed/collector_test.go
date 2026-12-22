@@ -100,6 +100,25 @@ func TestCollector_UnreportedFieldIsAGap(t *testing.T) {
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 }
 
+func TestCollector_ReadsOnlyWorkerReports(t *testing.T) {
+	const report = "BPS_IN: 1\n"
+	c := newReportsCollector(t, map[string]string{
+		".rtreport":          report,
+		".rtreport.2":        report,
+		".rtreport.10":       report,
+		".rtreport.tmp":      report, // being written, renamed to .rtreport when complete
+		".rtreport.2.tmp":    report,
+		".rtreport.json":     `{"bps_in": 1}`, // the "Output JSON reports" setting
+		".rtreport.2.json":   `{"bps_in": 1}`,
+		".rtreport.json.tmp": `{"bps_in": 1}`,
+		".status":            "",
+	})
+
+	got, err := collectTotals(c)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3*8, got["report_bps_in"])
+}
+
 func TestCollector_Errors(t *testing.T) {
 	tests := map[string]struct {
 		prepare func(t *testing.T, reportsDir string)

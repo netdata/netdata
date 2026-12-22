@@ -36,17 +36,14 @@ func New() *Collector {
 		Config: Config{
 			ReportsDir: "/opt/litespeed",
 		},
-		checkDir: true,
-		store:    store,
-		totals:   newTotalsGauge(store),
+		store:  store,
+		totals: newTotalsGauge(store),
 	}
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
-
-	checkDir bool
 
 	store  metrix.CollectorStore
 	totals metrix.SnapshotMeasureSetGauge
