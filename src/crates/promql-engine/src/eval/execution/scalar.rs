@@ -3,7 +3,7 @@
 
 use super::{CompiledQuery, EvaluationScope, ExecutionError, emit_series_point};
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     base::statistics::{OwnedSamples, Phase},
     frontend::{
         ast::{Expr, NodeId, ValueType},
@@ -27,8 +27,8 @@ enum Program<'p> {
 
 #[derive(Clone)]
 struct NumericPlan {
-    instructions: AccountedVec<Instruction>,
-    values: AccountedVec<Option<f64>>,
+    instructions: Vec<Instruction>,
+    values: Vec<Option<f64>>,
     shortcut: bool,
 }
 
@@ -170,7 +170,7 @@ impl Instruction {
 
 // Each value is either a scalar or the optional float of a single empty-label vector.
 struct Values<'a> {
-    stack: &'a mut AccountedVec<Option<f64>>,
+    stack: &'a mut Vec<Option<f64>>,
     samples: Option<OwnedSamples>,
 }
 
@@ -262,8 +262,8 @@ impl<'p> ScalarPlan<'p> {
         if grid.interval_ms < 0 && grid.start_ms < grid.end_ms {
             return Ok(None);
         }
-        let mut tasks = AccountedVec::new(account, MemoryKind::Workspace);
-        let mut instructions = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut tasks = Vec::new();
+        let mut instructions = Vec::new();
         let mut slots = 0;
         let mut max_slots = 0;
         tasks.push(Task::Visit(root));
@@ -379,8 +379,7 @@ impl<'p> ScalarPlan<'p> {
         }
         debug_assert_eq!(slots, 1);
         control.check()?;
-        let mut values = AccountedVec::new(account, MemoryKind::Workspace);
-        values.reserve(max_slots);
+        let values = Vec::with_capacity(max_slots);
         Ok(Some(Self(Program::Numeric(NumericPlan {
             instructions,
             values,
@@ -410,8 +409,7 @@ impl<'p> ScalarPlan<'p> {
                     },
                     control,
                     account,
-                )
-                .map_err(|error| ExecutionError::output(error, account))?;
+                )?;
                 account.output(1);
                 return Ok(());
             }
@@ -424,9 +422,11 @@ impl<'p> ScalarPlan<'p> {
             };
             if let Some(value) = values.stack[0] {
                 match clock.value_type {
-                    ValueType::Scalar => sink
-                        .chunk_checked(OutputChunk::Scalar { time_ms, value }, control, account)
-                        .map_err(|error| ExecutionError::output(error, account))?,
+                    ValueType::Scalar => sink.chunk_checked(
+                        OutputChunk::Scalar { time_ms, value },
+                        control,
+                        account,
+                    )?,
                     _ => emit_series_point(
                         sink,
                         0,

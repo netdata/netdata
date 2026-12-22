@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     model::label_hash,
     storage::{Control, Interrupted},
 };
 
 /// Lookup metadata never determines the owner's traversal or equality rule.
 pub(crate) struct PositionIndex {
-    slots: AccountedVec<u32>,
+    slots: Vec<u32>,
     // Without slots, zero is empty and a nonzero value is the singleton position + 1.
     // Allocated tables use the high bit for width and the remaining bits for count.
     state: usize,
@@ -20,9 +20,9 @@ const WIDE: usize = if usize::BITS > 32 {
 };
 
 impl PositionIndex {
-    pub(crate) fn new(account: &QueryAccounting) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            slots: AccountedVec::new(account, MemoryKind::Workspace),
+            slots: Vec::new(),
             state: 0,
         }
     }
@@ -50,7 +50,7 @@ impl PositionIndex {
         self.slots.len() >> usize::from(self.wide())
     }
 
-    fn publish(&mut self, slots: AccountedVec<u32>, count: usize, wide: bool) {
+    fn publish(&mut self, slots: Vec<u32>, count: usize, wide: bool) {
         debug_assert!(!slots.is_empty() && count & WIDE == 0);
         self.slots = slots;
         self.state = count | if wide { WIDE } else { 0 };
@@ -153,7 +153,7 @@ impl PositionIndex {
         hash_of: &mut dyn FnMut(usize) -> Result<u64, Interrupted>,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<u32>, Interrupted> {
+    ) -> Result<Vec<u32>, Interrupted> {
         let mut slots = empty_slots::<WIDE_SLOTS>(capacity, control, account)?;
         self.visit_positions(control, account, |prior| {
             insert::<WIDE_SLOTS>(&mut slots, hash_of(prior)?, prior, control, account)
@@ -162,11 +162,7 @@ impl PositionIndex {
         Ok(slots)
     }
 
-    fn widen(
-        &self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<AccountedVec<u32>, Interrupted> {
+    fn widen(&self, control: &Control, account: &QueryAccounting) -> Result<Vec<u32>, Interrupted> {
         debug_assert!(!self.slots.is_empty() && !self.wide());
         let mut slots = empty_slots::<true>(self.slots.len(), control, account)?;
         for (position, &value) in self.slots.iter().enumerate() {
@@ -266,16 +262,12 @@ fn empty_slots<const WIDE_SLOTS: bool>(
     count: usize,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<AccountedVec<u32>, Interrupted> {
+) -> Result<Vec<u32>, Interrupted> {
     control.check()?;
-    let mut slots = AccountedVec::with_capacity_in(
+    let mut slots = Vec::with_capacity(
         count
             .checked_mul(if WIDE_SLOTS { 2 } else { 1 })
             .expect("position index capacity overflow"),
-        Some(&crate::base::accounting::AllocationContext::new(
-            account,
-            MemoryKind::Workspace,
-        )),
     );
     let mut filled = 0;
     while filled < count {
@@ -317,9 +309,9 @@ pub(crate) struct SignatureIndex {
 }
 
 impl SignatureIndex {
-    pub(crate) fn new(account: &QueryAccounting) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            positions: PositionIndex::new(account),
+            positions: PositionIndex::new(),
             dense: false,
         }
     }
@@ -412,7 +404,7 @@ impl SignatureIndex {
         key_of: &dyn Fn(usize) -> usize,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<u32>, Interrupted> {
+    ) -> Result<Vec<u32>, Interrupted> {
         let mut slots = empty_slots::<WIDE_SLOTS>(domain, control, account)?;
         self.positions.visit_positions(control, account, |prior| {
             account.work(1);
@@ -436,7 +428,7 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut index = PositionIndex::new(&account);
+        let mut index = PositionIndex::new();
         let positions = [usize::MAX - 1, usize::MAX / 2, 0, 7, 17, 32, 64];
         for (count, &position) in positions.iter().enumerate() {
             index
@@ -446,10 +438,6 @@ mod tests {
             if count == 0 {
                 assert!(index.slots.is_empty());
                 assert!(!index.wide());
-                assert_eq!(
-                    account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                    0
-                );
             }
         }
         for &position in positions.iter().rev() {
@@ -461,12 +449,7 @@ mod tests {
             );
         }
         assert_eq!(index.wide(), usize::BITS > 32);
-        assert_eq!(
-            size_of::<PositionIndex>(),
-            size_of::<(AccountedVec<usize>, usize)>()
-        );
-        drop(index);
-        account.snapshot().assert_memory_released();
+        assert_eq!(size_of::<PositionIndex>(), size_of::<(Vec<usize>, usize)>());
     }
 
     #[cfg(target_pointer_width = "64")]
@@ -476,7 +459,7 @@ mod tests {
             let engine = EngineAccounting::default();
             let account = engine.query();
             let control = Control::default();
-            let mut index = PositionIndex::new(&account);
+            let mut index = PositionIndex::new();
             for position in positions {
                 index
                     .insert_new(0, position, |_| Ok(0), &control, &account)
@@ -484,10 +467,6 @@ mod tests {
             }
             assert!(!index.wide());
             assert_eq!(index.capacity(), 4);
-            assert_eq!(
-                account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                16
-            );
             let mut visited = Vec::new();
             index
                 .insert_new(
@@ -513,10 +492,6 @@ mod tests {
                     Some(position)
                 );
             }
-            let memory = account.snapshot().memory[MemoryKind::Workspace as usize];
-            assert_eq!((memory.current, memory.peak), (64, 80));
-            drop(index);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -526,7 +501,7 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut index = PositionIndex::new(&account);
+        let mut index = PositionIndex::new();
         for position in 0..3 {
             index
                 .insert_new(0, position, |_| Ok(0), &control, &account)
@@ -564,10 +539,6 @@ mod tests {
             None
         );
         assert_eq!(visited, [0, 1, 2, u32::MAX as usize]);
-        let memory = account.snapshot().memory[MemoryKind::Workspace as usize];
-        assert_eq!((memory.current, memory.peak), (64, 96));
-        drop(index);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -575,7 +546,7 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut index = SignatureIndex::new(&account);
+        let mut index = SignatureIndex::new();
         let high = usize::MAX - 1;
         index
             .insert_new(2, high, 3, |_| 2, &control, &account)
@@ -608,8 +579,6 @@ mod tests {
             .insert_new(1, 1, 3, |_| unreachable!(), &control, &account)
             .unwrap();
         assert_eq!(index.positions.len(), 3);
-        drop(index);
-        account.snapshot().assert_memory_released();
     }
 
     #[cfg(target_pointer_width = "64")]
@@ -618,7 +587,7 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut index = SignatureIndex::new(&account);
+        let mut index = SignatureIndex::new();
         let signatures = [2, 0, 4];
         for (position, signature) in signatures.into_iter().enumerate() {
             index
@@ -665,29 +634,24 @@ mod tests {
                 .unwrap(),
             None
         );
-        let memory = account.snapshot().memory[MemoryKind::Workspace as usize];
-        assert_eq!((memory.current, memory.peak), (40, 60));
-        drop(index);
-        account.snapshot().assert_memory_released();
     }
 
     #[cfg(target_pointer_width = "64")]
     #[test]
-    fn interrupted_width_promotions_retain_sparse_and_dense_prior_owners() {
+    fn interrupted_width_promotions_keep_sparse_and_dense_prior_positions() {
         for domain in [5, 4096] {
-            let mut interrupted_allocations = 0;
+            let mut interrupted = 0;
             for budget in 1..=32 {
                 let engine = EngineAccounting::default();
                 let account = engine.query();
                 let control = Control::default();
-                let mut index = SignatureIndex::new(&account);
+                let mut index = SignatureIndex::new();
                 for position in 0..3 {
                     index
                         .insert_new(position, position, domain, |p| p, &control, &account)
                         .unwrap();
                 }
                 assert_eq!(index.dense, domain == 5);
-                let before = account.snapshot().memory[MemoryKind::Workspace as usize].current;
                 let result = crate::testing::test_storage::interrupt_after_work(
                     &account,
                     &control,
@@ -704,9 +668,7 @@ mod tests {
                     },
                 );
                 if matches!(result, Err(Interrupted::Cancelled)) {
-                    let memory = account.snapshot().memory[MemoryKind::Workspace as usize];
-                    assert_eq!(memory.current, before);
-                    interrupted_allocations += usize::from(memory.peak > before * 2);
+                    interrupted += 1;
                     assert_eq!(index.positions.len(), 3);
                     assert!(!index.positions.wide());
                     let fresh = Control::default();
@@ -722,10 +684,8 @@ mod tests {
                     assert!(index.positions.wide());
                     assert_eq!(index.positions.len(), 4);
                 }
-                drop(index);
-                account.snapshot().assert_memory_released();
             }
-            assert!(interrupted_allocations > 0);
+            assert!(interrupted > 0);
         }
     }
 
@@ -734,7 +694,7 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut index = PositionIndex::new(&account);
+        let mut index = PositionIndex::new();
         assert_eq!(
             index.find(0, |_| Ok(true), &control, &account).unwrap(),
             None
@@ -758,34 +718,27 @@ mod tests {
                 Some(position)
             );
         }
-        let bytes = account.snapshot().memory[MemoryKind::Workspace as usize].current;
         assert_eq!(
             index
                 .find(0, |prior| Ok(prior == 127), &control, &account)
                 .unwrap(),
             Some(127)
         );
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].current,
-            bytes
-        );
-        drop(index);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn active_slots_promote_only_at_a_smaller_required_allocation() {
-        for (unique, domain, steady_slots, peak_slots) in [
-            (1, 4096, 0, 0),
-            (32, 4096, 64, 96),
-            (64, 64, 64, 96),
-            (85, 85, 85, 149),
-            (86, 86, 86, 150),
+    fn active_slots_promote_only_to_a_smaller_table() {
+        for (unique, domain, slots) in [
+            (1, 4096, 0),
+            (32, 4096, 64),
+            (64, 64, 64),
+            (85, 85, 85),
+            (86, 86, 86),
         ] {
             let engine = EngineAccounting::default();
             let account = engine.query();
             let control = Control::default();
-            let mut index = SignatureIndex::new(&account);
+            let mut index = SignatureIndex::new();
             for position in 0..unique {
                 assert_eq!(
                     index
@@ -812,23 +765,16 @@ mod tests {
                     Some(position)
                 );
             }
-            let observation = account.snapshot().memory[MemoryKind::Workspace as usize];
-            assert_eq!(
-                observation.current,
-                (steady_slots * size_of::<u32>()) as u64
-            );
-            assert_eq!(observation.peak, (peak_slots * size_of::<u32>()) as u64);
-            drop(index);
-            account.snapshot().assert_memory_released();
+            assert_eq!(index.positions.slots.len(), slots);
         }
     }
 
     #[test]
-    fn interrupted_rebuild_releases_new_slots_and_retains_prior_positions() {
+    fn interrupted_rebuild_keeps_prior_positions() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut index = PositionIndex::new(&account);
+        let mut index = PositionIndex::new();
         for position in 0..2 {
             index
                 .insert_new(
@@ -840,7 +786,6 @@ mod tests {
                 )
                 .unwrap();
         }
-        let before = account.snapshot().memory[MemoryKind::Workspace as usize].current;
         let result = index.insert_new(
             2,
             2,
@@ -853,10 +798,6 @@ mod tests {
             &account,
         );
         assert!(matches!(result, Err(Interrupted::Cancelled)));
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].current,
-            before
-        );
         let fresh_control = Control::default();
         for position in 0..2 {
             assert_eq!(
@@ -871,16 +812,14 @@ mod tests {
                 Some(position)
             );
         }
-        drop(index);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn cancelled_dense_promotion_retains_the_original_singleton() {
+    fn cancelled_dense_promotion_keeps_the_original_singleton() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut index = SignatureIndex::new(&account);
+        let mut index = SignatureIndex::new();
         index
             .insert_new(0, 0, 4, |prior| prior, &control, &account)
             .unwrap();
@@ -896,10 +835,6 @@ mod tests {
             &account,
         );
         assert!(matches!(result, Err(Interrupted::Cancelled)));
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].current,
-            0
-        );
         let fresh = Control::default();
         assert_eq!(
             index.find(0, |prior| prior, &fresh, &account).unwrap(),
@@ -909,7 +844,5 @@ mod tests {
             index.find(1, |prior| prior, &fresh, &account).unwrap(),
             None
         );
-        drop(index);
-        account.snapshot().assert_memory_released();
     }
 }

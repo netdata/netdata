@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Exact quantile sorting in the current window’s accounted RAM scratch.
-use crate::base::accounting::AccountedVec;
+//! Exact quantile sorting in the current window’s RAM scratch.
 use crate::{
-    base::accounting::{AccountedBox, AllocationContext, MemoryKind, QueryAccounting},
     functions::range::quantile_rank::Plan,
     storage::StorageError,
     support::go_sort_program::{Operation, Program},
 };
 pub(crate) struct RamWriter<'a> {
-    values: &'a mut AccountedVec<u64>,
+    values: &'a mut Vec<u64>,
     count: usize,
 }
 
@@ -34,8 +32,7 @@ pub(crate) fn quantile_ram(
     count: u64,
     plan: Plan,
     row: &crate::eval::series::Row,
-    account: &QueryAccounting,
-    scratch: &mut AccountedVec<u64>,
+    scratch: &mut Vec<u64>,
     materialize: impl FnOnce(&mut RamWriter) -> Result<(), crate::eval::execution::ExecutionError>,
 ) -> Result<f64, crate::eval::execution::ExecutionError> {
     let count = usize::try_from(count)
@@ -44,7 +41,6 @@ pub(crate) fn quantile_ram(
     if scratch.capacity() < count {
         scratch.reserve(count);
     }
-    let context = AllocationContext::new(account, MemoryKind::Workspace);
     let mut writer = RamWriter {
         values: scratch,
         count,
@@ -54,7 +50,7 @@ pub(crate) fn quantile_ram(
         return Err(StorageError::Invalid("temporary float replay membership changed").into());
     }
     let values = writer.values;
-    let mut program = AccountedBox::new(Program::sort(count as u64), &context);
+    let mut program = Box::new(Program::sort(count as u64));
     let mut reply = None;
     loop {
         // The sort runs O(n log n) steps after the window's last replayed point.
@@ -104,26 +100,15 @@ mod tests {
         let account = engine.query();
         let control = Control::default();
         let row = crate::eval::series::Row::new(&control, &account);
-        let mut scratch = AccountedVec::new(&account, MemoryKind::Workspace);
-        let actual = quantile_ram(
-            bits.len() as u64,
-            plan,
-            &row,
-            &account,
-            &mut scratch,
-            |writer| {
-                for bits in bits {
-                    writer.push_with(bits, &row)?;
-                }
-                Ok(())
-            },
-        )
+        let mut scratch = Vec::new();
+        let actual = quantile_ram(bits.len() as u64, plan, &row, &mut scratch, |writer| {
+            for bits in bits {
+                writer.push_with(bits, &row)?;
+            }
+            Ok(())
+        })
         .unwrap();
         // The middle ranks are +0 and -0. Interpolation at the integral rank yields +0.
         assert_eq!(actual.to_bits(), 0.0f64.to_bits());
-        drop((row, scratch));
-        let snapshot = account.snapshot();
-        assert!(snapshot.memory[MemoryKind::Workspace as usize].peak >= bits.len() as u64 * 8);
-        snapshot.assert_memory_released();
     }
 }

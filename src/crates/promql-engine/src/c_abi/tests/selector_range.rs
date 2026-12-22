@@ -61,7 +61,6 @@ fn a_foreign_cursor_opens_with_the_range_of_its_selector() {
     }
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         // timestamp() looks up 9 s, and the range of its selector ends at 8 s.
         assert_eq!(
             answer(engine, b"timestamp(m @ 9 offset 1s) + m", 10_000, None),
@@ -78,6 +77,5 @@ fn a_foreign_cursor_opens_with_the_range_of_its_selector() {
             );
         }
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        account.snapshot().assert_memory_released();
     }
 }

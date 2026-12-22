@@ -15,7 +15,6 @@ fn precise(time: types::Timestamp, lookback_ns: i64) -> types::PreciseRequest {
 fn precise_c_requests_preserve_original_clock_and_positive_sub_ms_lookback() {
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let mut fixture = Fixture::new();
         let provider = fixture.table();
         for (source, request, expected_rows) in [
@@ -73,7 +72,6 @@ fn precise_c_requests_preserve_original_clock_and_positive_sub_ms_lookback() {
             assert_eq!(netdata_promql_query_release(query), types::OK);
         }
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        account.snapshot().assert_memory_released();
         for (opened, closed) in fixture.opened.iter().zip(&fixture.closed) {
             assert_eq!(opened.get(), closed.get());
         }
@@ -84,7 +82,6 @@ fn precise_c_requests_preserve_original_clock_and_positive_sub_ms_lookback() {
 fn precise_c_sub_ms_step_reaches_source_runtime_fault_and_releases_provider() {
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let query = compiled(engine, b"m");
         let mut fixture = Fixture::new();
         let provider = fixture.table();
@@ -128,7 +125,6 @@ fn precise_c_sub_ms_step_reaches_source_runtime_fault_and_releases_provider() {
         assert_eq!(netdata_promql_report_release(report), types::OK);
         assert_eq!(netdata_promql_query_release(query), types::OK);
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        account.snapshot().assert_memory_released();
     }
 }
 
@@ -136,7 +132,6 @@ fn precise_c_sub_ms_step_reaches_source_runtime_fault_and_releases_provider() {
 fn malformed_precise_request_rejects_before_provider_open_and_full_prefix_access() {
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let query = compiled(engine, b"m");
         let mut fixture = Fixture::new();
         let provider = fixture.table();
@@ -182,6 +177,5 @@ fn malformed_precise_request_rejects_before_provider_open_and_full_prefix_access
         assert_eq!(fixture.opened[0].get(), 0);
         assert_eq!(netdata_promql_query_release(query), types::OK);
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        account.snapshot().assert_memory_released();
     }
 }

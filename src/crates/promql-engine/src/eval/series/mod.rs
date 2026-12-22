@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Point-by-point access to stored and computed series.
 use crate::{
-    base::accounting::{MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     eval::execution::ExecutionError,
     model::value::SampleRef,
-    storage::{
-        Control, CursorNext, ProviderResources, ResourceOwner, ResourcePolicy, StorageError,
-        TimeBounds, validate_stream_sample,
-    },
+    storage::{Control, CursorNext, StorageError, TimeBounds, validate_stream_sample},
 };
 use std::ops::ControlFlow;
 
@@ -18,9 +15,9 @@ pub(crate) use cursor::{
     read_matrix, visit_extended_once,
 };
 mod memory;
-pub(crate) use memory::{DirectValueReader, TickLanes, direct_values};
 #[cfg(test)]
-pub(crate) use memory::{TYPED_SLOT_BYTES, computed_floats};
+pub(crate) use memory::computed_floats;
+pub(crate) use memory::{DirectValueReader, TickLanes, direct_values};
 mod scheduled;
 #[cfg(test)]
 pub(crate) use scheduled::{select_scheduled, storage_error};
@@ -50,10 +47,6 @@ pub(crate) trait SeriesSource {
     fn window_companion(&self) -> Option<Point<'_>> {
         None
     }
-    #[doc(hidden)]
-    type Owner: ResourcePolicy;
-    fn resources(&self) -> ProviderResources;
-    fn sync_resources(&mut self) {}
     fn exhausted(&self) -> bool {
         false
     }
@@ -95,7 +88,7 @@ const RELEASED_THROUGH_VALID: u8 = 1 << 1;
 const PREVIOUS_VALID: u8 = 1 << 2;
 
 pub(crate) struct SeriesReader<S: SeriesSource> {
-    source: Option<ResourceOwner<S, <S as SeriesSource>::Owner>>,
+    source: Option<S>,
     bounds: TimeBounds,
     scanned_to: i64,
     released_through: i64,
@@ -106,12 +99,8 @@ pub(crate) struct SeriesReader<S: SeriesSource> {
 }
 
 impl<S: SeriesSource> SeriesReader<S> {
-    pub fn new(
-        source: S,
-        bounds: TimeBounds,
-        account: &QueryAccounting,
-    ) -> Result<Self, StorageError> {
-        Self::at_position(source, bounds, None, None, account)
+    pub fn new(source: S, bounds: TimeBounds) -> Result<Self, StorageError> {
+        Self::at_position(source, bounds, None, None)
     }
 
     pub(crate) fn at_position(
@@ -119,10 +108,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         bounds: TimeBounds,
         scanned_to: Option<i64>,
         released_through: Option<i64>,
-        account: &QueryAccounting,
     ) -> Result<Self, StorageError> {
-        let resources = source.resources();
-        let source = ResourceOwner::<S, S::Owner>::with_policy(source, resources, account);
         if bounds.start_ms > bounds.end_ms {
             return Err(StorageError::Invalid("invalid stream bounds"));
         }
@@ -202,17 +188,8 @@ impl<S: SeriesSource> SeriesReader<S> {
         );
     }
 
-    pub(crate) fn sync_resources(&mut self) {
-        let Some(source) = self.source.as_mut() else {
-            return;
-        };
-        source.value.sync_resources();
-        source.lease.update(source.value.resources());
-    }
-
     /// Terminal publication must follow the producing cursor's release and destruction.
     pub(crate) fn close(&mut self, row: &Row) -> Result<(), ExecutionError> {
-        self.sync_resources();
         let result = if let Some(through) = self.scanned_to()
             && self.released_through() != Some(through)
         {
@@ -223,7 +200,6 @@ impl<S: SeriesSource> SeriesReader<S> {
         } else {
             Ok(())
         };
-        self.sync_resources();
         drop(self.source.take());
         result
     }
@@ -270,7 +246,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         account: &QueryAccounting,
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<Endpoint, ExecutionError> {
-        self.check_forward(end_ms, control, account)?;
+        self.check_forward(end_ms, control)?;
         let mut row = Row::new(control, account);
         let result = (|| {
             while self.scanned_to() != Some(end_ms) {
@@ -286,18 +262,13 @@ impl<S: SeriesSource> SeriesReader<S> {
             }
             Ok(())
         })();
-        self.finish(result, control, account)?;
+        self.finish(result, control)?;
         Ok(self.endpoint())
     }
 
     #[cfg(test)]
-    fn check_forward(
-        &mut self,
-        end_ms: i64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
-        self.check(control, account)?;
+    fn check_forward(&mut self, end_ms: i64, control: &Control) -> Result<(), ExecutionError> {
+        self.check(control)?;
         if end_ms < self.bounds.start_ms
             || end_ms > self.bounds.end_ms
             || self.scanned_to().is_some_and(|last| end_ms < last)
@@ -315,7 +286,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         account: &QueryAccounting,
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        self.check(control, account)?;
+        self.check(control)?;
         if bounds.start_ms > bounds.end_ms
             || self.keep_from().is_none_or(|first| bounds.start_ms < first)
             || self.scanned_to().is_none_or(|last| bounds.end_ms > last)
@@ -331,7 +302,7 @@ impl<S: SeriesSource> SeriesReader<S> {
             visit(point.sample, i64::from(point.rollup_interval_s) * 1000)?;
             Ok(ControlFlow::Continue(()))
         });
-        self.finish(result, control, account)
+        self.finish(result, control)
     }
 
     #[cfg(test)]
@@ -341,7 +312,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
-        self.check(control, account)?;
+        self.check(control)?;
         // Caller validation failures do not close an otherwise usable stream.
         if time_ms < self.bounds.start_ms
             || self.released_through().is_some_and(|old| time_ms <= old)
@@ -353,7 +324,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         }
         let mut row = Row::new(control, account);
         let result = self.release_inclusive_row(time_ms, &mut row);
-        self.finish(result, control, account)
+        self.finish(result, control)
     }
 
     pub(crate) fn release_inclusive_row(
@@ -377,7 +348,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         }
         let from_ms = time_ms.saturating_add(1);
         let source = self.source.as_mut().expect("checked stream");
-        if let Err(error) = source.value.release(from_ms, row) {
+        if let Err(error) = source.release(from_ms, row) {
             self.failed = true;
             return Err(error);
         }
@@ -420,10 +391,10 @@ impl<S: SeriesSource> SeriesReader<S> {
             end_ms: to,
         };
         let source = self.source.as_mut().expect("checked stream");
-        source.value.window(first_ms, row)?;
+        source.window(first_ms, row)?;
         let mut previous = None;
         loop {
-            let next = source.value.window_next(to, row);
+            let next = source.window_next(to, row);
             match next {
                 Ok(CursorNext::Point(point)) => {
                     row.tick()?;
@@ -445,7 +416,7 @@ impl<S: SeriesSource> SeriesReader<S> {
                     }
                     // matrixIterSlice takes only the first lane at the exact upper endpoint.
                     if take_companion
-                        && let Some(companion) = source.value.window_companion()
+                        && let Some(companion) = source.window_companion()
                         && visit(companion)?.is_break()
                     {
                         break;
@@ -460,8 +431,6 @@ impl<S: SeriesSource> SeriesReader<S> {
                 }
                 Ok(CursorNext::End) => break,
                 Err(error) => {
-                    source.value.sync_resources();
-                    source.lease.update(source.value.resources());
                     self.failed = true;
                     return Err(error);
                 }
@@ -608,7 +577,7 @@ impl<S: SeriesSource> SeriesReader<S> {
                 Ok(None)
             }
         };
-        match source.value.map_next_point(bounds, row, &mut accept) {
+        match source.map_next_point(bounds, row, &mut accept) {
             Ok(result) => result,
             Err(error) => {
                 self.failed = true;
@@ -627,12 +596,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         }
         self.set_scanned_to(target.checked_sub(1));
         self.release_from_row(target, row)?;
-        self.eof = self
-            .source
-            .as_ref()
-            .expect("checked stream")
-            .value
-            .exhausted();
+        self.eof = self.source.as_ref().expect("checked stream").exhausted();
         Ok(())
     }
 
@@ -661,14 +625,13 @@ impl<S: SeriesSource> SeriesReader<S> {
             next_sample_ms: self
                 .source
                 .as_ref()
-                .and_then(|source| source.value.next_sample_ms()),
+                .and_then(|source| source.next_sample_ms()),
             exhausted: self.eof,
         }
     }
 
     fn check_stream(&mut self) -> Result<(), ExecutionError> {
         if self.failed {
-            self.sync_resources();
             self.source.take();
             return Err(StorageError::Invalid("stream closed after failure").into());
         }
@@ -679,16 +642,9 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     #[cfg(test)]
-    fn check(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
+    fn check(&mut self, control: &Control) -> Result<(), ExecutionError> {
         self.check_stream()?;
-        if let Some(source) = self.source.as_mut() {
-            source.lease.update(source.value.resources());
-        }
-        self.finish(Ok(()), control, account)
+        self.finish(Ok(()), control)
     }
 
     #[cfg(test)]
@@ -696,7 +652,6 @@ impl<S: SeriesSource> SeriesReader<S> {
         &mut self,
         result: Result<(), ExecutionError>,
         control: &Control,
-        account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let result = result.and_then(|()| control.check().map_err(ExecutionError::from));
         if result.is_err() {
@@ -707,16 +662,10 @@ impl<S: SeriesSource> SeriesReader<S> {
         }
         result.map_err(|error| match error {
             ExecutionError::Evaluation(crate::plan::rules::EvaluationError::Storage(error)) => {
-                error.accounted(account).into()
+                error.into()
             }
             other => other,
         })
-    }
-}
-
-impl<S: SeriesSource> Drop for SeriesReader<S> {
-    fn drop(&mut self) {
-        self.sync_resources();
     }
 }
 

@@ -26,7 +26,6 @@ typedef struct {
 typedef struct {
     PROMQL_FORM_FIELD *fields;
     size_t count, capacity;
-    netdata_promql_allocation_handle_t *input_view;
     PROMQL_FORM_ERROR error;
 } PROMQL_FORM;
 

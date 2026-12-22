@@ -6,7 +6,6 @@ use std::{
     ptr,
 };
 
-mod allocations;
 mod delivery;
 mod discovery;
 mod output_points;
@@ -20,7 +19,8 @@ struct Fixture {
     points: Vec<types::Sample>,
     labels: Vec<types::Label>,
     samples_returned: Cell<usize>,
-    borrowed_before_mutation: RefCell<Vec<(u8, u64)>>,
+    /// The cursor callbacks in the order of their calls, for the tests that record them.
+    cursor_calls: RefCell<Vec<u8>>,
     opened: [Cell<usize>; 4],
     closed: [Cell<usize>; 4],
     /// The bounds of every cursor, in the order of their openings.
@@ -60,7 +60,7 @@ impl Fixture {
                 },
             ],
             samples_returned: Cell::new(0),
-            borrowed_before_mutation: RefCell::new(Vec::new()),
+            cursor_calls: RefCell::new(Vec::new()),
             opened: std::array::from_fn(|_| Cell::new(0)),
             closed: std::array::from_fn(|_| Cell::new(0)),
             cursor_bounds: RefCell::new(Vec::new()),
@@ -79,16 +79,12 @@ impl Fixture {
             context: (self as *mut Self).cast(),
             query_open: Some(query_open),
             query_close: Some(query_close),
-            query_resources: Some(empty_resources),
             selection_open: Some(selection_open),
             selection_close: Some(selection_close),
-            selection_resources: Some(selection_resources),
             selection_next: Some(selection_next),
             series_close: Some(series_close),
-            series_resources: Some(empty_resources),
             cursor_open: Some(cursor_open),
             cursor_close: Some(cursor_close),
-            cursor_resources: Some(cursor_resources),
             cursor_next: Some(cursor_next),
             cursor_release: Some(cursor_release),
             cursor_window: Some(cursor_window),
@@ -109,6 +105,7 @@ impl Fixture {
                 .set(unsafe { netdata_promql_control_cancel(self.cancellation) });
         }
     }
+    /// Returned error bytes expire at the next provider call.
     fn invalidate_error(&self) {
         self.error_bytes.borrow_mut().fill(b'X');
     }
@@ -163,20 +160,10 @@ unsafe extern "C" fn query_open(
     unsafe { fixture(context) }.cancel(1);
     types::OK
 }
-unsafe extern "C" fn query_close(
-    context: *mut c_void,
-    _: *mut c_void,
-    _: *const types::AccountingContext,
-) {
-    unsafe { fixture(context) }.closed(0);
-}
-unsafe extern "C" fn empty_resources(
-    context: *mut c_void,
-    _: *mut c_void,
-    _: *const types::AccountingContext,
-) -> types::Resources {
-    unsafe { fixture(context) }.invalidate_error();
-    types::Resources::default()
+unsafe extern "C" fn query_close(context: *mut c_void, _: *mut c_void) {
+    let fixture = unsafe { fixture(context) };
+    fixture.closed(0);
+    fixture.invalidate_error();
 }
 unsafe extern "C" fn selection_open(
     context: *mut c_void,
@@ -194,24 +181,11 @@ unsafe extern "C" fn selection_open(
     unsafe { fixture(context) }.cancel(2);
     types::OK
 }
-unsafe extern "C" fn selection_close(
-    context: *mut c_void,
-    value: *mut c_void,
-    _: *const types::AccountingContext,
-) {
-    unsafe { fixture(context) }.closed(1);
+unsafe extern "C" fn selection_close(context: *mut c_void, value: *mut c_void) {
+    let fixture = unsafe { fixture(context) };
+    fixture.closed(1);
+    fixture.invalidate_error();
     drop(unsafe { Box::from_raw(value.cast::<bool>()) });
-}
-unsafe extern "C" fn selection_resources(
-    context: *mut c_void,
-    _: *mut c_void,
-    _: *const types::AccountingContext,
-) -> types::Resources {
-    unsafe { fixture(context) }.invalidate_error();
-    types::Resources {
-        held_bytes: size_of::<bool>() as u64,
-        shared_cache_bytes: 0,
-    }
 }
 unsafe extern "C" fn selection_next(
     context: *mut c_void,
@@ -258,12 +232,10 @@ unsafe extern "C" fn selection_next(
     fixture.cancel(3);
     types::OK
 }
-unsafe extern "C" fn series_close(
-    context: *mut c_void,
-    _: *mut c_void,
-    _: *const types::AccountingContext,
-) {
-    unsafe { fixture(context) }.closed(2);
+unsafe extern "C" fn series_close(context: *mut c_void, _: *mut c_void) {
+    let fixture = unsafe { fixture(context) };
+    fixture.closed(2);
+    fixture.invalidate_error();
 }
 unsafe extern "C" fn cursor_open(
     context: *mut c_void,
@@ -300,28 +272,11 @@ unsafe extern "C" fn cursor_open(
     fixture.cancel(4);
     types::OK
 }
-unsafe extern "C" fn cursor_close(
-    context: *mut c_void,
-    value: *mut c_void,
-    _: *const types::AccountingContext,
-) {
-    unsafe { fixture(context) }.closed(3);
+unsafe extern "C" fn cursor_close(context: *mut c_void, value: *mut c_void) {
+    let fixture = unsafe { fixture(context) };
+    fixture.closed(3);
+    fixture.invalidate_error();
     drop(unsafe { Box::from_raw(value.cast::<Cursor>()) });
-}
-unsafe extern "C" fn cursor_resources(
-    context: *mut c_void,
-    value: *mut c_void,
-    _: *const types::AccountingContext,
-) -> types::Resources {
-    unsafe { fixture(context) }.invalidate_error();
-    let value = unsafe { &*value.cast::<Cursor>() };
-    cursor_memory(value)
-}
-fn cursor_memory(_value: &Cursor) -> types::Resources {
-    types::Resources {
-        held_bytes: size_of::<Cursor>() as u64,
-        shared_cache_bytes: 7,
-    }
 }
 unsafe fn cursor_lower_bound(fixture: &Fixture, time_ms: i64) -> usize {
     fixture
@@ -514,7 +469,6 @@ fn instant(time_ms: i64) -> types::Request {
 fn paged_c_collection_outlives_all_foreign_and_plan_handles() {
     unsafe {
         let engine = engine();
-        let accounting = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let query = compiled(engine, b"m[5s]");
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
         let mut fixture = Fixture::new();
@@ -545,15 +499,7 @@ fn paged_c_collection_outlives_all_foreign_and_plan_handles() {
             observations.samples_fetched,
             fixture.samples_returned.get() as u64
         );
-        assert_eq!(
-            observations.memory[MemoryKind::BorrowedView as usize].current,
-            0
-        );
         // By-value float points expose no borrowed page view.
-        assert_eq!(
-            observations.memory[MemoryKind::BorrowedView as usize].peak,
-            0
-        );
         assert_eq!(netdata_promql_report_release(report), types::OK);
         assert_eq!(netdata_promql_query_release(query), types::OK);
         drop(fixture);
@@ -591,7 +537,6 @@ fn paged_c_collection_outlives_all_foreign_and_plan_handles() {
             );
         }
         assert_eq!(netdata_promql_result_release(result), types::OK);
-        accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -600,7 +545,6 @@ fn foreign_failures_keep_bytes_and_close_only_successful_opens() {
     for stage in 1..=6 {
         unsafe {
             let engine = engine();
-            let accounting = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
             // A matrix requires a physical seek; this instant lookup's seek is a no-op.
             let query = compiled(engine, if stage == 5 { b"m[1s]" } else { b"m" });
             let mut fixture = Fixture::new();
@@ -648,7 +592,6 @@ fn foreign_failures_keep_bytes_and_close_only_successful_opens() {
                     .ends_with(b"provider\0\xfffailure")
             );
             assert_eq!(netdata_promql_report_release(report), types::OK);
-            accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -678,7 +621,6 @@ fn prefixes_of_another_version_are_rejected_before_table_access() {
             );
             assert!(report.is_null());
             let engine = engine();
-            let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
             let query = compiled(engine, b"m");
             let mut result = ptr::null_mut();
             assert_eq!(
@@ -695,7 +637,6 @@ fn prefixes_of_another_version_are_rejected_before_table_access() {
             assert!(result.is_null() && report.is_null());
             assert_eq!(netdata_promql_query_release(query), types::OK);
             assert_eq!(netdata_promql_engine_release(engine), types::OK);
-            account.snapshot().assert_memory_released();
         }
     }
 }
@@ -729,9 +670,6 @@ fn provider_tables_of_another_version_or_a_short_size_are_rejected() {
     let table = fixture.table();
     assert!(unsafe { provider::Provider::new(&table, &account) }.is_ok());
     assert_eq!(fixture.opened[0].get(), 0);
-    account.snapshot().assert_memory_released();
-    drop(account);
-    engine.snapshot().assert_memory_released();
 }
 
 #[test]

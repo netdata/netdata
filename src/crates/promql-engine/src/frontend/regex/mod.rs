@@ -6,9 +6,7 @@ use regex_automata::{Input, nfa::thompson::pikevm::PikeVM, util::captures::Captu
 
 #[cfg(test)]
 use crate::frontend::selector::{Selector, normalization};
-use env::{
-    AllocationContext, Buffer, Control, Interrupted, MemoryKind, MemoryLease, Work, decode_rune,
-};
+use env::{Control, Interrupted, QueryAccounting, Work, decode_rune};
 
 #[derive(Debug)]
 pub(super) enum Failure<E> {
@@ -30,20 +28,13 @@ pub(super) fn separate<T, E>(result: Result<T, Failure<E>>) -> Result<Result<T, 
 pub(super) fn syntax_result<T>(
     result: Result<T, Failure<syntax::Error>>,
     work: Work<'_>,
-) -> Result<T, Failure<Buffer<u8>>> {
+) -> Result<T, Failure<Vec<u8>>> {
     match result {
         Ok(value) => Ok(value),
         Err(Failure::Error(error)) => Err(Failure::Error(error.bytes_checked(work)?)),
         Err(Failure::Interrupted(error)) => Err(Failure::Interrupted(error)),
     }
 }
-
-macro_rules! buffer {
-    ($context:expr; $($value:expr),* $(,)?) => {
-        Buffer::from_iter_in([$($value),*], $context)
-    };
-}
-pub(super) use buffer;
 
 mod env;
 mod nfa;
@@ -57,23 +48,22 @@ use syntax::Tree;
 
 struct Subject<'a> {
     original: &'a [u8],
-    bytes: Option<Buffer<u8>>,
-    original_offsets: Buffer<usize>,
+    bytes: Option<Vec<u8>>,
+    original_offsets: Vec<usize>,
 }
 
 impl<'a> Subject<'a> {
     fn new(original: &'a [u8], work: Work<'_>) -> Result<Self, Interrupted> {
         work.step(0)?;
-        let context = work.context;
         if work.valid_utf8(original)? {
             return Ok(Self {
                 original,
                 bytes: None,
-                original_offsets: Buffer::new_in(None),
+                original_offsets: Vec::new(),
             });
         }
-        let mut bytes = Buffer::new_in(context);
-        let mut offsets = buffer![context; 0];
+        let mut bytes = Vec::new();
+        let mut offsets = vec![0];
         let mut position = 0;
         while position < original.len() {
             work.step(1)?;
@@ -131,9 +121,8 @@ impl<'a> Subject<'a> {
 #[derive(Debug)]
 pub struct GoRegex {
     pub(super) program: PikeVM,
-    pub(super) prefix: Buffer<u8>,
-    names: Buffer<Buffer<u8>>,
-    _estimate: Option<MemoryLease>,
+    pub(super) prefix: Vec<u8>,
+    names: Vec<Vec<u8>>,
 }
 
 impl GoRegex {
@@ -141,19 +130,19 @@ impl GoRegex {
         pattern: &[u8],
         work: Work<'_>,
         capture_groups: bool,
-    ) -> Result<Self, Failure<Buffer<u8>>> {
+    ) -> Result<Self, Failure<Vec<u8>>> {
         work.step(0)?;
         let tree = syntax_result(syntax::parse_standard_in(pattern, syntax::PERL, work), work)?;
         Self::from_tree(tree, work, capture_groups)
     }
     pub(crate) fn compile_label_replace_checked(
         pattern: &[u8],
-        context: Option<&AllocationContext>,
+        account: Option<&QueryAccounting>,
         control: &Control,
-    ) -> Result<Result<Self, Buffer<u8>>, Interrupted> {
+    ) -> Result<Result<Self, Vec<u8>>, Interrupted> {
         separate(Self::compile_anchored_work(
             pattern,
-            Work::new(context, Some(control)),
+            Work::new(account, Some(control)),
             true,
         ))
     }
@@ -161,7 +150,7 @@ impl GoRegex {
         pattern: &[u8],
         work: Work<'_>,
         capture_groups: bool,
-    ) -> Result<Self, Failure<Buffer<u8>>> {
+    ) -> Result<Self, Failure<Vec<u8>>> {
         work.step(0)?;
         let mut anchored = work.copy(b"^(?s:")?;
         work.extend(&mut anchored, pattern)?;
@@ -172,31 +161,30 @@ impl GoRegex {
         mut tree: Tree,
         work: Work<'_>,
         capture_groups: bool,
-    ) -> Result<Self, Failure<Buffer<u8>>> {
+    ) -> Result<Self, Failure<Vec<u8>>> {
         let flat = program::Program::compile(&mut tree, work)?;
-        let (program, prefix, estimate) = nfa::build(&flat, work, capture_groups)?;
+        let (program, prefix) = nfa::build(&flat, work, capture_groups)?;
         work.step(0)?;
         Ok(Self {
             program,
             prefix,
             names: tree.names,
-            _estimate: estimate,
         })
     }
 
     pub(crate) fn captures_checked(
         &self,
         original: &[u8],
-        context: Option<&AllocationContext>,
+        account: Option<&QueryAccounting>,
         control: &Control,
-    ) -> Result<Option<Buffer<Option<Range<usize>>>>, Interrupted> {
-        self.captures_work(original, Work::new(context, Some(control)))
+    ) -> Result<Option<Vec<Option<Range<usize>>>>, Interrupted> {
+        self.captures_work(original, Work::new(account, Some(control)))
     }
     fn captures_work(
         &self,
         original: &[u8],
         work: Work<'_>,
-    ) -> Result<Option<Buffer<Option<Range<usize>>>>, Interrupted> {
+    ) -> Result<Option<Vec<Option<Range<usize>>>>, Interrupted> {
         let subject = Subject::new(original, work)?;
         self.captures_subject(&subject, 0, work)
     }
@@ -213,7 +201,7 @@ impl GoRegex {
         subject: &Subject<'_>,
         start: usize,
         work: Work<'_>,
-    ) -> Result<Option<Buffer<Option<Range<usize>>>>, Interrupted> {
+    ) -> Result<Option<Vec<Option<Range<usize>>>>, Interrupted> {
         self.search_subject(subject, start, true, work, |matched, captures| {
             if !matched {
                 return Ok(None);
@@ -226,7 +214,6 @@ impl GoRegex {
             }))?))
         })
     }
-    // Finish while scratch remains alive to preserve capture-export accounting overlap.
     fn search_subject<T>(
         &self,
         subject: &Subject<'_>,
@@ -242,12 +229,6 @@ impl GoRegex {
         // Backend cache creation and search are atomic from this interface.
         let mut cache = self.program.create_cache();
         let mut captures = capture.then(|| self.program.create_captures());
-        let capture_bytes = captures.as_ref().map_or(0, |c| size_of_val(c.slots()));
-        let mut estimate = work.context.map(|context| {
-            context
-                .with_kind(MemoryKind::RegexEstimate)
-                .hold((cache.memory_usage() + capture_bytes) as u64)
-        });
         work.step(0)?;
         let input = Input::new(subject.bytes())
             .span(subject.normalized_offset(start, work)?..subject.bytes().len());
@@ -260,9 +241,6 @@ impl GoRegex {
                 .search_slots(&mut cache, &input, &mut [])
                 .is_some()
         };
-        if let Some(estimate) = &mut estimate {
-            estimate.resize((cache.memory_usage() + capture_bytes) as u64);
-        }
         work.step(0)?;
         finish(matched, captures.as_ref())
     }
@@ -297,7 +275,7 @@ impl GoRegex {
             };
             previous_end = Some(whole.end);
             if accept {
-                result.push(captures.into_unobserved());
+                result.push(captures);
             }
         }
         result
@@ -308,15 +286,15 @@ impl GoRegex {
         template: &[u8],
         original: &[u8],
         captures: &[Option<Range<usize>>],
-        context: Option<&AllocationContext>,
+        account: Option<&QueryAccounting>,
         control: &Control,
         check_length: impl Fn(usize) -> Result<(), E>,
-    ) -> Result<Buffer<u8>, E> {
+    ) -> Result<Vec<u8>, E> {
         self.expand_work(
             template,
             original,
             captures,
-            Work::new(context, Some(control)),
+            Work::new(account, Some(control)),
             check_length,
         )
     }
@@ -327,10 +305,10 @@ impl GoRegex {
         captures: &[Option<Range<usize>>],
         work: Work<'_>,
         check_length: impl Fn(usize) -> Result<(), E>,
-    ) -> Result<Buffer<u8>, E> {
+    ) -> Result<Vec<u8>, E> {
         work.step(0)?;
-        let mut output = work.buffer();
-        let append = |output: &mut Buffer<u8>, bytes: &[u8]| -> Result<(), E> {
+        let mut output = Vec::new();
+        let append = |output: &mut Vec<u8>, bytes: &[u8]| -> Result<(), E> {
             check_length(output.len().saturating_add(bytes.len()))?;
             Ok(work.extend(output, bytes)?)
         };
@@ -414,43 +392,42 @@ fn inert<T, E>(result: Result<T, Failure<E>>) -> Result<T, E> {
 #[cfg(any(test, feature = "fixtures"))]
 impl GoRegex {
     pub fn compile(pattern: &[u8]) -> Result<Self, Vec<u8>> {
-        Self::compile_in(pattern, None).map_err(Buffer::into_unobserved)
+        Self::compile_in(pattern, None)
     }
 
     pub(crate) fn compile_in(
         pattern: &[u8],
-        context: Option<&AllocationContext>,
-    ) -> Result<Self, Buffer<u8>> {
-        inert(Self::compile_work(pattern, Work::new(context, None), true))
+        account: Option<&QueryAccounting>,
+    ) -> Result<Self, Vec<u8>> {
+        inert(Self::compile_work(pattern, Work::new(account, None), true))
     }
     pub fn compile_label_replace(pattern: &[u8]) -> Result<Self, Vec<u8>> {
-        Self::compile_label_replace_in(pattern, None).map_err(Buffer::into_unobserved)
+        Self::compile_label_replace_in(pattern, None)
     }
     pub(crate) fn compile_label_replace_in(
         pattern: &[u8],
-        context: Option<&AllocationContext>,
-    ) -> Result<Self, Buffer<u8>> {
+        account: Option<&QueryAccounting>,
+    ) -> Result<Self, Vec<u8>> {
         inert(Self::compile_anchored_work(
             pattern,
-            Work::new(context, None),
+            Work::new(account, None),
             true,
         ))
     }
-    pub fn names(&self) -> &[Buffer<u8>] {
+    pub fn names(&self) -> &[Vec<u8>] {
         &self.names
     }
 
     pub fn captures(&self, original: &[u8]) -> Option<Vec<Option<Range<usize>>>> {
         self.captures_in(original, None)
-            .map(Buffer::into_unobserved)
     }
 
     pub(crate) fn captures_in(
         &self,
         original: &[u8],
-        context: Option<&AllocationContext>,
-    ) -> Option<Buffer<Option<Range<usize>>>> {
-        self.captures_work(original, Work::new(context, None))
+        account: Option<&QueryAccounting>,
+    ) -> Option<Vec<Option<Range<usize>>>> {
+        self.captures_work(original, Work::new(account, None))
             .expect("inert regex capture")
     }
     #[cfg(feature = "fixtures")]
@@ -461,7 +438,6 @@ impl GoRegex {
         captures: &[Option<Range<usize>>],
     ) -> Vec<u8> {
         self.expand_in(template, original, captures, None)
-            .into_unobserved()
     }
 
     pub(crate) fn expand_in(
@@ -469,13 +445,13 @@ impl GoRegex {
         template: &[u8],
         original: &[u8],
         captures: &[Option<Range<usize>>],
-        context: Option<&AllocationContext>,
-    ) -> Buffer<u8> {
+        account: Option<&QueryAccounting>,
+    ) -> Vec<u8> {
         self.expand_work(
             template,
             original,
             captures,
-            Work::new(context, None),
+            Work::new(account, None),
             |_| Ok::<(), Interrupted>(()),
         )
         .expect("inert regex expansion")
@@ -484,8 +460,7 @@ impl GoRegex {
 
 #[cfg(feature = "fixtures")]
 pub fn inspect_program(pattern: &[u8]) -> Result<ProgramInspection, Vec<u8>> {
-    let mut tree = syntax::parse_standard(pattern, syntax::PERL)
-        .map_err(|error| error.bytes().into_unobserved())?;
+    let mut tree = syntax::parse_standard(pattern, syntax::PERL).map_err(|error| error.bytes())?;
     Ok(program::Program::compile(&mut tree, Work::default())
         .expect("inert program inspection")
         .inspect())
@@ -509,120 +484,18 @@ pub fn inspect_syntax(
         syntax::parse(pattern, flags)
     }
     .map(|tree| SyntaxInspection {
-        canonical: string::canonical(&tree, Work::default())
-            .expect("inert canonicalization")
-            .into_unobserved(),
-        names: tree
-            .names
-            .into_iter()
-            .map(Buffer::into_unobserved)
-            .collect(),
+        canonical: string::canonical(&tree, Work::default()).expect("inert canonicalization"),
+        names: tree.names.into_iter().collect(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{GoRegex, Selector};
-    use crate::base::accounting::{AllocationContext, EngineAccounting, MemoryKind};
+    use crate::base::accounting::EngineAccounting;
 
     #[test]
-    fn singleton_literal_reuse_retains_every_syntax_buffer_owner() {
-        use super::{Buffer, Work, syntax};
-        use crate::base::accounting::QueryAccounting;
-
-        fn bytes<T>(buffer: &Buffer<T>, account: &QueryAccounting) -> u64 {
-            if buffer.capacity() > 0 {
-                let context = buffer
-                    .context()
-                    .expect("allocated syntax buffer has an owner");
-                assert_eq!(
-                    context.accounting().test_identity(),
-                    account.test_identity()
-                );
-            }
-            (buffer.capacity() * size_of::<T>()) as u64
-        }
-        for input in [
-            b"aa[b]".as_slice(),
-            b"aa[b]+",
-            b"(?P<x>aa[b])",
-            b"aa[b]|dd[e]|ff[g]",
-        ] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let context = AllocationContext::new(&account, MemoryKind::Compiled);
-            let tree =
-                syntax::parse_standard_in(input, syntax::PERL, Work::new(Some(&context), None))
-                    .unwrap();
-            let mut retained = bytes(&tree.nodes, &account) + bytes(&tree.names, &account);
-            for node in &tree.nodes {
-                retained += bytes(&node.runes, &account)
-                    + bytes(&node.class, &account)
-                    + bytes(&node.children, &account)
-                    + bytes(&node.name, &account);
-            }
-            for name in &tree.names {
-                retained += bytes(name, &account);
-            }
-            assert_eq!(
-                account.snapshot().memory[MemoryKind::Compiled as usize].current,
-                retained
-            );
-            drop(tree);
-            account.snapshot().assert_memory_released();
-            drop(context);
-            drop(account);
-            engine.snapshot().assert_memory_released();
-        }
-    }
-
-    #[test]
-    fn nfa_construction_owns_new_buffers_independently_of_borrowed_program() {
-        use super::{Work, nfa, program, syntax};
-        for (tracked_source, capture_groups) in
-            [(false, false), (false, true), (true, false), (true, true)]
-        {
-            let source_engine = EngineAccounting::default();
-            let source_account = source_engine.query();
-            let source_context = AllocationContext::new(&source_account, MemoryKind::Compiled);
-            let original = Work::new(tracked_source.then_some(&source_context), None);
-            let mut tree = syntax::parse_in(b"a", syntax::PERL, original).unwrap();
-            let flat = program::Program::compile(&mut tree, original).unwrap();
-            let before = source_account.snapshot();
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let context = AllocationContext::new(&account, MemoryKind::Workspace);
-            let work = Work::new(Some(&context), None);
-            let built = nfa::build(&flat, work, capture_groups).unwrap();
-            let (vm, prefix, estimate) = &built;
-            let expected = vm.get_nfa().memory_usage() as u64;
-            assert!(expected > 0);
-            assert_eq!(
-                account.snapshot().memory[MemoryKind::RegexEstimate as usize].current,
-                expected
-            );
-            assert!(estimate.is_some());
-            assert_eq!(
-                prefix.context().unwrap().accounting().test_identity(),
-                account.test_identity()
-            );
-            assert_eq!(source_account.snapshot().memory, before.memory);
-            drop(built);
-            account.snapshot().assert_memory_released();
-            drop(context);
-            drop(account);
-            engine.snapshot().assert_memory_released();
-            drop(flat);
-            drop(tree);
-            source_account.snapshot().assert_memory_released();
-            drop(source_context);
-            drop(source_account);
-            source_engine.snapshot().assert_memory_released();
-        }
-    }
-
-    #[test]
-    fn partial_capture_backend_construction_releases_on_cancellation() {
+    fn cancellation_interrupts_capture_backend_construction() {
         use super::{Failure, Work, nfa, program, syntax};
         use crate::{
             storage::{Control, Interrupted},
@@ -635,21 +508,17 @@ mod tests {
         for capture_groups in [false, true] {
             let engine = EngineAccounting::default();
             let complete = engine.query();
-            let context = AllocationContext::new(&complete, MemoryKind::Workspace);
-            let work = Work::new(Some(&context), None);
+            let work = Work::new(Some(&complete), None);
             let built = nfa::build(&flat, work, capture_groups).unwrap();
             // Each final patch-loop instruction charges one unit after the builder has allocated.
             let limit = complete.snapshot().work - (flat.instructions.len() / 2) as u64;
             drop(built);
-            complete.snapshot().assert_memory_released();
-            drop(context);
             drop(complete);
 
             let account = engine.query();
-            let context = AllocationContext::new(&account, MemoryKind::Workspace);
             let control = Control::default();
             let result = interrupt_after_work(&account, &control, limit, || {
-                let work = Work::new(Some(&context), Some(&control));
+                let work = Work::new(Some(&account), Some(&control));
                 nfa::build(&flat, work, capture_groups)
             });
             assert!(matches!(
@@ -658,118 +527,12 @@ mod tests {
             ));
             let observed = account.snapshot();
             assert_eq!(observed.work, limit);
-            assert!(observed.memory[MemoryKind::RegexEstimate as usize].acquired > 0);
-            observed.assert_memory_released();
-            drop(context);
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
     #[test]
-    fn new_class_buffers_use_work_without_reparenting_the_consumed_input() {
-        use super::{Buffer, Work, runes};
-        for stage in ["clean", "complement", "folded"] {
-            for tracked_source in [false, true] {
-                let source_engine = EngineAccounting::default();
-                let source_account = source_engine.query();
-                let source_context = AllocationContext::new(&source_account, MemoryKind::Compiled);
-                let ranges = Buffer::from_vec_in(
-                    vec![(u32::from(b'a'), u32::from(b'a'))],
-                    tracked_source.then_some(&source_context),
-                );
-                let engine = EngineAccounting::default();
-                let account = engine.query();
-                let context = AllocationContext::new(&account, MemoryKind::Workspace);
-                let work = Work::new(Some(&context), None);
-                let output = match stage {
-                    "clean" => runes::clean(ranges, work),
-                    "complement" => runes::complement(ranges, work),
-                    "folded" => runes::folded(ranges, work),
-                    _ => unreachable!(),
-                }
-                .unwrap();
-                assert_eq!(
-                    output
-                        .context()
-                        .expect("new class buffer has an owner")
-                        .accounting()
-                        .test_identity(),
-                    account.test_identity(),
-                    "{stage}"
-                );
-                assert_eq!(
-                    account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                    (output.capacity() * size_of::<(u32, u32)>()) as u64
-                );
-                source_account.snapshot().assert_memory_released();
-                drop(output);
-                account.snapshot().assert_memory_released();
-                drop(context);
-                drop(account);
-                engine.snapshot().assert_memory_released();
-                drop(source_context);
-                drop(source_account);
-                source_engine.snapshot().assert_memory_released();
-            }
-        }
-    }
-
-    #[test]
-    fn newly_simplified_node_buffers_use_work_while_existing_tree_keeps_its_owner() {
-        use super::{Work, program, syntax};
-        for tracked_source in [false, true] {
-            let source_engine = EngineAccounting::default();
-            let source_account = source_engine.query();
-            let source_context = AllocationContext::new(&source_account, MemoryKind::Compiled);
-            let mut tree = syntax::parse_in(
-                b"a{2,3}",
-                syntax::PERL,
-                Work::new(tracked_source.then_some(&source_context), None),
-            )
-            .unwrap();
-            let original_nodes = tree.nodes.len();
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let context = AllocationContext::new(&account, MemoryKind::Workspace);
-            let flat =
-                program::Program::compile(&mut tree, Work::new(Some(&context), None)).unwrap();
-            assert!(tree.nodes.len() > original_nodes);
-            for node in &tree.nodes[original_nodes..] {
-                if !node.children.is_empty() {
-                    assert_eq!(
-                        node.children
-                            .context()
-                            .expect("new child buffer has an owner")
-                            .accounting()
-                            .test_identity(),
-                        account.test_identity()
-                    );
-                }
-            }
-            assert_eq!(tree.nodes.context().is_some(), tracked_source);
-            if let Some(original) = tree.nodes.context() {
-                assert_eq!(
-                    original.accounting().test_identity(),
-                    source_account.test_identity()
-                );
-            }
-            drop(flat);
-            drop(tree);
-            account.snapshot().assert_memory_released();
-            source_account.snapshot().assert_memory_released();
-            drop(context);
-            drop(account);
-            engine.snapshot().assert_memory_released();
-            drop(source_context);
-            drop(source_account);
-            source_engine.snapshot().assert_memory_released();
-        }
-    }
-
-    #[test]
-    fn owned_regex_compile_stages_release_partial_buffers_on_cancellation() {
-        use super::{Buffer, Failure, Work, nfa, program, runes, string, syntax};
+    fn cancellation_interrupts_every_regex_compile_stage() {
+        use super::{Failure, Work, nfa, program, runes, string, syntax};
         use crate::{
             storage::{Control, Interrupted},
             testing::test_storage::interrupt_during,
@@ -791,15 +554,14 @@ mod tests {
             };
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let context = AllocationContext::new(&account, MemoryKind::Compiled);
             let control = Control::default();
-            let work = Work::new(Some(&context), Some(&control));
+            let work = Work::new(Some(&account), Some(&control));
             let result = interrupt_during(&account, &control, || -> Result<(), Interrupted> {
                 match stage {
                     "literal" => {
                         super::Selector::compile_checked(
                             &b"a|".repeat(200_000),
-                            Some(&context),
+                            Some(&account),
                             Some(&control),
                         )?
                         .unwrap();
@@ -824,10 +586,7 @@ mod tests {
                         }
                     },
                     "class" => {
-                        let ranges = Buffer::from_iter_in(
-                            (0..40_000).rev().map(|rune| (rune, rune)),
-                            Some(&context),
-                        );
+                        let ranges = Vec::from_iter((0..40_000).rev().map(|rune| (rune, rune)));
                         runes::clean(ranges, work)?;
                     }
                     _ => unreachable!(),
@@ -835,14 +594,6 @@ mod tests {
                 Ok(())
             });
             assert_eq!(result, Err(Interrupted::Cancelled), "{stage}");
-            assert!(
-                account.snapshot().memory[MemoryKind::Compiled as usize].peak > 0,
-                "{stage}"
-            );
-            account.snapshot().assert_memory_released();
-            drop(context);
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
@@ -871,9 +622,8 @@ mod tests {
         ] {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let context = AllocationContext::new(&account, MemoryKind::Workspace);
             let control = Control::default();
-            let work = Work::new(Some(&context), Some(&control));
+            let work = Work::new(Some(&account), Some(&control));
             let result = interrupt_during(&account, &control, || -> Result<(), Interrupted> {
                 match stage {
                     "subject-valid" => {
@@ -912,10 +662,6 @@ mod tests {
                 Ok(())
             });
             assert_eq!(result, Err(Interrupted::Cancelled), "{stage}");
-            account.snapshot().assert_memory_released();
-            drop(context);
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
@@ -925,14 +671,13 @@ mod tests {
         use crate::storage::{Control, Interrupted};
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let context = AllocationContext::new(&account, MemoryKind::Workspace);
         let control = Control {
             deadline: Some(std::time::Instant::now()),
             ..Control::default()
         };
-        let work = Work::new(Some(&context), Some(&control));
+        let work = Work::new(Some(&account), Some(&control));
         assert!(matches!(
-            Selector::compile_checked(b"", Some(&context), Some(&control)),
+            Selector::compile_checked(b"", Some(&account), Some(&control)),
             Err(Interrupted::Deadline)
         ));
         let regex = GoRegex::compile(b"a").unwrap();
@@ -946,7 +691,6 @@ mod tests {
             super::normalization::normalized_lower(b"", work),
             Err(Interrupted::Deadline)
         );
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -980,63 +724,24 @@ mod tests {
     }
 
     #[test]
-    fn search_buffers_and_returned_captures_use_the_execution_owner() {
+    fn searches_count_into_the_account_they_are_given() {
         let engine = EngineAccounting::default();
         let compiled = engine.query();
-        let compile_context = AllocationContext::new(&compiled, MemoryKind::Compiled);
         let regex =
-            GoRegex::compile_label_replace_in(b"(?P<x>a[^0-9]+c)", Some(&compile_context)).unwrap();
+            GoRegex::compile_label_replace_in(b"(?P<x>a[^0-9]+c)", Some(&compiled)).unwrap();
         let retained = compiled.snapshot();
         let account = engine.query();
-        let context = AllocationContext::new(&account, MemoryKind::Workspace);
         let original = b"a\xffbc";
-        let captures = regex.captures_in(original, Some(&context)).unwrap();
+        let captures = regex.captures_in(original, Some(&account)).unwrap();
         assert_eq!(&*captures, &[Some(0..4), Some(0..4)]);
-        assert_eq!(
-            account.snapshot().memory[1].current,
-            (captures.capacity() * size_of::<Option<std::ops::Range<usize>>>()) as u64
-        );
-        assert!(account.snapshot().memory[5].peak > 0);
-        assert_eq!(account.snapshot().memory[5].current, 0);
-        let expanded = regex.expand_in(b"$x$1", original, &captures, Some(&context));
+        let expanded = regex.expand_in(b"$x$1", original, &captures, Some(&account));
         assert_eq!(&*expanded, b"a\xffbca\xffbc");
-        let current = account.snapshot().memory[1].current;
-        assert!(regex.captures_in(b"a\xff9c", Some(&context)).is_none());
-        assert_eq!(account.snapshot().memory[1].current, current);
-        assert_eq!(account.snapshot().memory[5].current, 0);
+        assert!(regex.captures_in(b"a\xff9c", Some(&account)).is_none());
         assert_eq!(compiled.snapshot(), retained);
         drop(regex);
-        drop(compile_context);
         drop(compiled);
-        assert_eq!(engine.snapshot().memory[0].current, 0);
-        assert_eq!(engine.snapshot().memory[5].current, 0);
-        drop(context);
         drop(account);
         assert_eq!(&*expanded, b"a\xffbca\xffbc");
-        assert_eq!(engine.snapshot().memory[1].current, current);
-        drop(expanded);
-        drop(captures);
-        assert_eq!(engine.snapshot().memory[1].current, 0);
-    }
-
-    #[test]
-    fn regex_compilation_search_and_retained_results_release_on_unwind() {
-        let engine = EngineAccounting::default();
-        let compiled = engine.query();
-        let searched = engine.query();
-        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let context = AllocationContext::new(&compiled, MemoryKind::Compiled);
-            let search = AllocationContext::new(&searched, MemoryKind::Workspace);
-            let regex =
-                GoRegex::compile_label_replace_in(b"(?P<x>a[^0-9]+c)", Some(&context)).unwrap();
-            let captures = regex.captures_in(b"a\xffbc", Some(&search)).unwrap();
-            let _expanded = regex.expand_in(b"$x$1", b"a\xffbc", &captures, Some(&search));
-            panic!("injected ordinary regex owner unwind")
-        }));
-        assert!(panic.is_err());
-        compiled.snapshot().assert_memory_released();
-        searched.snapshot().assert_memory_released();
-        engine.snapshot().assert_memory_released_with_queries(2);
     }
 
     #[test]

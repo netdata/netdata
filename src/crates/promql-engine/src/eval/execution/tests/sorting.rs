@@ -73,8 +73,6 @@ fn sort_preserves_owned_and_parent_input_order() {
                 .collect();
             assert_eq!(identities, expected, "{expression}, page={page_size}");
             provider.assert_closed();
-            drop((output, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -171,8 +169,6 @@ fn nested_sort_range_avoids_repeated_permutation_prefixes() {
                     report.observations.work,
                 ));
                 input.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -267,14 +263,9 @@ fn nested_sort_prefix_preserves_preparation_reset_suffix_and_selected_failures()
                 assert_eq!(report.observations.output_samples, 0);
                 drop(std::mem::take(&mut report.annotations));
                 report.observations = account.snapshot();
-                report.assert_retained_callback_error_memory();
             }
             input.assert_closed();
-            drop(report);
-            account.snapshot().assert_memory_released();
         }
-        drop(compiled);
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -349,13 +340,8 @@ fn completed_sort_emission_preserves_first_suffix_and_warm_selected_failures() {
                     assert_eq!(report.observations.output_samples, preceding as u64);
                     drop(std::mem::take(&mut report.annotations));
                     report.observations = account.snapshot();
-                    report.assert_retained_callback_error_memory();
                 }
                 provider.assert_closed();
-                drop((report, query));
-                account.snapshot().assert_memory_released();
-                drop(account);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -419,7 +405,6 @@ fn sort_child_and_comparator_failures_precede_pending_duplicate_publication() {
                     }
                     assert!(sink.begun && sink.aborted && !sink.committed);
                     assert_eq!(report.observations.output_samples, 0);
-                    report.assert_retained_callback_error_memory();
                 }
                 // Sorting uses current-tick values. Each reached child has exactly one point.
                 for (i, series) in provider.series.iter().enumerate() {
@@ -434,8 +419,6 @@ fn sort_child_and_comparator_failures_precede_pending_duplicate_publication() {
                 }
                 assert!(report.annotations.is_empty());
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }

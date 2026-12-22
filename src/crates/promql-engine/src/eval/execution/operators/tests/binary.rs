@@ -20,8 +20,7 @@ fn binary_offsets_bind_each_lookup_and_publish_on_the_request_tick() {
             .unwrap();
         let mut provider = binary_provider(7, 1, &[b"a", b"b"]);
         provider.filter_selectors = true;
-        let (answer, cost, account) =
-            collect_with_account(&query, &provider, range(first, first + 2_000, 1_000));
+        let (answer, cost) = collect(&query, &provider, range(first, first + 2_000, 1_000));
         assert_eq!(answer.series.len(), 2);
         for (row, values) in answer.series.iter().zip([left, right]) {
             let expected: Vec<_> = values
@@ -36,8 +35,6 @@ fn binary_offsets_bind_each_lookup_and_publish_on_the_request_tick() {
             (samples.total_queryable_samples, samples.samples_read),
             (6, reads)
         );
-        drop((answer, query));
-        account.snapshot().assert_memory_released();
     }
 
     // Neither 4s nor 5s has a point. The 3s predecessor supplies both ticks or suppresses both.
@@ -106,8 +103,7 @@ fn binary_offsets_bind_each_lookup_and_publish_on_the_request_tick() {
                 value: SampleValue::Float(5.0 + i as f64),
             }
         };
-        let (answer, cost, account) =
-            collect_with_account(&query, &provider, range(first, first + 2_000, 1_000));
+        let (answer, cost) = collect(&query, &provider, range(first, first + 2_000, 1_000));
         assert_eq!(answer.series.len(), 1);
         for ((time, bits), (i, value)) in floats(&answer.series[0])
             .into_iter()
@@ -125,10 +121,7 @@ fn binary_offsets_bind_each_lookup_and_publish_on_the_request_tick() {
             (samples.total_queryable_samples, samples.samples_read),
             (6, 4)
         );
-        drop((answer, query));
-        account.snapshot().assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -149,8 +142,7 @@ fn binary_source_free_vectors_keep_presence_and_the_request_clock() {
             )
             .unwrap();
         let provider = binary_provider(3, 1, &[b"a"]);
-        let (answer, cost, account) =
-            collect_with_account(&query, &provider, range(1_000, 3_000, 1_000));
+        let (answer, cost) = collect(&query, &provider, range(1_000, 3_000, 1_000));
         // AND keeps the left point whenever the right vector has a member, including NaN.
         assert_eq!(answer.series.len(), usize::from(!times.is_empty()), "{rhs}");
         if let Some(series) = answer.series.first() {
@@ -163,8 +155,6 @@ fn binary_source_free_vectors_keep_presence_and_the_request_clock() {
         assert_eq!(cost.statistics.samples.total_queryable_samples, 3);
         assert_eq!(cost.statistics.samples.samples_read, 3);
         assert_eq!(provider.counts.selections_opened.load(Ordering::Relaxed), 1);
-        drop((answer, query));
-        account.snapshot().assert_memory_released();
     }
 
     for (timestamp, expected) in [(1_456_790_399, 2.29_f64), (1_456_790_400, 3.01_f64)] {
@@ -175,8 +165,7 @@ fn binary_source_free_vectors_keep_presence_and_the_request_clock() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let provider = FixtureProvider::new(0, 1, 0);
-        let (answer, cost, account) =
-            collect_with_account(&query, &provider, range(0, 2_000, 1_000));
+        let (answer, cost) = collect(&query, &provider, range(0, 2_000, 1_000));
         assert_eq!(answer.series.len(), 1);
         assert!(answer.series[0].labels.0.is_empty());
         assert_eq!(
@@ -186,10 +175,7 @@ fn binary_source_free_vectors_keep_presence_and_the_request_clock() {
         assert_eq!(cost.statistics.samples.total_queryable_samples, 0);
         assert_eq!(cost.statistics.samples.samples_read, 0);
         assert_eq!(provider.counts.selections_opened.load(Ordering::Relaxed), 0);
-        drop((answer, query));
-        account.snapshot().assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -236,7 +222,6 @@ fn fixed_child_credits_precede_delayed_duplicate_cleanup() {
             provider.assert_closed();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -302,7 +287,6 @@ fn binary_matching_failure_consumes_both_operand_matrices() {
         assert_eq!((sink.commits, sink.aborts), (0, 1));
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -363,7 +347,6 @@ fn set_matching_uses_full_delayed_labels_and_the_first_productive_mark() {
             "{expression}"
         );
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -435,7 +418,6 @@ fn delayed_root_wrappers_preserve_the_selected_members_name_mark() {
         };
         assert_eq!(floats(row), points, "{expression}");
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -513,7 +495,6 @@ fn delayed_set_publication_merges_float_and_histogram_lanes() {
             assert_eq!(values, [(1000, -1.0), (2000, -2.0)], "{expression}");
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -571,7 +552,6 @@ fn histogram_pointwise_identity_checks_only_productive_members() {
             assert_eq!(floats(&answer.series[0]), [(1000, expected.to_bits())]);
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -638,20 +618,18 @@ fn computed_range_identity_is_checked_after_the_outer_window() {
             provider.assert_closed();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
-/// Compare with the pinned fixture and check the execution releases its account.
+/// Compare with the pinned fixture and check that the provider is closed.
 fn assert_binary_matches_reference(
     query: &CompiledQuery,
     provider: &FixtureProvider,
     request: QueryRequest,
     fixture: Option<&str>,
 ) -> QueryObservations {
-    let (answer, observations, account) = collect_with_account(query, provider, request);
+    let (answer, observations) = collect(query, provider, request);
     reference::check(query, fixture, &answer, &observations);
     drop(answer);
-    account.snapshot().assert_memory_released();
     observations
 }
 
@@ -669,7 +647,7 @@ fn vector_binary_arithmetic_comparisons_and_parent_composition() {
             &control,
         )
         .unwrap();
-    let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000));
+    let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
     assert_eq!(
         floats(&answer.series[0]),
         [
@@ -686,7 +664,6 @@ fn vector_binary_arithmetic_comparisons_and_parent_composition() {
             .all(|label| &*label.name != b"__name__")
     );
     drop(answer);
-    observations.assert_memory_released();
     drop(query);
 
     for expression in [
@@ -718,7 +695,7 @@ fn vector_binary_arithmetic_comparisons_and_parent_composition() {
                     &control,
                 )
                 .unwrap();
-            let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000));
+            let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
             assert_eq!(answer.series.len(), 1, "{expression}");
             assert!(
                 answer.series[0]
@@ -729,12 +706,10 @@ fn vector_binary_arithmetic_comparisons_and_parent_composition() {
                 "{expression}"
             );
             drop(answer);
-            observations.assert_memory_released();
             assert_binary_matches_reference(&query, &provider, range(1000, 3000, 1000), None);
         }
     }
     provider.assert_closed();
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -767,14 +742,12 @@ fn binary_positions_follow_the_filtered_tick_on_both_sides() {
                 &Control::default(),
             )
             .unwrap();
-        let (answer, observed) = collect(&query, &provider, range(1000, 2000, 1000));
+        let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
         // Matrix order is by output labels. Instance 0 has 4+20, instance 1 has 3+10.
         assert_eq!(answer.series.len(), 2);
         assert_eq!(floats(&answer.series[0]), [(2000, 24f64.to_bits())]);
         assert_eq!(floats(&answer.series[1]), [(1000, 13f64.to_bits())]);
-        observed.assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -813,8 +786,7 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
         let query = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
-        let (answer, observations) =
-            collect(&query, &left_many, QueryRequest::Instant { time_ms: 3000 });
+        let (answer, _) = collect(&query, &left_many, QueryRequest::Instant { time_ms: 3000 });
         assert_eq!(answer.series.len(), 2, "{expression}");
         assert!(answer.series.iter().all(|series| {
             floats(series) == [(3000, 9f64.to_bits())]
@@ -826,7 +798,6 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
                         .any(|label| &*label.name == b"source" && &*label.value == b"one"))
         }));
         drop(answer);
-        observations.assert_memory_released();
         assert_binary_matches_reference(
             &query,
             &left_many,
@@ -845,8 +816,7 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
             &control,
         )
         .unwrap();
-    let (answer, observations) =
-        collect(&query, &right_many, QueryRequest::Instant { time_ms: 3000 });
+    let (answer, _) = collect(&query, &right_many, QueryRequest::Instant { time_ms: 3000 });
     assert_eq!(answer.series.len(), 2);
     assert!(answer.series.iter().all(|series| {
         floats(series) == [(3000, 9f64.to_bits())]
@@ -857,7 +827,6 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
                 .any(|label| &*label.name == b"instance" && &*label.value != b"0")
     }));
     drop(answer);
-    observations.assert_memory_released();
     assert_binary_matches_reference(
         &query,
         &right_many,
@@ -881,11 +850,9 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
         let query = engine
             .compile(expression.as_bytes(), options, &control)
             .unwrap();
-        let (answer, observations) =
-            collect(&query, &fills, QueryRequest::Instant { time_ms: 3000 });
+        let (answer, _) = collect(&query, &fills, QueryRequest::Instant { time_ms: 3000 });
         assert_eq!(answer.series.len(), 2, "{expression}");
         drop(answer);
-        observations.assert_memory_released();
         assert_binary_matches_reference(
             &query,
             &fills,
@@ -893,7 +860,6 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
             None,
         );
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -912,15 +878,13 @@ fn vector_binary_native_histogram_arithmetic_and_diagnostics() {
             &control,
         )
         .unwrap();
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
     let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
         panic!("expected native arithmetic")
     };
     assert_eq!(value.as_ref().count.to_bits(), 6f64.to_bits());
     assert_eq!(value.as_ref().sum.to_bits(), 12f64.to_bits());
     drop(answer);
-    observations.assert_memory_released();
     assert_binary_matches_reference(
         &query,
         &provider,
@@ -935,8 +899,7 @@ fn vector_binary_native_histogram_arithmetic_and_diagnostics() {
         QueryRequest::Instant { time_ms: 3000 },
         Some("mixed"),
     );
-    let (answer, _observations, account) =
-        collect_with_account(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
     assert!(answer.series.is_empty());
     assert!(answer.annotations.iter().any(|note| {
         note.kind
@@ -946,11 +909,6 @@ fn vector_binary_native_histogram_arithmetic_and_diagnostics() {
                 right_histogram: false,
             }
     }));
-    drop(answer);
-    account.snapshot().assert_memory_released();
-    drop(account);
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -974,7 +932,7 @@ fn vector_binary_fixed_moving_clocks_and_generated_identity_growth() {
         for page in [1, 17, 1024] {
             let mut provider = binary_provider(5, page, &[b"left", b"right"]);
             provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
-            let (answer, observations) = collect(&query, &provider, request);
+            let (answer, _) = collect(&query, &provider, request);
             let points = floats(&answer.series[0]);
             assert_eq!(
                 points
@@ -985,7 +943,6 @@ fn vector_binary_fixed_moving_clocks_and_generated_identity_growth() {
                 "{expression}"
             );
             drop(answer);
-            observations.assert_memory_released();
             let observations = assert_binary_matches_reference(&query, &provider, request, None);
             fetched.push(observations.statistics.samples.samples_read);
         }
@@ -1004,7 +961,7 @@ fn vector_binary_fixed_moving_clocks_and_generated_identity_growth() {
         .unwrap();
     for page in [1, 17, 1024] {
         let provider = binary_provider(3, page, &[b"left", b"right"]);
-        let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000));
+        let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
         assert_eq!(
             floats(&answer.series[0]),
             [
@@ -1014,11 +971,8 @@ fn vector_binary_fixed_moving_clocks_and_generated_identity_growth() {
             ]
         );
         drop(answer);
-        observations.assert_memory_released();
         assert_binary_matches_reference(&query, &provider, range(1000, 3000, 1000), None);
     }
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1049,7 +1003,6 @@ fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
     ));
     assert_eq!((sink.commits, sink.aborts), (0, 1));
     duplicates.assert_closed();
-    report.assert_retained_callback_error_memory();
     drop(query);
 
     let mut delayed = binary_provider(3, 1, &[b"left", b"other", b"right"]);
@@ -1079,7 +1032,6 @@ fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
     ));
     assert_eq!((sink.commits, sink.aborts), (0, 1));
     delayed.assert_closed();
-    report.assert_retained_callback_error_memory();
     drop(query);
 
     for mode in ["open", "read"] {
@@ -1115,7 +1067,6 @@ fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
         ));
         assert_eq!((sink.commits, sink.aborts), (0, 1));
         provider.assert_closed();
-        report.assert_retained_callback_error_memory();
     }
 
     let mut provider = binary_provider(3, 1, &[b"left", b"right"]);
@@ -1136,13 +1087,8 @@ fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
     assert!(report.result.is_err());
     assert_eq!((sink.points, sink.commits, sink.aborts), (1, 0, 1));
     provider.assert_closed();
-    report.assert_retained_callback_error_memory();
-    let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000));
+    let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
     assert_eq!(answer.series[0].points.len(), 3);
-    drop(answer);
-    observations.assert_memory_released();
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1188,7 +1134,6 @@ fn vector_binary_right_failure_preserves_the_combined_logical_prefix() {
         (right_sink.points, right_sink.commits, right_sink.aborts),
         (2, 0, 1)
     );
-    right_report.assert_retained_callback_error_memory();
     drop(right_report);
     drop(right_query);
     let mut sink = Transaction::default();
@@ -1211,8 +1156,4 @@ fn vector_binary_right_failure_preserves_the_combined_logical_prefix() {
     );
     assert_eq!((sink.points, sink.commits, sink.aborts), (2, 0, 1));
     provider.assert_closed();
-    report.assert_retained_callback_error_memory();
-    drop(report);
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }

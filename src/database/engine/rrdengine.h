@@ -151,7 +151,6 @@ typedef struct page_details_control {
 
     time_t optimal_end_time_s;
     struct page_details *demand_page;
-    RRDENG_READ_LEASE allocation;
 } PDC;
 
 PDC *pdc_get(void);
@@ -174,8 +173,6 @@ struct page_details {
     bool demand;
     bool exact_replay;
     struct pgd *private_page;
-    RRDENG_READ_LEASE allocation, private_allocation, scratch_allocation, borrowed_allocation;
-    RRDENG_READ_LEASE extent_allocation;
 
     struct {
         struct page_details *prev;
@@ -589,9 +586,6 @@ void dbengine_event_loop(void *arg);
 
 void rrdeng_enq_cmd(struct rrdengine_instance *ctx, enum rrdeng_opcode opcode, void *data,
                 struct completion *completion, enum storage_priority priority);
-bool rrdeng_enq_cmd_allocated(struct rrdengine_instance *ctx, enum rrdeng_opcode opcode, void *data,
-                struct completion *completion, enum storage_priority priority,
-                RRDENG_READ_LEASE *allocation);
 
 void pdc_route_asynchronously(struct rrdengine_instance *ctx, struct page_details_control *pdc);
 void pdc_route_synchronously(struct rrdengine_instance *ctx, struct page_details_control *pdc);

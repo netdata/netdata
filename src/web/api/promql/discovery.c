@@ -31,8 +31,8 @@ static void release_entry(DISCOVERY_ENTRY *entry) {
 static void release_records(DISCOVERY_OUTPUT *output) {
     for(size_t i = 0; i < output->count; i++) release_entry(&output->entries[i]);
     promql_notes_destroy(&output->notes);
-    promql_free(output->entries); output->entries = NULL; output->count = 0;
-    promql_free(output->slots); output->slots = NULL;
+    free(output->entries); output->entries = NULL; output->count = 0;
+    free(output->slots); output->slots = NULL;
     if(output->sort_report) { netdata_promql_report_release(output->sort_report); output->sort_report = NULL; }
 }
 
@@ -43,8 +43,8 @@ static uint32_t output_error(DISCOVERY_OUTPUT *output, PROMQL_READ_FRAME *frame,
     return NETDATA_PROMQL_OUTPUT_ERROR;
 }
 
-static bool create_body(DISCOVERY_OUTPUT *output, PROMQL_READ_FRAME *frame) {
-    output->body = promql_body_create(frame->account, NETDATA_PROMQL_MEMORY_RESULT, &output->failure);
+static bool create_body(DISCOVERY_OUTPUT *output) {
+    output->body = promql_body_create(&output->failure);
     return output->body != NULL;
 }
 
@@ -52,23 +52,22 @@ static bool reserve(DISCOVERY_OUTPUT *output, PROMQL_READ_FRAME *frame) {
     if(output->count == output->capacity) {
         size_t capacity = output->capacity ? output->capacity * 2 : 16;
         if(capacity < output->capacity || capacity > SIZE_MAX / sizeof(*output->entries)) goto overflow;
-        void *entries = output->entries ? promql_resize(frame->account, output->entries, capacity * sizeof(*output->entries)) :
-            promql_try_malloc(frame->account, NETDATA_PROMQL_MEMORY_RESULT, capacity * sizeof(*output->entries));
+        void *entries = realloc(output->entries, capacity * sizeof(*output->entries));
         if(!entries) { output->failure = ENOMEM; return false; }
         output->entries = entries; output->capacity = capacity;
     }
     if(output->count >= output->slot_count / 2) {
         size_t capacity = output->slot_count ? output->slot_count * 2 : 32;
         if(capacity < output->slot_count || capacity > SIZE_MAX / sizeof(*output->slots)) goto overflow;
-        size_t *slots = promql_try_malloc(frame->account, NETDATA_PROMQL_MEMORY_WORKSPACE, capacity * sizeof(*slots));
+        size_t *slots = calloc(capacity, sizeof(*slots));
         if(!slots) { output->failure = ENOMEM; return false; }
         for(size_t i = 0; i < output->count; i++) {
-            if(!(i % 1024) && !promql_read_poll(frame)) { promql_free(slots); output->failure = ECANCELED; return false; }
+            if(!(i % 1024) && !promql_read_poll(frame)) { free(slots); output->failure = ECANCELED; return false; }
             size_t slot = (size_t)output->entries[i].hash & (capacity - 1);
             while(slots[slot]) slot = (slot + 1) & (capacity - 1);
             slots[slot] = i + 1;
         }
-        promql_free(output->slots); output->slots = slots; output->slot_count = capacity;
+        free(output->slots); output->slots = slots; output->slot_count = capacity;
     }
     return true;
 overflow:
@@ -112,7 +111,7 @@ static bool intern(DISCOVERY_OUTPUT *output, PROMQL_KEY_VIEW view, PROMQL_READ_F
     size_t slot = (size_t)hash & (output->slot_count - 1);
     while(output->slots[slot]) slot = (slot + 1) & (output->slot_count - 1);
     DISCOVERY_ENTRY *entry = &output->entries[output->count];
-    PROMQL_BODY *record = promql_body_create(frame->account, NETDATA_PROMQL_MEMORY_RESULT, &output->failure);
+    PROMQL_BODY *record = promql_body_create(&output->failure);
     if(!record) return false;
     *entry = (DISCOVERY_ENTRY){.record = record, .length = length, .hash = hash};
     bool valid = promql_key_write(record, view, frame, &output->failure) &&
@@ -129,7 +128,7 @@ static uint32_t begin(void *context, const netdata_promql_output_header_t *heade
     DISCOVERY_OUTPUT *output = context;
     PROMQL_READ_FRAME frame; promql_read_operation(&frame, control);
     if(header->value_type != NETDATA_PROMQL_TYPE_VECTOR) { *error = promql_bytes("invalid discovery header"); return NETDATA_PROMQL_OUTPUT_ERROR; }
-    if(!create_body(output, &frame)) return output_error(output, &frame, error);
+    if(!create_body(output)) return output_error(output, &frame, error);
     return NETDATA_PROMQL_OK;
 }
 
@@ -192,14 +191,14 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
     uint64_t *order = NULL;
     if(sorted && entry_count) {
         if(entry_count > SIZE_MAX / sizeof(*order)) { output->failure = EOVERFLOW; return output_error(output, &frame, error); }
-        order = promql_try_malloc(frame.account, NETDATA_PROMQL_MEMORY_WORKSPACE, entry_count * sizeof(*order));
+        order = malloc(entry_count * sizeof(*order));
         if(!order) { output->failure = ENOMEM; return output_error(output, &frame, error); }
         for(size_t i = 0; i < entry_count; i++) order[i] = i;
         uint32_t status = netdata_promql_callback_sort_indices(order, entry_count, control, compare_entries, output, &output->sort_report);
         if(status != NETDATA_PROMQL_OK) {
             netdata_promql_error_t child;
             if(output->sort_report && netdata_promql_report_error(output->sort_report, 0, &child) == NETDATA_PROMQL_OK) *error = child.message;
-            promql_free(order); return status;
+            free(order); return status;
         }
         netdata_promql_report_release(output->sort_report); output->sort_report = NULL;
     }
@@ -214,7 +213,7 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
                              output->body, &frame, &output->failure);
         release_entry(entry);
     }
-    promql_free(order);
+    free(order);
     if(valid && count < entry_count) valid = promql_notes_append(&output->notes, NETDATA_PROMQL_WARNING,
         promql_bytes("results truncated due to limit"), &frame, &output->failure);
     valid = valid && promql_json_text(output->body, "]", &frame, &output->failure) &&
@@ -231,19 +230,10 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
     return NETDATA_PROMQL_OK;
 }
 
-static void abort_output(void *context, const netdata_promql_accounting_context_t *account __maybe_unused) {
+static void abort_output(void *context) {
     DISCOVERY_OUTPUT *output = context;
     release_records(output);
     promql_body_release(output->body); output->body = NULL;
-}
-
-static void prepare_selectors(void *context, void *handle __maybe_unused,
-                               const netdata_promql_accounting_context_t *account) {
-    PROMQL_API_REQUEST *request = context;
-    if(request->selector_count > SIZE_MAX / sizeof(*request->selectors)) { request->error = EOVERFLOW; return; }
-    request->selectors = promql_try_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE,
-        request->selector_count * sizeof(*request->selectors));
-    if(!request->selectors) request->error = ENOMEM;
 }
 
 bool promql_api_discovery(PROMQL_API_REQUEST *request, PROMQL_API_KIND kind) {
@@ -268,8 +258,9 @@ bool promql_api_discovery(PROMQL_API_REQUEST *request, PROMQL_API_KIND kind) {
     if(!promql_api_time(request, PROMQL_PARAM_START, "start", true, start, &start) ||
        !promql_api_time(request, PROMQL_PARAM_END, "end", true, end, &end)) return false;
     if(request->selector_count) {
-        uint32_t status = netdata_promql_report_accounted(request->report, prepare_selectors, request, NULL);
-        if(status != NETDATA_PROMQL_OK || !request->selectors) {
+        request->selectors = calloc(request->selector_count, sizeof(*request->selectors));
+        if(!request->selectors) {
+            request->error = ENOMEM;
             promql_api_report_failure(request, NETDATA_PROMQL_INTERNAL_ERROR, NULL, (netdata_promql_bytes_t){0}); return false;
         }
     }
@@ -392,20 +383,18 @@ static uint32_t description_visit(void *context, const PROMQL_DESCRIPTION *descr
     return NETDATA_PROMQL_OK;
 }
 
-static void prepare_descriptions(void *context, void *handle __maybe_unused,
-                                  const netdata_promql_accounting_context_t *account) {
-    DISCOVERY_OUTPUT *output = context;
+static void prepare_descriptions(DISCOVERY_OUTPUT *output) {
     PROMQL_API_REQUEST *request = output->request;
-    PROMQL_READ_FRAME frame = {.account = account, .call_control = request->operation.control};
+    PROMQL_READ_FRAME frame = {.call_control = request->operation.control};
     netdata_promql_bytes_t message = {0};
     uint64_t *order = NULL;
-    if(!create_body(output, &frame)) goto failed;
+    if(!create_body(output)) goto failed;
     output->status = promql_metadata_describe(&request->context, promql_form_value(request->form, PROMQL_PARAM_METRIC),
         &frame, description_visit, output, &message);
     if(output->status != NETDATA_PROMQL_OK) goto failed;
     if(output->count) {
         if(output->count > SIZE_MAX / sizeof(*order)) { output->failure = EOVERFLOW; goto failed; }
-        order = promql_try_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, output->count * sizeof(*order));
+        order = malloc(output->count * sizeof(*order));
         if(!order) { output->failure = ENOMEM; goto failed; }
         if(!description_sort(output, order, &frame)) goto failed;
     }
@@ -416,20 +405,20 @@ static void prepare_descriptions(void *context, void *handle __maybe_unused,
         promql_body_release(output->body); output->body = encoded;
     }
     if(!promql_read_poll(&frame)) { output->failure = ECANCELED; goto failed; }
-    promql_free(order);
+    free(order);
     release_records(output);
     output->committed = true;
     return;
 failed:
     if(output->status == NETDATA_PROMQL_OK) output->status = output_error(output, &frame, &message);
     if(message.len) {
-        // Direct accounting callbacks do not copy the message into a Rust report.
+        // The message may belong to the output, which does not outlive this request.
         size_t length = (size_t)MIN(message.len, sizeof(request->context.error) - 1);
         memmove(request->context.error, message.data, length);
         request->context.error[length] = 0;
     }
-    promql_free(order);
-    abort_output(output, account);
+    free(order);
+    abort_output(output);
 }
 
 static bool description_limit(PROMQL_API_REQUEST *request, PROMQL_PARAMETER parameter, const char *error,
@@ -463,8 +452,8 @@ bool promql_api_metadata(PROMQL_API_REQUEST *request) {
     if(!description_limit(request, PROMQL_PARAM_LIMIT, "limit must be a number", &output.metric_limit) ||
        !description_limit(request, PROMQL_PARAM_LIMIT_PER_METRIC, "limit_per_metric must be a number", &output.description_limit))
         return false;
-    uint32_t status = netdata_promql_report_accounted(request->report, prepare_descriptions, &output, NULL);
-    if(status == NETDATA_PROMQL_OK) status = output.status;
+    prepare_descriptions(&output);
+    uint32_t status = output.status;
     if(status == NETDATA_PROMQL_OK && output.committed) { request->body = output.body; output.body = NULL; }
     else {
         promql_api_report_failure(request, status == NETDATA_PROMQL_OK ? NETDATA_PROMQL_INTERNAL_ERROR : status,
@@ -485,15 +474,13 @@ typedef struct {
     uint64_t encoded_bytes;
 } DESCRIPTION_KEY_PROBE;
 
-static void description_key_probe(void *context, void *handle __maybe_unused,
-                                   const netdata_promql_accounting_context_t *account) {
-    DESCRIPTION_KEY_PROBE *probe = context;
-    PROMQL_READ_FRAME frame = {.account = account, .call_control = probe->control};
+static void description_key_probe(DESCRIPTION_KEY_PROBE *probe) {
+    PROMQL_READ_FRAME frame = {.call_control = probe->control};
     int error = 0;
-    PROMQL_BODY *body = promql_body_create(account, NETDATA_PROMQL_MEMORY_RESULT, &error);
-    uint8_t *data = promql_try_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, MAX(probe->length, 1));
-    uint8_t *window = promql_try_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, PROMQL_BODY_WINDOW);
-    if(!body || !data || !window) { probe->errors++; goto done; }
+    PROMQL_BODY *body = promql_body_create(&error);
+    uint8_t *data = mallocz(MAX(probe->length, 1));
+    uint8_t *window = mallocz(PROMQL_BODY_WINDOW);
+    if(!body) { probe->errors++; goto done; }
     memset(data, 'q', probe->length);
     if(probe->length) data[0] = data[probe->length / 2] = data[probe->length - 1] = 0;
     netdata_promql_label_t labels[] = {
@@ -525,7 +512,7 @@ static void description_key_probe(void *context, void *handle __maybe_unused,
         error != ECANCELED || frame.interrupted != NETDATA_PROMQL_CANCELLED;
 done:
     promql_body_release(body);
-    promql_free(data); promql_free(window);
+    freez(data); freez(window);
 }
 
 static int description_key_fixture(netdata_promql_engine_t *engine) {
@@ -533,20 +520,11 @@ static int description_key_fixture(netdata_promql_engine_t *engine) {
     int errors = 0;
     for(size_t variant = 0; variant < 2 * sizeof(lengths) / sizeof(lengths[0]); variant++) {
         DESCRIPTION_KEY_PROBE probe = {.length = lengths[variant / 2], .labels = variant % 2};
-        netdata_promql_report_t *report = NULL;
-        netdata_promql_query_observations_t before = {0}, after = {0};
-        int64_t limit;
         probe.errors += netdata_promql_control_create(engine, NULL, &probe.control) != NETDATA_PROMQL_OK;
-        probe.errors += netdata_promql_api_parse_limit(engine, (netdata_promql_bytes_t){0}, NULL, &limit, &report) != NETDATA_PROMQL_OK;
-        if(report && probe.control) {
-            probe.errors += netdata_promql_report_live_observations(report, &before) != NETDATA_PROMQL_OK;
-            probe.errors += netdata_promql_report_accounted(report, description_key_probe, &probe, NULL) != NETDATA_PROMQL_OK;
-            probe.errors += netdata_promql_report_live_observations(report, &after) != NETDATA_PROMQL_OK;
-            for(size_t kind = 0; kind < NETDATA_PROMQL_MEMORY_KINDS; kind++)
-                if(kind != NETDATA_PROMQL_MEMORY_ACCOUNTING) probe.errors += after.memory[kind].current != before.memory[kind].current;
+        if(probe.control) {
+            description_key_probe(&probe);
+            netdata_promql_control_release(probe.control);
         }
-        if(report) netdata_promql_report_release(report);
-        if(probe.control) netdata_promql_control_release(probe.control);
         printf("{\"metadata_key_case\":\"%s-%u\",\"errors\":%d,\"encoded_bytes\":%"PRIu64"}\n",
             probe.labels ? "labels" : "field", probe.length, probe.errors, probe.encoded_bytes);
         errors += probe.errors;
@@ -578,16 +556,14 @@ static bool description_cost_text(PROMQL_BODY *body, uint64_t *offset, const cha
     return true;
 }
 
-static void description_cost_probe(void *context, void *handle __maybe_unused,
-                                    const netdata_promql_accounting_context_t *account) {
-    DESCRIPTION_COST_PROBE *probe = context;
+static void description_cost_probe(DESCRIPTION_COST_PROBE *probe) {
     PROMQL_API_REQUEST request = {0};
     DISCOVERY_OUTPUT output = {.request = &request, .kind = PROMQL_API_METADATA,
         .metric_limit = probe->limit, .description_limit = -1};
-    PROMQL_READ_FRAME frame = {.account = account, .call_control = probe->control};
+    PROMQL_READ_FRAME frame = {.call_control = probe->control};
     uint64_t *order = NULL;
     netdata_promql_bytes_t error = {0};
-    if(!create_body(&output, &frame)) { probe->errors++; goto done; }
+    if(!create_body(&output)) { probe->errors++; goto done; }
     usec_t started = now_monotonic_usec();
     // Separate catalogue passes force duplicate checks against earlier records.
     for(unsigned pass = 0; pass < probe->passes; pass++) {
@@ -607,8 +583,8 @@ static void description_cost_probe(void *context, void *handle __maybe_unused,
     probe->errors += output.count != (probe->limit == 0 ? 0 : probe->names);
     started = now_monotonic_usec();
     if(output.count) {
-        order = promql_try_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, output.count * sizeof(*order));
-        if(!order || !description_sort(&output, order, &frame)) { probe->errors++; goto done; }
+        order = mallocz(output.count * sizeof(*order));
+        if(!description_sort(&output, order, &frame)) { probe->errors++; goto done; }
         for(size_t i = 0; i < output.count; i++) probe->errors += order[i] != output.count - i - 1;
     }
     probe->elapsed[1] = now_monotonic_usec() - started;
@@ -629,8 +605,8 @@ static void description_cost_probe(void *context, void *handle __maybe_unused,
     probe->errors += !valid || !description_cost_text(output.body, &offset, "}}", &frame, &output.failure) ||
         offset != probe->output_bytes;
 done:
-    promql_free(order);
-    abort_output(&output, account);
+    freez(order);
+    abort_output(&output);
 }
 
 static int description_cost_fixture(netdata_promql_engine_t *engine) {
@@ -644,20 +620,8 @@ static int description_cost_fixture(netdata_promql_engine_t *engine) {
         size_t i = variant / 2;
         bool controlled = variant % 2;
         DESCRIPTION_COST_PROBE probe = {.names = cases[i].names, .passes = cases[i].passes, .limit = cases[i].limit};
-        netdata_promql_report_t *report = NULL;
-        netdata_promql_query_observations_t before = {0}, observed = {0};
-        int64_t limit;
         if(controlled) probe.errors += netdata_promql_control_create(engine, NULL, &probe.control) != NETDATA_PROMQL_OK;
-        probe.errors += netdata_promql_api_parse_limit(engine, (netdata_promql_bytes_t){0}, NULL, &limit, &report) != NETDATA_PROMQL_OK;
-        if(report) {
-            probe.errors += netdata_promql_report_live_observations(report, &before) != NETDATA_PROMQL_OK;
-            probe.errors += netdata_promql_report_accounted(report, description_cost_probe, &probe, NULL) != NETDATA_PROMQL_OK;
-            probe.errors += netdata_promql_report_live_observations(report, &observed) != NETDATA_PROMQL_OK;
-            for(size_t kind = 0; kind < NETDATA_PROMQL_MEMORY_KINDS; kind++)
-                if(kind != NETDATA_PROMQL_MEMORY_ACCOUNTING)
-                    probe.errors += observed.memory[kind].current != before.memory[kind].current;
-            netdata_promql_report_release(report);
-        }
+        description_cost_probe(&probe);
         if(probe.control) netdata_promql_control_release(probe.control);
         printf("{\"metadata_cost_case\":\"%s%s\",\"errors\":%d,\"candidates\":%u,\"entries\":%"PRIu64
             ",\"records_bytes\":%"PRIu64",\"output_bytes\":%"PRIu64",\"phases\":[",
@@ -681,16 +645,14 @@ typedef struct {
     int errors;
 } DESCRIPTION_SORT_PROBE;
 
-static void description_sort_probe(void *context, void *handle __maybe_unused,
-                                    const netdata_promql_accounting_context_t *account) {
-    DESCRIPTION_SORT_PROBE *probe = context;
+static void description_sort_probe(DESCRIPTION_SORT_PROBE *probe) {
     PROMQL_API_REQUEST request = {0};
     DISCOVERY_OUTPUT output = {.request = &request, .kind = PROMQL_API_METADATA, .metric_limit = probe->mode == 5 ? 0 : -1, .description_limit = -1};
-    PROMQL_READ_FRAME frame = {.account = account};
+    PROMQL_READ_FRAME frame = {0};
     uint64_t *order = NULL;
     netdata_promql_control_t *control = NULL;
     netdata_promql_bytes_t error = {0};
-    if(!create_body(&output, &frame)) { probe->errors++; goto done; }
+    if(!create_body(&output)) { probe->errors++; goto done; }
     char help[9020];
     memset(help, 'x', 9000);
     for(unsigned i = 0; i < probe->count; i++) {
@@ -706,8 +668,7 @@ static void description_sort_probe(void *context, void *handle __maybe_unused,
     probe->errors += output.count != (probe->mode == 5 ? 0 : probe->count);
     if(probe->mode == 5)
         probe->errors += output.entries != NULL || output.slots != NULL || probe->records_bytes != 0;
-    order = promql_try_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, MAX(output.count, 1) * sizeof(*order));
-    if(!order) { probe->errors++; goto done; }
+    order = mallocz(MAX(output.count, 1) * sizeof(*order));
     if(probe->mode >= 1 && probe->mode <= 3) {
         probe->errors += netdata_promql_control_create(probe->engine, NULL, &control) != NETDATA_PROMQL_OK;
         if(!control) goto done;
@@ -730,8 +691,8 @@ static void description_sort_probe(void *context, void *handle __maybe_unused,
         probe->errors += !descriptions_write(&output, order, &frame) || !promql_body_is_sealed(output.body);
     }
 done:
-    promql_free(order);
-    abort_output(&output, account);
+    freez(order);
+    abort_output(&output);
     if(control) netdata_promql_control_release(control);
 }
 
@@ -745,17 +706,7 @@ int promql_description_sort_fixture(netdata_promql_engine_t *engine) {
     int errors = 0;
     for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         DESCRIPTION_SORT_PROBE probe = {.engine = engine, .count = cases[i].count, .mode = cases[i].mode, .reverse = cases[i].reverse};
-        netdata_promql_report_t *report = NULL;
-        int64_t limit;
-        probe.errors += netdata_promql_api_parse_limit(engine, (netdata_promql_bytes_t){0}, NULL, &limit, &report) != NETDATA_PROMQL_OK;
-        if(report) {
-            probe.errors += netdata_promql_report_accounted(report, description_sort_probe, &probe, NULL) != NETDATA_PROMQL_OK;
-            netdata_promql_report_release(report);
-        }
-        netdata_promql_engine_observations_t observed = {0};
-        probe.errors += netdata_promql_engine_observations(engine, &observed) != NETDATA_PROMQL_OK;
-        for(size_t kind = 0; kind < NETDATA_PROMQL_MEMORY_KINDS; kind++)
-            if(kind != NETDATA_PROMQL_MEMORY_ACCOUNTING) probe.errors += observed.memory[kind].current != 0;
+        description_sort_probe(&probe);
         printf("{\"metadata_sort_case\":\"%s\",\"errors\":%d,\"entries\":%"PRIu64",\"records_bytes\":%"PRIu64"}\n",
             cases[i].name, probe.errors, probe.entries, probe.records_bytes);
         errors += probe.errors;

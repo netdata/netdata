@@ -113,7 +113,7 @@ static const row rows[] = {
         /* Equal contributors have zero variance. */
         "max_over_time((stdvar by(zone)(m_total))[2s:1s]) >= bool 0",
         "max_over_time((stddev by(zone)(m_total))[2s:1s]) >= bool 0"), 192},
-    /* Complete C outputs, allocation ownership and the required callback failures. */
+    /* Complete C outputs, paired open and close callbacks, and the required callback failures. */
     {"grouped_subquery_clocks", RATE_MEMBERS, 1, LIST, STRINGS(
         "max_over_time((abs(sum by(zone)(rate(m_total[3s]))))[2s:1s]) > bool 0",
         "max_over_time((round(sum by(zone)(rate(m_total[3s])),1))[2s:1s]) > bool 0",
@@ -249,16 +249,15 @@ static unsigned run_engine(const row *r, unsigned delayed, unsigned child) {
     if (delayed) options.flags |= NETDATA_PROMQL_DELAYED_NAME_REMOVAL;
     netdata_promql_engine_t *engine = NULL;
     assert(netdata_promql_engine_create(&options, &engine) == NETDATA_PROMQL_OK);
-    netdata_promql_engine_observations_t idle = engine_observations(engine);
     unsigned cases = 0;
     if (r->layout == LIST || r->layout == LIST_EACH) {
         unsigned step = r->helper == GROUP_VALUES ? 2 : 1;
         assert(r->count % step == 0);
         for (unsigned i = 0; i < r->count; i += step) {
             cases += query(engine, r, &r->expressions[i]);
-            if (r->layout == LIST_EACH) balanced(engine, &idle);
+            if (r->layout == LIST_EACH) idle(engine);
         }
-        if (r->layout == LIST) balanced(engine, &idle);
+        if (r->layout == LIST) idle(engine);
     } else {
         assert(r->helper != GROUP_VALUES);
         unsigned first = r->layout == PER_CHILD ? child : 0;
@@ -271,7 +270,7 @@ static unsigned run_engine(const row *r, unsigned delayed, unsigned child) {
                 assert(length > 0 && (size_t)length < sizeof(expression));
                 const char *generated = expression;
                 cases += query(engine, r, &generated);
-                balanced(engine, &idle);
+                idle(engine);
             }
         }
     }

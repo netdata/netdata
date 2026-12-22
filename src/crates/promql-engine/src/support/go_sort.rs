@@ -224,12 +224,12 @@ pub fn selection_order_fixture(
 mod tests {
     use super::*;
     use crate::{
-        base::accounting::{AccountedVec, EngineAccounting, MemoryKind},
+        base::accounting::EngineAccounting,
         storage::{Control, Interrupted},
     };
 
     #[test]
-    fn interruption_in_each_sort_phase_preserves_items_and_allocation_observations() {
+    fn interruption_in_each_sort_phase_preserves_items() {
         for phase in [
             "insertion",
             "partial",
@@ -241,11 +241,10 @@ mod tests {
         ] {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let mut data = AccountedVec::new(&account, MemoryKind::Workspace);
+            let mut data = Vec::new();
             for ordinal in 0..64usize {
                 data.push((64 - ordinal, ordinal));
             }
-            let memory = account.snapshot().memory;
             let control = Control::default();
             let mut visits = 0;
             let mut poll = || {
@@ -267,7 +266,6 @@ mod tests {
             assert_eq!(result, Err(Interrupted::Cancelled), "{phase}");
             assert_eq!(visits, 2, "{phase}");
             assert_eq!(account.snapshot().work, 1, "{phase}");
-            assert_eq!(account.snapshot().memory, memory, "{phase}");
             let mut present = 0u64;
             for &(bound, ordinal) in &data {
                 assert!(ordinal < 64);
@@ -276,8 +274,6 @@ mod tests {
                 present |= 1 << ordinal;
             }
             assert_eq!(present, u64::MAX);
-            drop(data);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -296,14 +292,13 @@ mod tests {
     }
 
     #[test]
-    fn large_pollable_metadata_sort_adds_no_accounted_buffer() {
+    fn large_metadata_sort_is_pollable_and_keeps_every_item() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let mut data = AccountedVec::new(&account, MemoryKind::Workspace);
+        let mut data = Vec::new();
         for ordinal in 0..100000usize {
             data.push((((ordinal as u64 * 65537) % 100003) as usize, ordinal));
         }
-        let memory = account.snapshot().memory;
         let control = Control::default();
         let mut work = 0;
         sort_by_with(
@@ -318,14 +313,9 @@ mod tests {
         .unwrap();
         account.work(work);
         assert!(work >= data.len() as u64);
-        assert_eq!(account.snapshot().memory, memory);
         assert!(data.windows(2).all(|items| items[0].0 < items[1].0));
         for &(bound, ordinal) in &data {
             assert_eq!(bound, ((ordinal as u64 * 65537) % 100003) as usize);
         }
-        drop(data);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 }

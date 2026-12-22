@@ -146,7 +146,7 @@ def validate(case, response, body):
     if bool(samples["totalQueryableSamples"]) != case["reads_dbengine"]:
         raise RuntimeError("query's logical reads differ from its DBengine/control purpose")
     resources = stats["netdata"]
-    if resources.get("snapshot") != "evaluation-before-output-commit" or len(resources.get("memoryBytes", {})) != 8:
+    if resources.get("snapshot") != "evaluation-before-output-commit":
         raise RuntimeError("missing evaluation resource snapshot")
     return stats
 

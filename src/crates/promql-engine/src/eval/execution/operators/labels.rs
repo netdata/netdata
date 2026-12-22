@@ -4,11 +4,11 @@ use super::*;
 use crate::{model::result::OwnedLabels, storage::LabelRef};
 
 pub(super) fn publication_views<'a>(
-    mut views: AccountedVec<LabelRef<'a>>,
+    mut views: Vec<LabelRef<'a>>,
     drop_reserved: bool,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<AccountedVec<LabelRef<'a>>, ExecutionError> {
+) -> Result<Vec<LabelRef<'a>>, ExecutionError> {
     if drop_reserved {
         crate::plan::rules::check_reserved_name(views.first().map(|l| l.name), account, control)?;
         views.retain(|label| LabelProjection::DropReserved.keeps(label.name));
@@ -66,8 +66,8 @@ pub(super) fn prepare_calls<'a>(
     prepared: &Prepared<'_>,
     account: &QueryAccounting,
     control: &Control,
-) -> Result<AccountedVec<AccountedBox<LabelOperation<'a>>>, EvaluationError> {
-    let mut calls = AccountedVec::new(account, MemoryKind::Workspace);
+) -> Result<Vec<Box<LabelOperation<'a>>>, EvaluationError> {
+    let mut calls = Vec::new();
     // Go validates outer literals before evaluating their input or expanding its series.
     for map in maps {
         if let Map::Labels(node) = map {
@@ -85,7 +85,7 @@ pub(super) fn prepare_calls<'a>(
 
 pub(super) fn rewrite_prepared<'a>(
     maps: &[Map],
-    calls: &[AccountedBox<LabelOperation<'a>>],
+    calls: &[Box<LabelOperation<'a>>],
     child: LabelProjection,
     delayed: bool,
     root_cleanup: bool,
@@ -96,7 +96,7 @@ pub(super) fn rewrite_prepared<'a>(
     mut identity: impl FnMut(&OwnedLabels) -> Result<(), EvaluationError>,
 ) -> Result<(OwnedLabels, bool), EvaluationError> {
     let labels = series.label_views_checked(account, control)?;
-    let mut row = OwnedLabels::copy_from_checked(&labels, account, MemoryKind::Workspace, control)?;
+    let mut row = OwnedLabels::copy_from_checked(&labels, account, control)?;
     drop(labels);
     let mut drop_name = child != LabelProjection::All;
     if drop_name && !delayed {

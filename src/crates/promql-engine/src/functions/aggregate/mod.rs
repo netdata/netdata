@@ -8,7 +8,7 @@ pub(crate) mod topk;
 pub(crate) mod vector_sort;
 
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     storage::{Control, Interrupted},
 };
 
@@ -16,16 +16,16 @@ use crate::{
 /// many more groups than have a sample at one step, so the step does not visit the others.
 pub(crate) struct StepGroups<T> {
     /// By group: its place in `reached` (`usize::MAX`: no sample yet).
-    places: AccountedVec<usize>,
+    places: Vec<usize>,
     /// In the order of the first samples, each with its group.
-    reached: AccountedVec<(usize, T)>,
+    reached: Vec<(usize, T)>,
 }
 
 impl<T> StepGroups<T> {
-    pub(crate) fn new(account: &QueryAccounting) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            places: AccountedVec::new(account, MemoryKind::Workspace),
-            reached: AccountedVec::new(account, MemoryKind::Workspace),
+            places: Vec::new(),
+            reached: Vec::new(),
         }
     }
 
@@ -52,7 +52,7 @@ impl<T> StepGroups<T> {
         follow_presence: bool,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<(usize, T)>, Interrupted> {
+    ) -> Result<Vec<(usize, T)>, Interrupted> {
         if !follow_presence && !self.reached.is_sorted_by_key(|(group, _)| *group) {
             crate::support::heap_sort::sort(&mut self.reached, control, account, |a, b| {
                 a.0.cmp(&b.0)

@@ -23,12 +23,9 @@ unsafe fn sort(
     unsafe { out_report.write(std::ptr::null_mut()) };
     let callback = callback.ok_or(Invalid("missing sort comparator"))?;
     let control = unsafe { checked::callback(raw_control) }?;
-    let mut report = Report::new(control.account, false);
+    let mut report = Report::new(false);
     let value = (|| {
         control.control.check()?;
-        let _borrowed = control
-            .account
-            .hold(MemoryKind::BorrowedView, (end - begin) as u64);
         let data = if count == 0 {
             &mut []
         } else {
@@ -50,8 +47,7 @@ unsafe fn sort(
                         &mut error,
                     )
                 };
-                unsafe { output::callback_status(status, error, control.account) }
-                    .map_err(|error| ExecutionError::output(error, control.account))?;
+                unsafe { output::callback_status(status, error, control.account) }?;
                 Ok(ordering.cmp(&0))
             },
             || {
@@ -64,10 +60,10 @@ unsafe fn sort(
         Ok(())
     })();
     let status = execution_status(&value);
-    let slot = report.get_mut().expect("unpublished sorting report");
+    let slot = Arc::get_mut(&mut report).expect("unpublished sorting report");
     slot.outcome = Outcome::Execute(value);
     slot.observations = control.account.snapshot();
-    unsafe { out_report.write(report.into_raw().cast()) };
+    unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
     Ok(status)
 }
 
@@ -172,19 +168,7 @@ mod tests {
         assert_eq!(actual, expected);
         assert_eq!(receiver.calls, trace.into_inner());
         assert!(account.snapshot().work > receiver.calls.len() as u64);
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::BorrowedView as usize].current,
-            0
-        );
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::BorrowedView as usize].peak,
-            (actual.len() * 8) as u64
-        );
         assert_eq!(unsafe { netdata_promql_report_release(report) }, types::OK);
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Result as usize].current,
-            0
-        );
     }
 
     #[test]
@@ -205,10 +189,6 @@ mod tests {
         };
         assert_eq!(&**message, b"compare\0error");
         assert_eq!(unsafe { netdata_promql_report_release(report) }, types::OK);
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::BorrowedView as usize].current,
-            0
-        );
     }
 
     #[test]
@@ -236,10 +216,6 @@ mod tests {
             assert_eq!(status, if empty { types::OK } else { types::CANCELLED });
             assert!(receiver.calls.is_empty());
             assert_eq!(indices, [0, 1]);
-            assert_eq!(
-                account.snapshot().memory[MemoryKind::BorrowedView as usize].peak,
-                0
-            );
             assert_eq!(unsafe { netdata_promql_report_release(report) }, types::OK);
         }
     }

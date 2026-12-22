@@ -6,7 +6,7 @@ pub(crate) mod scale;
 
 use super::work::Work;
 use crate::{
-    base::accounting::{AllocationContext, QueryAccounting},
+    base::accounting::QueryAccounting,
     storage::{Control, Interrupted},
 };
 
@@ -358,15 +358,10 @@ fn hexadecimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat,
 /// Float-only conversion for labels and NUMBER's fallback; syntax failure retains zero.
 pub(crate) fn parse_checked(
     input: &[u8],
-    context: Option<&AllocationContext>,
     account: Option<&QueryAccounting>,
     control: Option<&Control>,
 ) -> Result<ParsedFloat, Interrupted> {
-    let work = Work {
-        context,
-        account,
-        control,
-    };
+    let work = Work { account, control };
     work.step(0)?;
     let special = if input.eq_ignore_ascii_case(b"nan") {
         Some(f64::from_bits(0x7ff8_0000_0000_0001))
@@ -398,13 +393,13 @@ pub(crate) fn parse_checked(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::accounting::{EngineAccounting, MemoryKind};
+    use crate::base::accounting::EngineAccounting;
 
     #[test]
     fn decimal_source_exponent_prefix_freezing_preserves_cancellation() {
         // Original Go readFloat stops accumulating after the exponent reaches 10000.
         let input = [b"1".as_slice(), &vec![b'0'; 10000], b"e-100000"].concat();
-        let parsed = parse_checked(&input, None, None, None).unwrap();
+        let parsed = parse_checked(&input, None, None).unwrap();
         assert_eq!(
             (parsed.value.to_bits(), parsed.error),
             (0x3ff0_0000_0000_0000, None)
@@ -420,7 +415,7 @@ mod tests {
             b"e-800",
         ]
         .concat();
-        let parsed = parse_checked(&input, None, None, None).unwrap();
+        let parsed = parse_checked(&input, None, None).unwrap();
         assert_eq!(
             (parsed.value.to_bits(), parsed.error),
             (0x3fb9_9999_9999_999a, None)
@@ -444,7 +439,7 @@ mod tests {
             (b"1\x00", 0, Some(FloatError::Syntax)),
             (b"1\xff", 0, Some(FloatError::Syntax)),
         ] {
-            let parsed = parse_checked(input, None, None, None).unwrap();
+            let parsed = parse_checked(input, None, None).unwrap();
             assert_eq!(
                 (parsed.value.to_bits(), parsed.error),
                 (bits, error),
@@ -465,7 +460,7 @@ mod tests {
             (b"0x0.00000000000058p-1022", 6),
             (b"0x1.fffffffffffff7fffp1023", 0x7fef_ffff_ffff_ffff),
         ] {
-            let parsed = parse_checked(input, None, None, None).unwrap();
+            let parsed = parse_checked(input, None, None).unwrap();
             assert_eq!(
                 (parsed.value.to_bits(), parsed.error),
                 (bits, None),
@@ -473,7 +468,7 @@ mod tests {
             );
         }
         let input = [b"0x1.00000000000008".as_slice(), &vec![b'0'; 10000], b"1p0"].concat();
-        let parsed = parse_checked(&input, None, None, None).unwrap();
+        let parsed = parse_checked(&input, None, None).unwrap();
         assert_eq!(parsed.value.to_bits(), 0x3ff0_0000_0000_0001);
         assert_eq!(parsed.error, None);
     }
@@ -482,56 +477,26 @@ mod tests {
     fn decimal_scalar_scan_borrows_input_without_heap_scratch() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let context = AllocationContext::new(&account, MemoryKind::Workspace);
         let input = [b"1.".as_slice(), &vec![b'0'; 4096]].concat();
-        let parsed = parse_checked(
-            &input,
-            Some(&context),
-            Some(&account),
-            Some(&Control::default()),
-        )
-        .unwrap();
+        let parsed = parse_checked(&input, Some(&account), Some(&Control::default())).unwrap();
         assert_eq!(parsed.value, 1.0);
         assert_eq!(parsed.error, None);
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].peak,
-            0
-        );
         assert!(account.snapshot().work >= input.len() as u64);
-        account.snapshot().assert_memory_released();
-        drop(context);
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn decimal_source_fallback_scratch_is_charged_and_released() {
+    fn decimal_source_fallback_counts_its_work() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let context = AllocationContext::new(&account, MemoryKind::Workspace);
         let input = [
             b"10000000000000001111".as_slice(),
             &vec![b'0'; 781],
             b"e-800",
         ]
         .concat();
-        let parsed = parse_checked(
-            &input,
-            Some(&context),
-            Some(&account),
-            Some(&Control::default()),
-        )
-        .unwrap();
+        let parsed = parse_checked(&input, Some(&account), Some(&Control::default())).unwrap();
         assert_eq!(parsed.value.to_bits(), 0x3fb9_9999_9999_999a);
         assert_eq!(parsed.error, None);
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].peak,
-            800
-        );
         assert!(account.snapshot().work > input.len() as u64);
-        account.snapshot().assert_memory_released();
-        drop(context);
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 }

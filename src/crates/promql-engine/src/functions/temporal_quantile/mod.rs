@@ -326,7 +326,7 @@ mod tests {
     use super::*;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::{EngineAccounting, MemoryKind},
+        base::accounting::EngineAccounting,
         eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
         histogram::FloatHistogram,
         model::value::STALE_NAN_BITS,
@@ -369,7 +369,6 @@ mod tests {
         check(&report);
         drop((report, query));
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
     }
 
     fn value_bits(result: &crate::model::result::CollectedResult) -> Option<u64> {
@@ -497,15 +496,10 @@ mod tests {
             );
             let after = account.snapshot();
             assert_eq!(after.work - before.work, work);
-            assert_eq!(after.memory, before.memory);
             assert_eq!(
                 after.statistics.samples.total_queryable_samples,
                 before.statistics.samples.total_queryable_samples
             );
-            drop(step);
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
         for budget in 1..=4 {
             let engine = EngineAccounting::default();
@@ -522,15 +516,11 @@ mod tests {
                 step.finish_pass(&control, &account),
                 Err(StorageError::Interrupted(Interrupted::Cancelled))
             ));
-            drop(step);
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
     #[test]
-    fn generated_ambiguous_history_uses_accounted_window_ram() {
+    fn generated_ambiguous_history_uses_window_ram() {
         use crate::{
             eval::execution::{Engine, QueryRequest},
             testing::test_storage::FixtureProvider,
@@ -587,22 +577,12 @@ mod tests {
                     );
                     assert_eq!(snapshot.statistics.samples.samples_read, count as u64);
                     // U2 budgets one word for every member of an ambiguous current window.
-                    assert!(
-                        snapshot.memory[MemoryKind::Workspace as usize].peak >= count as u64 * 8
-                    );
                     let counters = &provider.series[0].source.counters;
                     if computed {
                         assert_eq!(
                             snapshot.samples_fetched,
                             counters.samples_returned.load(Ordering::Relaxed) as u64
                         );
-                        for kind in [
-                            MemoryKind::Workspace,
-                            MemoryKind::ProviderHeld,
-                            MemoryKind::BorrowedView,
-                        ] {
-                            assert_eq!(snapshot.memory[kind as usize].current, 0);
-                        }
                     }
                     assert_eq!(counters.active.load(Ordering::Relaxed), 0);
                     assert_eq!(counters.peak.load(Ordering::Relaxed), 1);
@@ -610,12 +590,10 @@ mod tests {
                         snapshot.samples_fetched,
                         counters.opened.load(Ordering::Relaxed),
                         snapshot.work,
-                        snapshot.memory[MemoryKind::Workspace as usize].peak,
                     );
                     provider.assert_closed();
                     drop(report);
                     drop(query);
-                    engine.accounting.snapshot().assert_memory_released();
                     if computed {
                         assert!(
                             measured.0 <= 50 * count as u64,
@@ -695,16 +673,8 @@ mod tests {
                             count as u64
                         );
                         // Only the active rank counters and one source page are needed.
-                        let peaks = [
-                            MemoryKind::Workspace,
-                            MemoryKind::ProviderHeld,
-                            MemoryKind::BorrowedView,
-                        ]
-                        .map(|kind| metrics.memory[kind as usize].peak);
-                        if let Some(previous) = previous {
-                            assert_eq!(peaks, previous);
-                        }
-                        previous = Some(peaks);
+                        let peak = metrics.statistics.samples.peak_samples;
+                        assert_eq!(*previous.get_or_insert(peak), peak);
                     });
                 }
             }

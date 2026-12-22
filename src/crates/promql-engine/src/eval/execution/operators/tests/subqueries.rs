@@ -40,8 +40,6 @@ fn nested_subqueries_use_each_producers_aligned_grid() {
             "{expression}"
         );
         assert!(answer.annotations.is_empty());
-        drop((answer, query));
-        cost.assert_memory_released();
     }
 }
 
@@ -90,7 +88,6 @@ fn mapped_computed_windows_expose_the_name_until_delayed_cleanup() {
             );
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -114,8 +111,6 @@ fn direct_timestamp_inside_a_fixed_subquery_uses_the_selector_reference() {
     assert_eq!(floats(&answer.series[0]), [(1000, 55.0_f64.to_bits())]);
     let stats = cost.statistics.samples;
     assert_eq!((stats.total_queryable_samples, stats.samples_read), (10, 1));
-    drop((answer, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -157,8 +152,6 @@ fn computed_ranges_consume_stored_window_values_and_empty_windows() {
             cost.statistics.samples.total_queryable_samples, units,
             "{expression}"
         );
-        drop((answer, query));
-        cost.assert_memory_released();
     }
 }
 
@@ -185,8 +178,6 @@ fn an_empty_aligned_subquery_opens_its_input_without_reading_a_point() {
         assert_eq!(cost.statistics.samples.total_queryable_samples, 0);
         assert_eq!(cost.samples_fetched, 0);
         assert!(provider.counts.selections_opened.load(Ordering::Relaxed) > 0);
-        drop((answer, query));
-        cost.assert_memory_released();
     }
 }
 
@@ -260,8 +251,6 @@ fn a_subquery_without_a_step_evaluates_and_refuses_nothing_below_it() {
                     assert!(answer.annotations.is_empty(), "{call}/{page}");
                     assert_eq!(cost.statistics.samples.total_queryable_samples, 0);
                     assert_eq!(cost.samples_fetched, 0, "{call}/{page}");
-                    drop(answer);
-                    cost.assert_memory_released();
                 }
             }
         }
@@ -309,8 +298,6 @@ fn a_fixed_subquery_reads_nothing_from_windows_beyond_the_data_of_the_query() {
                 assert!(answer.annotations.is_empty(), "{call}/{page}");
                 assert_eq!(cost.statistics.samples.total_queryable_samples, 0);
                 assert_eq!(cost.samples_fetched, 0, "{call}/{page}");
-                drop(answer);
-                cost.assert_memory_released();
             }
         }
     }
@@ -358,15 +345,13 @@ fn a_fixed_subquery_passes_the_samples_before_the_end_that_no_step_reads() {
             let query = engine
                 .compile(expression.as_bytes(), options, &control)
                 .unwrap();
-            let (answer, cost) = collect(&query, &provider, range(6000, 12000, 1000));
+            let (answer, _) = collect(&query, &provider, range(6000, 12000, 1000));
             let rows: Vec<_> = answer.series.iter().map(floats).collect();
             assert_eq!(
                 rows.iter().collect::<Vec<_>>(),
                 expected.into_iter().collect::<Vec<_>>(),
                 "{expression}/{page}"
             );
-            drop(answer);
-            cost.assert_memory_released();
         }
     }
 }
@@ -494,7 +479,7 @@ fn a_range_function_reads_the_rows_of_a_subquery_in_the_order_of_its_matrix() {
                     )
                     .unwrap();
                 let members = provider(page);
-                let (answer, _, account) = collect_with_account(&query, &members, request);
+                let (answer, _) = collect(&query, &members, request);
                 let rows: Vec<_> = answer
                     .series
                     .iter()
@@ -504,8 +489,6 @@ fn a_range_function_reads_the_rows_of_a_subquery_in_the_order_of_its_matrix() {
                     })
                     .collect();
                 assert_eq!(rows, expected, "{expression}/{page}/{delayed_name_removal}");
-                drop(answer);
-                account.snapshot().assert_memory_released();
             }
         }
     }
@@ -575,7 +558,7 @@ fn a_joined_row_stands_at_the_first_of_its_members_for_the_whole_query() {
                     .compile(expression.as_bytes(), options, &control)
                     .unwrap();
                 let request = QueryRequest::Instant { time_ms: 10_000 };
-                let (answer, _, account) = collect_with_account(&query, &provider, request);
+                let (answer, _) = collect(&query, &provider, request);
                 let found: Vec<_> = answer
                     .series
                     .iter()
@@ -585,8 +568,6 @@ fn a_joined_row_stands_at_the_first_of_its_members_for_the_whole_query() {
                     })
                     .collect();
                 assert_eq!(found, expected, "{expression}/{page}");
-                drop(answer);
-                account.snapshot().assert_memory_released();
             }
         }
     }
@@ -643,8 +624,6 @@ fn computed_windows_keep_fixed_and_offset_membership_on_the_prepared_grid() {
             cost.statistics.samples.total_queryable_samples, units,
             "{expression}"
         );
-        drop((answer, query));
-        cost.assert_memory_released();
     }
 }
 
@@ -663,8 +642,6 @@ fn subquery_quantile_warnings_use_the_inner_request_clock() {
     let (actual, observed) = collect(&query, &FixtureProvider::new(0, 1, 0), request);
     assert_eq!(actual.annotations.len(), 8);
     reference::check(&query, None, &actual, &observed);
-    drop((actual, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -714,8 +691,6 @@ fn computed_quantile_evaluates_vector_sourced_scalar_arithmetic_on_the_parent_ti
             cost.statistics.samples.total_queryable_samples, units,
             "{expr}"
         );
-        drop((answer, query));
-        cost.assert_memory_released();
     }
 }
 
@@ -760,10 +735,7 @@ fn vector_sourced_scalar_uses_one_value_per_tick_for_maps_rules_and_windows() {
             "{expression}"
         );
         assert!(answer.annotations.is_empty());
-        drop((answer, query));
-        cost.assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -834,7 +806,6 @@ fn count_values_subquery_allocates_fixed_rings_on_first_appearance() {
         let (answer, observations) = collect(&query, &provider, request);
         assert!(!answer.series.is_empty(), "{expression}");
         reference::check(&query, None, &answer, &observations);
-        observations.assert_memory_released();
         provider.assert_closed();
     }
 
@@ -867,9 +838,6 @@ fn count_values_subquery_allocates_fixed_rings_on_first_appearance() {
     ));
     assert_eq!((sink.commits, sink.aborts), (0, 1));
     provider.assert_closed();
-    report.assert_retained_callback_error_memory();
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 fn grouped_clock_fixture(page_size: usize) -> FixtureProvider {
@@ -972,8 +940,6 @@ fn computed_range_checks_its_own_output_hash_after_grouping() {
                 .load(Ordering::Relaxed),
             2
         );
-        drop(answer);
-        cost.assert_memory_released();
     }
 }
 
@@ -1000,8 +966,6 @@ fn computed_window_ring_releases_only_produced_inner_ticks() {
         [(10_000, 4.0_f64.to_bits()), (70_000, 20.0_f64.to_bits())]
     );
     assert_eq!(work.statistics.samples.total_queryable_samples, 13);
-    drop((answer, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1027,8 +991,6 @@ fn computed_count_releases_inner_points_in_overlapping_and_disjoint_windows() {
         assert_eq!(work.statistics.samples.total_queryable_samples, 8);
         assert_eq!(work.samples_fetched, (last / 1_000) as u64);
     }
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1056,7 +1018,6 @@ fn computed_endpoints_and_transitions_feed_overlapping_windows() {
         assert_eq!(work.samples_fetched, 6);
         assert_eq!(work.statistics.samples.total_queryable_samples, 8);
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1080,7 +1041,6 @@ fn computed_rates_fold_the_same_float_inputs_once() {
         assert_eq!(work.samples_fetched, 6);
         assert_eq!(work.statistics.samples.total_queryable_samples, 8);
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1115,7 +1075,6 @@ fn header_instant_tails_fetch_every_physical_input_once() {
             assert_eq!(work.statistics.samples.total_queryable_samples, 8 * 11);
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1158,7 +1117,6 @@ fn forward_native_rate_applies_resets_to_the_difference_in_order() {
         assert_eq!(work.samples_fetched, 5);
         assert_eq!(work.statistics.samples.total_queryable_samples, 8 * 11);
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1196,7 +1154,6 @@ fn computed_native_sum_and_average_keep_chronological_window_membership() {
         // Each bucket-free histogram contributes eleven logical sample units.
         assert_eq!(work.statistics.samples.total_queryable_samples, 8 * 11);
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1225,7 +1182,6 @@ fn computed_count_sample_peak_is_independent_of_inner_history() {
     // With one series and one outer tick the child publishes one value at a time.
     // The accumulator holds only counts, so the 120 extra inner ticks own no extra samples.
     assert_eq!(peaks[0], peaks[1]);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1252,8 +1208,6 @@ fn invariant_computed_count_uses_one_inner_window_for_all_request_ticks() {
     );
     assert_eq!(work.statistics.samples.total_queryable_samples, 12);
     assert_eq!(work.samples_fetched, 4);
-    drop((answer, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1277,8 +1231,6 @@ fn computed_predict_keeps_request_origin_while_releasing_offset_inner_points() {
     );
     assert_eq!(work.statistics.samples.total_queryable_samples, 8);
     assert_eq!(work.samples_fetched, 6);
-    drop((answer, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1306,7 +1258,7 @@ fn computed_ring_replays_both_typed_lanes_from_one_fixed_slot() {
             300,
             TickLanes::Histogram(OwnedHistogram::new(
                 crate::histogram::FloatHistogram::default(),
-                AllocationContext::new(&account, MemoryKind::Workspace),
+                &account,
             )),
         )
     };
@@ -1359,8 +1311,6 @@ fn computed_ring_replays_both_typed_lanes_from_one_fixed_slot() {
         }
         reader.release(1_001, &mut row).unwrap();
         assert_eq!(account.current_samples(), 0);
-        drop(reader);
-        account.snapshot().assert_memory_released();
     }
 }
 
@@ -1407,8 +1357,6 @@ fn disjoint_subquery_ring_rejects_a_sixth_unreleased_point() {
         ),
         Err(ExecutionError::Internal)
     ));
-    drop(input);
-    account.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1440,8 +1388,6 @@ fn subquery_ring_covers_a_fractional_window_across_the_epoch() {
                 .map(|(i, v)| (-3_000 + i as i64 * 500, v.to_bits())))
     );
     assert_eq!(work.statistics.samples.total_queryable_samples, 23);
-    drop((answer, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1471,8 +1417,6 @@ fn disjoint_subquery_releases_gap_ticks_before_each_five_second_window() {
         ]
     );
     assert_eq!(work.statistics.samples.total_queryable_samples, 11);
-    drop((answer, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1547,7 +1491,6 @@ fn computed_window_histogram_hints_describe_the_sampled_subquery() {
             assert_eq!(value.as_ref().reset_hint, expected, "{expr}");
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1576,7 +1519,6 @@ fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
             assert_eq!(stats.statistics.samples.samples_read, present);
             let counts = &p.series[0].source.counters;
             assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
-            stats.assert_memory_released();
         }
     }
     let p = grouped_clock_fixture(1);
@@ -1616,11 +1558,7 @@ fn extending_the_subquery_clock_keeps_the_same_live_workspace() {
             p.series[0].source.counters.opened.load(Ordering::Relaxed),
             3
         );
-        peaks.push((
-            report.observations.statistics.samples.peak_samples,
-            report.observations.memory[MemoryKind::Workspace as usize].peak,
-        ));
-        report.observations.assert_memory_released();
+        peaks.push(report.observations.statistics.samples.peak_samples);
         p.assert_closed();
     }
     assert_eq!(peaks[0], peaks[1]);
@@ -1691,5 +1629,4 @@ fn subquery_producers_without_matched_rows_contribute_no_outer_memberships() {
         );
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }

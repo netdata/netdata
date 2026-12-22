@@ -26,7 +26,7 @@ fn compile_validates_both_slots_before_clearing_either_handle() {
 }
 
 #[test]
-fn compilation_reports_preserve_native_order_spans_and_owner_lifetimes() {
+fn compilation_reports_preserve_native_order_and_spans() {
     for source in [
         b"sum(m) by (a, a) + unknown(m)".as_slice(),
         b"{x=~\"[\"}",
@@ -83,17 +83,9 @@ fn compilation_reports_preserve_native_order_spans_and_owner_lifetimes() {
                 netdata_promql_report_error(report, count, &mut error),
                 types::INVALID_ARGUMENT
             );
-            let mut observed = types::QueryObservations::default();
-            assert_eq!(
-                netdata_promql_report_live_observations(report, &mut observed),
-                types::OK
-            );
-            assert!(observed.memory[MemoryKind::Compiled as usize].current > 0);
-            assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
             assert_eq!(accounting.snapshot().completed_executions, 0);
             assert_eq!(accounting.snapshot().elapsed, std::time::Duration::ZERO);
             assert_eq!(netdata_promql_report_release(report), types::OK);
-            accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -102,7 +94,6 @@ fn compilation_reports_preserve_native_order_spans_and_owner_lifetimes() {
 fn owned_strings_and_completion_observations_survive_source_handle_release() {
     unsafe {
         let engine = engine();
-        let accounting = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let mut source = b"\"a\\x00\\xffz\"".to_vec();
         let query = compiled(engine, &source);
         source.fill(b'X');
@@ -128,12 +119,6 @@ fn owned_strings_and_completion_observations_survive_source_handle_release() {
             ),
             types::OK
         );
-        let mut completion = types::QueryObservations::default();
-        assert_eq!(
-            netdata_promql_report_observations(report, &mut completion),
-            types::OK
-        );
-        assert!(completion.memory[MemoryKind::Result as usize].current > 0);
         assert_eq!(netdata_promql_query_release(query), types::OK);
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
         drop(fixture);
@@ -142,26 +127,7 @@ fn owned_strings_and_completion_observations_survive_source_handle_release() {
         assert_eq!(string.time_ms, -17);
         assert_eq!(checked::bytes(string.value).unwrap(), b"a\0\xffz");
         assert_eq!(netdata_promql_result_release(result), types::OK);
-        let mut fixed = types::QueryObservations::default();
-        let mut live = types::QueryObservations::default();
-        assert_eq!(
-            netdata_promql_report_observations(report, &mut fixed),
-            types::OK
-        );
-        assert_eq!(
-            netdata_promql_report_live_observations(report, &mut live),
-            types::OK
-        );
-        assert_eq!(
-            fixed.memory[MemoryKind::Result as usize].current,
-            completion.memory[MemoryKind::Result as usize].current
-        );
-        assert!(
-            live.memory[MemoryKind::Result as usize].current
-                < fixed.memory[MemoryKind::Result as usize].current
-        );
         assert_eq!(netdata_promql_report_release(report), types::OK);
-        accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -182,28 +148,14 @@ fn concurrent_c_queries_share_a_plan_and_keep_the_cancellation_creator_owner() {
     send_sync::<CoreControl>();
     unsafe {
         let engine = engine();
-        let accounting = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let creator = self::engine();
-        let creator_accounting = borrow::<Engine, _>(creator)
-            .unwrap()
-            .core
-            .accounting
-            .clone();
         let query = compiled(engine, b"m");
         let mut token = ptr::null_mut();
         assert_eq!(
             netdata_promql_control_create(creator, ptr::null(), &mut token),
             types::OK
         );
-        let creator_bytes =
-            creator_accounting.snapshot().memory[MemoryKind::Accounting as usize].current;
         assert_eq!(netdata_promql_engine_release(creator), types::OK);
-        assert!(
-            creator_accounting.snapshot().memory[MemoryKind::Accounting as usize].current
-                < creator_bytes
-        );
-        let retained_token_bytes =
-            creator_accounting.snapshot().memory[MemoryKind::Accounting as usize].current;
         let query = SharedPointer(query);
         let token = SharedPointer(token);
         let gates = std::sync::Arc::new((std::sync::Barrier::new(5), std::sync::Barrier::new(5)));
@@ -236,9 +188,6 @@ fn concurrent_c_queries_share_a_plan_and_keep_the_cancellation_creator_owner() {
                         netdata_promql_report_observations(report, &mut observed),
                         types::OK
                     );
-                    assert_eq!(observed.cancellation_references.external.peak, 0);
-                    assert!(observed.cancellation_references.engine_owned.peak > 0);
-                    assert_eq!(observed.cancellation_references.engine_owned.current, 0);
                     assert_eq!(netdata_promql_report_release(report), types::OK);
                 }));
             }
@@ -251,10 +200,6 @@ fn concurrent_c_queries_share_a_plan_and_keep_the_cancellation_creator_owner() {
             assert_eq!(
                 (observed.active_executions, observed.peak_executions),
                 (4, 4)
-            );
-            assert_eq!(
-                creator_accounting.snapshot().memory[MemoryKind::Accounting as usize].current,
-                retained_token_bytes
             );
             assert_eq!(netdata_promql_control_cancel(token.get()), types::OK);
             gates.1.wait();
@@ -275,12 +220,10 @@ fn concurrent_c_queries_share_a_plan_and_keep_the_cancellation_creator_owner() {
             netdata_promql_control_release(token.get().cast_mut()),
             types::OK
         );
-        creator_accounting.snapshot().assert_memory_released();
         assert_eq!(
             netdata_promql_query_release(query.get().cast_mut()),
             types::OK
         );
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        accounting.snapshot().assert_memory_released();
     }
 }

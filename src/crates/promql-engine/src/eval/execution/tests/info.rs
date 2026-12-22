@@ -59,21 +59,8 @@ fn info_replay_keeps_history_independent_raw_workspace_and_one_cursor() {
                         .load(Ordering::Relaxed),
                     1
                 );
-                peaks.push(
-                    [
-                        MemoryKind::Workspace,
-                        MemoryKind::ProviderHeld,
-                        MemoryKind::BorrowedView,
-                    ]
-                    .map(|kind| {
-                        let memory = observed.memory[kind as usize];
-                        assert_eq!(memory.current, 0);
-                        memory.peak
-                    }),
-                );
+                peaks.push(observed.statistics.samples.peak_samples);
                 provider.assert_closed();
-                drop((result, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
             assert_eq!(
                 peaks[0], peaks[1],
@@ -168,8 +155,6 @@ fn info_checks_native_samples_without_a_simultaneous_base_but_skips_empty_step_j
             );
         }
         provider.assert_closed();
-        drop((report, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -245,7 +230,6 @@ fn info_reference_cancellation_discards_partial_request_flags() {
     let account = query.execution_accounting();
     let flags = crate::plan::preprocess::evaluation_flags(
         &query.expression,
-        MemoryKind::Workspace,
         &control,
         &account,
         None,
@@ -255,10 +239,6 @@ fn info_reference_cancellation_discards_partial_request_flags() {
         },
     );
     assert!(matches!(flags, Err(Interrupted::Cancelled)));
-    assert!(account.snapshot().memory[MemoryKind::Workspace as usize].peak > 0);
-    account.snapshot().assert_memory_released();
-    drop((account, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -299,12 +279,6 @@ fn info_duration_errors_precede_request_flags_and_provider_open() {
         ));
         assert!(!sink.begun && sink.aborted && !sink.committed);
         assert_eq!(provider.counts.scopes_opened.load(Ordering::Relaxed), 0);
-        assert_eq!(
-            engine.accounting.snapshot().memory[MemoryKind::Workspace as usize].current,
-            0
-        );
-        drop((error, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
     provider.assert_closed();
 }

@@ -59,10 +59,8 @@ fn instant_info_uses_source_time_and_preserves_or_drops_the_base_name() {
             );
             // The one base sample and both elected info floats participate; the later info timestamp wins.
             assert_eq!(observations.statistics.samples.total_queryable_samples, 3);
-            drop(answer);
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -117,8 +115,6 @@ fn range_info_keeps_a_carried_base_and_credits_the_selected_candidates() {
     }
     // The base and old info point participate at all three ticks; the new info point at two.
     assert_eq!(cost.statistics.samples.total_queryable_samples, 3 + 3 + 2);
-    drop((query, answer));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -189,8 +185,6 @@ fn range_info_checks_candidate_errors_against_the_completed_base() {
             provider.assert_closed();
         }
     }
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -229,8 +223,6 @@ fn range_info_builds_identifying_patterns_before_charging_candidates() {
     );
     assert_eq!((sink.commits, sink.aborts), (0, 1));
     provider.assert_closed();
-    drop((query, report));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -289,8 +281,6 @@ fn instant_info_reads_all_candidates_before_reporting_a_timestamp_conflict() {
         assert_eq!((sink.commits, sink.aborts), (0, 1));
         provider.assert_closed();
     }
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -337,7 +327,6 @@ fn aggregate_groups_the_enriched_instant_row() {
         );
         assert_eq!(cost.statistics.samples.total_queryable_samples, 2);
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -387,7 +376,5 @@ fn instant_info_uses_the_absent_rows_identifying_labels_and_reference_time() {
                 .any(|l| &*l.name == b"version" && &*l.value == b"new")
         );
         assert_eq!(cost.statistics.samples.total_queryable_samples, 1);
-        drop((answer, query));
-        cost.assert_memory_released();
     }
 }

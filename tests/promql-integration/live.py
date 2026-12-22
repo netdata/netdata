@@ -269,7 +269,6 @@ def qualify(binary, codec, run, observe=None, runtime=None):
             def resource_stats(value, failed=False):
                 stats = value.get("stats", {}) if failed else value.get("data", {}).get("stats", {})
                 resources = stats.get("netdata", {})
-                memory = resources.get("memoryBytes", {})
                 selection = resources.get("selection", {})
                 return (
                     resources.get("snapshot") == ("execution-report" if failed else "evaluation-before-output-commit")
@@ -279,12 +278,6 @@ def qualify(binary, codec, run, observe=None, runtime=None):
                     >= 0
                     and selection.get("instancesVisited", -1) >= selection.get("candidateInstances", -2) >= 0
                     and selection.get("metricsVisited", -1) >= selection.get("candidateMetrics", -2) >= 0
-                    and len(memory) == 8
-                    and all(
-                        set(v) == {"current", "peak", "acquired", "released", "overflowed"}
-                        and v["peak"] >= v["current"]
-                        for v in memory.values()
-                    )
                     and len(resources.get("storage", {}).get("tiers", [])) > 0
                 )
 

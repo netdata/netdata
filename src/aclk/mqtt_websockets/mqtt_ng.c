@@ -1241,9 +1241,6 @@ static int mqtt_ng_generate_publish_impl(struct transaction_buffer *trx_buf,
         goto fail_rollback;
 
     if(source) {
-        frag->data = NULL;
-        uint64_t view = BUFFER_BYTES_USED(&trx_buf->hdr_buffer) - BUFFER_BYTES_USED(&trx_buf->state_backup);
-        if(source->view && !source->view(source->context, view)) goto fail_rollback;
         frag->data = (unsigned char *)source;
         frag->len = (uint32_t)source->length;
         frag->flags |= BUFFER_FRAG_DATA_SOURCE;
@@ -3704,9 +3701,8 @@ typedef struct {
     struct mqtt_payload_source source;
     unsigned char window[8192], prefix[64];
     size_t prefix_length, read_calls, max_read;
-    uint64_t sent, limit, fail_at, view_bytes;
+    uint64_t sent, limit, fail_at;
     unsigned calls, releases;
-    bool refuse_view;
     int errors;
 } MQTT_SOURCE_TEST;
 
@@ -3723,17 +3719,9 @@ static bool source_test_read(void *context, uint64_t offset, void *bytes, size_t
     return true;
 }
 
-static bool source_test_view(void *context, uint64_t bytes) {
-    MQTT_SOURCE_TEST *test = context;
-    if(test->refuse_view) return false;
-    test->view_bytes = bytes;
-    return true;
-}
-
 static void source_test_release(void *context) {
     MQTT_SOURCE_TEST *test = context;
     test->releases++;
-    test->view_bytes = 0;
 }
 
 static ssize_t source_test_send(void *context, const void *bytes, size_t length) {
@@ -3768,7 +3756,7 @@ static void source_test_prefix(MQTT_SOURCE_TEST *test, uint16_t packet_id, uint6
 static struct mqtt_ng_client *source_test_client(MQTT_SOURCE_TEST *test, rbuf_t *input, uint64_t length) {
     *test = (MQTT_SOURCE_TEST){.limit = UINT64_MAX, .fail_at = UINT64_MAX};
     test->source = (struct mqtt_payload_source){.context = test, .length = length, .window = test->window,
-        .window_size = sizeof(test->window), .read = source_test_read, .view = source_test_view, .release = source_test_release};
+        .window_size = sizeof(test->window), .read = source_test_read, .release = source_test_release};
     *input = rbuf_create(128, 128);
     struct mqtt_ng_init settings = {.data_in = *input, .data_out_fnc = source_test_send, .user_ctx = test};
     struct mqtt_ng_client *client = mqtt_ng_init(&settings);
@@ -3788,63 +3776,55 @@ static int source_test_case(const char *name, uint64_t length, unsigned mode) {
         source_test_prefix(&test, predecessor, 3);
         memcpy(test.prefix + test.prefix_length, old, 3); test.prefix_length += 3;
     }
-    if(mode == 5) test.refuse_view = true;
-    int queued = mqtt_ng_publish_source(client, "/source", &test.source, 2, &packet_id);
-    errors += queued != (mode == 5 ? MQTT_NG_MSGGEN_BUFFER_OOM : MQTT_NG_MSGGEN_OK);
-    if(mode == 5) {
-        errors += test.releases || test.view_bytes || BUFFER_BYTES_USED(&client->main_buffer.hdr_buffer);
-        source_test_release(&test);
+    errors += mqtt_ng_publish_source(client, "/source", &test.source, 2, &packet_id) != MQTT_NG_MSGGEN_OK;
+    source_test_prefix(&test, packet_id, length);
+    if(mode == 2 || mode == 4) test.limit = test.prefix_length + 500;
+    if(mode == 3) {
+        test.fail_at = sizeof(test.window);
+        uint16_t next_id;
+        char next = 'x';
+        errors += mqtt_ng_publish(client, "/next", NULL, &next, NULL, 1, 2, &next_id) != MQTT_NG_MSGGEN_OK;
+    }
+    int status = 0;
+    size_t attempts = 0;
+    uint64_t wanted = test.prefix_length + length;
+    while(!status && test.sent < MIN(wanted, test.limit) && attempts++ < 2000000) status = mqtt_ng_sync(client);
+    if(mode == 3) {
+        errors += status != MQTT_NG_CLIENT_INTERNAL_ERROR || !mqtt_ng_payload_failed(client) ||
+            test.sent != test.prefix_length + sizeof(test.window) || test.releases;
+        uint64_t held = test.sent;
+        errors += !mqtt_ng_sync(client) || test.sent != held;
     }
     else {
-        source_test_prefix(&test, packet_id, length);
-        if(mode == 2 || mode == 4) test.limit = test.prefix_length + 500;
-        if(mode == 3) {
-            test.fail_at = sizeof(test.window);
-            uint16_t next_id;
-            char next = 'x';
-            errors += mqtt_ng_publish(client, "/next", NULL, &next, NULL, 1, 2, &next_id) != MQTT_NG_MSGGEN_OK;
+        errors += status || test.sent != MIN(wanted, test.limit) || test.releases;
+        if(mode == 4) {
+            size_t before = BUFFER_BYTES_USED(&client->main_buffer.hdr_buffer);
+            errors += mark_packet_acked(client, predecessor) != 0;
+            LOCK_HDR_BUFFER(&client->main_buffer);
+            transaction_buffer_garbage_collect(&client->main_buffer, true);
+            UNLOCK_HDR_BUFFER(&client->main_buffer);
+            errors += BUFFER_BYTES_USED(&client->main_buffer.hdr_buffer) >= before;
+            test.limit = UINT64_MAX;
+            while(!status && test.sent < wanted && attempts++ < 2000000) status = mqtt_ng_sync(client);
+            errors += status || test.sent != wanted;
         }
-        int status = 0;
-        size_t attempts = 0;
-        uint64_t wanted = test.prefix_length + length;
-        while(!status && test.sent < MIN(wanted, test.limit) && attempts++ < 2000000) status = mqtt_ng_sync(client);
-        if(mode == 3) {
-            errors += status != MQTT_NG_CLIENT_INTERNAL_ERROR || !mqtt_ng_payload_failed(client) ||
-                test.sent != test.prefix_length + sizeof(test.window) || test.releases;
-            uint64_t held = test.sent;
-            errors += !mqtt_ng_sync(client) || test.sent != held;
+        if(mode == 2) {
+            __atomic_store_n(&client->max_msg_size, 19, __ATOMIC_RELAXED);
+            struct mqtt_auth_properties auth = {.client_id = "source-fixture"};
+            errors += mqtt_ng_connect(client, &auth, NULL, 60) != 0;
+            errors += __atomic_load_n(&client->max_msg_size, __ATOMIC_RELAXED) != 0 || test.releases != 1;
         }
-        else {
-            errors += status || test.sent != MIN(wanted, test.limit) || test.releases || !test.view_bytes;
-            if(mode == 4) {
-                size_t before = BUFFER_BYTES_USED(&client->main_buffer.hdr_buffer);
-                errors += mark_packet_acked(client, predecessor) != 0;
-                LOCK_HDR_BUFFER(&client->main_buffer);
-                transaction_buffer_garbage_collect(&client->main_buffer, true);
-                UNLOCK_HDR_BUFFER(&client->main_buffer);
-                errors += BUFFER_BYTES_USED(&client->main_buffer.hdr_buffer) >= before;
-                test.limit = UINT64_MAX;
-                while(!status && test.sent < wanted && attempts++ < 2000000) status = mqtt_ng_sync(client);
-                errors += status || test.sent != wanted;
-            }
-            if(mode == 2) {
-                __atomic_store_n(&client->max_msg_size, 19, __ATOMIC_RELAXED);
-                struct mqtt_auth_properties auth = {.client_id = "source-fixture"};
-                errors += mqtt_ng_connect(client, &auth, NULL, 60) != 0;
-                errors += __atomic_load_n(&client->max_msg_size, __ATOMIC_RELAXED) != 0 || test.releases != 1;
-            }
-            else if(mode == 1) {
-                for(struct buffer_fragment *frag = BUFFER_FIRST_FRAG(&client->main_buffer.hdr_buffer); frag; frag = frag->next)
-                    frag->sent_monotonic_ut = now_monotonic_usec() - (PACKET_ACK_TIMEOUT_SECS + 1) * USEC_PER_SEC;
-                errors += mark_packet_timed_out(client, packet_id) != 0 || test.releases != 1;
-            }
-            else errors += mark_packet_acked(client, packet_id) != 0 || test.releases != 1;
+        else if(mode == 1) {
+            for(struct buffer_fragment *frag = BUFFER_FIRST_FRAG(&client->main_buffer.hdr_buffer); frag; frag = frag->next)
+                frag->sent_monotonic_ut = now_monotonic_usec() - (PACKET_ACK_TIMEOUT_SECS + 1) * USEC_PER_SEC;
+            errors += mark_packet_timed_out(client, packet_id) != 0 || test.releases != 1;
         }
-        errors += test.max_read > sizeof(test.window) || !test.calls;
-        if(mode == 0 || mode == 4) errors += test.read_calls != (length + sizeof(test.window) - 1) / sizeof(test.window);
+        else errors += mark_packet_acked(client, packet_id) != 0 || test.releases != 1;
     }
+    errors += test.max_read > sizeof(test.window) || !test.calls;
+    if(mode == 0 || mode == 4) errors += test.read_calls != (length + sizeof(test.window) - 1) / sizeof(test.window);
     mqtt_ng_destroy(client); rbuf_free(input);
-    errors += test.releases != 1 || test.view_bytes || test.errors;
+    errors += test.releases != 1 || test.errors;
     printf("{\"mqtt_source_case\":\"%s\",\"errors\":%d,\"bytes\":%"PRIu64",\"reads\":%zu,\"window\":%zu,\"releases\":%u}\n",
            name, errors, test.sent, test.read_calls, test.max_read, test.releases);
     return errors;
@@ -3864,9 +3844,9 @@ static int source_test_limits(void) {
         int status = mqtt_ng_publish_source(client, "/source", &test.source, 2, &packet_id);
         errors += status != (smaller ? MQTT_NG_MSGGEN_MSG_TOO_BIG : MQTT_NG_MSGGEN_OK);
         errors += test.read_calls || test.releases || BUFFER_BYTES_USED(&client->main_buffer.hdr_buffer) > 512;
-        if(smaller) { errors += test.view_bytes || packet_id; source_test_release(&test); }
+        if(smaller) { errors += packet_id != 0; source_test_release(&test); }
         mqtt_ng_destroy(client); rbuf_free(input);
-        errors += test.releases != 1 || test.view_bytes;
+        errors += test.releases != 1;
     }
     MQTT_SOURCE_TEST test; rbuf_t input;
     struct mqtt_ng_client *client = source_test_client(&test, &input, UINT64_MAX);
@@ -3889,7 +3869,6 @@ int mqtt_ng_source_unittest(void) {
     errors += source_test_case("reconnect-purge", 16385, 2);
     errors += source_test_case("read-error-stops", 16385, 3);
     errors += source_test_case("compact-partial", 16385, 4);
-    errors += source_test_case("view-refusal", 16385, 5);
     errors += source_test_limits();
     return errors;
 }

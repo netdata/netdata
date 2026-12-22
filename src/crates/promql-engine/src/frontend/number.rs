@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned Prometheus parse.go and common/model/time.go literal algorithms; see NOTICE.
 use super::{float, float::digit, quote, work::Work};
-use crate::{base::accounting::AccountedVec, storage::Interrupted};
+use crate::storage::Interrupted;
 
 #[derive(Debug)]
-pub struct Number<E = Vec<u8>> {
+pub struct Number {
     pub value: f64,
-    pub error: Option<E>,
+    pub error: Option<Vec<u8>>,
 }
 
 fn integer(mut input: &[u8], work: Work<'_>) -> Result<Option<i64>, Interrupted> {
@@ -74,17 +74,10 @@ fn integer(mut input: &[u8], work: Work<'_>) -> Result<Option<i64>, Interrupted>
 /// Parse a NUMBER token using the upstream integer-first conversion.
 #[cfg(any(test, feature = "fixtures"))]
 pub fn number(input: &[u8]) -> Number {
-    let parsed = number_in(input, Work::default()).expect("inert number parsing");
-    Number {
-        value: parsed.value,
-        error: parsed.error.map(AccountedVec::into_unobserved),
-    }
+    number_in(input, Work::default()).expect("inert number parsing")
 }
 
-pub(super) fn number_in(
-    input: &[u8],
-    work: Work<'_>,
-) -> Result<Number<AccountedVec<u8>>, Interrupted> {
+pub(super) fn number_in(input: &[u8], work: Work<'_>) -> Result<Number, Interrupted> {
     work.step(0)?;
     if let Some(value) = integer(input, work)? {
         return Ok(Number {
@@ -92,7 +85,7 @@ pub(super) fn number_in(
             error: None,
         });
     }
-    let parsed = float::parse_checked(input, work.context, work.account, work.control)?;
+    let parsed = float::parse_checked(input, work.account, work.control)?;
     let Some(error) = parsed.error else {
         return Ok(Number {
             value: parsed.value,
@@ -111,14 +104,12 @@ pub(super) fn number_in(
 
 #[cfg(any(test, feature = "fixtures"))]
 pub fn duration(input: &[u8]) -> Result<i64, Vec<u8>> {
-    duration_in(input, Work::default())
-        .expect("inert duration parsing")
-        .map_err(AccountedVec::into_unobserved)
+    duration_in(input, Work::default()).expect("inert duration parsing")
 }
 
 #[cfg(feature = "fixtures")]
 pub fn float_fixture(input: &[u8]) -> (f64, &'static str) {
-    let parsed = float::parse_checked(input, None, None, None).expect("inert float parsing");
+    let parsed = float::parse_checked(input, None, None).expect("inert float parsing");
     let error = match parsed.error {
         Some(float::FloatError::Syntax) => "syntax",
         Some(float::FloatError::Range) => "range",
@@ -130,7 +121,7 @@ pub fn float_fixture(input: &[u8]) -> (f64, &'static str) {
 pub(super) fn duration_in(
     input: &[u8],
     work: Work<'_>,
-) -> Result<Result<i64, AccountedVec<u8>>, Interrupted> {
+) -> Result<Result<i64, Vec<u8>>, Interrupted> {
     work.step(0)?;
     if input == b"0" {
         return Ok(Ok(0));

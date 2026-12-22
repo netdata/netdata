@@ -113,12 +113,12 @@ enum Kind {
     Selection(crate::functions::aggregate::topk::Plan),
     Quantile {
         plan: crate::functions::aggregate::quantile_aggregate::Plan,
-        descriptors: AccountedVec<crate::plan::descriptors::GroupDescriptor>,
+        descriptors: Vec<crate::plan::descriptors::GroupDescriptor>,
     },
     CountValues {
         plan: crate::functions::aggregate::count_values::Plan,
         cache: std::cell::RefCell<crate::functions::aggregate::count_values::Cache>,
-        inputs: AccountedVec<OwnedLabels>,
+        inputs: Vec<OwnedLabels>,
     },
 }
 
@@ -129,7 +129,7 @@ pub(super) struct State {
     parameter: Option<f64>,
     summary: crate::functions::aggregate::topk::Parameters,
     summarized_literal: bool,
-    positions: AccountedVec<usize>,
+    positions: Vec<usize>,
     pub(super) output: Option<TickVector>,
     fixed: bool,
     // On one step the groups follow the present inputs.
@@ -158,7 +158,7 @@ impl State {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         spec: Spec,
-        rows: AccountedVec<crate::plan::descriptors::Descriptor>,
+        rows: Vec<crate::plan::descriptors::Descriptor>,
         fixed: bool,
         clock: NodeClock,
         first: super::graph::FirstMembers,
@@ -167,32 +167,31 @@ impl State {
         expression: &ParsedExpression,
         node: NodeId,
     ) -> Result<Self, ExecutionError> {
-        let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-        let mut positions = AccountedVec::with_capacity_in(rows.len(), Some(&workspace));
+        let mut positions = Vec::with_capacity(rows.len());
         for _ in 0..rows.len() {
             positions.push(usize::MAX);
         }
         let count = rows.len();
         let kind = match spec.operator {
             Operator::Selection(operator) => {
-                let mut plan = crate::functions::aggregate::topk::Plan::new(operator, account);
+                let mut plan = crate::functions::aggregate::topk::Plan::new(operator);
                 plan.prepare_current_rows(rows, expression, node, control, account)?;
                 Kind::Selection(plan)
             }
             Operator::Quantile => {
-                let mut plan = crate::functions::aggregate::quantile_aggregate::Plan::new(account);
+                let mut plan = crate::functions::aggregate::quantile_aggregate::Plan::new();
                 let descriptors = plan.prepare_rows(rows, expression, node, control, account)?;
                 Kind::Quantile { plan, descriptors }
             }
             Operator::CountValues => {
-                let mut inputs = AccountedVec::with_capacity_in(rows.len(), Some(&workspace));
+                let mut inputs = Vec::with_capacity(rows.len());
                 for row in rows {
                     inputs.push(row.labels);
                 }
                 Kind::CountValues {
                     plan: spec.count.expect("prepared count_values"),
                     cache: std::cell::RefCell::new(
-                        crate::functions::aggregate::count_values::Cache::new(account),
+                        crate::functions::aggregate::count_values::Cache::new(),
                     ),
                     inputs,
                 }
@@ -211,7 +210,7 @@ impl State {
             summary,
             summarized_literal: spec.literal.is_some(),
             positions,
-            output: Some(TickVector::with_capacity(0, count, account)),
+            output: Some(TickVector::with_capacity(0, count)),
             fixed,
             clock,
             first,
@@ -221,7 +220,7 @@ impl State {
 
     pub(super) fn rebind(
         &mut self,
-        rows: AccountedVec<crate::plan::descriptors::Descriptor>,
+        rows: Vec<crate::plan::descriptors::Descriptor>,
         control: &Control,
         account: &QueryAccounting,
         expression: &ParsedExpression,
@@ -275,7 +274,7 @@ impl State {
         ordinal: usize,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<LabelRef<'_>>, ExecutionError> {
+    ) -> Result<Vec<LabelRef<'_>>, ExecutionError> {
         let labels = match &mut self.kind {
             Kind::Selection(plan) => plan.input_labels(ordinal),
             Kind::Quantile { descriptors, .. } => descriptors.get(ordinal).map(|row| &row.labels),
@@ -306,12 +305,7 @@ impl State {
         ) -> Result<(), ExecutionError>|
          -> Result<(), ExecutionError> {
             let sample = &input.samples[position];
-            let value = OwnedValue::from_sample_checked(
-                sample.value.as_ref(),
-                control,
-                account,
-                MemoryKind::Workspace,
-            )?;
+            let value = OwnedValue::from_sample_checked(sample.value.as_ref(), control, account)?;
             receive(crate::plan::rules::EvaluatedSample {
                 ordinal: sample.ordinal,
                 labels: crate::model::sample_labels::SampleLabels::Borrowed(labels(
@@ -489,14 +483,13 @@ impl State {
                 cache,
                 inputs,
             } => {
-                let mut step = crate::functions::aggregate::count_values::Step::new(plan, account);
+                let mut step = crate::functions::aggregate::count_values::Step::new(plan);
                 if let Some(input) = input {
                     for sample in &input.samples {
                         let value = OwnedValue::from_sample_checked(
                             sample.value.as_ref(),
                             control,
                             account,
-                            MemoryKind::Workspace,
                         )?;
                         step.receive(
                             crate::plan::rules::EvaluatedSample {

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::super::{window::LiveSlots, *};
 use crate::{
-    base::accounting::AccountedBox,
     base::statistics::{add_units, hold_float, weight},
     eval::series::{Row, SeriesReader, SeriesSource},
     functions::range::reduce::{FoldError, Previous},
@@ -24,7 +23,7 @@ pub(in super::super) struct Transitions {
 
 impl Transitions {
     pub(in super::super) fn advance<S: SeriesSource>(
-        state: &mut Option<AccountedBox<Self>>,
+        state: &mut Option<Box<Self>>,
         scan: &MovingScan,
         operator: WindowOperator,
         reader: &mut SeriesReader<S>,
@@ -58,7 +57,7 @@ impl Transitions {
 
     #[allow(clippy::too_many_arguments)]
     pub(in super::super) fn receive(
-        state: &mut Option<AccountedBox<Self>>,
+        state: &mut Option<Box<Self>>,
         scan: &MovingScan,
         operator: WindowOperator,
         tick: i64,
@@ -86,14 +85,11 @@ impl Transitions {
             return Ok(());
         }
         if state.is_none() {
-            *state = Some(AccountedBox::new(
-                Self {
-                    windows: LiveSlots::new(capacity, Transition::default, row.account)?,
-                    active: Transition::default(),
-                    previous: None,
-                },
-                &AllocationContext::new(row.account, MemoryKind::Workspace),
-            ));
+            *state = Some(Box::new(Self {
+                windows: LiveSlots::new(capacity, Transition::default)?,
+                active: Transition::default(),
+                previous: None,
+            }));
         }
         let state = state.as_deref_mut().expect("transition slots");
         if state
@@ -172,7 +168,7 @@ impl Transitions {
     }
 
     pub(in super::super) fn settle(
-        state: &mut Option<AccountedBox<Self>>,
+        state: &mut Option<Box<Self>>,
         scan: &MovingScan,
         tick: i64,
         row: &Row,
@@ -250,12 +246,7 @@ impl AnchoredTransitions {
         self.seed = Some(AnchoredSeed {
             time_ms: sample.time_ms,
             start_time_ms: sample.start_time_ms,
-            value: OwnedValue::from_sample_with(
-                sample.value,
-                row.account,
-                MemoryKind::Workspace,
-                HistogramWork::streaming(row),
-            ),
+            value: OwnedValue::from_sample_with(sample.value, HistogramWork::streaming(row)),
             units: weight(sample.value),
         });
     }
@@ -291,11 +282,7 @@ impl AnchoredTransitions {
             sample.time_ms > nominal_start.wrapping_add(shift)
         };
         if self.windows.is_none() {
-            self.windows = Some(LiveSlots::new(
-                capacity,
-                AnchoredSlot::default,
-                row.account,
-            )?);
+            self.windows = Some(LiveSlots::new(capacity, AnchoredSlot::default)?);
         }
         let previous_windows = self
             .previous

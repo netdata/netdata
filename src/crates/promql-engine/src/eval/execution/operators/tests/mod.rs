@@ -49,24 +49,6 @@ fn collect(
     (sink.take().unwrap(), report.observations)
 }
 
-fn collect_with_account(
-    q: &CompiledQuery,
-    p: &FixtureProvider,
-    request: QueryRequest,
-) -> (
-    CollectedResult,
-    QueryObservations,
-    crate::base::accounting::QueryAccounting,
-) {
-    let control = Control::default();
-    let output = EngineAccounting::default().query();
-    let mut sink = Collector::new(&output);
-    let report = q.execute_request_reported_in(p, request.into(), &control, &mut sink, &output);
-    report.result.unwrap();
-    p.assert_closed();
-    (sink.take().unwrap(), report.observations, output)
-}
-
 fn floats(series: &crate::model::result::ResultSeries) -> Vec<(i64, u64)> {
     series
         .points
@@ -128,7 +110,6 @@ fn assert_overlapping_window_rows(
     );
     assert!(report.annotations.is_empty());
     provider.assert_closed();
-    report.observations.assert_memory_released();
 }
 
 #[derive(Default)]
@@ -148,11 +129,11 @@ impl OutputSink for Transaction {
         self.retain_labels
     }
 
-    fn begin(&mut self, _: OutputHeader) -> Result<(), AccountedVec<u8>> {
+    fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
         self.begins += 1;
         Ok(())
     }
-    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
+    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
         if let OutputChunk::Series {
             series_id,
             labels,
@@ -175,7 +156,7 @@ impl OutputSink for Transaction {
         }
         Ok(())
     }
-    fn commit(&mut self, _: &QueryObservations) -> Result<(), AccountedVec<u8>> {
+    fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
         self.commits += 1;
         Ok(())
     }

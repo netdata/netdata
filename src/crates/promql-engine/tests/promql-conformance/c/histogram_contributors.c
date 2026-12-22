@@ -14,7 +14,6 @@ int main(void) {
         if (delayed) options.flags |= NETDATA_PROMQL_DELAYED_NAME_REMOVAL;
         netdata_promql_engine_t *engine = NULL;
         assert(netdata_promql_engine_create(&options, &engine) == NETDATA_PROMQL_OK);
-        netdata_promql_engine_observations_t idle = engine_observations(engine);
         for (unsigned page = 0; page < 3; page++) {
             for (unsigned window = 0; window < 2; window++) {
                 for (unsigned variant = 0; variant < 6; variant++) {
@@ -102,7 +101,7 @@ int main(void) {
                     assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
                     assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
                     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
-                    balanced(engine, &idle);
+                    idle(engine);
                     cases++;
                 }
             }

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Vector matching follows pinned promql/engine.go:3172-3462; see NOTICE.
 use crate::{
-    base::accounting::{
-        AccountedBox, AccountedVec, AllocationContext, MemoryKind, QueryAccounting,
-    },
+    base::accounting::QueryAccounting,
     frontend::{
         ast::{Cardinality, VectorMatching},
         token::TokenKind,
@@ -19,8 +17,8 @@ use crate::{
     support::position_index::{PositionIndex, SignatureIndex},
 };
 pub(crate) struct Side {
-    pub(crate) rows: AccountedVec<Descriptor>,
-    signatures: AccountedVec<usize>,
+    pub(crate) rows: Vec<Descriptor>,
+    signatures: Vec<usize>,
 }
 /// The labels that a match reads, as the first row with them has them.
 struct Signature {
@@ -32,7 +30,7 @@ struct Signature {
 enum CacheKey {
     // Original-side positions remain valid for this Plan's immutable labels.
     Rows([usize; 2]),
-    Encoded(AccountedBox<AccountedVec<u8>>),
+    Encoded(Box<Vec<u8>>),
 }
 struct CacheEntry {
     key: CacheKey,
@@ -40,14 +38,14 @@ struct CacheEntry {
     labels: OwnedLabels,
 }
 pub(crate) struct Cache {
-    entries: AccountedVec<CacheEntry>,
+    entries: Vec<CacheEntry>,
     index: PositionIndex,
 }
 impl Cache {
-    pub(crate) fn new(account: &QueryAccounting) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            entries: AccountedVec::new(account, MemoryKind::Workspace),
-            index: PositionIndex::new(account),
+            entries: Vec::new(),
+            index: PositionIndex::new(),
         }
     }
     fn position(
@@ -95,24 +93,24 @@ impl Cache {
 }
 pub(crate) struct Plan {
     pub(crate) sides: [Side; 2],
-    signatures: AccountedVec<Signature>,
+    signatures: Vec<Signature>,
     index: PositionIndex,
 }
 impl Plan {
     pub(crate) fn new(
-        rows: [AccountedVec<Descriptor>; 2],
+        rows: [Vec<Descriptor>; 2],
         matching: &VectorMatching,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, EvaluationError> {
         let side = || Side {
-            rows: AccountedVec::new(account, MemoryKind::Workspace),
-            signatures: AccountedVec::new(account, MemoryKind::Workspace),
+            rows: Vec::new(),
+            signatures: Vec::new(),
         };
         let mut plan = Self {
             sides: [side(), side()],
-            signatures: AccountedVec::new(account, MemoryKind::Workspace),
-            index: PositionIndex::new(account),
+            signatures: Vec::new(),
+            index: PositionIndex::new(),
         };
         plan.append_rows(rows, matching, control, account)?;
         Ok(plan)
@@ -121,7 +119,7 @@ impl Plan {
     /// Adds the new rows of the two operands. The rows before them keep their positions.
     pub(crate) fn append_rows(
         &mut self,
-        rows: [AccountedVec<Descriptor>; 2],
+        rows: [Vec<Descriptor>; 2],
         matching: &VectorMatching,
         control: &Control,
         account: &QueryAccounting,
@@ -240,12 +238,12 @@ pub(crate) struct Step<'a> {
     matching: &'a VectorMatching,
     operator: TokenKind,
     return_bool: bool,
-    active: [AccountedVec<Active>; 2],
+    active: [Vec<Active>; 2],
     active_index: [SignatureIndex; 2],
     duplicate_pairs: [Option<(usize, usize)>; 2],
-    reservations: AccountedVec<(usize, u64)>,
+    reservations: Vec<(usize, u64)>,
     reservation_index: PositionIndex,
-    seen: AccountedVec<u64>,
+    seen: Vec<u64>,
     seen_index: PositionIndex,
     duplicate: bool,
     phase: Phase,
@@ -261,23 +259,19 @@ impl<'a> Step<'a> {
         matching: &'a VectorMatching,
         operator: TokenKind,
         return_bool: bool,
-        account: &QueryAccounting,
     ) -> Self {
         Self {
             plan,
             matching,
             operator,
             return_bool,
-            active: [
-                AccountedVec::new(account, MemoryKind::Workspace),
-                AccountedVec::new(account, MemoryKind::Workspace),
-            ],
-            active_index: [SignatureIndex::new(account), SignatureIndex::new(account)],
+            active: [Vec::new(), Vec::new()],
+            active_index: [SignatureIndex::new(), SignatureIndex::new()],
             duplicate_pairs: [None, None],
-            reservations: AccountedVec::new(account, MemoryKind::Workspace),
-            reservation_index: PositionIndex::new(account),
-            seen: AccountedVec::new(account, MemoryKind::Workspace),
-            seen_index: PositionIndex::new(account),
+            reservations: Vec::new(),
+            reservation_index: PositionIndex::new(),
+            seen: Vec::new(),
+            seen_index: PositionIndex::new(),
             duplicate: false,
             phase: Phase::StartLeft,
             position: 0,
@@ -411,14 +405,11 @@ impl<'a> Step<'a> {
         let key = if let Some(rows) = rows {
             CacheKey::Rows(rows)
         } else {
-            let mut bytes = AccountedVec::new(account, MemoryKind::Workspace);
+            let mut bytes = Vec::new();
             for labels in operands {
                 label_sets::append(&mut bytes, labels, None, control, account)?;
             }
-            CacheKey::Encoded(AccountedBox::new(
-                bytes,
-                &AllocationContext::new(account, MemoryKind::Workspace),
-            ))
+            CacheKey::Encoded(Box::new(bytes))
         };
         let labels = label_sets::projected(
             operands[0],
@@ -582,7 +573,7 @@ impl<'a> Step<'a> {
             if label_sets::compare(&a, &b, control, account)?.is_gt() {
                 std::mem::swap(&mut a, &mut b);
             }
-            let mut message = AccountedVec::new(account, MemoryKind::Workspace);
+            let mut message = Vec::new();
             let side_name = if self.swapped() {
                 &b"left"[..]
             } else {
@@ -916,17 +907,12 @@ mod tests {
     use super::*;
     use crate::{base::accounting::EngineAccounting, storage::LabelRef};
 
-    fn labels(value: &[u8], account: &QueryAccounting) -> OwnedLabels {
-        OwnedLabels::copy_from(
-            &[LabelRef { name: b"id", value }],
-            account,
-            MemoryKind::Workspace,
-        )
+    fn labels(value: &[u8]) -> OwnedLabels {
+        OwnedLabels::copy_from(&[LabelRef { name: b"id", value }])
     }
 
     #[test]
     fn matching_signatures_borrow_bytes_after_complete_constructor_controls() {
-        let mut costs = Vec::new();
         for count in [0, 1, 8] {
             for mode in 0..3 {
                 for collapsed in [false, true] {
@@ -937,15 +923,14 @@ mod tests {
                             let control = Control::default();
                             let mut matching = VectorMatching::default();
                             if mode != 0 {
-                                let mut names = AccountedVec::new(&account, MemoryKind::Workspace);
-                                let mut name = AccountedVec::new(&account, MemoryKind::Workspace);
-                                name.extend_from_slice(if mode == 1 { b"job" } else { b"id" });
+                                let mut names = Vec::new();
+                                let name = Vec::from(if mode == 1 { &b"job"[..] } else { b"id" });
                                 names.push(name);
                                 matching.labels = Some(names);
                                 matching.on = mode == 1;
                             }
                             let sides = std::array::from_fn(|side| {
-                                let mut rows = AccountedVec::new(&account, MemoryKind::Workspace);
+                                let mut rows = Vec::new();
                                 for physical in 0..count {
                                     let position = if (side == 1) != reverse {
                                         count - physical - 1
@@ -957,24 +942,20 @@ mod tests {
                                     if !collapsed {
                                         value[0] = b'a' + position as u8;
                                     }
-                                    let labels = OwnedLabels::copy_from(
-                                        &[
-                                            LabelRef {
-                                                name: b"__name__",
-                                                value: if side == 0 { b"m" } else { b"n" },
-                                            },
-                                            LabelRef {
-                                                name: b"id",
-                                                value: identity.as_bytes(),
-                                            },
-                                            LabelRef {
-                                                name: b"job",
-                                                value: &value,
-                                            },
-                                        ],
-                                        &account,
-                                        MemoryKind::Workspace,
-                                    );
+                                    let labels = OwnedLabels::copy_from(&[
+                                        LabelRef {
+                                            name: b"__name__",
+                                            value: if side == 0 { b"m" } else { b"n" },
+                                        },
+                                        LabelRef {
+                                            name: b"id",
+                                            value: identity.as_bytes(),
+                                        },
+                                        LabelRef {
+                                            name: b"job",
+                                            value: &value,
+                                        },
+                                    ]);
                                     let hash =
                                         label_hash::full(&labels, &control, &account).unwrap();
                                     rows.push(Descriptor {
@@ -986,11 +967,9 @@ mod tests {
                                 }
                                 rows
                             });
-                            let before = account.snapshot().memory[MemoryKind::Workspace as usize];
                             let [left, right] = sides;
                             let plan =
                                 Plan::new([left, right], &matching, &control, &account).unwrap();
-                            let after = account.snapshot().memory[MemoryKind::Workspace as usize];
                             let unique = mode == 0 || !collapsed;
                             assert_eq!(
                                 plan.signatures.len(),
@@ -1023,20 +1002,11 @@ mod tests {
                                     assert_eq!(row.labels.0[2].value.len(), width);
                                 }
                             }
-                            let acquired = after.acquired - before.acquired;
-                            costs.push((count, mode, collapsed, reverse, width, acquired));
-                            drop((plan, matching));
-                            account.snapshot().assert_memory_released();
                         }
                     }
                 }
             }
         }
-        assert_eq!(costs.len(), 72);
-        assert!(
-            costs.chunks_exact(2).all(|pair| pair[1].5 <= pair[0].5),
-            "constructor acquisition must not copy selected byte width: {costs:?}"
-        );
     }
 
     #[test]
@@ -1044,9 +1014,8 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut names = AccountedVec::new(&account, MemoryKind::Workspace);
-        let mut name = AccountedVec::new(&account, MemoryKind::Workspace);
-        name.extend_from_slice(b"job");
+        let mut names = Vec::new();
+        let name = b"job".to_vec();
         names.push(name);
         let matching = VectorMatching {
             on: true,
@@ -1059,10 +1028,10 @@ mod tests {
             [Some(2), Some(4), Some(3), None, Some(1), Some(5)],
         ];
         let rows = |side: usize, range: std::ops::Range<usize>| {
-            let mut rows = AccountedVec::new(&account, MemoryKind::Workspace);
+            let mut rows = Vec::new();
             for ordinal in range {
                 let Some(job) = jobs[side][ordinal] else {
-                    rows.push(Descriptor::unavailable(ordinal, &account));
+                    rows.push(Descriptor::unavailable(ordinal));
                     continue;
                 };
                 let label = |name, value| LabelRef { name, value };
@@ -1072,7 +1041,7 @@ mod tests {
                     label(&b"job"[..], job.as_bytes()),
                 ];
                 rows.push(Descriptor {
-                    labels: OwnedLabels::copy_from(&fields, &account, MemoryKind::Workspace),
+                    labels: OwnedLabels::copy_from(&fields),
                     hash: 0,
                     ordinal,
                     kinds: 1,
@@ -1114,21 +1083,19 @@ mod tests {
             owners.sort_unstable();
             assert_eq!(owners, [1, 2, 3, 4, 5].map(Some));
         }
-        drop(matching);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn matching_signature_construction_cancels_and_releases_partial_owners() {
+    fn matching_signature_construction_is_interruptible() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let matching = VectorMatching::default();
         let inputs = || {
             std::array::from_fn(|_| {
-                let mut rows = AccountedVec::new(&account, MemoryKind::Workspace);
+                let mut rows = Vec::new();
                 for position in 0..9 {
                     rows.push(Descriptor {
-                        labels: labels(format!("{position:06}").as_bytes(), &account),
+                        labels: labels(format!("{position:06}").as_bytes()),
                         hash: 0,
                         ordinal: 9 - position,
                         kinds: 1,
@@ -1157,8 +1124,6 @@ mod tests {
                 result,
                 Err(EvaluationError::Interrupted(Interrupted::Cancelled))
             ));
-            drop(result);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -1167,10 +1132,9 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut names = AccountedVec::new(&account, MemoryKind::Workspace);
+        let mut names = Vec::new();
         for name in [b"a", b"c"] {
-            let mut field = AccountedVec::new(&account, MemoryKind::Workspace);
-            field.extend_from_slice(name);
+            let field = name.to_vec();
             names.push(field);
         }
         let matching = VectorMatching {
@@ -1179,10 +1143,10 @@ mod tests {
             ..Default::default()
         };
         let rows = |sources: &[&[LabelRef<'_>]]| {
-            let mut rows = AccountedVec::new(&account, MemoryKind::Workspace);
+            let mut rows = Vec::new();
             for (position, fields) in sources.iter().enumerate() {
                 rows.push(Descriptor {
-                    labels: OwnedLabels::copy_from(fields, &account, MemoryKind::Workspace),
+                    labels: OwnedLabels::copy_from(fields),
                     hash: 0,
                     ordinal: position,
                     kinds: 1,
@@ -1239,7 +1203,5 @@ mod tests {
         );
         assert!(matches!(result, Err(EvaluationError::Runtime(ref message))
             if &**message == crate::model::label_encoding::TOO_LONG.as_bytes()));
-        drop((result, matching));
-        account.snapshot().assert_memory_released();
     }
 }

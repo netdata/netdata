@@ -157,9 +157,6 @@ fn native_range_folds_keep_integer_stale_compensated_and_overflow_outcomes() {
                             );
                         }
                         provider.assert_closed();
-                        drop(query);
-                        drop(result);
-                        engine.accounting.snapshot().assert_memory_released();
                     }
                 }
             }
@@ -232,13 +229,10 @@ fn native_range_history_length_does_not_grow_retained_raw_memory() {
                         .load(Ordering::Relaxed),
                     1
                 );
-                peaks.push(observations.memory[MemoryKind::Workspace as usize].peak);
+                peaks.push(observations.statistics.samples.peak_samples);
                 provider.assert_closed();
-                drop(query);
-                drop(result);
-                engine.accounting.snapshot().assert_memory_released();
             }
-            assert_eq!(peaks[0], peaks[1], "{name} page {page_size}");
+            assert_eq!(peaks[0], peaks[1]);
         }
     }
 }
@@ -258,7 +252,7 @@ fn histogram_statistics_decoding_detects_resets_only_on_safe_paths() {
             histogram.count = 4.0;
             histogram.sum = 3.0;
             histogram.zero_count = 1.0;
-            histogram.positive_buckets = Some(vec![1.0, 1.0, 1.0].into());
+            histogram.positive_buckets = Some(vec![1.0, 1.0, 1.0]);
         }
         sample
     }
@@ -305,9 +299,6 @@ fn histogram_statistics_decoding_detects_resets_only_on_safe_paths() {
                         );
                     }
                     provider.assert_closed();
-                    drop(query);
-                    drop(result);
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -374,7 +365,6 @@ fn a_sample_before_the_window_gives_no_reset_warning_when_another_selector_reach
             }
         }
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -414,7 +404,6 @@ fn histogram_statistics_preprocessing_respects_every_bucket_dependency() {
             .collect();
         assert_eq!(selectors, [expected], "{expression}");
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -428,14 +417,11 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
             value: SampleValue::FloatHistogram(FloatHistogram {
                 count: 1.0,
                 sum: 1.0,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 0,
-                        length: 1,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![1.0].into()),
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: 1,
+                }]),
+                positive_buckets: Some(vec![1.0]),
                 ..FloatHistogram::default()
             }),
         }
@@ -474,19 +460,16 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
             let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
                 unreachable!()
             };
-            histogram.positive_spans = Some(
-                vec![
-                    Span {
-                        offset: i32::MIN,
-                        length: 0,
-                    },
-                    Span {
-                        offset: i32::MIN,
-                        length: 1,
-                    },
-                ]
-                .into(),
-            );
+            histogram.positive_spans = Some(vec![
+                Span {
+                    offset: i32::MIN,
+                    length: 0,
+                },
+                Span {
+                    offset: i32::MIN,
+                    length: 1,
+                },
+            ]);
         }
         sample
     }
@@ -496,7 +479,7 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
             let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
                 unreachable!()
             };
-            histogram.positive_buckets = Some(Vec::new().into());
+            histogram.positive_buckets = Some(Vec::new());
         }
         sample
     }
@@ -578,8 +561,6 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
                     }
                     assert!(report.annotations.is_empty());
                     provider.assert_closed();
-                    drop((report, query, provider));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -630,8 +611,6 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
                 }
                 assert!(report.annotations.is_empty());
                 provider.assert_closed();
-                drop((report, query, provider));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -785,9 +764,6 @@ fn native_range_diagnostics_keep_original_hints_and_source_precedence() {
                         }
                     }
                     provider.assert_closed();
-                    drop(query);
-                    drop(result);
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -852,13 +828,10 @@ fn numerical_range_history_length_does_not_grow_retained_raw_memory() {
                         .load(Ordering::Relaxed),
                     1
                 );
-                peaks.push(observations.memory[MemoryKind::Workspace as usize].peak);
+                peaks.push(observations.statistics.samples.peak_samples);
                 provider.assert_closed();
-                drop(query);
-                drop(result);
-                engine.accounting.snapshot().assert_memory_released();
             }
-            assert_eq!(peaks[0], peaks[1], "{name}");
+            assert_eq!(peaks[0], peaks[1]);
         }
     }
 }
@@ -925,22 +898,8 @@ fn histogram_call_replay_keeps_history_independent_raw_workspace() {
                             .load(Ordering::Relaxed),
                         1
                     );
-                    peaks.push(
-                        [
-                            MemoryKind::Workspace,
-                            MemoryKind::ProviderHeld,
-                            MemoryKind::BorrowedView,
-                        ]
-                        .map(|kind| {
-                            let memory = observed.memory[kind as usize];
-                            assert_eq!(memory.current, 0);
-                            memory.peak
-                        }),
-                    );
+                    peaks.push(observed.statistics.samples.peak_samples);
                     provider.assert_closed();
-                    drop(result);
-                    drop(query);
-                    engine.accounting.snapshot().assert_memory_released();
                 }
                 assert_eq!(
                     peaks[0], peaks[1],
@@ -972,19 +931,10 @@ fn histogram_preprocessing_stops_before_enqueuing_cancelled_variadic_arguments()
     assert_eq!(result, Err(Interrupted::Cancelled));
     let observed = account.snapshot();
     assert_eq!(observed.work, 8192);
-    assert!(
-        observed.memory[MemoryKind::Workspace as usize].peak
-            < (100 * size_of::<(NodeId, bool, bool)>()) as u64,
-        "pending cancellation must precede the variable argument task allocation: {observed:?}"
-    );
-    drop(query);
-    account.snapshot().assert_memory_released();
-    drop(account);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
-fn histogram_call_argument_failure_aborts_and_releases_owners() {
+fn histogram_call_argument_failure_aborts_and_closes_the_provider() {
     for source in [
         "histogram_quantile(0.5,sum_over_time(counter_total[1000000s]))",
         "histogram_fraction(0.25,0.75,sum_over_time(counter_total[1000000s]))",
@@ -1025,14 +975,11 @@ fn histogram_call_argument_failure_aborts_and_releases_owners() {
         ));
         assert!(sink.begun && sink.aborted && !sink.committed);
         provider.assert_closed();
-        drop(error);
-        drop(query);
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
 #[test]
-fn histogram_call_cancellation_during_count_replay_releases_every_owner() {
+fn histogram_call_cancellation_during_count_replay_closes_the_provider() {
     use crate::storage::Interrupted;
     for source in [
         "histogram_quantile(0.5,counter_total)",
@@ -1105,12 +1052,8 @@ fn histogram_call_cancellation_during_count_replay_releases_every_owner() {
             );
             begun += usize::from(sink.begun);
             provider.assert_closed();
-            drop(outcome);
-            account.snapshot().assert_memory_released();
         }
         assert!(begun > 0, "{source}");
-        drop(query);
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -1137,7 +1080,6 @@ fn plural_quantiles_keep_duplicate_occurrences_until_the_source_cleanup_phase() 
                 ));
             }
             let engine = Engine::default();
-            let account = engine.accounting.clone();
             let control = Control::default();
             let mut settings = options(delayed);
             settings.parser.experimental_functions = true;
@@ -1163,11 +1105,8 @@ fn plural_quantiles_keep_duplicate_occurrences_until_the_source_cleanup_phase() 
                 for (series, value) in result.series.iter().zip(expected) {
                     assert_eq!(float_bits(&series.points[0]), value.to_bits(), "{source}");
                 }
-                drop(result);
             }
             provider.assert_closed();
-            drop(query);
-            account.snapshot().assert_memory_released();
         }
     }
 }
@@ -1228,11 +1167,8 @@ fn empty_plural_destination_errors_only_when_reserved_removal_visits_it() {
                             .all(|series| series.labels.0[0].name.is_empty())
                     );
                 }
-                drop(result);
             }
             provider.assert_closed();
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }

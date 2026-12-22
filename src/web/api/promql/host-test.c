@@ -102,19 +102,17 @@ typedef struct {
     RRDHOST *host;
     PROMQL_HOST *first, *alias;
     bool duplicate;
-    int errors;
 } HOST_REFERENCES;
 
-static void acquire_references(void *data, void *unused __maybe_unused,
-                                const netdata_promql_accounting_context_t *account) {
-    HOST_REFERENCES *references = data;
-    bool busy, unavailable;
-    references->first = promql_host_acquire(&references->query, references->host, account, &busy, &unavailable);
-    references->errors += !references->first || busy || unavailable;
+static int acquire_references(HOST_REFERENCES *references) {
+    bool busy;
+    references->first = promql_host_acquire(&references->query, references->host, &busy);
+    int errors = !references->first || busy;
     if(references->duplicate) {
-        references->alias = promql_host_acquire(&references->query, references->host, account, &busy, &unavailable);
-        references->errors += references->alias != references->first || busy || unavailable;
+        references->alias = promql_host_acquire(&references->query, references->host, &busy);
+        errors += references->alias != references->first || busy;
     }
+    return errors;
 }
 
 static int write_available(RRDHOST *host, bool expected) {
@@ -124,31 +122,15 @@ static int write_available(RRDHOST *host, bool expected) {
 }
 
 static int query_references_case(RRDHOST *host) {
-    netdata_promql_engine_t *engine = NULL;
-    int errors = netdata_promql_engine_create(NULL, &engine) != NETDATA_PROMQL_OK;
-    netdata_promql_report_t *reports[2] = {0};
     HOST_REFERENCES references[2] = {{.host = host, .duplicate = true}, {.host = host}};
-    int64_t limit;
-    if(engine) {
-        for(size_t i = 0; i < 2; i++) {
-            errors += netdata_promql_api_parse_limit(engine, (netdata_promql_bytes_t){0}, NULL, &limit, &reports[i]) != NETDATA_PROMQL_OK;
-            if(reports[i]) errors += netdata_promql_report_accounted(reports[i], acquire_references, &references[i], NULL) != NETDATA_PROMQL_OK;
-            errors += references[i].errors;
-        }
-        errors += write_available(host, false);
-        promql_host_release(&references[0].query, references[0].first);
-        errors += write_available(host, false);
-        promql_host_release(&references[0].query, references[0].alias);
-        errors += write_available(host, false);
-        promql_host_release(&references[1].query, references[1].first);
-        errors += write_available(host, true);
-        for(size_t i = 0; i < 2; i++) if(reports[i]) netdata_promql_report_release(reports[i]);
-        netdata_promql_engine_observations_t observed = {0};
-        errors += netdata_promql_engine_observations(engine, &observed) != NETDATA_PROMQL_OK;
-        for(size_t i = 0; i < NETDATA_PROMQL_MEMORY_KINDS; i++)
-            if(i != NETDATA_PROMQL_MEMORY_ACCOUNTING) errors += observed.memory[i].current != 0;
-        netdata_promql_engine_release(engine);
-    }
+    int errors = acquire_references(&references[0]) + acquire_references(&references[1]);
+    errors += write_available(host, false);
+    promql_host_release(&references[0].query, references[0].first);
+    errors += write_available(host, false);
+    promql_host_release(&references[0].query, references[0].alias);
+    errors += write_available(host, false);
+    promql_host_release(&references[1].query, references[1].first);
+    errors += write_available(host, true);
     printf("{\"host_readiness_case\":\"query-references\",\"errors\":%d}\n", errors);
     fflush(stdout);
     return errors;
@@ -327,8 +309,6 @@ static int waiter_case(const char *name, RRDHOST *host, RRDHOST_ACQUIRED *item,
         dictionary_acquired_item_references((const DICTIONARY_ITEM *)item) != baseline;
     netdata_promql_engine_observations_t observed = {0};
     errors += promql_api_observations(&observed) != NETDATA_PROMQL_OK || observed.active_executions != 0;
-    for(size_t i = 0; i < NETDATA_PROMQL_MEMORY_KINDS; i++)
-        if(i != NETDATA_PROMQL_MEMORY_ACCOUNTING) errors += observed.memory[i].current != 0;
     pthread_mutex_destroy(&waiter.lock);
     printf("{\"host_readiness_case\":\"%s\",\"errors\":%d,\"acquired\":%s}\n", name, errors, acquired ? "true" : "false");
     fflush(stdout);

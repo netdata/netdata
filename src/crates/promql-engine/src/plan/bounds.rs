@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Request read scopes derive from pinned PromQL FindMinMaxTime; see NOTICE.
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     frontend::ast::{Expr, MatchType, NodeId, ParsedExpression},
     plan::preparation::{Prepared, SelectorReference},
     plan::rules::EvaluationOptions,
@@ -179,22 +179,21 @@ pub(crate) fn selection_sites<'a>(
     no_step_interval_ms: i64,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<AccountedVec<SelectionSite<'a>>, Interrupted> {
+) -> Result<Vec<SelectionSite<'a>>, Interrupted> {
     #[derive(Clone, Copy, Default)]
     struct Hints<'a> {
         step_ns: i64,
         function: &'a str,
         by: bool,
-        grouping: Option<&'a [AccountedVec<u8>]>,
+        grouping: Option<&'a [Vec<u8>]>,
     }
     let options = EvaluationOptions {
         start_ms: prepared.context.start_ms,
         end_ms: prepared.context.end_ms,
         ..options
     };
-    let mut sites = AccountedVec::new(account, MemoryKind::Workspace);
-    let mut tasks = AccountedVec::new(account, MemoryKind::Workspace);
-    tasks.push((expression.root, Scope::default(), Hints::default()));
+    let mut sites = Vec::new();
+    let mut tasks = vec![(expression.root, Scope::default(), Hints::default())];
     while let Some((node, mut scope, mut hints)) = tasks.pop() {
         control.check()?;
         account.work(1);
@@ -302,8 +301,7 @@ pub(crate) fn find(
         end_ms: prepared.context.end_ms,
         ..options
     };
-    let mut tasks = AccountedVec::new(account, MemoryKind::Workspace);
-    tasks.push((expression.root, Scope::default()));
+    let mut tasks = vec![(expression.root, Scope::default())];
     let mut bounds = None::<TimeBounds>;
     while let Some((node, mut scope)) = tasks.pop() {
         control.check()?;
@@ -437,23 +435,18 @@ mod tests {
                     extended_range_selectors: true,
                     ..ParserOptions::default()
                 },
-                |p| Selector::compile_in(p, None),
+                Selector::compile,
             );
             assert!(parsed.errors.is_empty(), "{query}: {:?}", parsed.errors);
             let expression = ParsedExpression {
-                source: query.as_bytes().to_vec().into(),
+                source: query.as_bytes().to_vec(),
                 arena: parsed.arena,
                 root: parsed.root.unwrap(),
             };
             let account = EngineAccounting::default().query();
             let control = Control::default();
-            let prep = crate::plan::preprocess::preprocess(
-                &expression,
-                MemoryKind::Workspace,
-                &control,
-                &account,
-            )
-            .unwrap();
+            let prep =
+                crate::plan::preprocess::preprocess(&expression, &control, &account).unwrap();
             let prepared = Prepared::new(
                 &expression,
                 &prep,
@@ -517,23 +510,19 @@ mod tests {
                     experimental_functions: true,
                     ..ParserOptions::default()
                 },
-                |pattern| Selector::compile_in(pattern, None),
+                Selector::compile,
             );
             assert!(parsed.errors.is_empty(), "{query}: {:?}", parsed.errors);
             let expression = ParsedExpression {
-                source: query.as_bytes().to_vec().into(),
+                source: query.as_bytes().to_vec(),
                 arena: parsed.arena,
                 root: parsed.root.unwrap(),
             };
             let account = EngineAccounting::default().query();
             let control = Control::default();
-            let preprocessing = crate::plan::preprocess::preprocess(
-                &expression,
-                MemoryKind::Workspace,
-                &Control::default(),
-                &account,
-            )
-            .unwrap();
+            let preprocessing =
+                crate::plan::preprocess::preprocess(&expression, &Control::default(), &account)
+                    .unwrap();
             let prepared = Prepared::new(
                 &expression,
                 &preprocessing,
@@ -564,9 +553,6 @@ mod tests {
             )
             .unwrap();
             assert_eq!((bounds.start_ms, bounds.end_ms), expected, "{query}");
-            drop(prepared);
-            drop(preprocessing);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -603,22 +589,18 @@ mod tests {
             let parsed = crate::testing::helper_api::parse(
                 query.as_bytes(),
                 ParserOptions::default(),
-                |pattern| Selector::compile_in(pattern, None),
+                Selector::compile,
             );
             assert!(parsed.errors.is_empty(), "{query}: {:?}", parsed.errors);
             let expression = ParsedExpression {
-                source: query.as_bytes().to_vec().into(),
+                source: query.as_bytes().to_vec(),
                 arena: parsed.arena,
                 root: parsed.root.unwrap(),
             };
             let account = EngineAccounting::default().query();
-            let preprocessing = crate::plan::preprocess::preprocess(
-                &expression,
-                MemoryKind::Workspace,
-                &Control::default(),
-                &account,
-            )
-            .unwrap();
+            let preprocessing =
+                crate::plan::preprocess::preprocess(&expression, &Control::default(), &account)
+                    .unwrap();
             let prepared = Prepared::new(
                 &expression,
                 &preprocessing,
@@ -646,9 +628,6 @@ mod tests {
                 (start_ms, end_ms),
                 "{query}"
             );
-            drop(prepared);
-            drop(preprocessing);
-            account.snapshot().assert_memory_released();
         }
     }
 }

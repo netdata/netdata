@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Evaluator grids and offset binding derive from pinned promql/engine.go; see NOTICE.
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     frontend::ast::{Expr, NodeId, ParsedExpression, SelectorModifiers},
     model::result::OutputHeader,
     plan::preparation::Prepared,
@@ -219,7 +219,7 @@ struct Scope {
     child: Option<Result<Grid, GridFault>>,
 }
 
-pub(crate) struct Scopes(AccountedVec<Scope>);
+pub(crate) struct Scopes(Vec<Scope>);
 impl Scopes {
     pub(crate) fn new(
         expression: &ParsedExpression,
@@ -229,7 +229,7 @@ impl Scopes {
         account: &QueryAccounting,
     ) -> Result<Self, Interrupted> {
         let root = Grid::from(prepared.evaluator_header());
-        let mut scopes = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut scopes = Vec::new();
         for _ in &expression.arena.nodes {
             control.check()?;
             account.work(1);
@@ -241,8 +241,7 @@ impl Scopes {
                 child: None,
             });
         }
-        let mut tasks = AccountedVec::new(account, MemoryKind::Workspace);
-        tasks.push((expression.root, root, Binding::new(root.start_ms), None));
+        let mut tasks = vec![(expression.root, root, Binding::new(root.start_ms), None)];
         while let Some((node, mut grid, binding, tracking)) = tasks.pop() {
             control.check()?;
             account.work(1);
@@ -388,19 +387,20 @@ mod tests {
                 experimental_functions: true,
                 ..ParserOptions::default()
             },
-            |_| Err::<crate::Strong<dyn crate::frontend::ast::CompiledMatcher>, _>(Vec::<u8>::new()),
+            |_| {
+                Err::<std::sync::Arc<dyn crate::frontend::ast::CompiledMatcher>, _>(Vec::<u8>::new())
+            },
         );
         assert!(parsed.errors.is_empty(), "{query}: {:?}", parsed.errors);
         let expression = ParsedExpression {
-            source: query.as_bytes().to_vec().into(),
+            source: query.as_bytes().to_vec(),
             arena: parsed.arena,
             root: parsed.root.unwrap(),
         };
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let preprocessing =
-            preprocess(&expression, MemoryKind::Compiled, &control, &account).unwrap();
+        let preprocessing = preprocess(&expression, &control, &account).unwrap();
         let prepared = Prepared::new(
             &expression,
             &preprocessing,
@@ -413,7 +413,6 @@ mod tests {
         test(&expression, &prepared, &account);
         drop(prepared);
         drop(preprocessing);
-        account.snapshot().assert_memory_released();
     }
 
     fn header(start_ms: i64, end_ms: i64, step_ms: i64) -> OutputHeader {
@@ -633,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn scope_storage_and_work_do_not_scale_with_history_length() {
+    fn scope_work_does_not_scale_with_history_length() {
         let mut observations = Vec::new();
         for end in [5500, 5_500_000_000] {
             inspect(
@@ -643,7 +642,7 @@ mod tests {
                 |_, prepared, account| {
                     assert!(prepared.scopes.is_some());
                     let current = account.snapshot();
-                    observations.push((current.memory, current.work));
+                    observations.push(current.work);
                 },
             );
         }

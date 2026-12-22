@@ -10,7 +10,7 @@ This crate owns the Rust frontend, evaluator, C header and generic source-bound
 conformance suite. Netdata supplies contexts metadata, paged retained samples and API/output
 consumers. Keep that library boundary intact when changing its physical repository layout.
 
-Before changing frontend/evaluator/C ABI/accounting behavior or claiming compatibility, read
+Before changing frontend/evaluator/C ABI/statistics behavior or claiming compatibility, read
 [the conformance workflow](../../../.agents/skills/tests-promql-conformance/SKILL.md) and the affected contracts.
 Use the Netdata root's review and approval rules; source moves do not requalify historical binaries.
 
@@ -27,9 +27,9 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
   `series/` (series readers and cursors), instant selection and its histogram statistics, matrix reading.
 - `functions/`: kernels by kind: `aggregate/`, `binary/`, `range/`, `info/`, `temporal_quantile/`.
 - `histogram/`: native and classic histogram values and kernels.
-- `storage/`: the provider interface and its point cursor, control, observed ownership.
-- `base/`: accounting, shared ownership, statistics. `support/`: Go-compatible sorting and text, numerics, position
-  index.
+- `storage/`: the provider interface and its point cursor, control, and the bounds the engine puts on what it reads.
+- `base/`: observations (counts, timers, executions), statistics. `support/`: Go-compatible sorting and text,
+  numerics, position index.
 - `c_abi/`: the C boundary. `testing/`: test storage, owned samples, fixtures and the helper programs' JSON codec.
   `bin/`: the harness helper programs.
 - A test file sits beside the module whose private items it uses; crate-level tests are in `testing/`.
@@ -46,8 +46,8 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
   - The guard cannot see an impl of a trait that product code uses generically (the impl counts as used even if
     no product type reaches it), nor the code only such an impl calls. Gate a new impl that only tests or
     helpers instantiate like a function. To find such code, remove one impl at a time and run the plain check.
-  - The one exemption: `abi_layout` in `lib.rs` exports `c_abi::types` and `MEMORY_KINDS` to the C programs'
-    layout probe, which compares them with the header in the plain library. Export nothing else there.
+  - The one exemption: `abi_layout` in `lib.rs` exports `c_abi::types` to the C programs' layout probe,
+    which compares it with the header in the plain library. Export nothing else there.
 
 ## Runtime contracts
 
@@ -61,8 +61,8 @@ its path:
   [Raw samples are paged](tests/promql-conformance/DESIGN.md#raw-samples-are-paged-across-metrics-and-time);
 - panic containment, `panic=unwind` and `release-min`:
   [Panic containment](tests/promql-conformance/DESIGN.md#panic-containment);
-- accounting with no caps, controls and concurrency:
-  [Accounting without caps](tests/promql-conformance/DESIGN.md#accounting-without-caps),
+- sample and work counts with no caps, controls and concurrency:
+  [Observations without caps](tests/promql-conformance/DESIGN.md#observations-without-caps),
   [Control](tests/promql-conformance/DESIGN.md#control);
 - Go AMD64 arithmetic with FMA, bytes, labels and regexes:
   [Go AMD64 arithmetic](tests/promql-conformance/DESIGN.md#go-amd64-arithmetic-on-every-target),

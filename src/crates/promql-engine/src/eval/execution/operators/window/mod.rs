@@ -2,7 +2,6 @@
 //! Feed range kernels from the forward cursor or the remaining live interval.
 use super::*;
 use crate::{
-    base::accounting::AccountedBox,
     base::statistics::{OwnedSamples, add_units, weight},
     eval::series::{Row, SeriesReader, SeriesSource},
     functions::range::float::{RateInput, RateKind},
@@ -32,7 +31,7 @@ fn numerical_member<'a>(
 }
 
 pub(super) struct LiveSlots<T> {
-    slots: AccountedVec<T>,
+    slots: Vec<T>,
     head: usize,
 }
 
@@ -40,10 +39,10 @@ impl<T> LiveSlots<T> {
     pub(super) fn new(
         capacity: usize,
         mut init: impl FnMut() -> T,
-        account: &QueryAccounting,
     ) -> Result<Self, ExecutionError> {
-        let context = AllocationContext::new(account, MemoryKind::Workspace);
-        let mut slots = AccountedVec::try_with_capacity_in(capacity, Some(&context))
+        let mut slots = Vec::new();
+        slots
+            .try_reserve_exact(capacity)
             .map_err(|_| StorageError::Invalid("cannot allocate moving window workspace"))?;
         for _ in 0..capacity {
             slots.push(init());
@@ -128,9 +127,9 @@ pub(super) struct WindowUnits<const COUNT: usize = 0> {
 }
 
 impl<const COUNT: usize> WindowUnits<COUNT> {
-    pub(super) fn new(capacity: usize, account: &QueryAccounting) -> Result<Self, ExecutionError> {
+    pub(super) fn new(capacity: usize) -> Result<Self, ExecutionError> {
         Ok(Self {
-            expiries: LiveSlots::new(capacity, || (0, [0; COUNT]), account)?,
+            expiries: LiveSlots::new(capacity, || (0, [0; COUNT]))?,
             units: 0,
             count: [0; COUNT],
         })
@@ -462,7 +461,7 @@ impl MovingScan {
 
     pub(super) fn advance_instant_tail<S: SeriesSource>(
         &self,
-        state: &mut Option<AccountedBox<InstantTail>>,
+        state: &mut Option<Box<InstantTail>>,
         operator: WindowOperator,
         reader: &mut SeriesReader<S>,
         tick: i64,
@@ -718,13 +717,13 @@ impl InstantTail {
     fn new(capacity: usize, account: &QueryAccounting) -> Result<Self, ExecutionError> {
         Ok(Self {
             points: [None, None],
-            units: WindowUnits::new(capacity, account)?,
+            units: WindowUnits::new(capacity)?,
             float_samples: OwnedSamples::new(account, 0),
         })
     }
 
     pub(super) fn receive(
-        state: &mut Option<AccountedBox<Self>>,
+        state: &mut Option<Box<Self>>,
         scan: &MovingScan,
         tick: i64,
         sample: SampleRef<'_>,
@@ -739,10 +738,7 @@ impl InstantTail {
         let capacity = scan.live_capacity(tick);
         let tail = match state {
             Some(tail) => tail,
-            None => state.insert(AccountedBox::new(
-                Self::new(capacity, row.account)?,
-                &AllocationContext::new(row.account, MemoryKind::Workspace),
-            )),
+            None => state.insert(Box::new(Self::new(capacity, row.account)?)),
         };
         let live = scan.live_memberships(sample.time_ms, lower, capacity);
         tail.observe(sample, weight(sample.value), live, start_timestamps, row)?;
@@ -752,7 +748,7 @@ impl InstantTail {
     }
 
     pub(super) fn settle(
-        state: &mut Option<AccountedBox<Self>>,
+        state: &mut Option<Box<Self>>,
         scan: &MovingScan,
         tick: i64,
         counter: bool,
@@ -880,24 +876,21 @@ mod expiry_tests {
     #[test]
     fn expiry_recovers_after_saturation_and_exact_edge_deferral() {
         let account = EngineAccounting::default().query();
-        {
-            let mut credits = WindowUnits::<1>::new(3, &account).unwrap();
-            credits.receive(u64::MAX - 3, 0..1, &account);
-            credits.receive(3, 0..2, &account);
-            // Only 3 survive to the next tick. The companion adds 11 there.
-            credits.receive(11, 1..3, &account);
-            assert!(!account.snapshot().counter_overflowed);
-            assert_eq!(credits.settle(), (u64::MAX, Some(2)));
-            assert_eq!(credits.settle(), (14, Some(2)));
-            credits.receive(u64::MAX, 0..2, &account);
-            assert!(account.snapshot().counter_overflowed);
-            assert_eq!(credits.settle(), (u64::MAX, Some(2)));
-            credits.receive(5, 0..2, &account);
-            assert_eq!(credits.settle(), (u64::MAX, Some(2)));
-            assert_eq!(credits.settle(), (5, Some(1)));
-            assert_eq!(credits.settle(), (0, Some(0)));
-        }
-        account.snapshot().assert_memory_released();
+        let mut credits = WindowUnits::<1>::new(3).unwrap();
+        credits.receive(u64::MAX - 3, 0..1, &account);
+        credits.receive(3, 0..2, &account);
+        // Only 3 survive to the next tick. The companion adds 11 there.
+        credits.receive(11, 1..3, &account);
+        assert!(!account.snapshot().counter_overflowed);
+        assert_eq!(credits.settle(), (u64::MAX, Some(2)));
+        assert_eq!(credits.settle(), (14, Some(2)));
+        credits.receive(u64::MAX, 0..2, &account);
+        assert!(account.snapshot().counter_overflowed);
+        assert_eq!(credits.settle(), (u64::MAX, Some(2)));
+        credits.receive(5, 0..2, &account);
+        assert_eq!(credits.settle(), (u64::MAX, Some(2)));
+        assert_eq!(credits.settle(), (5, Some(1)));
+        assert_eq!(credits.settle(), (0, Some(0)));
     }
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Count labels follow pinned model/histogram/{float_histogram,generic}.go; see NOTICE.
 use crate::{
-    base::accounting::{AccountedVec, QueryAccounting},
+    base::accounting::QueryAccounting,
     histogram::work::HistogramWork,
     histogram::{Bucket, FloatHistogramRef},
     model::result::append_bytes_checked,
@@ -11,7 +11,7 @@ use crate::{
 };
 
 fn number(
-    output: &mut AccountedVec<u8>,
+    output: &mut Vec<u8>,
     value: f64,
     control: &Control,
     account: &QueryAccounting,
@@ -24,7 +24,7 @@ fn number(
     )
 }
 fn bucket(
-    output: &mut AccountedVec<u8>,
+    output: &mut Vec<u8>,
     value: Bucket,
     control: &Control,
     account: &QueryAccounting,
@@ -52,7 +52,7 @@ fn bucket(
 }
 
 pub(crate) fn append(
-    output: &mut AccountedVec<u8>,
+    output: &mut Vec<u8>,
     histogram: FloatHistogramRef<'_>,
     control: &Control,
     account: &QueryAccounting,
@@ -95,7 +95,7 @@ pub(crate) fn append(
 mod tests {
     use super::*;
     use crate::{
-        base::accounting::{EngineAccounting, MemoryKind},
+        base::accounting::EngineAccounting,
         histogram::{FloatHistogram, Span},
         testing::test_storage::interrupt_during,
     };
@@ -112,11 +112,11 @@ mod tests {
             let histogram = FloatHistogram {
                 count: 1.0,
                 sum: 1.0,
-                negative_spans: Some(vec![Span { offset: -1, length }].into()),
-                negative_buckets: Some(counts.into()),
+                negative_spans: Some(vec![Span { offset: -1, length }]),
+                negative_buckets: Some(counts),
                 ..FloatHistogram::default()
             };
-            let mut output = AccountedVec::new(&account, MemoryKind::Workspace);
+            let mut output = Vec::new();
             append(
                 &mut output,
                 histogram.as_ref(),
@@ -125,25 +125,22 @@ mod tests {
             )
             .unwrap();
             assert_eq!(&*output, b"{count:1, sum:1, [-0.5,-0.25):1}");
-            drop(output);
-            account.snapshot().assert_memory_released();
         }
     }
 
     #[test]
-    fn omitted_negative_buckets_do_not_allocate_a_reversal_vector_and_remain_interruptible() {
+    fn omitted_negative_buckets_are_skipped_and_remain_interruptible() {
         let engine = EngineAccounting::default();
-        let mut peaks = Vec::new();
         for length in [1024, 100_000] {
             let account = engine.query();
             let histogram = FloatHistogram {
                 count: 1.0,
                 sum: 1.0,
-                negative_spans: Some(vec![Span { offset: -1, length }].into()),
-                negative_buckets: Some(vec![0.0; length as usize].into()),
+                negative_spans: Some(vec![Span { offset: -1, length }]),
+                negative_buckets: Some(vec![0.0; length as usize]),
                 ..FloatHistogram::default()
             };
-            let mut output = AccountedVec::new(&account, MemoryKind::Workspace);
+            let mut output = Vec::new();
             append(
                 &mut output,
                 histogram.as_ref(),
@@ -152,13 +149,11 @@ mod tests {
             )
             .unwrap();
             assert_eq!(&*output, b"{count:1, sum:1}");
-            peaks.push(account.snapshot().memory[MemoryKind::Workspace as usize].peak);
             drop(output);
-            account.snapshot().assert_memory_released();
             let account = engine.query();
             let control = Control::default();
             if length == 100_000 {
-                let mut output = AccountedVec::new(&account, MemoryKind::Workspace);
+                let mut output = Vec::new();
                 let outcome = interrupt_during(&account, &control, || {
                     append(&mut output, histogram.as_ref(), &control, &account)
                 });
@@ -166,11 +161,7 @@ mod tests {
                     outcome,
                     Err(EvaluationError::Interrupted(Interrupted::Cancelled))
                 ));
-                drop(output);
-                account.snapshot().assert_memory_released();
             }
         }
-        assert_eq!(peaks[0], peaks[1]);
-        engine.snapshot().assert_memory_released();
     }
 }

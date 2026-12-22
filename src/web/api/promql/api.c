@@ -205,10 +205,9 @@ static bool parse_duration(PROMQL_API_REQUEST *request, PROMQL_PARAMETER paramet
     return false;
 }
 
-static void prepare_form(void *context, void *handle __maybe_unused, const netdata_promql_accounting_context_t *account) {
-    PROMQL_API_REQUEST *request = context;
+static void prepare_form(PROMQL_API_REQUEST *request) {
     struct web_client *client = request->client;
-    PROMQL_READ_FRAME frame = {.account = account, .call_control = request->operation.control};
+    PROMQL_READ_FRAME frame = {.call_control = request->operation.control};
     netdata_promql_bytes_t target = {.data = (const uint8_t *)buffer_tostring(client->url_as_received),
         .len = buffer_strlen(client->url_as_received)};
     netdata_promql_bytes_t payload = client->payload ? (netdata_promql_bytes_t){
@@ -248,10 +247,8 @@ static bool unescape_name(uint8_t *bytes, size_t length, bool write, size_t *dec
     return true;
 }
 
-static void prepare_label_name(void *context, void *handle __maybe_unused,
-                                const netdata_promql_accounting_context_t *account) {
-    PROMQL_API_REQUEST *request = context;
-    PROMQL_READ_FRAME frame = {.account = account, .call_control = request->operation.control};
+static void prepare_label_name(PROMQL_API_REQUEST *request) {
+    PROMQL_READ_FRAME frame = {.call_control = request->operation.control};
     const uint8_t *target = (const uint8_t *)buffer_tostring(request->client->url_as_received);
     size_t length = buffer_strlen(request->client->url_as_received);
     const uint8_t *question = memchr(target, '?', length);
@@ -270,8 +267,7 @@ static void prepare_label_name(void *context, void *handle __maybe_unused,
         request->failure = (PROMQL_API_ERROR){.code = HTTP_RESP_NOT_FOUND, .type = "not_found", .message = promql_bytes("not found")};
         return;
     }
-    uint8_t *decoded = promql_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, length + 1);
-    if(!decoded) { request->error = ENOMEM; return; }
+    uint8_t *decoded = callocz(1, length + 1);
     request->label_name_owned = true; request->label_name.data = decoded;
     size_t output = 0;
     for(size_t i = 0; i < length; i++) {
@@ -309,12 +305,11 @@ static PROMQL_OUTPUT_STORAGE output_storage(PROMQL_API_REQUEST *request) {
         .overflowed = &request->context.counters_overflowed, .selection = request->context.selection_stats};
 }
 
-static void prepare_output(void *context, void *handle __maybe_unused, const netdata_promql_accounting_context_t *account) {
-    PROMQL_API_REQUEST *request = context;
+static void prepare_output(PROMQL_API_REQUEST *request) {
     netdata_promql_bytes_t stats = promql_form_value(request->form, PROMQL_PARAM_STATS);
     if(stats.len == 3 && !memcmp(stats.data, "all", 3))
         request->context.selection_stats = &request->selection_stats;
-    request->output = promql_output_create(account, request->limit, stats.len != 0, request->gzip, &request->error);
+    request->output = promql_output_create(request->limit, stats.len != 0, request->gzip, &request->error);
     if(request->output) {
         promql_output_stats_parameter(request->output, stats);
         promql_output_storage(request->output, output_storage(request));
@@ -382,8 +377,8 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     }
     request->context.absolute = options.len != 0;
     promql_operation_activate(&request->operation);
-    status = netdata_promql_report_accounted(request->report, prepare_output, request, NULL);
-    if(status != NETDATA_PROMQL_OK || !request->output) {
+    prepare_output(request);
+    if(!request->output) {
         promql_api_report_failure(request, NETDATA_PROMQL_OUTPUT_ERROR, NULL, source); return false;
     }
     netdata_promql_provider_t provider = promql_provider(&request->context);
@@ -405,12 +400,11 @@ static bool error_text(PROMQL_API_REQUEST *request, PROMQL_BODY *body, const cha
     return promql_json_escape(body, promql_bytes(text), PROMQL_JSON_ENVELOPE, frame, &request->error);
 }
 
-static void prepare_error(void *context, void *handle __maybe_unused, const netdata_promql_accounting_context_t *account) {
-    PROMQL_API_REQUEST *request = context;
+static void prepare_error(PROMQL_API_REQUEST *request) {
     PROMQL_API_ERROR *failure = &request->failure;
-    PROMQL_READ_FRAME frame = {.account = account};
+    PROMQL_READ_FRAME frame = {0};
     request->error = 0;
-    PROMQL_BODY *body = promql_body_create(account, NETDATA_PROMQL_MEMORY_RESULT, &request->error);
+    PROMQL_BODY *body = promql_body_create(&request->error);
     request->body = body;
     if(!body || !promql_json_text(body, "{\"status\":\"error\",\"errorType\":", &frame, &request->error) ||
        !promql_json_string(body, promql_bytes(failure->type), PROMQL_JSON_ENVELOPE, &frame, &request->error) ||
@@ -458,9 +452,9 @@ static void cleanup(PROMQL_API_REQUEST *request) {
     promql_output_destroy(request->output);
     if(request->selectors) for(size_t i = 0; i < request->selector_count; i++)
         if(request->selectors[i]) netdata_promql_selector_release(request->selectors[i]);
-    promql_free(request->selectors);
+    free(request->selectors);
     if(request->query) netdata_promql_query_release(request->query);
-    if(request->label_name_owned) promql_free((void *)request->label_name.data);
+    if(request->label_name_owned) freez((void *)request->label_name.data);
     promql_form_destroy(request->form);
     if(request->report) netdata_promql_report_release(request->report);
     if(request->client->promql_operation_hook)
@@ -505,12 +499,12 @@ static int dispatch(struct web_client *client, PROMQL_API_KIND kind) {
                 (client->mode != HTTP_REQUEST_MODE_POST || kind == PROMQL_API_VALUES || kind == PROMQL_API_METADATA))
             request.failure = (PROMQL_API_ERROR){.code = HTTP_RESP_METHOD_NOT_ALLOWED, .type = "bad_data", .message = promql_bytes("method not allowed")};
         else {
-            status = netdata_promql_report_accounted(request.report, prepare_form, &request, NULL);
-            if(status != NETDATA_PROMQL_OK || !request.form) promql_api_report_failure(&request,
+            prepare_form(&request);
+            if(!request.form) promql_api_report_failure(&request,
                 request.error == ECANCELED ? NETDATA_PROMQL_CANCELLED : NETDATA_PROMQL_INTERNAL_ERROR, NULL, (netdata_promql_bytes_t){0});
             else if(kind == PROMQL_API_VALUES) {
-                status = netdata_promql_report_accounted(request.report, prepare_label_name, &request, NULL);
-                if(status != NETDATA_PROMQL_OK || request.error) promql_api_report_failure(&request,
+                prepare_label_name(&request);
+                if(request.error) promql_api_report_failure(&request,
                     request.error == ECANCELED ? NETDATA_PROMQL_CANCELLED : NETDATA_PROMQL_INTERNAL_ERROR, NULL, (netdata_promql_bytes_t){0});
             }
             if(!request.failure.code) {
@@ -523,19 +517,14 @@ static int dispatch(struct web_client *client, PROMQL_API_KIND kind) {
     int code = request.failure.code ? request.failure.code : HTTP_RESP_OK;
     if(request.failure.code && request.report) {
         promql_body_release(request.body); request.body = NULL;
-        netdata_promql_report_accounted(request.report, prepare_error, &request, NULL);
+        prepare_error(&request);
     }
     buffer_flush(client->response.data);
     client->response.data->content_type = CT_APPLICATION_JSON;
     buffer_no_cacheable(client->response.data);
-    bool attached = request.body && !request.error && promql_body_is_sealed(request.body) && request.report &&
-        promql_body_attach_report(request.body, request.report);
-    if(attached) {
-        request.report = NULL;
-        attached = web_client_attach_promql_body(client, request.body);
-        if(attached) request.body = NULL;
-    }
-    if(!attached) {
+    if(request.body && !request.error && web_client_attach_promql_body(client, request.body))
+        request.body = NULL;
+    else {
         code = request.error || request.body ? HTTP_RESP_INTERNAL_SERVER_ERROR :
             request.failure.code ? request.failure.code : HTTP_RESP_INTERNAL_SERVER_ERROR;
         // The small terminal error fits the web client buffer even if construction failed.

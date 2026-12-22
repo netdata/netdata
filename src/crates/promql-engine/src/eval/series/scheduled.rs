@@ -108,13 +108,7 @@ fn walk_row<S: SeriesSource>(
         reader.check_stream()?;
         return Ok(ControlFlow::Continue(()));
     }
-    if reader
-        .source
-        .as_ref()
-        .expect("checked stream")
-        .value
-        .exhausted()
-    {
+    if reader.source.as_ref().expect("checked stream").exhausted() {
         reader.check_stream()?;
         reader.set_scanned_to(Some(bounds.end_ms));
         reader.release(retention.from(bounds.end_ms.saturating_add(1)), row)?;
@@ -251,7 +245,6 @@ impl<S: SeriesSource> SeriesReader<S> {
             .source
             .as_mut()
             .expect("checked stream")
-            .value
             .scheduled_terminal();
         if let Some(error) = terminal {
             self.failed = true;
@@ -298,7 +291,6 @@ impl<S: SeriesSource> SeriesReader<S> {
             let interval_ms = i64::from(point.rollup_interval_s) * 1000;
             let action = visit(sample, interval_ms)?;
             retention.observe(sample, action, bounds.end_ms);
-            drop(point);
             match action {
                 CursorAction::Next => {
                     self.release(retention.from(sample_time.saturating_add(1)), row)?;

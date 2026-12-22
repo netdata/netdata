@@ -54,7 +54,7 @@ enum MapNotes {
     Scalar(ScalarNotes),
     Histogram {
         notes: AnnotationBuilder,
-        metric: Option<(usize, AccountedVec<u8>)>,
+        metric: Option<(usize, Vec<u8>)>,
     },
 }
 
@@ -65,8 +65,8 @@ pub(super) struct MapEffects<'a> {
     account: &'a QueryAccounting,
     failure: Option<MapFailure>,
     // Allocate on the first diagnostic. At completion each child merges before its parent.
-    by_depth: AccountedVec<Option<MapNotes>>,
-    operands: AccountedVec<(NodeId, scalar::OperandPlan)>,
+    by_depth: Vec<Option<MapNotes>>,
+    operands: Vec<(NodeId, scalar::OperandPlan)>,
     grid: Option<Grid>,
     external_scalars: bool,
 }
@@ -98,8 +98,8 @@ impl<'a> MapEffects<'a> {
             control,
             account,
             failure: None,
-            by_depth: AccountedVec::new(account, MemoryKind::Workspace),
-            operands: AccountedVec::new(account, MemoryKind::Workspace),
+            by_depth: Vec::new(),
+            operands: Vec::new(),
             grid: None,
             external_scalars: false,
         }
@@ -327,7 +327,7 @@ impl<'a> MapEffects<'a> {
         let MapNotes::Histogram { notes, metric } =
             self.notes_at(depth)?
                 .get_or_insert_with(|| MapNotes::Histogram {
-                    notes: AnnotationBuilder::new(account),
+                    notes: AnnotationBuilder::new(),
                     metric: None,
                 })
         else {
@@ -360,7 +360,7 @@ impl<'a> MapEffects<'a> {
         let MapNotes::Histogram { notes, .. } =
             self.notes_at(depth)?
                 .get_or_insert_with(|| MapNotes::Histogram {
-                    notes: AnnotationBuilder::new(account),
+                    notes: AnnotationBuilder::new(),
                     metric: None,
                 })
         else {
@@ -372,7 +372,7 @@ impl<'a> MapEffects<'a> {
 }
 
 fn note_metric<'a, 'n: 'a>(
-    cached: &'a mut Option<(usize, AccountedVec<u8>)>,
+    cached: &'a mut Option<(usize, Vec<u8>)>,
     ordinal: usize,
     name: impl FnOnce() -> Result<Bytes<'n>, ExecutionError>,
 ) -> Result<&'a [u8], ExecutionError> {
@@ -473,7 +473,7 @@ pub(super) fn map_child(
     query: &CompiledQuery,
     prepared: &Prepared<'_>,
     node: NodeId,
-    maps: &mut AccountedVec<Map>,
+    maps: &mut Vec<Map>,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<Option<NodeId>, ExecutionError> {
@@ -670,7 +670,7 @@ pub(super) fn check_histogram_roster<Q: QueryProvider>(
     if maps.iter().any(|map| matches!(map, Map::Histogram { .. })) {
         catalog.with_roster(selector, |roster| {
             for member in roster {
-                if series_label(&member.value, b"le", control, account)?.is_some() {
+                if series_label(member, b"le", control, account)?.is_some() {
                     return Err(classic_buckets().into());
                 }
             }
@@ -829,12 +829,7 @@ impl Map {
                     }
                     SampleValueRef::FloatHistogram(histogram) => histogram,
                     sample @ SampleValueRef::IntegerHistogram(_) => {
-                        converted = OwnedValue::from_sample_checked(
-                            sample,
-                            control,
-                            account,
-                            MemoryKind::Workspace,
-                        )?;
+                        converted = OwnedValue::from_sample_checked(sample, control, account)?;
                         let OwnedValue::Histogram(histogram) = &converted else {
                             unreachable!("converted histogram")
                         };
@@ -934,9 +929,7 @@ impl SelectorValue<'_> {
         account: &QueryAccounting,
     ) -> Result<OwnedValue, ExecutionError> {
         Ok(match self {
-            Self::Borrowed(value) => {
-                OwnedValue::from_sample_checked(value, control, account, MemoryKind::Workspace)?
-            }
+            Self::Borrowed(value) => OwnedValue::from_sample_checked(value, control, account)?,
             Self::Owned(parts) => parts.value,
         })
     }
@@ -949,9 +942,7 @@ impl SelectorValue<'_> {
             ));
         }
         let value = match self {
-            Self::Borrowed(value) => {
-                OwnedValue::from_sample_checked(value, control, account, MemoryKind::Workspace)?
-            }
+            Self::Borrowed(value) => OwnedValue::from_sample_checked(value, control, account)?,
             Self::Owned(value) => value.value,
         };
         let OwnedValue::Histogram(mut value) = value else {

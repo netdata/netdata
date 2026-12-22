@@ -70,14 +70,11 @@ fn moving_histogram_headers_use_the_original_buckets_for_reset_detection() {
             value: SampleValue::FloatHistogram(FloatHistogram {
                 count: 6.,
                 sum: [12., 18.][index],
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 0,
-                        length: 2,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(buckets.to_vec().into()),
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: 2,
+                }]),
+                positive_buckets: Some(buckets.to_vec()),
                 ..Default::default()
             }),
         }
@@ -110,7 +107,6 @@ fn moving_histogram_headers_use_the_original_buckets_for_reset_detection() {
             assert_eq!(stats.samples_read, 22);
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -147,13 +143,11 @@ fn histogram_replay_keeps_the_forward_cursor_after_an_exact_stale_endpoint() {
     provider.series[0].source.sample = sample;
     // The point contract carries this through forward delivery: the assertion lives in the
     // delivered values below.
-    let (answer, work) = collect(&query, &provider, range(9000, 10000, 1000));
+    let (answer, _) = collect(&query, &provider, range(9000, 10000, 1000));
     assert_eq!(
         floats(&answer.series[0]),
         [(9000, 14_f64.to_bits()), (10000, 21_f64.to_bits())]
     );
-    drop(answer);
-    work.assert_memory_released();
 }
 
 #[test]
@@ -169,14 +163,11 @@ fn moving_header_replay_keeps_the_first_members_inferred_reset() {
                 reset_hint: if index == 2 { NOT_RESET } else { UNKNOWN_RESET },
                 count: 10.0,
                 sum: 20.0,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 0,
-                        length: 2,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(buckets.to_vec().into()),
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: 2,
+                }]),
+                positive_buckets: Some(buckets.to_vec()),
                 ..Default::default()
             }),
         }
@@ -223,7 +214,6 @@ fn moving_header_replay_keeps_the_first_members_inferred_reset() {
             );
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -295,7 +285,6 @@ fn moving_sum_and_average_replay_only_the_histogram_suffix_after_a_float() {
             );
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -332,7 +321,7 @@ fn float_windows_drain_before_histograms_beyond_a_gap() {
     for page_size in [1, 4, 17] {
         let mut provider = FixtureProvider::new(6, page_size, 1);
         provider.series[0].source.sample = sample;
-        let (answer, work) = collect(&query, &provider, range(2000, 12000, 1000));
+        let (answer, _) = collect(&query, &provider, range(2000, 12000, 1000));
         let [series] = &answer.series[..] else {
             panic!("expected one series");
         };
@@ -359,7 +348,6 @@ fn float_windows_drain_before_histograms_beyond_a_gap() {
             ]
         );
         assert!(answer.annotations.is_empty());
-        work.assert_memory_released();
     }
 }
 
@@ -418,7 +406,6 @@ fn moving_histogram_rates_apply_resets_after_subtraction_in_source_order() {
             );
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -489,8 +476,6 @@ fn moving_instant_rates_require_two_members_in_each_window_and_use_the_last_pair
                 .load(Ordering::Relaxed),
             1
         );
-        drop((answer, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -533,8 +518,6 @@ fn moving_float_and_scalar_maps_preserve_the_source_start_rate() {
             assert_eq!(actual, expected);
             assert!(answer.annotations.is_empty());
             assert_eq!(cost.statistics.samples.total_queryable_samples, 3);
-            drop((answer, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -601,8 +584,6 @@ fn moving_rate_uses_a_single_source_start_only_inside_the_window() {
             1
         );
     }
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -658,8 +639,6 @@ fn moving_histogram_resets_use_the_hint_and_the_enabled_start_timestamp() {
                 .load(Ordering::Relaxed),
             1
         );
-        drop((result, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -683,7 +662,7 @@ fn a_completed_moving_tick_keeps_its_memberships_when_the_next_read_fails() {
             query.execute_reported(&provider, range(2000, 4000, 1000), &control, &mut sink);
         assert!(matches!(report.result, Err(ExecutionError::Evaluation(
             EvaluationError::Storage(StorageError::Provider(ref message))
-        )) if message.as_ref() == b"injected page failure"));
+        )) if message.as_slice() == b"injected page failure"));
         let stats = report.observations.statistics.samples;
         // The windows ending at 2s and 3s each contain two points.
         assert_eq!(
@@ -693,8 +672,6 @@ fn a_completed_moving_tick_keeps_its_memberships_when_the_next_read_fails() {
         );
         assert!(sink.take().is_none());
         provider.assert_closed();
-        drop((report, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -767,8 +744,6 @@ fn a_stored_window_counts_completed_members_and_stages_only_productive_values() 
                 );
             }
             provider.assert_closed();
-            drop(report);
-            account.snapshot().assert_memory_released();
         }
     }
 }
@@ -822,8 +797,6 @@ fn computed_clock_maps_preserve_the_fixed_child_and_the_request_ticks() {
             1,
             "{expression}"
         );
-        drop(answer);
-        cost.assert_memory_released();
     }
 }
 
@@ -878,7 +851,6 @@ fn a_fixed_prediction_fits_at_each_request_tick_on_one_reader() {
     );
     provider.assert_closed();
     drop(report);
-    account.snapshot().assert_memory_released();
 
     let prediction = "predict_linear(counter_total[2s] @ 8, 300.5)";
     for (expression, expected) in [
@@ -913,8 +885,6 @@ fn a_fixed_prediction_fits_at_each_request_tick_on_one_reader() {
                 .load(Ordering::Relaxed),
             1
         );
-        drop(answer);
-        cost.assert_memory_released();
     }
 }
 
@@ -970,8 +940,6 @@ fn a_fixed_histogram_sum_replays_one_handle_and_publishes_once_per_tick() {
     let stats = report.observations.statistics.samples;
     assert_eq!(stats.total_queryable_samples, stats.samples_read * 4);
     provider.assert_closed();
-    drop(report);
-    account.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1035,8 +1003,6 @@ fn moving_windows_check_productive_output_labels_across_metric_names() {
                     (samples.total_queryable_samples, samples.samples_read),
                     (12, 8)
                 );
-                drop(answer);
-                cost.assert_memory_released();
             }
             assert_eq!(
                 provider.series[0]
@@ -1049,7 +1015,6 @@ fn moving_windows_check_productive_output_labels_across_metric_names() {
             provider.assert_closed();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1100,8 +1065,6 @@ fn prepared_range_supplies_the_provider_bounds_and_the_moving_window() {
     );
     assert_eq!(report.observations.statistics.samples.samples_read, 10);
     provider.data.assert_closed();
-    drop((answer, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 /// One window of eight points read at its end: the fourth float is a stale marker.
@@ -1123,14 +1086,11 @@ fn single_window_native(index: usize, sum: f64) -> Sample {
         value: SampleValue::FloatHistogram(FloatHistogram {
             count: 3.0 * (index + 1) as f64,
             sum,
-            positive_spans: Some(
-                vec![Span {
-                    offset: 0,
-                    length: 2,
-                }]
-                .into(),
-            ),
-            positive_buckets: Some(vec![(index + 1) as f64, 2.0 * (index + 1) as f64].into()),
+            positive_spans: Some(vec![Span {
+                offset: 0,
+                length: 2,
+            }]),
+            positive_buckets: Some(vec![(index + 1) as f64, 2.0 * (index + 1) as f64]),
             ..Default::default()
         }),
         ..crate::testing::test_storage::counter(index)
@@ -1246,8 +1206,6 @@ fn single_windows_credit_each_live_member_once() {
                 "{expression} page={page}"
             );
             provider.assert_closed();
-            drop(report);
-            account.snapshot().assert_memory_released();
         }
     }
 }
@@ -1279,7 +1237,7 @@ fn single_window_provider_failure_credits_no_read_of_the_failed_window() {
             assert!(
                 matches!(&report.result, Err(ExecutionError::Evaluation(
                     EvaluationError::Storage(StorageError::Provider(message))
-                )) if message.as_ref() == b"injected page failure"),
+                )) if message.as_slice() == b"injected page failure"),
                 "{expression} page={page}"
             );
             // A stored window counts its units while it reads and credits them only after the read
@@ -1292,8 +1250,6 @@ fn single_window_provider_failure_credits_no_read_of_the_failed_window() {
                 "{expression} page={page}"
             );
             provider.assert_closed();
-            drop(report);
-            account.snapshot().assert_memory_released();
         }
     }
 }
@@ -1333,7 +1289,6 @@ fn median_counts_overlap_once_per_window_and_opens_one_cursor_per_series() {
         );
         assert_eq!(stats.statistics.samples.total_queryable_samples, units);
         assert_eq!(stats.statistics.samples.samples_read, 12);
-        stats.assert_memory_released();
     }
 }
 
@@ -1398,13 +1353,11 @@ fn moving_literal_filters_keep_source_ticks_memberships_and_rate_info() {
             2
         );
         provider.assert_closed();
-        drop(report);
-        account.snapshot().assert_memory_released();
     }
 }
 
 #[test]
-fn parsed_range_folds_and_maps_account_memberships() {
+fn parsed_range_folds_and_maps_count_memberships() {
     let engine = Engine::default();
     let control = Control::default();
     let request = range(600_000, 1_200_000, 15_000);
@@ -1457,7 +1410,6 @@ fn parsed_range_folds_and_maps_account_memberships() {
             // At a 15s step, a point can be in 20 live rate windows.
             assert_eq!(p.counts.folds.load(Ordering::Relaxed), 24_600);
             assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), 20);
-            stats.assert_memory_released();
         }
         assert!(
             fetched.windows(2).all(|pair| pair[0] == pair[1]),
@@ -1500,8 +1452,6 @@ fn overlapping_increase_expires_each_reset_at_its_left_edge() {
         assert_eq!(stats.statistics.samples.total_queryable_samples, 9);
         assert_eq!(stats.statistics.samples.samples_read, 7);
         assert_eq!(stats.samples_fetched, 7);
-        drop(answer);
-        stats.assert_memory_released();
     }
 }
 
@@ -1521,8 +1471,6 @@ fn wider_steps_reduce_average_fold_work_on_the_same_source_span() {
     assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), 5);
     // The union of the 11 windows is (300s, 1200s] for each source.
     assert_eq!(stats.samples_fetched, 1800);
-    drop(answer);
-    stats.assert_memory_released();
 }
 
 #[test]
@@ -1546,7 +1494,6 @@ fn disjoint_instant_rate_releases_raw_history_during_acquisition() {
         assert_eq!(stats.statistics.samples.samples_read, 64);
         assert_eq!(stats.samples_fetched, 64);
         drop(answer);
-        stats.assert_memory_released();
 
         // Read the series' pinning cursor directly for the physical lifetime witness.
         let control = Control::default();
@@ -1591,8 +1538,6 @@ fn disjoint_instant_rate_releases_raw_history_during_acquisition() {
         }
         assert_eq!(source.counters.peak_pinned_pages.load(Ordering::Relaxed), 1);
         reader.close(&row).unwrap();
-        drop((reader, row));
-        account.snapshot().assert_memory_released();
     }
 }
 
@@ -1622,8 +1567,6 @@ fn disjoint_delta_and_regression_fetch_each_input_once() {
             );
             assert_eq!(stats.statistics.samples.total_queryable_samples, 64);
             assert_eq!(stats.samples_fetched, 64, "{expression}");
-            drop(answer);
-            stats.assert_memory_released();
         }
     }
 }
@@ -1650,8 +1593,6 @@ fn overlapping_regressions_use_the_request_clock_with_a_source_offset() {
         ]
     );
     assert_eq!(stats.statistics.samples.total_queryable_samples, 9);
-    drop(answer);
-    stats.assert_memory_released();
 }
 
 #[test]
@@ -1719,8 +1660,6 @@ fn windows_expire_counts_pairs_and_first_operands_across_gaps() {
             assert_eq!(stats.statistics.samples.total_queryable_samples, 14);
             assert_eq!(stats.statistics.samples.samples_read, 6);
             assert_eq!(stats.samples_fetched, 8);
-            drop(answer);
-            stats.assert_memory_released();
         }
     }
 
@@ -1749,8 +1688,6 @@ fn windows_expire_counts_pairs_and_first_operands_across_gaps() {
         assert_eq!(stats.statistics.samples.total_queryable_samples, 3 * units);
         assert_eq!(stats.statistics.samples.samples_read, 3 * 6);
         assert_eq!(stats.samples_fetched, 3 * 8);
-        drop(answer);
-        stats.assert_memory_released();
     }
 }
 
@@ -1788,8 +1725,7 @@ fn disjoint_numerical_windows_keep_live_nan_mixed_and_overflow_rules() {
             .unwrap();
         let mut provider = FixtureProvider::new(12, 1, 1);
         provider.series[0].source.sample = sample;
-        let (answer, stats, account) =
-            collect_with_account(&query, &provider, range(3000, 12000, 3000));
+        let (answer, stats) = collect(&query, &provider, range(3000, 12000, 3000));
         // (3, 7) have population variance 4. Only variance and deviation keep
         // the singleton float in the mixed window. The last mean avoids MAX + MAX.
         let mut points = floats(&answer.series[0]).into_iter();
@@ -1821,8 +1757,6 @@ fn disjoint_numerical_windows_keep_live_nan_mixed_and_overflow_rules() {
         );
         assert_eq!(stats.samples_fetched, 12);
         // The delivery snapshot still includes the mixed-window annotation.
-        drop((answer, query));
-        account.snapshot().assert_memory_released();
     }
 }
 
@@ -1851,8 +1785,6 @@ fn disjoint_float_average_reads_gap_points_without_folding_or_replaying_them() {
         assert_eq!(stats.statistics.samples.total_queryable_samples, 6);
         assert_eq!(stats.statistics.samples.samples_read, 6);
         assert_eq!(stats.samples_fetched, 8);
-        drop(answer);
-        stats.assert_memory_released();
     }
 }
 
@@ -2116,8 +2048,6 @@ fn moving_first_shares_a_selected_histogram_until_its_last_window_closes() {
         (44, 15)
     );
     provider.assert_closed();
-    drop(report);
-    account.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -2182,8 +2112,6 @@ fn moving_last_owns_the_selected_histogram_across_ticks() {
             (42, 15)
         );
         provider.assert_closed();
-        drop(report);
-        account.snapshot().assert_memory_released();
     }
 }
 
@@ -2247,8 +2175,6 @@ fn mixed_moving_float_reductions_credit_histogram_only_ticks() {
             (60, 36)
         );
         provider.assert_closed();
-        drop(report);
-        account.snapshot().assert_memory_released();
     }
 }
 
@@ -2304,7 +2230,6 @@ fn moving_counts_keep_cardinality_and_histogram_weight_across_windows() {
             (samples.total_queryable_samples, samples.samples_read),
             (75, 25)
         );
-        stats.assert_memory_released();
     }
 }
 
@@ -2359,6 +2284,5 @@ fn singletons_and_stale_points_have_separate_membership_and_read_counts() {
             if endpoints { 4 } else { 7 },
             "{function}"
         );
-        stats.assert_memory_released();
     }
 }

@@ -4,8 +4,6 @@ use super::super::{
     *,
 };
 use crate::{
-    base::accounting::AccountedBox,
-    base::shared::Strong,
     base::statistics::{OwnedSamples, ValueParts, weight},
     eval::series::{Row, SeriesReader, SeriesSource},
     functions::range::reduce::SelectedEndpoint,
@@ -13,10 +11,11 @@ use crate::{
     histogram::work::HistogramWork,
     model::result::{OwnedHistogram, OwnedValue},
 };
+use std::sync::Arc;
 
 pub(in super::super) enum MovingEndpoint {
-    First(Option<AccountedBox<First>>),
-    Last(Option<AccountedBox<Last>>),
+    First(Option<Box<First>>),
+    Last(Option<Box<Last>>),
 }
 
 impl MovingEndpoint {
@@ -128,23 +127,15 @@ trait Endpoint {
 #[derive(Clone)]
 enum FirstValue {
     Float(f64),
-    Histogram(Strong<Option<OwnedHistogram>>),
+    Histogram(Arc<Option<OwnedHistogram>>),
 }
 
 impl FirstValue {
     fn capture(sample: SampleRef<'_>, row: &Row) -> Result<Self, ExecutionError> {
         Ok(
-            match OwnedValue::copy_from_with(
-                sample.value,
-                row.account,
-                MemoryKind::Workspace,
-                HistogramWork::streaming(row),
-            )? {
+            match OwnedValue::copy_from_with(sample.value, HistogramWork::streaming(row))? {
                 OwnedValue::Float(value) => Self::Float(value),
-                OwnedValue::Histogram(value) => {
-                    let context = AllocationContext::new(row.account, MemoryKind::Workspace);
-                    Self::Histogram(Strong::new_in(Some(value), Some(&context)))
-                }
+                OwnedValue::Histogram(value) => Self::Histogram(Arc::new(Some(value))),
             },
         )
     }
@@ -153,14 +144,12 @@ impl FirstValue {
         let value = match self {
             Self::Float(value) => OwnedValue::Float(value),
             Self::Histogram(mut value) => {
-                if let Some(unique) = value.get_mut() {
+                if let Some(unique) = Arc::get_mut(&mut value) {
                     OwnedValue::Histogram(unique.take().expect("selected histogram"))
                 } else {
-                    let histogram = value.as_ref().expect("shared first histogram").as_ref();
+                    let histogram = (*value).as_ref().expect("shared first histogram").as_ref();
                     OwnedValue::copy_from_with(
                         SampleValueRef::FloatHistogram(histogram),
-                        row.account,
-                        MemoryKind::Workspace,
                         HistogramWork::streaming(row),
                     )?
                 }
@@ -185,7 +174,7 @@ pub(in super::super) struct First {
 impl Endpoint for First {
     fn new(capacity: usize, account: &QueryAccounting) -> Result<Self, ExecutionError> {
         Ok(Self {
-            slots: LiveSlots::new(capacity, FirstSlot::default, account)?,
+            slots: LiveSlots::new(capacity, FirstSlot::default)?,
             floats: OwnedSamples::new(account, 0),
             units: 0,
         })
@@ -253,9 +242,9 @@ pub(in super::super) struct Last {
 }
 
 impl Endpoint for Last {
-    fn new(capacity: usize, account: &QueryAccounting) -> Result<Self, ExecutionError> {
+    fn new(capacity: usize, _: &QueryAccounting) -> Result<Self, ExecutionError> {
         Ok(Self {
-            units: WindowUnits::new(capacity, account)?,
+            units: WindowUnits::new(capacity)?,
             last: SelectedEndpoint::default(),
         })
     }
@@ -287,8 +276,6 @@ impl Endpoint for Last {
         let value = if next_lower.is_some_and(|lower| time > lower) {
             let value = OwnedValue::copy_from_with(
                 self.last.value().expect("selected last value"),
-                row.account,
-                MemoryKind::Workspace,
                 HistogramWork::streaming(row),
             )?;
             Some(ValueParts::new(value, row.account))
@@ -300,7 +287,7 @@ impl Endpoint for Last {
 }
 
 fn receive<T: Endpoint>(
-    state: &mut Option<AccountedBox<T>>,
+    state: &mut Option<Box<T>>,
     capacity: usize,
     sample: SampleRef<'_>,
     skip: usize,
@@ -312,8 +299,7 @@ fn receive<T: Endpoint>(
         return Ok(());
     }
     if state.is_none() {
-        let context = AllocationContext::new(row.account, MemoryKind::Workspace);
-        *state = Some(AccountedBox::new(T::new(capacity, row.account)?, &context));
+        *state = Some(Box::new(T::new(capacity, row.account)?));
     }
     work.max_windows = work.max_windows.max(live as u64);
     work.folds = work.folds.saturating_add((live - skip) as u64);
@@ -365,8 +351,7 @@ fn computed_first_defers_both_lanes_without_wrapping_the_next_tick() {
             state
                 .slots
                 .credit(&mut state.units, 0..2, prior, &account, |s| &mut s.expiry);
-            let context = AllocationContext::new(&account, MemoryKind::Workspace);
-            let mut endpoint = MovingEndpoint::First(Some(AccountedBox::new(state, &context)));
+            let mut endpoint = MovingEndpoint::First(Some(Box::new(state)));
             endpoint
                 .receive_computed(&scan, 2_000, first, Some(companion), &row, &mut work)
                 .unwrap();
@@ -382,7 +367,6 @@ fn computed_first_defers_both_lanes_without_wrapping_the_next_tick() {
             assert_eq!(work.folds, 3);
         }
     }
-    account.snapshot().assert_memory_released();
 }
 
 fn next_lower(scan: &MovingScan, tick: i64) -> Option<i64> {
@@ -402,7 +386,7 @@ fn endpoint_output(value: Option<ValueParts>, units: u64) -> Output {
 }
 
 fn settle<T: Endpoint>(
-    state: &mut Option<AccountedBox<T>>,
+    state: &mut Option<Box<T>>,
     next_lower: Option<i64>,
     row: &Row,
 ) -> Result<(Output, u64), ExecutionError> {
@@ -417,7 +401,7 @@ fn settle<T: Endpoint>(
 }
 
 fn advance<S: SeriesSource, T: Endpoint>(
-    state: &mut Option<AccountedBox<T>>,
+    state: &mut Option<Box<T>>,
     scan: &MovingScan,
     reader: &mut SeriesReader<S>,
     tick: i64,

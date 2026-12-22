@@ -8,7 +8,7 @@ use super::{
     token::{TokenKind, TokenKind::*},
     work::Work,
 };
-use crate::{base::accounting::AccountedVec, storage::Interrupted};
+use crate::storage::Interrupted;
 use std::fmt;
 
 #[derive(Clone, Copy)]
@@ -42,7 +42,7 @@ enum Frame {
 }
 
 fn error(
-    errors: &mut AccountedVec<ParseError>,
+    errors: &mut Vec<ParseError>,
     span: Span,
     message: impl AsRef<[u8]>,
     work: Work<'_>,
@@ -54,7 +54,7 @@ fn error(
     Ok(())
 }
 fn error_fmt(
-    errors: &mut AccountedVec<ParseError>,
+    errors: &mut Vec<ParseError>,
     span: Span,
     message: fmt::Arguments<'_>,
     work: Work<'_>,
@@ -69,14 +69,13 @@ pub(super) fn validate_in(
     input: &[u8],
     arena: &mut Arena,
     root: NodeId,
-    errors: &mut AccountedVec<ParseError>,
+    errors: &mut Vec<ParseError>,
     work: Work<'_>,
 ) -> Result<(), Interrupted> {
     if !errors.is_empty() {
         return Ok(());
     }
-    let mut frames = work.buffer();
-    frames.push(Frame::Enter(root));
+    let mut frames = vec![Frame::Enter(root)];
     while let Some(frame) = frames.pop() {
         work.step(1)?;
         match frame {
@@ -357,7 +356,7 @@ fn binary(
     input: &[u8],
     arena: &mut Arena,
     id: NodeId,
-    errors: &mut AccountedVec<ParseError>,
+    errors: &mut Vec<ParseError>,
     work: Work<'_>,
 ) -> Result<(), Interrupted> {
     let Expr::Binary {

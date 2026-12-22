@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pointwise functions over a borrowed PromQL sample.
 use crate::{
-    base::accounting::{MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     functions::float::FloatFunction,
     histogram::stats::Projection,
     histogram::work::HistogramWork,
@@ -72,12 +72,8 @@ impl PointwiseFunction {
             SampleValueRef::IntegerHistogram(_)
                 if matches!(self, Self::HistogramStdVar | Self::HistogramStdDev) =>
             {
-                let OwnedValue::Histogram(value) = OwnedValue::from_sample_checked(
-                    sample.value,
-                    control,
-                    account,
-                    MemoryKind::Workspace,
-                )?
+                let OwnedValue::Histogram(value) =
+                    OwnedValue::from_sample_checked(sample.value, control, account)?
                 else {
                     unreachable!("integer histogram conversion");
                 };
@@ -202,7 +198,6 @@ mod tests {
                 .unwrap();
             assert_eq!(result.map(f64::to_bits), Some(value.to_bits()));
         }
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -244,8 +239,6 @@ mod tests {
         }
         let observed = account.snapshot();
         assert_eq!(observed.work, 0);
-        assert_eq!(observed.memory[MemoryKind::Workspace as usize].peak, 0);
-        observed.assert_memory_released();
     }
 
     #[test]
@@ -276,12 +269,6 @@ mod tests {
                 let result = function.apply(sample(value), &account, &control).unwrap();
                 assert_eq!(result.map(f64::to_bits), Some(expected.to_bits()));
             }
-            let observed = account.snapshot();
-            assert_eq!(
-                observed.memory[MemoryKind::Workspace as usize].peak > 0,
-                matches!(value, SampleValueRef::IntegerHistogram(_))
-            );
-            observed.assert_memory_released();
         }
     }
 
@@ -315,7 +302,6 @@ mod tests {
                 if &**message == b"index 2 out of bounds for custom bounds of length 1")
             );
         }
-        account.snapshot().assert_memory_released();
 
         let integer = IntegerHistogram {
             count: 128,
@@ -335,6 +321,5 @@ mod tests {
             result,
             Err(EvaluationError::Interrupted(Interrupted::Cancelled))
         );
-        account.snapshot().assert_memory_released();
     }
 }

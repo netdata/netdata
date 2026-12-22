@@ -163,7 +163,6 @@ def layouts(crate):
     constants = {
         name: "types::" + name for name in re.findall(r"pub const (\w+): u32", rust)
     }
-    constants["MEMORY_KINDS"] = "netdata_promql_engine::abi_layout::MEMORY_KINDS"
     if not all("#define NETDATA_PROMQL_" + name + " " in header for name in constants):
         raise ValueError("missing shared C constant")
     return shapes, callbacks, constants, header
@@ -259,12 +258,6 @@ def native_records(name, output):
     tail = [
         {"completed_count_windows": "pass", "cases": 6},
         {"basic_statistics": "pass", "cases": 21, "page_sizes": 3},
-        {
-            "foreign_accounting": "pass",
-            "callback_phases": 9,
-            "overlap_bytes": 7340032,
-            "retained_bytes": 4096,
-        },
         {"foreign_early_abort": "pass", "cases": 11},
         {"histogram_buckets": "pass", "cases": 7},
         {"index_sort": "pass", "cases": 6},
@@ -306,7 +299,6 @@ def native_records(name, output):
             "page_sizes": 3,
         },
         {"average_read_reuse": "pass", "cases": 15, "page_sizes": 3},
-        {"foreign_allocation_lifetime": "pass", "bytes": 16384, "abort_cases": 3},
         {"native_embedding": "pass"},
     ]
     at = tail.index({"instant_numeric_folds": "pass", "cases": 6, "page_sizes": 3})
@@ -321,17 +313,11 @@ def native_records(name, output):
     for row in empty:
         scenario = row["scenario"]
         status = (0, 0, 6, 6, 7, 3, 3)[scenario]
-        memory = row.get("memory", [])
         statistics = row.get("statistics", [])
         if (
-            set(row) != {"empty_group_owner", "shape", "page", "scenario", "status", "work", "memory", "statistics"}
+            set(row) != {"empty_group_owner", "shape", "page", "scenario", "status", "work", "statistics"}
             or row["empty_group_owner"] != "pass"
             or row["status"] != status
-            or len(memory) != 8
-            or any(
-                len(m) != 4 or any(type(n) is not int or n < 0 for n in m) or m[0] > m[1] or m[2] - m[3] != m[0]
-                for m in memory
-            )
             or len(statistics) != 3
             or statistics[:2] != [0, 0]
             or (scenario in (0, 1, 3) and statistics[2] <= 0)

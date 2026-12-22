@@ -466,17 +466,6 @@ ALWAYS_INLINE void *dbengine_extent_alloc(size_t size) {
     return pgd_data_alloc(size, 0, false);
 }
 
-size_t dbengine_extent_memory_footprint(size_t size) {
-    return pgd_data_footprint(size, 0);
-}
-
-size_t pgd_disk_memory_footprint(uint8_t type, uint32_t size) {
-    if(type > RRDENG_PAGE_TYPE_MAX || size < rrdeng_page_header_size(type))
-        return 0;
-    size_t partition = gettid_cached() % pgd_alloc_globals.partitions;
-    return pgd_alloc_globals.sizeof_pgd + pgd_data_footprint(size - rrdeng_page_header_size(type), partition);
-}
-
 ALWAYS_INLINE void dbengine_extent_free(void *extent, size_t size) {
     pgd_data_free(extent, size, 0);
 }

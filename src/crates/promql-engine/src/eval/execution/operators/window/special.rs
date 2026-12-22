@@ -191,7 +191,7 @@ impl Overlap {
         self.native.receive(sample);
         let capacity = scan.live_capacity(tick);
         if self.slots.is_none() {
-            self.slots = Some(LiveSlots::new(capacity, || None, row.account)?);
+            self.slots = Some(LiveSlots::new(capacity, || None)?);
         }
         let live = scan.live_memberships(sample.time_ms, lower, capacity);
         let slots = self.slots.as_mut().expect("special clock slots");

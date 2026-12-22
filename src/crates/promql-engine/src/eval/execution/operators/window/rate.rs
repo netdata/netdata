@@ -2,7 +2,6 @@
 use super::super::window::LiveSlots;
 use super::super::*;
 use crate::{
-    base::accounting::AccountedBox,
     base::statistics::{add_units, weight},
     eval::series::{Row, SeriesReader, SeriesSource},
     functions::range::float::{
@@ -16,8 +15,8 @@ use crate::{
 };
 
 pub(in super::super) enum MovingRate {
-    Plain(Option<AccountedBox<RateSlots<0>>>),
-    Started(Option<AccountedBox<RateSlots<1>>>),
+    Plain(Option<Box<RateSlots<0>>>),
+    Started(Option<Box<RateSlots<1>>>),
 }
 
 impl MovingRate {
@@ -160,8 +159,8 @@ pub(in super::super) struct RateSlots<const STARTS: usize> {
     float_count: u64,
     last: FloatPoint,
     overlap_at: i64,
-    native: Option<AccountedBox<NativeWindows>>,
-    resets: AccountedVec<(i64, f64)>,
+    native: Option<Box<NativeWindows>>,
+    resets: Vec<(i64, f64)>,
     reset_head: usize,
 }
 
@@ -176,16 +175,16 @@ fn allocation_error() -> ExecutionError {
 }
 
 impl<const STARTS: usize> RateSlots<STARTS> {
-    fn new(capacity: usize, account: &QueryAccounting) -> Result<Self, ExecutionError> {
+    fn new(capacity: usize) -> Result<Self, ExecutionError> {
         Ok(Self {
-            slots: LiveSlots::new(capacity, RateSlot::default, account)?,
+            slots: LiveSlots::new(capacity, RateSlot::default)?,
             units: 0,
             float_count: 0,
             last: FloatPoint::default(),
             // No open left edge can admit this time.
             overlap_at: i64::MIN,
             native: None,
-            resets: AccountedVec::new(account, MemoryKind::Workspace),
+            resets: Vec::new(),
             reset_head: 0,
         })
     }
@@ -212,13 +211,10 @@ impl<const STARTS: usize> RateSlots<STARTS> {
                 self.native = None;
             } else {
                 if self.native.is_none() {
-                    self.native = Some(AccountedBox::new(
-                        NativeWindows {
-                            windows: LiveSlots::new(capacity, NativeRateWindow::default, account)?,
-                            history: NativeRateEvents::new(account),
-                        },
-                        &AllocationContext::new(account, MemoryKind::Workspace),
-                    ));
+                    self.native = Some(Box::new(NativeWindows {
+                        windows: LiveSlots::new(capacity, NativeRateWindow::default)?,
+                        history: NativeRateEvents::new(),
+                    }));
                 }
                 let native = self.native.as_mut().expect("native rate windows");
                 let histogram = HistogramPoint::shared(
@@ -245,9 +241,8 @@ impl<const STARTS: usize> RateSlots<STARTS> {
                     self.overlap_at = previous.time;
                 }
                 if previous.resets_at(current) {
-                    self.resets
-                        .try_push((previous.time, previous.value))
-                        .map_err(|_| allocation_error())?;
+                    self.resets.try_reserve(1).map_err(|_| allocation_error())?;
+                    self.resets.push((previous.time, previous.value));
                     work.max_resets = work
                         .max_resets
                         .max((self.resets.len() - self.reset_head) as u64);
@@ -348,13 +343,13 @@ impl<const STARTS: usize> RateSlots<STARTS> {
         ))
     }
 
-    fn expire_resets(&mut self, lower: i64, account: &QueryAccounting) {
+    fn expire_resets(&mut self, lower: i64) {
         self.reset_head += self.resets[self.reset_head..].partition_point(|reset| reset.0 <= lower);
         if self.reset_head == 0 {
             return;
         }
         if self.reset_head == self.resets.len() {
-            self.resets = AccountedVec::new(account, MemoryKind::Workspace);
+            self.resets = Vec::new();
         } else if self.reset_head < self.resets.len() - self.reset_head {
             return;
         } else {
@@ -373,7 +368,7 @@ fn rate_kind(operator: WindowOperator) -> RateKind {
 
 #[allow(clippy::too_many_arguments)]
 fn receive<const STARTS: usize>(
-    state: &mut Option<AccountedBox<RateSlots<STARTS>>>,
+    state: &mut Option<Box<RateSlots<STARTS>>>,
     scan: &MovingScan,
     tick: i64,
     capacity: usize,
@@ -389,10 +384,7 @@ fn receive<const STARTS: usize>(
 ) -> Result<(), ExecutionError> {
     debug_assert!(skip < live && !sample.value.is_stale());
     if state.is_none() {
-        *state = Some(AccountedBox::new(
-            RateSlots::new(capacity, row.account)?,
-            &AllocationContext::new(row.account, MemoryKind::Workspace),
-        ));
+        *state = Some(Box::new(RateSlots::new(capacity)?));
     }
     state.as_mut().expect("rated window slots").receive(
         sample,
@@ -411,7 +403,7 @@ fn receive<const STARTS: usize>(
 }
 
 fn advance<S: SeriesSource, const STARTS: usize>(
-    state: &mut Option<AccountedBox<RateSlots<STARTS>>>,
+    state: &mut Option<Box<RateSlots<STARTS>>>,
     scan: &MovingScan,
     operator: WindowOperator,
     reader: &mut SeriesReader<S>,
@@ -440,7 +432,7 @@ fn advance<S: SeriesSource, const STARTS: usize>(
 }
 
 fn settle<const STARTS: usize>(
-    state: &mut Option<AccountedBox<RateSlots<STARTS>>>,
+    state: &mut Option<Box<RateSlots<STARTS>>>,
     scan: &MovingScan,
     kind: RateKind,
     tick: i64,
@@ -466,10 +458,9 @@ fn settle<const STARTS: usize>(
             RateOutput::from_float(result, units != 0)
         };
         if tick != scan.ticks.end_ms {
-            native.history.expire(
-                tick + scan.schedule.step_ms - scan.schedule.width,
-                row.account,
-            );
+            native
+                .history
+                .expire(tick + scan.schedule.step_ms - scan.schedule.width);
         }
         output
     } else {
@@ -478,10 +469,7 @@ fn settle<const STARTS: usize>(
     if tick == scan.ticks.end_ms {
         *state = None;
     } else {
-        slots.expire_resets(
-            tick + scan.schedule.step_ms - scan.schedule.width,
-            row.account,
-        );
+        slots.expire_resets(tick + scan.schedule.step_ms - scan.schedule.width);
     }
     output.account_value(row.account);
     Ok((output.into(), units, None))
@@ -498,13 +486,9 @@ mod tests {
     use super::*;
     use crate::base::accounting::EngineAccounting;
 
-    fn monotone_workspace<const STARTS: usize>(capacity: usize, expected: u64) {
+    fn monotone_workspace<const STARTS: usize>(capacity: usize, _expected: u64) {
         let account = EngineAccounting::default().query();
-        let context = AllocationContext::new(&account, MemoryKind::Workspace);
-        let mut state = AccountedBox::new(
-            RateSlots::<STARTS>::new(capacity, &account).unwrap(),
-            &context,
-        );
+        let mut state = Box::new(RateSlots::<STARTS>::new(capacity).unwrap());
         let control = Control::default();
         let row = Row::new(&control, &account);
         let step_ms = 300_000 / capacity as i64;
@@ -547,16 +531,11 @@ mod tests {
         }
         assert_eq!(state.resets.capacity(), 0);
         assert_eq!(work.max_windows, capacity as u64);
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].peak,
-            expected
-        );
         drop(state);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn monotone_five_minute_rate_workspace_binds_both_steps_and_start_modes() {
+    fn monotone_rate_windows_need_no_reset_slots() {
         // The 192-byte owner is shared by the 32-byte or 40-byte window slots.
         monotone_workspace::<0>(20, 192 + 20 * 32);
         monotone_workspace::<0>(5, 192 + 5 * 32);
@@ -566,8 +545,7 @@ mod tests {
 
     #[test]
     fn moving_rate_rejects_an_unrepresentable_slot_allocation() {
-        let account = EngineAccounting::default().query();
-        let Err(error) = RateSlots::<0>::new(usize::MAX, &account) else {
+        let Err(error) = RateSlots::<0>::new(usize::MAX) else {
             panic!("unrepresentable window allocation succeeded");
         };
         assert!(matches!(
@@ -576,6 +554,5 @@ mod tests {
                 "cannot allocate moving window workspace"
             )))
         ));
-        account.snapshot().assert_memory_released();
     }
 }

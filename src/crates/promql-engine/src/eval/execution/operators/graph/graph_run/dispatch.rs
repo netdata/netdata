@@ -179,7 +179,6 @@ where
                 self.nodes[self.root].ast,
                 index,
                 self.run.control,
-                self.run.account,
             )?;
         }
         self.complete = Some(time);
@@ -199,13 +198,12 @@ where
             finish(runs)
         }
         let external_id = runs.len();
-        let mut stack = external.as_mut().map_or_else(
-            || AccountedVec::new(ctx.account, MemoryKind::Workspace),
-            |owner| std::mem::take(&mut owner.evaluation_stack),
-        );
-        let mut starting = AccountedVec::new(ctx.account, MemoryKind::Workspace);
-        let mut bindings = AccountedVec::new(ctx.account, MemoryKind::Workspace);
-        let mut rows = AccountedVec::new(ctx.account, MemoryKind::Workspace);
+        let mut stack = external.as_mut().map_or_else(Vec::new, |owner| {
+            std::mem::take(&mut owner.evaluation_stack)
+        });
+        let mut starting = Vec::new();
+        let mut bindings = Vec::new();
+        let mut rows = Vec::new();
         debug_assert!(stack.is_empty());
         let mut next = TickFrame {
             chain: root,
@@ -247,12 +245,11 @@ where
                         }
                         let input = initial[chain].take().ok_or(ExecutionError::Internal)?;
                         stack.push(frame(TickAction::CheckOpen(input.graph.subtree_start)));
-                        let args = input.graph.arguments.as_ref().map(|spec| {
-                            AccountedBox::new(
-                                Arguments::new(spec, ctx.account),
-                                &AllocationContext::new(ctx.account, MemoryKind::Workspace),
-                            )
-                        });
+                        let args = input
+                            .graph
+                            .arguments
+                            .as_ref()
+                            .map(|spec| Box::new(Arguments::new(spec)));
                         let has_row = input.graph.root_plan.first <= input.graph.root_plan.last
                             && args
                                 .as_ref()
@@ -288,7 +285,6 @@ where
                                                 time,
                                                 returned.take().expect("scalar result"),
                                                 plan.dynamic_smoothing(),
-                                                ctx.account,
                                             )?;
                                             if plan.matrix_call == MatrixCall::RejectedModifier {
                                                 let (child, operands) = child_run(runs, id);
@@ -505,7 +501,7 @@ where
         chain: usize,
         at: i64,
         action: TickAction,
-        stack: &mut AccountedVec<TickFrame>,
+        stack: &mut Vec<TickFrame>,
         returned: &mut Option<Result<Produced, ExecutionError>>,
         row: &mut Row,
     ) -> Result<Option<TickFrame>, ExecutionError> {
@@ -514,19 +510,18 @@ where
             time: at,
             action,
         };
-        let visit_child =
-            |stack: &mut AccountedVec<TickFrame>, child: usize, child_root: usize, at: i64| {
-                stack.push(TickFrame {
-                    chain: child,
-                    time: at,
-                    action: TickAction::Complete,
-                });
-                TickFrame {
-                    chain: child,
-                    time: at,
-                    action: TickAction::Visit(EvaluationFrame::new(child_root, at)),
-                }
-            };
+        let visit_child = |stack: &mut Vec<TickFrame>, child: usize, child_root: usize, at: i64| {
+            stack.push(TickFrame {
+                chain: child,
+                time: at,
+                action: TickAction::Complete,
+            });
+            TickFrame {
+                chain: child,
+                time: at,
+                action: TickAction::Visit(EvaluationFrame::new(child_root, at)),
+            }
+        };
         match action {
             TickAction::BlockedArguments {
                 mut index,
@@ -540,7 +535,7 @@ where
                         child.record_failure(descendants, time, error);
                         args.limit_failure(index - 1);
                     }
-                    args.receive(index - 1, time, result, false, owner.run.account)?;
+                    args.receive(index - 1, time, result, false)?;
                 }
                 // The failed scalar prevents body activation. Earlier arguments
                 // still advance on the request clock and can supply the first error.
@@ -581,7 +576,6 @@ where
                         source.time,
                         returned.take().expect("sourced scalar"),
                         defer,
-                        owner.run.account,
                     )?;
                     Some((source.cursor, value))
                 } else {

@@ -33,7 +33,6 @@ typedef struct promql_physical {
     size_t references;
     PROMQL_LABEL_SET *chart_labels, *host_labels;
     STRING *dimension_id, *dimension_name;
-    netdata_promql_allocation_handle_t *dimension_view;
     bool incremental, basis_selected, anchored;
     METRIC *metrics[RRD_STORAGE_TIERS];
     RRDENG_READ_TIER_SPAN spans[RRDENG_READ_MAX_SPANS];
@@ -93,15 +92,13 @@ typedef struct {
 
 int promql_label_compare(netdata_promql_bytes_t a, netdata_promql_bytes_t b);
 void promql_labels_sort(netdata_promql_label_t *labels, size_t count);
-PROMQL_HOST *promql_host_acquire(PROMQL_PROVIDER_QUERY *query, RRDHOST *host,
-                                 const netdata_promql_accounting_context_t *account, bool *busy, bool *unavailable);
+PROMQL_HOST *promql_host_acquire(PROMQL_PROVIDER_QUERY *query, RRDHOST *host, bool *busy);
 void promql_host_release(PROMQL_PROVIDER_QUERY *query, PROMQL_HOST *host);
 void promql_physical_release(PROMQL_PHYSICAL *physical);
 uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *frame,
                               netdata_promql_series_open_t *out, netdata_promql_bytes_t *error);
 void promql_selection_destroy(PROMQL_SELECTION *selection);
-bool promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_matchers_t matchers,
-                                 const netdata_promql_accounting_context_t *account);
+bool promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_matchers_t matchers);
 uint32_t promql_provider_error(PROMQL_PROVIDER_CONTEXT *context, const char *message,
                                netdata_promql_bytes_t *error);
 uint32_t promql_storage_error(PROMQL_PROVIDER_CONTEXT *context, const PROMQL_READ_FRAME *frame,

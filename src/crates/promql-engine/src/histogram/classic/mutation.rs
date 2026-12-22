@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Repeated backing mutations derive from pinned promql/quantile.go; see NOTICE.
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     histogram::classic::replay::{Bound, ResultParts},
     histogram::classic::{
         BucketQuantileResult, CountCorrection, NAN, bound_order, coalesced_count, count_correction,
@@ -11,13 +11,13 @@ use crate::{
 };
 
 pub(crate) struct Producers {
-    values: AccountedVec<f64>,
+    values: Vec<f64>,
     samples: crate::base::statistics::OwnedSamples,
 }
 impl Producers {
     pub(crate) fn new(account: &QueryAccounting) -> Self {
         Self {
-            values: AccountedVec::new(account, MemoryKind::Workspace),
+            values: Vec::new(),
             samples: crate::base::statistics::OwnedSamples::new(account, 0),
         }
     }
@@ -244,7 +244,7 @@ impl Mutation {
 #[cfg(feature = "fixtures")]
 pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
     use crate::{
-        base::accounting::{EngineAccounting, MemoryKind},
+        base::accounting::EngineAccounting,
         histogram::classic::replay::{self, Replay},
         storage::Control,
     };
@@ -257,7 +257,7 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
     let engine = EngineAccounting::default();
     let account = engine.query();
     let control = Control::default();
-    let mut bounds = AccountedVec::new(&account, MemoryKind::Workspace);
+    let mut bounds = Vec::new();
     for (ordinal, bucket) in inputs.iter().enumerate() {
         bounds.push(Bound {
             upper_bound: number(&bucket["upper_bound"]),
@@ -356,19 +356,15 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
     let observations = account.snapshot();
     let producer_count = producers.len();
     drop((bounds, producers));
-    assert_eq!(
-        account.snapshot().memory[MemoryKind::Workspace as usize].current,
-        0
-    );
     json!({"steps": steps, "reads": reads, "producers": producer_count,
-        "work": observations.work, "workspace_peak": observations.memory[MemoryKind::Workspace as usize].peak})
+        "work": observations.work})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        base::accounting::{EngineAccounting, MemoryKind},
+        base::accounting::EngineAccounting,
         histogram::classic::replay::{self, Replay},
     };
 
@@ -502,9 +498,6 @@ mod tests {
         );
         assert_eq!(bounds.map(|b| b.ordinal), [3, 4, 2]);
         assert_eq!(&*producers, &[2.0, 4.0]);
-        drop(producers);
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -531,17 +524,10 @@ mod tests {
         assert_eq!(bounds.map(|b| b.ordinal), [0, 1, 0]);
         assert_eq!(result.value.to_bits(), NAN.to_bits());
         assert!(producers.is_empty());
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].peak,
-            0
-        );
-        drop(producers);
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn invalid_quantile_leaves_backing_and_accounting_untouched() {
+    fn invalid_quantile_leaves_the_buckets_untouched() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let mut producers = Producers::new(&account);
@@ -559,12 +545,5 @@ mod tests {
         assert_eq!(result.value.to_bits(), f64::NEG_INFINITY.to_bits());
         assert_eq!(bounds.map(|b| b.ordinal), [0, 1]);
         assert!(producers.is_empty());
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].peak,
-            0
-        );
-        drop(producers);
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 }

@@ -33,7 +33,7 @@ pub fn unquote(input: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, SyntaxError> 
         .expect("inert literal decoding")
         .map(|value| match value {
             Bytes::Borrowed(bytes) => std::borrow::Cow::Borrowed(bytes),
-            Bytes::Owned(bytes) => std::borrow::Cow::Owned(bytes.into_unobserved()),
+            Bytes::Owned(bytes) => std::borrow::Cow::Owned(bytes),
         })
 }
 
@@ -64,7 +64,7 @@ pub(super) fn unquote_in<'a>(
         return Ok(Ok(Bytes::Borrowed(body)));
     }
     let mut rest = body;
-    let mut out = work.buffer();
+    let mut out = Vec::new();
     while let Some(&first) = rest.first() {
         work.step(1)?;
         if first == delimiter {

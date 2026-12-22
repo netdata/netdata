@@ -369,7 +369,7 @@ mod tests {
     }
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::{EngineAccounting, MemoryKind},
+        base::accounting::EngineAccounting,
         testing::test_storage::{GeneratedSeries, counter},
     };
     use crate::{storage::Series, testing::live_window};
@@ -478,15 +478,6 @@ mod tests {
             assert_eq!(result.value, RateValue::Float(1.0));
             // The kernel asks for one reset pass after the forward read.
             assert_eq!(passes, 2);
-            let observations = account.snapshot();
-            assert_eq!(
-                observations.memory[MemoryKind::ProviderHeld as usize].current,
-                0
-            );
-            assert_eq!(
-                observations.memory[MemoryKind::BorrowedView as usize].current,
-                0
-            );
             assert_eq!(
                 source.counters.opened.load(Ordering::Relaxed),
                 source.counters.closed.load(Ordering::Relaxed)
@@ -570,9 +561,7 @@ mod tests {
                 &Control::default(),
                 &account
             ),
-            Err(StorageError::Provider(
-                b"injected page failure".to_vec().into()
-            ))
+            Err(StorageError::Provider(b"injected page failure".to_vec()))
         );
         assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
         let control = Control::default();
@@ -585,6 +574,5 @@ mod tests {
             source.counters.opened.load(Ordering::Relaxed),
             source.counters.closed.load(Ordering::Relaxed)
         );
-        account.snapshot().assert_memory_released();
     }
 }

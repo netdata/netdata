@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Shared native arithmetic derives from pinned PromQL vector and range SUM/AVG; see NOTICE.
 use crate::{
-    base::accounting::{MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     histogram::work::{HistogramEvaluationError, HistogramWork},
     histogram::{COUNTER_RESET, FloatHistogramRef, NOT_RESET},
     model::result::{OwnedHistogram, OwnedValue},
@@ -102,12 +102,8 @@ impl NativeAccumulator {
             if let Some(compensation) = &mut self.compensation {
                 compensation.mul_with_work(q, work)?;
             }
-            let OwnedValue::Histogram(mut to_add) = OwnedValue::copy_from_with(
-                SampleValueRef::FloatHistogram(value),
-                work.account(),
-                MemoryKind::Workspace,
-                work,
-            )?
+            let OwnedValue::Histogram(mut to_add) =
+                OwnedValue::copy_from_with(SampleValueRef::FloatHistogram(value), work)?
             else {
                 unreachable!()
             };
@@ -183,21 +179,16 @@ mod tests {
         let histogram = FloatHistogram {
             count: 16_384.0,
             sum: 16_384.0,
-            positive_spans: Some(
-                vec![Span {
-                    offset: 0,
-                    length: 16_384,
-                }]
-                .into(),
-            ),
-            positive_buckets: Some(vec![1.0; 16_384].into()),
+            positive_spans: Some(vec![Span {
+                offset: 0,
+                length: 16_384,
+            }]),
+            positive_buckets: Some(vec![1.0; 16_384]),
             ..FloatHistogram::default()
         };
-        let OwnedValue::Histogram(sum) = OwnedValue::copy_from(
-            SampleValueRef::FloatHistogram(histogram.as_ref()),
-            &account,
-            MemoryKind::Workspace,
-        ) else {
+        let OwnedValue::Histogram(sum) =
+            OwnedValue::copy_from(SampleValueRef::FloatHistogram(histogram.as_ref()), &account)
+        else {
             unreachable!()
         };
         let mut accumulator = NativeAccumulator::new(false, sum);
@@ -209,9 +200,7 @@ mod tests {
             }
         });
         drop(accumulator);
-        account.snapshot().assert_memory_released();
         drop(account);
-        engine.snapshot().assert_memory_released();
         assert_eq!(result, Err(Interrupted::Cancelled));
     }
 
@@ -230,21 +219,16 @@ mod tests {
             let histogram = FloatHistogram {
                 count: 16_384.0,
                 sum: 16_384.0,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 0,
-                        length: 16_384,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![1.0; 16_384].into()),
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: 16_384,
+                }]),
+                positive_buckets: Some(vec![1.0; 16_384]),
                 ..FloatHistogram::default()
             };
-            let OwnedValue::Histogram(sum) = OwnedValue::copy_from(
-                SampleValueRef::FloatHistogram(histogram.as_ref()),
-                &account,
-                MemoryKind::Workspace,
-            ) else {
+            let OwnedValue::Histogram(sum) =
+                OwnedValue::copy_from(SampleValueRef::FloatHistogram(histogram.as_ref()), &account)
+            else {
                 unreachable!()
             };
             let mut accumulator = NativeAccumulator::new(
@@ -292,9 +276,6 @@ mod tests {
                 ),
                 "{operation}"
             );
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 }

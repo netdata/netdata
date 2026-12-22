@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Borrowed provisional output and an independently owned convenience collector.
 use crate::{
-    base::accounting::{
-        AccountedBox, AccountedVec, AllocationContext, MemoryKind, QueryAccounting,
-        QueryObservations,
-    },
+    base::accounting::{QueryAccounting, QueryObservations},
     base::statistics::OwnedSamples,
     frontend::ast::ValueType,
     histogram::FloatHistogram,
@@ -16,8 +13,8 @@ use crate::{
 
 #[derive(Debug)]
 pub struct OwnedLabel {
-    pub name: AccountedVec<u8>,
-    pub value: AccountedVec<u8>,
+    pub name: Vec<u8>,
+    pub value: Vec<u8>,
 }
 
 pub(crate) trait LabelSet {
@@ -84,9 +81,9 @@ pub(crate) fn label_position(
 /// for one: `accept_labels` (`storage/observed.rs`) drops such a label from every series, and `set` deletes the label
 /// that it would leave without a value. Only `signature` in `functions/info` pushes one, into a key.
 #[derive(Debug)]
-pub struct OwnedLabels(pub AccountedVec<OwnedLabel>);
+pub struct OwnedLabels(pub Vec<OwnedLabel>);
 pub(crate) fn append_bytes_checked(
-    target: &mut AccountedVec<u8>,
+    target: &mut Vec<u8>,
     bytes: &[u8],
     account: &QueryAccounting,
     control: &Control,
@@ -94,7 +91,7 @@ pub(crate) fn append_bytes_checked(
     append_bytes_with(target, bytes, HistogramWork::new(control, account))
 }
 fn append_bytes_with(
-    target: &mut AccountedVec<u8>,
+    target: &mut Vec<u8>,
     bytes: &[u8],
     work: HistogramWork<'_>,
 ) -> Result<(), Interrupted> {
@@ -106,59 +103,39 @@ fn append_bytes_with(
 }
 fn copy_label_with(
     label: LabelRef<'_>,
-    account: &QueryAccounting,
-    kind: MemoryKind,
     work: HistogramWork<'_>,
 ) -> Result<OwnedLabel, Interrupted> {
     debug_assert!(!label.value.is_empty(), "a label without a value");
-    let context = AllocationContext::new(account, kind);
-    let mut name = AccountedVec::with_capacity_in(label.name.len(), Some(&context));
-    let mut value = AccountedVec::with_capacity_in(label.value.len(), Some(&context));
+    let mut name = Vec::with_capacity(label.name.len());
+    let mut value = Vec::with_capacity(label.value.len());
     append_bytes_with(&mut name, label.name, work)?;
     append_bytes_with(&mut value, label.value, work)?;
     Ok(OwnedLabel { name, value })
 }
 impl OwnedLabels {
-    pub fn new(account: &QueryAccounting, kind: MemoryKind) -> Self {
-        Self(AccountedVec::new(account, kind))
+    pub fn new() -> Self {
+        Self(Vec::new())
     }
     #[cfg(test)]
-    pub fn copy_from(labels: LabelsRef<'_>, account: &QueryAccounting, kind: MemoryKind) -> Self {
-        Self::copy_labels_with(
-            labels.iter().copied(),
-            account,
-            kind,
-            HistogramWork::default(),
-        )
-        .expect("inert label copy")
+    pub fn copy_from(labels: LabelsRef<'_>) -> Self {
+        Self::copy_labels_with(labels.iter().copied(), HistogramWork::default())
+            .expect("inert label copy")
     }
     pub(crate) fn copy_from_checked(
         labels: LabelsRef<'_>,
         account: &QueryAccounting,
-        kind: MemoryKind,
         control: &crate::storage::Control,
     ) -> Result<Self, Interrupted> {
-        Self::copy_labels_with(
-            labels.iter().copied(),
-            account,
-            kind,
-            HistogramWork::new(control, account),
-        )
+        Self::copy_labels_with(labels.iter().copied(), HistogramWork::new(control, account))
     }
     fn copy_labels_with<'a>(
         labels: impl ExactSizeIterator<Item = LabelRef<'a>>,
-        account: &QueryAccounting,
-        kind: MemoryKind,
         work: HistogramWork<'_>,
     ) -> Result<Self, Interrupted> {
-        let capacity_hint = labels.len();
-        let mut result = Self::new(account, kind);
+        let mut result = Self::new();
         for label in labels {
             work.step(1)?;
-            result.0.push_with_capacity_hint(
-                copy_label_with(label, account, kind, work)?,
-                capacity_hint,
-            );
+            result.0.push(copy_label_with(label, work)?);
         }
         work.step(1)?;
         Ok(result)
@@ -166,61 +143,34 @@ impl OwnedLabels {
     pub(crate) fn copy_filtered_checked(
         &self,
         account: &QueryAccounting,
-        kind: MemoryKind,
         control: &Control,
         mut keep: impl FnMut(&OwnedLabel) -> Result<bool, Interrupted>,
     ) -> Result<Self, Interrupted> {
         let work = HistogramWork::new(control, account);
-        let capacity_hint = self.0.len();
-        let mut result = Self::new(account, kind);
+        let mut result = Self::new();
         for label in &*self.0 {
             work.step(1)?;
             if keep(label)? {
-                result.0.push_with_capacity_hint(
-                    copy_label_with(
-                        LabelRef {
-                            name: &label.name,
-                            value: &label.value,
-                        },
-                        account,
-                        kind,
-                        work,
-                    )?,
-                    capacity_hint,
-                );
+                result.0.push(copy_label_with(
+                    LabelRef {
+                        name: &label.name,
+                        value: &label.value,
+                    },
+                    work,
+                )?);
             }
         }
         work.step(1)?;
         Ok(result)
     }
-    fn push_owned(&mut self, label: OwnedLabel) {
-        // Compact copies can end between ordinary geometric growth boundaries.
-        let capacity_hint = if self.0.len() == self.0.capacity() {
-            self.0
-                .len()
-                .saturating_add(1)
-                .checked_next_power_of_two()
-                .unwrap_or(usize::MAX)
-                .max(4)
-        } else {
-            usize::MAX
-        };
-        self.0.push_with_capacity_hint(label, capacity_hint);
-    }
     #[cfg(test)]
-    pub fn push(&mut self, name: &[u8], value: &[u8], account: &QueryAccounting, kind: MemoryKind) {
-        let label = copy_label_with(
-            LabelRef { name, value },
-            account,
-            kind,
-            HistogramWork::default(),
-        );
-        self.push_owned(label.expect("inert label copy"));
+    pub fn push(&mut self, name: &[u8], value: &[u8]) {
+        let label = copy_label_with(LabelRef { name, value }, HistogramWork::default());
+        self.0.push(label.expect("inert label copy"));
     }
     pub(crate) fn copy_checked(
         &self,
         account: &QueryAccounting,
-        kind: MemoryKind,
         control: &Control,
     ) -> Result<Self, Interrupted> {
         Self::copy_labels_with(
@@ -228,8 +178,6 @@ impl OwnedLabels {
                 name: &label.name,
                 value: &label.value,
             }),
-            account,
-            kind,
             HistogramWork::new(control, account),
         )
     }
@@ -256,7 +204,6 @@ impl OwnedLabels {
         name: &[u8],
         value: &[u8],
         account: &QueryAccounting,
-        kind: MemoryKind,
         control: &Control,
     ) -> Result<(), Interrupted> {
         let position = self.position(name, account, control)?;
@@ -278,11 +225,11 @@ impl OwnedLabels {
                     append_bytes_checked(&mut self.0[position].value, value, account, control)?;
                 }
                 Err(position) => {
-                    let mut owned_name = AccountedVec::new(account, kind);
-                    let mut owned_value = AccountedVec::new(account, kind);
+                    let mut owned_name = Vec::new();
+                    let mut owned_value = Vec::new();
                     append_bytes_checked(&mut owned_name, name, account, control)?;
                     append_bytes_checked(&mut owned_value, value, account, control)?;
-                    self.push_owned(OwnedLabel {
+                    self.0.push(OwnedLabel {
                         name: owned_name,
                         value: owned_value,
                     });
@@ -300,8 +247,8 @@ impl OwnedLabels {
         &'a self,
         account: &QueryAccounting,
         control: &Control,
-    ) -> Result<AccountedVec<LabelRef<'a>>, Interrupted> {
-        let mut result = AccountedVec::new(account, MemoryKind::Workspace);
+    ) -> Result<Vec<LabelRef<'a>>, Interrupted> {
+        let mut result = Vec::new();
         for label in &*self.0 {
             control.check()?;
             account.work(1);
@@ -394,13 +341,12 @@ pub enum OwnedValue {
 
 #[derive(Debug)]
 pub struct OwnedHistogram {
-    payload: AccountedBox<HistogramPayload>,
+    payload: Box<HistogramPayload>,
 }
 
 #[derive(Debug)]
 struct HistogramPayload {
     value: FloatHistogram,
-    context: AllocationContext,
     samples: OwnedSamples,
 }
 
@@ -424,20 +370,13 @@ impl Drop for HistogramMutation<'_> {
     }
 }
 impl OwnedHistogram {
-    pub(crate) fn new(value: FloatHistogram, context: AllocationContext) -> Self {
+    pub(crate) fn new(value: FloatHistogram, account: &QueryAccounting) -> Self {
         let samples = OwnedSamples::new(
-            context.accounting(),
+            account,
             crate::base::statistics::weight(SampleValueRef::FloatHistogram(value.as_ref())),
         );
         Self {
-            payload: AccountedBox::new(
-                HistogramPayload {
-                    value,
-                    context: context.clone(),
-                    samples,
-                },
-                &context,
-            ),
+            payload: Box::new(HistogramPayload { value, samples }),
         }
     }
     pub fn as_ref(&self) -> crate::histogram::FloatHistogramRef<'_> {
@@ -454,11 +393,9 @@ impl OwnedHistogram {
         let mut mutation = self.mutation();
         let payload = &mut *mutation;
         match source {
-            SampleValueRef::FloatHistogram(value) => {
-                value.copy_to_with(&mut payload.value, Some(&payload.context), work)
-            }
+            SampleValueRef::FloatHistogram(value) => value.copy_to_with(&mut payload.value, work),
             SampleValueRef::IntegerHistogram(value) => {
-                value.to_float_into_with(&mut payload.value, Some(&payload.context), work)
+                value.to_float_into_with(&mut payload.value, work)
             }
             SampleValueRef::Float(_) => unreachable!("classified histogram value"),
         }
@@ -473,10 +410,10 @@ impl OwnedHistogram {
         let payload = &mut *mutation;
         match source {
             SampleValueRef::FloatHistogram(value) => {
-                value.retain_fields_to_with(&mut payload.value, &payload.context, work)
+                value.retain_fields_to_with(&mut payload.value, work)
             }
             SampleValueRef::IntegerHistogram(value) => {
-                value.to_float_into_with(&mut payload.value, Some(&payload.context), work)
+                value.to_float_into_with(&mut payload.value, work)
             }
             SampleValueRef::Float(_) => unreachable!("classified histogram value"),
         }
@@ -489,7 +426,7 @@ impl OwnedHistogram {
     ) -> Result<Self, Interrupted> {
         let payload = &mut *self.payload;
         payload.samples.resize(0);
-        source.retain_fields_to_with(&mut payload.value, &payload.context, work)?;
+        source.retain_fields_to_with(&mut payload.value, work)?;
         payload.samples.resize(crate::base::statistics::weight(
             SampleValueRef::FloatHistogram(payload.value.as_ref()),
         ));
@@ -501,7 +438,7 @@ impl OwnedHistogram {
         source: crate::histogram::FloatHistogramRef<'_>,
         account: &QueryAccounting,
     ) -> bool {
-        fn same_capacity<T>(owned: &Option<AccountedVec<T>>, source: Option<&[T]>) -> bool {
+        fn same_capacity<T>(owned: &Option<Vec<T>>, source: Option<&[T]>) -> bool {
             match (owned, source) {
                 (None, None) => true,
                 (Some(owned), Some(source)) => {
@@ -516,7 +453,7 @@ impl OwnedHistogram {
             }
         }
         let value = &self.payload.value;
-        self.payload.context.accounting().same_query(account)
+        self.payload.samples.accounting().same_query(account)
             && value.custom_values.is_none()
             && source.custom_values.is_none()
             && same_capacity(&value.positive_spans, source.positive_spans)
@@ -532,10 +469,9 @@ impl OwnedHistogram {
     ) -> Result<Self, crate::histogram::work::HistogramEvaluationError> {
         let value = self.as_ref().copy_to_schema_with(
             schema,
-            Some(&self.payload.context),
             crate::histogram::work::HistogramWork::new(control, account),
         )?;
-        Ok(Self::new(value, self.payload.context.clone()))
+        Ok(Self::new(value, account))
     }
     pub(crate) fn arithmetic_with(
         &mut self,
@@ -548,9 +484,7 @@ impl OwnedHistogram {
     > {
         let mut mutation = self.mutation();
         let payload = &mut *mutation;
-        payload
-            .value
-            .add_or_sub_with(other, subtract, Some(&payload.context), work)
+        payload.value.add_or_sub_with(other, subtract, work)
     }
 
     pub(crate) fn arithmetic_checked(
@@ -568,13 +502,13 @@ impl OwnedHistogram {
         payload.value.add_or_sub_with(
             other,
             subtract,
-            Some(&payload.context),
             crate::histogram::work::HistogramWork::new(control, account),
         )
     }
     #[cfg(test)]
     pub(crate) fn copy(&self) -> Self {
-        self.copy_with(HistogramWork::default())
+        let account = crate::base::accounting::EngineAccounting::default().query();
+        self.copy_with(HistogramWork::new(&Control::default(), &account))
             .expect("inert histogram work")
     }
     #[cfg(test)]
@@ -591,10 +525,8 @@ impl OwnedHistogram {
 
     pub(crate) fn copy_with(&self, work: HistogramWork<'_>) -> Result<Self, Interrupted> {
         Ok(Self::new(
-            self.payload
-                .value
-                .copy_with(Some(&self.payload.context), work)?,
-            self.payload.context.clone(),
+            self.payload.value.copy_with(work)?,
+            work.account(),
         ))
     }
     pub(crate) fn normalize_copy_fields(&mut self) {
@@ -657,13 +589,11 @@ impl OwnedHistogram {
     ) -> Result<(), crate::storage::Interrupted> {
         let mut mutation = self.mutation();
         let payload = &mut *mutation;
-        payload
-            .value
-            .compact_with(0, Some(&payload.context), |work| {
-                control.check()?;
-                account.work(work as u64);
-                Ok(())
-            })
+        payload.value.compact_with(0, |work| {
+            control.check()?;
+            account.work(work as u64);
+            Ok(())
+        })
     }
     pub(crate) fn set_reset_hint(&mut self, hint: u8) {
         self.payload.value.reset_hint = hint;
@@ -680,7 +610,6 @@ impl OwnedHistogram {
         payload.value.trim_buckets_with(
             threshold,
             upper,
-            Some(&payload.context),
             crate::histogram::work::HistogramWork::new(control, account),
         )?;
         Ok(())
@@ -700,7 +629,9 @@ impl OwnedHistogram {
         other: crate::histogram::FloatHistogramRef<'_>,
         correction: &mut Option<Self>,
     ) -> Result<crate::histogram::HistogramArithmetic, crate::histogram::HistogramError> {
-        self.kahan_add_with(other, correction, HistogramWork::default())
+        let account = crate::base::accounting::EngineAccounting::default().query();
+        let control = Control::default();
+        self.kahan_add_with(other, correction, HistogramWork::new(&control, &account))
             .map_err(crate::histogram::work::HistogramEvaluationError::arithmetic)
     }
     #[cfg(test)]
@@ -725,16 +656,14 @@ impl OwnedHistogram {
         crate::histogram::HistogramArithmetic,
         crate::histogram::work::HistogramEvaluationError,
     > {
-        // Keep the correction box and its charge while the helper owns its arrays.
+        // Keep the correction box and its sample count while the helper owns its arrays.
         let mut retained = correction.take();
         let mut value = retained
             .as_mut()
             .map(|histogram| std::mem::take(&mut histogram.payload.value));
         let mut mutation = self.mutation();
         let payload = &mut *mutation;
-        let result = payload
-            .value
-            .kahan_add_with(other, &mut value, Some(&payload.context), work);
+        let result = payload.value.kahan_add_with(other, &mut value, work);
         *correction = value.map(|value| {
             if let Some(mut histogram) = retained {
                 histogram.payload.value = value;
@@ -744,7 +673,7 @@ impl OwnedHistogram {
                 histogram.payload.samples.resize(units);
                 histogram
             } else {
-                Self::new(value, payload.context.clone())
+                Self::new(value, work.account())
             }
         });
         result
@@ -768,37 +697,23 @@ impl OwnedValue {
         }
     }
     #[cfg(test)]
-    pub fn copy_from(
-        value: SampleValueRef<'_>,
-        account: &QueryAccounting,
-        kind: MemoryKind,
-    ) -> Self {
-        Self::copy_from_with(
-            value,
-            account,
-            kind,
-            crate::histogram::work::HistogramWork::default(),
-        )
-        .expect("inert histogram work")
+    pub fn copy_from(value: SampleValueRef<'_>, account: &QueryAccounting) -> Self {
+        Self::copy_from_checked(value, &crate::storage::Control::default(), account)
+            .expect("open control")
     }
     #[cfg(test)]
     pub(crate) fn copy_from_checked(
         value: SampleValueRef<'_>,
         control: &crate::storage::Control,
         account: &QueryAccounting,
-        kind: MemoryKind,
     ) -> Result<Self, crate::storage::Interrupted> {
         Self::copy_from_with(
             value,
-            account,
-            kind,
             crate::histogram::work::HistogramWork::new(control, account),
         )
     }
     pub(crate) fn copy_from_with(
         value: SampleValueRef<'_>,
-        account: &QueryAccounting,
-        kind: MemoryKind,
         work: crate::histogram::work::HistogramWork<'_>,
     ) -> Result<Self, crate::storage::Interrupted> {
         if let SampleValueRef::Float(value) = value {
@@ -807,42 +722,36 @@ impl OwnedValue {
             return Ok(Self::Float(value));
         }
         work.step(1)?;
-        let context = AllocationContext::new(account, kind);
         let value = match value {
             SampleValueRef::Float(_) => unreachable!(),
-            SampleValueRef::IntegerHistogram(value) => value.to_float_with(Some(&context), work)?,
-            SampleValueRef::FloatHistogram(value) => value.to_owned_with(Some(&context), work)?,
+            SampleValueRef::IntegerHistogram(value) => value.to_float_with(work)?,
+            SampleValueRef::FloatHistogram(value) => value.to_owned_with(work)?,
         };
-        Ok(Self::Histogram(OwnedHistogram::new(value, context)))
+        Ok(Self::Histogram(OwnedHistogram::new(value, work.account())))
     }
     fn copy_result_with(
         value: SampleValueRef<'_>,
-        account: &QueryAccounting,
         work: HistogramWork<'_>,
     ) -> Result<Self, Interrupted> {
-        Self::from_sample_with(value, account, MemoryKind::Result, work)
+        Self::from_sample_with(value, work)
     }
     pub(crate) fn from_sample_checked(
         value: SampleValueRef<'_>,
         control: &crate::storage::Control,
         account: &QueryAccounting,
-        kind: MemoryKind,
     ) -> Result<Self, Interrupted> {
-        Self::from_sample_with(value, account, kind, HistogramWork::new(control, account))
+        Self::from_sample_with(value, HistogramWork::new(control, account))
     }
     pub(crate) fn from_sample_with(
         value: SampleValueRef<'_>,
-        account: &QueryAccounting,
-        kind: MemoryKind,
         work: HistogramWork<'_>,
     ) -> Result<Self, Interrupted> {
         let SampleValueRef::FloatHistogram(histogram) = value else {
-            return Self::copy_from_with(value, account, kind, work);
+            return Self::copy_from_with(value, work);
         };
-        let context = AllocationContext::new(account, kind);
         Ok(Self::Histogram(OwnedHistogram::new(
-            histogram.to_owned_fields_with(&context, work)?,
-            context,
+            histogram.to_owned_fields_with(work)?,
+            work.account(),
         )))
     }
     pub fn as_ref(&self) -> SampleValueRef<'_> {
@@ -881,9 +790,9 @@ pub enum OutputChunk<'a> {
 }
 
 pub trait OutputSink {
-    fn begin(&mut self, header: OutputHeader) -> Result<(), AccountedVec<u8>>;
-    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>>;
-    fn commit(&mut self, observations: &QueryObservations) -> Result<(), AccountedVec<u8>>;
+    fn begin(&mut self, header: OutputHeader) -> Result<(), Vec<u8>>;
+    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>>;
+    fn commit(&mut self, observations: &QueryObservations) -> Result<(), Vec<u8>>;
     fn abort(&mut self);
     fn supports_final_identity(&self) -> bool {
         false
@@ -937,7 +846,7 @@ pub trait OutputSink {
 pub enum OutputError {
     DuplicateSeries,
     FinalIdentityUnavailable,
-    Failure(AccountedVec<u8>),
+    Failure(Vec<u8>),
     Interrupted(Interrupted),
 }
 impl From<Interrupted> for OutputError {
@@ -955,14 +864,14 @@ pub struct OutputPoint {
 pub struct ResultSeries {
     pub series_id: usize,
     pub labels: OwnedLabels,
-    pub points: AccountedVec<OutputPoint>,
+    pub points: Vec<OutputPoint>,
 }
 #[derive(Debug)]
 pub struct CollectedResult {
     pub header: OutputHeader,
     pub scalar: Option<(i64, f64)>,
-    pub string: Option<(i64, AccountedVec<u8>)>,
-    pub series: AccountedVec<ResultSeries>,
+    pub string: Option<(i64, Vec<u8>)>,
+    pub series: Vec<ResultSeries>,
     pub annotations: Annotations,
     float_samples: OwnedSamples,
 }
@@ -999,7 +908,7 @@ impl Collector {
             header,
             scalar: None,
             string: None,
-            series: AccountedVec::new(&self.account, MemoryKind::Result),
+            series: Vec::new(),
             annotations: Annotations::default(),
             float_samples: OwnedSamples::new(&self.account, 0),
         });
@@ -1007,12 +916,10 @@ impl Collector {
     fn chunk_with(
         &mut self,
         chunk: OutputChunk<'_>,
-        control: Option<&Control>,
+        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
-        let work = control.map_or_else(HistogramWork::default, |control| {
-            HistogramWork::new(control, account)
-        });
+        let work = HistogramWork::new(control, account);
         work.step(1)?;
         let result = self.result.as_mut().expect("output begins before chunks");
         match chunk {
@@ -1024,10 +931,7 @@ impl Collector {
                 result.scalar = Some((time_ms, value));
             }
             OutputChunk::String { time_ms, value } => {
-                let mut bytes = AccountedVec::with_capacity_in(
-                    value.len(),
-                    Some(&AllocationContext::new(&self.account, MemoryKind::Result)),
-                );
+                let mut bytes = Vec::with_capacity(value.len());
                 append_bytes_with(&mut bytes, value, work)?;
                 result.string = Some((time_ms, bytes));
             }
@@ -1057,13 +961,8 @@ impl Collector {
                     let index = result.series.len();
                     result.series.push(ResultSeries {
                         series_id,
-                        labels: OwnedLabels::copy_labels_with(
-                            labels.iter().copied(),
-                            &self.account,
-                            MemoryKind::Result,
-                            work,
-                        )?,
-                        points: AccountedVec::new(&self.account, MemoryKind::Result),
+                        labels: OwnedLabels::copy_labels_with(labels.iter().copied(), work)?,
+                        points: Vec::new(),
                     });
                     self.positional_ids &= series_id == index;
                     index
@@ -1072,7 +971,7 @@ impl Collector {
                     work.step(1)?;
                     result.series[index].points.push(OutputPoint {
                         time_ms: point.time_ms,
-                        value: OwnedValue::copy_result_with(point.value, &self.account, work)?,
+                        value: OwnedValue::copy_result_with(point.value, work)?,
                     });
                     if matches!(point.value, SampleValueRef::Float(_)) {
                         result.float_samples.add(1);
@@ -1080,9 +979,7 @@ impl Collector {
                 }
             }
         }
-        if let Some(control) = control {
-            control.check()?;
-        }
+        control.check()?;
         Ok(())
     }
     fn commit_with(
@@ -1148,8 +1045,8 @@ impl Collector {
 // Merge backwards into the destination's final capacity. Source points keep their
 // existing histogram ownership and their signed millisecond timestamps.
 fn merge_result_points(
-    target: &mut AccountedVec<OutputPoint>,
-    source: &mut AccountedVec<OutputPoint>,
+    target: &mut Vec<OutputPoint>,
+    source: &mut Vec<OutputPoint>,
     control: &Control,
 ) -> Result<(), OutputError> {
     let mut left = target.len();
@@ -1212,16 +1109,11 @@ impl OutputSink for Collector {
         if source == canonical {
             result.series[src].labels = OwnedLabels::copy_labels_with(
                 labels.iter().copied(),
-                account,
-                MemoryKind::Result,
                 HistogramWork::new(control, account),
             )?;
         } else {
             let dst = find(canonical)?;
-            let mut points = std::mem::replace(
-                &mut result.series[src].points,
-                AccountedVec::new(account, MemoryKind::Result),
-            );
+            let mut points = std::mem::take(&mut result.series[src].points);
             let target = &mut result.series[dst].points;
             merge_result_points(target, &mut points, control)?;
             self.merged = true;
@@ -1229,17 +1121,18 @@ impl OutputSink for Collector {
         Ok(())
     }
 
-    fn begin(&mut self, header: OutputHeader) -> Result<(), AccountedVec<u8>> {
+    fn begin(&mut self, header: OutputHeader) -> Result<(), Vec<u8>> {
         self.begin_output(header);
         Ok(())
     }
-    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
-        let account = self.account.clone();
-        self.chunk_with(chunk, None, &account)
-            .expect("inert output copy");
+    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
+        // Output that no query produces counts into an account of its own.
+        let account = crate::base::accounting::EngineAccounting::default().query();
+        self.chunk_with(chunk, &Control::default(), &account)
+            .expect("output copy without a control");
         Ok(())
     }
-    fn commit(&mut self, _: &QueryObservations) -> Result<(), AccountedVec<u8>> {
+    fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
         let account = self.account.clone();
         self.commit_with(None, &account)
             .expect("inert output ordering");
@@ -1261,7 +1154,7 @@ impl OutputSink for Collector {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), OutputError> {
-        self.chunk_with(chunk, Some(control), account)
+        self.chunk_with(chunk, control, account)
             .map_err(OutputError::from)
     }
     fn commit_checked(
@@ -1382,14 +1275,11 @@ mod tests {
                 }
                 collector.abort();
                 assert!(collector.take().is_none());
-                drop((collector, account));
-                engine.snapshot().assert_memory_released();
             }
         }
 
         #[test]
-        fn final_identity_uses_the_collected_timestamps_without_per_point_workspace() {
-            let mut workspace_peak = None;
+        fn final_identity_uses_the_collected_timestamps() {
             for count in [2049usize, 100000] {
                 let engine = EngineAccounting::default();
                 let account = engine.query();
@@ -1425,17 +1315,6 @@ mod tests {
                         (tick as i64, (tick as f64).to_bits())
                     );
                 }
-                let after = account.snapshot();
-                let workspace = after.memory[MemoryKind::Workspace as usize].peak;
-                if let Some(peak) = workspace_peak {
-                    assert_eq!(
-                        workspace, peak,
-                        "only the two provisional series need workspace"
-                    );
-                }
-                workspace_peak = Some(workspace);
-                drop((collector, answer, account));
-                engine.snapshot().assert_memory_released();
             }
         }
 
@@ -1494,7 +1373,6 @@ mod tests {
                 }
                 drop((output, collector));
                 assert_eq!(account.current_samples(), 0);
-                account.snapshot().assert_memory_released();
                 measurements.push((length, work));
             }
             for (length, work) in measurements {
@@ -1564,7 +1442,6 @@ mod tests {
                     }
                     drop((output, collector));
                     assert_eq!(account.current_samples(), 0);
-                    account.snapshot().assert_memory_released();
                 }
             }
         }
@@ -1675,7 +1552,6 @@ mod tests {
                 assert_eq!(account.current_samples(), 5);
                 drop((old, new));
                 assert_eq!(account.current_samples(), 0);
-                account.snapshot().assert_memory_released();
             }
         }
 
@@ -1748,7 +1624,6 @@ mod tests {
                 }
                 drop((output, collector));
                 assert_eq!(account.current_samples(), 0);
-                account.snapshot().assert_memory_released();
             }
             assert!(
                 interrupted_reordered > 0,
@@ -1792,10 +1667,6 @@ mod tests {
                         Err(OutputError::Interrupted(error)) if error == expected)
                     );
                     assert_eq!(account.snapshot().work, before.work);
-                    assert_eq!(
-                        account.snapshot().memory.map(|value| value.current),
-                        before.memory.map(|value| value.current)
-                    );
                     finish(&mut collector, true, &account, &control).unwrap();
                     let output = collector.take().unwrap();
                     assert_eq!(output.series.len(), 1);
@@ -1804,7 +1675,6 @@ mod tests {
                     assert_eq!(&*output.series[0].labels.0[0].value, b"original");
                     drop((output, collector));
                     assert_eq!(account.current_samples(), 0);
-                    account.snapshot().assert_memory_released();
                 }
             }
         }
@@ -1815,14 +1685,11 @@ mod tests {
         let account = crate::base::accounting::EngineAccounting::default().query();
         let control = Control::default();
         let input = FloatHistogram {
-            positive_spans: Some(
-                vec![crate::histogram::Span {
-                    offset: 0,
-                    length: 4,
-                }]
-                .into(),
-            ),
-            positive_buckets: Some(vec![1.0, 0.0, 0.0, 0.0].into()),
+            positive_spans: Some(vec![crate::histogram::Span {
+                offset: 0,
+                length: 4,
+            }]),
+            positive_buckets: Some(vec![1.0, 0.0, 0.0, 0.0]),
             count: 1.0,
             sum: 1.0,
             ..FloatHistogram::default()
@@ -1831,7 +1698,6 @@ mod tests {
             SampleValueRef::FloatHistogram(input.as_ref()),
             &control,
             &account,
-            MemoryKind::Workspace,
         )
         .unwrap() else {
             unreachable!()
@@ -1853,7 +1719,6 @@ mod tests {
         assert_eq!(account.snapshot().statistics.samples.peak_samples, 26);
         drop(value);
         assert_eq!(account.current_samples(), 0);
-        account.snapshot().assert_memory_released();
     }
     use crate::{
         base::accounting::EngineAccounting,
@@ -1872,62 +1737,41 @@ mod tests {
     }
 
     #[test]
-    fn known_label_copies_bound_retained_bytes_and_outlive_their_source() {
-        let mut excess = Vec::new();
-        for kind in [MemoryKind::Workspace, MemoryKind::Result] {
-            for checked in [false, true] {
-                for count in [0, 1, 2, 3, 4, 8, 9, 16, 17, 32] {
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
-                    let control = Control::default();
-                    let mut source = label_fields(count);
-                    let expected = source.clone();
-                    let labels: Vec<_> = source
-                        .iter()
-                        .map(|(name, value)| LabelRef { name, value })
-                        .collect();
-                    let copied = if checked {
-                        OwnedLabels::copy_from_checked(&labels, &account, kind, &control).unwrap()
-                    } else {
-                        OwnedLabels::copy_from(&labels, &account, kind)
-                    };
-                    drop(labels);
-                    for (name, value) in &mut source {
-                        name.fill(b'x');
-                        value.fill(b'y');
-                    }
-                    source.clear();
-                    assert_eq!(copied.0.len(), count);
-                    for (actual, (name, value)) in copied.0.iter().zip(&expected) {
-                        assert_eq!(&*actual.name, name);
-                        assert_eq!(&*actual.value, value);
-                    }
-                    let required = (count * size_of::<OwnedLabel>()
-                        + expected
-                            .iter()
-                            .map(|(name, value)| name.len() + value.len())
-                            .sum::<usize>()) as u64;
-                    let observed = account.snapshot();
-                    assert_eq!(
-                        observed.work,
-                        if checked { count as u64 * 8 + 1 } else { 0 }
-                    );
-                    let memory = observed.memory[kind as usize];
-                    if memory.current != required {
-                        excess.push((kind, checked, count, memory.current, required));
-                    }
-                    assert!(memory.peak >= memory.current && memory.acquired >= memory.peak);
-                    drop(copied);
-                    account.snapshot().assert_memory_released();
-                    drop(account);
-                    engine.snapshot().assert_memory_released();
+    fn label_copies_outlive_their_source() {
+        for checked in [false, true] {
+            for count in [0, 1, 2, 3, 4, 8, 9, 16, 17, 32] {
+                let engine = EngineAccounting::default();
+                let account = engine.query();
+                let control = Control::default();
+                let mut source = label_fields(count);
+                let expected = source.clone();
+                let labels: Vec<_> = source
+                    .iter()
+                    .map(|(name, value)| LabelRef { name, value })
+                    .collect();
+                let copied = if checked {
+                    OwnedLabels::copy_from_checked(&labels, &account, &control).unwrap()
+                } else {
+                    OwnedLabels::copy_from(&labels)
+                };
+                drop(labels);
+                for (name, value) in &mut source {
+                    name.fill(b'x');
+                    value.fill(b'y');
                 }
+                source.clear();
+                assert_eq!(copied.0.len(), count);
+                for (actual, (name, value)) in copied.0.iter().zip(&expected) {
+                    assert_eq!(&*actual.name, name);
+                    assert_eq!(&*actual.value, value);
+                }
+                let observed = account.snapshot();
+                assert_eq!(
+                    observed.work,
+                    if checked { count as u64 * 8 + 1 } else { 0 }
+                );
             }
         }
-        assert!(
-            excess.is_empty(),
-            "completed known-count copies retain excess descriptor storage: {excess:?}"
-        );
     }
 
     #[test]
@@ -1938,13 +1782,13 @@ mod tests {
                 let account = engine.query();
                 let control = Control::default();
                 let fields = label_fields(count);
-                let mut source = OwnedLabels::new(&account, MemoryKind::Workspace);
+                let mut source = OwnedLabels::new();
                 for (name, value) in &fields {
-                    source.push(name, value, &account, MemoryKind::Workspace);
+                    source.push(name, value);
                 }
                 let mut visits = 0;
                 let copied = source
-                    .copy_filtered_checked(&account, MemoryKind::Result, &control, |label| {
+                    .copy_filtered_checked(&account, &control, |label| {
                         let index = visits;
                         visits += 1;
                         assert_eq!(&*label.name, &fields[index].0);
@@ -1959,26 +1803,12 @@ mod tests {
                     .collect();
                 assert_eq!(visits, count);
                 assert_eq!(copied.0.len(), expected.len());
-                assert!(copied.0.capacity() <= count);
                 for (actual, (name, value)) in copied.0.iter().zip(&expected) {
                     assert_eq!(&*actual.name, name);
                     assert_eq!(&*actual.value, value);
                 }
                 let observation = account.snapshot();
                 assert_eq!(observation.work, (count + expected.len() * 7 + 1) as u64);
-                assert_eq!(
-                    observation.memory[MemoryKind::Result as usize].current,
-                    (copied.0.capacity() * size_of::<OwnedLabel>() + expected.len() * 7) as u64
-                );
-                drop(copied);
-                assert_eq!(
-                    account.snapshot().memory[MemoryKind::Result as usize].current,
-                    0
-                );
-                drop(source);
-                account.snapshot().assert_memory_released();
-                drop(account);
-                engine.snapshot().assert_memory_released();
             }
         }
         let engine = EngineAccounting::default();
@@ -1989,9 +1819,9 @@ mod tests {
             .iter()
             .map(|(name, value)| LabelRef { name, value })
             .collect();
-        let source = OwnedLabels::copy_from(&labels, &account, MemoryKind::Workspace);
+        let source = OwnedLabels::copy_from(&labels);
         let mut visits = 0;
-        let failure = source.copy_filtered_checked(&account, MemoryKind::Result, &control, |_| {
+        let failure = source.copy_filtered_checked(&account, &control, |_| {
             visits += 1;
             if visits == 9 {
                 control.cancellation.cancel();
@@ -2002,18 +1832,10 @@ mod tests {
         });
         assert!(matches!(failure, Err(Interrupted::Deadline)));
         assert_eq!(visits, 9);
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Result as usize].current,
-            0
-        );
-        drop(source);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn bounded_label_copy_interruption_releases_bytes_before_and_after_growth() {
+    fn label_copy_is_interruptible_before_and_after_growth() {
         for threshold in [1, 64, 65, 68, 1092, 2116, 2118] {
             let engine = EngineAccounting::default();
             let account = engine.query();
@@ -2028,32 +1850,25 @@ mod tests {
                 &account,
                 &control,
                 threshold,
-                || OwnedLabels::copy_from_checked(&labels, &account, MemoryKind::Result, &control),
+                || OwnedLabels::copy_from_checked(&labels, &account, &control),
             );
             assert!(
                 matches!(outcome, Err(Interrupted::Cancelled)),
                 "{threshold}"
             );
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
         control.cancellation.cancel();
         assert!(matches!(
-            OwnedLabels::copy_from_checked(&[], &account, MemoryKind::Result, &control),
+            OwnedLabels::copy_from_checked(&[], &account, &control),
             Err(Interrupted::Cancelled)
         ));
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Result as usize].acquired,
-            0
-        );
     }
 
     #[test]
-    fn collector_keeps_one_label_owner_across_chunks_and_source_replacement() {
+    fn collector_keeps_one_label_set_across_chunks_and_source_replacement() {
         for count in [9, 17] {
             let engine = EngineAccounting::default();
             let account = engine.query();
@@ -2069,7 +1884,6 @@ mod tests {
                 .unwrap();
             let mut source = label_fields(count);
             let expected = source.clone();
-            let mut acquired = 0;
             for tick in 0..3 {
                 let fields = if tick == 0 { &source } else { &expected };
                 let labels: Vec<_> = fields
@@ -2093,17 +1907,11 @@ mod tests {
                     .unwrap();
                 drop(labels);
                 if tick == 0 {
-                    acquired = account.snapshot().memory[MemoryKind::Result as usize].acquired;
                     for (name, value) in &mut source {
                         name.fill(b'x');
                         value.fill(b'y');
                     }
                     source.clear();
-                } else {
-                    assert_eq!(
-                        account.snapshot().memory[MemoryKind::Result as usize].acquired,
-                        acquired
-                    );
                 }
             }
             collector
@@ -2126,10 +1934,6 @@ mod tests {
                 };
                 assert_eq!(value.to_bits(), (tick as f64 + 1.0).to_bits());
             }
-            drop((result, collector));
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
@@ -2145,21 +1949,15 @@ mod tests {
                     .iter()
                     .map(|(name, value)| LabelRef { name, value })
                     .collect();
-                let mut copied = OwnedLabels::copy_from(&labels, &account, MemoryKind::Workspace);
+                let mut copied = OwnedLabels::copy_from(&labels);
                 for index in 0..count + 6 {
                     let name = format!("z{index:02}");
                     if set {
                         copied
-                            .set(
-                                name.as_bytes(),
-                                b"x",
-                                &account,
-                                MemoryKind::Workspace,
-                                &control,
-                            )
+                            .set(name.as_bytes(), b"x", &account, &control)
                             .unwrap();
                     } else {
-                        copied.push(name.as_bytes(), b"x", &account, MemoryKind::Workspace);
+                        copied.push(name.as_bytes(), b"x");
                     }
                     assert_eq!(
                         copied.0.capacity(),
@@ -2173,15 +1971,15 @@ mod tests {
                     assert_eq!(&*actual.value, value);
                 }
                 drop(copied);
-                let mut ordinary = OwnedLabels::new(&account, MemoryKind::Workspace);
-                let mut untracked = OwnedLabels(AccountedVec::default());
+                let mut ordinary = OwnedLabels::new();
+                let mut untracked = OwnedLabels(Vec::default());
                 let mut plain = Vec::new();
                 for index in 0..33 {
-                    ordinary.push(b"k", b"v", &account, MemoryKind::Workspace);
-                    untracked.push(b"k", b"v", &account, MemoryKind::Workspace);
+                    ordinary.push(b"k", b"v");
+                    untracked.push(b"k", b"v");
                     plain.push(OwnedLabel {
-                        name: AccountedVec::default(),
-                        value: AccountedVec::default(),
+                        name: Vec::default(),
+                        value: Vec::default(),
                     });
                     assert_eq!(
                         ordinary.0.capacity(),
@@ -2189,36 +1987,15 @@ mod tests {
                     );
                     assert_eq!(untracked.0.capacity(), plain.capacity());
                 }
-                drop((ordinary, untracked, plain));
-                account.snapshot().assert_memory_released();
-                drop(account);
-                engine.snapshot().assert_memory_released();
             }
         }
-        let engine = EngineAccounting::default();
-        let account = engine.query();
         let fields = label_fields(17);
         let labels: Vec<_> = fields
             .iter()
             .map(|(name, value)| LabelRef { name, value })
             .collect();
-        let mut copied = OwnedLabels::copy_from(&labels, &account, MemoryKind::Workspace);
-        copied.push(b"z", b"x", &account, MemoryKind::Workspace);
-        let memory = account.snapshot().memory[MemoryKind::Workspace as usize];
-        assert_eq!(
-            memory.current,
-            (32 * size_of::<OwnedLabel>() + 17 * 7 + 2) as u64
-        );
-        assert_eq!(
-            memory.peak,
-            (49 * size_of::<OwnedLabel>() + 17 * 7 + 2) as u64
-        );
-        assert_eq!(
-            memory.acquired,
-            (77 * size_of::<OwnedLabel>() + 17 * 7 + 2) as u64
-        );
-        drop(copied);
-        account.snapshot().assert_memory_released();
+        let mut copied = OwnedLabels::copy_from(&labels);
+        copied.push(b"z", b"x");
     }
 
     #[test]
@@ -2231,7 +2008,7 @@ mod tests {
             .iter()
             .map(|(name, value)| LabelRef { name, value })
             .collect();
-        let mut copied = OwnedLabels::copy_from(&labels, &account, MemoryKind::Workspace);
+        let mut copied = OwnedLabels::copy_from(&labels);
         let work = account.snapshot().work;
         assert_eq!(copied.position(b"a", &account, &control).unwrap(), Err(0));
         let lookup_work = account.snapshot().work - work;
@@ -2240,7 +2017,7 @@ mod tests {
             &account,
             &control,
             lookup_work + 1 + value.len() as u64,
-            || copied.set(b"a", &value, &account, MemoryKind::Workspace, &control),
+            || copied.set(b"a", &value, &account, &control),
         );
         assert_eq!(outcome, Err(Interrupted::Cancelled));
         assert_eq!(copied.0.len(), 10);
@@ -2251,18 +2028,6 @@ mod tests {
             assert_eq!(&*actual.value, value);
         }
         assert_eq!(copied.0.capacity(), 16);
-        let retained = copied.0.capacity() * size_of::<OwnedLabel>()
-            + copied
-                .0
-                .iter()
-                .map(|label| label.name.capacity() + label.value.capacity())
-                .sum::<usize>();
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].current,
-            retained as u64
-        );
-        drop(copied);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -2272,19 +2037,15 @@ mod tests {
             let account = engine.query();
             let control = Control::default();
             let name = vec![b'a'; length];
-            let mut labels = OwnedLabels::new(&account, MemoryKind::Workspace);
-            labels.push(&name, b"value", &account, MemoryKind::Workspace);
+            let mut labels = OwnedLabels::new();
+            labels.push(&name, b"value");
             let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
                 labels.position(&name, &account, &control)
             });
             assert_eq!(result, Err(Interrupted::Cancelled));
-            drop(labels);
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
         let account = EngineAccounting::default().query();
-        let labels = OwnedLabels::new(&account, MemoryKind::Workspace);
+        let labels = OwnedLabels::new();
         for deadline in [false, true] {
             let mut control = Control::default();
             if deadline {
@@ -2301,18 +2062,15 @@ mod tests {
                 })
             );
         }
-        drop(labels);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
     fn checked_label_set_preserves_order_and_replacement_and_removal() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
-        let kind = MemoryKind::Workspace;
-        let mut labels = OwnedLabels::new(&account, kind);
+        let mut labels = OwnedLabels::new();
         for name in [b"d", b"f"] {
-            labels.push(name, b"old", &account, kind);
+            labels.push(name, b"old");
         }
         for (name, value) in [
             (b"b".as_slice(), b"new".as_slice()),
@@ -2322,7 +2080,7 @@ mod tests {
             (b"f", b""),
             (b"z", b""),
         ] {
-            labels.set(name, value, &account, kind, &control).unwrap();
+            labels.set(name, value, &account, &control).unwrap();
         }
         assert_eq!(
             labels
@@ -2337,8 +2095,6 @@ mod tests {
                 (b"g", b"new"),
             ]
         );
-        drop(labels);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -2347,35 +2103,25 @@ mod tests {
             let engine = EngineAccounting::default();
             let account = engine.query();
             let control = Control::default();
-            let kind = MemoryKind::Workspace;
-            let mut labels = OwnedLabels::new(&account, kind);
+            let mut labels = OwnedLabels::new();
             for index in 0..10_000 {
-                labels.push(
-                    format!("label_{index:05}").as_bytes(),
-                    b"value",
-                    &account,
-                    kind,
-                );
+                labels.push(format!("label_{index:05}").as_bytes(), b"value");
             }
             let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
                 if insert {
-                    labels.set(b"a", b"value", &account, kind, &control)
+                    labels.set(b"a", b"value", &account, &control)
                 } else {
-                    labels.set(b"label_00000", b"", &account, kind, &control)
+                    labels.set(b"label_00000", b"", &account, &control)
                 }
             });
             assert_eq!(result, Err(Interrupted::Cancelled));
             assert_eq!(labels.0.len(), if insert { 10_001 } else { 10_000 });
             assert!(account.snapshot().work >= 8192);
-            drop(labels);
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
     #[test]
-    fn checked_retention_interrupts_selection_swaps_and_normal_release() {
+    fn checked_retention_interrupts_selection_and_swaps() {
         for (count, keep, phase) in [
             (10_000, false, "selection"),
             (10_000, true, "swaps"),
@@ -2384,14 +2130,9 @@ mod tests {
             let engine = crate::base::accounting::EngineAccounting::default();
             let account = engine.query();
             let control = Control::default();
-            let mut labels = OwnedLabels::new(&account, MemoryKind::Workspace);
+            let mut labels = OwnedLabels::new();
             for index in 0..count {
-                labels.push(
-                    format!("label_{index:05}").as_bytes(),
-                    b"value",
-                    &account,
-                    MemoryKind::Workspace,
-                );
+                labels.push(format!("label_{index:05}").as_bytes(), b"value");
             }
             let mut visited = 0;
             let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
@@ -2407,19 +2148,15 @@ mod tests {
             } else {
                 assert!(visited > 0 && visited < count);
             }
-            drop(labels);
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
     #[test]
     fn checked_retention_preserves_order_and_checks_empty_entry_and_deadlines() {
         let account = crate::base::accounting::EngineAccounting::default().query();
-        let mut labels = OwnedLabels::new(&account, MemoryKind::Workspace);
+        let mut labels = OwnedLabels::new();
         for name in [b"a", b"b", b"c", b"d", b"e"] {
-            labels.push(name, b"value", &account, MemoryKind::Workspace);
+            labels.push(name, b"value");
         }
         labels
             .retain_labels_checked(&account, &Control::default(), |label| {
@@ -2435,7 +2172,7 @@ mod tests {
             [b"b", b"e"]
         );
         drop(labels);
-        let mut empty = OwnedLabels::new(&account, MemoryKind::Workspace);
+        let mut empty = OwnedLabels::new();
         for deadline in [false, true] {
             let mut control = Control::default();
             if deadline {
@@ -2455,15 +2192,12 @@ mod tests {
                 })
             );
         }
-        drop(empty);
-        account.snapshot().assert_memory_released();
     }
     #[test]
     fn collected_equal_label_rows_keep_source_sort_provenance_in_both_entry_points() {
         for checked in [false, true] {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let baseline = account.snapshot().memory.map(|memory| memory.current);
             let control = Control::default();
             let mut collector = Collector::new(&account);
             collector
@@ -2503,12 +2237,6 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [1, 2]
             );
-            drop(result);
-            drop(collector);
-            assert_eq!(
-                account.snapshot().memory.map(|memory| memory.current),
-                baseline
-            );
         }
     }
 
@@ -2517,41 +2245,33 @@ mod tests {
             schema,
             count: buckets.iter().sum(),
             sum: 5.0,
-            positive_spans: Some(
-                vec![Span {
-                    offset: 0,
-                    length: buckets.len() as u32,
-                }]
-                .into(),
-            ),
-            positive_buckets: Some(buckets.to_vec().into()),
+            positive_spans: Some(vec![Span {
+                offset: 0,
+                length: buckets.len() as u32,
+            }]),
+            positive_buckets: Some(buckets.to_vec()),
             custom_values: bounds.map(|bounds| bounds.to_vec().into()),
             ..FloatHistogram::default()
         }
     }
-    fn own(histogram: &FloatHistogram, account: &QueryAccounting) -> OwnedHistogram {
+    fn own(histogram: &FloatHistogram) -> OwnedHistogram {
         let OwnedValue::Histogram(owned) = OwnedValue::copy_from(
             SampleValueRef::FloatHistogram(histogram.as_ref()),
-            account,
-            MemoryKind::Workspace,
+            &EngineAccounting::default().query(),
         ) else {
             unreachable!()
         };
         owned
     }
-    fn box_bytes() -> u64 {
-        AccountedBox::<HistogramPayload>::allocation_bytes() as u64
-    }
 
     #[test]
-    fn checked_native_copy_and_overflow_scan_interrupt_without_retaining_scratch() {
+    fn checked_native_copy_and_overflow_scan_are_interruptible() {
         for copy in [true, false] {
             let engine = EngineAccounting::default();
             let account = engine.query();
             let control = Control::default();
             let source = histogram(0, &vec![1.0; 16_384], None);
-            let value = own(&source, &account);
-            let baseline = account.snapshot().memory[MemoryKind::Workspace as usize].current;
+            let value = own(&source);
             let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
                 if copy {
                     value.copy_checked(&control, &account).map(drop)
@@ -2560,14 +2280,6 @@ mod tests {
                 }
             });
             assert_eq!(result, Err(Interrupted::Cancelled));
-            assert_eq!(
-                account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                baseline
-            );
-            drop(value);
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
@@ -2581,7 +2293,7 @@ mod tests {
             let control = Control::default();
             let source = histogram(schema, &vec![1.0; length], None);
             let operand = histogram(other_schema, &vec![1.0; other_length], None);
-            let mut sum = own(&source, &account);
+            let mut sum = own(&source);
             let mut correction = None;
             sum.kahan_add(source.as_ref(), &mut correction).unwrap();
             let pointer = &*correction.as_ref().unwrap().payload as *const HistogramPayload;
@@ -2600,16 +2312,7 @@ mod tests {
                 &*correction.as_ref().unwrap().payload as *const HistogramPayload,
                 pointer
             );
-            drop(sum);
-            drop(correction);
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
-    }
-
-    fn bounds_wrapper_bytes() -> u64 {
-        size_of::<crate::base::shared::Allocation<AccountedVec<f64>>>() as u64
     }
 
     #[test]
@@ -2657,7 +2360,7 @@ mod tests {
                 } else {
                     0
                 },
-                positive_buckets: (operation == "buckets").then(|| buckets.clone().into()),
+                positive_buckets: (operation == "buckets").then(|| buckets.clone()),
                 custom_values: (operation == "bounds").then(|| buckets.clone().into()),
                 ..FloatHistogram::default()
             };
@@ -2674,8 +2377,8 @@ mod tests {
                 for series_id in 0..9000 {
                     result.series.push(ResultSeries {
                         series_id,
-                        labels: OwnedLabels::new(&account, MemoryKind::Result),
-                        points: AccountedVec::new(&account, MemoryKind::Result),
+                        labels: OwnedLabels::new(),
+                        points: Vec::new(),
                     });
                 }
             } else if operation == "comparison" {
@@ -2744,10 +2447,6 @@ mod tests {
             assert!(collector.take().is_none());
             assert!(account.snapshot().work >= 8192, "{operation}");
             collector.abort();
-            drop(collector);
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
@@ -2764,10 +2463,10 @@ mod tests {
                 zero_count: f64::from_bits(0x7ff8_0000_0000_0123),
                 count: f64::NEG_INFINITY,
                 sum: f64::from_bits(0xfff8_0000_0000_0456),
-                positive_spans: Some(Vec::new().into()),
+                positive_spans: Some(Vec::new()),
                 negative_spans: None,
                 positive_buckets: None,
-                negative_buckets: Some(Vec::new().into()),
+                negative_buckets: Some(Vec::new()),
                 custom_values: Some(Vec::new().into()),
             };
             let mut collector = Collector::new(&account);
@@ -2822,10 +2521,6 @@ mod tests {
             assert_eq!(value.negative_buckets, Some(&[][..]));
             assert_eq!(value.custom_values, Some(&[][..]));
             assert!(!control.cancellation.cancelled());
-            drop(result);
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
@@ -2833,10 +2528,7 @@ mod tests {
     fn collected_native_results_preserve_transformed_fields_after_source_release() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let mut value = own(
-            &histogram(CUSTOM_BUCKETS_SCHEMA, &[1.0, 2.0], Some(&[1.0])),
-            &account,
-        );
+        let mut value = own(&histogram(CUSTOM_BUCKETS_SCHEMA, &[1.0, 2.0], Some(&[1.0])));
         value.div(0.0);
         let zero_bits = value.as_ref().zero_count.to_bits();
         assert!(value.as_ref().zero_count.is_nan());
@@ -2862,7 +2554,6 @@ mod tests {
             .unwrap();
         collector.commit(&account.snapshot()).unwrap();
         drop(value);
-        assert_eq!(account.snapshot().memory[1].current, 0);
         let result = collector.take().unwrap();
         drop(collector);
         drop(account);
@@ -2876,19 +2567,16 @@ mod tests {
         assert!(value.positive_spans.is_none());
         assert!(value.positive_buckets.is_none());
         assert_eq!(value.custom_values, Some(&[1.0][..]));
-        assert!(engine.snapshot().memory[2].current > 0);
-        drop(result);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn interrupted_native_maps_release_all_attached_buffers() {
+    fn native_maps_are_interruptible() {
         use crate::storage::{Control, Interrupted};
         let engine = EngineAccounting::default();
         let account = engine.query();
         for operation in 0..3 {
             let control = Control::default();
-            let mut value = own(&histogram(0, &[0.0, 1.0, 0.0, 2.0, 0.0], None), &account);
+            let mut value = own(&histogram(0, &[0.0, 1.0, 0.0, 2.0, 0.0], None));
             let mut polls = 0;
             let mut poll = |work| {
                 polls += 1;
@@ -2902,142 +2590,68 @@ mod tests {
             let outcome = match operation {
                 0 => payload.value.mul_with(2.0, || poll(1)),
                 1 => payload.value.div_with(2.0, || poll(1)),
-                _ => payload.value.compact_with(0, Some(&payload.context), poll),
+                _ => payload.value.compact_with(0, poll),
             };
             assert_eq!(outcome, Err(Interrupted::Cancelled));
             assert_eq!(polls, 4);
-            drop(value);
-            let memory = account.snapshot().memory[1];
-            assert_eq!(memory.current, 0);
-            assert_eq!(memory.acquired, memory.released);
         }
         assert!(account.snapshot().work >= 12);
     }
 
     #[test]
-    fn float_output_slots_remain_compact_without_native_allocations() {
+    fn float_output_slots_remain_compact() {
         assert_eq!(size_of::<OwnedHistogram>(), size_of::<usize>());
         assert!(size_of::<OwnedValue>() <= 16);
         assert!(size_of::<OutputPoint>() <= 24);
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let mut points = AccountedVec::new(&account, MemoryKind::Result);
-        for time_ms in 0..100_000 {
-            points.push(OutputPoint {
-                time_ms,
-                value: OwnedValue::Float(2.0),
-            });
-        }
-        assert_eq!(
-            account.snapshot().memory[2].current,
-            (points.capacity() * size_of::<OutputPoint>()) as u64
-        );
-        assert_eq!(account.snapshot().memory[1].current, 0);
-        drop(account);
-        assert!(engine.snapshot().memory[2].current > 0);
-        drop(points);
-        assert_eq!(engine.snapshot().memory[2].current, 0);
     }
 
     #[test]
-    fn scalar_native_sum_reuses_the_retained_compensation_box() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+    fn scalar_native_sum_keeps_its_compensation() {
         let operand = FloatHistogram {
             count: 1.0,
             sum: 2.0,
             ..FloatHistogram::default()
         };
-        let mut sum = own(&operand, &account);
+        let mut sum = own(&operand);
         let mut correction = None;
         for _ in 0..1024 {
             sum.kahan_add(operand.as_ref(), &mut correction).unwrap();
         }
         assert_eq!((sum.as_ref().count, sum.as_ref().sum), (1025.0, 2050.0));
-        let observation = account.snapshot().memory[1];
-        assert_eq!(observation.current, 2 * box_bytes());
-        assert_eq!(observation.acquired, 2 * box_bytes());
-        drop(sum);
-        assert_eq!(account.snapshot().memory[1].current, box_bytes());
-        drop(account);
-        assert_eq!(engine.snapshot().memory[1].current, box_bytes());
-        drop(correction);
-        assert_eq!(engine.snapshot().memory[1].current, 0);
     }
 
     #[test]
-    fn incompatible_input_preserves_the_retained_compensation_on_error() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+    fn incompatible_input_preserves_the_compensation() {
         let operand = histogram(0, &[1.0], None);
-        let mut sum = own(&operand, &account);
+        let mut sum = own(&operand);
         let mut correction = None;
         sum.kahan_add(operand.as_ref(), &mut correction).unwrap();
-        let before = account.snapshot().memory[1];
         let custom = histogram(CUSTOM_BUCKETS_SCHEMA, &[1.0, 2.0], Some(&[1.0]));
         assert_eq!(
             sum.kahan_add(custom.as_ref(), &mut correction),
             Err(crate::histogram::HistogramError::IncompatibleSchema)
         );
-        assert_eq!(account.snapshot().memory[1], before);
         assert_eq!(sum.as_ref().positive_buckets, Some(&[2.0][..]));
         assert_eq!(
             correction.as_ref().unwrap().as_ref().positive_buckets,
             Some(&[0.0][..])
         );
-        drop(sum);
-        drop(correction);
-        assert_eq!(account.snapshot().memory[1].current, 0);
     }
 
     #[test]
-    fn arithmetic_unwind_releases_a_temporarily_emptied_compensation_box() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let operand = histogram(0, &[1.0], None);
-            let mut sum = own(&operand, &account);
-            let mut correction = None;
-            sum.kahan_add(operand.as_ref(), &mut correction).unwrap();
-            let mut malformed = histogram(2, &[1.0, 2.0], None);
-            malformed.positive_spans.as_mut().unwrap()[0].length = 8;
-            sum.kahan_add(malformed.as_ref(), &mut correction).unwrap();
-        }));
-        assert!(panic.is_err());
-        let observation = account.snapshot().memory[1];
-        assert_eq!(observation.current, 0);
-        assert_eq!(observation.acquired, observation.released);
-    }
-
-    #[test]
-    fn mutable_copies_are_independent_and_shared_bounds_keep_one_lifetime_charge() {
+    fn mutable_copies_are_independent_and_share_their_bounds() {
         for drop_original_first in [false, true] {
             let engine = EngineAccounting::default();
             let account = engine.query();
             let source = histogram(CUSTOM_BUCKETS_SCHEMA, &[1.0, 2.0, 3.0], Some(&[1.0, 2.0]));
-            let original = own(&source, &account);
-            assert_eq!(
-                account.snapshot().memory[1].current,
-                80 + box_bytes() + bounds_wrapper_bytes()
-            );
+            let original = own(&source);
             let mut copy = original.copy();
-            assert!(
-                original
-                    .payload
-                    .value
-                    .custom_values
-                    .as_ref()
-                    .unwrap()
-                    .same_allocation(copy.payload.value.custom_values.as_ref().unwrap())
-            );
+            let bounds = original.payload.value.custom_values.as_ref().unwrap();
+            assert!(bounds.same_allocation(copy.payload.value.custom_values.as_ref().unwrap()));
             copy.payload.value.positive_buckets.as_mut().unwrap()[0] = 7.0;
             assert_eq!(
                 original.as_ref().positive_buckets,
                 Some(&[1.0, 2.0, 3.0][..])
-            );
-            assert_eq!(
-                account.snapshot().memory[1].current,
-                144 + 2 * box_bytes() + bounds_wrapper_bytes()
             );
             let remaining = if drop_original_first {
                 drop(original);
@@ -3046,60 +2660,20 @@ mod tests {
                 drop(copy);
                 original
             };
-            assert_eq!(
-                account.snapshot().memory[1].current,
-                80 + box_bytes() + bounds_wrapper_bytes()
-            );
             drop(account);
             drop(source);
             assert_eq!(remaining.as_ref().custom_values, Some(&[1.0, 2.0][..]));
-            assert_eq!(
-                engine.snapshot().memory[1].current,
-                80 + box_bytes() + bounds_wrapper_bytes()
-            );
-            drop(remaining);
-            assert_eq!(engine.snapshot().memory[1].current, 0);
         }
     }
 
     #[test]
-    fn absent_arrays_retain_the_query_factory_for_new_sum_and_compensation() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let mut sum = own(&FloatHistogram::default(), &account);
-        assert_eq!(account.snapshot().memory[1].current, box_bytes());
+    fn an_empty_histogram_accepts_a_new_sum_and_compensation() {
+        let mut sum = own(&FloatHistogram::default());
         let operand = histogram(0, &[1.0, 2.0, 3.0], None);
         let mut correction = None;
         sum.kahan_add(operand.as_ref(), &mut correction).unwrap();
-        let correction = correction.unwrap();
+        assert!(correction.is_some());
         assert_eq!(sum.as_ref().positive_buckets, Some(&[1.0, 2.0, 3.0][..]));
-        for value in [&sum.payload.value, &correction.payload.value] {
-            assert!(value.positive_spans.as_ref().unwrap().context().is_some());
-            assert!(value.positive_buckets.as_ref().unwrap().context().is_some());
-        }
-        assert_eq!(account.snapshot().memory[1].current, 104 + 2 * box_bytes());
-        drop(sum);
-        drop(correction);
-        let observation = account.snapshot().memory[1];
-        assert_eq!(observation.current, 0);
-        assert_eq!(observation.acquired, observation.released);
-    }
-
-    #[test]
-    fn reduced_operand_scratch_is_observed_while_the_receiver_is_retained() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let mut sum = own(&histogram(0, &[1.0], None), &account);
-        let baseline = account.snapshot().memory[1].current;
-        let operand = histogram(2, &[1.0; 8], None);
-        sum.arithmetic_checked(operand.as_ref(), false, &Control::default(), &account)
-            .unwrap();
-        let observation = account.snapshot().memory[1];
-        assert_eq!(observation.current, baseline);
-        assert!(observation.peak >= baseline + 64);
-        assert_eq!(sum.as_ref().positive_buckets, Some(&[2.0, 4.0, 3.0][..]));
-        drop(sum);
-        assert_eq!(account.snapshot().memory[1].current, 0);
     }
 
     #[test]
@@ -3108,42 +2682,12 @@ mod tests {
         let account = engine.query();
         let source = histogram(CUSTOM_BUCKETS_SCHEMA, &[1.0, 2.0, 3.0], Some(&[1.0, 2.0]));
         let operand = histogram(CUSTOM_BUCKETS_SCHEMA, &[1.0, 2.0, 3.0], Some(&[2.0, 3.0]));
-        let mut sum = own(&source, &account);
+        let mut sum = own(&source);
         let flags = sum
             .arithmetic_checked(operand.as_ref(), false, &Control::default(), &account)
             .unwrap();
         assert!(flags.nhcb_bounds_reconciled);
         assert_eq!(sum.as_ref().custom_values, Some(&[2.0][..]));
         assert_eq!(sum.as_ref().positive_buckets, Some(&[4.0, 8.0][..]));
-        let observation = account.snapshot().memory[1];
-        assert_eq!(
-            (observation.current, observation.peak),
-            (
-                64 + box_bytes() + bounds_wrapper_bytes(),
-                128 + box_bytes() + 2 * bounds_wrapper_bytes()
-            )
-        );
-        drop(sum);
-        let observation = account.snapshot().memory[1];
-        assert_eq!(observation.current, 0);
-        assert_eq!(observation.acquired, observation.released);
-    }
-
-    #[test]
-    fn malformed_reduction_releases_receiver_and_partly_allocated_scratch_on_unwind() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut sum = own(&histogram(0, &[1.0], None), &account);
-            let mut malformed = histogram(2, &[1.0, 2.0], None);
-            malformed.positive_spans.as_mut().unwrap()[0].length = 8;
-            sum.arithmetic_checked(malformed.as_ref(), false, &Control::default(), &account)
-                .unwrap();
-        }));
-        assert!(panic.is_err());
-        let observation = account.snapshot().memory[1];
-        assert_eq!(observation.current, 0);
-        assert!(observation.peak >= 128);
-        assert_eq!(observation.acquired, observation.released);
     }
 }

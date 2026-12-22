@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Bounded call replay follows pinned promql/{engine,functions}.go; see NOTICE.
 use crate::{
-    base::accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     frontend::{
         Span,
         ast::{Expr, NodeId, ParsedExpression},
@@ -137,11 +137,11 @@ impl<'a> Arguments<'a> {
         prepared: &Prepared,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<NodeId>, Interrupted> {
+    ) -> Result<Vec<NodeId>, Interrupted> {
         let Expr::Call { arguments, .. } = &expression.arena[node].expression else {
             unreachable!("typed histogram call")
         };
-        let mut result = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut result = Vec::new();
         for index in 0..self.scalar_count {
             control.check()?;
             account.work(1);
@@ -184,24 +184,24 @@ pub(crate) struct Binding {
     step: u64,
 }
 struct NativePending {
-    key: AccountedVec<u8>,
+    key: Vec<u8>,
     hash: u64,
-    rows: AccountedVec<usize>,
+    rows: Vec<usize>,
     resolved: Option<usize>,
 }
 
 pub(crate) struct Plan {
-    rows: AccountedVec<Descriptor>,
-    metadata: AccountedVec<Row>,
-    groups: AccountedVec<Group>,
-    keys: AccountedVec<AccountedVec<u8>>,
+    rows: Vec<Descriptor>,
+    metadata: Vec<Row>,
+    groups: Vec<Group>,
+    keys: Vec<Vec<u8>>,
     key_index: PositionIndex,
-    native_pending: AccountedVec<NativePending>,
+    native_pending: Vec<NativePending>,
     native_pending_index: PositionIndex,
 }
 
 fn lookup_group(
-    keys: &[AccountedVec<u8>],
+    keys: &[Vec<u8>],
     index: &PositionIndex,
     key: &[u8],
     control: &Control,
@@ -228,18 +228,18 @@ fn lookup_group(
 
 impl Plan {
     pub(crate) fn new(
-        rows: AccountedVec<Descriptor>,
+        rows: Vec<Descriptor>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, EvaluationError> {
         let mut result = Self {
-            rows: AccountedVec::new(account, MemoryKind::Workspace),
-            metadata: AccountedVec::new(account, MemoryKind::Workspace),
-            groups: AccountedVec::new(account, MemoryKind::Workspace),
-            keys: AccountedVec::new(account, MemoryKind::Workspace),
-            key_index: PositionIndex::new(account),
-            native_pending: AccountedVec::new(account, MemoryKind::Workspace),
-            native_pending_index: PositionIndex::new(account),
+            rows: Vec::new(),
+            metadata: Vec::new(),
+            groups: Vec::new(),
+            keys: Vec::new(),
+            key_index: PositionIndex::new(),
+            native_pending: Vec::new(),
+            native_pending_index: PositionIndex::new(),
         };
         if rows.is_empty() {
             control.check()?;
@@ -288,7 +288,7 @@ impl Plan {
     fn record_native(
         &mut self,
         position: usize,
-        key: AccountedVec<u8>,
+        key: Vec<u8>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
@@ -308,8 +308,7 @@ impl Plan {
         if let Some(pending) = pending {
             self.native_pending[pending].rows.push(position);
         } else {
-            let mut rows = AccountedVec::new(account, MemoryKind::Workspace);
-            rows.push(position);
+            let rows = vec![position];
             let position = self.native_pending.len();
             self.native_pending.push(NativePending {
                 key,
@@ -330,11 +329,10 @@ impl Plan {
 
     pub(crate) fn append_rows(
         &mut self,
-        rows: AccountedVec<Descriptor>,
+        rows: Vec<Descriptor>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
-        let context = AllocationContext::new(account, MemoryKind::Workspace);
         let start = self.rows.len();
         for row in rows {
             control.check()?;
@@ -344,23 +342,20 @@ impl Plan {
             if row.kinds & 1 != 0 {
                 let parsed = float::parse_checked(
                     row.labels.get_checked(b"le", account, control)?,
-                    Some(&context),
                     Some(account),
                     Some(control),
                 )?;
                 if parsed.error.is_none() {
                     bound = Some(parsed.value);
-                    let mut key = AccountedVec::new(account, MemoryKind::Workspace);
+                    let mut key = Vec::new();
                     label_sets::append_without(&mut key, &row.labels, b"le", control, account)?;
                     let (found, hash) =
                         lookup_group(&self.keys, &self.key_index, &key, control, account)?;
                     group = found;
                     control.check()?;
                     if group.is_none() {
-                        let mut labels =
-                            row.labels
-                                .copy_checked(account, MemoryKind::Workspace, control)?;
-                        labels.set(b"le", b"", account, MemoryKind::Workspace, control)?;
+                        let mut labels = row.labels.copy_checked(account, control)?;
+                        labels.set(b"le", b"", account, control)?;
                         let position = self.groups.len();
                         group = Some(position);
                         self.groups.push(Group { labels });
@@ -400,7 +395,7 @@ impl Plan {
             if row.kinds & 2 == 0 {
                 continue;
             }
-            let mut key = AccountedVec::new(account, MemoryKind::Workspace);
+            let mut key = Vec::new();
             label_sets::append(&mut key, &row.labels, None, control, account)?;
             self.record_native(position, key, control, account)?;
         }
@@ -425,8 +420,8 @@ pub(crate) const DUPLICATE_LABELSET: &str = "vector cannot contain metrics with 
 
 pub(crate) struct Cache {
     /// By group of the plan.
-    live: AccountedVec<Live>,
-    bindings: AccountedVec<Binding>,
+    live: Vec<Live>,
+    bindings: Vec<Binding>,
     by_place: PositionIndex,
     /// The first binding of each label set.
     by_labels: PositionIndex,
@@ -436,13 +431,12 @@ pub(crate) struct Cache {
 impl Cache {
     pub(crate) fn with_callbacks(
         callbacks: crate::model::annotations::CallbackAnnotations,
-        account: &QueryAccounting,
     ) -> Self {
         Self {
-            live: AccountedVec::new(account, MemoryKind::Workspace),
-            bindings: AccountedVec::new(account, MemoryKind::Workspace),
-            by_place: PositionIndex::new(account),
-            by_labels: PositionIndex::new(account),
+            live: Vec::new(),
+            bindings: Vec::new(),
+            by_place: PositionIndex::new(),
+            by_labels: PositionIndex::new(),
             step: 0,
             callbacks,
         }
@@ -530,9 +524,9 @@ pub(crate) struct Step<'a> {
     phase: Phase,
     parameters: [Option<f64>; 10],
     quantile: usize,
-    active: AccountedVec<Active>,
-    groups: AccountedVec<ActiveGroup>,
-    bounds: AccountedVec<Bound>,
+    active: Vec<Active>,
+    groups: Vec<ActiveGroup>,
+    bounds: Vec<Bound>,
     choice: Option<BindingKey>,
     position: usize,
     replay: Option<Replay>,
@@ -562,9 +556,9 @@ impl<'a> Step<'a> {
             phase,
             parameters: [None; 10],
             quantile: 0,
-            active: AccountedVec::new(account, MemoryKind::Workspace),
-            groups: AccountedVec::new(account, MemoryKind::Workspace),
-            bounds: AccountedVec::new(account, MemoryKind::Workspace),
+            active: Vec::new(),
+            groups: Vec::new(),
+            bounds: Vec::new(),
             choice: None,
             position: 0,
             replay: None,
@@ -574,7 +568,7 @@ impl<'a> Step<'a> {
             pending: None,
             pending_samples: None,
             parameter_samples: std::array::from_fn(|_| None),
-            notes: Some(AnnotationBuilder::new(account)),
+            notes: Some(AnnotationBuilder::new()),
             duplicate: false,
         }
     }
@@ -660,7 +654,7 @@ impl<'a> Step<'a> {
             cache.step += 1;
             cache.live.resize(self.plan.groups.len(), Live::Absent);
         }
-        let mut group_index = SignatureIndex::new(account);
+        let mut group_index = SignatureIndex::new();
         for active in &*self.active {
             control.check()?;
             account.work(1);
@@ -790,7 +784,7 @@ impl<'a> Step<'a> {
                 group.bounds.end = self.bounds.len();
             }
         } else {
-            let mut group_index = SignatureIndex::new(account);
+            let mut group_index = SignatureIndex::new();
             let mut total = 0usize;
             for position in 0..self.groups.len() {
                 control.check()?;
@@ -943,7 +937,7 @@ impl<'a> Step<'a> {
             BindingKey::Classic(group) => &self.plan.groups[group].labels,
             BindingKey::Native(row) => &self.plan.rows[row].labels,
         };
-        let mut result = source.copy_checked(account, MemoryKind::Workspace, control)?;
+        let mut result = source.copy_checked(account, control)?;
         if !options.delayed_name_removal {
             drop_reserved(&mut result, false, account, control)?;
         }
@@ -952,13 +946,7 @@ impl<'a> Step<'a> {
                 self.parameters[self.quantile].unwrap(),
                 FloatTextStyle::OpenMetrics,
             );
-            result.set(
-                destination,
-                text.as_bytes(),
-                account,
-                MemoryKind::Workspace,
-                control,
-            )?;
+            result.set(destination, text.as_bytes(), account, control)?;
             crate::model::label_encoding::finalized(&result, control, account)?;
         }
         Ok(result)
@@ -1120,7 +1108,7 @@ impl<'a> Step<'a> {
         self.phase = Phase::Choose;
         Ok(EvaluatedSample {
             ordinal,
-            labels: OwnedLabels::new(account, MemoryKind::Workspace).into(),
+            labels: OwnedLabels::new().into(),
             float_samples: Some(
                 samples.unwrap_or_else(|| crate::base::statistics::OwnedSamples::new(account, 1)),
             ),
@@ -1496,17 +1484,12 @@ mod tests {
     type Labels<'a> = &'a [(&'a [u8], &'a [u8])];
     type Spec<'a> = (u8, Labels<'a>, Option<usize>, Option<usize>);
 
-    fn row(
-        rows: &mut AccountedVec<Descriptor>,
-        kinds: u8,
-        labels: Labels<'_>,
-        account: &QueryAccounting,
-    ) {
+    fn row(rows: &mut Vec<Descriptor>, kinds: u8, labels: Labels<'_>) {
         let mut labels = labels.to_vec();
         labels.sort_by(|left, right| left.0.cmp(right.0));
-        let mut owned = OwnedLabels::new(account, MemoryKind::Workspace);
+        let mut owned = OwnedLabels::new();
         for (name, value) in labels {
-            owned.push(name, value, account, MemoryKind::Workspace);
+            owned.push(name, value);
         }
         let position = rows.len();
         rows.push(Descriptor {
@@ -1529,9 +1512,9 @@ mod tests {
                     let control = Control::default();
                     let mut encoded = Vec::new();
                     for value in [FIRST, SECOND] {
-                        let mut labels = OwnedLabels::new(&account, MemoryKind::Workspace);
-                        labels.push(b"a", value, &account, MemoryKind::Workspace);
-                        let mut key = AccountedVec::new(&account, MemoryKind::Workspace);
+                        let mut labels = OwnedLabels::new();
+                        labels.push(b"a", value);
+                        let mut key = Vec::new();
                         label_sets::append(&mut key, &labels, None, &control, &account).unwrap();
                         assert_eq!(
                             label_hash::bytes(&key, &control, &account).unwrap(),
@@ -1546,11 +1529,11 @@ mod tests {
                     } else {
                         [FIRST, SECOND]
                     };
-                    let mut rows = AccountedVec::new(&account, MemoryKind::Workspace);
+                    let mut rows = Vec::new();
                     let mut expected = Vec::new();
                     {
                         let mut push = |kinds, labels: Labels<'_>, group, native| {
-                            row(&mut rows, kinds, labels, &account);
+                            row(&mut rows, kinds, labels);
                             expected.push((group, native));
                         };
                         let native_ids = [
@@ -1604,8 +1587,6 @@ mod tests {
                             value
                         );
                     }
-                    drop(plan);
-                    account.snapshot().assert_memory_released();
                 }
             }
         }
@@ -1662,9 +1643,9 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut rows = AccountedVec::new(&account, MemoryKind::Workspace);
+        let mut rows = Vec::new();
         for &(kind, labels, _, _) in cases {
-            row(&mut rows, kind, labels, &account);
+            row(&mut rows, kind, labels);
         }
         let plan = Plan::new(rows, &control, &account).unwrap();
         assert_eq!(plan.groups.len(), 4);
@@ -1687,8 +1668,6 @@ mod tests {
                 .unwrap(),
             b"gauge"
         );
-        drop(plan);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -1705,13 +1684,13 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut rows = AccountedVec::new(&account, MemoryKind::Workspace);
+        let mut rows = Vec::new();
         for &(bound, _) in cases {
             let mut labels = vec![(b"a".as_slice(), b"same".as_slice())];
             if let Some(bound) = bound {
                 labels.push((b"le", bound));
             }
-            row(&mut rows, 1, &labels, &account);
+            row(&mut rows, 1, &labels);
         }
         let plan = Plan::new(rows, &control, &account).unwrap();
         assert_eq!(plan.groups.len(), 1);
@@ -1730,8 +1709,6 @@ mod tests {
             }
             assert_eq!(metadata.native_group, None);
         }
-        drop(plan);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -1740,17 +1717,12 @@ mod tests {
             let engine = EngineAccounting::default();
             let account = engine.query();
             let control = Control::default();
-            let index = PositionIndex::new(&account);
-            let mut keys = AccountedVec::new(&account, MemoryKind::Workspace);
+            let index = PositionIndex::new();
+            let mut keys = Vec::new();
             for position in 0..count {
-                let mut labels = OwnedLabels::new(&account, MemoryKind::Workspace);
-                labels.push(
-                    b"a",
-                    &vec![b'x' + position as u8; 65536],
-                    &account,
-                    MemoryKind::Workspace,
-                );
-                let mut key = AccountedVec::new(&account, MemoryKind::Workspace);
+                let mut labels = OwnedLabels::new();
+                labels.push(b"a", &vec![b'x' + position as u8; 65536]);
+                let mut key = Vec::new();
                 label_sets::append(&mut key, &labels, None, &control, &account).unwrap();
                 keys.push(key);
             }
@@ -1764,30 +1736,15 @@ mod tests {
                 after.work - before.work,
                 key.len() as u64 + if count == 2 { 1024 } else { 0 }
             );
-            assert_eq!(
-                after.memory[MemoryKind::Workspace as usize].current,
-                before.memory[MemoryKind::Workspace as usize].current
-            );
-            drop((index, keys));
-            account.snapshot().assert_memory_released();
         }
     }
 
-    fn interrupt_rows(
-        count: usize,
-        last_kind: u8,
-        account: &QueryAccounting,
-    ) -> AccountedVec<Descriptor> {
-        let mut rows = AccountedVec::new(account, MemoryKind::Workspace);
+    fn interrupt_rows(count: usize, last_kind: u8) -> Vec<Descriptor> {
+        let mut rows = Vec::new();
         for group in 0..count {
             let value = format!("{group:08}");
             for bound in [b"1".as_slice(), b"+Inf"] {
-                row(
-                    &mut rows,
-                    1,
-                    &[(b"a", value.as_bytes()), (b"le", bound)],
-                    account,
-                );
+                row(&mut rows, 1, &[(b"a", value.as_bytes()), (b"le", bound)]);
             }
         }
         let labels: Labels<'_> = match last_kind {
@@ -1796,7 +1753,7 @@ mod tests {
             2 => &[(b"a", b"00000000")],
             _ => unreachable!(),
         };
-        row(&mut rows, last_kind, labels, account);
+        row(&mut rows, last_kind, labels);
         rows
     }
 
@@ -1828,10 +1785,9 @@ mod tests {
         }
     }
 
-    fn current_cache(account: &QueryAccounting) -> RefCell<Cache> {
+    fn current_cache() -> RefCell<Cache> {
         RefCell::new(Cache::with_callbacks(
-            crate::model::annotations::CallbackAnnotations::deferred(account),
-            account,
+            crate::model::annotations::CallbackAnnotations::deferred(),
         ))
     }
 
@@ -1840,8 +1796,8 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut rows = AccountedVec::new(&account, MemoryKind::Workspace);
-        row(&mut rows, 2, &[(b"a", b"00000000")], &account);
+        let mut rows = Vec::new();
+        row(&mut rows, 2, &[(b"a", b"00000000")]);
         let plan = Plan::new(rows, &control, &account).unwrap();
         let mut total = 0;
         let mut cancelled = Vec::new();
@@ -1850,7 +1806,7 @@ mod tests {
                 break;
             }
             let query = engine.query();
-            let cache = current_cache(&query);
+            let cache = current_cache();
             let mut step = distribution_step(&plan, &query);
             step.active.push(Active {
                 row: 0,
@@ -1905,16 +1861,11 @@ mod tests {
                     Err(error) => panic!("budget={budget}: {error:?}"),
                 }
             }
-            drop(step);
-            drop(cache);
-            query.snapshot().assert_memory_released();
         }
         assert!(total > 1);
         let last = cancelled.len();
         assert!(last > 0);
         assert_eq!(cancelled, (1..=last as u64).collect::<Vec<_>>());
-        drop(plan);
-        account.snapshot().assert_memory_released();
     }
 
     /// Drive a classic `histogram_quantile` through its count replay, answering each count request. `replay`
@@ -1926,7 +1877,7 @@ mod tests {
         account: &QueryAccounting,
         replay: &mut Vec<(u64, u64)>,
     ) -> Result<f64, EvaluationError> {
-        let cache = current_cache(account);
+        let cache = current_cache();
         let mut step = distribution_step(plan, account);
         for row in 0..2 {
             step.active.push(Active {
@@ -1986,9 +1937,9 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut rows = AccountedVec::new(&account, MemoryKind::Workspace);
+        let mut rows = Vec::new();
         for bound in [b"1".as_slice(), b"+Inf"] {
-            row(&mut rows, 1, &[(b"a", b"same"), (b"le", bound)], &account);
+            row(&mut rows, 1, &[(b"a", b"same"), (b"le", bound)]);
         }
         let plan = Plan::new(rows, &control, &account).unwrap();
         let query = engine.query();
@@ -2005,7 +1956,6 @@ mod tests {
             }
             query.snapshot().work - before
         };
-        query.snapshot().assert_memory_released();
         let mut cancelled = 0;
         for budget in 1..total {
             // The work units charged while the step continues the count replay to a count request; other units
@@ -2036,11 +1986,8 @@ mod tests {
             );
             assert_eq!(query.snapshot().work - before, budget, "budget={budget}");
             cancelled += 1;
-            query.snapshot().assert_memory_released();
         }
         assert!(cancelled > 0);
-        drop(plan);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -2050,8 +1997,8 @@ mod tests {
             let engine = EngineAccounting::default();
             let account = engine.query();
             let control = Control::default();
-            let plan = Plan::new(interrupt_rows(count, 0, &account), &control, &account).unwrap();
-            let cache = current_cache(&account);
+            let plan = Plan::new(interrupt_rows(count, 0), &control, &account).unwrap();
+            let cache = current_cache();
             let mut step = distribution_step(&plan, &account);
             for row in 0..2 * count {
                 step.active.push(Active {
@@ -2088,7 +2035,6 @@ mod tests {
             drop(step);
             drop(cache);
             drop(plan);
-            account.snapshot().assert_memory_released();
             measured.push((count, work));
         }
         for (count, work) in measured {
@@ -2104,7 +2050,7 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut rows = AccountedVec::new(&account, MemoryKind::Workspace);
+        let mut rows = Vec::new();
         for group in 0..18 {
             let value = format!("{:08}", 18 - group);
             for bound in [b"1".as_slice(), b"+Inf", b"-0", b"NaN"] {
@@ -2116,27 +2062,16 @@ mod tests {
                         (b"a", value.as_bytes()),
                         (b"le", bound),
                     ],
-                    &account,
                 );
             }
         }
         for value in [b"00000011".as_slice(), b"00000011", b"00000005", b"absent"] {
-            row(
-                &mut rows,
-                2,
-                &[(b"__name__", b"h"), (b"a", value)],
-                &account,
-            );
+            row(&mut rows, 2, &[(b"__name__", b"h"), (b"a", value)]);
         }
-        row(
-            &mut rows,
-            1,
-            &[(b"__name__", b"h"), (b"a", b"bad")],
-            &account,
-        );
+        row(&mut rows, 1, &[(b"__name__", b"h"), (b"a", b"bad")]);
         let plan = Plan::new(rows, &control, &account).unwrap();
         assert_eq!(plan.groups.len(), 18);
-        let cache = current_cache(&account);
+        let cache = current_cache();
         cache.borrow_mut().live.resize(18, Live::Absent);
         for group in [7, 4, 13, 0] {
             cache.borrow_mut().live[group] = if group == 4 {
@@ -2248,10 +2183,6 @@ mod tests {
                 AnnotationKind::MixedClassicNativeHistograms
             ]
         );
-        drop(notes);
-        drop(step);
-        drop((plan, cache));
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -2260,8 +2191,8 @@ mod tests {
             let engine = EngineAccounting::default();
             let account = engine.query();
             let control = Control::default();
-            let plan = Plan::new(interrupt_rows(count, 0, &account), &control, &account).unwrap();
-            let cache = current_cache(&account);
+            let plan = Plan::new(interrupt_rows(count, 0), &control, &account).unwrap();
+            let cache = current_cache();
             let mut step = distribution_step(&plan, &account);
             for row in 0..2 * count {
                 step.active.push(Active {
@@ -2298,7 +2229,7 @@ mod tests {
             budgets.dedup();
             for budget in budgets {
                 let control = Control::default();
-                let cache = current_cache(&account);
+                let cache = current_cache();
                 let mut step = distribution_step(&plan, &account);
                 for row in 0..2 * count {
                     step.active.push(Active {
@@ -2331,22 +2262,13 @@ mod tests {
                 );
                 assert!(!matches!(step.phase, Phase::Choose));
                 assert!(account.snapshot().work - before >= budget);
-                drop(step);
-                drop(cache);
             }
-            drop(plan);
-            account.snapshot().assert_memory_released();
         }
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let plan = Plan::new(
-            AccountedVec::new(&account, MemoryKind::Workspace),
-            &control,
-            &account,
-        )
-        .unwrap();
-        let cache = current_cache(&account);
+        let plan = Plan::new(Vec::new(), &control, &account).unwrap();
+        let cache = current_cache();
         let mut step = distribution_step(&plan, &account);
         control.cancellation.cancel();
         assert!(matches!(
@@ -2360,20 +2282,16 @@ mod tests {
             Err(EvaluationError::Interrupted(Interrupted::Cancelled))
         ));
         assert!(!matches!(step.phase, Phase::Choose));
-        drop(step);
-        drop(cache);
-        drop(plan);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn constructor_interruption_releases_growth_and_prevents_terminal_publication() {
+    fn constructor_interruption_prevents_terminal_publication() {
         for count in [2, 128, 512] {
             for last_kind in 0..=3 {
                 let engine = EngineAccounting::default();
                 let account = engine.query();
                 let control = Control::default();
-                let rows = interrupt_rows(count, last_kind, &account);
+                let rows = interrupt_rows(count, last_kind);
                 let before = account.snapshot().work;
                 let plan = Plan::new(rows, &control, &account).unwrap();
                 let total = account.snapshot().work - before;
@@ -2386,7 +2304,6 @@ mod tests {
                     (last_kind == 2).then_some(0)
                 );
                 drop(plan);
-                account.snapshot().assert_memory_released();
                 let mut budgets = vec![1, total / 4, total / 2, total - 1, total];
                 if total >= 8192 {
                     budgets.push(8192);
@@ -2397,7 +2314,7 @@ mod tests {
                     let engine = EngineAccounting::default();
                     let account = engine.query();
                     let control = Control::default();
-                    let rows = interrupt_rows(count, last_kind, &account);
+                    let rows = interrupt_rows(count, last_kind);
                     let before = account.snapshot().work;
                     let outcome = crate::testing::test_storage::interrupt_after_work(
                         &account,
@@ -2413,8 +2330,6 @@ mod tests {
                         "count={count},kind={last_kind},budget={budget}"
                     );
                     assert!(account.snapshot().work - before >= budget);
-                    drop(outcome);
-                    account.snapshot().assert_memory_released();
                 }
             }
         }

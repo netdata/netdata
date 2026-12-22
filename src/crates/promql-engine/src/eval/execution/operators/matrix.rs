@@ -267,12 +267,7 @@ fn emit_point(
 ) -> Result<(), ExecutionError> {
     // Matrix points carry no source start time. Float histograms already have the wire kind.
     let converted = if let SampleValueRef::IntegerHistogram(_) = value {
-        Some(OwnedValue::from_sample_checked(
-            value,
-            control,
-            account,
-            MemoryKind::Workspace,
-        )?)
+        Some(OwnedValue::from_sample_checked(value, control, account)?)
     } else {
         None
     };
@@ -358,8 +353,6 @@ mod tests {
             assert_eq!((stats.total_queryable_samples, stats.samples_read), (3, 3));
             assert_eq!(series_opens(&provider), 1);
             provider.assert_closed();
-            drop((result, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 
@@ -385,10 +378,10 @@ mod tests {
                     schema: CUSTOM_BUCKETS_SCHEMA,
                     zero_threshold: 0.125,
                     zero_count: 1.,
-                    positive_spans: Some(vec![span].into()),
-                    positive_buckets: Some(vec![1., 2.].into()),
-                    negative_spans: Some(vec![span].into()),
-                    negative_buckets: Some(vec![1., 1.].into()),
+                    positive_spans: Some(vec![span]),
+                    positive_buckets: Some(vec![1., 2.]),
+                    negative_spans: Some(vec![span]),
+                    negative_buckets: Some(vec![1., 1.]),
                     custom_values: Some(vec![0., 1.].into()),
                     ..Default::default()
                 }),
@@ -539,7 +532,6 @@ mod tests {
                     assert_eq!(stats.samples_read, 2);
                     assert_eq!(stats.total_queryable_samples, 0);
                 }
-                account.snapshot().assert_memory_released();
             }
         }
     }

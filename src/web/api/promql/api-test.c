@@ -80,8 +80,6 @@ static int handler_case(const API_CASE *test, bool routed) {
     errors += native_memory != 0;
     netdata_promql_engine_observations_t observed = {0};
     errors += promql_api_observations(&observed) != NETDATA_PROMQL_OK || observed.active_executions;
-    for(size_t i = 0; i < NETDATA_PROMQL_MEMORY_KINDS; i++)
-        if(i != NETDATA_PROMQL_MEMORY_ACCOUNTING) errors += observed.memory[i].current != 0;
     printf("{\"%s\":\"%s\",\"errors\":%d,\"code\":%d,\"bytes\":%"PRIu64"}\n",
            routed ? "api_route_case" : "api_handler_case", test->name, errors, code, length);
     return errors;
@@ -93,12 +91,8 @@ static int cache_release_case(void) {
     int errors = api_v1_promql_query(localhost, client, NULL) != 200 || !client->response.promql_body;
     web_client_release_to_cache(client);
     netdata_promql_engine_observations_t observed = {0};
-    errors += promql_api_observations(&observed) != NETDATA_PROMQL_OK;
-    uint64_t remaining = 0;
-    for(size_t i = 0; i < NETDATA_PROMQL_MEMORY_KINDS; i++)
-        if(i != NETDATA_PROMQL_MEMORY_ACCOUNTING) remaining += observed.memory[i].current;
-    errors += remaining != 0;
-    printf("{\"api_handler_case\":\"pooled-release\",\"errors\":%d,\"remaining_query_memory\":%"PRIu64"}\n", errors, remaining);
+    errors += promql_api_observations(&observed) != NETDATA_PROMQL_OK || observed.active_executions;
+    printf("{\"api_handler_case\":\"pooled-release\",\"errors\":%d}\n", errors);
     return errors;
 }
 

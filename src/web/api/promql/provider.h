@@ -3,7 +3,7 @@
 #ifndef NETDATA_PROMQL_PROVIDER_H
 #define NETDATA_PROMQL_PROVIDER_H
 
-#include "memory.h"
+#include "read-frame.h"
 
 typedef enum { PROMQL_FLEET, PROMQL_HOST_GUID, PROMQL_HOST_NODE, PROMQL_HOST_NAME } PROMQL_HOST_SCOPE;
 

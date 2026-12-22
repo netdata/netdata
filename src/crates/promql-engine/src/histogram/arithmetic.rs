@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Arithmetic derives from pinned Prometheus model/histogram; see NOTICE.
-use crate::base::accounting::{AccountedVec, AllocationContext};
 use crate::histogram::counter::{custom_bounds_match_with, zero_count_for_threshold_with};
 use crate::histogram::layout::{
     compact_float_pair_with, reduce_float_copy_with, reduce_float_in_place_with,
     reduce_kahan_copy_with, reduce_kahan_in_place_with,
 };
+use crate::histogram::polled_copy::PolledCopy;
 use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
 use crate::histogram::{
     CUSTOM_BUCKETS_SCHEMA, FloatHistogram, FloatHistogramRef, GAUGE, HistogramBounds,
@@ -43,7 +43,6 @@ impl FloatHistogram {
     fn trim_zero(
         &mut self,
         mut correction: Option<&mut Self>,
-        context: Option<&AllocationContext>,
         work: HistogramWork<'_>,
     ) -> Result<(), HistogramEvaluationError> {
         for positive in [true, false] {
@@ -88,7 +87,6 @@ impl FloatHistogram {
                 &mut self.positive_spans,
                 Some(&mut correction.positive_buckets),
                 0,
-                context,
                 |units| work.step(units),
             )?;
             compact_float_pair_with(
@@ -96,11 +94,10 @@ impl FloatHistogram {
                 &mut self.negative_spans,
                 Some(&mut correction.negative_buckets),
                 0,
-                context,
                 |units| work.step(units),
             )?;
         } else {
-            self.compact_with(0, context, |units| work.step(units))?;
+            self.compact_with(0, |units| work.step(units))?;
         }
         Ok(())
     }
@@ -109,7 +106,6 @@ impl FloatHistogram {
         &mut self,
         other: FloatHistogramRef<'_>,
         mut correction: Option<&mut Self>,
-        context: Option<&AllocationContext>,
         work: HistogramWork<'_>,
     ) -> Result<(f64, f64), HistogramEvaluationError> {
         let (mut count, mut threshold, mut comp) = (other.zero_count, other.zero_threshold, 0.0);
@@ -131,7 +127,7 @@ impl FloatHistogram {
                 if let Some(correction) = correction.as_mut() {
                     correction.zero_count = zero.compensation;
                 }
-                self.trim_zero(correction.as_deref_mut(), context, work)?;
+                self.trim_zero(correction.as_deref_mut(), work)?;
             }
         }
         Ok((count, comp))
@@ -141,7 +137,6 @@ impl FloatHistogram {
         &mut self,
         other: FloatHistogramRef<'_>,
         negative: bool,
-        context: Option<&AllocationContext>,
         work: HistogramWork<'_>,
     ) -> Result<HistogramArithmetic, HistogramEvaluationError> {
         work.step(1)?;
@@ -153,7 +148,7 @@ impl FloatHistogram {
             nhcb_bounds_reconciled: false,
         };
         if !self.uses_custom_buckets() {
-            let (zero, _) = self.reconcile_zero(other, None, context, work)?;
+            let (zero, _) = self.reconcile_zero(other, None, work)?;
             if negative {
                 self.zero_count = source_sub(self.zero_count, zero);
             } else {
@@ -179,17 +174,12 @@ impl FloatHistogram {
                     other.positive_spans,
                     other.positive_buckets,
                     None,
-                    context,
                     work,
                 )?;
             } else {
                 flags.nhcb_bounds_reconciled = true;
-                let bounds = intersect_bounds(
-                    self.custom_values.as_deref(),
-                    other.custom_values,
-                    context,
-                    work,
-                )?;
+                let bounds =
+                    intersect_bounds(self.custom_values.as_deref(), other.custom_values, work)?;
                 map_custom(
                     &mut self.positive_spans,
                     &mut self.positive_buckets,
@@ -198,7 +188,6 @@ impl FloatHistogram {
                     None,
                     bounds.as_deref(),
                     negative,
-                    context,
                     work,
                 )?;
                 self.custom_values = bounds;
@@ -231,7 +220,6 @@ impl FloatHistogram {
                     other.positive_buckets,
                     other.schema,
                     self.schema,
-                    context,
                     work,
                 )
                 .map_err(|error| error.source_arithmetic(work))?,
@@ -242,7 +230,6 @@ impl FloatHistogram {
                     other.negative_buckets,
                     other.schema,
                     self.schema,
-                    context,
                     work,
                 )
                 .map_err(|error| error.source_arithmetic(work))?,
@@ -266,7 +253,6 @@ impl FloatHistogram {
             pos_spans,
             pos_buckets,
             None,
-            context,
             work,
         )?;
         merge_buckets(
@@ -279,17 +265,12 @@ impl FloatHistogram {
             neg_spans,
             neg_buckets,
             None,
-            context,
             work,
         )?;
         Ok(flags)
     }
 
-    fn new_correction_with(
-        &self,
-        context: Option<&AllocationContext>,
-        work: HistogramWork<'_>,
-    ) -> Result<Self, Interrupted> {
+    fn new_correction_with(&self, work: HistogramWork<'_>) -> Result<Self, Interrupted> {
         let mut positive_spans = None;
         let mut negative_spans = None;
         clone_spans_with(&mut positive_spans, &self.positive_spans, work)?;
@@ -302,7 +283,6 @@ impl FloatHistogram {
             negative_spans,
             positive_buckets: Some(zeros_with(
                 self.positive_buckets.as_ref().map_or(0, |v| v.len()),
-                context,
                 work,
             )?),
             negative_buckets: if self.uses_custom_buckets() {
@@ -310,7 +290,6 @@ impl FloatHistogram {
             } else {
                 Some(zeros_with(
                     self.negative_buckets.as_ref().map_or(0, |v| v.len()),
-                    context,
                     work,
                 )?)
             },
@@ -323,7 +302,6 @@ impl FloatHistogram {
         &mut self,
         other: FloatHistogramRef<'_>,
         correction: &mut Option<Self>,
-        context: Option<&AllocationContext>,
         work: HistogramWork<'_>,
     ) -> Result<HistogramArithmetic, HistogramEvaluationError> {
         work.step(1)?;
@@ -335,11 +313,11 @@ impl FloatHistogram {
             nhcb_bounds_reconciled: false,
         };
         if correction.is_none() {
-            *correction = Some(self.new_correction_with(context, work)?);
+            *correction = Some(self.new_correction_with(work)?);
         }
         let correction = correction.as_mut().unwrap();
         if !self.uses_custom_buckets() {
-            let (zero, comp) = self.reconcile_zero(other, Some(correction), context, work)?;
+            let (zero, comp) = self.reconcile_zero(other, Some(correction), work)?;
             (self.zero_count, correction.zero_count) =
                 compensated_add(zero, self.zero_count, correction.zero_count);
             (self.zero_count, correction.zero_count) =
@@ -359,17 +337,12 @@ impl FloatHistogram {
                     other.positive_spans,
                     other.positive_buckets,
                     None,
-                    context,
                     work,
                 )?;
             } else {
                 flags.nhcb_bounds_reconciled = true;
-                let bounds = intersect_bounds(
-                    self.custom_values.as_deref(),
-                    other.custom_values,
-                    context,
-                    work,
-                )?;
+                let bounds =
+                    intersect_bounds(self.custom_values.as_deref(), other.custom_values, work)?;
                 map_custom(
                     &mut self.positive_spans,
                     &mut self.positive_buckets,
@@ -378,7 +351,6 @@ impl FloatHistogram {
                     Some(&mut correction.positive_buckets),
                     bounds.as_deref(),
                     false,
-                    context,
                     work,
                 )?;
                 self.custom_values = bounds;
@@ -417,7 +389,6 @@ impl FloatHistogram {
                     other.positive_buckets,
                     other.schema,
                     self.schema,
-                    context,
                     work,
                 )?);
             }
@@ -430,7 +401,6 @@ impl FloatHistogram {
                     other.negative_buckets,
                     other.schema,
                     self.schema,
-                    context,
                     work,
                 )?);
             }
@@ -465,7 +435,6 @@ impl FloatHistogram {
             pos_spans,
             pos_buckets,
             pos_comp,
-            context,
             work,
         )?;
         merge_buckets(
@@ -478,7 +447,6 @@ impl FloatHistogram {
             neg_spans,
             neg_buckets,
             neg_comp,
-            context,
             work,
         )?;
         correction.schema = self.schema;
@@ -490,13 +458,9 @@ impl FloatHistogram {
     }
 }
 
-fn zeros_with(
-    len: usize,
-    context: Option<&AllocationContext>,
-    work: HistogramWork<'_>,
-) -> Result<AccountedVec<f64>, Interrupted> {
+fn zeros_with(len: usize, work: HistogramWork<'_>) -> Result<Vec<f64>, Interrupted> {
     work.step(1)?;
-    let mut result = AccountedVec::with_capacity_in(len, context);
+    let mut result = Vec::with_capacity(len);
     while result.len() < len {
         let end = result.len() + (len - result.len()).min(1024);
         work.step(end - result.len())?;
@@ -507,15 +471,13 @@ fn zeros_with(
 }
 
 fn clone_spans_with(
-    destination: &mut Option<AccountedVec<Span>>,
-    source: &Option<AccountedVec<Span>>,
+    destination: &mut Option<Vec<Span>>,
+    source: &Option<Vec<Span>>,
     work: HistogramWork<'_>,
 ) -> Result<(), Interrupted> {
     work.step(1)?;
     if let Some(source) = source {
-        let destination = destination.get_or_insert_with(|| {
-            AccountedVec::with_capacity_in(source.len(), source.context().as_ref())
-        });
+        let destination = destination.get_or_insert_with(|| Vec::with_capacity(source.len()));
         destination.clear();
         destination.reserve(source.len());
         for chunk in source.chunks(1024) {
@@ -540,7 +502,7 @@ fn accumulate(bucket: &mut f64, correction: Option<&mut f64>, increment: f64, in
 }
 
 fn insert_float_bucket(
-    buckets: &mut AccountedVec<f64>,
+    buckets: &mut Vec<f64>,
     index: i64,
     value: f64,
     work: HistogramWork<'_>,
@@ -576,21 +538,16 @@ fn merge_buckets(
     schema: i32,
     threshold: f64,
     negative: bool,
-    spans: &mut Option<AccountedVec<Span>>,
-    buckets: &mut Option<AccountedVec<f64>>,
-    mut correction: Option<&mut Option<AccountedVec<f64>>>,
+    spans: &mut Option<Vec<Span>>,
+    buckets: &mut Option<Vec<f64>>,
+    mut correction: Option<&mut Option<Vec<f64>>>,
     other_spans: Option<&[Span]>,
     other_buckets: Option<&[f64]>,
     other_correction: Option<&[f64]>,
-    context: Option<&AllocationContext>,
     work: HistogramWork<'_>,
 ) -> Result<(), HistogramEvaluationError> {
     work.step(1)?;
-    let (mut new_spans, mut new_buckets, mut new_correction) = (
-        AccountedVec::new_in(context),
-        AccountedVec::new_in(context),
-        AccountedVec::new_in(context),
-    );
+    let (mut new_spans, mut new_buckets, mut new_correction) = (Vec::new(), Vec::new(), Vec::new());
     let spans_a = spans.as_mut().unwrap_or(&mut new_spans);
     let buckets_a = buckets.as_mut().unwrap_or(&mut new_buckets);
     let paired = correction.is_some();
@@ -815,19 +772,16 @@ fn merge_buckets(
 fn intersect_bounds(
     left: Option<&[f64]>,
     right: Option<&[f64]>,
-    context: Option<&AllocationContext>,
     work: HistogramWork<'_>,
 ) -> Result<Option<HistogramBounds>, Interrupted> {
     work.step(1)?;
     let (left, right) = (left.unwrap_or(&[]), right.unwrap_or(&[]));
-    let (mut i, mut j, mut result) = (0, 0, None::<AccountedVec<f64>>);
+    let (mut i, mut j, mut result) = (0, 0, None::<Vec<f64>>);
     while i < left.len() && j < right.len() {
         work.step(1)?;
         if left[i] == right[j] {
             result
-                .get_or_insert_with(|| {
-                    AccountedVec::with_capacity_in(left.len().min(right.len()), context)
-                })
+                .get_or_insert_with(|| Vec::with_capacity(left.len().min(right.len())))
                 .push(left[i]);
             i += 1;
             j += 1;
@@ -839,7 +793,7 @@ fn intersect_bounds(
     }
     if let Some(values) = result {
         work.step(values.len())?;
-        let result = HistogramBounds::from_owned(values);
+        let result = HistogramBounds::from(values);
         work.step(1)?;
         Ok(Some(result))
     } else {
@@ -849,19 +803,18 @@ fn intersect_bounds(
 
 #[allow(clippy::too_many_arguments)]
 fn map_custom(
-    spans: &mut Option<AccountedVec<Span>>,
-    buckets: &mut Option<AccountedVec<f64>>,
+    spans: &mut Option<Vec<Span>>,
+    buckets: &mut Option<Vec<f64>>,
     bounds: Option<&[f64]>,
     other: FloatHistogramRef<'_>,
-    correction: Option<&mut Option<AccountedVec<f64>>>,
+    correction: Option<&mut Option<Vec<f64>>>,
     intersected: Option<&[f64]>,
     negative: bool,
-    context: Option<&AllocationContext>,
     work: HistogramWork<'_>,
 ) -> Result<(), HistogramEvaluationError> {
     let intersected = intersected.unwrap_or(&[]);
-    let mut target = zeros_with(intersected.len() + 1, context, work)?;
-    let mut comp_target = zeros_with(intersected.len() + 1, context, work)?;
+    let mut target = zeros_with(intersected.len() + 1, work)?;
+    let mut comp_target = zeros_with(intersected.len() + 1, work)?;
     let comp_buckets = correction.as_deref().and_then(|values| values.as_deref());
     for (source_spans, source_buckets, bounds, subtract, with_comp) in [
         (spans.as_deref(), buckets.as_deref(), bounds, false, true),
@@ -924,7 +877,7 @@ fn map_custom(
             }
         }
     }
-    let mut new_spans = AccountedVec::new_in(context);
+    let mut new_spans = Vec::new();
     let dest_spans = spans.as_mut().unwrap_or(&mut new_spans);
     dest_spans.clear();
     let (mut written, mut last_index) = (0, -1i32);
@@ -971,13 +924,12 @@ fn map_custom(
 mod tests {
     use super::*;
     use crate::{
-        base::accounting::{EngineAccounting, MemoryKind},
-        storage::Control,
+        base::accounting::EngineAccounting, storage::Control,
         testing::test_storage::interrupt_during,
     };
 
     #[test]
-    fn large_logical_bucket_addresses_keep_source_errors_and_release_memory() {
+    fn large_logical_bucket_addresses_keep_source_errors() {
         // Complete pinned Go queries supply these errors with only one or two physical buckets.
         let cases = [
             (
@@ -1033,17 +985,9 @@ mod tests {
                     let engine = EngineAccounting::default();
                     let account = engine.query();
                     let control = Control::default();
-                    let context = AllocationContext::new(&account, MemoryKind::Workspace);
-                    let mut spans =
-                        Some(AccountedVec::from_slice_in(&source_spans, Some(&context)));
-                    let mut buckets = Some(AccountedVec::from_slice_in(
-                        &vec![1.0; count],
-                        Some(&context),
-                    ));
-                    let mut correction = Some(AccountedVec::from_slice_in(
-                        &vec![0.0; count],
-                        Some(&context),
-                    ));
+                    let mut spans = Some(source_spans.to_vec());
+                    let mut buckets = Some(vec![1.0; count].to_vec());
+                    let mut correction = Some(vec![0.0; count].to_vec());
                     let result = merge_buckets(
                         0,
                         0.0,
@@ -1057,7 +1001,6 @@ mod tests {
                         }]),
                         Some(&[2.0]),
                         paired.then_some(&[0.0]),
-                        Some(&context),
                         HistogramWork::new(&control, &account),
                     );
                     let Err(HistogramEvaluationError::Source(
@@ -1078,10 +1021,6 @@ mod tests {
                             count
                         }
                     );
-                    drop((spans, buckets, correction, message, context));
-                    account.snapshot().assert_memory_released();
-                    drop(account);
-                    engine.snapshot().assert_memory_released();
                 }
             }
         }
@@ -1093,8 +1032,7 @@ mod tests {
             let engine = EngineAccounting::default();
             let account = engine.query();
             let control = Control::default();
-            let context = AllocationContext::new(&account, MemoryKind::Workspace);
-            let mut buckets = AccountedVec::with_capacity_in(32_768, Some(&context));
+            let mut buckets = Vec::with_capacity(32_768);
             buckets.extend_from_slice(&vec![1.0; 16_384]);
             if compact {
                 buckets[1] = 0.0;
@@ -1102,27 +1040,24 @@ mod tests {
             let mut histogram = FloatHistogram {
                 count: 16_384.0,
                 sum: 16_384.0,
-                positive_spans: Some(AccountedVec::from_slice_in(
-                    &[Span {
+                positive_spans: Some(
+                    [Span {
                         offset: 100,
                         length: 16_384,
-                    }],
-                    Some(&context),
-                )),
+                    }]
+                    .to_vec(),
+                ),
                 positive_buckets: Some(buckets),
                 ..FloatHistogram::default()
             };
             let source = FloatHistogram {
                 count: 1.0,
                 sum: 1.0,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 99,
-                        length: 1,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![1.0].into()),
+                positive_spans: Some(vec![Span {
+                    offset: 99,
+                    length: 1,
+                }]),
+                positive_buckets: Some(vec![1.0]),
                 ..FloatHistogram::default()
             };
             let before = account.snapshot().work;
@@ -1133,7 +1068,6 @@ mod tests {
                         &mut histogram.positive_spans,
                         None,
                         0,
-                        Some(&context),
                         |units| {
                             assert!(units <= 1024);
                             HistogramWork::new(&control, &account).step(units)
@@ -1145,7 +1079,6 @@ mod tests {
                         .add_or_sub_with(
                             source.as_ref(),
                             false,
-                            Some(&context),
                             HistogramWork::new(&control, &account),
                         )
                         .map(|_| ())
@@ -1158,39 +1091,28 @@ mod tests {
                 ))
             ));
             assert!(account.snapshot().work - before <= 8192 + 1024);
-            drop(histogram);
-            drop(context);
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
     #[test]
     fn same_schema_accumulation_reuses_buffers_and_outlives_the_borrowed_operand() {
         let mut histogram = FloatHistogram {
-            positive_spans: Some(
-                vec![Span {
-                    offset: 0,
-                    length: 2,
-                }]
-                .into(),
-            ),
-            positive_buckets: Some(vec![1.0, 2.0].into()),
+            positive_spans: Some(vec![Span {
+                offset: 0,
+                length: 2,
+            }]),
+            positive_buckets: Some(vec![1.0, 2.0]),
             ..FloatHistogram::default()
         };
         let spans = histogram.positive_spans.as_ref().unwrap().as_ptr();
         let buckets = histogram.positive_buckets.as_ref().unwrap().as_ptr();
         {
             let source = FloatHistogram {
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 0,
-                        length: 2,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![3.0, 4.0].into()),
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: 2,
+                }]),
+                positive_buckets: Some(vec![3.0, 4.0]),
                 ..FloatHistogram::default()
             };
             histogram.add(source.as_ref()).unwrap();
@@ -1223,13 +1145,13 @@ mod tests {
         let main_ptr = main.as_ptr();
         let comp_ptr = comp.as_ptr();
         let mut histogram = FloatHistogram {
-            positive_spans: Some(spans.clone().into()),
-            positive_buckets: Some(main.into()),
+            positive_spans: Some(spans.clone()),
+            positive_buckets: Some(main),
             ..FloatHistogram::default()
         };
         let mut correction = FloatHistogram {
-            positive_spans: Some(spans.clone().into()),
-            positive_buckets: Some(comp.into()),
+            positive_spans: Some(spans.clone()),
+            positive_buckets: Some(comp),
             ..FloatHistogram::default()
         };
         histogram.kahan_compact(2, &mut correction);
@@ -1271,21 +1193,13 @@ mod tests {
                             let engine = EngineAccounting::default();
                             let account = engine.query();
                             let control = Control::default();
-                            let context = AllocationContext::new(&account, MemoryKind::Workspace);
                             let span = Span {
                                 offset,
                                 length: count as u32,
                             };
-                            let mut spans =
-                                Some(AccountedVec::from_slice_in(&[span], Some(&context)));
-                            let mut buckets = Some(AccountedVec::from_slice_in(
-                                &vec![1.0; count],
-                                Some(&context),
-                            ));
-                            let mut correction = Some(AccountedVec::from_slice_in(
-                                &vec![0.5; count],
-                                Some(&context),
-                            ));
+                            let mut spans = Some([span].to_vec());
+                            let mut buckets = Some(vec![1.0; count].to_vec());
+                            let mut correction = Some(vec![0.5; count].to_vec());
                             let source = vec![2.0; count];
                             let source_comp = vec![0.25; count];
                             let pointers = (
@@ -1309,7 +1223,6 @@ mod tests {
                                 Some(&[span]),
                                 Some(&source),
                                 paired.then_some(&source_comp),
-                                Some(&context),
                                 HistogramWork::new(&control, &account),
                             )
                             .unwrap();
@@ -1339,16 +1252,11 @@ mod tests {
                                 ),
                                 capacities
                             );
-                            assert_eq!(account.snapshot().memory, before.memory);
                             assert_eq!(
                                 account.snapshot().work - before.work,
                                 count as u64 + 3,
                                 "count={count}, schema={schema}, offset={offset}, negative={negative}, paired={paired}"
                             );
-                            drop((spans, buckets, correction, context));
-                            account.snapshot().assert_memory_released();
-                            drop(account);
-                            engine.snapshot().assert_memory_released();
                         }
                     }
                 }
@@ -1366,8 +1274,8 @@ mod tests {
                 offset: 0,
                 length: 4,
             };
-            let mut spans = Some(vec![span].into());
-            let mut buckets = Some(vec![1.0; 4].into());
+            let mut spans = Some(vec![span]);
+            let mut buckets = Some(vec![1.0; 4]);
             merge_buckets(
                 0,
                 threshold,
@@ -1377,7 +1285,6 @@ mod tests {
                 None,
                 Some(&[span]),
                 Some(&[2.0; 4]),
-                None,
                 None,
                 HistogramWork::new(&control, &account),
             )
@@ -1401,8 +1308,8 @@ mod tests {
                 length: 1,
             },
         ];
-        let mut spans = Some(source_spans.to_vec().into());
-        let mut buckets = Some(vec![1.0; 2].into());
+        let mut spans = Some(source_spans.to_vec());
+        let mut buckets = Some(vec![1.0; 2]);
         merge_buckets(
             0,
             0.0,
@@ -1412,7 +1319,6 @@ mod tests {
             None,
             Some(&source_spans),
             Some(&[2.0; 2]),
-            None,
             None,
             HistogramWork::default(),
         )
@@ -1424,8 +1330,8 @@ mod tests {
             offset: 0,
             length: 2,
         };
-        let mut spans = Some(vec![span].into());
-        let mut buckets = Some(vec![1.0; 3].into());
+        let mut spans = Some(vec![span]);
+        let mut buckets = Some(vec![1.0; 3]);
         merge_buckets(
             0,
             0.0,
@@ -1436,7 +1342,6 @@ mod tests {
             Some(&[span]),
             Some(&[2.0; 3]),
             None,
-            None,
             HistogramWork::default(),
         )
         .unwrap();
@@ -1446,8 +1351,8 @@ mod tests {
             offset: i32::MAX,
             length: 2,
         };
-        let mut spans = Some(vec![span].into());
-        let mut buckets = Some(vec![1.0; 2].into());
+        let mut spans = Some(vec![span]);
+        let mut buckets = Some(vec![1.0; 2]);
         merge_buckets(
             0,
             0.0,
@@ -1457,7 +1362,6 @@ mod tests {
             None,
             Some(&[span]),
             Some(&[2.0; 2]),
-            None,
             None,
             HistogramWork::default(),
         )
@@ -1482,17 +1386,13 @@ mod tests {
             let engine = EngineAccounting::default();
             let account = engine.query();
             let control = Control::default();
-            let context = AllocationContext::new(&account, MemoryKind::Workspace);
             let span = Span {
                 offset: 0,
                 length: 2,
             };
-            let mut spans = Some(AccountedVec::from_slice_in(&[span], Some(&context)));
-            let mut buckets = Some(AccountedVec::from_slice_in(&[1.0; 2], Some(&context)));
-            let mut correction = Some(AccountedVec::from_slice_in(
-                if short == 1 { &[0.5] } else { &[0.5; 2] },
-                Some(&context),
-            ));
+            let mut spans = Some([span].to_vec());
+            let mut buckets = Some(([1.0; 2]).to_vec());
+            let mut correction = Some((if short == 1 { &[0.5][..] } else { &[0.5; 2] }).to_vec());
             let source: &[f64] = if short == 0 { &[2.0] } else { &[2.0; 2] };
             let source_comp: &[f64] = if short == 2 { &[0.25] } else { &[0.25; 2] };
             let result = merge_buckets(
@@ -1505,7 +1405,6 @@ mod tests {
                 Some(&[span]),
                 Some(source),
                 Some(source_comp),
-                Some(&context),
                 HistogramWork::new(&control, &account),
             );
             let Err(HistogramEvaluationError::Source(crate::storage::StorageError::Runtime {
@@ -1521,10 +1420,6 @@ mod tests {
             );
             assert_eq!(buckets.as_deref(), Some(&[3.25, 1.0][..]));
             assert_eq!(spans.as_deref(), Some(&[span][..]));
-            drop((spans, buckets, correction, message, context));
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
@@ -1535,18 +1430,13 @@ mod tests {
             let engine = EngineAccounting::default();
             let account = engine.query();
             let control = Control::default();
-            let context = AllocationContext::new(&account, MemoryKind::Workspace);
             let span = Span {
                 offset: 0,
                 length: count as u32,
             };
-            let mut spans = Some(AccountedVec::from_slice_in(&[span], Some(&context)));
-            let mut buckets = Some(AccountedVec::from_slice_in(
-                &vec![1.0; count],
-                Some(&context),
-            ));
+            let mut spans = Some([span].to_vec());
+            let mut buckets = Some(vec![1.0; count].to_vec());
             let source = vec![2.0; count];
-            let memory = account.snapshot().memory;
             let result = crate::testing::test_storage::interrupt_after_work(
                 &account,
                 &control,
@@ -1562,7 +1452,6 @@ mod tests {
                         Some(&[span]),
                         Some(&source),
                         None,
-                        Some(&context),
                         HistogramWork::new(&control, &account),
                     )
                 },
@@ -1574,17 +1463,12 @@ mod tests {
                 ))
             ));
             assert!(account.snapshot().work <= stop);
-            assert_eq!(account.snapshot().memory, memory);
             let values = buckets.as_ref().unwrap();
             let changed = values.iter().take_while(|&&v| v == 3.0).count();
             assert!(values[changed..].iter().all(|&v| v == 1.0));
             assert!(changed as u64 <= stop.saturating_sub(2));
             assert_eq!(changed == 0, stop <= 2);
             assert_eq!(spans.as_deref(), Some(&[span][..]));
-            drop((spans, buckets, context));
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 }

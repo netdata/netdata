@@ -195,12 +195,6 @@ pub struct Samples {
     pub len: u64,
 }
 #[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub struct Resources {
-    pub held_bytes: u64,
-    pub shared_cache_bytes: u64,
-}
-#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Bounds {
     pub start_ms: i64,
@@ -287,14 +281,10 @@ opaque!(
     Report,
     Control,
     CallbackControl,
-    AccountingContext,
-    AllocationHandle,
     Selector
 );
 
-pub type Close = unsafe extern "C" fn(*mut c_void, *mut c_void, *const AccountingContext);
-pub type ResourceCallback =
-    unsafe extern "C" fn(*mut c_void, *mut c_void, *const AccountingContext) -> Resources;
+pub type Close = unsafe extern "C" fn(*mut c_void, *mut c_void);
 pub type QueryOpenCallback = unsafe extern "C" fn(
     *mut c_void,
     Bounds,
@@ -348,16 +338,12 @@ pub struct Provider {
     pub context: *mut c_void,
     pub query_open: Option<QueryOpenCallback>,
     pub query_close: Option<Close>,
-    pub query_resources: Option<ResourceCallback>,
     pub selection_open: Option<SelectionOpenCallback>,
     pub selection_close: Option<Close>,
-    pub selection_resources: Option<ResourceCallback>,
     pub selection_next: Option<SelectionNextCallback>,
     pub series_close: Option<Close>,
-    pub series_resources: Option<ResourceCallback>,
     pub cursor_open: Option<CursorOpenCallback>,
     pub cursor_close: Option<Close>,
-    pub cursor_resources: Option<ResourceCallback>,
     pub cursor_next: Option<NextCallback>,
     pub cursor_release: Option<ReleaseCallback>,
     pub cursor_window: Option<WindowCallback>,
@@ -492,32 +478,6 @@ pub struct Chunk {
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct MemoryObservation {
-    pub current: u64,
-    pub peak: u64,
-    pub acquired: u64,
-    pub released: u64,
-    pub overflowed: u32,
-    pub reserved: u32,
-}
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct ReferenceObservation {
-    pub current: u64,
-    pub peak: u64,
-    pub acquired: u64,
-    pub released: u64,
-    pub overflowed: u32,
-    pub reserved: u32,
-}
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct CancellationReferences {
-    pub engine_owned: ReferenceObservation,
-    pub external: ReferenceObservation,
-}
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
 pub struct StatisticsTimings {
     pub eval_total_time: Duration,
     pub query_preparation_time: Duration,
@@ -542,8 +502,6 @@ pub struct Statistics {
 #[derive(Clone, Copy, Default)]
 pub struct QueryObservations {
     pub statistics: Statistics,
-    pub memory: [MemoryObservation; crate::base::accounting::MEMORY_KINDS],
-    pub cancellation_references: CancellationReferences,
     pub provider_calls: u64,
     pub samples_fetched: u64,
     pub work: u64,
@@ -555,8 +513,6 @@ pub struct QueryObservations {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct EngineObservations {
-    pub memory: [MemoryObservation; crate::base::accounting::MEMORY_KINDS],
-    pub cancellation_references: CancellationReferences,
     pub active_executions: u64,
     pub peak_executions: u64,
     pub completed_executions: u64,
@@ -578,7 +534,7 @@ pub type CommitCallback = unsafe extern "C" fn(
     *const CallbackControl,
     *mut Bytes,
 ) -> u32;
-pub type AbortCallback = unsafe extern "C" fn(*mut c_void, *const AccountingContext);
+pub type AbortCallback = unsafe extern "C" fn(*mut c_void);
 pub type HistogramBucketCallback = unsafe extern "C" fn(
     *mut c_void,
     *const HistogramBucket,

@@ -139,19 +139,6 @@ def manifest(end=None):
     add('controls', 'fleet4', 'sparse-name', 'postgres_db_transactions_rate{' + HOST + '}', 'control')
     add('controls', 'fleet4', 'broad-metadata', '{netdata_dimension_id="__baseline_absent__"}', 'control')
     add('controls-host', 'focus-host', 'cheap-storage', USED, 'extracted', [CAPACITY_PANEL])
-    # Choose controls whose original response completed. Deadline-censored peaks are partial.
-    heavy = [
-        ('instant-fleet', 'nd-promql-apps/9/A', 'providerHeld'),
-        ('instant-fleet', 'nd-promql-apps/9/A', 'workspace'),
-        ('fleet4', 'nd-pql-fleet-applications/12/A', 'result'),
-    ]
-    controls = []
-    for grid, panel, category in heavy:
-        row = next(r for r in reference if r.get('cohort') == grid and r.get('id') == panel)
-        if row['status'] != 'success' or not row['series']:
-            raise ValueError(f'no complete response for memory control {grid}/{panel}')
-        controls.append({'cohort': grid, 'id': panel, 'category': category,
-                         'historical_peak_bytes': row['stats']['netdata']['memoryBytes'][category]['peak']})
     for cohort in cohorts.values():
         seconds = max(cohort['step'] + 1, 4)
         cohort['rate_interval_seconds'] = seconds
@@ -160,7 +147,6 @@ def manifest(end=None):
                 case['range_window_seconds'] = (seconds if '[$__rate_interval]' in case['expression']
                                                 else 300 if case['id'] == 'network-count' else None)
     return {'schema': 2, 'catalogue_sha256': CATALOGUE_SHA256, 'historical_requests': 360, 'historical_timeouts': 9,
-            'memory_controls': controls,
             'clock': 'recorded' if end is None else 'retimed',
             'sources': {name: {'sha256': digest, 'uncompressed_sha256': raw}
                         for name, digest, raw in (ORIGINAL, REFERENCE)}, 'cohorts': cohorts}

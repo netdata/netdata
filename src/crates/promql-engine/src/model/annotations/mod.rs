@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Logical emission, merge and position rules derive from pinned util/annotations; see NOTICE.
 use crate::{
-    base::accounting::{
-        AccountedBox, AccountedVec, AllocationContext, MemoryKind, QueryAccounting,
-    },
-    base::shared::Strong,
+    base::accounting::QueryAccounting,
     frontend::{Span, token as tokens},
     model::label_hash,
     storage::{Control, Interrupted},
@@ -14,6 +11,7 @@ use crate::{
     },
 };
 use std::fmt::{self, Write};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Severity {
@@ -240,13 +238,13 @@ pub struct AnnotationRef<'a> {
 #[derive(Debug)]
 struct Annotation {
     kind: AnnotationKind,
-    raw_message: AccountedVec<u8>,
+    raw_message: Vec<u8>,
     /// Of `raw_message`: equal texts are one annotation.
     hash: u64,
-    message: AccountedVec<u8>,
+    message: Vec<u8>,
     span: Option<Span>,
     occurrences: i64,
-    monotonicity: Option<AccountedBox<Monotonicity>>,
+    monotonicity: Option<Box<Monotonicity>>,
 }
 impl Annotation {
     /// Whether the part of the query that raised this holds the part that raised `other`. A window over a subquery
@@ -270,7 +268,7 @@ impl Annotation {
         control: Option<&Control>,
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
-        let mut message = AccountedVec::new(account, MemoryKind::Result);
+        let mut message = Vec::new();
         append(&mut message, &self.raw_message, control, account)?;
         write_with(&mut message, control, account, |message| {
             if !query.is_empty()
@@ -320,7 +318,7 @@ impl Annotation {
 /// Immutable diagnostics share tracked storage independently of the provider and compiled plan.
 #[derive(Clone, Debug, Default)]
 pub struct Annotations {
-    entries: Option<Strong<AccountedVec<Annotation>>>,
+    entries: Option<Arc<Vec<Annotation>>>,
 }
 impl Annotations {
     pub(crate) fn get(&self, index: usize) -> Option<AnnotationRef<'_>> {
@@ -342,7 +340,7 @@ impl Annotations {
 }
 
 pub(crate) struct AnnotationBuilder {
-    entries: AccountedVec<Annotation>,
+    entries: Vec<Annotation>,
     /// The entries by the hash of their text.
     index: PositionIndex,
 }
@@ -350,7 +348,7 @@ pub(crate) struct AnnotationBuilder {
 // The non-matrix call closure and rangeEval can retain the same special error object.
 pub(crate) struct CallbackAnnotations {
     values: AnnotationBuilder,
-    counts: AccountedVec<CallbackCount>,
+    counts: Vec<CallbackCount>,
     /// The number of `values` that have been looked at for `counts`.
     counted: usize,
 }
@@ -361,10 +359,10 @@ struct CallbackCount {
     unshared_sum: i64,
 }
 impl CallbackAnnotations {
-    pub(crate) fn deferred(account: &QueryAccounting) -> Self {
+    pub(crate) fn deferred() -> Self {
         Self {
-            values: AnnotationBuilder::new(account),
-            counts: AccountedVec::new(account, MemoryKind::Workspace),
+            values: AnnotationBuilder::new(),
+            counts: Vec::new(),
             counted: 0,
         }
     }
@@ -413,7 +411,7 @@ impl CallbackAnnotations {
     ) -> Result<(), Interrupted> {
         let mut counts = self.counts.drain(..);
         self.counted = 0;
-        let values = std::mem::replace(&mut self.values, AnnotationBuilder::new(account));
+        let values = std::mem::replace(&mut self.values, AnnotationBuilder::new());
         for mut entry in values.entries {
             if entry.kind == AnnotationKind::HistogramQuantileForcedMonotonicity {
                 let count = counts.next().expect("count for each special warning");
@@ -438,10 +436,10 @@ impl AnnotationBuilder {
         self.entries.is_empty()
     }
 
-    pub(crate) fn new(account: &QueryAccounting) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            entries: AccountedVec::new(account, MemoryKind::Result),
-            index: PositionIndex::new(account),
+            entries: Vec::new(),
+            index: PositionIndex::new(),
         }
     }
 
@@ -478,7 +476,7 @@ impl AnnotationBuilder {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
-        let mut raw_message = AccountedVec::new(account, MemoryKind::Result);
+        let mut raw_message = Vec::new();
         append(
             &mut raw_message,
             kind.prefix().as_bytes(),
@@ -548,7 +546,7 @@ impl AnnotationBuilder {
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
         let kind = AnnotationKind::InvalidQuantile;
-        let mut raw = AccountedVec::new(account, MemoryKind::Result);
+        let mut raw = Vec::new();
         write_with(&mut raw, Some(control), account, |out| {
             write!(
                 out,
@@ -569,7 +567,7 @@ impl AnnotationBuilder {
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
         let kind = AnnotationKind::InvalidRatio;
-        let mut raw = AccountedVec::new(account, MemoryKind::Result);
+        let mut raw = Vec::new();
         write_with(&mut raw, Some(control), account, |out| {
             write!(
                 out,
@@ -591,7 +589,7 @@ impl AnnotationBuilder {
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
         let kind = AnnotationKind::BadBucketLabel;
-        let mut raw = AccountedVec::new(account, MemoryKind::Result);
+        let mut raw = Vec::new();
         append(&mut raw, kind.prefix().as_bytes(), Some(control), account)?;
         append(&mut raw, b" of ", Some(control), account)?;
         crate::model::label_sets::quoted(&mut raw, label, control, account)?;
@@ -608,7 +606,7 @@ impl AnnotationBuilder {
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
         let kind = AnnotationKind::HistogramQuantileForcedMonotonicity;
-        let mut raw = AccountedVec::new(account, MemoryKind::Result);
+        let mut raw = Vec::new();
         append(&mut raw, kind.prefix().as_bytes(), Some(control), account)?;
         write_metric_name(metric, &mut raw, control, account)?;
         self.add_generated(kind, raw, span, query, control, account, Some(details))
@@ -617,7 +615,7 @@ impl AnnotationBuilder {
     fn add_generated(
         &mut self,
         kind: AnnotationKind,
-        raw_message: AccountedVec<u8>,
+        raw_message: Vec<u8>,
         span: Span,
         query: &[u8],
         control: &Control,
@@ -630,13 +628,8 @@ impl AnnotationBuilder {
             raw_message,
             span: Some(span),
             occurrences: 1,
-            message: AccountedVec::new(account, MemoryKind::Result),
-            monotonicity: details.map(|details| {
-                AccountedBox::new(
-                    details,
-                    &AllocationContext::new(account, MemoryKind::Result),
-                )
-            }),
+            message: Vec::new(),
+            monotonicity: details.map(Box::new),
         };
         let found = self.position(&entry, control, account)?;
         // A series raises the same text at each step: do not format it again.
@@ -657,8 +650,8 @@ impl AnnotationBuilder {
         control: Option<&Control>,
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
-        let mut raw_message = AccountedVec::new(account, MemoryKind::Result);
-        let mut message = AccountedVec::new(account, MemoryKind::Result);
+        let mut raw_message = Vec::new();
+        let mut message = Vec::new();
         append(&mut raw_message, diagnostic.message, control, account)?;
         append(&mut message, diagnostic.message, control, account)?;
         if let Some(position) = diagnostic.position {
@@ -780,8 +773,7 @@ impl AnnotationBuilder {
             entries: if self.entries.is_empty() {
                 None
             } else {
-                let context = self.entries.context();
-                Some(Strong::new_in(self.entries, context.as_ref()))
+                Some(Arc::new(self.entries))
             },
         }
     }
@@ -795,7 +787,7 @@ fn checked<R>(control: Option<&Control>, run: impl FnOnce(&Control) -> R) -> R {
     }
 }
 fn append(
-    out: &mut AccountedVec<u8>,
+    out: &mut Vec<u8>,
     bytes: &[u8],
     control: Option<&Control>,
     account: &QueryAccounting,
@@ -811,7 +803,7 @@ fn append(
     Ok(())
 }
 fn write_with(
-    out: &mut AccountedVec<u8>,
+    out: &mut Vec<u8>,
     control: Option<&Control>,
     account: &QueryAccounting,
     write: impl FnOnce(&mut crate::model::label_sets::Writer<'_>) -> fmt::Result,
@@ -820,7 +812,7 @@ fn write_with(
 }
 fn write_metric_name(
     metric: &[u8],
-    raw: &mut AccountedVec<u8>,
+    raw: &mut Vec<u8>,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<(), Interrupted> {
@@ -880,7 +872,7 @@ fn render_position(position: Option<(usize, usize)>, out: &mut impl Write) -> fm
 fn write_position_suffix_with(
     query: &[u8],
     start: isize,
-    out: &mut AccountedVec<u8>,
+    out: &mut Vec<u8>,
     control: Option<&Control>,
     account: &QueryAccounting,
 ) -> Result<(), Interrupted> {
@@ -899,7 +891,7 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut builder = AnnotationBuilder::new(&account);
+        let mut builder = AnnotationBuilder::new();
         control.cancellation.cancel();
         let result = builder.add_provider(
             crate::storage::ProviderDiagnosticRef {
@@ -913,8 +905,6 @@ mod tests {
         );
         assert_eq!(result, Err(Interrupted::Cancelled));
         assert!(builder.entries.is_empty());
-        drop(builder);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -922,10 +912,10 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut callbacks = CallbackAnnotations::deferred(&account);
+        let mut callbacks = CallbackAnnotations::deferred();
         let span = Span { start: 0, end: 1 };
         for metric in [b"a", b"b", b"a"] {
-            let mut local = AnnotationBuilder::new(&account);
+            let mut local = AnnotationBuilder::new();
             local
                 .add(
                     AnnotationKind::NativeHistogramNotCounter,
@@ -945,12 +935,10 @@ mod tests {
         assert_eq!(callbacks.values.entries.len(), 4);
 
         // An empty tick has no incoming merge work. It adds to the two counts, once each.
-        let empty = AnnotationBuilder::new(&account);
+        let empty = AnnotationBuilder::new();
         let before = account.snapshot().work;
         callbacks.collect(empty, b"m", &control, &account).unwrap();
         assert_eq!(account.snapshot().work - before, 2);
-        drop(callbacks);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -959,7 +947,7 @@ mod tests {
         let account = engine.query();
         let control = Control::default();
         let local = || {
-            let mut local = AnnotationBuilder::new(&account);
+            let mut local = AnnotationBuilder::new();
             for index in 0..16 {
                 let mut metric = vec![b'x'; 16_384];
                 metric.extend_from_slice(index.to_string().as_bytes());
@@ -979,7 +967,7 @@ mod tests {
             }
             local
         };
-        let mut callbacks = CallbackAnnotations::deferred(&account);
+        let mut callbacks = CallbackAnnotations::deferred();
         callbacks
             .collect(local(), b"m", &control, &account)
             .unwrap();
@@ -997,8 +985,6 @@ mod tests {
             Some(Span { start: 15, end: 16 }),
             "the merge must stop before the last text"
         );
-        drop(callbacks);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -1006,7 +992,7 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut builder = AnnotationBuilder::new(&account);
+        let mut builder = AnnotationBuilder::new();
         let query = vec![b' '; 32_768];
         let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
             builder.add_provider(
@@ -1025,15 +1011,13 @@ mod tests {
         });
         assert_eq!(result, Err(Interrupted::Cancelled));
         assert!(builder.entries.is_empty());
-        drop(builder);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
     fn histogram_generic_notes_keep_last_position_and_quoted_bucket_bytes() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let mut builder = AnnotationBuilder::new(&account);
+        let mut builder = AnnotationBuilder::new();
         for start in [0, 2] {
             let span = Span {
                 start,
@@ -1063,32 +1047,13 @@ mod tests {
         assert!(notes.iter().any(|note| note.message
             == b"PromQL warning: quantile value should be between 0 and 1, got -Inf (1:3)"));
         assert!(notes.iter().any(|note| note.message == b"PromQL warning: bucket label \"le\" is missing or has a malformed value of \"\\xff\\n\" (1:3)"));
-        drop(notes);
-        account.snapshot().assert_memory_released();
-    }
-    fn requested_result_bytes(builder: &AnnotationBuilder) -> u64 {
-        let entries = builder.entries.capacity() * size_of::<Annotation>();
-        let buffers: usize = builder
-            .entries
-            .iter()
-            .map(|entry| {
-                entry.raw_message.capacity()
-                    + entry.message.capacity()
-                    + if entry.monotonicity.is_some() {
-                        AccountedBox::<Monotonicity>::allocation_bytes()
-                    } else {
-                        0
-                    }
-            })
-            .sum();
-        (entries + buffers) as u64
     }
     #[test]
-    fn monotonicity_keeps_the_original_position_and_precise_payload_owner() {
+    fn monotonicity_keeps_the_original_position_and_precise_payload() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let query = b"a+b+c";
-        let mut builder = AnnotationBuilder::new(&account);
+        let mut builder = AnnotationBuilder::new();
         builder
             .add_monotonicity(
                 b"m",
@@ -1100,11 +1065,7 @@ mod tests {
             )
             .unwrap();
         let original = &**builder.entries[0].monotonicity.as_ref().unwrap() as *const Monotonicity;
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Result as usize].current,
-            requested_result_bytes(&builder)
-        );
-        let mut child = AnnotationBuilder::new(&account);
+        let mut child = AnnotationBuilder::new();
         for (start, ts, min, max, diff) in [(2, -1001, 1.0, 4.0, 2.0), (4, 3001, 3.0, 6.0, 5.0)] {
             child
                 .add_monotonicity(
@@ -1129,35 +1090,13 @@ mod tests {
         assert_eq!(entry.span, Some(Span { start: 0, end: 1 }));
         assert_eq!(entry.occurrences, 3);
         assert!(entry.message.ends_with(b", from buckets 1 to 6, with a max diff of 5, over 3 samples from 1969-12-31T23:59:59Z to 1970-01-01T00:00:03Z (1:1)"));
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Result as usize].current,
-            requested_result_bytes(&builder)
-        );
-        assert_eq!(
-            size_of::<Option<AccountedBox<Monotonicity>>>(),
-            size_of::<usize>()
-        );
-        let result = builder.finish();
-        let held = account.snapshot().memory[MemoryKind::Result as usize].current;
-        let retained = result.clone();
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Result as usize].current,
-            held
-        );
-        drop(result);
-        drop(account);
-        assert_eq!(
-            engine.snapshot().memory[MemoryKind::Result as usize].current,
-            held
-        );
-        drop(retained);
-        engine.snapshot().assert_memory_released();
+        assert_eq!(size_of::<Option<Box<Monotonicity>>>(), size_of::<usize>());
     }
     #[test]
     fn monotonicity_strict_comparisons_and_empty_query_retain_original_bits() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let mut builder = AnnotationBuilder::new(&account);
+        let mut builder = AnnotationBuilder::new();
         let payload = f64::from_bits(0x7ff8_0000_0000_0042);
         for details in [
             Monotonicity::new(0, -0.0, payload, -0.0),
@@ -1181,15 +1120,13 @@ mod tests {
         assert_eq!(details.max_diff.to_bits(), (-0.0_f64).to_bits());
         assert_eq!(entry.occurrences, 2);
         assert_eq!(&*entry.message, &*entry.raw_message);
-        drop(builder);
-        account.snapshot().assert_memory_released();
     }
     #[test]
-    fn opaque_replacement_releases_and_restarts_monotonicity_payload() {
+    fn opaque_replacement_restarts_the_monotonicity_payload() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut builder = AnnotationBuilder::new(&account);
+        let mut builder = AnnotationBuilder::new();
         let query = b"a+b+c";
         builder
             .add_monotonicity(
@@ -1215,10 +1152,6 @@ mod tests {
             )
             .unwrap();
         assert!(builder.entries[0].monotonicity.is_none());
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Result as usize].current,
-            requested_result_bytes(&builder)
-        );
         builder
             .add_monotonicity(
                 b"m",
@@ -1231,19 +1164,13 @@ mod tests {
             .unwrap();
         assert_eq!(builder.entries[0].span, Some(Span { start: 4, end: 5 }));
         assert_eq!(builder.entries[0].occurrences, 1);
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Result as usize].current,
-            requested_result_bytes(&builder)
-        );
-        drop(builder);
-        account.snapshot().assert_memory_released();
     }
     #[test]
     fn a_generated_text_replaces_the_same_text_of_a_provider_at_the_same_place() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut builder = AnnotationBuilder::new(&account);
+        let mut builder = AnnotationBuilder::new();
         let (kind, span) = (
             AnnotationKind::PossibleNonCounter,
             Span { start: 0, end: 1 },
@@ -1274,15 +1201,13 @@ mod tests {
         add(&mut builder);
         assert_eq!(builder.entries.len(), 1);
         assert_eq!(builder.entries[0].kind, kind);
-        drop(builder);
-        account.snapshot().assert_memory_released();
     }
     #[test]
-    fn opaque_overlap_text_replaces_the_owner_before_a_new_generated_overlap() {
+    fn opaque_overlap_text_is_replaced_by_a_new_generated_overlap() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut builder = AnnotationBuilder::new(&account);
+        let mut builder = AnnotationBuilder::new();
         let query = b"a+b+c";
         for start in [0, 2] {
             builder
@@ -1347,14 +1272,12 @@ mod tests {
                 .message
                 .ends_with(b" (2 occurrences) (1:5)")
         );
-        drop(builder);
-        account.snapshot().assert_memory_released();
     }
     #[test]
     fn histogram_operation_notes_deduplicate_without_the_metric_name() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let mut builder = AnnotationBuilder::new(&account);
+        let mut builder = AnnotationBuilder::new();
         for (metric, start) in [(&b"a"[..], 0), (&b"b"[..], 2)] {
             for kind in [
                 AnnotationKind::HistogramCounterResetCollision(HistogramOperation::Aggregation),
@@ -1391,16 +1314,14 @@ mod tests {
         );
         assert!(notes[2].message.ends_with(b"metric name \"a\" (1:1)"));
         assert!(notes[3].message.ends_with(b"metric name \"b\" (1:3)"));
-        drop(result);
-        account.snapshot().assert_memory_released();
     }
     #[test]
     fn raw_dedup_keeps_last_generic_position_and_first_overlap_position() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let query = b"a\n\xc3\xa9b";
-        let mut first = AnnotationBuilder::new(&account);
-        let mut second = AnnotationBuilder::new(&account);
+        let mut first = AnnotationBuilder::new();
+        let mut second = AnnotationBuilder::new();
         for kind in [
             AnnotationKind::PossibleNonCounter,
             AnnotationKind::StartTimeOverlap,
@@ -1427,16 +1348,7 @@ mod tests {
                 .unwrap();
         }
         first.merge(second, query, None, &account).unwrap();
-        let before_finish = account.snapshot().memory[MemoryKind::Result as usize].current;
         let result = first.finish();
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Result as usize].current,
-            before_finish
-                + size_of::<crate::base::shared::Allocation<AccountedVec<Annotation>>>() as u64
-        );
-        let before_clone = account.snapshot();
-        let retained = result.clone();
-        assert_eq!(account.snapshot(), before_clone);
         assert_eq!(result.len(), 2);
         let generic = result
             .iter()
@@ -1449,18 +1361,5 @@ mod tests {
             .unwrap();
         assert_eq!(overlap.occurrences, 2);
         assert!(overlap.message.ends_with(b"(2 occurrences) (1:1)"));
-        let held = account.snapshot().memory[MemoryKind::Result as usize].current;
-        assert!(held > 0);
-        drop(result);
-        drop(account);
-        assert_eq!(
-            engine.snapshot().memory[MemoryKind::Result as usize].current,
-            held
-        );
-        drop(retained);
-        assert_eq!(
-            engine.snapshot().memory[MemoryKind::Result as usize].current,
-            0
-        );
     }
 }

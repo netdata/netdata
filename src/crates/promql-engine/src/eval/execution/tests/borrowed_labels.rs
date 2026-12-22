@@ -94,14 +94,8 @@ fn native_group_maps_check_complete_results_before_bounded_source_reads() {
                                 .total_queryable_samples,
                             (if variance { 78 } else { 66 } * groups) as u64
                         );
-                        assert_eq!(
-                            report.observations.memory[MemoryKind::Workspace as usize].current,
-                            0
-                        );
                         provider.assert_closed();
                         growth.push(report.observations.samples_fetched);
-                        drop((report, query));
-                        engine.accounting.snapshot().assert_memory_released();
                     }
                 }
             }
@@ -151,7 +145,7 @@ fn aggregate_label_borrows_outlive_machines_and_materialize_at_descriptor_bounda
     ] {
         for delayed in [false, true] {
             for page in [1, 17, 1024] {
-                let (collected, retained) = {
+                let (collected, _) = {
                     let input = mapped_group_provider(page, 2);
                     let engine = Engine::default();
                     let control = Control::default();
@@ -165,17 +159,17 @@ fn aggregate_label_borrows_outlive_machines_and_materialize_at_descriptor_bounda
                     };
                     let (result, _) = query.collect(&input, request, &control).unwrap();
                     input.assert_closed();
-                    (result, engine.accounting.clone())
+                    (result, engine.accounting)
                 };
                 assert_eq!(collected.series.len(), 2);
                 for (group, row) in collected.series.iter().enumerate() {
                     assert_eq!(
-                        row.labels.0[0].value.as_ref(),
+                        row.labels.0[0].value.as_slice(),
                         format!("g{group:04}").as_bytes()
                     );
                     assert_eq!(row.labels.0.len(), expected_labels);
                     if expected_labels == 2 {
-                        assert_eq!(row.labels.0[1].name.as_ref(), b"row");
+                        assert_eq!(row.labels.0[1].name.as_slice(), b"row");
                         assert_eq!(row.labels.0[1].value, row.labels.0[0].value);
                     }
                     assert_eq!(row.points.len(), 2);
@@ -187,8 +181,6 @@ fn aggregate_label_borrows_outlive_machines_and_materialize_at_descriptor_bounda
                         );
                     }
                 }
-                drop(collected);
-                retained.snapshot().assert_memory_released();
             }
         }
     }
@@ -288,14 +280,9 @@ fn projected_groups_check_complete_results_before_bounded_source_reads() {
                                 report.observations.output_samples,
                                 (points * groups) as u64
                             );
-                            assert_eq!(
-                                report.observations.memory[MemoryKind::Workspace as usize].current,
-                                0
-                            );
                             reads.push(report.observations.samples_fetched);
                             provider.assert_closed();
                             drop((report, query));
-                            engine.accounting.snapshot().assert_memory_released();
                             complete += 1;
                         }
                         scaling.push((delayed, page, window, request_index, shape, reads));
@@ -369,8 +356,6 @@ fn mapped_ranges_keep_nested_map_materialization_on_the_owned_path() {
                         if aggregate { 2 } else { 4 }
                     );
                     provider.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -489,7 +474,6 @@ fn mapped_ranges_borrow_complete_labels_with_child_metadata_projection() {
                     }
                     provider.assert_closed();
                     drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                     pairs += 1;
                 }
             }
@@ -633,7 +617,6 @@ fn mapped_reducers_borrow_labels_with_independent_values_and_membership() {
                         );
                         provider.assert_closed();
                         drop((report, query));
-                        engine.accounting.snapshot().assert_memory_released();
                         pairs += 1;
                     }
                 }
@@ -755,8 +738,6 @@ fn mapped_reducers_preserve_mixed_diagnostics_and_native_counts() {
                         );
                     }
                     provider.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -875,7 +856,6 @@ fn mapped_ranges_preserve_typed_endpoints_and_irregular_reset_values() {
                     }
                     provider.assert_closed();
                     drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                     pairs += 1;
                 }
             }
@@ -958,8 +938,6 @@ fn mapped_ranges_preserve_window_diagnostics_and_absent_native_results() {
                         }
                     }
                     provider.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -1102,7 +1080,6 @@ fn comparison_maps_borrow_complete_labels_with_exact_membership_and_metadata() {
                             }
                             provider.assert_closed();
                             drop((report, query));
-                            engine.accounting.snapshot().assert_memory_released();
                             pairs += 1;
                         }
                     }
@@ -1194,8 +1171,6 @@ fn comparison_label_borrows_preserve_parameter_diagnostics_and_failures() {
                         );
                     }
                     provider.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -1239,7 +1214,6 @@ fn scalar_arithmetic_maps_borrow_complete_labels_on_both_sides() {
             assert!(report.annotations.is_empty());
             provider.assert_closed();
             drop((report, query));
-            engine.accounting.snapshot().assert_memory_released();
             complete += 1;
         }
     }
@@ -1324,8 +1298,6 @@ fn scalar_arithmetic_label_borrows_preserve_parameter_diagnostics_and_failures()
                         );
                     }
                     provider.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -1403,7 +1375,6 @@ fn float_maps_borrow_complete_labels_after_parameter_evaluation() {
             assert!(report.annotations.is_empty());
             provider.assert_closed();
             drop((report, query));
-            engine.accounting.snapshot().assert_memory_released();
             complete += 1;
         }
     }
@@ -1550,8 +1521,6 @@ fn float_map_label_borrows_preserve_filtering_native_and_parameter_diagnostics()
                     }
                 }
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -1668,13 +1637,8 @@ fn selector_group_labels_borrow_only_direct_float_inputs() {
                                 }
                             }
                             assert!(seen.into_iter().all(|present| present));
-                            assert_eq!(
-                                report.observations.memory[MemoryKind::Workspace as usize].current,
-                                0
-                            );
                             provider.assert_closed();
                             drop((report, query));
-                            engine.accounting.snapshot().assert_memory_released();
                             queries += 1;
                         }
                     }
@@ -1755,8 +1719,6 @@ fn count_over_time_group_sums_native_and_mixed_inputs() {
                     }
                 }
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -1818,8 +1780,6 @@ fn selector_sums_keep_multi_key_without_and_nameless_group_labels() {
                 expected.sort();
                 assert_eq!(actual, expected);
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
             let mut provider = FixtureProvider::new(3, page, 1);
             provider.series[0].labels = vec![(b"job".to_vec(), b"worker".to_vec())];
@@ -1849,8 +1809,6 @@ fn selector_sums_keep_multi_key_without_and_nameless_group_labels() {
             assert_eq!(row.points[0].time_ms, 3000);
             assert_eq!(float_bits(&row.points[0]), 2.0_f64.to_bits());
             provider.assert_closed();
-            drop((report, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -1940,8 +1898,6 @@ fn selector_group_labels_keep_mixed_inputs_and_complete_annotations() {
                         assert_eq!(float_bits(&row.points[0]), value.to_bits());
                     }
                     provider.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -2066,7 +2022,6 @@ fn selector_group_labels_preserve_typed_rate_endpoints_and_native_diagnostics() 
                         }
                         provider.assert_closed();
                         drop((report, query));
-                        engine.accounting.snapshot().assert_memory_released();
                         cases += 1;
                     }
                 }
@@ -2123,8 +2078,6 @@ fn selector_group_labels_keep_rate_operation_and_metadata_fallbacks() {
                     assert_eq!(row.points[0].time_ms, 3000);
                 }
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -2175,14 +2128,8 @@ fn mapped_groups_check_complete_results_before_linear_label_visits() {
                     }
                 }
                 assert_eq!(report.observations.output_samples, (3 * groups) as u64);
-                assert_eq!(
-                    report.observations.memory[MemoryKind::Workspace as usize].current,
-                    0
-                );
                 provider.assert_closed();
                 observations.push((delayed, page, groups, reads));
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -2307,13 +2254,10 @@ fn mapped_groups_keep_cold_selected_next_clock_and_output_failures() {
                         assert!(
                             matches!(&report.result, Err(ExecutionError::Sink(bytes)) if &**bytes == b"sink failure")
                         );
-                        report.assert_retained_callback_error_memory();
                     }
                     assert!(sink.begun && sink.aborted && !sink.committed);
                     input.assert_closed();
                 }
-                drop(compiled);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -2415,13 +2359,10 @@ fn histogram_group_contributors_keep_cold_and_selected_failures() {
                         assert!(
                             matches!(&report.result, Err(ExecutionError::Sink(bytes)) if &**bytes == b"sink failure")
                         );
-                        report.assert_retained_callback_error_memory();
                     }
                     assert!(sink.begun && sink.aborted && !sink.committed);
                     input.assert_closed();
                 }
-                drop(compiled);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }

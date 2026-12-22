@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::{
-    base::accounting::AccountedBox,
     base::statistics::add_units,
     eval::matrix_reader::window_value,
     eval::series::{Row, SeriesReader, SeriesSource},
@@ -22,7 +21,7 @@ pub(super) struct MovingRegression(super::window::LiveSlots<RegressionSlot>);
 impl MovingRegression {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn receive(
-        state: &mut Option<AccountedBox<Self>>,
+        state: &mut Option<Box<Self>>,
         scan: &MovingScan,
         window: NumericWindow,
         tick: i64,
@@ -42,12 +41,8 @@ impl MovingRegression {
             return Ok(());
         }
         if state.is_none() {
-            let slots =
-                super::window::LiveSlots::new(capacity, RegressionSlot::default, row.account)?;
-            *state = Some(AccountedBox::new(
-                Self(slots),
-                &AllocationContext::new(row.account, MemoryKind::Workspace),
-            ));
+            let slots = super::window::LiveSlots::new(capacity, RegressionSlot::default)?;
+            *state = Some(Box::new(Self(slots)));
         }
         let units = crate::base::statistics::weight(sample.value);
         let state = state.as_mut().expect("active regression");
@@ -70,7 +65,7 @@ impl MovingRegression {
     }
 
     pub(super) fn advance<S: SeriesSource>(
-        state: &mut Option<AccountedBox<Self>>,
+        state: &mut Option<Box<Self>>,
         scan: &MovingScan,
         window: NumericWindow,
         reader: &mut SeriesReader<S>,
@@ -109,7 +104,7 @@ impl MovingRegression {
     }
 
     pub(super) fn settle(
-        state: &mut Option<AccountedBox<Self>>,
+        state: &mut Option<Box<Self>>,
         window: NumericWindow,
         final_tick: bool,
         row: &Row,
@@ -214,14 +209,11 @@ impl FoldRun<'_> {
             .as_ref()
             .is_none_or(|prior| (ordinal, tick) < (prior.ordinal, prior.tick))
         {
-            self.range_failure = Some(AccountedBox::new(
-                RangeFailure {
-                    ordinal,
-                    tick,
-                    error,
-                },
-                &AllocationContext::new(self.account, MemoryKind::Workspace),
-            ));
+            self.range_failure = Some(Box::new(RangeFailure {
+                ordinal,
+                tick,
+                error,
+            }));
         }
     }
 }
@@ -339,7 +331,7 @@ impl Plan {
     ) -> Result<(), ExecutionError> {
         let mut tick = self.first;
         let mut row = Row::new(control, account);
-        let mut scratch = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut scratch = Vec::new();
         loop {
             row.begin()?;
             let range = TimeBounds {
@@ -438,7 +430,7 @@ pub(super) fn ranked_window(
     control: &Control,
     account: &QueryAccounting,
     work: &mut WindowWork,
-    scratch: &mut AccountedVec<u64>,
+    scratch: &mut Vec<u64>,
 ) -> Result<(Output, u64), ExecutionError> {
     let mut step =
         Kernel::numeric_current(window.kind, window.parameters, evaluation_time, account);
@@ -529,7 +521,7 @@ pub(super) fn finish_window(
     control: &Control,
     account: &QueryAccounting,
     work: &mut WindowWork,
-    scratch: &mut AccountedVec<u64>,
+    scratch: &mut Vec<u64>,
     row: &Row,
     mut replay: impl FnMut(
         &mut dyn FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
@@ -546,7 +538,6 @@ pub(super) fn finish_window(
                     backing.count,
                     backing.plan,
                     row,
-                    account,
                     scratch,
                     |writer| {
                         replay(&mut |sample| {
@@ -591,7 +582,7 @@ mod tests {
         histogram::FloatHistogram,
         model::annotations::AnnotationKind,
         model::result::OwnedValue,
-        storage::{CursorNext, Interrupted, ProviderResources},
+        storage::{CursorNext, Interrupted},
         testing::test_storage::GeneratedSeries,
     };
     use std::{cell::Cell, sync::atomic::Ordering};
@@ -601,7 +592,7 @@ mod tests {
         parameters: [0.5, 0.],
     };
 
-    fn plan(window: NumericWindow, first: i64, last: i64, account: &QueryAccounting) -> Plan {
+    fn plan(window: NumericWindow, first: i64, last: i64) -> Plan {
         Plan {
             selector: NodeId(0),
             argument: NodeId(0),
@@ -611,7 +602,7 @@ mod tests {
             matrix_call: MatrixCall::Window,
             statistics_only: false,
             projection: LabelProjection::DropReserved,
-            maps: AccountedVec::new(account, MemoryKind::Workspace),
+            maps: Vec::new(),
             parameter_nodes: [None; 2],
             aggregate: None,
             fixed: None,
@@ -655,7 +646,7 @@ mod tests {
                 };
                 let source = GeneratedSeries::new(2, page, crate::testing::test_storage::counter);
                 let mut results = Vec::new();
-                plan(window, 2000, 2000, &account)
+                plan(window, 2000, 2000)
                     .scan_numeric(
                         window,
                         &source,
@@ -665,7 +656,7 @@ mod tests {
                         },
                         &Control::default(),
                         &account,
-                        &mut AccountedVec::new(&account, MemoryKind::Workspace),
+                        &mut Vec::new(),
                         &mut WindowWork::default(),
                         &mut |_, result, units, _| {
                             let Some(OwnedValue::Float(value)) = result.value else {
@@ -682,7 +673,6 @@ mod tests {
                     2 * passes
                 );
                 assert_eq!(account.snapshot().statistics.samples.samples_read, 2);
-                account.snapshot().assert_memory_released();
             }
         }
     }
@@ -709,7 +699,7 @@ mod tests {
             };
             let source = GeneratedSeries::new(5, 1, sample);
             let mut memberships = Vec::new();
-            plan(window, 2000, 5000, &account)
+            plan(window, 2000, 5000)
                 .scan_numeric(
                     window,
                     &source,
@@ -719,7 +709,7 @@ mod tests {
                     },
                     &Control::default(),
                     &account,
-                    &mut AccountedVec::new(&account, MemoryKind::Workspace),
+                    &mut Vec::new(),
                     &mut WindowWork::default(),
                     &mut |_, _, units, _| {
                         memberships.push(units);
@@ -730,7 +720,6 @@ mod tests {
             // The histogram at tick 2000 weighs twelve across all three windows that use it.
             assert_eq!(memberships, [13, 14, 14, 3]);
             assert_eq!(account.snapshot().statistics.samples.samples_read, 16);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -775,7 +764,7 @@ mod tests {
                 let source = GeneratedSeries::new(4, page, sample);
                 let mut work = WindowWork::default();
                 let mut actual = Vec::new();
-                plan(window, 3000, 4000, &account)
+                plan(window, 3000, 4000)
                     .scan_numeric(
                         window,
                         &source,
@@ -785,7 +774,7 @@ mod tests {
                         },
                         &Control::default(),
                         &account,
-                        &mut AccountedVec::new(&account, MemoryKind::Workspace),
+                        &mut Vec::new(),
                         &mut work,
                         &mut |tick, result, units, _| {
                             let Some(OwnedValue::Float(value)) = result.value else {
@@ -810,7 +799,6 @@ mod tests {
                 let snapshot = account.snapshot();
                 assert_eq!(snapshot.statistics.samples.samples_read, 3);
                 assert_eq!(account.current_samples(), 0);
-                snapshot.assert_memory_released();
             }
         }
     }
@@ -841,7 +829,7 @@ mod tests {
             };
             let source = GeneratedSeries::new(3, 1, mixed);
             let mut actual = Vec::new();
-            plan(window, 2000, 3000, &account)
+            plan(window, 2000, 3000)
                 .scan_numeric(
                     window,
                     &source,
@@ -851,7 +839,7 @@ mod tests {
                     },
                     &Control::default(),
                     &account,
-                    &mut AccountedVec::new(&account, MemoryKind::Workspace),
+                    &mut Vec::new(),
                     &mut WindowWork::default(),
                     &mut |tick, result, units, _| {
                         let value = result.value.map(|value| match value {
@@ -870,7 +858,6 @@ mod tests {
             // Both windows retain the histogram as it entered at 2000, including its custom bounds.
             assert_eq!(actual, [(2000, values[0], 14), (3000, values[1], 15)]);
             assert_eq!(account.snapshot().statistics.samples.samples_read, 15);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -899,7 +886,7 @@ mod tests {
             // The point contract faults at the first call that needs the failing point, so the
             // injected position names an existing point and never precedes parameter validation.
             source.fail_position = if parameter_error { None } else { Some(2) };
-            let result = plan(window, first, last, &account).scan_numeric(
+            let result = plan(window, first, last).scan_numeric(
                 window,
                 &source,
                 TimeBounds {
@@ -908,7 +895,7 @@ mod tests {
                 },
                 &Control::default(),
                 &account,
-                &mut AccountedVec::new(&account, MemoryKind::Workspace),
+                &mut Vec::new(),
                 &mut WindowWork::default(),
                 &mut |_, _, _, _| panic!("the unfinished window emitted"),
             );
@@ -927,7 +914,6 @@ mod tests {
             drop(result);
             assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
             assert_eq!(account.current_samples(), 0);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -939,13 +925,6 @@ mod tests {
             replay_at: i64,
         }
         impl SeriesSource for InterruptedRank<'_> {
-            type Owner = crate::storage::TrackResources;
-            fn resources(&self) -> ProviderResources {
-                ProviderResources {
-                    held_bytes: 32,
-                    shared_cache_bytes: 4096,
-                }
-            }
             fn next_point(
                 &mut self,
                 bounds: TimeBounds,
@@ -1013,7 +992,6 @@ mod tests {
                     replay_at: 0,
                 },
                 bounds,
-                &account,
             )
             .unwrap();
             let mut row = Row::new(&control, &account);
@@ -1033,7 +1011,7 @@ mod tests {
                 &control,
                 &account,
                 &mut WindowWork::default(),
-                &mut AccountedVec::new(&account, MemoryKind::Workspace),
+                &mut Vec::new(),
             );
             let expected = if cancelled {
                 EvaluationError::Interrupted(Interrupted::Cancelled)
@@ -1048,7 +1026,6 @@ mod tests {
                     StorageError::Invalid("stream closed after failure")
                 )))
             ));
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -1092,7 +1069,7 @@ mod tests {
             &control,
             &account,
             &mut WindowWork::default(),
-            &mut AccountedVec::new(&account, MemoryKind::Workspace),
+            &mut Vec::new(),
         );
         let (output, units) = result.unwrap();
         assert_eq!(units, 13);
@@ -1103,16 +1080,10 @@ mod tests {
         drop(reader);
         assert_eq!(input.counters.opened.load(Ordering::Relaxed), 1);
         assert_eq!(input.counters.active.load(Ordering::Relaxed), 0);
-        let snapshot = account.snapshot();
-        assert!(
-            snapshot.memory[MemoryKind::Workspace as usize].peak >= 13 * 8,
-            "the active-window bit scratch is accounted"
-        );
-        snapshot.assert_memory_released();
     }
 
     #[test]
-    fn mad_sorts_an_ambiguous_median_in_accounted_window_ram() {
+    fn mad_sorts_an_ambiguous_median_in_window_ram() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
@@ -1133,7 +1104,7 @@ mod tests {
         let mut reader =
             crate::eval::series::open_cursor(&input, bounds, &control, &account).unwrap();
         let mut row = Row::new(&control, &account);
-        let mut scratch = AccountedVec::new(&account, MemoryKind::Workspace);
+        let mut scratch = Vec::new();
         let (output, units) = ranked_window(
             false,
             Input::Stored { disjoint: true },
@@ -1163,16 +1134,6 @@ mod tests {
         assert_eq!(value.to_bits(), 1.0_f64.to_bits());
         assert_eq!(units, 13);
         assert_eq!(scratch.len(), 13);
-        drop((output, reader, row));
-        let snapshot = account.snapshot();
-        assert_eq!(
-            snapshot.memory[MemoryKind::Workspace as usize].current,
-            13 * size_of::<u64>() as u64
-        );
-        drop(scratch);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -1213,7 +1174,7 @@ mod tests {
             &control,
             &account,
             &mut WindowWork::default(),
-            &mut AccountedVec::new(&account, MemoryKind::Workspace),
+            &mut Vec::new(),
         );
         let (output, units) = result.unwrap();
         assert_eq!(units, 13);
@@ -1223,7 +1184,5 @@ mod tests {
         assert!(value.is_nan());
         drop(reader);
         assert_eq!(input.counters.active.load(Ordering::Relaxed), 0);
-        let snapshot = account.snapshot();
-        snapshot.assert_memory_released();
     }
 }

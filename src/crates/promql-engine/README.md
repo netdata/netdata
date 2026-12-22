@@ -17,15 +17,14 @@ Run the commands below from `src/crates/promql-engine` in the Netdata checkout. 
 The default feature profile follows the pinned stable Prometheus server. Optional parser and evaluator features
 are explicit caller configuration. Raw samples stay paged across metrics and time. Exact `quantile_over_time` and
 `mad_over_time` rank the current window in replay passes. Only when the ranks cannot select the value do they sort
-the float values of the window in accounted memory. Resource accounting is enabled; enforcement is disabled by default.
+the float values of the window in memory. The engine counts samples, work and executions. It sets no limits.
 
 Precise Rust and C requests preserve the pinned server's nanosecond request clocks alongside its millisecond
 sample grid. Owned selector handles, time/duration parsing and numeric formatting let callers reuse the same
 protocol semantics without retaining a parser tree or assembling a full query result.
-Metadata discovery visits one validated series at a time, supplies the actual query account to provider/output callbacks,
-and fetches no samples. Callers own selector unions and final ordering; a row can request successful early stop.
-The limit parser retains pinned64-bit request behavior on every target. Report callbacks provide a borrowed account
-for caller preparation and backed error bodies; independently owned allocation handles may outlive the report.
+Metadata discovery visits one validated series at a time and fetches no samples. Callers own selector unions and
+final ordering; a row can request successful early stop.
+The limit parser retains pinned64-bit request behavior on every target.
 Callback-scoped index sorting reuses the pinned Go routine for backed output, preserving the order of rows with
 equal displayed labels. Comparators read immutable caller metadata while Rust exclusively permutes the index array.
 An allocation-free rune getter shares the pinned Go Unicode17 printability table with native protocol diagnostics.

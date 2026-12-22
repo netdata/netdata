@@ -72,7 +72,6 @@ fn native_diagnostic_printability_checks_pinned_boundaries_and_pointer_shape() {
 fn limit_parameters_use_pinned_amd64_width_and_source_error_precedence() {
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         for (input, expected, error) in [
             (b"".as_slice(), 0_i64, None),
             (b"-0", 0, None),
@@ -135,68 +134,6 @@ fn limit_parameters_use_pinned_amd64_width_and_source_error_precedence() {
             assert_eq!(netdata_promql_report_release(report), types::OK);
         }
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        account.snapshot().assert_memory_released();
-    }
-}
-
-unsafe extern "C" fn report_body(
-    context: *mut c_void,
-    handle: *mut c_void,
-    account: *const types::AccountingContext,
-) {
-    assert!(handle.is_null());
-    let lease = unsafe { &mut *context.cast::<*mut types::AllocationHandle>() };
-    assert_eq!(
-        unsafe {
-            netdata_promql_allocation_acquire(account, MemoryKind::Result as u32, 65536, lease)
-        },
-        types::OK
-    );
-}
-
-#[test]
-fn report_callbacks_borrow_actual_creator_account_and_body_handles_outlive_the_report() {
-    unsafe {
-        let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
-        let mut result = 0_i64;
-        let mut report = ptr::null_mut();
-        assert_eq!(
-            netdata_promql_api_parse_limit(
-                engine,
-                types::Bytes::of(b"-1"),
-                ptr::null(),
-                &mut result,
-                &mut report
-            ),
-            types::PARSE_ERROR
-        );
-        let expected_account = borrow::<Report, _>(report).unwrap().account.clone();
-        assert_eq!(
-            netdata_promql_report_accounted(report, None, ptr::null_mut(), ptr::null_mut()),
-            types::INVALID_ARGUMENT
-        );
-        let mut lease: *mut types::AllocationHandle = ptr::null_mut();
-        assert_eq!(
-            netdata_promql_report_accounted(
-                report,
-                Some(report_body),
-                (&mut lease as *mut *mut types::AllocationHandle).cast(),
-                ptr::null_mut()
-            ),
-            types::OK
-        );
-        assert!(expected_account.snapshot().memory[MemoryKind::Result as usize].current >= 65536);
-        assert_eq!(netdata_promql_report_release(report), types::OK);
-        assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        assert_eq!(
-            expected_account.snapshot().memory[MemoryKind::Result as usize].current,
-            65536
-        );
-        assert_eq!(netdata_promql_allocation_release(lease), types::OK);
-        expected_account.snapshot().assert_memory_released();
-        drop(expected_account);
-        account.snapshot().assert_memory_released();
     }
 }
 
@@ -204,7 +141,6 @@ fn report_callbacks_borrow_actual_creator_account_and_body_handles_outlive_the_r
 fn selectors_own_source_and_match_with_checked_borrowed_labels_after_engine_release() {
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let mut source = br#"{zone=~"x|y",missing!="present"}"#.to_vec();
         let mut selector = ptr::null_mut();
         let mut report = ptr::null_mut();
@@ -278,15 +214,13 @@ fn selectors_own_source_and_match_with_checked_borrowed_labels_after_engine_rele
         );
         assert_eq!(matched, 0);
         assert_eq!(netdata_promql_selector_release(selector), types::OK);
-        account.snapshot().assert_memory_released();
     }
 }
 
 #[test]
-fn cancelled_protocol_operations_release_reports_and_selector_owners() {
+fn cancelled_protocol_operations_return_no_report_and_no_selector() {
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let mut token = ptr::null_mut();
         assert_eq!(
             netdata_promql_control_create(engine, ptr::null(), &mut token),
@@ -335,15 +269,13 @@ fn cancelled_protocol_operations_release_reports_and_selector_owners() {
         assert_eq!(netdata_promql_report_release(report), types::OK);
         assert_eq!(netdata_promql_control_release(token), types::OK);
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        account.snapshot().assert_memory_released();
     }
 }
 
 #[test]
-fn already_cancelled_label_matching_observes_descriptors_before_conversion_allocation() {
+fn already_cancelled_label_matching_checks_the_descriptors_first() {
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let mut selector = ptr::null_mut();
         let mut report = ptr::null_mut();
         assert_eq!(
@@ -370,7 +302,6 @@ fn already_cancelled_label_matching_observes_descriptors_before_conversion_alloc
             };
             100_000
         ];
-        let before = account.snapshot();
         let mut matched = 9;
         assert_eq!(
             netdata_promql_selector_matches(
@@ -385,20 +316,9 @@ fn already_cancelled_label_matching_observes_descriptors_before_conversion_alloc
             types::CANCELLED
         );
         assert_eq!(matched, 0);
-        let after = account.snapshot();
-        assert_eq!(
-            after.memory[MemoryKind::Workspace as usize].acquired,
-            before.memory[MemoryKind::Workspace as usize].acquired
-        );
-        assert!(
-            after.memory[MemoryKind::BorrowedView as usize].peak
-                >= size_of_val(labels.as_slice()) as u64
-        );
-        assert_eq!(after.memory[MemoryKind::BorrowedView as usize].current, 0);
         assert_eq!(netdata_promql_selector_release(selector), types::OK);
         assert_eq!(netdata_promql_control_release(token), types::OK);
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        account.snapshot().assert_memory_released();
     }
 }
 
@@ -406,7 +326,6 @@ fn already_cancelled_label_matching_observes_descriptors_before_conversion_alloc
 fn protocol_errors_are_owned_and_sample_and_scalar_text_are_distinct() {
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let mut source = b"bad".to_vec();
         let mut time = types::Timestamp::default();
         let mut report = ptr::null_mut();
@@ -434,7 +353,6 @@ fn protocol_errors_are_owned_and_sample_and_scalar_text_are_distinct() {
         );
         assert_eq!(error.position_present, 0);
         assert_eq!(netdata_promql_report_release(report), types::OK);
-        account.snapshot().assert_memory_released();
         let mut text = types::NumericText::default();
         assert_eq!(netdata_promql_api_timestamp_text(100, &mut text), types::OK);
         assert_eq!(&text.bytes[..text.len as usize], b"0.100");

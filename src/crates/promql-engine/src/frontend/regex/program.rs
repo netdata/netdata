@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Go-compatible simplification, flat program and one-pass analysis; see NOTICE.
 use super::{
-    Buffer, Work,
+    Work,
     runes::{self, Class},
     syntax::{FOLD_CASE, Id, NON_GREEDY, Node, Op, Tree},
 };
@@ -21,7 +21,7 @@ fn add(tree: &mut Tree, node: Node) -> Id {
     id
 }
 
-fn unary(tree: &mut Tree, op: Op, flags: u16, sub: Id, original: Option<Id>, work: Work<'_>) -> Id {
+fn unary(tree: &mut Tree, op: Op, flags: u16, sub: Id, original: Option<Id>) -> Id {
     let node = &tree.nodes[sub];
     if node.op == Op::Empty || node.op == op && node.flags & NON_GREEDY == flags & NON_GREEDY {
         return sub;
@@ -29,28 +29,27 @@ fn unary(tree: &mut Tree, op: Op, flags: u16, sub: Id, original: Option<Id>, wor
     if let Some(original) = original.filter(|&id| tree.nodes[id].children[0] == sub) {
         return original;
     }
-    let mut node = Node::new(op, flags, work.context);
+    let mut node = Node::new(op, flags);
     node.children.push(sub);
     add(tree, node)
 }
 
-fn concatenation(tree: &mut Tree, children: Buffer<Id>, work: Work<'_>) -> Id {
-    let mut node = Node::new(Op::Concat, 0, work.context);
+fn concatenation(tree: &mut Tree, children: Vec<Id>) -> Id {
+    let mut node = Node::new(Op::Concat, 0);
     node.children = children;
     add(tree, node)
 }
 
 fn simplify(tree: &mut Tree, work: Work<'_>) -> Result<(), Interrupted> {
     work.step(0)?;
-    let context = work.context.cloned();
-    let mut frames = buffer![context.as_ref(); (tree.root, false)];
-    let mut values = Buffer::new_in(context.as_ref());
+    let mut frames = vec![(tree.root, false)];
+    let mut values = Vec::new();
     while let Some((id, finish)) = frames.pop() {
         work.step(1)?;
         let op = tree.nodes[id].op;
         if !finish {
             if op == Op::Repeat && tree.nodes[id].min == 0 && tree.nodes[id].max == Some(0) {
-                values.push(add(tree, Node::new(Op::Empty, 0, context.as_ref())));
+                values.push(add(tree, Node::new(Op::Empty, 0)));
                 continue;
             }
             if matches!(
@@ -77,9 +76,7 @@ fn simplify(tree: &mut Tree, work: Work<'_>) -> Result<(), Interrupted> {
         let begin = values.len() - node.children.len();
         let children = work.split(&mut values, begin)?;
         let result = match op {
-            Op::Star | Op::Plus | Op::Quest => {
-                unary(tree, op, node.flags, children[0], Some(id), work)
-            }
+            Op::Star | Op::Plus | Op::Quest => unary(tree, op, node.flags, children[0], Some(id)),
             Op::Repeat => {
                 let sub = children[0];
                 match node.max {
@@ -89,27 +86,22 @@ fn simplify(tree: &mut Tree, work: Work<'_>) -> Result<(), Interrupted> {
                         node.flags,
                         sub,
                         None,
-                        work,
                     ),
                     None => {
-                        let last = unary(tree, Op::Plus, node.flags, sub, None, work);
+                        let last = unary(tree, Op::Plus, node.flags, sub, None);
                         let mut children = work.filled(node.min as usize - 1, sub)?;
                         children.push(last);
-                        concatenation(tree, children, work)
+                        concatenation(tree, children)
                     }
                     Some(1) if node.min == 1 => sub,
                     Some(max) => {
                         let mut children = work.filled(node.min as usize, sub)?;
                         if max > node.min {
-                            let mut suffix = unary(tree, Op::Quest, node.flags, sub, None, work);
+                            let mut suffix = unary(tree, Op::Quest, node.flags, sub, None);
                             for _ in node.min + 1..max {
                                 work.step(1)?;
-                                let concat = concatenation(
-                                    tree,
-                                    buffer![context.as_ref(); sub, suffix],
-                                    work,
-                                );
-                                suffix = unary(tree, Op::Quest, node.flags, concat, None, work);
+                                let concat = concatenation(tree, vec![sub, suffix]);
+                                suffix = unary(tree, Op::Quest, node.flags, concat, None);
                             }
                             if node.min == 0 {
                                 values.push(suffix);
@@ -118,9 +110,9 @@ fn simplify(tree: &mut Tree, work: Work<'_>) -> Result<(), Interrupted> {
                             children.push(suffix);
                         }
                         if node.min == 0 {
-                            add(tree, Node::new(Op::NoMatch, 0, context.as_ref()))
+                            add(tree, Node::new(Op::NoMatch, 0))
                         } else {
-                            concatenation(tree, children, work)
+                            concatenation(tree, children)
                         }
                     }
                 }
@@ -158,12 +150,12 @@ pub struct Instruction {
     pub code: Code,
     pub out: usize,
     pub arg: usize,
-    pub runes: Buffer<u32>,
+    pub runes: Vec<u32>,
 }
 
 #[derive(Debug)]
 pub struct Program {
-    pub instructions: Buffer<Instruction>,
+    pub instructions: Vec<Instruction>,
     pub start: usize,
 }
 
@@ -205,13 +197,12 @@ enum Frame {
 
 impl Program {
     fn instruction(&mut self, code: Code) -> Fragment {
-        let context = self.instructions.context();
         let start = self.instructions.len();
         self.instructions.push(Instruction {
             code,
             out: 0,
             arg: 0,
-            runes: Buffer::new_in(context.as_ref()),
+            runes: Vec::new(),
         });
         Fragment {
             start,
@@ -342,7 +333,7 @@ impl Program {
         };
         Ok(result)
     }
-    fn rune(&mut self, runes: Buffer<u32>, flags: u16) -> Fragment {
+    fn rune(&mut self, runes: Vec<u32>, flags: u16) -> Fragment {
         let fold = flags & FOLD_CASE != 0 && runes.len() == 1 && runes::fold(runes[0]) != runes[0];
         let code = if !fold && (runes.len() == 1 || runes.len() == 2 && runes[0] == runes[1]) {
             Code::Rune1
@@ -361,15 +352,14 @@ impl Program {
 
     pub fn compile(tree: &mut Tree, work: Work<'_>) -> Result<Self, Interrupted> {
         work.step(0)?;
-        let context = work.context.cloned();
         simplify(tree, work)?;
         let mut program = Self {
-            instructions: Buffer::new_in(context.as_ref()),
+            instructions: Vec::new(),
             start: 0,
         };
         program.instruction(Code::Fail);
-        let mut frames = buffer![context.as_ref(); Frame::Visit(tree.root)];
-        let mut values = Buffer::<Fragment>::new_in(context.as_ref());
+        let mut frames = vec![Frame::Visit(tree.root)];
+        let mut values = Vec::<Fragment>::new();
         while let Some(frame) = frames.pop() {
             work.step(1)?;
             let result = match frame {
@@ -382,8 +372,7 @@ impl Program {
                             let mut value = None;
                             for &rune in &node.runes {
                                 work.step(1)?;
-                                let next =
-                                    program.rune(buffer![context.as_ref(); rune], node.flags);
+                                let next = program.rune(vec![rune], node.flags);
                                 value = Some(match value {
                                     Some(previous) => program.concat(previous, next, work)?,
                                     None => next,
@@ -395,10 +384,8 @@ impl Program {
                             work.collect(node.class.iter().flat_map(|&(lo, hi)| [lo, hi]))?,
                             node.flags,
                         ),
-                        Op::Any => program.rune(buffer![context.as_ref(); 0, runes::MAX_RUNE], 0),
-                        Op::AnyNotNL => {
-                            program.rune(buffer![context.as_ref(); 0, 9, 11, runes::MAX_RUNE], 0)
-                        }
+                        Op::Any => program.rune(vec![0, runes::MAX_RUNE], 0),
+                        Op::AnyNotNL => program.rune(vec![0, 9, 11, runes::MAX_RUNE], 0),
                         Op::BeginText => program.outgoing(Code::Empty, BEGIN_TEXT),
                         Op::EndText => program.outgoing(Code::Empty, END_TEXT),
                         Op::BeginLine => program.outgoing(Code::Empty, BEGIN_LINE),
@@ -501,7 +488,6 @@ impl Program {
 
     fn one_pass(&self, work: Work<'_>) -> Result<bool, Interrupted> {
         work.step(0)?;
-        let context = work.context.cloned();
         if self.start == 0 || self.instructions.len() >= 1000 {
             return Ok(false);
         }
@@ -525,7 +511,7 @@ impl Program {
                 _ => {}
             }
         }
-        let mut instructions = work.buffer();
+        let mut instructions = Vec::new();
         for instruction in &self.instructions {
             instructions.push(instruction.copy(work)?);
         }
@@ -566,17 +552,17 @@ impl Program {
             }
         }
         let count = program.instructions.len();
-        let mut queue = buffer![context.as_ref(); self.start];
+        let mut queue = vec![self.start];
         let mut queued = work.filled(count, false)?;
         queued[self.start] = true;
         let mut initialized = work.filled(count, false)?;
         let mut nullable = work.filled(count, false)?;
-        let mut sets = work.collect((0..count).map(|_| Class::new_in(context.as_ref())))?;
+        let mut sets = work.collect((0..count).map(|_| Class::default()))?;
         let mut cursor = 0;
         while cursor < queue.len() {
             work.step(1)?;
             let mut visited = work.filled(count, false)?;
-            let mut frames = buffer![context.as_ref(); (queue[cursor], false)];
+            let mut frames = vec![(queue[cursor], false)];
             cursor += 1;
             while let Some((pc, finish)) = frames.pop() {
                 work.step(1)?;
@@ -612,9 +598,9 @@ impl Program {
                             {
                                 let rune = instruction.runes[0];
                                 if instruction.arg & FOLD_CASE as usize != 0 {
-                                    runes::folded(buffer![context.as_ref(); (rune, rune)], work)?
+                                    runes::folded(vec![(rune, rune)], work)?
                                 } else {
-                                    buffer![context.as_ref(); (rune, rune)]
+                                    vec![(rune, rune)]
                                 }
                             } else {
                                 work.collect(
@@ -648,18 +634,17 @@ impl Program {
         Ok(true)
     }
 
-    pub fn prefix(&self, work: Work<'_>) -> Result<(Buffer<u8>, Buffer<usize>), Interrupted> {
-        let context = work.context.cloned();
-        let mut selected = Buffer::new_in(context.as_ref());
+    pub fn prefix(&self, work: Work<'_>) -> Result<(Vec<u8>, Vec<usize>), Interrupted> {
+        let mut selected = Vec::new();
         if !self.one_pass(work)? {
-            return Ok((Buffer::new_in(context.as_ref()), selected));
+            return Ok((Vec::new(), selected));
         }
         let mut pc = self.instructions[self.start].out;
         while self.instructions[pc].code == Code::Nop {
             work.step(1)?;
             pc = self.instructions[pc].out;
         }
-        let mut prefix = Buffer::new_in(context.as_ref());
+        let mut prefix = Vec::new();
         loop {
             work.step(1)?;
             let instruction = &self.instructions[pc];
@@ -682,11 +667,11 @@ impl Program {
 
 #[cfg(feature = "fixtures")]
 pub struct Inspection {
-    pub instructions: Buffer<Instruction>,
+    pub instructions: Vec<Instruction>,
     pub start: usize,
     pub num_cap: usize,
     pub one_pass: bool,
-    pub prefix: Buffer<u8>,
+    pub prefix: Vec<u8>,
     pub prefix_end: usize,
     pub complete: bool,
 }
@@ -723,7 +708,6 @@ impl Code {
 #[cfg(feature = "fixtures")]
 impl Program {
     pub fn inspect(&self) -> Inspection {
-        let context = self.instructions.context();
         let one_pass = self
             .one_pass(Work::default())
             .expect("inert one-pass inspection");
@@ -774,8 +758,7 @@ impl Program {
                     break;
                 }
                 prefix.extend(
-                    runes::text(&instruction.runes, Work::new(context.as_ref(), None))
-                        .expect("inert rune text"),
+                    runes::text(&instruction.runes, Work::default()).expect("inert rune text"),
                 );
                 pc = skip(instruction.out);
             }

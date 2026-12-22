@@ -8,9 +8,8 @@ use regex_automata::{
 };
 use regex_syntax::utf8::Utf8Sequences;
 
-use super::env::{MemoryKind, MemoryLease};
 use super::{
-    Buffer, Failure, Work,
+    Failure, Work,
     program::{Code, Program},
     runes,
 };
@@ -21,29 +20,20 @@ macro_rules! change {
     };
 }
 
-struct ObservedBuilder<'a> {
+struct CheckedBuilder<'a> {
     work: Work<'a>,
     value: Builder,
-    estimate: Option<MemoryLease>,
 }
-impl<'a> ObservedBuilder<'a> {
+impl<'a> CheckedBuilder<'a> {
     fn new(work: Work<'a>) -> Self {
-        let context = work.context;
         Self {
             work,
             value: Builder::new(),
-            estimate: context.map(|context| context.with_kind(MemoryKind::RegexEstimate).hold(0)),
         }
     }
     fn change<R>(&mut self, operation: impl FnOnce(&mut Builder) -> R) -> Result<R, Interrupted> {
         self.work.step(0)?;
         let result = operation(&mut self.value);
-        if let Some(estimate) = &mut self.estimate {
-            let bytes = self.value.memory_usage() as u64;
-            if bytes != estimate.bytes() {
-                estimate.resize(bytes);
-            }
-        }
         self.work.step(0)?;
         Ok(result)
     }
@@ -56,12 +46,11 @@ struct Fragment {
 }
 
 fn class(
-    builder: &mut ObservedBuilder<'_>,
+    builder: &mut CheckedBuilder<'_>,
     ranges: &[(u32, u32)],
     work: Work<'_>,
 ) -> Result<Fragment, Failure<Box<BuildError>>> {
-    let context = work.context;
-    let mut alternatives = Buffer::new_in(context);
+    let mut alternatives = Vec::new();
     let exit = change!(builder, add_empty())?;
     for &(lo, hi) in ranges {
         work.step(1)?;
@@ -105,8 +94,7 @@ fn class(
             end: fail,
         });
     }
-    let start =
-        alternatives.transfer_to_dependency(|values| change!(builder, add_union(values)))?;
+    let start = change!(builder, add_union(alternatives))?;
     Ok(Fragment { start, end: exit })
 }
 
@@ -122,7 +110,7 @@ fn look(bits: usize) -> Look {
     }
 }
 
-type Built = (PikeVM, Buffer<u8>, Option<MemoryLease>);
+type Built = (PikeVM, Vec<u8>);
 
 fn construct(
     program: &Program,
@@ -130,10 +118,9 @@ fn construct(
     capture_groups: bool,
 ) -> Result<Built, Failure<Box<BuildError>>> {
     work.step(0)?;
-    let context = work.context;
     let (prefix, prefix_instructions) = program.prefix(work)?;
     let mut reachable = work.filled(program.instructions.len(), false)?;
-    let mut pending = buffer![context; program.start];
+    let mut pending = vec![program.start];
     while let Some(pc) = pending.pop() {
         work.step(1)?;
         if reachable[pc] {
@@ -150,7 +137,7 @@ fn construct(
             _ => pending.push(instruction.out),
         }
     }
-    let mut builder = ObservedBuilder::new(work);
+    let mut builder = CheckedBuilder::new(work);
     builder.change(|b| {
         b.set_utf8(true);
     })?;
@@ -200,9 +187,9 @@ fn construct(
                         rune
                     };
                     if instruction.arg & 1 != 0 {
-                        runes::folded(buffer![context; (rune, rune)], work)?
+                        runes::folded(vec![(rune, rune)], work)?
                     } else {
-                        buffer![context; (rune, rune)]
+                        vec![(rune, rune)]
                     }
                 } else {
                     work.collect(
@@ -247,8 +234,7 @@ fn construct(
     }
     change!(builder, patch(capture_zero, fragments[program.start].start))?;
     change!(builder, finish_pattern(capture_zero))?;
-    let unanchored = buffer![context; capture_zero]
-        .transfer_to_dependency(|values| change!(builder, add_union(values)))?;
+    let unanchored = change!(builder, add_union(vec![capture_zero]))?;
     let byte = change!(
         builder,
         add_range(Transition {
@@ -259,25 +245,20 @@ fn construct(
     )?;
     change!(builder, patch(unanchored, byte))?;
     let nfa = change!(builder, build(capture_zero, unanchored))?;
-    let estimate = context.map(|context| {
-        context
-            .with_kind(MemoryKind::RegexEstimate)
-            .hold(nfa.memory_usage() as u64)
-    });
     work.step(0)?;
     let vm = PikeVM::builder()
         .configure(PikeVM::config().match_kind(MatchKind::LeftmostFirst))
         .build_from_nfa(nfa)
         .map_err(|error| Failure::Error(Box::new(error)))?;
     work.step(0)?;
-    Ok((vm, prefix, estimate))
+    Ok((vm, prefix))
 }
 
 pub fn build(
     program: &Program,
     work: Work<'_>,
     capture_groups: bool,
-) -> Result<Built, Failure<Buffer<u8>>> {
+) -> Result<Built, Failure<Vec<u8>>> {
     match construct(program, work, capture_groups) {
         Ok(value) => Ok(value),
         Err(Failure::Interrupted(error)) => Err(Failure::Interrupted(error)),

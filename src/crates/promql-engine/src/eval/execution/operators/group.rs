@@ -172,14 +172,14 @@ pub(super) struct WindowInput {
 
 enum WindowInputState {
     Read(Option<crate::histogram::stats::StatisticsDecoder>),
-    Instant(Option<AccountedBox<window::InstantTail>>),
+    Instant(Option<Box<window::InstantTail>>),
     Rate(window::rate::MovingRate),
     Fold(window::fold::MovingFold),
-    HeaderWindow(AccountedBox<window::fold::HeaderWindow>),
-    Special(AccountedBox<window::special::MovingSpecial>),
-    Anchored(AccountedBox<window::transitions::AnchoredTransitions>),
-    Transition(Option<AccountedBox<window::transitions::Transitions>>),
-    Regression(Option<AccountedBox<numeric::MovingRegression>>),
+    HeaderWindow(Box<window::fold::HeaderWindow>),
+    Special(Box<window::special::MovingSpecial>),
+    Anchored(Box<window::transitions::AnchoredTransitions>),
+    Transition(Option<Box<window::transitions::Transitions>>),
+    Regression(Option<Box<numeric::MovingRegression>>),
     Endpoint(window::endpoint::MovingEndpoint),
 }
 
@@ -191,7 +191,6 @@ pub(super) trait MemberInput: Sized {
         config: Self::Config,
         plan: &Plan,
         series: &'a impl Series,
-        account: &QueryAccounting,
     ) -> (Self, Self::State<'a>);
     fn reader_bounds(series: &impl Series, bounds: TimeBounds, width: i64) -> TimeBounds;
     fn advance<S: SeriesSource>(
@@ -223,8 +222,8 @@ pub(super) struct Membership<N> {
 }
 
 pub(super) enum Memberships<'a> {
-    Borrowed(AccountedVec<Membership<&'a [u8]>>),
-    Owned(AccountedVec<Membership<AccountedVec<u8>>>),
+    Borrowed(Vec<Membership<&'a [u8]>>),
+    Owned(Vec<Membership<Vec<u8>>>),
 }
 
 impl Memberships<'_> {
@@ -257,7 +256,6 @@ impl MemberInput for WindowInput {
         config: Self::Config,
         plan: &Plan,
         series: &'a impl Series,
-        account: &QueryAccounting,
     ) -> (Self, Self::State<'a>) {
         let moving = plan.fixed.is_none() && !plan.statistics_only && plan.schedule.width > 0;
         let overlap = moving && plan.schedule.step_ms < plan.schedule.width;
@@ -286,10 +284,7 @@ impl MemberInput for WindowInput {
         {
             WindowInputState::Rate(window::rate::MovingRate::new(start_timestamps))
         } else if moving && matches!(config, WindowOperator::Transitions { anchored: true, .. }) {
-            WindowInputState::Anchored(AccountedBox::new(
-                window::transitions::AnchoredTransitions::default(),
-                &AllocationContext::new(account, MemoryKind::Workspace),
-            ))
+            WindowInputState::Anchored(Box::default())
         } else if plan.fixed.is_none()
             && plan.schedule.width > 0
             && matches!(
@@ -299,10 +294,9 @@ impl MemberInput for WindowInput {
             && (!plan.statistics_only
                 || window::special::MovingSpecial::disjoint(&plan.series_scan()))
         {
-            WindowInputState::Special(AccountedBox::new(
-                window::special::MovingSpecial::new(&plan.series_scan()),
-                &AllocationContext::new(account, MemoryKind::Workspace),
-            ))
+            WindowInputState::Special(Box::new(window::special::MovingSpecial::new(
+                &plan.series_scan(),
+            )))
         } else if matches!(config, WindowOperator::Instant { .. }) && overlap {
             WindowInputState::Instant(None)
         } else if plan.statistics_only
@@ -310,10 +304,7 @@ impl MemberInput for WindowInput {
             && plan.schedule.width > 0
             && let Some(window) = window::fold::HeaderWindow::new(config)
         {
-            WindowInputState::HeaderWindow(AccountedBox::new(
-                window,
-                &AllocationContext::new(account, MemoryKind::Workspace),
-            ))
+            WindowInputState::HeaderWindow(Box::new(window))
         } else if overlap && let Some(fold) = window::fold::MovingFold::new(config) {
             WindowInputState::Fold(fold)
         } else if overlap
@@ -382,13 +373,11 @@ impl<T: RawSelection> MemberInput for RawSelector<T> {
         _config: Self::Config,
         _plan: &Plan,
         series: &'a impl Series,
-        _account: &QueryAccounting,
     ) -> (Self, Self::State<'a>) {
         let raw = Self {
             widest_ms: series.native_selector_span().widest_ms,
             seed: None,
         };
-        let _ = (series.label_count() > 0).then(|| series.label(0).name);
         (raw, ())
     }
     fn reader_bounds(series: &impl Series, bounds: TimeBounds, width: i64) -> TimeBounds {
@@ -462,24 +451,20 @@ type RawReader<'r, 'q, Q> =
     SeriesReader<CursorSource<<crate::plan::catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>>;
 
 fn selector_collisions<'r, 'q, Q: QueryProvider + 'q>(
-    roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
+    roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
     run: &mut FoldRun<'_>,
 ) -> Result<super::graph::CollisionState, ExecutionError> {
     super::graph::CollisionState::new(
         roster.len(),
         |ordinal| {
-            let (_, labels) = projected_labels(
-                &roster[ordinal].value,
-                LabelProjection::All,
-                run.control,
-                run.account,
-            )?;
+            let (_, labels) =
+                projected_labels(&roster[ordinal], LabelProjection::All, run.control)?;
             crate::model::label_hash::full_views(labels.iter().copied(), run.control, run.account)
                 .map_err(Into::into)
         },
         |left, right| {
-            let left = &roster[left].value;
-            let right = &roster[right].value;
+            let left = &roster[left];
+            let right = &roster[right];
             if left.label_count() != right.label_count() {
                 return Ok(false);
             }
@@ -499,7 +484,7 @@ fn selector_collisions<'r, 'q, Q: QueryProvider + 'q>(
 }
 
 pub(super) fn projected_collisions<Q: QueryProvider>(
-    roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
+    roster: &[crate::plan::catalog::SelectedSeries<'_, Q>],
     plan: &Plan,
     run: &mut FoldRun<'_>,
 ) -> Result<super::graph::CollisionState, ExecutionError> {
@@ -508,21 +493,20 @@ pub(super) fn projected_collisions<Q: QueryProvider>(
     if plan.reports_absence(run.compiled)
         || plan.delays_window_group_labels(run.compiled.options.delayed_name_removal)
     {
-        return Ok(super::graph::CollisionState::empty(account));
+        return Ok(super::graph::CollisionState::empty());
     }
     collisions_at::<Q>(roster, plan.projection, run.control, account)
 }
 
 fn collisions_at<Q: QueryProvider>(
-    roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
+    roster: &[crate::plan::catalog::SelectedSeries<'_, Q>],
     projection: LabelProjection,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<super::graph::CollisionState, ExecutionError> {
-    let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-    let mut projected = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+    let mut projected = Vec::with_capacity(roster.len());
     for row in roster {
-        let (_, labels) = projected_labels(&row.value, projection, control, account)?;
+        let (_, labels) = projected_labels(row, projection, control)?;
         projected.push(labels);
     }
     super::graph::CollisionState::new(
@@ -558,7 +542,7 @@ pub(super) struct LabelCheck {
 // Value maps change labels at most twice (All, DropName, DropReserved). The last change has the
 // final classes, held inline; an earlier one is boxed only when it has collisions of its own.
 pub(super) struct LabelChecks {
-    first: Option<AccountedBox<LabelCheck>>,
+    first: Option<Box<LabelCheck>>,
     last: LabelCheck,
     // The first duplicate of a range, by (depth, tick): Go evaluates the whole window first.
     failed: Option<(usize, i64)>,
@@ -646,13 +630,13 @@ impl LabelChecks {
 
 /// Whether a member has a metadata label besides the name.
 fn other_metadata<Q: QueryProvider>(
-    roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
+    roster: &[crate::plan::catalog::SelectedSeries<'_, Q>],
     control: &Control,
 ) -> Result<bool, ExecutionError> {
     for row in roster {
-        for index in 0..row.value.label_count() {
+        for index in 0..row.label_count() {
             control.check()?;
-            let name = row.value.label(index).name;
+            let name = row.label(index).name;
             if name != b"__name__" && crate::plan::rules::metadata(name) {
                 return Ok(true);
             }
@@ -664,7 +648,7 @@ fn other_metadata<Q: QueryProvider>(
 /// Classes of a window's own output labels. With a label-keeping function and fused maps that
 /// change the labels, the maps' checks instead.
 pub(super) fn window_collisions<Q: QueryProvider>(
-    roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
+    roster: &[crate::plan::catalog::SelectedSeries<'_, Q>],
     plan: &Plan,
     run: &mut FoldRun<'_>,
 ) -> Result<(super::graph::CollisionState, Option<LabelChecks>), ExecutionError> {
@@ -721,13 +705,10 @@ pub(super) fn window_collisions<Q: QueryProvider>(
             let classes = collisions_at::<Q>(roster, first.1, run.control, run.account)?;
             LabelChecks {
                 first: classes.has_collisions().then(|| {
-                    AccountedBox::new(
-                        LabelCheck {
-                            depth: first.0,
-                            classes,
-                        },
-                        &AllocationContext::new(run.account, MemoryKind::Workspace),
-                    )
+                    Box::new(LabelCheck {
+                        depth: first.0,
+                        classes,
+                    })
                 }),
                 last: LabelCheck {
                     depth: second.0,
@@ -737,10 +718,7 @@ pub(super) fn window_collisions<Q: QueryProvider>(
             }
         }
     };
-    Ok((
-        super::graph::CollisionState::empty(run.account),
-        Some(checks),
-    ))
+    Ok((super::graph::CollisionState::empty(), Some(checks)))
 }
 
 pub(super) struct SelectorState<'r, 'q, Q, T: RawSelection = ValueParts>
@@ -749,8 +727,8 @@ where
     crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
-    members: AccountedVec<Member<'r, RawSelector<T>>>,
-    readers: AccountedVec<RawReader<'r, 'q, Q>>,
+    members: Vec<Member<'r, RawSelector<T>>>,
+    readers: Vec<RawReader<'r, 'q, Q>>,
     collisions: super::graph::CollisionState,
     check_collisions: bool,
     pub(super) output: Option<super::graph::TickVector>,
@@ -763,20 +741,19 @@ where
     'q: 'r,
 {
     pub(super) fn new(
-        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
-        members: AccountedVec<Member<'r, RawSelector<T>>>,
+        members: Vec<Member<'r, RawSelector<T>>>,
         check_collisions: bool,
     ) -> Result<Self, ExecutionError> {
-        let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
-        let readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+        let readers = Vec::with_capacity(roster.len());
         let collisions = selector_collisions::<Q>(roster, run)?;
         if run.plan.statistics_only && !roster.is_empty() {
-            let mut headers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+            let mut headers = Vec::with_capacity(roster.len());
             for _ in roster {
                 headers.push(crate::eval::series::selector::HeaderValue::default());
             }
-            run.raw_headers = Some(AccountedBox::new(headers, &workspace));
+            run.raw_headers = Some(Box::new(headers));
         }
         Ok(Self {
             members,
@@ -790,7 +767,7 @@ where
     pub(super) fn open_readers(
         &mut self,
         plan: &Plan,
-        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
         bounds: TimeBounds,
         account: &'r QueryAccounting,
         membership: &Memberships<'_>,
@@ -798,8 +775,8 @@ where
     ) -> Result<(), ExecutionError> {
         for (ordinal, row) in roster.iter().enumerate() {
             run.control.check()?;
-            let bounds = RawSelector::<T>::reader_bounds(&row.value, bounds, plan.schedule.width);
-            match crate::eval::series::open_cursor(&row.value, bounds, run.control, account) {
+            let bounds = RawSelector::<T>::reader_bounds(row, bounds, plan.schedule.width);
+            match crate::eval::series::open_cursor(row, bounds, run.control, account) {
                 Ok(reader) => self.readers.push(reader),
                 Err(error) => {
                     return Err(plan.arbitrate_group_failure(
@@ -856,15 +833,8 @@ where
         Ok(())
     }
 
-    pub(super) fn sync_resources(&mut self) {
-        for reader in &mut *self.readers {
-            reader.sync_resources();
-        }
-    }
-
-    fn close_readers(&mut self, account: &QueryAccounting) {
-        self.sync_resources();
-        self.readers = AccountedVec::new(account, MemoryKind::Workspace);
+    fn close_readers(&mut self) {
+        self.readers = Vec::new();
     }
 }
 
@@ -911,11 +881,7 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q> {
                 output.samples.clear();
                 output
             } else {
-                super::graph::TickVector::with_capacity(
-                    evaluation_time,
-                    self.members.len(),
-                    run.account,
-                )
+                super::graph::TickVector::with_capacity(evaluation_time, self.members.len())
             };
             output.time_ms = evaluation_time;
             self.advance_members(plan, membership, time, evaluation_time, run, row)?;
@@ -933,7 +899,7 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q> {
             }
             if fixed.is_some() {
                 // A fixed lookup has no later physical work; release its readers before publication.
-                self.close_readers(run.account);
+                self.close_readers();
             }
             if self.check_collisions {
                 self.collisions.check(&output, run.control)?;
@@ -1113,12 +1079,7 @@ impl SelectionValue for crate::eval::instant_statistics::OwnedProjection {
             return Ok(None);
         };
         let (time, _, value) = point.parts();
-        let owned = OwnedValue::from_sample_checked(
-            value.as_ref(),
-            run.control,
-            run.account,
-            MemoryKind::Workspace,
-        )?;
+        let owned = OwnedValue::from_sample_checked(value.as_ref(), run.control, run.account)?;
         Ok(Some(super::graph::TickSample::computed_value(
             ordinal,
             ValueParts::new(owned, run.account),
@@ -1150,7 +1111,7 @@ where
     P: crate::eval::instant_select::Projector,
 {
     len: usize,
-    members: AccountedVec<ProjectedMember<'r, 'q, Q, P>>,
+    members: Vec<ProjectedMember<'r, 'q, Q, P>>,
     schedule: crate::eval::series::selector::SelectorSchedule,
     offset_ms: i64,
     fixed: bool,
@@ -1170,31 +1131,27 @@ where
     P::Value: SelectionValue,
 {
     fn new(
-        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
         direct: &super::graph::DirectSpec,
         plan: &Plan,
         run: &mut FoldRun<'r>,
     ) -> Result<Self, ExecutionError> {
         Ok(Self {
             len: roster.len(),
-            members: AccountedVec::new(run.account, MemoryKind::Workspace),
+            members: Vec::new(),
             schedule: direct.schedule,
             offset_ms: direct.offset_ms,
             fixed: plan.fixed.is_some(),
             fixed_complete: false,
             last_lookup: None,
             collisions: selector_collisions::<Q>(roster, run)?,
-            output: Some(super::graph::TickVector::with_capacity(
-                0,
-                roster.len(),
-                run.account,
-            )),
+            output: Some(super::graph::TickVector::with_capacity(0, roster.len())),
         })
     }
 
     fn open_readers(
         &mut self,
-        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
         catalog: &Catalog<'q, Q>,
         run: &mut FoldRun<'r>,
     ) -> Result<(), ExecutionError> {
@@ -1206,7 +1163,7 @@ where
         );
         for (ordinal, row) in roster.iter().enumerate() {
             run.control.check()?;
-            let series = &row.value;
+            let series = row;
             let span = series.native_selector_span();
             let bounds = span.read_bounds(run.scope.data_bounds, schedule.lookback_ms);
             if bounds.start_ms > bounds.end_ms.min(schedule.end_ms) {
@@ -1289,11 +1246,6 @@ where
                 row.begin()?;
                 let units = Self::lookup(member, self.schedule, last, next, &mut row, run)?;
                 run.progress.add(units);
-                member
-                    .reader
-                    .as_mut()
-                    .expect("live projected reader")
-                    .sync_resources();
                 row.end();
                 last = Some(next);
             }
@@ -1354,9 +1306,6 @@ where
         }
         if self.fixed {
             for member in &mut *self.members {
-                if let Some(reader) = member.reader.as_mut() {
-                    reader.sync_resources();
-                }
                 member.reader = None;
             }
         }
@@ -1365,14 +1314,6 @@ where
         self.output = Some(output);
         self.fixed_complete = self.fixed;
         Ok(())
-    }
-
-    fn sync_resources(&mut self) {
-        for member in &mut *self.members {
-            if let Some(reader) = member.reader.as_mut() {
-                reader.sync_resources();
-            }
-        }
     }
 }
 
@@ -1439,7 +1380,7 @@ where
     'q: 'r,
 {
     pub(super) fn new(
-        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
         direct: &super::graph::DirectSpec,
         plan: &Plan,
         run: &mut FoldRun<'r>,
@@ -1462,7 +1403,7 @@ where
 
     pub(super) fn open_readers(
         &mut self,
-        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
         catalog: &Catalog<'q, Q>,
         run: &mut FoldRun<'r>,
     ) -> Result<(), ExecutionError> {
@@ -1527,13 +1468,6 @@ where
             Self::Statistics(state) => state.output = Some(output),
         }
     }
-
-    pub(super) fn sync_resources(&mut self) {
-        match self {
-            Self::Full(state) => state.sync_resources(),
-            Self::Statistics(state) => state.sync_resources(),
-        }
-    }
 }
 
 type DirectClock<'r, 'q, Q> = crate::eval::series::selector::ClockMember<
@@ -1547,7 +1481,7 @@ where
     'q: 'r,
 {
     len: usize,
-    members: AccountedVec<(usize, SelectorSpan, Option<DirectClock<'r, 'q, Q>>)>,
+    members: Vec<(usize, SelectorSpan, Option<DirectClock<'r, 'q, Q>>)>,
     schedule: crate::eval::series::selector::SelectorSchedule,
     offset_ms: i64,
     fixed: bool,
@@ -1567,7 +1501,7 @@ where
     'q: 'r,
 {
     pub(super) fn new(
-        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
         direct: &super::graph::DirectSpec,
         plan: &Plan,
         publish_partial: bool,
@@ -1578,7 +1512,7 @@ where
             || (direct.schedule.start_ms == direct.schedule.end_ms && collisions.has_collisions());
         Ok(Self {
             len: roster.len(),
-            members: AccountedVec::new(run.account, MemoryKind::Workspace),
+            members: Vec::new(),
             schedule: direct.schedule,
             offset_ms: direct.offset_ms,
             fixed: plan.fixed.is_some(),
@@ -1587,17 +1521,13 @@ where
             failure: None,
             require_complete,
             collisions,
-            output: Some(super::graph::TickVector::with_capacity(
-                0,
-                roster.len(),
-                run.account,
-            )),
+            output: Some(super::graph::TickVector::with_capacity(0, roster.len())),
         })
     }
 
     pub(super) fn open_readers(
         &mut self,
-        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
         catalog: &Catalog<'q, Q>,
         run: &mut FoldRun<'r>,
     ) -> Result<(), ExecutionError> {
@@ -1608,7 +1538,7 @@ where
         for (ordinal, row) in roster.iter().enumerate() {
             run.control.check()?;
             run.account.work(1);
-            let series = &row.value;
+            let series = row;
             let span = series.native_selector_span();
             let bounds = span.read_bounds(run.scope.data_bounds, schedule.lookback_ms);
             if bounds.start_ms > bounds.end_ms {
@@ -1724,13 +1654,6 @@ where
     pub(super) fn restore_output(&mut self, output: super::graph::TickVector) {
         self.output = Some(output);
     }
-    pub(super) fn sync_resources(&mut self) {
-        for (_, _, member) in &mut *self.members {
-            if let Some(member) = member {
-                member.sync_resources();
-            }
-        }
-    }
 }
 
 struct SmoothMember<'r, 'q, Q>
@@ -1741,7 +1664,7 @@ where
 {
     ordinal: usize,
     reader: Option<RawReader<'r, 'q, Q>>,
-    forward: Option<AccountedBox<window::special::MovingSpecial>>,
+    forward: Option<Box<window::special::MovingSpecial>>,
     decoder: Option<crate::histogram::stats::StatisticsDecoder>,
 }
 
@@ -1751,8 +1674,8 @@ where
     crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
-    roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
-    members: AccountedVec<SmoothMember<'r, 'q, Q>>,
+    roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
+    members: Vec<SmoothMember<'r, 'q, Q>>,
     schedule: crate::eval::series::selector::SelectorSchedule,
     offset_ms: i64,
     lookback_ns: i64,
@@ -1772,14 +1695,14 @@ where
     'q: 'r,
 {
     pub(super) fn new(
-        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
         smooth: &super::graph::SmoothSpec,
         plan: &Plan,
         run: &mut FoldRun<'r>,
     ) -> Result<Self, ExecutionError> {
         Ok(Self {
             roster,
-            members: AccountedVec::new(run.account, MemoryKind::Workspace),
+            members: Vec::new(),
             schedule: smooth.schedule,
             offset_ms: smooth.offset_ms,
             lookback_ns: smooth.lookback_ns,
@@ -1789,11 +1712,7 @@ where
             fixed: plan.fixed.is_some(),
             fixed_complete: false,
             collisions: selector_collisions::<Q>(roster, run)?,
-            output: Some(super::graph::TickVector::with_capacity(
-                0,
-                roster.len(),
-                run.account,
-            )),
+            output: Some(super::graph::TickVector::with_capacity(0, roster.len())),
         })
     }
 
@@ -1805,14 +1724,9 @@ where
             run.control.check()?;
             let mut forward = (!self.statistics_only
                 || window::special::MovingSpecial::disjoint(&scan))
-            .then(|| {
-                AccountedBox::new(
-                    window::special::MovingSpecial::new(&scan),
-                    &AllocationContext::new(run.account, MemoryKind::Workspace),
-                )
-            });
+            .then(|| Box::new(window::special::MovingSpecial::new(&scan)));
             let Some((reader, _)) = crate::eval::series::open_window_cursor(
-                &row.value,
+                row,
                 run.scope.data_bounds,
                 interval,
                 self.statistics_only,
@@ -1927,7 +1841,7 @@ where
                     reader.close(row)?;
                 }
                 if result.annotations.iter().any(Option::is_some) {
-                    let series = &self.roster[member.ordinal].value;
+                    let series = &self.roster[member.ordinal];
                     let name = maps::series_label(series, b"__name__", run.control, run.account)?
                         .unwrap_or_default();
                     Self::notes(run, &result.annotations, name)?;
@@ -1960,19 +1874,15 @@ where
                 run.control.check()?;
                 run.account.work(1);
                 let result = crate::eval::series::selector::smooth_once(
-                    &series_row.value,
+                    series_row,
                     input,
                     self.statistics_only,
                     row,
                 )?;
                 if result.annotations.iter().any(Option::is_some) {
-                    let name = maps::series_label(
-                        &series_row.value,
-                        b"__name__",
-                        run.control,
-                        run.account,
-                    )?
-                    .unwrap_or_default();
+                    let name =
+                        maps::series_label(series_row, b"__name__", run.control, run.account)?
+                            .unwrap_or_default();
                     Self::notes(run, &result.annotations, name)?;
                 }
                 if let Some(value) = result.into_parts() {
@@ -2003,13 +1913,6 @@ where
     pub(super) fn restore_output(&mut self, output: super::graph::TickVector) {
         self.output = Some(output);
     }
-    pub(super) fn sync_resources(&mut self) {
-        for member in &mut *self.members {
-            if let Some(reader) = member.reader.as_mut() {
-                reader.sync_resources();
-            }
-        }
-    }
 }
 
 pub(super) struct WindowState<'r, 'q, Q>
@@ -2018,15 +1921,15 @@ where
     crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
-    members: AccountedVec<Member<'r, WindowInput>>,
-    readers: AccountedVec<RawReader<'r, 'q, Q>>,
+    members: Vec<Member<'r, WindowInput>>,
+    readers: Vec<RawReader<'r, 'q, Q>>,
     collisions: super::graph::CollisionState,
     pub(super) label_checks: Option<LabelChecks>,
     pub(super) duplicate: bool,
     pub(super) operands: RangeOperands,
     fixed_complete: bool,
     pub(super) fold_into_parent: bool,
-    ordinals: Option<AccountedVec<usize>>,
+    ordinals: Option<Vec<usize>>,
     len: usize,
     pub(super) output: Option<super::graph::TickVector>,
 }
@@ -2038,17 +1941,15 @@ where
     'q: 'r,
 {
     pub(super) fn new(
-        roster: &[crate::plan::catalog::OwnedSeries<'q, Q>],
-        members: AccountedVec<Member<'r, WindowInput>>,
+        roster: &[crate::plan::catalog::SelectedSeries<'q, Q>],
+        members: Vec<Member<'r, WindowInput>>,
         spec: &super::graph::WindowSpec,
         fold: bool,
         run: &mut FoldRun<'_>,
     ) -> Result<Self, ExecutionError> {
         let plan = &spec.plan;
-        let account = run.account;
-        let workspace = AllocationContext::new(account, MemoryKind::Workspace);
         let (collisions, label_checks) = if run.compiled.options.delayed_name_removal {
-            (super::graph::CollisionState::empty(account), None)
+            (super::graph::CollisionState::empty(), None)
         } else {
             window_collisions::<Q>(roster, plan, run)?
         };
@@ -2057,10 +1958,9 @@ where
             output: Some(super::graph::TickVector::with_capacity(
                 0,
                 if fold_into_parent { 0 } else { roster.len() },
-                account,
             )),
             members,
-            readers: AccountedVec::with_capacity_in(roster.len(), Some(&workspace)),
+            readers: Vec::with_capacity(roster.len()),
             collisions,
             label_checks,
             duplicate: false,
@@ -2083,7 +1983,7 @@ where
     pub(super) fn open_readers(
         &mut self,
         spec: &super::graph::WindowSpec,
-        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
         bounds: TimeBounds,
         account: &'r QueryAccounting,
         membership: &Memberships<'_>,
@@ -2094,19 +1994,18 @@ where
         // query reads no data after it: every window here can lie beyond the data.
         if bounds.start_ms > bounds.end_ms {
             self.members.clear();
-            self.ordinals = Some(AccountedVec::new(account, MemoryKind::Workspace));
+            self.ordinals = Some(Vec::new());
             return Ok(());
         }
         if let Some(initial) = spec.initial_matrix {
-            let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-            let mut readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
-            let mut keep = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
-            let mut ordinals = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+            let mut readers = Vec::with_capacity(roster.len());
+            let mut keep = Vec::with_capacity(roster.len());
+            let mut ordinals = Vec::with_capacity(roster.len());
             for (ordinal, row) in roster.iter().enumerate() {
                 run.control.check()?;
-                let bounds = WindowInput::reader_bounds(&row.value, bounds, plan.schedule.width);
+                let bounds = WindowInput::reader_bounds(row, bounds, plan.schedule.width);
                 match crate::eval::series::open_window_cursor(
-                    &row.value,
+                    row,
                     bounds,
                     initial,
                     plan.statistics_only,
@@ -2147,8 +2046,8 @@ where
         }
         for (ordinal, row) in roster.iter().enumerate() {
             run.control.check()?;
-            let bounds = WindowInput::reader_bounds(&row.value, bounds, plan.schedule.width);
-            match crate::eval::series::open_cursor(&row.value, bounds, run.control, account) {
+            let bounds = WindowInput::reader_bounds(row, bounds, plan.schedule.width);
+            match crate::eval::series::open_cursor(row, bounds, run.control, account) {
                 Ok(reader) => self.readers.push(reader),
                 Err(error) if plan.dynamic_smoothing() => {
                     run.range_error(ordinal, i64::MIN, error.into())?;
@@ -2289,8 +2188,6 @@ where
                                 SelectorValue::Borrowed(value) => {
                                     let value = OwnedValue::from_sample_with(
                                         value,
-                                        run.account,
-                                        MemoryKind::Workspace,
                                         crate::histogram::work::HistogramWork::streaming(row),
                                     )?;
                                     let float_samples = crate::base::statistics::hold_float(
@@ -2363,7 +2260,7 @@ where
                     let mut sample =
                         super::graph::TickSample::computed_value(source, value, request_time);
                     sample.drop_name = drop_name;
-                    output.samples.push_with_capacity_hint(sample, self.len);
+                    output.samples.push(sample);
                 }
                 Ok(reached)
             });
@@ -2418,12 +2315,6 @@ where
         self.fixed_complete = repeat;
         Ok(output)
     }
-
-    pub(super) fn sync_resources(&mut self) {
-        for reader in &mut *self.readers {
-            reader.sync_resources();
-        }
-    }
 }
 
 /// The groups of an aggregation and what it keeps from step to step.
@@ -2433,10 +2324,10 @@ pub(super) struct GroupFold {
     fixed: bool,
     one_step: bool,
     /// One for each descriptor, empty between two steps.
-    groups: AccountedVec<Group>,
+    groups: Vec<Group>,
     /// The groups that the samples of this step have reached, in that order. A query can know many
     /// more groups than have a sample at one step, so a step does not visit the others.
-    reached: AccountedVec<usize>,
+    reached: Vec<usize>,
     pub(super) first: super::graph::FirstMembers,
     pub(super) output: Option<super::graph::TickVector>,
 }
@@ -2458,8 +2349,8 @@ impl GroupFold {
             root,
             fixed,
             one_step,
-            groups: AccountedVec::new(run.account, MemoryKind::Workspace),
-            reached: AccountedVec::new(run.account, MemoryKind::Workspace),
+            groups: Vec::new(),
+            reached: Vec::new(),
             first,
             output: None,
         }
@@ -2543,7 +2434,7 @@ impl GroupFold {
             }
             fold(self, run)?;
             let mut output = reuse.unwrap_or_else(|| {
-                super::graph::TickVector::with_capacity(time, self.groups.len(), run.account)
+                super::graph::TickVector::with_capacity(time, self.groups.len())
             });
             self.finish(descriptors, time, run, &mut output)?;
             self.output = Some(output);
@@ -2715,7 +2606,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
                 if fold.fixed
                     || (plan.fixed.is_none() && time + plan.source_shift_ms() == plan.last)
                 {
-                    input.close_readers(run.account);
+                    input.close_readers();
                 }
                 Ok(())
             })
@@ -2762,7 +2653,7 @@ fn same_group_key<'a>(
 
 /// An aggregation whose input finds its series during the evaluation.
 pub(super) struct ComputedAggregateState {
-    pub(super) descriptors: AccountedVec<GroupDescriptor>,
+    pub(super) descriptors: Vec<GroupDescriptor>,
     membership: Memberships<'static>,
     positions: crate::support::position_index::PositionIndex,
     pub(super) fold: GroupFold,
@@ -2780,11 +2671,10 @@ impl ComputedAggregateState {
         first: super::graph::FirstMembers,
         run: &FoldRun<'_>,
     ) -> Self {
-        let account = run.account;
         Self {
-            descriptors: AccountedVec::new(account, MemoryKind::Workspace),
-            membership: Memberships::Owned(AccountedVec::new(account, MemoryKind::Workspace)),
-            positions: crate::support::position_index::PositionIndex::new(account),
+            descriptors: Vec::new(),
+            membership: Memberships::Owned(Vec::new()),
+            positions: crate::support::position_index::PositionIndex::new(),
             fold: GroupFold::new(root, fixed, one_step, first, run),
         }
     }
@@ -2795,7 +2685,7 @@ impl ComputedAggregateState {
 
     pub(super) fn rebind(
         &mut self,
-        children: AccountedVec<crate::plan::descriptors::Descriptor>,
+        children: Vec<crate::plan::descriptors::Descriptor>,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         let Memberships::Owned(membership) = &mut self.membership else {
@@ -2805,7 +2695,7 @@ impl ComputedAggregateState {
             if !child.available() {
                 membership.push(Membership {
                     group: usize::MAX,
-                    name: AccountedVec::new(run.account, MemoryKind::Workspace),
+                    name: Vec::new(),
                 });
                 continue;
             }
@@ -3188,8 +3078,6 @@ impl Plan {
                     crate::eval::series::selector::SelectorValue::Borrowed(value) => {
                         let value = OwnedValue::from_sample_with(
                             value,
-                            run.account,
-                            MemoryKind::Workspace,
                             crate::histogram::work::HistogramWork::streaming(row),
                         )?;
                         let float_samples =
@@ -3267,7 +3155,6 @@ impl Plan {
                         run,
                     )
                 });
-                readers[earlier].sync_resources();
                 drain_row.end();
                 result?;
             }
@@ -3291,8 +3178,8 @@ impl Plan {
     fn append_computed_group_member(
         root: NodeId,
         child: &GroupDescriptor,
-        descriptors: &mut AccountedVec<GroupDescriptor>,
-        membership: &mut AccountedVec<Membership<AccountedVec<u8>>>,
+        descriptors: &mut Vec<GroupDescriptor>,
+        membership: &mut Vec<Membership<Vec<u8>>>,
         positions: &mut crate::support::position_index::PositionIndex,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
@@ -3351,7 +3238,7 @@ impl Plan {
         let name = child
             .labels
             .get_checked(b"__name__", run.account, run.control)?;
-        let mut owned = AccountedVec::new(run.account, MemoryKind::Workspace);
+        let mut owned = Vec::new();
         crate::model::result::append_bytes_checked(&mut owned, name, run.account, run.control)?;
         membership.push(Membership { group, name: owned });
         Ok(())
@@ -3362,12 +3249,10 @@ impl Plan {
         root: NodeId,
         children: &[GroupDescriptor],
         run: &mut FoldRun<'_>,
-    ) -> Result<(AccountedVec<GroupDescriptor>, Memberships<'static>), ExecutionError> {
-        let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
-        let mut descriptors =
-            AccountedVec::<GroupDescriptor>::new(run.account, MemoryKind::Workspace);
-        let mut membership = AccountedVec::with_capacity_in(children.len(), Some(&workspace));
-        let mut positions = crate::support::position_index::PositionIndex::new(run.account);
+    ) -> Result<(Vec<GroupDescriptor>, Memberships<'static>), ExecutionError> {
+        let mut descriptors = Vec::<GroupDescriptor>::new();
+        let mut membership = Vec::with_capacity(children.len());
+        let mut positions = crate::support::position_index::PositionIndex::new();
         for child in children {
             Self::append_computed_group_member(
                 root,
@@ -3383,17 +3268,16 @@ impl Plan {
 
     pub(super) fn prepare_selector_members<'a, 'q, Q: QueryProvider + 'q>(
         &self,
-        roster: &'a [crate::plan::catalog::OwnedSeries<'q, Q>],
+        roster: &'a [crate::plan::catalog::SelectedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
-    ) -> Result<(AccountedVec<Member<'a, RawSelector>>, Memberships<'a>), ExecutionError> {
-        let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
-        let mut members = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
-        let mut membership = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+    ) -> Result<(Vec<Member<'a, RawSelector>>, Memberships<'a>), ExecutionError> {
+        let mut members = Vec::with_capacity(roster.len());
+        let mut membership = Vec::with_capacity(roster.len());
         for (ordinal, row) in roster.iter().enumerate() {
             run.control.check()?;
-            let series = &row.value;
-            let (name, _) = projected_labels(series, self.projection, run.control, run.account)?;
-            let (input, state) = RawSelector::open((), self, series, run.account);
+            let series = row;
+            let (name, _) = projected_labels(series, self.projection, run.control)?;
+            let (input, state) = RawSelector::open((), self, series);
             members.push(Member {
                 through: None,
                 input,
@@ -3410,18 +3294,17 @@ impl Plan {
 
     pub(super) fn prepare_window_members<'a, 'q, Q: QueryProvider + 'q>(
         &self,
-        roster: &'a [crate::plan::catalog::OwnedSeries<'q, Q>],
+        roster: &'a [crate::plan::catalog::SelectedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
         operator: WindowOperator,
-    ) -> Result<(AccountedVec<Member<'a, WindowInput>>, Memberships<'a>), ExecutionError> {
-        let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
-        let mut members = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
-        let mut membership = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+    ) -> Result<(Vec<Member<'a, WindowInput>>, Memberships<'a>), ExecutionError> {
+        let mut members = Vec::with_capacity(roster.len());
+        let mut membership = Vec::with_capacity(roster.len());
         for (ordinal, row) in roster.iter().enumerate() {
             run.control.check()?;
-            let series = &row.value;
-            let (name, _) = projected_labels(series, self.projection, run.control, run.account)?;
-            let (input, state) = WindowInput::open(operator, self, series, run.account);
+            let series = row;
+            let (name, _) = projected_labels(series, self.projection, run.control)?;
+            let (input, state) = WindowInput::open(operator, self, series);
             members.push(Member {
                 through: None,
                 input,
@@ -3439,17 +3322,10 @@ impl Plan {
     pub(super) fn prepare_group_members<'a, 'q, I: MemberInput, Q: QueryProvider + 'q>(
         &self,
         root: NodeId,
-        roster: &'a [crate::plan::catalog::OwnedSeries<'q, Q>],
+        roster: &'a [crate::plan::catalog::SelectedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
         config: I::Config,
-    ) -> Result<
-        (
-            AccountedVec<GroupDescriptor>,
-            AccountedVec<Member<'a, I>>,
-            Memberships<'a>,
-        ),
-        ExecutionError,
-    > {
+    ) -> Result<(Vec<GroupDescriptor>, Vec<Member<'a, I>>, Memberships<'a>), ExecutionError> {
         let (control, account) = (run.control, run.account);
         let Expr::Aggregate {
             grouping, without, ..
@@ -3457,12 +3333,11 @@ impl Plan {
         else {
             unreachable!()
         };
-        let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-        let mut members = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
-        let mut membership = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
-        let mut descriptors = AccountedVec::<GroupDescriptor>::new(account, MemoryKind::Workspace);
-        let mut positions = crate::support::position_index::PositionIndex::new(account);
-        let mut projected = AccountedVec::<LabelRef<'_>>::new(account, MemoryKind::Workspace);
+        let mut members = Vec::with_capacity(roster.len());
+        let mut membership = Vec::with_capacity(roster.len());
+        let mut descriptors = Vec::<GroupDescriptor>::new();
+        let mut positions = crate::support::position_index::PositionIndex::new();
+        let mut projected = Vec::<LabelRef<'_>>::new();
         // The range function marks every member. Go forms its groups before removing those labels.
         let input_labels =
             if self.delays_window_group_labels(run.compiled.options.delayed_name_removal) {
@@ -3472,8 +3347,8 @@ impl Plan {
             };
         for row in roster {
             control.check()?;
-            let series = &row.value;
-            let (name, labels) = projected_labels(series, input_labels, control, account)?;
+            let series = row;
+            let (name, labels) = projected_labels(series, input_labels, control)?;
             let hash = group_hash_refs(&labels, grouping.as_deref(), *without, control, account)?;
             projected.clear();
             for label in &*labels {
@@ -3504,12 +3379,7 @@ impl Plan {
                 let group = descriptors.len();
                 descriptors.push(GroupDescriptor {
                     hash,
-                    labels: OwnedLabels::copy_from_checked(
-                        &projected,
-                        account,
-                        MemoryKind::Workspace,
-                        control,
-                    )?,
+                    labels: OwnedLabels::copy_from_checked(&projected, account, control)?,
                 });
                 positions.insert_new(
                     hash,
@@ -3520,7 +3390,7 @@ impl Plan {
                 )?;
                 group
             };
-            let (input, state) = I::open(config, self, series, account);
+            let (input, state) = I::open(config, self, series);
             members.push(Member {
                 through: None,
                 input,

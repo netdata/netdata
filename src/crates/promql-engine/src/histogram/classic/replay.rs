@@ -529,9 +529,7 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
 mod tests {
     use super::*;
     use crate::{
-        base::accounting::{
-            AccountedBox, AccountedVec, AllocationContext, EngineAccounting, MemoryKind,
-        },
+        base::accounting::EngineAccounting,
         storage::{Control, Interrupted},
     };
 
@@ -625,7 +623,6 @@ mod tests {
                 assert_eq!(result.samples.units(), 1);
                 drop((result, replay));
                 assert_eq!(account.current_samples(), 0);
-                account.snapshot().assert_memory_released();
                 measurements.push((length, q, reads));
             }
         }
@@ -697,12 +694,11 @@ mod tests {
             assert!(!replay.prepared);
             drop((replay, result));
             assert_eq!(account.current_samples(), 0);
-            account.snapshot().assert_memory_released();
         }
     }
 
     #[test]
-    fn promotion_boundary_polls_after_releasing_completed_correction_scratch() {
+    fn promotion_boundary_polls_after_the_completed_correction() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let mut bounds: Vec<_> = (0..30)
@@ -746,7 +742,6 @@ mod tests {
         assert!(replay.prepared);
         drop(replay);
         assert_eq!(account.current_samples(), 0);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -861,7 +856,7 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_interrupts_all_count_sweeps_without_new_buffers() {
+    fn cancellation_interrupts_all_count_sweeps() {
         for phase in [
             Phase::QuantileTotal,
             Phase::QuantileProbe,
@@ -871,8 +866,7 @@ mod tests {
         ] {
             let engine = EngineAccounting::default();
             let query = engine.query();
-            let workspace = AllocationContext::new(&query, MemoryKind::Workspace);
-            let mut bounds = AccountedVec::new_in(Some(&workspace));
+            let mut bounds = Vec::new();
             for ordinal in 1..=80 {
                 bounds.push(Bound {
                     upper_bound: ordinal as f64,
@@ -888,11 +882,8 @@ mod tests {
             } else {
                 Operation::Quantile(0.55)
             };
-            let mut replay = AccountedBox::new(
-                Replay::new(operation, &mut bounds, &query, || Ok::<_, ()>(())).unwrap(),
-                &workspace,
-            );
-            let retained = query.snapshot().memory;
+            let mut replay =
+                Box::new(Replay::new(operation, &mut bounds, &query, || Ok::<_, ()>(())).unwrap());
             loop {
                 if replay.phase == phase {
                     break;
@@ -911,13 +902,6 @@ mod tests {
                 replay.next(&bounds, || control.check()),
                 Err(Interrupted::Cancelled)
             ));
-            assert_eq!(query.snapshot().memory, retained);
-            drop(replay);
-            drop(bounds);
-            assert_eq!(
-                query.snapshot().memory[MemoryKind::Workspace as usize].current,
-                0
-            );
         }
     }
 
@@ -925,8 +909,7 @@ mod tests {
     fn large_metadata_replay_uses_bounded_reads_without_count_arrays() {
         let engine = EngineAccounting::default();
         let query = engine.query();
-        let workspace = AllocationContext::new(&query, MemoryKind::Workspace);
-        let mut bounds = AccountedVec::new_in(Some(&workspace));
+        let mut bounds = Vec::new();
         for ordinal in (1..=100_000).rev() {
             bounds.push(Bound {
                 upper_bound: ordinal as f64,
@@ -947,11 +930,7 @@ mod tests {
             Operation::Quantile(0.5),
             Operation::Fraction(25_000.0, 75_000.0),
         ] {
-            let mut replay = AccountedBox::new(
-                Replay::new(operation, &mut bounds, &query, poll).unwrap(),
-                &workspace,
-            );
-            let retained = query.snapshot().memory;
+            let mut replay = Box::new(Replay::new(operation, &mut bounds, &query, poll).unwrap());
             let mut reads = 0usize;
             let result = loop {
                 match replay.next(&bounds, poll).unwrap() {
@@ -974,13 +953,6 @@ mod tests {
             };
             assert_eq!(result.value, expected);
             assert!(reads <= bound, "{reads} > {bound}");
-            assert_eq!(query.snapshot().memory, retained);
-            drop(replay);
         }
-        drop(bounds);
-        assert_eq!(
-            query.snapshot().memory[MemoryKind::Workspace as usize].current,
-            0
-        );
     }
 }

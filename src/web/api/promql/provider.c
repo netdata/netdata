@@ -55,7 +55,7 @@ uint32_t promql_storage_error(PROMQL_PROVIDER_CONTEXT *context, const PROMQL_REA
     if(failure.code == RRDENG_READ_CANCELLED && frame->interrupted != NETDATA_PROMQL_OK)
         return frame->interrupted;
     static const char *const causes[] = {"unknown", "cancelled", "I/O", "extent", "checksum", "decompression",
-                                         "descriptor", "payload", "expired retention", "allocation accounting"};
+                                         "descriptor", "payload", "expired retention"};
     const char *cause = (unsigned)failure.code < sizeof(causes) / sizeof(causes[0]) ? causes[failure.code] : "unknown";
     snprintfz(context->error, sizeof(context->error) - 1, "dbengine %s error (file %u, block %u, slot %u, errno %d)",
               cause, failure.file, failure.block, failure.slot, failure.system_errno);
@@ -80,12 +80,11 @@ static NEVER_INLINE_COLD uint32_t reader_error_control(PROMQL_CURSOR *cursor,
 
 static uint32_t query_open(void *context, netdata_promql_bounds_t bounds,
                             const netdata_promql_callback_control_t *control, void **out,
-                            netdata_promql_bytes_t *error) {
+                            netdata_promql_bytes_t *error __maybe_unused) {
     PROMQL_READ_FRAME frame;
     promql_read_operation(&frame, control);
     if(!promql_read_poll(&frame)) return frame.interrupted;
-    PROMQL_PROVIDER_QUERY *query = promql_malloc(frame.account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, sizeof(*query));
-    if(!query) return promql_provider_error(context, "cannot account query provider", error);
+    PROMQL_PROVIDER_QUERY *query = callocz(1, sizeof(*query));
     query->context = context;
     query->bounds = bounds;
     query->empty = !promql_storage_interval(bounds, &query->first, &query->last);
@@ -105,17 +104,12 @@ static void set_tier_plan(void *handle, int64_t ceiling_ms, int64_t last_ms, boo
     query->resolution_average = average;
 }
 
-static void query_close(void *context __maybe_unused, void *handle,
-                         const netdata_promql_accounting_context_t *account __maybe_unused) {
+static void query_close(void *context __maybe_unused, void *handle) {
     PROMQL_PROVIDER_QUERY *query = handle;
     internal_fatal(query->used || query->hosts, "PromQL query closed before its provider descendants");
-    promql_free(query->physical);
-    promql_free(query);
+    freez(query->physical);
+    freez(query);
 }
-
-// All native buffers and wrappers already carry allocation handles.
-extern netdata_promql_resources_t netdata_promql_accounted_resources(void *, void *,
-                                                                    const netdata_promql_accounting_context_t *);
 
 static uint32_t selection_open(void *context, void *query, const netdata_promql_selection_request_t *request,
                                 const netdata_promql_callback_control_t *control, void **out,
@@ -123,8 +117,7 @@ static uint32_t selection_open(void *context, void *query, const netdata_promql_
     PROMQL_READ_FRAME frame;
     promql_read_operation(&frame, control);
     if(!promql_read_poll(&frame)) return frame.interrupted;
-    PROMQL_SELECTION *selection = promql_malloc(frame.account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, sizeof(*selection));
-    if(!selection) return promql_provider_error(context, "cannot account metadata selection", error);
+    PROMQL_SELECTION *selection = callocz(1, sizeof(*selection));
     selection->query = query;
     selection->names_only = selection->query->context->names_only;
     for(uint64_t i = 0; selection->names_only && i < request->matchers.len; i++) {
@@ -133,16 +126,15 @@ static uint32_t selection_open(void *context, void *query, const netdata_promql_
         selection->names_only = name.len == sizeof("__name__") - 1 &&
             !memcmp(name.data, "__name__", sizeof("__name__") - 1);
     }
-    if(!promql_selection_prefilters(selection, request->matchers, frame.account)) {
+    if(!promql_selection_prefilters(selection, request->matchers)) {
         promql_selection_destroy(selection);
-        return promql_provider_error(context, "cannot account metadata prefilters", error);
+        return promql_provider_error(context, "cannot allocate metadata prefilters", error);
     }
     *out = selection;
     return NETDATA_PROMQL_OK;
 }
 
-static void selection_close(void *context __maybe_unused, void *handle,
-                             const netdata_promql_accounting_context_t *account __maybe_unused) {
+static void selection_close(void *context __maybe_unused, void *handle) {
     promql_selection_destroy(handle);
 }
 
@@ -156,11 +148,10 @@ static uint32_t selection_next(void *context __maybe_unused, void *handle,
     return promql_metadata_next(handle, &frame, out, error);
 }
 
-static void series_close(void *context __maybe_unused, void *handle,
-                          const netdata_promql_accounting_context_t *account __maybe_unused) {
+static void series_close(void *context __maybe_unused, void *handle) {
     PROMQL_SERIES *series = handle;
     promql_physical_release(series->physical);
-    promql_free(series);
+    freez(series);
 }
 
 static void projection_initialize(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projection) {
@@ -191,10 +182,8 @@ static uint32_t cursor_open(void *context, void *handle, netdata_promql_bounds_t
     PROMQL_PROVIDER_CONTEXT *owner = context;
     size_t spans = physical->span_count;
     if(spans > (SIZE_MAX - sizeof(PROMQL_CURSOR)) / sizeof(PROMQL_SPAN_STATE))
-        return promql_provider_error(owner, "cannot account cursor spans", error);
-    PROMQL_CURSOR *cursor = promql_malloc(frame.account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD,
-                                          sizeof(*cursor) + spans * sizeof(*cursor->spans));
-    if(!cursor) return promql_provider_error(owner, "cannot account point cursor", error);
+        return promql_provider_error(owner, "cannot allocate cursor spans", error);
+    PROMQL_CURSOR *cursor = callocz(1, sizeof(*cursor) + spans * sizeof(*cursor->spans));
     cursor->physical = physical;
     cursor->bounds = bounds;
     cursor->last = (time_t)MAX(INT64_C(0), MIN(promql_floor_seconds(bounds.end_ms), (int64_t)physical->query->last));
@@ -270,11 +259,10 @@ static void cursor_destroy(PROMQL_CURSOR *cursor) {
     promql_physical_release(cursor->physical);
 }
 
-static void cursor_close(void *context __maybe_unused, void *handle,
-                         const netdata_promql_accounting_context_t *account __maybe_unused) {
+static void cursor_close(void *context __maybe_unused, void *handle) {
     PROMQL_CURSOR *cursor = handle;
     cursor_destroy(cursor);
-    promql_free(cursor);
+    freez(cursor);
 }
 
 // A valued coarse boundary owns its complete interval. Missing or empty slots leave the fine input intact.
@@ -918,7 +906,7 @@ static uint32_t cursor_release_to(PROMQL_CURSOR *cursor, int64_t from_ms, time_t
             span->replay_open = false;
             continue;
         }
-        // Trimming consumed positions needs no read or accounting callback.
+        // Trimming consumed positions needs no read.
         if(!operation.context) operation = cursor_operation(cursor, &frame, control);
         if(past_span) {
             if(cursor->forward.reader == span->reader) flush_page_points(cursor);
@@ -1018,13 +1006,12 @@ static uint32_t cursor_window_next(void *context __maybe_unused, void *handle, i
 }
 
 netdata_promql_provider_t promql_provider(PROMQL_PROVIDER_CONTEXT *context) {
-    const netdata_promql_resource_callback_t resources = netdata_promql_accounted_resources;
     return (netdata_promql_provider_t){
         .header = {NETDATA_PROMQL_ABI_VERSION, sizeof(netdata_promql_provider_t)}, .context = context,
-        .query_open = query_open, .query_close = query_close, .query_resources = resources,
-        .selection_open = selection_open, .selection_close = selection_close, .selection_resources = resources,
-        .selection_next = selection_next, .series_close = series_close, .series_resources = resources,
-        .cursor_open = cursor_open, .cursor_close = cursor_close, .cursor_resources = resources,
+        .query_open = query_open, .query_close = query_close,
+        .selection_open = selection_open, .selection_close = selection_close,
+        .selection_next = selection_next, .series_close = series_close,
+        .cursor_open = cursor_open, .cursor_close = cursor_close,
         .cursor_next = cursor_next, .cursor_release = cursor_release,
         .cursor_window = cursor_window, .cursor_window_next = cursor_window_next,
         .query_tier_plan = set_tier_plan,

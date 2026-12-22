@@ -8,10 +8,8 @@ use crate::{
 };
 use std::num::NonZeroU32;
 
-type OwnedCursor<C> = ResourceOwner<C, <C as VectorCursor>::Owner>;
-
 pub(crate) struct CursorSource<C: VectorCursor> {
-    cursor: OwnedCursor<C>,
+    cursor: C,
     exhausted: bool,
 }
 
@@ -26,11 +24,7 @@ pub(crate) fn open_cursor<'a, S: Series>(
     if bounds.start_ms > bounds.end_ms {
         return Err(StorageError::Invalid("invalid stream bounds"));
     }
-    from_owner(
-        own_cursor(series, bounds, control, account)?,
-        bounds,
-        account,
-    )
+    from_owner(own_cursor(series, bounds, control, account)?, bounds)
 }
 
 fn own_cursor<'a, S: Series>(
@@ -38,19 +32,14 @@ fn own_cursor<'a, S: Series>(
     bounds: TimeBounds,
     control: &Control,
     account: &'a QueryAccounting,
-) -> Result<OwnedCursor<S::Vector<'a>>, StorageError> {
+) -> Result<S::Vector<'a>, StorageError> {
     account.provider_call();
-    let cursor = series
-        .vector_cursor(bounds, control)
-        .map_err(|e| e.accounted(account))?;
-    let resources = cursor.resources();
-    Ok(ResourceOwner::with_policy(cursor, resources, account))
+    series.vector_cursor(bounds, control)
 }
 
 fn from_owner<C: VectorCursor>(
-    cursor: OwnedCursor<C>,
+    cursor: C,
     bounds: TimeBounds,
-    account: &QueryAccounting,
 ) -> Result<SeriesReader<CursorSource<C>>, StorageError> {
     SeriesReader::new(
         CursorSource {
@@ -58,16 +47,14 @@ fn from_owner<C: VectorCursor>(
             exhausted: false,
         },
         bounds,
-        account,
     )
 }
 
 fn from_position<C: VectorCursor>(
-    cursor: OwnedCursor<C>,
+    cursor: C,
     bounds: TimeBounds,
     scanned_to: Option<i64>,
     released_through: Option<i64>,
-    account: &QueryAccounting,
 ) -> Result<SeriesReader<CursorSource<C>>, StorageError> {
     SeriesReader::at_position(
         CursorSource {
@@ -77,44 +64,34 @@ fn from_position<C: VectorCursor>(
         bounds,
         scanned_to,
         released_through,
-        account,
     )
 }
 
 fn next_raw<'a, C: VectorCursor>(
-    cursor: &'a mut OwnedCursor<C>,
+    cursor: &'a mut C,
     until_ms: i64,
     row: &mut Row<'_>,
 ) -> Result<CursorNext<'a>, StorageError> {
     row.provider_call();
-    cursor
-        .value
-        .next_with(until_ms, row)
-        .map_err(|error| error.accounted(row.account))
+    cursor.next_with(until_ms, row)
 }
 
 fn release_raw<C: VectorCursor>(
-    cursor: &mut OwnedCursor<C>,
+    cursor: &mut C,
     from_ms: i64,
     row: &mut Row,
 ) -> Result<(), StorageError> {
     row.account.provider_call();
-    cursor
-        .value
-        .release_with(from_ms, row)
-        .map_err(|error| error.accounted(row.account))
+    cursor.release_with(from_ms, row)
 }
 
 fn window_raw<C: VectorCursor>(
-    cursor: &mut OwnedCursor<C>,
+    cursor: &mut C,
     first_ms: i64,
     row: &mut Row,
 ) -> Result<(), StorageError> {
     row.account.provider_call();
-    cursor
-        .value
-        .window_with(first_ms, row)
-        .map_err(|error| error.accounted(row.account))
+    cursor.window_with(first_ms, row)
 }
 
 /// Source membership is left-open. Sub-millisecond smoothing can place the initial
@@ -401,10 +378,6 @@ impl<S: SeriesSource> MatrixStream<S> {
         Ok(count)
     }
 
-    pub(crate) fn sync_resources(&mut self) {
-        self.stream.sync_resources();
-    }
-
     pub(crate) fn into_reader(self) -> SeriesReader<S> {
         self.stream
     }
@@ -686,7 +659,7 @@ pub(crate) fn read_matrix<S: Series>(
 
 #[cfg(test)]
 fn prime_matrix<C: VectorCursor>(
-    cursor: OwnedCursor<C>,
+    cursor: C,
     physical: TimeBounds,
     interval: MatrixInterval,
     control: &Control,
@@ -696,7 +669,7 @@ fn prime_matrix<C: VectorCursor>(
 }
 
 fn prime_matrix_observed<C: VectorCursor>(
-    mut cursor: OwnedCursor<C>,
+    mut cursor: C,
     physical: TimeBounds,
     interval: MatrixInterval,
     control: &Control,
@@ -766,7 +739,7 @@ fn prime_matrix_observed<C: VectorCursor>(
         }
     }
     let mut result = MatrixStream::new(
-        from_position(cursor, bounds, scanned_to, released_through, account)?,
+        from_position(cursor, bounds, scanned_to, released_through)?,
         lower_ms,
         end_ms,
     );
@@ -779,14 +752,9 @@ fn prime_matrix_observed<C: VectorCursor>(
 }
 
 impl<C: VectorCursor> CursorSource<C> {
-    fn sync_resources(&mut self) {
-        let resources = self.cursor.value.resources();
-        self.cursor.lease.update(resources);
-    }
-
     #[inline(always)]
     fn pull(&mut self, bounds: TimeBounds, row: &mut Row) -> Result<CursorNext<'_>, StorageError> {
-        let next = self.cursor.value.next_with(bounds.end_ms, row);
+        let next = self.cursor.next_with(bounds.end_ms, row);
         if matches!(next, Ok(CursorNext::End)) {
             self.exhausted = true;
         }
@@ -795,16 +763,6 @@ impl<C: VectorCursor> CursorSource<C> {
 }
 
 impl<C: VectorCursor> SeriesSource for CursorSource<C> {
-    type Owner = crate::storage::SelfAccounting;
-
-    fn resources(&self) -> ProviderResources {
-        ProviderResources::default()
-    }
-
-    fn sync_resources(&mut self) {
-        CursorSource::sync_resources(self);
-    }
-
     fn exhausted(&self) -> bool {
         self.exhausted
     }
@@ -815,8 +773,7 @@ impl<C: VectorCursor> SeriesSource for CursorSource<C> {
         bounds: TimeBounds,
         row: &mut Row,
     ) -> Result<CursorNext<'_>, ExecutionError> {
-        self.pull(bounds, row)
-            .map_err(|error| error.accounted(row.account).into())
+        self.pull(bounds, row).map_err(|error| error.into())
     }
 
     #[inline(always)]
@@ -828,24 +785,20 @@ impl<C: VectorCursor> SeriesSource for CursorSource<C> {
     ) -> Result<T, ExecutionError> {
         match self.pull(bounds, row) {
             Ok(ref next) => Ok(map(next, row)),
-            Err(error) => Err(error.accounted(row.account).into()),
+            Err(error) => Err(error.into()),
         }
     }
 
     fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
         row.provider_call();
         self.cursor
-            .value
             .release_with(from_ms, row)
-            .map_err(|error| error.accounted(row.account).into())
+            .map_err(|error| error.into())
     }
 
     fn window(&mut self, first_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
         row.account.provider_call();
-        self.cursor
-            .value
-            .window_with(first_ms, row)
-            .map_err(|error| error.accounted(row.account))?;
+        self.cursor.window_with(first_ms, row)?;
         Ok(())
     }
 
@@ -855,11 +808,7 @@ impl<C: VectorCursor> SeriesSource for CursorSource<C> {
         row: &mut Row,
     ) -> Result<CursorNext<'_>, ExecutionError> {
         row.provider_call();
-        let next = self
-            .cursor
-            .value
-            .window_next_with(until_ms, row)
-            .map_err(|error| error.accounted(row.account))?;
+        let next = self.cursor.window_next_with(until_ms, row)?;
         Ok(next)
     }
 }

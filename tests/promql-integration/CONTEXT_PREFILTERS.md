@@ -32,4 +32,4 @@ names, alias collisions, contradictory and inequality name predicates, context a
 host predicates, dimension rejection, included and excluded identity errors,
 readiness before filtering, cancellation, and a real `rrdinstance_from_rrdset()`
 chart migration with retained labels. The two accepted behavior changes above are
-among its scans. It also checks that no provider or view memory remains.
+among its scans.

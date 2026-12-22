@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Evaluation mechanics derive from pinned Prometheus promql/engine.go; see NOTICE.
 use crate::{
-    base::accounting::{AccountedVec, QueryAccounting},
+    base::accounting::QueryAccounting,
     frontend::{
         ast::{Expr, NodeId, ParsedExpression, ValueType},
         token::TokenKind,
@@ -141,11 +141,11 @@ pub enum EvaluationError {
     Storage(StorageError),
     Unsupported(&'static str),
     Invalid(&'static str),
-    Preparation(AccountedVec<u8>),
-    Runtime(AccountedVec<u8>),
-    WrappedRuntime(AccountedVec<u8>),
-    Regex(AccountedVec<u8>),
-    Expansion(AccountedVec<u8>),
+    Preparation(Vec<u8>),
+    Runtime(Vec<u8>),
+    WrappedRuntime(Vec<u8>),
+    Regex(Vec<u8>),
+    Expansion(Vec<u8>),
 }
 impl From<Interrupted> for EvaluationError {
     fn from(value: Interrupted) -> Self {
@@ -158,14 +158,11 @@ impl From<StorageError> for EvaluationError {
     }
 }
 
-pub(crate) fn numeric_range_error(
-    error: NumericRangeError,
-    account: &QueryAccounting,
-) -> EvaluationError {
+pub(crate) fn numeric_range_error(error: NumericRangeError) -> EvaluationError {
     match error {
         NumericRangeError::Storage(error) => EvaluationError::Storage(error),
         NumericRangeError::Factor { trend, value } => {
-            EvaluationError::Runtime(NumericRangeError::message(trend, value, account))
+            EvaluationError::Runtime(NumericRangeError::message(trend, value))
         }
     }
 }
@@ -299,7 +296,7 @@ pub(crate) fn scalar_binary(
 #[cfg(test)]
 mod filter_tests {
     use super::*;
-    use crate::base::accounting::{EngineAccounting, MemoryKind};
+    use crate::base::accounting::EngineAccounting;
 
     #[test]
     fn native_variance_keeps_bucket_errors_and_interruptions_after_group_done() {
@@ -317,14 +314,11 @@ mod filter_tests {
                     schema: CUSTOM_BUCKETS_SCHEMA,
                     count: 1.0,
                     sum: 1.0,
-                    positive_spans: Some(
-                        vec![Span {
-                            offset: if BAD { 2 } else { 0 },
-                            length: 1,
-                        }]
-                        .into(),
-                    ),
-                    positive_buckets: Some(vec![1.0].into()),
+                    positive_spans: Some(vec![Span {
+                        offset: if BAD { 2 } else { 0 },
+                        length: 1,
+                    }]),
+                    positive_buckets: Some(vec![1.0]),
                     custom_values: Some(vec![1.0].into()),
                     ..FloatHistogram::default()
                 }),
@@ -375,15 +369,13 @@ mod filter_tests {
                         if &**message == b"index 2 out of bounds for custom bounds of length 1"));
                     assert_eq!(report.observations.output_samples, 0);
                     provider.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
     }
 
     #[test]
-    fn scalar_trim_errors_keep_source_text_and_release_owned_messages() {
+    fn scalar_trim_errors_keep_source_text() {
         for (operator, expected) in [
             (
                 TokenKind::TRIM_LOWER,
@@ -401,9 +393,6 @@ mod filter_tests {
                 panic!("scalar trim must preserve the plain runtime error");
             };
             assert_eq!(&**message, expected);
-            assert!(account.snapshot().memory[MemoryKind::Workspace as usize].current > 0);
-            drop(error);
-            account.snapshot().assert_memory_released();
         }
     }
 }

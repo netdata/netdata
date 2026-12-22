@@ -65,9 +65,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < 15; i++) assert(snprintf(names[i], sizeof(names[i]), "d%02u", i) == 3);
     netdata_promql_engine_t *engine = NULL;
     assert(netdata_promql_engine_create(NULL, &engine) == NETDATA_PROMQL_OK);
-    netdata_promql_engine_observations_t idle = engine_observations(engine);
     netdata_promql_query_t *query = compile(engine, expressions[operation]);
-    netdata_promql_engine_observations_t compiled = engine_observations(engine);
     for (unsigned repeat = 0; repeat < repeats; repeat++) {
         label_fixture f;
         memset(&f, 0, sizeof(f));
@@ -126,24 +124,18 @@ int main(int argc, char **argv) {
         netdata_promql_query_observations_t observed;
         assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
         statistics_valid(&observed.statistics);
-        assert(!observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current);
         assert(observed.samples_fetched == f.input.samples_returned);
         printf("{\"series\":%u,\"width\":%u,\"deadline\":%u,\"op\":%u,\"repeat\":%u,\"page\":%u,\"ns\":%" PRIu64
-               ",\"work\":%" PRIu64 ",\"fetched\":%" PRIu64 ",\"calls\":%" PRIu64 ",\"memory\":[",
+               ",\"work\":%" PRIu64 ",\"fetched\":%" PRIu64 ",\"calls\":%" PRIu64 "}\n",
                series, width, deadline, operation, repeat, page, elapsed, observed.work, observed.samples_fetched,
                observed.provider_calls);
-        for (unsigned i = 0; i < NETDATA_PROMQL_MEMORY_KINDS; i++) {
-            netdata_promql_memory_observation_t m = observed.memory[i];
-            printf("%s[%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]", i ? "," : "", m.current, m.peak, m.acquired, m.released);
-        }
-        puts("]}");
         assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
         assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
         assert(netdata_promql_control_release(f.input.control) == NETDATA_PROMQL_OK);
-        balanced(engine, &compiled);
+        idle(engine);
     }
     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
-    balanced(engine, &idle);
+    idle(engine);
     assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
     free(values);
     return 0;

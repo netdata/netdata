@@ -4,7 +4,6 @@ use super::super::{
     *,
 };
 use crate::{
-    base::accounting::AccountedBox,
     base::statistics::{add_units, hold_float, weight},
     eval::series::{Row, SeriesReader, SeriesSource},
     functions::range::reduce::{HistogramCandidate, NumericalFold, last_timestamp_seconds},
@@ -20,7 +19,7 @@ enum HeaderKernel {
     Fold(MovingFold),
     Rate(window::rate::MovingRate),
     Endpoint(window::endpoint::MovingEndpoint),
-    Instant(Option<AccountedBox<InstantTail>>),
+    Instant(Option<Box<InstantTail>>),
 }
 
 impl HeaderKernel {
@@ -185,14 +184,9 @@ impl PrimedWindow {
             Ok(Prime::Position)
         } else {
             let sample = numeric::at_tick(sample, tick);
-            OwnedValue::from_sample_with(
-                sample.value,
-                row.account,
-                MemoryKind::Workspace,
-                HistogramWork::streaming(row),
-            )
-            .map(Prime::Full)
-            .map_err(Into::into)
+            OwnedValue::from_sample_with(sample.value, HistogramWork::streaming(row))
+                .map(Prime::Full)
+                .map_err(Into::into)
         };
         self.initial = Some((sample.time_ms, sample.start_time_ms, value));
     }
@@ -326,11 +320,11 @@ impl PrimedWindow {
 }
 
 pub(in super::super) enum MovingFold {
-    Count(Option<AccountedBox<WindowUnits<1>>>),
-    Present(Option<AccountedBox<WindowUnits>>),
-    Number(Option<AccountedBox<LiveSlots<Number>>>),
-    Extremum(Option<AccountedBox<LiveSlots<Extremum>>>),
-    Timestamp(Option<AccountedBox<LiveSlots<Timestamp>>>),
+    Count(Option<Box<WindowUnits<1>>>),
+    Present(Option<Box<WindowUnits>>),
+    Number(Option<Box<LiveSlots<Number>>>),
+    Extremum(Option<Box<LiveSlots<Extremum>>>),
+    Timestamp(Option<Box<LiveSlots<Timestamp>>>),
 }
 
 impl MovingFold {
@@ -432,11 +426,7 @@ impl MovingFold {
 trait FoldSlots: Sized {
     type Completed;
 
-    fn open(
-        capacity: usize,
-        kind: FoldKind,
-        account: &QueryAccounting,
-    ) -> Result<Self, ExecutionError>;
+    fn open(capacity: usize, kind: FoldKind) -> Result<Self, ExecutionError>;
     fn feed(
         &mut self,
         offsets: std::ops::Range<usize>,
@@ -456,12 +446,8 @@ trait FoldSlots: Sized {
 impl<T: Slot> FoldSlots for LiveSlots<T> {
     type Completed = T;
 
-    fn open(
-        capacity: usize,
-        kind: FoldKind,
-        account: &QueryAccounting,
-    ) -> Result<Self, ExecutionError> {
-        Self::new(capacity, || T::new(kind), account)
+    fn open(capacity: usize, kind: FoldKind) -> Result<Self, ExecutionError> {
+        Self::new(capacity, || T::new(kind))
     }
 
     fn feed(
@@ -517,12 +503,8 @@ fn output(
 impl<const COUNT: usize> FoldSlots for WindowUnits<COUNT> {
     type Completed = (u64, Option<u64>);
 
-    fn open(
-        capacity: usize,
-        _: FoldKind,
-        account: &QueryAccounting,
-    ) -> Result<Self, ExecutionError> {
-        Self::new(capacity, account)
+    fn open(capacity: usize, _: FoldKind) -> Result<Self, ExecutionError> {
+        Self::new(capacity)
     }
 
     fn feed(
@@ -555,7 +537,7 @@ pub(in super::super) struct Number {
     units: u64,
     floats: bool,
     histograms: bool,
-    native: Option<AccountedBox<HistogramCandidate>>,
+    native: Option<Box<HistogramCandidate>>,
 }
 
 impl Slot for Number {
@@ -578,12 +560,9 @@ impl Slot for Number {
         } else {
             self.histograms = true;
             if !self.floats && matches!(kind, FoldKind::Sum | FoldKind::Avg) {
-                let state = self.native.get_or_insert_with(|| {
-                    AccountedBox::new(
-                        HistogramCandidate::default(),
-                        &AllocationContext::new(row.account, MemoryKind::Workspace),
-                    )
-                });
+                let state = self
+                    .native
+                    .get_or_insert_with(|| Box::new(HistogramCandidate::default()));
                 state.receive(kind, sample.value, HistogramWork::streaming(row));
             }
         }
@@ -695,7 +674,7 @@ fn fold_kind(operator: WindowOperator) -> FoldKind {
 
 #[allow(clippy::too_many_arguments)]
 fn receive<T: FoldSlots>(
-    state: &mut Option<AccountedBox<T>>,
+    state: &mut Option<Box<T>>,
     capacity: usize,
     kind: FoldKind,
     sample: &SampleRef<'_>,
@@ -706,10 +685,7 @@ fn receive<T: FoldSlots>(
     work: &mut WindowWork,
 ) -> Result<(), ExecutionError> {
     if state.is_none() {
-        *state = Some(AccountedBox::new(
-            T::open(capacity, kind, row.account)?,
-            &AllocationContext::new(row.account, MemoryKind::Workspace),
-        ));
+        *state = Some(Box::new(T::open(capacity, kind)?));
     }
     let state = state.as_mut().expect("active fold");
     state.feed(skip..live, kind, sample, units, row);
@@ -719,7 +695,7 @@ fn receive<T: FoldSlots>(
 }
 
 fn settle<T: FoldSlots>(
-    state: &mut Option<AccountedBox<T>>,
+    state: &mut Option<Box<T>>,
     kind: FoldKind,
     final_tick: bool,
     row: &Row,
@@ -735,7 +711,7 @@ fn settle<T: FoldSlots>(
 }
 
 fn advance<S: SeriesSource, T: FoldSlots>(
-    state: &mut Option<AccountedBox<T>>,
+    state: &mut Option<Box<T>>,
     scan: &MovingScan,
     operator: WindowOperator,
     reader: &mut SeriesReader<S>,

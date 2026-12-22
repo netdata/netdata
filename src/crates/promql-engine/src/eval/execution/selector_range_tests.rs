@@ -61,7 +61,6 @@ fn answer(
         .collect();
     provider.assert_closed();
     drop((result, query));
-    engine.accounting.snapshot().assert_memory_released();
     (
         points,
         observations.statistics.samples.total_queryable_samples,

@@ -67,19 +67,19 @@
     }
   },
   "approved_core_runtime": {
-    "storage": "Typed C cursors; one raw page per active cursor, chronological operator state and exact replay; common single-selector schedules reuse the held page. Exact temporal sorting uses accounted engine RAM; DBengine cache reuse belongs to the separately qualified Netdata provider.",
+    "storage": "Typed C cursors; one raw page per active cursor, chronological operator state and exact replay; common single-selector schedules reuse the held page. Exact temporal sorting uses engine RAM; DBengine cache reuse belongs to the separately qualified Netdata provider.",
     "output": "Synchronous incremental borrowed chunks, provisional until final success; independently owned convenience collector.",
-    "accounting": "Current/peak resources, cumulative samples/work, active/peak executions and per-query elapsed time; charges survive until resource release.",
-    "regex_accounting": "Approved option 8.C: retain the qualified matcher. Explicitly estimate opaque backend/selector-table memory; precisely account observable engine-owned buffers and borrowed pages. Disclose hidden regex temporary peaks; totals including estimates are not exact requested bytes or guaranteed bounds.",
+    "observations": "Cumulative samples, work and provider calls, the peak of owned sample units, active/peak executions and per-query elapsed time; no byte figures.",
+    "regex_matcher": "Approved option 8.C: retain the qualified matcher.",
     "enforcement": "All engine resource caps disabled for now. Caller cancellation/deadlines remain explicit.",
     "future_policy": "Device-adaptive enforcement remains a later runtime/integration design; no fixed profile or adaptive formula selected.",
     "status": "Implemented independent Rust/C-interface expression runtime; finite native/foreign, ownership and C caller cohorts retain their actual source and interface versions in core-qualification.json (retired; git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/core-qualification.json). Netdata contexts/DBengine and live API integration is implemented and qualified separately in the containing repository's tests/promql-integration/.",
     "cooperative_control": {
       "query_walks": "Labels, validation, diagnostic formatting/merging, metadata rosters/filters, task scheduling and parenthesis projection poll existing cancellation/deadline control and record work. Compilation checks each variadic argument before enqueue.",
-      "provider_failure_precedence": "An already returned provider failure keeps precedence while transporting its diagnostics; success/END callbacks poll before diagnostic conversion. Query-prefix work remains accounted while later cancellation is suppressed.",
-      "diagnostic_publication": "Formatting uses accounted candidate storage before publishing the complete message.",
+      "provider_failure_precedence": "An already returned provider failure keeps precedence while transporting its diagnostics; success/END callbacks poll before diagnostic conversion. Query-prefix work remains counted while later cancellation is suppressed.",
+      "diagnostic_publication": "Formatting uses separate candidate storage before publishing the complete message.",
       "blocking_callbacks": "No preemption of a blocking foreign callback is promised.",
-      "enforcement": "Accounting and explicit caller controls only; resource limits and implicit query timeouts remain disabled."
+      "enforcement": "Explicit caller controls only; resource limits and implicit query timeouts remain disabled."
     },
     "protocol_primitives": {
       "requests": "Additive precise instant/range requests preserve the existing millisecond API and converge into the same checked execution ownership.",
@@ -89,9 +89,9 @@
     },
     "basic_statistics": {
       "timings": "Six pinned fields observe actual Rust phases and are finalized before commit; evaluation encloses preparation/inner evaluation, execution encloses evaluation/ordering, queue time is zero.",
-      "samples": "Primary logical source/window participation, useful nonstale consumer source reads and actual owning float-equivalent sample peaks are distinct from fetched entries, work and memory bytes. Native histogram units follow the pinned Go AMD64 Size() contract.",
+      "samples": "Primary logical source/window participation, useful nonstale consumer source reads and actual owning float-equivalent sample peaks are distinct from fetched entries and work. Native histogram units follow the pinned Go AMD64 Size() contract.",
       "failed_queries": "Reached primary participation survives errors and cancellation. Completed parents replace their child contributions; private subquery and invariant inner scopes publish only their completed merge or reached outer copies. No raw history is retained for statistics.",
-      "ownership": "Moves transfer sample leases; independent copies, initialized work buffers and retained outputs own units. Borrowed provider pages, aliases, rank/index metadata and numerical accumulators add no owned samples.",
+      "ownership": "Moves transfer owned sample units; independent copies, initialized work buffers and retained outputs own units. Borrowed provider pages, aliases, rank/index metadata and numerical accumulators add no owned samples.",
       "per_step": "Per-step-stats feature and arrays remain disabled.",
       "qualification": "Fresh source-bound receipts qualify actual observations and ownership; historical complete expression cohorts retain their original identities."
     }

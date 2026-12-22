@@ -56,8 +56,6 @@ fn terminal_window_profiles_keep_catalog_and_sample_error_order() {
                 assert_eq!(opened, 2);
             }
             provider.assert_closed();
-            drop(report);
-            account.snapshot().assert_memory_released();
         }
     }
 }
@@ -99,8 +97,6 @@ fn rejected_range_modifier_precedes_storage_expansion() {
     assert_eq!(provider.counts.selections_opened.load(Ordering::Relaxed), 1);
     assert_eq!(provider.counts.series_opened.load(Ordering::Relaxed), 0);
     provider.assert_closed();
-    drop(report);
-    account.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -155,7 +151,6 @@ fn fractional_offsets_keep_physical_membership_and_rate_extrapolation_distinct()
             assert_eq!(floats(&answer.series[0]), expected, "{expression}");
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -188,8 +183,6 @@ fn moving_matrix_counts_its_first_live_point_once_across_overlapping_windows() {
         (samples.total_queryable_samples, samples.samples_read),
         (6, 3)
     );
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -253,8 +246,6 @@ fn smoothing_factor_errors_follow_member_order_across_ticks() {
             0
         );
         provider.assert_closed();
-        drop(report);
-        account.snapshot().assert_memory_released();
     }
 }
 
@@ -354,8 +345,6 @@ fn smoothing_fault_priority_follows_matrix_and_scalar_argument_phases() {
                 );
                 assert_eq!((sink.commits, sink.aborts), (0, 1));
                 provider.assert_closed();
-                drop(report);
-                account.snapshot().assert_memory_released();
             }
         }
     }
@@ -458,8 +447,6 @@ fn parenthesized_matrix_arguments_fail_in_source_order() {
             assert_eq!(found, expected.as_bytes(), "{text} {ranged} page {page}");
             assert_eq!((sink.commits, sink.aborts), (0, 1));
             provider.assert_closed();
-            drop(report);
-            account.snapshot().assert_memory_released();
         }
     }
 }
@@ -567,8 +554,6 @@ fn smoothing_computed_matrix_order_and_late_producer_error() {
     );
     assert_eq!((sink.commits, sink.aborts), (0, 1));
     provider.assert_closed();
-    drop(report);
-    account.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -624,8 +609,6 @@ fn smoothing_fixed_matrix_and_terminal_argument_precedence() {
         );
         assert_eq!((sink.commits, sink.aborts), (0, 1));
         provider.assert_closed();
-        drop(report);
-        account.snapshot().assert_memory_released();
     }
 }
 
@@ -661,6 +644,4 @@ fn failed_single_window_arithmetic_keeps_reads_and_stops_before_the_next_member(
         1
     );
     provider.assert_closed();
-    drop(report);
-    account.snapshot().assert_memory_released();
 }

@@ -2,9 +2,9 @@
 /* A long range window (sum_over_time, count_over_time or rate over all rows) under a control with a one-hour deadline
  * (argument 4), then once under a deadline that has already passed. counter_range_query.c and many_label_series.c also
  * take a deadline flag, but the harness passes 0 to both: of the harness's runs, only this program runs a query under
- * a deadline. Each repeat checks the answer, the label, the statistics and the memory balance, and prints its cost.
- * The passed deadline must end the query with NETDATA_PROMQL_DEADLINE, and the query must still close every handle it
- * opened and return its memory. */
+ * a deadline. Each repeat checks the answer, the label, the statistics and that the engine is idle again, and prints
+ * its cost. The passed deadline must end the query with NETDATA_PROMQL_DEADLINE, and the query must still close every
+ * handle it opened. */
 #define main retained_embedding_main
 #include "c_embedding.c"
 #undef main
@@ -18,7 +18,7 @@ static uint64_t monotonic_ns(void) {
 
 /* A deadline of zero seconds has passed when the control is created (deadlines activate at creation). */
 static void expired_deadline(netdata_promql_engine_t *engine, const netdata_promql_query_t *query, uint64_t rows,
-                             uint64_t maximum, const netdata_promql_engine_observations_t *compiled) {
+                             uint64_t maximum) {
     fixture f;
     init_fixture(&f, rows, maximum);
     netdata_promql_provider_t input = provider(&f);
@@ -41,11 +41,9 @@ static void expired_deadline(netdata_promql_engine_t *engine, const netdata_prom
     netdata_promql_query_observations_t observed;
     assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
     assert(observed.samples_fetched == f.samples_returned);
-    assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
-    assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
     assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
     assert(netdata_promql_control_release(f.control) == NETDATA_PROMQL_OK);
-    balanced(engine, compiled);
+    idle(engine);
     printf("{\"expired_deadline\":\"pass\",\"fetched\":%" PRIu64 "}\n", observed.samples_fetched);
 }
 
@@ -66,9 +64,7 @@ int main(int argc, char **argv) {
     assert(length > 0 && (size_t)length < sizeof(expression));
     netdata_promql_engine_t *engine = NULL;
     assert(netdata_promql_engine_create(NULL, &engine) == NETDATA_PROMQL_OK);
-    netdata_promql_engine_observations_t idle = engine_observations(engine);
     netdata_promql_query_t *query = compile(engine, expression);
-    netdata_promql_engine_observations_t compiled = engine_observations(engine);
     for (unsigned repeat = 0; repeat < repeats; repeat++) {
         fixture f;
         init_fixture(&f, rows, maximum);
@@ -91,10 +87,6 @@ int main(int argc, char **argv) {
         statistics_valid(&observed.statistics);
         assert(observed.statistics.samples.total_queryable_samples == rows);
         assert(observed.samples_fetched == f.samples_returned);
-        assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
-        /* By-value float points expose no borrowed page view. */
-        assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == 0);
-        assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
         netdata_promql_result_info_t info;
         netdata_promql_series_info_t series;
         netdata_promql_point_info_t point;
@@ -113,27 +105,20 @@ int main(int argc, char **argv) {
                ",\"deadline\":%u,\"repeat\":%u,\"ns\":%" PRIu64 ",\"bits\":\"%016" PRIx64
                "\",\"annotations\":%" PRIu64 ",\"calls\":%" PRIu64
                ",\"fetched\":%" PRIu64 ",\"work\":%" PRIu64 ",\"output\":%" PRIu64
-               ",\"statistics\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "],\"memory\":[",
+               ",\"statistics\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]}\n",
                argv[3], rows, maximum, deadline, repeat, elapsed, point.value_bits, info.annotation_count,
                observed.provider_calls, observed.samples_fetched, observed.work, observed.output_samples,
                observed.statistics.samples.total_queryable_samples, observed.statistics.samples.samples_read,
                observed.statistics.samples.peak_samples);
-        for (unsigned kind = 0; kind < NETDATA_PROMQL_MEMORY_KINDS; kind++) {
-            netdata_promql_memory_observation_t value = observed.memory[kind];
-            assert(!value.overflowed && value.acquired - value.released == value.current);
-            printf("%s[%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]", kind ? "," : "",
-                   value.current, value.peak, value.acquired, value.released);
-        }
-        puts("]}");
         assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
         assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
         assert(netdata_promql_control_release(f.control) == NETDATA_PROMQL_OK);
-        balanced(engine, &compiled);
+        idle(engine);
     }
-    expired_deadline(engine, query, rows, maximum, &compiled);
+    expired_deadline(engine, query, rows, maximum);
     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
     error_phases(engine);
-    balanced(engine, &idle);
+    idle(engine);
     assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
     return 0;
 }

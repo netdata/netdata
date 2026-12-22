@@ -179,19 +179,18 @@ The `[promql]` section in `netdata.conf` has these settings:
 | `delayed metric name removal` | no |
 
 Duration expressions are enabled. The optional language switches follow the pinned engine's upstream feature
-contracts. Query-owned memory, storage work and concurrent queries are accounted; implicit sample, memory, work,
+contracts. The Agent counts samples and storage work for each query. Implicit sample, memory, work,
 concurrency and time limits are disabled. Explicit request and caller deadlines still apply. Native request-size
 and transport packet ceilings remain in force.
 
 Raw samples are read in bounded pages rather than loading a complete series or time-by-series dataset. Retained
-metadata references, aggregation state and result indexes still grow with query cardinality. Shared DBengine LRU
-memory is reported separately from query-owned allocations; accounting is not a measurement of total process RSS.
+metadata references, aggregation state and result indexes still grow with query cardinality.
 With `pin window pages` disabled, the DBengine reader pins the pages touched by its two live cursor positions
 and temporarily borrows one interior page at a time during replay. The upper cursor can touch a successor page
 to prove a boundary without delivering a sample. With the setting enabled, retained window pages stay pinned
 until the lower cursor passes them. Both modes use the same samples and windows.
 
-PromQL keeps provisional output and the finished response in query-accounted RAM. Range results retain timestamps
+PromQL keeps provisional output and the finished response in RAM. Range results retain timestamps
 and exact float bits until identity checks and sorting finish. The sink releases each series as it writes the
 response. HTTP and ACLK receive only the completed body. Large responses and concurrent requests need more RAM.
 Counter reconstruction keeps no list of page positions. Each cursor keeps the reconstructed counter value with its
@@ -215,15 +214,10 @@ evaluation engine or Alertmanager.
 ### Optional evaluation resource observations
 
 Exact `stats=all` adds `data.stats.netdata` to successful query/query_range responses. Ordinary responses and
-`stats=true` retain their existing shape. The extension reuses existing accounting; it does not enable limits.
+`stats=true` retain their existing shape. The extension reports counts only; it does not enable limits.
 
 - `snapshot: "evaluation-before-output-commit"` means the execution snapshot precedes response sorting, JSON assembly
-  and gzip. Compilation and initial request/output allocations use separate accounts. This is **not total HTTP-request
-  memory**, process RSS or shared DBengine cache size.
-- `memoryBytes` reports `current`, `peak`, `acquired`, `released`, and `overflowed` for each existing category:
-  `compiled`, `workspace`, `result`, `providerHeld`, `borrowedView`, `regexEstimate`, `sharedCacheReference`, `accounting`.
-  Engine-owned allocations are accounted; regex dependency memory is estimated, and borrowed/shared views are
-  references rather than additional owned RAM. Peaks need not occur together: do not sum category peaks as total RAM.
+  and gzip.
 - `samplesRead`, `providerCalls`, `samplesFetched`, `work`, and `outputSamples` report execution work.
   `counterOverflowed` is a numeric flag: one of these counters reached its maximum. The existing standard `timings`
   and `samples` fields remain unchanged. `samplesRead` is Prometheus's `samplesRead`: an instant

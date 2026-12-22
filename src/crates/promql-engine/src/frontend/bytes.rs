@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::{base::accounting::AccountedVec, storage::Interrupted};
+use crate::storage::Interrupted;
 use std::ops::Deref;
 
 use super::work::Work;
 
-/// Tokens borrow input; decoded literals and diagnostics keep their allocation owner.
+/// Tokens borrow input; decoded literals and diagnostics own their bytes.
 #[derive(Clone, Debug)]
 pub enum Bytes<'a> {
     Borrowed(&'a [u8]),
-    Owned(AccountedVec<u8>),
+    Owned(Vec<u8>),
 }
 impl Bytes<'_> {
     pub(super) fn copy_in(&self, work: Work<'_>) -> Result<Self, Interrupted> {
@@ -17,7 +17,7 @@ impl Bytes<'_> {
             Self::Owned(bytes) => Self::Owned(work.copy(bytes)?),
         })
     }
-    pub(super) fn into_owned(self, work: Work<'_>) -> Result<AccountedVec<u8>, Interrupted> {
+    pub(super) fn into_owned(self, work: Work<'_>) -> Result<Vec<u8>, Interrupted> {
         match self {
             Self::Borrowed(bytes) => work.copy(bytes),
             Self::Owned(bytes) => Ok(bytes),

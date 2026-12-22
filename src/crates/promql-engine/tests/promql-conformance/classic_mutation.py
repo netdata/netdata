@@ -63,14 +63,14 @@ def check(reference, binary, *, output):
         actual = row["actual"]
         n = len(source["request"]["buckets"] or [])
         q = len(source["request"]["operations"])
-        for key in ["reads", "producers", "work", "workspace_peak"]:
+        for key in ["reads", "producers", "work"]:
             if type(actual[key]) is not int or actual[key] < 0:
-                raise ValueError("invalid mutation resource observation")
+                raise ValueError("invalid mutation observation")
         if (actual["producers"] > q * (n // 2)
                 or actual["reads"] > q * (2 * n + math.ceil(math.log2(max(n, 1))) + 3)):
             raise ValueError("mutation producer or raw-read bound changed")
         observations.append(
-            {"id": row["id"], **{key: actual[key] for key in ["reads", "producers", "work", "workspace_peak"]}}
+            {"id": row["id"], **{key: actual[key] for key in ["reads", "producers", "work"]}}
         )
     report = compare_outcomes(
         cases, [{"id": row["id"], "actual": {"steps": row["actual"]["steps"]}} for row in responses]

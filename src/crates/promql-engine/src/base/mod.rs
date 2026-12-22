@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Accounting, shared ownership and query statistics.
+//! Query and engine counters, and the statistics made from them.
 
 pub mod accounting;
-pub(crate) mod shared;
 pub mod statistics;

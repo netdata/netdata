@@ -110,7 +110,6 @@ fn mixed_aliases_keep_typed_matrix_lists_and_distinct_vector_consumption() {
             }
         }
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -199,7 +198,6 @@ fn highest_invariant_boundary_checks_a_mixed_row_after_enclosing_consumers() {
             }
         }
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -275,7 +273,6 @@ fn vector_consumers_keep_histograms_before_the_first_collision_and_block_later_h
             }
         }
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -313,7 +310,6 @@ fn pointwise_calls_check_output_duplicates_in_both_query_modes() {
         ));
     }
     provider.assert_closed();
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -329,9 +325,8 @@ fn range_hash_collisions_wait_for_later_provider_errors_and_observe_controls() {
                     let account = engine.accounting.query();
                     assert_ne!(FIRST, SECOND);
                     for value in [FIRST, SECOND] {
-                        let mut labels =
-                            crate::model::result::OwnedLabels::new(&account, MemoryKind::Workspace);
-                        labels.push(b"a", value, &account, MemoryKind::Workspace);
+                        let mut labels = crate::model::result::OwnedLabels::new();
+                        labels.push(b"a", value);
                         assert_eq!(
                             crate::model::label_hash::full(&labels, &control, &account).unwrap(),
                             0x9c71_0b2e_3747_e3bd
@@ -388,7 +383,6 @@ fn range_hash_collisions_wait_for_later_provider_errors_and_observe_controls() {
                         assert!(sink.begun && sink.aborted && !sink.committed);
                         assert_eq!(sink.chunks, 0);
                         assert_eq!(report.observations.output_samples, 0);
-                        report.assert_retained_callback_error_memory();
                     } else {
                         assert!(sink.begun && sink.committed && !sink.aborted);
                     }
@@ -420,11 +414,8 @@ fn range_hash_collisions_wait_for_later_provider_errors_and_observe_controls() {
                         ));
                         assert!(sink.begun && sink.aborted && !sink.committed);
                         assert_eq!(sink.chunks, 0);
-                        report.assert_retained_callback_error_memory();
                         provider.assert_closed();
                     }
-                    drop(query);
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -462,8 +453,8 @@ fn unequal_labels_with_the_same_full_hash_keep_separate_timelines() {
     let account = engine.accounting.query();
     let control = Control::default();
     for value in [first_value, second_value] {
-        let mut labels = crate::model::result::OwnedLabels::new(&account, MemoryKind::Workspace);
-        labels.push(b"a", value, &account, MemoryKind::Workspace);
+        let mut labels = crate::model::result::OwnedLabels::new();
+        labels.push(b"a", value);
         assert_eq!(
             crate::model::label_hash::full(&labels, &control, &account).unwrap(),
             0x9c71_0b2e_3747_e3bd
@@ -504,7 +495,7 @@ fn unequal_labels_with_the_same_full_hash_keep_separate_timelines() {
                 },
                 &control,
             );
-            let (result, observed) = result.unwrap();
+            let (result, _) = result.unwrap();
             assert_eq!(result.series.len(), 2);
             for (series, label) in result.series.iter().zip([first_value, second_value]) {
                 assert_eq!(series.labels.0.len(), 1);
@@ -529,7 +520,6 @@ fn unequal_labels_with_the_same_full_hash_keep_separate_timelines() {
                 };
                 assert_eq!(actual, expected);
             }
-            assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
             provider.assert_closed();
         }
     }
@@ -618,7 +608,7 @@ fn histogram_hash_aliases_preserve_call_and_publication_boundaries() {
                         input.assert_closed();
                         continue;
                     }
-                    let (result, observed) = result.unwrap();
+                    let (result, _) = result.unwrap();
                     assert_eq!(result.series.len(), 2);
                     for (row, label) in result.series.iter().zip(values) {
                         assert_eq!(row.labels.0.len(), 1);
@@ -641,7 +631,6 @@ fn histogram_hash_aliases_preserve_call_and_publication_boundaries() {
                             times.iter().map(|&t| (t, 1.0f64.to_bits())).collect();
                         assert_eq!(actual, expected);
                     }
-                    assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
                     input.assert_closed();
                 }
             }
@@ -860,9 +849,6 @@ fn mapped_range_order_is_deterministic_but_instant_and_fixed_order_are_preserved
                         "{expression}"
                     );
                     provider.assert_closed();
-                    drop(query);
-                    drop(result);
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -952,9 +938,6 @@ fn mapped_ranges_merge_disjoint_projected_aliases_at_the_source_boundary() {
                             .all(|point| float_bits(point) == expected.to_bits())
                     }));
                     provider.assert_closed();
-                    drop(query);
-                    drop(result);
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }

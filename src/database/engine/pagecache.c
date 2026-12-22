@@ -14,10 +14,6 @@ struct rrdeng_page_ticket {
     RRDENG_PAGE_LOCATION location;
 };
 
-size_t rrdeng_page_ticket_bytes(void) {
-    return sizeof(RRDENG_PAGE_TICKET);
-}
-
 // Called with the live page's provenance locked.
 RRDENG_PAGE_TICKET *rrdeng_page_ticket_acquire(RRDENG_PAGE_PROVENANCE *provenance) {
     if(!provenance->ticket) {
@@ -1006,7 +1002,7 @@ ALWAYS_INLINE_HOT void pg_cache_preload(struct rrdeng_query_handle *handle) {
         return;
 
     handle->pdc = pdc_create(handle->metric, handle->start_time_s, handle->end_time_s,
-                             handle->priority, NULL, NULL);
+                             handle->priority);
     if(!handle->pdc)
         return;
 

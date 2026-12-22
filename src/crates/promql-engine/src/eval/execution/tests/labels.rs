@@ -36,7 +36,7 @@ fn label_operations_replay_nested_source_free_and_grouped_children() {
             let query = engine
                 .compile(expression, options(delayed), &control)
                 .unwrap();
-            let (result, observed) = query
+            let (result, _) = query
                 .collect(
                     &provider,
                     QueryRequest::Range {
@@ -61,7 +61,6 @@ fn label_operations_replay_nested_source_free_and_grouped_children() {
                 assert_eq!(point.time_ms, (index as i64 + 1) * 1000);
                 assert_eq!(float_bits(point), value.to_bits(), "{expression:?}");
             }
-            assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
             provider.assert_closed();
         }
     }
@@ -102,7 +101,7 @@ fn nested_label_replay_retains_disjoint_merged_rows_and_payload_bits() {
             let mut settings = options(delayed);
             settings.lookback_ms = 1500;
             let query = engine.compile(expression, settings, &control).unwrap();
-            let (result, observed) = query
+            let (result, _) = query
                 .collect(
                     &provider,
                     QueryRequest::Range {
@@ -142,7 +141,6 @@ fn nested_label_replay_retains_disjoint_merged_rows_and_payload_bits() {
                     (4000, 0x7ff8_0000_0000_0073)
                 ]
             );
-            assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
             provider.assert_closed();
         }
     }
@@ -183,18 +181,7 @@ fn label_replay_keeps_raw_workspace_independent_of_history_length() {
                     .load(Ordering::Relaxed),
                 2
             );
-            peaks.push(
-                [
-                    MemoryKind::Workspace,
-                    MemoryKind::ProviderHeld,
-                    MemoryKind::BorrowedView,
-                ]
-                .map(|kind| {
-                    let memory = observed.memory[kind as usize];
-                    assert_eq!(memory.current, 0);
-                    memory.peak
-                }),
-            );
+            peaks.push(observed.statistics.samples.peak_samples);
             provider.assert_closed();
         }
         assert_eq!(peaks[0], peaks[1], "page {page}");

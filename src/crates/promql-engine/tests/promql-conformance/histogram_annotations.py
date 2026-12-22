@@ -142,10 +142,6 @@ def check(reference, binary, *, output):
         raise ValueError("incomplete candidate annotation results")
     differences = []
     for wanted, observed in zip(expected, actual, strict=True):
-        observations = observed.pop("accounting")
-        if (observations["result_current_after_drop"] != 0 or observations["result_peak"] < observations["result_held"]
-                or observations["result_acquired"] != observations["result_released"]):
-            raise ValueError("candidate annotation allocations are not paired")
         if observed != wanted:
             differences.append({"id": wanted["id"], "expected": wanted, "actual": observed})
     report = {"status": "PASS" if not differences else "FAIL", "cases": len(expected),

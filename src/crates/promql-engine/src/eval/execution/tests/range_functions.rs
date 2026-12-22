@@ -69,8 +69,7 @@ fn averaged_nan_payload_preserves_composed_histogram_comparison() {
             ] {
                 for (source, expected) in cases {
                     let query = engine.compile(source, options(delayed), &control).unwrap();
-                    let (result, observations) =
-                        query.collect(&provider, request, &control).unwrap();
+                    let (result, _) = query.collect(&provider, request, &control).unwrap();
                     assert_eq!(result.series.len(), 1, "{source:?}");
                     let series = &result.series[0];
                     assert!(series.labels.0.is_empty());
@@ -86,13 +85,7 @@ fn averaged_nan_payload_preserves_composed_histogram_comparison() {
                         assert_eq!(float_bits(point), expected, "{source:?}");
                     }
                     assert!(result.annotations.is_empty());
-                    assert_eq!(
-                        observations.memory[MemoryKind::Workspace as usize].current,
-                        0
-                    );
                     provider.assert_closed();
-                    drop((result, query));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -150,7 +143,7 @@ fn ordinary_range_reducers_keep_typed_membership_extrema_metadata_and_negative_t
                         continue;
                     }
                     let query = query.unwrap();
-                    let (result, observations) = query
+                    let (result, _) = query
                         .collect(
                             &provider,
                             QueryRequest::Instant {
@@ -196,10 +189,6 @@ fn ordinary_range_reducers_keep_typed_membership_extrema_metadata_and_negative_t
                         );
                         assert_eq!(info.message, format!("PromQL info: ignored histograms in a range containing both floats and histograms for metric name \"m\" (1:{})", name.len()+2).as_bytes());
                     }
-                    assert_eq!(
-                        observations.memory[MemoryKind::ProviderHeld as usize].current,
-                        0
-                    );
                 }
             }
         }
@@ -296,7 +285,6 @@ fn mad_range_dispatch_preserves_scalar_consumers_and_fixed_timestamps() {
                 assert!(result.annotations.is_empty());
             }
             provider.assert_closed();
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -429,9 +417,6 @@ fn numerical_range_folds_preserve_overflow_compensation_and_mixed_diagnostics() 
                         }
                     }
                     provider.assert_closed();
-                    drop(query);
-                    drop(result);
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -497,9 +482,6 @@ fn derived_changes_and_resets_report_reached_ties_after_child_acquisition() {
                 }
                 assert_eq!(report.observations.output_samples, 0);
                 provider.assert_closed();
-                report.assert_retained_callback_error_memory();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -551,11 +533,8 @@ fn count_range_history_length_does_not_grow_retained_raw_memory() {
                     .load(Ordering::Relaxed),
                 1
             );
-            peaks.push(observations.memory[MemoryKind::Workspace as usize].peak);
+            peaks.push(observations.statistics.samples.peak_samples);
             provider.assert_closed();
-            drop(query);
-            drop(result);
-            engine.accounting.snapshot().assert_memory_released();
         }
         assert_eq!(peaks[0], peaks[1]);
     }

@@ -47,7 +47,6 @@ fn label_calls_see_the_range_result_before_delayed_name_removal() {
                     (12, read)
                 );
                 drop(answer);
-                cost.assert_memory_released();
             } else {
                 assert_overlapping_window_rows(&query, &provider, request, 0);
             }
@@ -62,7 +61,6 @@ fn label_calls_see_the_range_result_before_delayed_name_removal() {
             provider.assert_closed();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -110,7 +108,6 @@ fn labels_with_the_same_delimited_hash_keep_their_distinct_rows() {
         (48, 18)
     );
     drop(answer);
-    cost.assert_memory_released();
     p.series[1].labels = p.series[0].labels.clone();
     assert_overlapping_window_rows(&q, &p, request, 0);
 }
@@ -157,8 +154,6 @@ fn projected_labels_are_reused_only_for_an_interning_sink_and_a_delivered_id() {
         );
         assert_eq!((sink.commits, sink.aborts), (1, 0));
     }
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -252,7 +247,6 @@ fn publication_group_keys_preserve_the_name_mode_and_point_overlap() {
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -337,7 +331,6 @@ fn direct_label_merges_and_negation_join_disjoint_points_and_finish_the_child_on
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -468,8 +461,7 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
                     .compile(expression.as_bytes(), options, &control)
                     .unwrap();
                 let members = provider(page, alternate_a, alternate_b, 6);
-                let (answer, observations, account) =
-                    collect_with_account(&query, &members, request);
+                let (answer, observations) = collect(&query, &members, request);
                 let [series] = &answer.series[..] else {
                     panic!(
                         "{expression}/{page}/{delayed}: one series, got {}",
@@ -498,7 +490,6 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
                     "{expression}/{page}/{delayed}"
                 );
                 drop(answer);
-                account.snapshot().assert_memory_released();
                 members.assert_closed();
             }
             // The same labels at one step are an error, as in Go.
@@ -532,7 +523,7 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
             )
             .unwrap();
         let members = provider(page, every_a, every_b_histogram, 7);
-        let (answer, _, account) = collect_with_account(&query, &members, range(0, 6000, 1000));
+        let (answer, _) = collect(&query, &members, range(0, 6000, 1000));
         let [series] = &answer.series[..] else {
             panic!(
                 "page {page}: one series with two lanes, got {}",
@@ -560,10 +551,8 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
             .collect();
         assert_eq!(lanes, expected, "page {page}");
         drop(answer);
-        account.snapshot().assert_memory_released();
         members.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -655,7 +644,7 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
                 .compile(expression.as_bytes(), options(delayed), &control)
                 .unwrap();
             let members = provider(page, alternate_a);
-            let (answer, observations, account) = collect_with_account(&query, &members, request);
+            let (answer, observations) = collect(&query, &members, request);
             let [series] = &answer.series[..] else {
                 panic!(
                     "{expression}/{page}/{delayed}: one series, got {}",
@@ -682,7 +671,6 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
                 "{expression}/{page}/{delayed}"
             );
             drop(answer);
-            account.snapshot().assert_memory_released();
             members.assert_closed();
         }
         for (expression, delayed, a, error) in [
@@ -730,7 +718,6 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
                 assert!(answer.series.is_empty(), "{expression}/{page}/{delayed}");
             }
             drop(report.result);
-            report.observations.assert_memory_released();
             members.assert_closed();
         }
         // Go reads the window's whole range (engine.go:1450-1480) before abs checks its steps
@@ -857,16 +844,10 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
                 ) if *error == message => {}
                 (result, _) => panic!("{expression}/{page}/{delayed}: {result:?}"),
             }
-            // An answer holds its output, and a provider's message its bytes, until dropped;
-            // the engine's final snapshot checks both.
-            if report.result.is_err() {
-                report.assert_retained_callback_error_memory();
-            }
             drop(report);
             members.assert_closed();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -913,7 +894,7 @@ fn graph_roots_preserve_empty_selection_results_and_notes() {
                     continue; // Matrix-valued roots are instant queries.
                 }
                 let provider = FixtureProvider::new(0, 1, 0);
-                let (answer, cost, account) = collect_with_account(&query, &provider, request);
+                let (answer, cost) = collect(&query, &provider, request);
                 assert!(answer.series.is_empty(), "{expression}");
                 let note = match expression {
                     "quantile(2,missing)" | "histogram_quantile(2,missing)" => {
@@ -934,8 +915,6 @@ fn graph_roots_preserve_empty_selection_results_and_notes() {
                     (0, 0),
                     "{expression}"
                 );
-                drop(answer);
-                account.snapshot().assert_memory_released();
             }
         }
         // Absence produces one, and scalar(empty) produces Prometheus's quiet NaN.
@@ -963,7 +942,7 @@ fn graph_roots_preserve_empty_selection_results_and_notes() {
                 .unwrap();
             for request in [instant, window] {
                 let provider = FixtureProvider::new(0, 1, 0);
-                let (answer, cost, account) = collect_with_account(&query, &provider, request);
+                let (answer, cost) = collect(&query, &provider, request);
                 if scalar && matches!(request, QueryRequest::Instant { .. }) {
                     let (time, result) = answer.scalar.expect("instant scalar");
                     assert_eq!(
@@ -992,12 +971,9 @@ fn graph_roots_preserve_empty_selection_results_and_notes() {
                     (0, 0),
                     "{expression}"
                 );
-                drop(answer);
-                account.snapshot().assert_memory_released();
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1334,7 +1310,6 @@ fn oversized_label_calls_preserve_the_other_members_dense_ordinals() {
             provider.assert_closed();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1585,8 +1560,6 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
                 );
                 assert!(report.annotations.is_empty(), "{expression}");
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
             provider.series[1].source.sample = crate::testing::test_storage::counter;
             let query = engine
@@ -1852,7 +1825,7 @@ fn name_dropping_maps_drop_a_name_that_a_label_call_wrote() {
                     .compile(source.as_bytes(), options, &control)
                     .unwrap();
                 let provider = FixtureProvider::new(3, page, 2);
-                let (answer, _, account) = collect_with_account(&query, &provider, *request);
+                let (answer, _) = collect(&query, &provider, *request);
                 let mut series: Vec<_> = answer
                     .series
                     .iter()
@@ -1881,12 +1854,9 @@ fn name_dropping_maps_drop_a_name_that_a_label_call_wrote() {
                     })
                     .collect();
                 assert_eq!(series, expected, "{source}/{delayed}/{page}");
-                drop(answer);
-                account.snapshot().assert_memory_released();
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1959,7 +1929,7 @@ fn label_calls_keep_the_reserved_labels_that_a_label_call_wrote() {
                     .compile(source.as_bytes(), options, &control)
                     .unwrap();
                 let provider = FixtureProvider::new(3, page, 2);
-                let (answer, _, account) = collect_with_account(&query, &provider, *request);
+                let (answer, _) = collect(&query, &provider, *request);
                 let mut series: Vec<_> = answer
                     .series
                     .iter()
@@ -1988,12 +1958,9 @@ fn label_calls_keep_the_reserved_labels_that_a_label_call_wrote() {
                     })
                     .collect();
                 assert_eq!(series, expected, "{source}/{delayed}/{page}");
-                drop(answer);
-                account.snapshot().assert_memory_released();
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 /// The rows of `answer`, sorted, as `name=value` labels and float bits.
@@ -2121,19 +2088,16 @@ fn histogram_functions_keep_a_type_that_a_label_call_wrote() {
                 let query = engine
                     .compile(source.as_bytes(), options, &control)
                     .unwrap();
-                let (answer, _, account) = collect_with_account(&query, &provider, *request);
+                let (answer, _) = collect(&query, &provider, *request);
                 let expected = if delayed { expected_delayed } else { expected };
                 assert_eq!(
                     labelled_rows(&answer),
                     expected_rows(expected),
                     "{source}/{delayed}/{page}"
                 );
-                drop(answer);
-                account.snapshot().assert_memory_released();
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -2251,22 +2215,16 @@ fn an_empty_named_label_fails_no_label_call_or_binary_operation() {
                 let query = engine
                     .compile(source.as_bytes(), options, &control)
                     .unwrap();
-                let (answer, _, account) = collect_with_account(
-                    &query,
-                    &provider,
-                    QueryRequest::Instant { time_ms: 3000 },
-                );
+                let (answer, _) =
+                    collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
                 assert_eq!(
                     labelled_rows(&answer),
                     expected_rows(expected),
                     "{source}/{delayed}/{page}"
                 );
-                drop(answer);
-                account.snapshot().assert_memory_released();
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -2304,7 +2262,7 @@ fn a_parameter_lookup_past_the_stored_end_selects_nothing() {
             )
             .unwrap();
         let members = provider(page);
-        let (answer, _, account) = collect_with_account(&query, &members, range(1000, 2000, 1000));
+        let (answer, _) = collect(&query, &members, range(1000, 2000, 1000));
         let points: Vec<_> = answer.series.iter().map(floats).collect();
         assert_eq!(
             points,
@@ -2315,7 +2273,6 @@ fn a_parameter_lookup_past_the_stored_end_selects_nothing() {
             "{page}"
         );
         drop(answer);
-        account.snapshot().assert_memory_released();
         for (source, request) in [
             ("topk(scalar(q @ 0.5), counter_total)", range(0, 1000, 1000)),
             (
@@ -2341,5 +2298,4 @@ fn a_parameter_lookup_past_the_stored_end_selects_nothing() {
             members.assert_closed();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }

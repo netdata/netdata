@@ -60,10 +60,6 @@ fn derived_binary_completed_clocks_preserve_results_and_bounded_reads() {
                     // The range function consumes eight derived values per series.
                     (8 * count) as u64
                 );
-                assert_eq!(
-                    report.observations.memory[MemoryKind::Workspace as usize].current,
-                    0
-                );
                 assert!(
                     provider.series.iter().all(|row| row
                         .source
@@ -77,8 +73,6 @@ fn derived_binary_completed_clocks_preserve_results_and_bounded_reads() {
                     assert!(report.observations.samples_fetched < 100_000);
                 }
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -129,12 +123,9 @@ fn derived_binary_completed_clocks_preserve_required_read_failures() {
                     acquisition
                 );
                 assert!(report.annotations.is_empty());
-                report.assert_retained_callback_error_memory();
                 provider.assert_closed();
             }
         }
-        drop(query);
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -241,10 +232,6 @@ fn ordered_binary_consumers_check_complete_results_before_bounded_reads() {
                             .iter()
                             .all(|row| { row.source.counters.peak.load(Ordering::Relaxed) == 1 })
                     );
-                    assert_eq!(
-                        report.observations.memory[MemoryKind::Workspace as usize].current,
-                        0
-                    );
                     if !delayed
                         || matches!(expression, "m+n" | "m>n" | "m>bool n" | "sum by(job)(m+n)")
                     {
@@ -255,7 +242,6 @@ fn ordered_binary_consumers_check_complete_results_before_bounded_reads() {
                     }
                     provider.assert_closed();
                     drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                     complete += 1;
                 }
             }
@@ -337,13 +323,7 @@ fn root_delayed_join_keeps_simultaneous_and_disjoint_name_aliases() {
                 } else {
                     assert!(is_duplicate(report.result.as_ref().unwrap_err()));
                 }
-                assert_eq!(
-                    report.observations.memory[MemoryKind::Workspace as usize].current,
-                    0
-                );
                 provider.assert_closed();
-                drop((report, compiled));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -492,13 +472,11 @@ fn check_ordered_binary_inner_phases(
             } else {
                 assert!(matches!(&report.result, Err(ExecutionError::Sink(bytes))
                     if &**bytes == b"sink failure"));
-                report.assert_retained_callback_error_memory();
             }
             assert!(sink.begun && sink.aborted && !sink.committed);
             provider.assert_closed();
         }
         drop(compiled);
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -561,7 +539,6 @@ fn mapped_completed_windows_preserve_actual_final_read_errors_and_cancellation()
                             .load(Ordering::Relaxed),
                         acquisition
                     );
-                    report.assert_retained_callback_error_memory();
                     input.assert_closed();
                 }
                 if !body.starts_with("1000") {
@@ -581,8 +558,6 @@ fn mapped_completed_windows_preserve_actual_final_read_errors_and_cancellation()
                     assert!(sink.aborted && !sink.committed);
                     input.assert_closed();
                 }
-                drop(query);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -640,7 +615,6 @@ fn computed_group_final_read_failures(expression: &str, delayed: bool) {
             );
             assert_eq!(sink.chunks, 0);
             assert!(sink.aborted && !sink.committed);
-            report.assert_retained_callback_error_memory();
             input.assert_closed();
         }
         // All four rows at the first clock may share already-completed source points.
@@ -673,7 +647,6 @@ fn computed_group_final_read_failures(expression: &str, delayed: bool) {
         );
         assert_eq!(sink.chunks, 4);
         assert!(sink.aborted && !sink.committed);
-        report.assert_retained_callback_error_memory();
         input.assert_closed();
     }
 }
@@ -766,7 +739,6 @@ fn completed_selector_pages_preserve_results_and_required_failure_boundaries() {
                         );
                         assert_eq!(sink.chunks, 0);
                         assert!(sink.aborted && !sink.committed);
-                        report.assert_retained_callback_error_memory();
                         provider.assert_closed();
                     }
                     let mut landmarks = Vec::new();
@@ -784,7 +756,6 @@ fn completed_selector_pages_preserve_results_and_required_failure_boundaries() {
                         assert!(sink.aborted && !sink.committed);
                         landmarks.push(acquisitions(&provider));
                         provider.assert_closed();
-                        report.assert_retained_callback_error_memory();
                     }
                     if outside || page == 1 {
                         let position = (0..4)
@@ -803,7 +774,6 @@ fn completed_selector_pages_preserve_results_and_required_failure_boundaries() {
                             if &**bytes == b"injected page failure"));
                         assert_eq!(sink.chunks, 4);
                         assert!(sink.aborted && !sink.committed);
-                        report.assert_retained_callback_error_memory();
                         provider.assert_closed();
                     } else {
                         assert_eq!(
@@ -812,15 +782,13 @@ fn completed_selector_pages_preserve_results_and_required_failure_boundaries() {
                         );
                     }
                 }
-                drop(query);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
 }
 
 #[test]
-fn joins_below_a_function_or_parentheses_keep_values_and_release_memory() {
+fn joins_below_a_function_or_parentheses_keep_values() {
     let request = QueryRequest::Range {
         start_ms: 2000,
         end_ms: 3000,
@@ -903,8 +871,6 @@ fn joins_below_a_function_or_parentheses_keep_values_and_release_memory() {
                     }
                 }
                 provider.assert_closed();
-                drop((report, compiled));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -926,7 +892,6 @@ fn assert_source_page_failure(
     );
     assert_eq!(report.observations.output_samples, prior);
     assert!(sink.begun && sink.aborted && !sink.committed);
-    report.assert_retained_callback_error_memory();
     input.assert_closed();
 }
 
@@ -979,7 +944,6 @@ fn window_join_failures(function: &str, normalize_fold: bool) {
                 assert!(sink.begun && sink.aborted && !sink.committed);
                 assert_eq!(sink.chunks, outputs);
                 assert_eq!(report.observations.output_samples, outputs as u64 - 1);
-                report.assert_retained_callback_error_memory();
                 input.assert_closed();
             }
             for target in [7, selected] {
@@ -1018,7 +982,6 @@ fn window_join_failures(function: &str, normalize_fold: bool) {
             assert!(report.annotations.is_empty());
             input.assert_closed();
             drop((report, compiled));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -1127,7 +1090,6 @@ fn grouped_aggregate_joins_keep_cold_nonmember_and_warm_selected_errors() {
                     assert!(sink.begun && sink.aborted && !sink.committed);
                     assert_eq!(sink.chunks, outputs);
                     assert_eq!(report.observations.output_samples, outputs as u64 - 1);
-                    report.assert_retained_callback_error_memory();
                     input.assert_closed();
                 }
                 for target in [7, selected] {
@@ -1195,8 +1157,6 @@ fn grouped_aggregate_joins_keep_cold_nonmember_and_warm_selected_errors() {
                     }
                 }
                 input.assert_closed();
-                drop((report, compiled));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -1321,14 +1281,10 @@ fn completed_float_map_join_preserves_cold_pair_and_warm_selected_failures() {
                         assert!(sink.begun && sink.aborted && !sink.committed);
                         assert_eq!(sink.chunks, 0);
                         assert_eq!(report.observations.output_samples, 0);
-                        report.assert_retained_callback_error_memory();
                     }
                     assert!(report.annotations.is_empty());
                     input.assert_closed();
-                    drop(report);
                 }
-                drop(compiled);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -1417,8 +1373,6 @@ fn completed_float_map_join_preserves_empty_populated_empty_scopes_and_nan_prese
                 );
                 assert!(report.annotations.is_empty());
                 input.assert_closed();
-                drop((report, compiled));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -1463,9 +1417,7 @@ fn completed_float_map_join_preserves_faults_across_empty_scope_replacement() {
                     assert_eq!(report.observations.output_samples, 4);
                 }
                 assert!(report.annotations.is_empty());
-                report.assert_retained_callback_error_memory();
                 input.assert_closed();
-                drop(report);
             }
             for target in [2, 7] {
                 assert_source_page_failure(
@@ -1487,8 +1439,6 @@ fn completed_float_map_join_preserves_faults_across_empty_scope_replacement() {
                     );
                 }
             }
-            drop(compiled);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -1549,8 +1499,6 @@ fn grouped_count_and_native_results_and_cancellation() {
                     }
                 }
                 provider.assert_closed();
-                drop(query);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -1615,8 +1563,6 @@ fn comparison_set_discovery_preserves_filtered_and_bool_values() {
                 }
             }
             provider.assert_closed();
-            drop((report, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -1701,11 +1647,9 @@ fn set_discovery_final_acquisitions_with_count(expression: &str, expected_count:
                 );
                 input.assert_closed();
                 drop(report);
-                account.snapshot().assert_memory_released();
             }
         }
         drop(query);
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -1788,8 +1732,6 @@ fn window_set_discovery_preserves_sparse_values_and_zero_members() {
                     }
                 }
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -1847,7 +1789,7 @@ fn binary_cache_retains_false_first_writer_across_range_steps() {
                 } else {
                     QueryRequest::Instant { time_ms: 2000 }
                 };
-                let (result, observed) = query.collect(&provider, request, &control).unwrap();
+                let (result, _) = query.collect(&provider, request, &control).unwrap();
                 assert_eq!(result.series.len(), 1);
                 let row = &result.series[0];
                 let labels: Vec<_> = row
@@ -1864,11 +1806,8 @@ fn binary_cache_retains_false_first_writer_across_range_steps() {
                 assert_eq!(row.points.len(), 1);
                 assert_eq!(row.points[0].time_ms, 2000);
                 assert_eq!(float_bits(&row.points[0]), 7.0f64.to_bits());
-                assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
                 provider.assert_closed();
             }
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -1922,21 +1861,8 @@ fn binary_history_replay_keeps_one_cursor_and_constant_raw_workspace() {
                         1
                     }
                 );
-                peaks.push(
-                    [
-                        MemoryKind::Workspace,
-                        MemoryKind::ProviderHeld,
-                        MemoryKind::BorrowedView,
-                    ]
-                    .map(|kind| {
-                        let value = observed.memory[kind as usize];
-                        assert_eq!(value.current, 0);
-                        value.peak
-                    }),
-                );
+                peaks.push(observed.statistics.samples.peak_samples);
                 provider.assert_closed();
-                drop(query);
-                engine.accounting.snapshot().assert_memory_released();
             }
             assert_eq!(peaks[0], peaks[1], "{expression:?}, page {page}");
         }
@@ -1957,14 +1883,11 @@ fn binary_histogram_pairs_do_not_retain_a_vector_of_native_payloads() {
                 reset_hint: GAUGE,
                 count: BUCKETS as f64,
                 sum: BUCKETS as f64,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 0,
-                        length: BUCKETS as u32,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![1.0; BUCKETS].into()),
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: BUCKETS as u32,
+                }]),
+                positive_buckets: Some(vec![1.0; BUCKETS]),
                 ..FloatHistogram::default()
             }),
         }
@@ -1994,11 +1917,6 @@ fn binary_histogram_pairs_do_not_retain_a_vector_of_native_payloads() {
             .unwrap();
         assert_eq!(observed.output_samples, metrics as u64);
         assert!(sink.committed && !sink.aborted);
-        // Bound payload slots plus label metadata; retaining all 32 native values exceeds this envelope.
-        assert!(
-            observed.memory[MemoryKind::Workspace as usize].peak
-                < (8 * BUCKETS * size_of::<f64>() + metrics * 4096) as u64
-        );
         // Each selector occurrence opens one cursor for every matched member.
         assert_eq!(
             provider.series[0]
@@ -2009,8 +1927,6 @@ fn binary_histogram_pairs_do_not_retain_a_vector_of_native_payloads() {
             metrics * 2
         );
         provider.assert_closed();
-        drop(query);
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -2036,7 +1952,7 @@ fn empty_nested_binaries_evaluate_without_recursion() {
 }
 
 #[test]
-fn binary_late_child_failure_precedes_matching_and_replay_releases_sink_failures() {
+fn binary_late_child_failure_precedes_matching_and_sink_failures_close_the_provider() {
     let mut provider = FixtureProvider::new(2, 1, 4);
     provider.filter_selectors = true;
     for (index, series) in provider.series.iter_mut().enumerate() {
@@ -2069,7 +1985,6 @@ fn binary_late_child_failure_precedes_matching_and_replay_releases_sink_failures
     ));
     assert!(report.annotations.is_empty());
     provider.assert_closed();
-    report.assert_retained_callback_error_memory();
     drop((report, query));
     for delayed in [false, true] {
         for failure in 0..3 {
@@ -2112,12 +2027,9 @@ fn binary_late_child_failure_precedes_matching_and_replay_releases_sink_failures
                 _ => unreachable!(),
             }
             assert!(sink.begun && sink.aborted && !sink.committed);
-            report.assert_retained_callback_error_memory();
             provider.assert_closed();
-            drop(query);
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]

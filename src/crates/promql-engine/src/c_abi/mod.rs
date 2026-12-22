@@ -38,10 +38,7 @@ mod tests;
 pub mod types;
 
 use crate::{
-    base::accounting::{
-        AllocationContext, MemoryKind, MemoryLease, QueryAccounting, QueryObservations,
-    },
-    base::shared::{Allocation, Strong},
+    base::accounting::{QueryAccounting, QueryObservations},
     eval::execution::{
         CompileError, CompiledQuery, Engine as CoreEngine, EngineOptions, ExecutionError,
         PreciseQueryRequest, QueryRequest, Timestamp,
@@ -54,15 +51,11 @@ use crate::{
 };
 use checked::Invalid;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Mutex;
+use std::sync::Arc;
 
 struct Engine {
     core: CoreEngine,
     options: EngineOptions,
-}
-struct ResultOwner {
-    account: QueryAccounting,
-    value: Option<CollectedResult>,
 }
 enum Outcome {
     Compile(Result<(), CompileError>),
@@ -70,38 +63,21 @@ enum Outcome {
     Protocol(Result<(), protocol::Error>),
 }
 struct Report {
-    account: QueryAccounting,
     outcome: Outcome,
     observations: QueryObservations,
     annotations: Annotations,
 }
-type ForeignAllocation = Mutex<MemoryLease>;
-
-fn allocation_kind(value: u32) -> Result<MemoryKind, Invalid> {
-    match value {
-        value if value == MemoryKind::Compiled as u32 => Ok(MemoryKind::Compiled),
-        value if value == MemoryKind::Workspace as u32 => Ok(MemoryKind::Workspace),
-        value if value == MemoryKind::Result as u32 => Ok(MemoryKind::Result),
-        value if value == MemoryKind::ProviderHeld as u32 => Ok(MemoryKind::ProviderHeld),
-        value if value == MemoryKind::BorrowedView as u32 => Ok(MemoryKind::BorrowedView),
-        _ => Err(Invalid("invalid foreign allocation category")),
-    }
-}
 impl Report {
-    fn new(account: &QueryAccounting, compile: bool) -> Strong<Self> {
-        Strong::new_in(
-            Self {
-                account: account.clone(),
-                outcome: if compile {
-                    Outcome::Compile(Ok(()))
-                } else {
-                    Outcome::Execute(Ok(()))
-                },
-                observations: QueryObservations::default(),
-                annotations: Annotations::default(),
+    fn new(compile: bool) -> Arc<Self> {
+        Arc::new(Self {
+            outcome: if compile {
+                Outcome::Compile(Ok(()))
+            } else {
+                Outcome::Execute(Ok(()))
             },
-            Some(&AllocationContext::new(account, MemoryKind::Result)),
-        )
+            observations: QueryObservations::default(),
+            annotations: Annotations::default(),
+        })
     }
 }
 
@@ -156,13 +132,13 @@ export! {
 }
 
 unsafe fn borrow<'a, T, H>(value: *const H) -> Result<&'a T, Invalid> {
-    let value = checked::object(value.cast::<Allocation<T>>().cast_mut())?;
-    Ok(unsafe { Strong::<T>::borrow_raw(value) })
+    let value = checked::object(value.cast::<T>().cast_mut())?;
+    Ok(unsafe { value.as_ref() })
 }
 unsafe fn release<T, H>(value: *mut H) -> Result<u32, Invalid> {
-    let value = value.cast::<Allocation<T>>();
+    let value = value.cast::<T>();
     checked::region(value, 1)?;
-    drop(unsafe { Strong::<T>::from_raw(value) });
+    drop(unsafe { Arc::<T>::from_raw(value) });
     Ok(types::OK)
 }
 enum CallControl<'a> {
@@ -178,15 +154,9 @@ impl std::ops::Deref for CallControl<'_> {
         }
     }
 }
-unsafe fn control<'a>(
-    value: *const types::Control,
-    engine: &crate::base::accounting::EngineAccounting,
-) -> Result<CallControl<'a>, Invalid> {
+unsafe fn control<'a>(value: *const types::Control) -> Result<CallControl<'a>, Invalid> {
     if value.is_null() {
-        Ok(CallControl::Private(CoreControl {
-            cancellation: crate::storage::Cancellation::new_for_engine(engine),
-            deadline: None,
-        }))
+        Ok(CallControl::Private(CoreControl::default()))
     } else {
         Ok(CallControl::Borrowed(unsafe {
             borrow::<CoreControl, _>(value)
@@ -327,9 +297,8 @@ unsafe fn execute(
     sink.retains_series_labels = http.is_some();
     let query = unsafe { borrow::<CompiledQuery, _>(query) }?;
     let account = query.execution_accounting();
-    sink.bind(&account);
     let request = unsafe { raw_request.read() }?;
-    let control = unsafe { control(raw_control, query.engine_accounting()) }?;
+    let control = unsafe { control(raw_control) }?;
     let provider = unsafe { provider::Provider::new(raw_provider, &account) }?;
     #[cfg(feature = "netdata-provider")]
     let provider = {
@@ -337,15 +306,15 @@ unsafe fn execute(
         provider.next_scalar = http;
         provider
     };
-    let mut report = Report::new(&account, false);
-    let slot = report.get_mut().expect("unpublished execution report");
+    let mut report = Report::new(false);
+    let slot = Arc::get_mut(&mut report).expect("unpublished execution report");
     let completed =
         query.execute_request_reported_in(&provider, request, &control, &mut sink, &account);
     let status = execution_status(&completed.result);
     slot.outcome = Outcome::Execute(completed.result);
     slot.annotations = completed.annotations;
     slot.observations = completed.observations;
-    unsafe { out_report.write(report.into_raw().cast()) };
+    unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
     Ok(status)
 }
 unsafe fn collect(
@@ -363,19 +332,11 @@ unsafe fn collect(
     }
     let query = unsafe { borrow::<CompiledQuery, _>(query) }?;
     let request = unsafe { raw_request.read() }?;
-    let control = unsafe { control(raw_control, query.engine_accounting()) }?;
+    let control = unsafe { control(raw_control) }?;
     let account = query.execution_accounting();
     let provider = unsafe { provider::Provider::new(raw_provider, &account) }?;
-    let mut report = Report::new(&account, false);
-    let mut result = Strong::new_in(
-        ResultOwner {
-            account: account.clone(),
-            value: None,
-        },
-        Some(&AllocationContext::new(&account, MemoryKind::Result)),
-    );
-    let report_slot = report.get_mut().expect("unpublished collection report");
-    let result_slot = result.get_mut().expect("unpublished collection result");
+    let mut report = Report::new(false);
+    let report_slot = Arc::get_mut(&mut report).expect("unpublished collection report");
     let completed = match request {
         crate::plan::time::Request::Milliseconds(request) => {
             query.collect_reported_in(&provider, request, &control, &account)
@@ -384,38 +345,23 @@ unsafe fn collect(
             query.collect_precise_reported_in(&provider, request, &control, &account)
         }
     };
-    let outcome = match completed.result {
-        Ok(value) => {
-            result_slot.value = Some(value);
-            Ok(())
-        }
-        Err(error) => Err(error),
+    let (result, outcome) = match completed.result {
+        Ok(value) => (Some(Arc::new(value)), Ok(())),
+        Err(error) => (None, Err(error)),
     };
     let status = execution_status(&outcome);
     report_slot.outcome = Outcome::Execute(outcome);
     report_slot.annotations = completed.annotations;
-    let result = if status == types::OK {
-        Some(result)
-    } else {
-        drop(result);
-        None
-    };
     report_slot.observations = account.snapshot();
     if let Some(result) = result {
-        unsafe { out_result.write(result.into_raw().cast()) };
+        unsafe { out_result.write(Arc::into_raw(result).cast_mut().cast()) };
     }
-    unsafe { out_report.write(report.into_raw().cast()) };
+    unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
     Ok(status)
 }
 
 export! {
     fn netdata_promql_abi_version() { Ok(types::ABI_VERSION) }
-    fn netdata_promql_report_accounted(value: *const types::Report, callback: Option<types::Close>, context: *mut std::ffi::c_void, handle: *mut std::ffi::c_void) {
-        let report = unsafe { borrow::<Report, _>(value) }?;
-        let callback = callback.ok_or(Invalid("missing accounted report callback"))?;
-        unsafe { callback(context, handle, checked::accounting_context(&report.account)) };
-        Ok(types::OK)
-    }
     fn netdata_promql_engine_options_default(out: *mut types::EngineOptions) {
         let out = checked::object(out)?;
         let options = EngineOptions::default();
@@ -432,23 +378,22 @@ export! {
         unsafe { out.write(std::ptr::null_mut()) };
         let options = if options.is_null() { EngineOptions::default() } else { engine_options(unsafe { checked::versioned(options) }?)? };
         let core = CoreEngine::default();
-        let account = core.accounting.clone();
-        let engine = Strong::new_for_engine(Engine { core, options }, &account);
-        unsafe { out.write(engine.into_raw().cast()) };
+        let engine = Arc::new(Engine { core, options });
+        unsafe { out.write(Arc::into_raw(engine).cast_mut().cast()) };
         Ok(types::OK)
     }
     fn netdata_promql_engine_release(value: *mut types::Engine) { unsafe { release::<Engine, _>(value) } }
     fn netdata_promql_control_create(engine: *const types::Engine, options: *const types::ControlOptions, out: *mut *mut types::Control) {
         let out = checked::object(out)?;
         unsafe { out.write(std::ptr::null_mut()) };
-        let engine = unsafe { borrow::<Engine, _>(engine) }?;
+        unsafe { borrow::<Engine, _>(engine) }?;
         let options = if options.is_null() { types::ControlOptions::default() } else { unsafe { checked::versioned(options) }? };
         let deadline = if checked::present(options.deadline_present)? {
             if options.nanoseconds >= 1_000_000_000 { return Err(Invalid("invalid deadline nanoseconds")); }
             Some(std::time::Instant::now().checked_add(std::time::Duration::new(options.seconds, options.nanoseconds)).ok_or(Invalid("unrepresentable deadline"))?)
         } else { None };
-        let value = Strong::new_for_engine(CoreControl { cancellation: engine.core.cancellation(), deadline }, &engine.core.accounting);
-        unsafe { out.write(value.into_raw().cast()) };
+        let value = Arc::new(CoreControl { cancellation: Default::default(), deadline });
+        unsafe { out.write(Arc::into_raw(value).cast_mut().cast()) };
         Ok(types::OK)
     }
     fn netdata_promql_control_cancel(value: *const types::Control) {
@@ -467,48 +412,26 @@ export! {
         unsafe { out.write(value) };
         Ok(types::OK)
     }
-    fn netdata_promql_callback_accounting(value: *const types::CallbackControl, out: *mut *const types::AccountingContext) {
-        let out = checked::object(out)?;
-        unsafe { out.write(std::ptr::null()) };
-        let value = unsafe { checked::callback(value) }?;
-        unsafe { out.write(checked::accounting_context(value.account)) };
-        Ok(types::OK)
-    }
-    fn netdata_promql_allocation_acquire(value: *const types::AccountingContext, kind: u32, bytes: u64, out: *mut *mut types::AllocationHandle) {
-        let out = checked::object(out)?;
-        unsafe { out.write(std::ptr::null_mut()) };
-        let kind = allocation_kind(kind)?;
-        let account = unsafe { checked::accounting(value) }?;
-        let allocation = Strong::new_in(Mutex::new(account.hold(kind, bytes)), Some(&AllocationContext::new(account, MemoryKind::Accounting)));
-        unsafe { out.write(allocation.into_raw().cast()) };
-        Ok(types::OK)
-    }
-    fn netdata_promql_allocation_resize(value: *const types::AllocationHandle, bytes: u64) {
-        let allocation = unsafe { borrow::<ForeignAllocation, _>(value) }?;
-        allocation.lock().unwrap_or_else(|error| error.into_inner()).resize(bytes);
-        Ok(types::OK)
-    }
-    fn netdata_promql_allocation_release(value: *mut types::AllocationHandle) { unsafe { release::<ForeignAllocation, _>(value) } }
     fn netdata_promql_control_release(value: *mut types::Control) { unsafe { release::<CoreControl, _>(value) } }
     fn netdata_promql_compile(engine: *const types::Engine, source: types::Bytes, raw_control: *const types::Control, out_query: *mut *mut types::Query, out_report: *mut *mut types::Report) {
         let (out_query, out_report) = checked::distinct_outputs(out_query, out_report)?;
         unsafe { out_query.write(std::ptr::null_mut()); out_report.write(std::ptr::null_mut()); }
         let engine = unsafe { borrow::<Engine, _>(engine) }?;
         let source = unsafe { checked::bytes(source) }?;
-        let control = unsafe { control(raw_control, &engine.core.accounting) }?;
+        let control = unsafe { control(raw_control) }?;
         let account = engine.core.accounting.query();
-        let mut report = Report::new(&account, true);
-        let slot = report.get_mut().expect("unpublished compile report");
+        let mut report = Report::new(true);
+        let slot = Arc::get_mut(&mut report).expect("unpublished compile report");
         let query = match engine.core.compile_accounted(source, engine.options, &control, &account) {
-            Ok(query) => Some(Strong::new_in(query, Some(&AllocationContext::new(&account, MemoryKind::Compiled)))),
+            Ok(query) => Some(Arc::new(query)),
             Err(error) => { slot.outcome = Outcome::Compile(Err(error)); None },
         };
         let Outcome::Compile(outcome) = &slot.outcome else { unreachable!() };
         let status = compile_status(outcome);
         slot.observations = account.snapshot();
         drop(control);
-        if let Some(query) = query { unsafe { out_query.write(query.into_raw().cast()) }; }
-        unsafe { out_report.write(report.into_raw().cast()) };
+        if let Some(query) = query { unsafe { out_query.write(Arc::into_raw(query).cast_mut().cast()) }; }
+        unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
         Ok(status)
     }
     fn netdata_promql_query_release(value: *mut types::Query) { unsafe { release::<CompiledQuery, _>(value) } }
@@ -525,5 +448,5 @@ export! {
         unsafe { collect(query, raw_provider, RawRequest::Precise(raw_request), raw_control, out_result, out_report) }
     }
     fn netdata_promql_report_release(value: *mut types::Report) { unsafe { release::<Report, _>(value) } }
-    fn netdata_promql_result_release(value: *mut types::ResultHandle) { unsafe { release::<ResultOwner, _>(value) } }
+    fn netdata_promql_result_release(value: *mut types::ResultHandle) { unsafe { release::<CollectedResult, _>(value) } }
 }

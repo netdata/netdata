@@ -35,8 +35,8 @@ Alertmanager remains outside this work.
 - Immutable `STRING` references retain original names and label bytes. `string_dup()` increments a reference
   count and returns the same pointer; it does not copy those bytes. Individual string references are necessary
   because a retained container can replace its fields during collection.
-- Generated underscore aliases and escaped label keys require owned bytes. Per-query descriptors, reference
-  arrays and selected-series indexes are accounted. Independently owned results can contain transformed labels.
+- Generated underscore aliases and escaped label keys require owned bytes. The query owns its descriptors, reference
+  arrays and selected-series indexes. Independently owned results can contain transformed labels.
 - Each descriptor retains its selected metadata and tier spans for query replay. This is neither historical
   label storage nor an atomic snapshot of all hosts and concurrently changing sample pages.
 
@@ -78,7 +78,7 @@ Alertmanager remains outside this work.
 - Queries with different required histories can reconstruct different levels at the same timestamp. Expression
   compatibility on identical samples does not promise recovery of original Prometheus scrape histories.
 
-## Paged reads and accounting
+## Paged reads
 
 - Demand cursors acquire one page at a time and decode into bounded batches. They reuse DBengine's shared page
   and extent LRUs rather than retaining all raw pages across a time range or all selected series.
@@ -93,11 +93,6 @@ Alertmanager remains outside this work.
   position with its accumulated value, and a replay folds again from there. No per-page record list or file exists, so
   a longer history does not grow a cursor's state. Failed opens release their partial cursor/reference owners. DBengine page formats, interpolation, units and streaming are
   unchanged.
-- Provider callbacks receive explicit query-owned allocation handles, including cleanup. This captures temporary
-  C allocation peaks as well as retained memory. Shared borrowed views have separate observations.
-- Accounting distinguishes engine-owned memory, provider workspaces, private pages, shared views, result state
-  and concurrent queries. Regex dependency memory is explicitly estimated. Native global caches
-  and SQLite's compiler allocations are not an exact whole-process allocation census.
 - Implicit resource caps are disabled pending device-adaptive policy. Explicit deadlines and cancellation remain
   active. Aggregation, matching, metadata references and result indexes can still grow with cardinality.
 
@@ -126,7 +121,7 @@ A float `rate` window needs its first value and the shared last value. For exact
   escaped separators, embedded bytes and singular/repeated fields follow the pinned API contract.
 - Successful bodies, annotations and optional statistics are completed and sealed before publication. A failed
   query publishes its error envelope, rather than a partial successful body.
-- Response lengths and offsets are 64-bit. Provisional rows and response blocks are query-accounted RAM.
+- Response lengths and offsets are 64-bit. Provisional rows and response blocks are held in RAM.
   The sink frees each row after serialization, and gzip frees plaintext blocks as it consumes them.
   Local HTTP retains bounded send state and releases its response reference on keepalive reuse or disconnect.
 - ACLK sends one exact MQTT PUBLISH, retaining its bounded source through QoS1 acknowledgement or discard.
@@ -155,9 +150,9 @@ Distributed Cloud execution and a separate rule evaluation engine remain subsequ
 - `promql_metadata_describe` (`metadata.c`) walks the contexts catalogue of each host and skips deleted entries. It
   reads the description of each instance (`rrdcontext_promql_description`) and no chart labels, retained spans or
   samples. A description does not promise that data is retained.
-- The response deduplicates through the discovery output's accounted index and sorts the unique keys with its own
-  fallible heapsort (`description_sort`, `discovery.c`): this runs in a direct accounting callback, which has no
-  engine callback control for `netdata_promql_callback_sort_indices`. Discovery and query output keep the engine's
+- The response deduplicates through the discovery output's index and sorts the unique keys with its own
+  fallible heapsort (`description_sort`, `discovery.c`): this runs outside the engine's callbacks, so it has no
+  callback control for `netdata_promql_callback_sort_indices`. Discovery and query output keep the engine's
   pinned sorter. There is no second catalogue, persistent cache or C interface change.
 - Tests: `promql_description_sort_fixture` (`discovery.c`, run from `provider-test.c`), with its cost and key
   fixtures.
@@ -169,5 +164,5 @@ The C adapter qualifies each union component from its borrowed matcher roster, r
 predicate uses any other label. Qualified selections use existing contexts and the first actual retained-tier
 witness, then skip the remaining dimensions of that context. Context-wide first/last envelopes are insufficient:
 a requested interval can lie between separate dimensions' retention. Names-only lookup avoids unrelated chart-label
-loads and their errors. Existing name references, aliases, Rust matching, output sorting/deduplication and query
-accounting remain in use; no second catalogue, persistent cache or C ABI extension is introduced.
+loads and their errors. Existing name references, aliases, Rust matching and output sorting/deduplication
+remain in use; no second catalogue, persistent cache or C ABI extension is introduced.

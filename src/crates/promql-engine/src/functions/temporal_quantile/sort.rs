@@ -174,9 +174,6 @@ mod tests {
                 );
             }
             assert!(account.snapshot().work < 5 * count);
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
@@ -193,8 +190,5 @@ mod tests {
             Err(StorageError::Interrupted(Interrupted::Cancelled))
         ));
         assert!(account.snapshot().work >= 8192);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 }

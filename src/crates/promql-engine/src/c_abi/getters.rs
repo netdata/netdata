@@ -83,10 +83,7 @@ impl Report {
     }
 }
 unsafe fn result<'a>(value: *const types::ResultHandle) -> Result<&'a CollectedResult, Invalid> {
-    unsafe { borrow::<ResultOwner, _>(value) }?
-        .value
-        .as_ref()
-        .ok_or(Invalid("unpublished result"))
+    unsafe { borrow(value) }
 }
 fn series(
     value: &CollectedResult,
@@ -175,12 +172,6 @@ export! {
         unsafe { out.write(value) };
         Ok(types::OK)
     }
-    fn netdata_promql_report_live_observations(value: *const types::Report, out: *mut types::QueryObservations) {
-        let out = checked::object(out)?;
-        let value = observations::query(&unsafe { borrow::<Report, _>(value) }?.account.snapshot());
-        unsafe { out.write(value) };
-        Ok(types::OK)
-    }
     fn netdata_promql_result_info(value: *const types::ResultHandle, out: *mut types::ResultInfo) {
         let out = checked::object(out)?;
         let value = unsafe { result(value) }?;
@@ -229,12 +220,6 @@ export! {
     fn netdata_promql_result_annotation(value: *const types::ResultHandle, offset: u64, out: *mut types::Annotation) {
         let out = checked::object(out)?;
         let value = annotation(&unsafe { result(value) }?.annotations, offset)?;
-        unsafe { out.write(value) };
-        Ok(types::OK)
-    }
-    fn netdata_promql_result_live_observations(value: *const types::ResultHandle, out: *mut types::QueryObservations) {
-        let out = checked::object(out)?;
-        let value = observations::query(&unsafe { borrow::<ResultOwner, _>(value) }?.account.snapshot());
         unsafe { out.write(value) };
         Ok(types::OK)
     }

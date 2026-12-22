@@ -247,9 +247,6 @@ mod tests {
                     "values={values:?}/q={q}/pass={pass}"
                 );
             }
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
@@ -290,9 +287,6 @@ mod tests {
                             "common{common}/reverse{reverse}/q{q}/pass{pass}"
                         );
                     }
-                    account.snapshot().assert_memory_released();
-                    drop(account);
-                    engine.snapshot().assert_memory_released();
                 }
             }
         }
@@ -311,7 +305,6 @@ mod tests {
                 selector.finish_pass(&Control::default(), &account),
                 Err(StorageError::Invalid("quantile rank missing during replay"))
             );
-            account.snapshot().assert_memory_released();
         }
 
         let engine = EngineAccounting::default();
@@ -330,9 +323,6 @@ mod tests {
             Err(StorageError::Interrupted(Interrupted::Cancelled))
         );
         assert_eq!(account.snapshot().work, before + 1);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -359,9 +349,6 @@ mod tests {
                         }
                     }
                     assert_eq!(result, Some(expected), "reverse={reverse}/n={count}/q={q}");
-                    account.snapshot().assert_memory_released();
-                    drop(account);
-                    engine.snapshot().assert_memory_released();
                 }
             }
         }
@@ -386,14 +373,10 @@ mod tests {
             let after = account.snapshot();
             assert_eq!(after.work, (u64::MAX - reserve).saturating_add(3));
             assert_eq!(after.counter_overflowed, reserve < 3);
-            assert_eq!(after.memory, before.memory);
             assert_eq!(
                 after.statistics.samples.total_queryable_samples,
                 before.statistics.samples.total_queryable_samples
             );
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
 
         let engine = EngineAccounting::default();
@@ -407,10 +390,6 @@ mod tests {
         let after = account.snapshot();
         assert_eq!(after.work, u64::MAX);
         assert!(after.counter_overflowed);
-        assert_eq!(after.memory, before.memory);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -426,7 +405,6 @@ mod tests {
             });
             let after = account.snapshot();
             assert_eq!(after.work - before.work, 3);
-            assert_eq!(after.memory, before.memory);
             if budget <= 3 {
                 assert!(matches!(
                     selector.finish_pass(&control, &account),
@@ -436,9 +414,6 @@ mod tests {
             } else {
                 control.check().unwrap();
             }
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ordinary range reducers derive from pinned promql/functions.go; see NOTICE.
 use crate::{
-    base::accounting::{MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     functions::range::float::{Point, RateKind, start_timestamp_reset},
     functions::range::numeric::NumericRangeFunction,
     functions::range::rates::RateFunction,
@@ -310,9 +310,7 @@ fn retain_histogram_with(
     value: SampleValueRef<'_>,
     work: HistogramWork<'_>,
 ) -> Result<OwnedHistogram, Interrupted> {
-    let OwnedValue::Histogram(value) =
-        OwnedValue::copy_from_with(value, work.account(), MemoryKind::Workspace, work)?
-    else {
+    let OwnedValue::Histogram(value) = OwnedValue::copy_from_with(value, work)? else {
         unreachable!("classified histogram window")
     };
     Ok(value)
@@ -573,12 +571,7 @@ impl Previous {
         previous: Option<&mut Self>,
     ) -> Result<Self, Interrupted> {
         let account = work.account();
-        let value = OwnedValue::from_sample_with(
-            sample.value,
-            work.account(),
-            MemoryKind::Workspace,
-            work,
-        )?;
+        let value = OwnedValue::from_sample_with(sample.value, work)?;
         let reused_samples = previous
             .filter(|previous| {
                 matches!(value, OwnedValue::Float(_))
@@ -687,12 +680,7 @@ impl SelectedEndpoint {
             _ => unreachable!("first or last endpoint"),
         };
         if replace {
-            let value = OwnedValue::copy_from_with(
-                sample.value,
-                work.account(),
-                MemoryKind::Workspace,
-                work,
-            )?;
+            let value = OwnedValue::copy_from_with(sample.value, work)?;
             if let Some(samples) = self
                 .samples
                 .as_mut()
@@ -1006,8 +994,6 @@ mod tests {
                         );
                         drop(output);
                         assert_eq!(account.current_samples(), 0);
-                        let observed = account.snapshot();
-                        observed.assert_memory_released();
                         guarded.push((count, page, kind, start_timestamps, owners.created));
                     }
                 }
@@ -1032,10 +1018,6 @@ mod tests {
                 let mut step = FoldStep::new(kind, false);
                 step.receive(average_pair(0).as_ref(), &control, &account)
                     .unwrap();
-                assert_eq!(
-                    account.snapshot().memory[MemoryKind::Workspace as usize].peak,
-                    0
-                );
                 let native = large_native_sample(1);
                 let (result, owners) = crate::testing::test_storage::observe_sample_owners(
                     &account,
@@ -1060,15 +1042,8 @@ mod tests {
                 assert_eq!(account.current_samples(), 1);
                 assert_eq!(account.snapshot().statistics.samples.peak_samples, 1);
                 assert_eq!((owners.created, owners.released), (0, 0));
-                let workspace = account.snapshot().memory[MemoryKind::Workspace as usize];
-                assert_eq!(workspace.current, 0);
-                if budget == 8192 {
-                    assert!(workspace.peak >= (16_384 * std::mem::size_of::<f64>()) as u64);
-                }
-                account.snapshot().assert_memory_released();
                 drop(step);
                 assert_eq!(account.current_samples(), 0);
-                account.snapshot().assert_memory_released();
             }
 
             let account = EngineAccounting::default().query();
@@ -1093,7 +1068,6 @@ mod tests {
             assert_eq!(account.snapshot().statistics.samples.peak_samples, 2);
             drop(step);
             assert_eq!(account.current_samples(), 0);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -1164,8 +1138,6 @@ mod tests {
             );
             drop(output);
             assert_eq!((a.current_samples(), b.current_samples()), (0, 0));
-            a.snapshot().assert_memory_released();
-            b.snapshot().assert_memory_released();
             guarded.push((kind, cloned_a.created, cloned_b.created, switched_b.created));
         }
         for (kind, cloned_a, cloned_b, switched_b) in guarded {
@@ -1251,7 +1223,6 @@ mod tests {
                     assert_eq!(account.current_samples(), 1);
                     drop(output);
                     assert_eq!(account.current_samples(), 0);
-                    account.snapshot().assert_memory_released();
                 }
             }
 
@@ -1274,7 +1245,6 @@ mod tests {
             );
             drop((step, held));
             assert_eq!(account.current_samples(), 0);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -1324,8 +1294,6 @@ mod tests {
                         );
                         drop(output);
                         assert_eq!(account.current_samples(), 0);
-                        let observed = account.snapshot();
-                        observed.assert_memory_released();
                         guarded.push((count, page, kind, start_timestamps, owners.created));
                     }
                 }
@@ -1374,13 +1342,8 @@ mod tests {
             assert_eq!(account.snapshot().statistics.samples.peak_samples, 1);
             assert_eq!(owners.created, 0);
             assert_eq!(owners.released, 0);
-            if budget == 8192 {
-                assert!(account.snapshot().memory.iter().any(|kind| kind.peak != 0));
-            }
-            account.snapshot().assert_memory_released();
             drop(step);
             assert_eq!(account.current_samples(), 0);
-            account.snapshot().assert_memory_released();
         }
 
         let account = EngineAccounting::default().query();
@@ -1403,7 +1366,6 @@ mod tests {
         assert_eq!(account.snapshot().statistics.samples.peak_samples, 2);
         drop(step);
         assert_eq!(account.current_samples(), 0);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -1452,8 +1414,6 @@ mod tests {
         assert_eq!(b.snapshot().statistics.samples.peak_samples, 2);
         drop(output);
         assert_eq!((a.current_samples(), b.current_samples()), (0, 0));
-        a.snapshot().assert_memory_released();
-        b.snapshot().assert_memory_released();
         assert_eq!(
             cloned_a.created, 0,
             "cloned A constructed a new selected owner"
@@ -1515,7 +1475,6 @@ mod tests {
                 );
                 drop(output);
                 assert_eq!(account.current_samples(), 0);
-                account.snapshot().assert_memory_released();
             }
         }
 
@@ -1538,7 +1497,6 @@ mod tests {
         );
         drop((step, held));
         assert_eq!(account.current_samples(), 0);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -1606,7 +1564,7 @@ mod tests {
     }
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::{EngineAccounting, MemoryKind},
+        base::accounting::EngineAccounting,
         histogram::{FloatHistogram, Span},
         storage::{Series, TimeBounds},
         testing::{
@@ -1691,7 +1649,6 @@ mod tests {
         );
         assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
         assert_eq!(account.current_samples(), 0);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -1830,10 +1787,6 @@ mod tests {
                 Err(StorageError::Interrupted(Interrupted::Cancelled))
             ));
             // Page bookkeeping is small; the reserved bucket destination proves copy progress.
-            assert!(
-                account.snapshot().memory[MemoryKind::Workspace as usize].peak
-                    >= (16_384 * std::mem::size_of::<f64>()) as u64
-            );
             assert_eq!(
                 account.snapshot().statistics.samples.peak_samples,
                 u64::from(kind == FoldKind::Last)
@@ -1864,7 +1817,7 @@ mod tests {
                 &account,
             );
             assert!(matches!(&result, Err(StorageError::Provider(message))
-                if message.as_ref() == b"average operation failed"));
+                if message.as_slice() == b"average operation failed"));
             assert_eq!(account.snapshot().statistics.samples.peak_samples, 11);
             drop(result);
             assert_average_closed(&source.source, &account);
@@ -1929,10 +1882,6 @@ mod tests {
                 Err(StorageError::Interrupted(Interrupted::Cancelled))
             ));
             // A reserved bucket destination proves cancellation reached the owned copy.
-            assert!(
-                account.snapshot().memory[MemoryKind::Workspace as usize].peak
-                    >= (16_384 * std::mem::size_of::<f64>()) as u64
-            );
             assert_eq!(
                 account.snapshot().statistics.samples.peak_samples,
                 u64::from(first_float)
@@ -1963,7 +1912,7 @@ mod tests {
             &account,
         );
         assert!(matches!(&result, Err(StorageError::Provider(message))
-            if message.as_ref() == b"average operation failed"));
+            if message.as_slice() == b"average operation failed"));
         assert_eq!(account.snapshot().statistics.samples.peak_samples, 11);
         drop(result);
         assert_average_closed(&source.source, &account);
@@ -2109,7 +2058,7 @@ mod tests {
                 &account,
             );
             assert!(matches!(&output, Err(StorageError::Provider(message))
-                if message.as_ref() == b"average operation failed"));
+                if message.as_slice() == b"average operation failed"));
             // The first value was held before the read of the second failed.
             assert_eq!(account.snapshot().statistics.samples.peak_samples, 1);
             drop(output);
@@ -2498,7 +2447,7 @@ mod tests {
                         &account,
                     );
                     assert!(
-                        matches!(&output, Err(StorageError::Provider(message)) if message.as_ref() == b"average operation failed"),
+                        matches!(&output, Err(StorageError::Provider(message)) if message.as_slice() == b"average operation failed"),
                         "{operation:?}"
                     );
                     drop(output);
@@ -2675,11 +2624,8 @@ mod tests {
                 drop(output);
                 assert_average_closed(&source, &account);
                 // The kernel's own workspace does not grow with the history.
-                let peak = account.snapshot().memory[MemoryKind::Workspace as usize].peak;
-                if let Some(previous) = previous_peaks {
-                    assert_eq!(peak, previous);
-                }
-                previous_peaks = Some(peak);
+                let peak = account.snapshot().statistics.samples.peak_samples;
+                assert_eq!(*previous_peaks.get_or_insert(peak), peak);
             }
             let source = GeneratedSeries::new(100_000, page, crate::testing::test_storage::counter);
             let account = EngineAccounting::default().query();
@@ -2763,8 +2709,6 @@ mod tests {
         assert_eq!(value.as_ref().count.to_bits(), 1.0f64.to_bits());
         assert_eq!(value.as_ref().sum.to_bits(), 1.0f64.to_bits());
         assert_eq!(value.as_ref().zero_count.to_bits(), 1.0f64.to_bits());
-        drop(value);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -2825,7 +2769,6 @@ mod tests {
             let result = step.finish_pass(&control, &account).unwrap().unwrap();
             assert!(matches!(result.value, Some(OwnedValue::Float(0.0))));
         }
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -2890,7 +2833,6 @@ mod tests {
                 assert_eq!(value.as_ref().count, 2.0 * factor);
                 assert_eq!(value.as_ref().sum, 3.0 * factor);
             }
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -2901,14 +2843,11 @@ mod tests {
             value: SampleValue::FloatHistogram(FloatHistogram {
                 count: 16_384.0,
                 sum: 16_384.0,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 0,
-                        length: 16_384,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![1.0; 16_384].into()),
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: 16_384,
+                }]),
+                positive_buckets: Some(vec![1.0; 16_384]),
                 ..FloatHistogram::default()
             }),
         }
@@ -2949,9 +2888,6 @@ mod tests {
                 series.counters.opened.load(Ordering::Relaxed),
                 series.counters.closed.load(Ordering::Relaxed)
             );
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 }

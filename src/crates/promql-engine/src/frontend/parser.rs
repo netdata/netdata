@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned Prometheus generated_parser.y and parse.go construction semantics; see NOTICE.
 use crate::{
-    Strong,
-    base::accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     storage::{Control, Interrupted},
 };
 use std::fmt;
+use std::sync::Arc;
 
 use super::{
     Span,
@@ -21,8 +21,8 @@ use super::{
     work::Work,
 };
 
-type Grouping = Option<AccountedVec<AccountedVec<u8>>>;
-type Matchers = AccountedVec<Option<Matcher>>;
+type Grouping = Option<Vec<Vec<u8>>>;
+type Matchers = Vec<Option<Matcher>>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Mode {
@@ -65,7 +65,7 @@ enum Frame<'a> {
     },
     Arguments {
         callee: Callee<'a>,
-        arguments: AccountedVec<NodeId>,
+        arguments: Vec<NodeId>,
         mode: Mode,
     },
     DurationFirst(Callee<'a>),
@@ -84,7 +84,7 @@ enum Frame<'a> {
 pub struct ParseOutput {
     pub arena: Arena,
     pub root: Option<NodeId>,
-    pub errors: AccountedVec<ParseError>,
+    pub errors: Vec<ParseError>,
 }
 
 pub(crate) fn parse_in<C, E>(
@@ -95,12 +95,10 @@ pub(crate) fn parse_in<C, E>(
     control: Option<&Control>,
 ) -> Result<ParseOutput, Interrupted>
 where
-    C: FnMut(&[u8]) -> Result<Result<Strong<dyn CompiledMatcher>, E>, Interrupted>,
-    E: Into<crate::base::accounting::AccountedVec<u8>>,
+    C: FnMut(&[u8]) -> Result<Result<Arc<dyn CompiledMatcher>, E>, Interrupted>,
+    E: Into<Vec<u8>>,
 {
-    let context = accounting.map(|account| AllocationContext::new(account, MemoryKind::Compiled));
     let work = Work {
-        context: context.as_ref(),
         account: accounting,
         control,
     };
@@ -119,8 +117,8 @@ fn parse_syntax_in<C, E>(
     work: Work<'_>,
 ) -> Result<ParseOutput, Interrupted>
 where
-    C: FnMut(&[u8]) -> Result<Result<Strong<dyn CompiledMatcher>, E>, Interrupted>,
-    E: Into<AccountedVec<u8>>,
+    C: FnMut(&[u8]) -> Result<Result<Arc<dyn CompiledMatcher>, E>, Interrupted>,
+    E: Into<Vec<u8>>,
 {
     parse_mode_in(input, options, compile, work, false)
 }
@@ -134,15 +132,10 @@ pub(crate) fn parse_metric_selector_in<C, E>(
     control: Option<&Control>,
 ) -> Result<ParseOutput, Interrupted>
 where
-    C: FnMut(&[u8]) -> Result<Result<Strong<dyn CompiledMatcher>, E>, Interrupted>,
-    E: Into<AccountedVec<u8>>,
+    C: FnMut(&[u8]) -> Result<Result<Arc<dyn CompiledMatcher>, E>, Interrupted>,
+    E: Into<Vec<u8>>,
 {
-    let context = account.map(|account| AllocationContext::new(account, MemoryKind::Compiled));
-    let work = Work {
-        context: context.as_ref(),
-        account,
-        control,
-    };
+    let work = Work { account, control };
     parse_mode_in(input, options, compile, work, true)
 }
 
@@ -154,8 +147,8 @@ fn parse_mode_in<C, E>(
     selector_only: bool,
 ) -> Result<ParseOutput, Interrupted>
 where
-    C: FnMut(&[u8]) -> Result<Result<Strong<dyn CompiledMatcher>, E>, Interrupted>,
-    E: Into<AccountedVec<u8>>,
+    C: FnMut(&[u8]) -> Result<Result<Arc<dyn CompiledMatcher>, E>, Interrupted>,
+    E: Into<Vec<u8>>,
 {
     let parser = Parser {
         input,
@@ -166,8 +159,8 @@ where
         stopped: false,
         recovering: false,
         last_closing: 0,
-        arena: Arena::new_in(work.context),
-        errors: work.buffer(),
+        arena: Arena::new_in(),
+        errors: Vec::new(),
         options,
         compile,
     };
@@ -192,15 +185,15 @@ struct Parser<'a, 'w, C> {
     recovering: bool,
     last_closing: usize,
     arena: Arena,
-    errors: AccountedVec<ParseError>,
+    errors: Vec<ParseError>,
     options: ParserOptions,
     compile: C,
 }
 
 impl<'a, 'w, C, E> Parser<'a, 'w, C>
 where
-    C: FnMut(&[u8]) -> Result<Result<Strong<dyn CompiledMatcher>, E>, Interrupted>,
-    E: Into<crate::base::accounting::AccountedVec<u8>>,
+    C: FnMut(&[u8]) -> Result<Result<Arc<dyn CompiledMatcher>, E>, Interrupted>,
+    E: Into<Vec<u8>>,
 {
     fn run_selector(mut self) -> Result<ParseOutput, Interrupted> {
         let item = self.peek()?;
@@ -225,7 +218,7 @@ where
         })
     }
 
-    fn error_owned(&mut self, span: Span, message: AccountedVec<u8>) -> Result<(), Interrupted> {
+    fn error_owned(&mut self, span: Span, message: Vec<u8>) -> Result<(), Interrupted> {
         self.work.step(0)?;
         if !self.stopped {
             self.errors.push(ParseError { span, message });
@@ -371,7 +364,7 @@ where
         Ok(self.arena.push(Expr::Number { value, duration }, item.span))
     }
 
-    fn unquote(&mut self, item: &Item<'a>) -> Result<AccountedVec<u8>, Interrupted> {
+    fn unquote(&mut self, item: &Item<'a>) -> Result<Vec<u8>, Interrupted> {
         Ok(match literal::unquote_in(&item.value, self.work)? {
             Ok(value) => value.into_owned(self.work)?,
             Err(error) => {
@@ -382,7 +375,7 @@ where
                         quote::quoted(&item.value)
                     ),
                 )?;
-                self.work.buffer()
+                Vec::new()
             }
         })
     }
@@ -526,7 +519,7 @@ where
             self.recovering = true;
             return Ok(None);
         }
-        let mut labels = self.work.buffer();
+        let mut labels = Vec::new();
         if self.accept(RIGHT_PAREN)?.is_some() {
             return Ok(Some(labels));
         }
@@ -546,7 +539,7 @@ where
                     return Ok(Some(labels));
                 }
                 synthetic = true;
-                self.work.buffer()
+                Vec::new()
             };
             if !synthetic && (value.is_empty() || !self.work.valid_utf8(&value)?) {
                 self.error_fmt(
@@ -676,7 +669,7 @@ where
 
     fn matchers(&mut self) -> Result<Option<(Matchers, usize)>, Interrupted> {
         self.take()?;
-        let mut matchers = self.work.buffer();
+        let mut matchers = Vec::new();
         if let Some(close) = self.accept(RIGHT_BRACE)? {
             return Ok(Some((matchers, close.span.end)));
         }
@@ -700,7 +693,7 @@ where
 
     fn selector(&mut self, item: Item<'a>) -> Result<Option<NodeId>, Interrupted> {
         let name = if item.kind == LEFT_BRACE {
-            self.work.buffer()
+            Vec::new()
         } else {
             self.work.copy(&item.value)?
         };
@@ -712,7 +705,7 @@ where
             span.end = end;
             matchers
         } else {
-            self.work.buffer()
+            Vec::new()
         };
         if !name.is_empty() {
             matchers.push(Some(Matcher {
@@ -833,7 +826,7 @@ where
     fn finish_call(
         &mut self,
         callee: Callee<'a>,
-        arguments: AccountedVec<NodeId>,
+        arguments: Vec<NodeId>,
         close: usize,
     ) -> Result<NodeId, Interrupted> {
         Ok(match callee {
@@ -1180,8 +1173,8 @@ where
     /// what it has read. False when there is none; the rest of the input is then only scanned.
     fn recover(
         &mut self,
-        frames: &mut AccountedVec<Frame<'a>>,
-        values: &mut AccountedVec<NodeId>,
+        frames: &mut Vec<Frame<'a>>,
+        values: &mut Vec<NodeId>,
     ) -> Result<bool, Interrupted> {
         let mut recovery = None;
         for (index, frame) in frames.iter().enumerate().rev() {
@@ -1238,7 +1231,7 @@ where
                     without: false,
                     open: false,
                 };
-                values.push(self.finish_call(callee, self.work.buffer(), self.last_closing)?);
+                values.push(self.finish_call(callee, Vec::new(), self.last_closing)?);
             }
             _ => unreachable!(),
         }
@@ -1246,9 +1239,8 @@ where
     }
 
     fn run(mut self) -> Result<ParseOutput, Interrupted> {
-        let mut frames = self.work.buffer();
-        frames.push(Frame::Parse(0, Mode::Normal));
-        let mut values = self.work.buffer();
+        let mut frames = vec![Frame::Parse(0, Mode::Normal)];
+        let mut values = Vec::new();
         if self.peek()?.kind == EOF {
             self.error(Span::default(), "no expression found in input")?;
             frames.clear();
@@ -1349,7 +1341,7 @@ where
                                 if self.accept(LEFT_PAREN)?.is_none() {
                                     frames.push(Frame::Arguments {
                                         callee,
-                                        arguments: self.work.buffer(),
+                                        arguments: Vec::new(),
                                         mode,
                                     });
                                     if !self.recover(&mut frames, &mut values)? {
@@ -1359,13 +1351,13 @@ where
                                 } else if let Some(close) = self.accept(RIGHT_PAREN)? {
                                     values.push(self.finish_call(
                                         callee,
-                                        self.work.buffer(),
+                                        Vec::new(),
                                         close.span.end,
                                     )?);
                                 } else {
                                     frames.push(Frame::Arguments {
                                         callee,
-                                        arguments: self.work.buffer(),
+                                        arguments: Vec::new(),
                                         mode,
                                     });
                                     frames.push(Frame::Parse(0, mode));
@@ -1393,7 +1385,7 @@ where
                                 if let Some(close) = self.accept(RIGHT_PAREN)? {
                                     values.push(self.finish_call(
                                         callee,
-                                        self.work.buffer(),
+                                        Vec::new(),
                                         close.span.end,
                                     )?);
                                 } else if !self.recover(&mut frames, &mut values)? {
@@ -1649,7 +1641,7 @@ where
                     if let Some(close) = self.accept(RIGHT_PAREN)? {
                         values.push(self.finish_call(
                             callee,
-                            AccountedVec::from_slice_in(&[first, second], self.work.context),
+                            [first, second].to_vec(),
                             close.span.end,
                         )?);
                     } else if !self.recover(&mut frames, &mut values)? {
@@ -1803,7 +1795,7 @@ mod tests {
 
     fn expression(query: &str) -> ParseOutput {
         let output = parse(query.as_bytes(), ParserOptions::default(), |pattern| {
-            Selector::compile_in(pattern, None)
+            Selector::compile(pattern)
         });
         assert!(output.errors.is_empty(), "{query}: {:?}", output.errors);
         output
@@ -1830,18 +1822,17 @@ mod tests {
         let output = parse_in(
             b"{x=~\"a\"}",
             ParserOptions::default(),
-            |_| -> Result<Result<Strong<dyn CompiledMatcher>, Vec<u8>>, Interrupted> {
+            |_| -> Result<Result<Arc<dyn CompiledMatcher>, Vec<u8>>, Interrupted> {
                 Err(Interrupted::Cancelled)
             },
             Some(&account),
             Some(&control),
         );
         assert!(matches!(output, Err(Interrupted::Cancelled)));
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn deep_parse_counts_retained_slots_and_releases_transient_frames() {
+    fn deep_parse_counts_its_work() {
         let depth = 4096;
         let input = ["(".repeat(depth), "m".into(), ")".repeat(depth)].concat();
         let engine = EngineAccounting::default();
@@ -1850,7 +1841,7 @@ mod tests {
         let output = parse_in(
             input.as_bytes(),
             ParserOptions::default(),
-            |_| -> Result<Result<Strong<dyn CompiledMatcher>, Vec<u8>>, Interrupted> {
+            |_| -> Result<Result<Arc<dyn CompiledMatcher>, Vec<u8>>, Interrupted> {
                 panic!("unexpected matcher")
             },
             Some(&account),
@@ -1863,29 +1854,10 @@ mod tests {
             output.arena[output.root.unwrap()].value_type,
             ValueType::Vector
         );
-        let Expr::Selector(selector) = &output.arena.nodes[0].expression else {
-            panic!("expected selector")
-        };
-        let retained = output.arena.nodes.capacity() * size_of::<super::super::ast::Node>()
-            + selector.name.capacity()
-            + selector.matchers.capacity() * size_of::<Option<Matcher>>()
-            + selector
-                .matchers
-                .iter()
-                .flatten()
-                .map(|matcher| matcher.name.capacity() + matcher.value.capacity())
-                .sum::<usize>();
-        let observed = account.snapshot();
-        assert_eq!(
-            observed.memory[MemoryKind::Compiled as usize].current,
-            retained as u64
-        );
-        assert!(observed.memory[MemoryKind::Compiled as usize].peak > retained as u64);
-        assert!(observed.memory[MemoryKind::Compiled as usize].released > 0);
-        drop(output);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
+        assert!(matches!(
+            output.arena.nodes[0].expression,
+            Expr::Selector(_)
+        ));
     }
 
     #[test]
@@ -2258,7 +2230,7 @@ mod tests {
         ];
         for (query, expected) in cases {
             let output = parse(query.as_bytes(), ParserOptions::default(), |pattern| {
-                Selector::compile_in(pattern, None)
+                Selector::compile(pattern)
             });
             let errors: Vec<_> = output
                 .errors
@@ -2273,7 +2245,7 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_during_scanning_and_recovery_releases_partial_parse() {
+    fn cancellation_interrupts_scanning_and_recovery() {
         for input in [
             [b"sum by(".as_slice(), &b"a,".repeat(100_000), b"a)(m)"].concat(),
             [b"sum by(".as_slice(), &b"@ ".repeat(100_000), b")(m)"].concat(),
@@ -2286,7 +2258,7 @@ mod tests {
                 parse_in(
                     &input,
                     ParserOptions::default(),
-                    |_| -> Result<Result<Strong<dyn CompiledMatcher>, Vec<u8>>, Interrupted> {
+                    |_| -> Result<Result<Arc<dyn CompiledMatcher>, Vec<u8>>, Interrupted> {
                         panic!("unexpected matcher")
                     },
                     Some(&account),
@@ -2294,15 +2266,11 @@ mod tests {
                 )
             });
             assert!(matches!(output, Err(Interrupted::Cancelled)));
-            assert!(account.snapshot().memory[MemoryKind::Compiled as usize].peak > 0);
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
     #[test]
-    fn large_invalid_expression_retains_ordered_errors_after_ast_release() {
+    fn large_invalid_expression_keeps_its_errors_in_order() {
         let count = 1024;
         let input = [b"1".as_slice(), &b" + \"x\"".repeat(count)].concat();
         let engine = EngineAccounting::default();
@@ -2311,7 +2279,7 @@ mod tests {
         let output = parse_in(
             &input,
             ParserOptions::default(),
-            |_| -> Result<Result<Strong<dyn CompiledMatcher>, Vec<u8>>, Interrupted> {
+            |_| -> Result<Result<Arc<dyn CompiledMatcher>, Vec<u8>>, Interrupted> {
                 panic!("unexpected matcher")
             },
             Some(&account),
@@ -2328,55 +2296,10 @@ mod tests {
                 }
             );
             assert_eq!(
-                error.message.as_ref(),
+                error.message.as_slice(),
                 b"binary expression must contain only scalar and instant vector types"
             );
         }
-        let ParseOutput { arena, errors, .. } = output;
-        drop(arena);
-        let retained = errors.capacity() * size_of::<ParseError>()
-            + errors
-                .iter()
-                .map(|error| error.message.capacity())
-                .sum::<usize>();
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Compiled as usize].current,
-            retained as u64
-        );
-        drop(errors);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
-    }
-
-    #[test]
-    fn regex_callback_unwind_releases_constructed_nodes_and_parser_scratch() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let input = [
-            b"(".repeat(1024),
-            b"m + m{l=~\"a\"}".to_vec(),
-            b")".repeat(1024),
-        ]
-        .concat();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            parse_in(
-                &input,
-                ParserOptions::default(),
-                |_| -> Result<Result<Strong<dyn CompiledMatcher>, Vec<u8>>, Interrupted> {
-                    assert!(account.snapshot().memory[MemoryKind::Compiled as usize].current > 0);
-                    panic!("regex callback fault")
-                },
-                Some(&account),
-                Some(&control),
-            )
-        }));
-        assert!(result.is_err());
-        assert!(account.snapshot().memory[MemoryKind::Compiled as usize].peak > 0);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]

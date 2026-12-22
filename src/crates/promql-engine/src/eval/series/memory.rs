@@ -5,7 +5,6 @@ use crate::eval::series::Point as VectorPoint;
 #[cfg(test)]
 use crate::functions::range::float::Point;
 use crate::{
-    base::accounting::{AccountedVec, AllocationContext},
     base::statistics::{OwnedSamples, ValueParts},
     eval::matrix_reader::copied,
     model::value::SampleValueRef,
@@ -42,7 +41,7 @@ where
 #[cfg(test)]
 pub(crate) struct MemoryVector<P> {
     produce: P,
-    values: AccountedVec<Point>,
+    values: Vec<Point>,
     head: usize,
     len: usize,
     samples: OwnedSamples,
@@ -63,9 +62,7 @@ fn memory_vector<P: ProduceFloat>(
     if capacity == 0 {
         return Err(StorageError::Invalid("zero computed vector ring capacity"));
     }
-    let allocation = AllocationContext::new(account, MemoryKind::Workspace);
-    let mut values = AccountedVec::with_capacity_in(capacity, Some(&allocation));
-    values.resize(capacity, Point::default());
+    let values = vec![Point::default(); capacity];
     SeriesReader::new(
         MemoryVector {
             produce,
@@ -79,7 +76,6 @@ fn memory_vector<P: ProduceFloat>(
             terminal_at: 0,
         },
         bounds,
-        account,
     )
 }
 
@@ -113,7 +109,7 @@ impl<P: ProduceFloat> MemoryVector<P> {
     }
 
     fn push_parts(
-        values: &mut AccountedVec<Point>,
+        values: &mut Vec<Point>,
         head: usize,
         len: &mut usize,
         samples: &mut OwnedSamples,
@@ -132,12 +128,6 @@ impl<P: ProduceFloat> MemoryVector<P> {
 
 #[cfg(test)]
 impl<P: ProduceFloat> SeriesSource for MemoryVector<P> {
-    type Owner = crate::storage::SelfAccounting;
-
-    fn resources(&self) -> ProviderResources {
-        ProviderResources::default()
-    }
-
     fn next_point(
         &mut self,
         bounds: TimeBounds,
@@ -352,11 +342,8 @@ impl TypedPoint {
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Option<TypedPoint>>() == 48);
 
-#[cfg(test)]
-pub(crate) const TYPED_SLOT_BYTES: u64 = size_of::<Option<TypedPoint>>() as u64;
-
 pub(crate) struct TypedMemoryVector {
-    values: AccountedVec<Option<TypedPoint>>,
+    values: Vec<Option<TypedPoint>>,
     head: usize,
     len: usize,
     weight: u64,
@@ -375,8 +362,7 @@ pub(crate) fn direct_values(
     if capacity == 0 {
         return Err(StorageError::Invalid("zero computed vector ring capacity"));
     }
-    let allocation = AllocationContext::new(account, MemoryKind::Workspace);
-    let mut values = AccountedVec::with_capacity_in(capacity, Some(&allocation));
+    let mut values = Vec::with_capacity(capacity);
     for _ in 0..capacity {
         values.push(None);
     }
@@ -391,7 +377,6 @@ pub(crate) fn direct_values(
             replay: 0,
         },
         bounds,
-        account,
     )
 }
 
@@ -443,11 +428,11 @@ impl SeriesReader<TypedMemoryVector> {
             }
             let produced = value.is_some();
             if let Some(value) = value {
-                self.source
-                    .as_mut()
-                    .expect("open typed vector")
-                    .value
-                    .push(time_ms, start_time_ms, value)?;
+                self.source.as_mut().expect("open typed vector").push(
+                    time_ms,
+                    start_time_ms,
+                    value,
+                )?;
             }
             let point = self.next_until(time_ms, row)?;
             match (produced, point) {
@@ -464,7 +449,7 @@ impl SeriesReader<TypedMemoryVector> {
     }
 
     pub(crate) fn produced_lanes(&self, time_ms: i64) -> impl Iterator<Item = SampleRef<'_>> {
-        let source = &self.source.as_ref().expect("open typed vector").value;
+        let source = &self.source.as_ref().expect("open typed vector");
         let point = source.len.checked_sub(1).map(|last| source.point(last));
         point
             .filter(|point| point.time_ms == time_ms)
@@ -474,12 +459,6 @@ impl SeriesReader<TypedMemoryVector> {
 }
 
 impl SeriesSource for TypedMemoryVector {
-    type Owner = crate::storage::SelfAccounting;
-
-    fn resources(&self) -> ProviderResources {
-        ProviderResources::default()
-    }
-
     fn next_point(
         &mut self,
         bounds: TimeBounds,

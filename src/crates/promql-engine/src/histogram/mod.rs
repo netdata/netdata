@@ -11,6 +11,7 @@ mod equality;
 pub(crate) mod functions;
 pub(crate) mod iterator;
 pub(crate) mod layout;
+pub(crate) mod polled_copy;
 pub(crate) mod stats;
 pub(crate) mod text;
 mod trim;
@@ -33,11 +34,6 @@ use crate::histogram::layout::{compact_float_pair_with, reduce_float_copy_with};
 use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
 use crate::storage::Interrupted;
 use crate::support::numerical::{source_div, source_mul};
-use crate::{
-    base::accounting::{AccountedVec, AllocationContext},
-    base::shared::Strong,
-};
-#[cfg(test)]
 use std::sync::Arc;
 
 pub const CUSTOM_BUCKETS_SCHEMA: i32 = -53;
@@ -46,81 +42,37 @@ pub const COUNTER_RESET: u8 = 1;
 pub const NOT_RESET: u8 = 2;
 pub const GAUGE: u8 = 3;
 
-/// Immutable bounds retain one observation through all owning aliases.
+/// Immutable bounds, which the copies of a histogram share.
 #[derive(Clone, Debug)]
-pub struct HistogramBounds(BoundsOwner);
-#[derive(Clone, Debug)]
-enum BoundsOwner {
-    Owned(Strong<AccountedVec<f64>>),
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "built only by unit tests, through `From<Arc<[f64]>>`"
-        )
-    )]
-    External(std::sync::Arc<[f64]>),
-}
+pub struct HistogramBounds(Arc<Vec<f64>>);
 impl HistogramBounds {
-    pub(crate) fn from_slice_in(values: &[f64], context: Option<&AllocationContext>) -> Self {
-        Self::from_slice_with(values, context, HistogramWork::default()).expect("inert bounds copy")
+    #[cfg(test)]
+    pub(crate) fn from_slice(values: &[f64]) -> Self {
+        values.to_vec().into()
     }
-    fn from_slice_with(
-        values: &[f64],
-        context: Option<&AllocationContext>,
-        work: HistogramWork<'_>,
-    ) -> Result<Self, Interrupted> {
-        Ok(Self::from_owned(copy_slice_with(values, context, work)?))
-    }
-    pub(crate) fn from_owned(values: AccountedVec<f64>) -> Self {
-        let context = values.context();
-        Self(BoundsOwner::Owned(Strong::new_in(values, context.as_ref())))
-    }
-    pub(crate) fn clone_in(&self, context: Option<&AllocationContext>) -> Self {
-        if let Some(context) = context
-            && !matches!(&self.0, BoundsOwner::Owned(values) if values.owns(context))
-        {
-            return Self::from_slice_in(self, Some(context));
-        }
-        self.clone()
+    fn from_slice_with(values: &[f64], work: HistogramWork<'_>) -> Result<Self, Interrupted> {
+        Ok(copy_slice_with(values, work)?.into())
     }
     #[cfg(test)]
     pub fn same_allocation(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (BoundsOwner::Owned(left), BoundsOwner::Owned(right)) => left.same_allocation(right),
-            (BoundsOwner::External(left), BoundsOwner::External(right)) => Arc::ptr_eq(left, right),
-            _ => false,
-        }
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 impl std::ops::Deref for HistogramBounds {
     type Target = [f64];
     fn deref(&self) -> &Self::Target {
-        match &self.0 {
-            BoundsOwner::Owned(values) => values,
-            BoundsOwner::External(values) => values,
-        }
-    }
-}
-#[cfg(test)]
-impl From<Arc<[f64]>> for HistogramBounds {
-    fn from(values: Arc<[f64]>) -> Self {
-        Self(BoundsOwner::External(values))
+        &self.0
     }
 }
 impl From<Vec<f64>> for HistogramBounds {
     fn from(values: Vec<f64>) -> Self {
-        Self::from_owned(AccountedVec::from_vec_in(values, None))
+        Self(Arc::new(values))
     }
 }
 
-fn copy_slice_with<T: Copy>(
-    values: &[T],
-    context: Option<&AllocationContext>,
-    work: HistogramWork<'_>,
-) -> Result<AccountedVec<T>, Interrupted> {
+fn copy_slice_with<T: Copy>(values: &[T], work: HistogramWork<'_>) -> Result<Vec<T>, Interrupted> {
     work.step(1)?;
-    let mut result = AccountedVec::with_capacity_in(values.len(), context);
+    let mut result = Vec::with_capacity(values.len());
     for chunk in values.chunks(1024) {
         work.step(chunk.len())?;
         result.extend_from_slice(chunk);
@@ -130,9 +82,8 @@ fn copy_slice_with<T: Copy>(
 }
 
 fn retain_optional_with<T: Copy>(
-    destination: &mut Option<AccountedVec<T>>,
+    destination: &mut Option<Vec<T>>,
     source: Option<&[T]>,
-    context: &AllocationContext,
     work: HistogramWork<'_>,
 ) -> Result<(), Interrupted> {
     work.step(1)?;
@@ -140,7 +91,7 @@ fn retain_optional_with<T: Copy>(
         *destination = None;
         return Ok(());
     };
-    let destination = destination.get_or_insert_with(|| AccountedVec::new_in(Some(context)));
+    let destination = destination.get_or_insert_default();
     destination.clear();
     destination.reserve(source.len());
     for chunk in source.chunks(1024) {
@@ -166,10 +117,10 @@ pub struct FloatHistogram {
     pub zero_count: f64,
     pub count: f64,
     pub sum: f64,
-    pub positive_spans: Option<AccountedVec<Span>>,
-    pub negative_spans: Option<AccountedVec<Span>>,
-    pub positive_buckets: Option<AccountedVec<f64>>,
-    pub negative_buckets: Option<AccountedVec<f64>>,
+    pub positive_spans: Option<Vec<Span>>,
+    pub negative_spans: Option<Vec<Span>>,
+    pub positive_buckets: Option<Vec<f64>>,
+    pub negative_buckets: Option<Vec<f64>>,
     pub custom_values: Option<HistogramBounds>,
 }
 
@@ -204,30 +155,9 @@ pub struct IntegerHistogramRef<'a> {
     pub custom_values: Option<&'a [f64]>,
 }
 
-trait CopyBuffer<T: Copy> {
-    fn empty(context: Option<&AllocationContext>) -> Self;
-    fn clear(&mut self);
-    fn reserve(&mut self, additional: usize);
-    fn extend_from_slice(&mut self, source: &[T]);
-}
-impl<T: Copy> CopyBuffer<T> for AccountedVec<T> {
-    fn empty(context: Option<&AllocationContext>) -> Self {
-        Self::new_in(context)
-    }
-    fn clear(&mut self) {
-        AccountedVec::clear(self);
-    }
-    fn reserve(&mut self, additional: usize) {
-        AccountedVec::reserve(self, additional);
-    }
-    fn extend_from_slice(&mut self, source: &[T]) {
-        AccountedVec::extend_from_slice(self, source);
-    }
-}
-fn overwrite_with<T: Copy, B: CopyBuffer<T>>(
-    destination: &mut Option<B>,
+fn overwrite_with<T: Copy>(
+    destination: &mut Option<Vec<T>>,
     source: Option<&[T]>,
-    context: Option<&AllocationContext>,
     work: HistogramWork<'_>,
 ) -> Result<(), Interrupted> {
     work.step(1)?;
@@ -235,7 +165,7 @@ fn overwrite_with<T: Copy, B: CopyBuffer<T>>(
     if destination.is_none() && source.is_empty() {
         return Ok(());
     }
-    let destination = destination.get_or_insert_with(|| B::empty(context));
+    let destination = destination.get_or_insert_default();
     destination.clear();
     destination.reserve(source.len());
     for chunk in source.chunks(1024) {
@@ -245,7 +175,7 @@ fn overwrite_with<T: Copy, B: CopyBuffer<T>>(
     Ok(())
 }
 
-fn clear_if_present<T: Copy, B: CopyBuffer<T>>(destination: &mut Option<B>) {
+fn clear_if_present<T>(destination: &mut Option<Vec<T>>) {
     if let Some(destination) = destination {
         destination.clear();
     }
@@ -299,7 +229,6 @@ impl FloatHistogram {
     pub(crate) fn compact_with<E>(
         &mut self,
         max_empty_buckets: i64,
-        context: Option<&AllocationContext>,
         mut poll: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<(), E> {
         compact_float_pair_with(
@@ -307,7 +236,6 @@ impl FloatHistogram {
             &mut self.positive_spans,
             None,
             max_empty_buckets,
-            context,
             &mut poll,
         )?;
         compact_float_pair_with(
@@ -315,23 +243,17 @@ impl FloatHistogram {
             &mut self.negative_spans,
             None,
             max_empty_buckets,
-            context,
             poll,
         )
     }
 
-    pub(crate) fn copy_with(
-        &self,
-        context: Option<&AllocationContext>,
-        work: HistogramWork<'_>,
-    ) -> Result<Self, Interrupted> {
+    pub(crate) fn copy_with(&self, work: HistogramWork<'_>) -> Result<Self, Interrupted> {
         let mut result = Self::default();
-        self.as_ref()
-            .copy_fields_to_with(&mut result, context, work)?;
+        self.as_ref().copy_fields_to_with(&mut result, work)?;
         result.custom_values = if self.uses_custom_buckets() {
             if let Some(values) = &self.custom_values {
                 work.step(values.len())?;
-                Some(values.clone_in(context))
+                Some(values.clone())
             } else {
                 None
             }
@@ -430,12 +352,11 @@ impl<'a> FloatHistogramRef<'a> {
     pub(crate) fn copy_to_schema_with(
         self,
         target: i32,
-        context: Option<&AllocationContext>,
         work: HistogramWork<'_>,
     ) -> Result<FloatHistogram, HistogramEvaluationError> {
         work.step(1)?;
         if target == self.schema {
-            return Ok(self.to_owned_with(context, work)?);
+            return Ok(self.to_owned_with(work)?);
         }
         if self.schema == CUSTOM_BUCKETS_SCHEMA {
             return Err(work.source(
@@ -468,7 +389,6 @@ impl<'a> FloatHistogramRef<'a> {
             self.positive_buckets,
             self.schema,
             target,
-            context,
             work,
         )?;
         (result.negative_spans, result.negative_buckets) = reduce_float_copy_with(
@@ -476,7 +396,6 @@ impl<'a> FloatHistogramRef<'a> {
             self.negative_buckets,
             self.schema,
             target,
-            context,
             work,
         )?;
         Ok(result)
@@ -484,7 +403,6 @@ impl<'a> FloatHistogramRef<'a> {
     pub(crate) fn copy_fields_to_with(
         self,
         destination: &mut FloatHistogram,
-        context: Option<&AllocationContext>,
         work: HistogramWork<'_>,
     ) -> Result<(), Interrupted> {
         work.step(1)?;
@@ -500,29 +418,17 @@ impl<'a> FloatHistogramRef<'a> {
         } else {
             destination.zero_threshold = self.zero_threshold;
             destination.zero_count = self.zero_count;
-            overwrite_with(
-                &mut destination.negative_spans,
-                self.negative_spans,
-                context,
-                work,
-            )?;
+            overwrite_with(&mut destination.negative_spans, self.negative_spans, work)?;
             overwrite_with(
                 &mut destination.negative_buckets,
                 self.negative_buckets,
-                context,
                 work,
             )?;
         }
-        overwrite_with(
-            &mut destination.positive_spans,
-            self.positive_spans,
-            context,
-            work,
-        )?;
+        overwrite_with(&mut destination.positive_spans, self.positive_spans, work)?;
         overwrite_with(
             &mut destination.positive_buckets,
             self.positive_buckets,
-            context,
             work,
         )?;
         Ok(())
@@ -531,14 +437,13 @@ impl<'a> FloatHistogramRef<'a> {
     pub(crate) fn copy_to_with(
         self,
         destination: &mut FloatHistogram,
-        context: Option<&AllocationContext>,
         work: HistogramWork<'_>,
     ) -> Result<(), Interrupted> {
-        self.copy_fields_to_with(destination, context, work)?;
+        self.copy_fields_to_with(destination, work)?;
         // Retaining a provider view requires ownership independent of the page.
         destination.custom_values = if self.schema == CUSTOM_BUCKETS_SCHEMA {
             if let Some(values) = self.custom_values {
-                Some(HistogramBounds::from_slice_with(values, context, work)?)
+                Some(HistogramBounds::from_slice_with(values, work)?)
             } else {
                 None
             }
@@ -551,26 +456,23 @@ impl<'a> FloatHistogramRef<'a> {
 
     pub(crate) fn to_owned_with(
         self,
-        context: Option<&AllocationContext>,
         work: HistogramWork<'_>,
     ) -> Result<FloatHistogram, Interrupted> {
         let mut result = FloatHistogram::default();
-        self.copy_to_with(&mut result, context, work)?;
+        self.copy_to_with(&mut result, work)?;
         Ok(result)
     }
     pub(crate) fn to_owned_fields_with(
         self,
-        context: &AllocationContext,
         work: HistogramWork<'_>,
     ) -> Result<FloatHistogram, Interrupted> {
         let mut result = FloatHistogram::default();
-        self.retain_fields_to_with(&mut result, context, work)?;
+        self.retain_fields_to_with(&mut result, work)?;
         Ok(result)
     }
     pub(crate) fn retain_fields_to_with(
         self,
         destination: &mut FloatHistogram,
-        context: &AllocationContext,
         work: HistogramWork<'_>,
     ) -> Result<(), Interrupted> {
         // Pointer retention preserves fields until a separate source Copy operation.
@@ -581,33 +483,21 @@ impl<'a> FloatHistogramRef<'a> {
         destination.zero_count = self.zero_count;
         destination.count = self.count;
         destination.sum = self.sum;
-        retain_optional_with(
-            &mut destination.positive_spans,
-            self.positive_spans,
-            context,
-            work,
-        )?;
-        retain_optional_with(
-            &mut destination.negative_spans,
-            self.negative_spans,
-            context,
-            work,
-        )?;
+        retain_optional_with(&mut destination.positive_spans, self.positive_spans, work)?;
+        retain_optional_with(&mut destination.negative_spans, self.negative_spans, work)?;
         retain_optional_with(
             &mut destination.positive_buckets,
             self.positive_buckets,
-            context,
             work,
         )?;
         retain_optional_with(
             &mut destination.negative_buckets,
             self.negative_buckets,
-            context,
             work,
         )?;
         destination.custom_values = self
             .custom_values
-            .map(|values| HistogramBounds::from_slice_with(values, Some(context), work))
+            .map(|values| HistogramBounds::from_slice_with(values, work))
             .transpose()?;
         work.step(1)?;
         Ok(())
@@ -615,9 +505,8 @@ impl<'a> FloatHistogramRef<'a> {
 }
 
 fn decode_deltas(
-    destination: &mut Option<AccountedVec<f64>>,
+    destination: &mut Option<Vec<f64>>,
     deltas: Option<&[i64]>,
-    context: Option<&AllocationContext>,
     work: HistogramWork<'_>,
 ) -> Result<(), Interrupted> {
     work.step(1)?;
@@ -625,7 +514,7 @@ fn decode_deltas(
     if destination.is_none() && deltas.is_empty() {
         return Ok(());
     }
-    let destination = destination.get_or_insert_with(|| AccountedVec::new_in(context));
+    let destination = destination.get_or_insert_default();
     destination.clear();
     destination.reserve(deltas.len());
     let mut current = 0.0;
@@ -642,7 +531,6 @@ impl IntegerHistogramRef<'_> {
     fn convert_fields_to_with(
         self,
         destination: &mut FloatHistogram,
-        context: Option<&AllocationContext>,
         work: HistogramWork<'_>,
     ) -> Result<(), Interrupted> {
         work.step(1)?;
@@ -658,29 +546,17 @@ impl IntegerHistogramRef<'_> {
         } else {
             destination.zero_threshold = self.zero_threshold;
             destination.zero_count = self.zero_count as f64;
-            overwrite_with(
-                &mut destination.negative_spans,
-                self.negative_spans,
-                context,
-                work,
-            )?;
+            overwrite_with(&mut destination.negative_spans, self.negative_spans, work)?;
             decode_deltas(
                 &mut destination.negative_buckets,
                 self.negative_buckets,
-                context,
                 work,
             )?;
         }
-        overwrite_with(
-            &mut destination.positive_spans,
-            self.positive_spans,
-            context,
-            work,
-        )?;
+        overwrite_with(&mut destination.positive_spans, self.positive_spans, work)?;
         decode_deltas(
             &mut destination.positive_buckets,
             self.positive_buckets,
-            context,
             work,
         )?;
         Ok(())
@@ -689,13 +565,12 @@ impl IntegerHistogramRef<'_> {
     pub(crate) fn to_float_into_with(
         self,
         destination: &mut FloatHistogram,
-        context: Option<&AllocationContext>,
         work: HistogramWork<'_>,
     ) -> Result<(), Interrupted> {
-        self.convert_fields_to_with(destination, context, work)?;
+        self.convert_fields_to_with(destination, work)?;
         destination.custom_values = if self.schema == CUSTOM_BUCKETS_SCHEMA {
             if let Some(values) = self.custom_values {
-                Some(HistogramBounds::from_slice_with(values, context, work)?)
+                Some(HistogramBounds::from_slice_with(values, work)?)
             } else {
                 None
             }
@@ -708,20 +583,19 @@ impl IntegerHistogramRef<'_> {
 
     #[cfg(test)]
     pub fn to_float(self) -> FloatHistogram {
-        self.to_float_in(None)
+        self.to_float_in()
     }
     #[cfg(test)]
-    pub(crate) fn to_float_in(self, context: Option<&AllocationContext>) -> FloatHistogram {
-        self.to_float_with(context, HistogramWork::default())
+    pub(crate) fn to_float_in(self) -> FloatHistogram {
+        self.to_float_with(HistogramWork::default())
             .expect("inert histogram work")
     }
     pub(crate) fn to_float_with(
         self,
-        context: Option<&AllocationContext>,
         work: HistogramWork<'_>,
     ) -> Result<FloatHistogram, Interrupted> {
         let mut result = FloatHistogram::default();
-        self.to_float_into_with(&mut result, context, work)?;
+        self.to_float_into_with(&mut result, work)?;
         Ok(result)
     }
 }
@@ -729,7 +603,6 @@ impl IntegerHistogramRef<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::accounting::{EngineAccounting, MemoryKind};
 
     #[test]
     fn standalone_histogram_panics_retain_original_diagnostics() {
@@ -744,25 +617,19 @@ mod tests {
             ),
             (
                 FloatHistogram {
-                    positive_spans: Some(
-                        vec![Span {
-                            offset: 0,
-                            length: 1,
-                        }]
-                        .into(),
-                    ),
-                    positive_buckets: Some(vec![1.0].into()),
+                    positive_spans: Some(vec![Span {
+                        offset: 0,
+                        length: 1,
+                    }]),
+                    positive_buckets: Some(vec![1.0]),
                     ..FloatHistogram::default()
                 },
                 2.0,
                 Some(FloatHistogram {
-                    positive_spans: Some(
-                        vec![Span {
-                            offset: 0,
-                            length: 1,
-                        }]
-                        .into(),
-                    ),
+                    positive_spans: Some(vec![Span {
+                        offset: 0,
+                        length: 1,
+                    }]),
                     ..FloatHistogram::default()
                 }),
             ),
@@ -854,22 +721,16 @@ mod tests {
                     zero_count: value,
                     count: value,
                     sum: value,
-                    positive_spans: Some(
-                        vec![Span {
-                            offset: 0,
-                            length: 2,
-                        }]
-                        .into(),
-                    ),
-                    positive_buckets: Some(vec![value, value].into()),
-                    negative_spans: Some(
-                        vec![Span {
-                            offset: 0,
-                            length: 1,
-                        }]
-                        .into(),
-                    ),
-                    negative_buckets: Some(vec![value].into()),
+                    positive_spans: Some(vec![Span {
+                        offset: 0,
+                        length: 2,
+                    }]),
+                    positive_buckets: Some(vec![value, value]),
+                    negative_spans: Some(vec![Span {
+                        offset: 0,
+                        length: 1,
+                    }]),
+                    negative_buckets: Some(vec![value]),
                     ..FloatHistogram::default()
                 };
                 let scalar = f64::from_bits(scalar);
@@ -909,87 +770,41 @@ mod tests {
     }
 
     #[test]
-    fn bounds_move_retained_capacity_and_share_only_the_same_query_and_kind() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let other_account = engine.query();
-        let context = AllocationContext::new(&account, MemoryKind::Workspace);
-        let mut values = Vec::with_capacity(257);
-        values.extend_from_slice(&[1.0, 2.0]);
-        let capacity = values.capacity();
+    fn bounds_keep_the_vector_they_are_made_of_and_clones_share_it() {
+        let values = vec![1.0, 2.0];
         let address = values.as_ptr();
-        let bounds = HistogramBounds::from_owned(AccountedVec::from_vec_in(values, Some(&context)));
-        let wrapper = size_of::<crate::base::shared::Allocation<AccountedVec<f64>>>() as u64;
-        let bytes = wrapper + (capacity * size_of::<f64>()) as u64;
+        let bounds = HistogramBounds::from(values);
         assert_eq!(bounds.as_ptr(), address);
-        assert_eq!(account.snapshot().memory[1].current, bytes);
-        let before = account.snapshot();
-        let alias = bounds.clone_in(Some(&context));
+        let alias = bounds.clone();
         assert!(bounds.same_allocation(&alias));
-        assert_eq!(account.snapshot(), before);
-        let different_kind = bounds.clone_in(Some(&context.with_kind(MemoryKind::Result)));
-        let different_query = bounds.clone_in(Some(&AllocationContext::new(
-            &other_account,
-            MemoryKind::Workspace,
-        )));
-        assert!(!bounds.same_allocation(&different_kind));
-        assert!(!bounds.same_allocation(&different_query));
-        assert_eq!(account.snapshot().memory[2].current, wrapper + 16);
-        assert_eq!(other_account.snapshot().memory[1].current, wrapper + 16);
-        drop((bounds, context, account));
+        drop(bounds);
         assert_eq!(&*alias, &[1.0, 2.0]);
-        assert_eq!(engine.snapshot().memory[1].current, bytes + wrapper + 16);
-        drop((alias, different_kind, different_query, other_account));
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn bounds_external_import_and_empty_owned_headers_keep_their_distinct_identity() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let context = AllocationContext::new(&account, MemoryKind::Result);
-        let external: Arc<[f64]> = Arc::from([1.0, 2.0]);
-        let first = HistogramBounds::from(external.clone());
-        let second = HistogramBounds::from(external);
-        assert!(first.same_allocation(&second));
-        assert!(first.same_allocation(&first.clone_in(None)));
-        let copied = first.clone_in(Some(&context));
-        assert!(!first.same_allocation(&copied));
-        assert!(copied.same_allocation(&copied.clone_in(Some(&context))));
-        let left = HistogramBounds::from_slice_in(&[], Some(&context));
-        let right = HistogramBounds::from_slice_in(&[], Some(&context));
-        assert_eq!(left.as_ptr(), right.as_ptr());
-        assert!(!left.same_allocation(&right));
-        assert!(left.same_allocation(&left.clone()));
-        let histogram = FloatHistogram {
+    fn empty_bounds_differ_from_absent_bounds() {
+        let empty = FloatHistogram {
             schema: CUSTOM_BUCKETS_SCHEMA,
-            custom_values: Some(left),
+            custom_values: Some(HistogramBounds::from_slice(&[])),
             ..FloatHistogram::default()
         };
-        assert_eq!(histogram.as_ref().custom_values, Some([].as_slice()));
+        assert_eq!(empty.as_ref().custom_values, Some([].as_slice()));
         let absent = FloatHistogram {
             schema: CUSTOM_BUCKETS_SCHEMA,
             ..FloatHistogram::default()
         };
         assert_eq!(absent.as_ref().custom_values, None);
-        let wrapper = size_of::<crate::base::shared::Allocation<AccountedVec<f64>>>() as u64;
-        assert_eq!(account.snapshot().memory[2].current, 3 * wrapper + 16);
-        drop((copied, right, histogram));
-        assert_eq!(account.snapshot().memory[2].current, 0);
     }
 
     #[test]
     fn reduction_keeps_arrays_attached_when_an_invalid_schema_panics() {
         let mut value = FloatHistogram {
             schema: i32::MAX,
-            positive_spans: Some(
-                vec![Span {
-                    offset: 0,
-                    length: 1,
-                }]
-                .into(),
-            ),
-            positive_buckets: Some(vec![3.0].into()),
+            positive_spans: Some(vec![Span {
+                offset: 0,
+                length: 1,
+            }]),
+            positive_buckets: Some(vec![3.0]),
             ..FloatHistogram::default()
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1019,25 +834,17 @@ mod tests {
         let mut source = FloatHistogram {
             schema: CUSTOM_BUCKETS_SCHEMA,
             sum: 12.0,
-            positive_spans: Some(
-                vec![Span {
-                    offset: 0,
-                    length: 2,
-                }]
-                .into(),
-            ),
-            positive_buckets: Some(vec![-0.0, 3.0].into()),
-            custom_values: Some(Arc::<[f64]>::from([1.0, 2.0]).into()),
+            positive_spans: Some(vec![Span {
+                offset: 0,
+                length: 2,
+            }]),
+            positive_buckets: Some(vec![-0.0, 3.0]),
+            custom_values: Some(vec![1.0, 2.0].into()),
             ..FloatHistogram::default()
         };
         let copied = source.copy();
-        assert!(
-            source
-                .custom_values
-                .as_ref()
-                .unwrap()
-                .same_allocation(copied.custom_values.as_ref().unwrap())
-        );
+        let bounds = source.custom_values.as_ref().unwrap();
+        assert!(bounds.same_allocation(copied.custom_values.as_ref().unwrap()));
         source.sum = 4.0;
         source.positive_spans.as_mut().unwrap()[0].offset = 2;
         source.positive_buckets.as_mut().unwrap()[0] = 7.0;

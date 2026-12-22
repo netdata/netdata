@@ -222,7 +222,7 @@ mod tests {
     use super::*;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::{EngineAccounting, MemoryKind},
+        base::accounting::EngineAccounting,
         histogram::FloatHistogram,
         model::value::STALE_NAN_BITS,
         storage::{Interrupted, Series, TimeBounds},
@@ -341,11 +341,8 @@ mod tests {
                     source.counters.closed.load(Ordering::Relaxed)
                 );
                 assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                account.snapshot().assert_memory_released();
                 drop(result);
                 assert_eq!(account.current_samples(), 0);
-                drop(account);
-                engine.snapshot().assert_memory_released();
             }
         }
     }
@@ -395,11 +392,8 @@ mod tests {
                     source.counters.opened.load(Ordering::Relaxed),
                     source.counters.closed.load(Ordering::Relaxed)
                 );
-                account.snapshot().assert_memory_released();
                 drop(result);
                 assert_eq!(account.current_samples(), 0);
-                drop(account);
-                engine.snapshot().assert_memory_released();
             }
         }
     }
@@ -441,31 +435,24 @@ mod tests {
                         evaluate_passes(&source, window(count), &Control::default(), &account)
                             .unwrap();
                     assert_eq!(result.value.unwrap().to_bits(), expected);
-                    let snapshot = account.snapshot();
                     // The kernel's own workspace does not grow with the history.
-                    let peak = snapshot.memory[MemoryKind::Workspace as usize].peak;
-                    if let Some(previous) = previous {
-                        assert_eq!(peak, previous);
-                    }
-                    previous = Some(peak);
+                    let peak = account.snapshot().statistics.samples.peak_samples;
+                    assert_eq!(*previous.get_or_insert(peak), peak);
                     assert_eq!(passes, scans);
                     assert_eq!(
                         source.counters.opened.load(Ordering::Relaxed),
                         source.counters.closed.load(Ordering::Relaxed)
                     );
                     assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                    snapshot.assert_memory_released();
                     drop(result);
                     assert_eq!(account.current_samples(), 0);
-                    drop(account);
-                    engine.snapshot().assert_memory_released();
                 }
             }
         }
     }
 
     #[test]
-    fn errors_and_cancellation_release_every_median_replay_phase() {
+    fn errors_and_cancellation_end_every_median_replay_phase() {
         for page in [1, 17, 1024] {
             // The ladder has one nonzero key at every nibble. A zero majority
             // forces all 16 center digits and all 16 deviation digits.
@@ -508,10 +495,6 @@ mod tests {
                         source.source.counters.opened.load(Ordering::Relaxed),
                         source.source.counters.closed.load(Ordering::Relaxed)
                     );
-                    drop(error);
-                    account.snapshot().assert_memory_released();
-                    drop(account);
-                    engine.snapshot().assert_memory_released();
                 }
             }
         }
@@ -542,11 +525,8 @@ mod tests {
                     source.counters.closed.load(Ordering::Relaxed)
                 );
                 assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                account.snapshot().assert_memory_released();
                 drop(result);
                 assert_eq!(account.current_samples(), 0);
-                drop(account);
-                engine.snapshot().assert_memory_released();
             }
         }
     }
@@ -576,10 +556,6 @@ mod tests {
                 source.counters.closed.load(Ordering::Relaxed)
             );
             assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-            drop(error);
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 }

@@ -1,6 +1,6 @@
 ---
 name: tests-promql-conformance
-description: "Required when changing the PromQL frontend, evaluator, C ABI, accounting or compatibility claims. Use before selecting qualification or declaring same-input compatibility, and when running, extending or refreshing the PromQL conformance harness (test groups, case lists, known differences, stored references)."
+description: "Required when changing the PromQL frontend, evaluator, C ABI, query statistics or compatibility claims. Use before selecting qualification or declaring same-input compatibility, and when running, extending or refreshing the PromQL conformance harness (test groups, case lists, known differences, stored references)."
 ---
 # PromQL conformance workflow
 
@@ -26,7 +26,7 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
 | `src/crates/promql-engine/tests/promql-conformance/CONTROL_POLLING.md` | control checks and the deadline clock budget, site by site |
 | `src/crates/promql-engine/tests/promql-conformance/known_differences.json` | recorded differences from Prometheus and their classes |
 | `src/crates/promql-engine/include/netdata-promql.h` | the C ABI (`NETDATA_PROMQL_ABI_VERSION`) |
-| `src/crates/promql-engine/src/storage/mod.rs`, `src/crates/promql-engine/src/c_abi/` | provider, ownership, control and accounting contracts |
+| `src/crates/promql-engine/src/storage/mod.rs`, `src/crates/promql-engine/src/c_abi/` | provider, ownership and control contracts |
 
 ## Task router
 
@@ -51,7 +51,7 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
   feature) does not qualify `server-default`.
 - Raw history MUST stay paged on both axes (metrics and time). Exact `quantile_over_time` and `mad_over_time` rank
   the current window in replay passes; only when ranks cannot select the value do they sort its float bits in
-  accounted active-window RAM.
+  active-window RAM.
 - The C ABI's version is `NETDATA_PROMQL_ABI_VERSION`; the header says when it changes. It owns explicit handles,
   borrows callback buffers and commits provisional output only after successful evaluation.
 - Ordinary C-boundary panics MUST unwind. `src/crates/promql-engine/src/lib.rs` rejects an abort build; the harness
@@ -76,7 +76,7 @@ Enforced by the harness (a run fails):
 
 Rules with no code owner:
 
-- Conformance: any change to the frontend, evaluator, C interface or accounting MUST pass the complete conformance
+- Conformance: any change to the frontend, evaluator, C interface or query statistics MUST pass the complete conformance
   run, `python3 -m pytest tests/promql-conformance --promql-require all` from the crate directory, before you claim it
   works. The controls of every engine path are tests of that run. You MUST NOT weaken a check, a count or a recorded
   difference to make the run pass.
@@ -105,12 +105,12 @@ Rules with no code owner:
 - Change a qualification claim (a status in `contract.json`, a statement in the guide or `DESIGN.md`) only with new
   evidence from a run.
 - You MUST NOT replace bounded replay with a complete metric/time array or hidden RAM spill. The approved U2
-  exception is an accounted active-window vector, only for raw-bit-ambiguous quantile and MAD.
+  exception is an active-window vector, only for raw-bit-ambiguous quantile and MAD.
 - You MUST NOT apply native-host math where it changes the selected portable arithmetic contract.
 - Fixed executable growth: no fixed byte threshold vetoes a useful change. Report compiled code, data and BSS separately
   from runtime allocations and RSS: the sizes before and after, the absolute and relative change, the target and
   profile, the cumulative growth against a named baseline, and the measured benefit. Discuss a material trade-off with
-  the user. This policy does not relax correctness, paging, accounting or query-memory requirements.
+  the user. This policy does not relax correctness, paging or query-memory requirements.
 - A C consumer linked outside the harness MUST link an archive built with `--lib` from the source it claims; a `--bin`
   build can leave the top-level static archive stale.
 
@@ -130,7 +130,7 @@ Rules with no code owner:
    - Labels: raw bytes, full-hash aliases and first-emitted identities stay as they are. An input label with an empty
      value is dropped at the provider boundary, and only there.
    - Inputs: native histograms, mixed float/histogram timelines and stale samples take part in every path.
-   - Accounting: statistics describe actual paged ownership; counts are not RAM bytes.
+   - Statistics: they describe actual paged ownership, in sample units.
 4. Run `cargo test --locked --features fixtures` from the crate directory for owned core behavior.
 5. Use the conformance tests that cover the area while you work (case lists are named after their modules), then the
    complete run of the Conformance rule. All page sizes (1, 17, 1024) run by default; keep them.
@@ -151,7 +151,6 @@ Rules with no code owner:
 | Basic statistics | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#query-statistics` |
 | Observation and layout roster (statistics, histogram visitors) | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#the-c-interface` |
 | Callback index sorting, its checks | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#backed-matrix-ordering` |
-| Shared allocation hints | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#accounting-without-caps` |
 | Common-prefix rank jumps | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#raw-samples-are-paged-across-metrics-and-time` |
 | Copied grouping keys | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#grouping-labels` |
 | Float predecessor owner reuse | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#query-statistics` |

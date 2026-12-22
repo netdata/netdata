@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned Prometheus map normalization: NFKD followed by Go Unicode ToLower.
+use super::Work;
 use super::normalization_data::{self, Entry};
-use super::{Buffer, Work};
 use crate::frontend::quote::decode_rune;
 use crate::frontend::regex::unicode;
 use crate::storage::Interrupted;
@@ -19,7 +19,7 @@ fn lower_rune(rune: u32) -> u32 {
         .map_or(rune, |index| unicode::LOWER[index].1)
 }
 
-fn append(output: &mut Buffer<u8>, rune: u32) {
+fn append(output: &mut Vec<u8>, rune: u32) {
     let mut buffer = [0; 4];
     output.extend_from_slice(
         char::from_u32(rune)
@@ -29,10 +29,9 @@ fn append(output: &mut Buffer<u8>, rune: u32) {
     );
 }
 
-pub fn lower(input: &[u8], work: Work<'_>) -> Result<Buffer<u8>, Interrupted> {
+pub fn lower(input: &[u8], work: Work<'_>) -> Result<Vec<u8>, Interrupted> {
     work.step(0)?;
-    let context = work.context;
-    let mut output = Buffer::with_capacity_in(input.len(), context);
+    let mut output = Vec::with_capacity(input.len());
     let mut position = 0;
     while position < input.len() {
         work.step(1)?;
@@ -44,8 +43,8 @@ pub fn lower(input: &[u8], work: Work<'_>) -> Result<Buffer<u8>, Interrupted> {
 }
 
 fn flush(
-    segment: &mut Buffer<(u32, u8)>,
-    output: &mut Buffer<u8>,
+    segment: &mut Vec<(u32, u8)>,
+    output: &mut Vec<u8>,
     work: Work<'_>,
 ) -> Result<(), Interrupted> {
     for (rune, _) in segment.drain(..) {
@@ -57,8 +56,8 @@ fn flush(
 
 fn insert(
     rune: u32,
-    segment: &mut Buffer<(u32, u8)>,
-    output: &mut Buffer<u8>,
+    segment: &mut Vec<(u32, u8)>,
+    output: &mut Vec<u8>,
     work: Work<'_>,
 ) -> Result<(), Interrupted> {
     work.step(1)?;
@@ -84,9 +83,8 @@ fn insert(
     Ok(())
 }
 
-pub fn normalized_lower(input: &[u8], work: Work<'_>) -> Result<Buffer<u8>, Interrupted> {
+pub fn normalized_lower(input: &[u8], work: Work<'_>) -> Result<Vec<u8>, Interrupted> {
     work.step(0)?;
-    let context = work.context;
     let mut ascii = true;
     for chunk in input.chunks(1024) {
         work.step(chunk.len())?;
@@ -98,8 +96,8 @@ pub fn normalized_lower(input: &[u8], work: Work<'_>) -> Result<Buffer<u8>, Inte
     if ascii {
         return work.collect(input.iter().map(u8::to_ascii_lowercase));
     }
-    let mut output = Buffer::with_capacity_in(input.len(), context);
-    let mut segment = Buffer::new_in(context);
+    let mut output = Vec::with_capacity(input.len());
+    let mut segment = Vec::new();
     let mut nonstarters = 0u8;
     let mut position = 0;
     while position < input.len() {

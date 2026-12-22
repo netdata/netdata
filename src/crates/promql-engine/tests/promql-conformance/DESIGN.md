@@ -72,7 +72,7 @@ of the repository.
        `subquery_matrix`.
 5. **Read.** Each use of a series has its own reader (`eval/series/`; see
    [The series reader](#the-series-reader)). A stored series reads one point at a time from a provider cursor
-   (`eval/series/cursor/`); a computed series keeps its completed values in an accounted ring
+   (`eval/series/cursor/`); a computed series keeps its completed values in a ring
    (`eval/series/memory.rs`). Instant selection (`eval/instant_select.rs`) resumes from the point it held at the
    previous tick (`ResumePoint`).
 6. **Publish.** Annotations are written, the observations are taken, then the sink commits. Any failure aborts the
@@ -149,7 +149,7 @@ of the repository.
     accepted (`recover`, `recovering`). Not only the first error is equal, but the complete list with its positions.
     Pinned by `parse_error` and `a_syntax_error_recovers_as_the_generated_parser_of_go_does`.
   - Pinned by: `upstream_lexer`, `upstream_parser`, `parser_cases`, `literals`, `float_literals`;
-    `deep_parse_counts_retained_slots_and_releases_transient_frames`.
+    `deep_parse_counts_its_work`.
 - **Regex.** The crate owns Go-compatible syntax, byte and Unicode handling, captures, replacement expansion and the
   selector optimizations (`frontend/regex/`, `frontend/selector/`). It executes them with the `regex-automata`
   PikeVM and encodes ranges with `regex-syntax`; `Cargo.toml` requires compatible versions and `src/crates/Cargo.lock`
@@ -289,9 +289,9 @@ of the repository.
   NaN. Pinned Go's `Copy` clears the field, and a bare subquery, which shares the histogram, does not
   (`TickVector::copy_checked`, `operators/graph/mod.rs`). Pinned by
   `the_matrix_of_a_subquery_keeps_every_histogram_field`.
-- **Compact floats.** An owned histogram keeps its payload in an accounted box (`OwnedHistogram`,
+- **Compact floats.** An owned histogram keeps its payload in a box (`OwnedHistogram`,
   `model/result.rs`), so a float value stays small. Pinned by
-  `float_output_slots_remain_compact_without_native_allocations` (`OwnedValue` is at most 16 bytes).
+  `float_output_slots_remain_compact` (`OwnedValue` is at most 16 bytes).
 - **Reason.** Normalizing values loses what a query can observe; inline histogram fields would enlarge every float.
 
 ## Storage and the provider
@@ -302,10 +302,11 @@ of the repository.
   It reads stored samples one point at a time through provider cursors, folds what a window needs and replays the
   live interval when an exact answer needs the samples again.
   - Pinned along time by `numerical_range_history_length_does_not_grow_retained_raw_memory` and
-    `native_range_history_length_does_not_grow_retained_raw_memory` (the same peaks for a short and a long history).
+    `native_range_history_length_does_not_grow_retained_raw_memory` (the same peak sample count for a short and a long
+    history).
   - Pinned along series by `a_raw_sum_retains_one_groups_buckets_when_all_members_carry` (a sum of 64 histograms holds
-    the buckets of its one group) and `direct_subquery_keeps_one_raw_page_as_series_cardinality_grows` (one page for
-    each series).
+    the buckets of its one group) and `direct_subquery_keeps_one_raw_page_as_series_cardinality_grows` (one open
+    cursor for each series).
 - **Reason.** A dbengine dataset can exceed RAM along time and along series.
 - **Consequence.** Replay trades provider work for memory. Descriptors, groups, histogram payloads, diagnostics and
   owned output still grow with the data: paging does not bound total query memory (`contract.json`,
@@ -313,8 +314,8 @@ of the repository.
 - **Exact temporal quantiles.** `quantile_over_time` and `mad_over_time` select ranks by replaying the window: each
   pass resolves one 4-bit digit of the 64-bit order key, at most 16 passes, and a pass that proves a common leading
   prefix jumps past it (`functions/range/quantile_rank.rs`). Only when the ranks cannot select the value and the
-  window has more than 12 members does the kernel copy that window's float bits into one accounted `Workspace`
-  vector and sort them with the pinned Go sort program (`functions/temporal_quantile/mod.rs`, `Pass::Backing`;
+  window has more than 12 members does the kernel copy that window's float bits into one vector and sort
+  them with the pinned Go sort program (`functions/temporal_quantile/mod.rs`, `Pass::Backing`;
   `temporary_float_bits.rs`, `quantile_ram`). That copy holds one window, never the history; the engine writes no
   files; the provider supplies no storage for it.
   - Pinned by: `common_prefix_boundaries_keep_selected_keys_and_final_nibble`,
@@ -336,7 +337,7 @@ of the repository.
   `raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms` (`operators/tests/selector_groups.rs`: a failed
   `window` ends the query with the provider's message and aborts the output) and
   `a_failed_replay_closes_only_its_reader_and_reports_the_error` (`eval/series/tests.rs`).
-- **Computed series** keep their completed values in a fixed-capacity accounted ring that releases from its lower
+- **Computed series** keep their completed values in a fixed-capacity ring that releases from its lower
   bound (`eval/series/memory.rs`).
 - **Pinned by** `eval/series/tests.rs`: `pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read`,
   `vector_next_and_window_preserve_one_point_streaming_and_permanent_release`,
@@ -352,7 +353,7 @@ of the repository.
   for evaluation and for metadata discovery, as Prometheus's storage does on append (`tsdb/head_append.go`,
   `getOrCreate`). It first validates the labels as they were delivered, so an empty value hides no unsorted,
   repeated, empty or too long name. A provider MUST NOT deliver two series that differ only in such labels.
-  - **Code.** `ObservedSeries::accept_labels` (`storage/observed.rs`): the first read of every series' labels.
+  - **Code.** `BoundedSeries::accept_labels` (`storage/bounded.rs`): the first read of every series' labels.
     `OwnedLabels::set` (`model/result.rs`) deletes a label that a function sets to "". So no label set inside a query
     has an empty value, and the other code does not look for one. A debug assertion checks each copy of a label.
   - **Pinned by** `a_label_with_an_empty_value_is_no_label`,
@@ -365,54 +366,35 @@ of the repository.
   selector's range; where they share no time, no cursor opens.
   - A series whose provider reports a record width (`series_selector_span`) keeps the wider start: a record that ends
     before the range can still be the selected one.
-  - **Code.** `selection_sites` (`plan/bounds.rs`) computes the ranges; `ObservedSeries::vector_cursor`
-    (`storage/observed.rs`) is the only place that opens a provider's cursor, and holds the rule.
+  - **Code.** `selection_sites` (`plan/bounds.rs`) computes the ranges; `BoundedSeries::vector_cursor`
+    (`storage/bounded.rs`) is the only place that opens a provider's cursor, and holds the rule.
   - **Pinned by** `eval/execution/selector_range_tests.rs`, `a_foreign_cursor_opens_with_the_range_of_its_selector`
     (the C interface), `a_cursor_with_wider_bounds_serves_only_the_range_of_its_selector`,
     `a_record_wider_than_the_lookback_is_served_before_the_range`,
     `a_sample_before_the_window_gives_no_reset_warning_when_another_selector_reaches_it` and the case lists, whose
     oracle serves the same ranges (`oracle/wire/source.go`, `Querier`).
 - For the Agent's provider these decisions are in [its integration design](../../../../web/api/promql/DESIGN.md):
-  exact and underscore names, the `netdata_*` labels, counter pages, paged dbengine reads and their accounting.
+  exact and underscore names, the `netdata_*` labels, counter pages and paged dbengine reads.
 
-## Runtime, ownership and accounting
+## Runtime and ownership
 
-### Accounting without caps
+### Observations without caps
 
-- **What is accounted.** Each query accounts memory by kind and counts provider calls, fetched samples, work units,
-  output samples and elapsed time (`QueryObservations`, `base/accounting.rs`); the engine counts active, peak and
-  completed executions (`EngineObservations`).
-- **Exact without a lock.** The memory figures and the held samples are atomics (`MemoryLedger`,
-  `QueryAccounting::resize_samples`). Every change updates the figures of the query and of its engine before it
-  returns, so each peak is exact, also the engine's peak over concurrent queries. A transfer between owners is one
-  change of its kind. A snapshot that another thread's changes overlap can combine figures of different moments; after
-  the last change all figures fit together. Pinned by
-  `concurrent_memory_changes_keep_the_figures_exact_and_transfers_whole` and
-  `the_engine_peak_is_the_largest_sum_over_its_queries`.
-- **Memory kinds.** `Compiled`, `Workspace`, `Result`, `ProviderHeld`, `BorrowedView`, `RegexEstimate`,
-  `SharedCacheReference` and `Accounting` (`MemoryKind`). `MEMORY_KINDS` equals the header's
-  `NETDATA_PROMQL_MEMORY_KINDS`; the C programs' layout probe compares them (`abi_layout` in `lib.rs`). Pinned by
-  `test_layout` (`test_c_programs.py`).
+- **What is observed.** Each query counts provider calls, fetched samples, work units and output samples, keeps the
+  sample counts and phase timings of [Query statistics](#query-statistics), and measures its elapsed time
+  (`QueryObservations`, `base/accounting.rs`). The engine counts active, peak and completed executions and adds up
+  their elapsed time (`EngineObservations`). There are no byte figures.
+- **Owned sample units.** `QueryAccounting::resize_samples` updates the units that the query owns now and raises their
+  peak before it returns, so no peak is missed. Moving units between owners changes neither figure. Pinned by
+  `transfers_preserve_peaks_and_unwind_releases_owned_values`.
+- **Plain collections.** Buffers are ordinary `Vec` and `Box` values and shared state has `Arc` owners. Paging bounds
+  the raw samples a query holds ([Raw samples are paged](#raw-samples-are-paged-across-metrics-and-time)); the other
+  buffers grow with the data.
 - **No caps.** The engine enforces no limit on memory, samples, work, regex size, cardinality, output, concurrency or
   time. Cancellation and the caller's deadline are the only controls (`contract.json`, `approved_core_runtime`). Not
   pinned by a test.
-  - Reason: one fixed profile is too much for a small device and too little for a large Parent; the user chose
-    accounting only. An allocator out-of-memory can still end the process.
-- **Regex estimates.** The regex backend does not report all its allocations, so its memory is estimated
-  (`RegexEstimate`, `frontend/regex/nfa.rs`). A total that includes an estimate is not an exact allocator total.
-  Pinned by `nfa_construction_owns_new_buffers_independently_of_borrowed_program` (the estimate is the size that the
-  backend's NFA reports).
-- **Shared owner.** Shared engine state uses one strong-only owner (`Strong`, `base/shared.rs`): one charge for the
-  allocation across all aliases, released at the last drop; there is no weak reference. Pinned by
-  `aliases_charge_one_layout_until_the_last_owner_outlives_the_query_handle`.
-- **Foreign memory.** C callbacks charge their allocations through query allocation handles
-  (`netdata_promql_allocation_acquire` and its siblings). A `BorrowedView` handle measures exposure to a shared cache
-  without counting it as owned. Pinned by `c_abi/tests/allocations.rs`, for example
-  `foreign_shared_exposure_is_separate_from_owned_storage`.
-- **Capacity hints.** `AccountedVec::push_with_capacity_hint` grows geometrically (twice, at least 4) but stops at the
-  hint, never below the required length. The ranking heap passes its `k` (`functions/aggregate/topk.rs`); label sets
-  and C output label descriptors pass their known size. Pinned by
-  `capacity_hints_preserve_required_growth_and_accounted_overlap`.
+  - Reason: one fixed profile is too much for a small device and too little for a large Parent; the user chose to
+    set no limits. An allocator out-of-memory can still end the process.
 
 ### Control
 
@@ -425,9 +407,8 @@ of the repository.
   (`eval/execution/mod.rs`) at the same time, each execution with its own context, and a control MAY be cancelled
   from another thread while they run. `Engine`, `CompiledQuery` and `CoreControl` are `Send + Sync`. The release of a
   handle MUST NOT race any use of it (the header). Not pinned by a test.
-- **Control ownership.** A control that `netdata_promql_control_create` makes stays charged to the accounting of the
-  engine that created it, also while a query of another engine uses it and after that engine is released; its
-  release frees the charge (`Strong::new_for_engine` in `c_abi/mod.rs`).
+- **Control ownership.** A control that `netdata_promql_control_create` makes lives until its own release
+  (`c_abi/mod.rs`): a query of another engine MAY use it, also after the engine that created it is released.
 - Pinned by `concurrent_c_queries_share_a_plan_and_keep_the_cancellation_creator_owner` (`c_abi/tests/ownership.rs`),
   which runs one compiled query on several threads with one control of a second engine and cancels it during the run.
 - A provider or output failure that has returned keeps precedence over a later cancellation (header, output
@@ -480,7 +461,7 @@ of the repository.
   - A caller MUST check `netdata_promql_abi_version()` first. Not pinned by a test.
 - **Handles and lifetimes.** The header owns the contracts of each handle, callback and borrowed view, including
   metadata discovery (`netdata_promql_discover`: label-only rows, no sample cursor). Discovery is pinned by
-  `metadata_discovery_streams_selector_union_without_cursor_calls_and_retains_body_credit` and the other tests of
+  `metadata_discovery_streams_selector_union_without_cursor_calls` and the other tests of
   `c_abi/tests/discovery.rs`.
 
 ## Annotations
@@ -558,13 +539,13 @@ of the repository.
   equal the reported ones).
 - **Weights.** `weight` gives the `peak_samples` units of the table. Pinned by
   `weights_use_admitted_slice_lengths_and_conversion_fields`.
-- **Float predecessors.** A float that replaces a float of the same query takes over the predecessor's sample lease
-  instead of a new one, and the copy completes before the lease moves (`functions/range/reduce.rs`). Pinned by
+- **Float predecessors.** A float that replaces a float of the same query takes over the predecessor's sample units
+  instead of adding new ones, and the copy completes before the units move (`functions/range/reduce.rs`). Pinned by
   `previous_float_owners_follow_query_state_and_keep_output` and
   `failed_float_predecessor_construction_does_not_raise_sample_peak`.
 - **Failed queries** keep the participation they reached. Pinned by the `failed_statistics_*` and
   `cancelled_statistics_*` tests in `eval/execution/tests/statistics.rs`.
-- These are sample units, not RAM bytes, and no limit uses them.
+- These are sample units, and no limit uses them.
 
 ## Backed matrix ordering
 

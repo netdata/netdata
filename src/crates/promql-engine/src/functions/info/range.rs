@@ -2,7 +2,6 @@
 //! One forward lookup per candidate. Final base membership determines the narrow selection.
 use super::*;
 use crate::{
-    base::accounting::AccountedBox,
     eval::execution::ExecutionError,
     eval::instant_select::{Plain, ProjectedSeed},
     eval::series::{CursorSource, Row, SeriesReader, open_cursor, visit_once_row},
@@ -19,7 +18,7 @@ struct Tie {
 
 enum Failure {
     Histogram,
-    Source(AccountedBox<ExecutionError>),
+    Source(Box<ExecutionError>),
 }
 
 struct Candidate<C: VectorCursor> {
@@ -32,23 +31,16 @@ struct Candidate<C: VectorCursor> {
     /// How many of `units` come from steps whose reads no outer window holds. Fits in the padding.
     unused: u32,
     failure: Option<Failure>,
-    tie: Option<AccountedBox<Tie>>,
+    tie: Option<Box<Tie>>,
 }
 
 impl<C: VectorCursor> Candidate<C> {
-    fn source_failure(
-        &mut self,
-        error: ExecutionError,
-        account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
+    fn source_failure(&mut self, error: ExecutionError) -> Result<(), ExecutionError> {
         match error {
             ExecutionError::Evaluation(EvaluationError::Storage(
                 StorageError::Provider(_) | StorageError::Invalid(_) | StorageError::Runtime { .. },
             )) => {
-                self.failure = Some(Failure::Source(AccountedBox::new(
-                    error,
-                    &AllocationContext::new(account, MemoryKind::Workspace),
-                )));
+                self.failure = Some(Failure::Source(Box::new(error)));
                 Ok(())
             }
             error => Err(error),
@@ -63,15 +55,15 @@ impl<C: VectorCursor> Candidate<C> {
 
 pub(crate) struct Range<C: VectorCursor> {
     plan: Plan,
-    name_matchers: AccountedVec<Option<Matcher>>,
-    members: AccountedVec<Candidate<C>>,
-    bases: AccountedVec<(usize, usize)>,
+    name_matchers: Vec<Option<Matcher>>,
+    members: Vec<Candidate<C>>,
+    bases: Vec<(usize, usize)>,
     scope: EvaluationOptions,
     data_bounds: TimeBounds,
     previous_lookup: Option<i64>,
     join_error: Option<(i64, EvaluationError)>,
     pub(crate) notes: AnnotationBuilder,
-    selection_error: Option<AccountedBox<EvaluationError>>,
+    selection_error: Option<Box<EvaluationError>>,
 }
 
 pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
@@ -82,15 +74,10 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
     control: &Control,
     account: &'r QueryAccounting,
 ) -> Result<Range<<SelectedSeries<'q, Q> as Series>::Vector<'r>>, ExecutionError> {
-    let (mut plan, name_matchers) = Plan::setup(
-        AccountedVec::new(account, MemoryKind::Workspace),
-        call,
-        control,
-        account,
-    )?;
-    let mut matchers = AccountedVec::new(account, MemoryKind::Workspace);
+    let (mut plan, name_matchers) = Plan::setup(Vec::new(), call, control, account)?;
+    let mut matchers = Vec::new();
     plan.append_matchers(&name_matchers, &mut matchers, control, account)?;
-    let request = selection_request(plan.reference, scope, &matchers, account);
+    let request = selection_request(plan.reference, scope, &matchers);
     let (roster, notes, selection_error) = match catalog
         .range_info(call.0, request, control, account)
     {
@@ -99,31 +86,23 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
             error @ EvaluationError::Storage(
                 StorageError::Provider(_) | StorageError::Invalid(_) | StorageError::Runtime { .. },
             ),
-        ) => (
-            &[][..],
-            AnnotationBuilder::new(account),
-            Some(AccountedBox::new(
-                error,
-                &AllocationContext::new(account, MemoryKind::Workspace),
-            )),
-        ),
+        ) => (&[][..], AnnotationBuilder::new(), Some(Box::new(error))),
         Err(error) => return Err(error.into()),
     };
-    let mut members = AccountedVec::new(account, MemoryKind::Workspace);
-    let mut hashes = AccountedVec::new(account, MemoryKind::Workspace);
+    let mut members = Vec::new();
+    let mut hashes = Vec::new();
     // Go concatenates the three disjoint selections in this order. Within each, the
     // stable-catalog subsequence contract preserves the provider's series order.
     for pattern in 1..=3 {
         for series in roster.iter() {
             control.check()?;
-            let views = series.value.label_views_checked(account, control)?;
+            let views = series.label_views_checked(account, control)?;
             let has = |name: &[u8]| views.iter().any(|label| label.name == name);
             let presence = u8::from(has(IDS[1])) | (u8::from(has(IDS[0])) << 1);
             if pattern != presence {
                 continue;
             }
-            let labels =
-                OwnedLabels::copy_from_checked(&views, account, MemoryKind::Workspace, control)?;
+            let labels = OwnedLabels::copy_from_checked(&views, account, control)?;
             let hash = label_hash::full(&labels, control, account)?;
             hashes.push(hash);
             let i = plan.info.len();
@@ -145,9 +124,9 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
                 tie: None,
             };
             if data_bounds.start_ms <= data_bounds.end_ms {
-                match open_cursor(&series.value, data_bounds, control, account) {
+                match open_cursor(series, data_bounds, control, account) {
                     Ok(reader) => candidate.reader = Some(reader),
-                    Err(error) => candidate.source_failure(error.into(), account)?,
+                    Err(error) => candidate.source_failure(error.into())?,
                 }
             }
             members.push(candidate);
@@ -161,7 +140,7 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
         plan,
         name_matchers,
         members,
-        bases: AccountedVec::new(account, MemoryKind::Workspace),
+        bases: Vec::new(),
         scope,
         data_bounds,
         previous_lookup: None,
@@ -225,7 +204,7 @@ impl<C: VectorCursor> Range<C> {
                 match visit_once_row(reader, window, row, &mut kind, prior) {
                     Ok(seed) => member.seed = Some(seed),
                     Err(error) => {
-                        member.source_failure(error, account)?;
+                        member.source_failure(error)?;
                         continue;
                     }
                 }
@@ -272,7 +251,7 @@ impl<C: VectorCursor> Range<C> {
         if ordinals.len() == 0 {
             return Ok(());
         }
-        let mut step = Step::new(&self.plan, account);
+        let mut step = Step::new(&self.plan);
         for (i, member) in self.members.iter_mut().enumerate() {
             control.check()?;
             account.work(1);
@@ -280,14 +259,11 @@ impl<C: VectorCursor> Range<C> {
                 && let Some((existing, timestamp)) = step.choose(i, timestamp)
                 && member.tie.is_none()
             {
-                member.tie = Some(AccountedBox::new(
-                    Tie {
-                        tick: time,
-                        existing,
-                        timestamp,
-                    },
-                    &AllocationContext::new(account, MemoryKind::Workspace),
-                ));
+                member.tie = Some(Box::new(Tie {
+                    tick: time,
+                    existing,
+                    timestamp,
+                }));
             }
         }
         for ordinal in ordinals {
@@ -348,7 +324,7 @@ impl<C: VectorCursor> Range<C> {
             }
         }
         if any_reached && let Some(error) = self.selection_error.take() {
-            return Err(error.into_inner().into());
+            return Err((*error).into());
         }
         for (i, member) in self.members.iter_mut().enumerate() {
             control.check()?;
@@ -356,7 +332,7 @@ impl<C: VectorCursor> Range<C> {
                 && let Err(error) = reader.close(row)
                 && member.failure.is_none()
             {
-                member.source_failure(error, account)?;
+                member.source_failure(error)?;
             }
             if !member.eligible {
                 continue;
@@ -369,7 +345,7 @@ impl<C: VectorCursor> Range<C> {
                         info_type_error(&self.plan.info[i].labels, control, account)?.into(),
                     );
                 }
-                Some(Failure::Source(error)) => return Err(error.into_inner()),
+                Some(Failure::Source(error)) => return Err(*error),
                 None => {}
             }
             if let Some(tie) = member.tie.as_deref()
@@ -393,13 +369,5 @@ impl<C: VectorCursor> Range<C> {
             return Err(error.into());
         }
         Ok(any_reached)
-    }
-
-    pub(crate) fn sync_resources(&mut self) {
-        for member in &mut self.members {
-            if let Some(reader) = &mut member.reader {
-                reader.sync_resources();
-            }
-        }
     }
 }

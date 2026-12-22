@@ -107,7 +107,7 @@ reads a large share of query time; the budget removes most of them with the same
   63 checks.
 - **Not changed.** The C exports `netdata_promql_control_state` and `netdata_promql_callback_control_state` read the
   clock at every call. The Agent's code in `src/web/api/promql/` calls them through `promql_read_status` and
-  `promql_read_poll` (`memory.h:128-143`), not at each per-point `cursor_next`: a point of the page bound to a
+  `promql_read_poll` (`read-frame.h`), not at each per-point `cursor_next`: a point of the page bound to a
   cursor is read with no read operation and no poll (`provider.c:804-862`, `rrdeng_reader_point` at 821). These are
   all its call sites, by caller:
   - Provider callbacks, during a query:
@@ -116,7 +116,7 @@ reads a large share of query time; the budget removes most of them with the same
       (`196`);
     - in the page reads of a cursor: `project_next` and `cursor_release_to` give dbengine the read operation of
       `cursor_operation` (`provider.c:536-542`, `555`, `1001`), whose `poll` is `promql_read_poll`
-      (`memory.h:148-152`). dbengine polls it when it opens, positions or advances a reader window and when it
+      (`read-frame.h`). dbengine polls it when it opens, positions or advances a reader window and when it
       loads a page (`rrdeng_read_operation_poll` in `src/database/engine/demand.c`), not for each point;
     - before each page acquisition while selection-next freezes the pages of a metric (`metadata.c:481`);
     - in the metadata loops of selection-next (`promql_metadata_next`): at each pass over hosts and metrics
@@ -141,7 +141,7 @@ reads a large share of query time; the budget removes most of them with the same
       (452);
     - `operations.c:44` (timeout) and `56-58` (activation) call `netdata_promql_control_state` directly.
 
-  Checks without a deadline read only the flag. No work, sample or memory figure changes.
+  Checks without a deadline read only the flag. No work or sample figure changes.
 - **Tests.** `clock_budget_reads_once_per_budget_and_cancellation_at_every_check` and
   `clock_budget_notices_expiry_within_the_budget_and_then_at_every_check` pin the budget;
   `deadline_expiring_before_a_cursor_open_is_noticed_at_the_open` and

@@ -2,7 +2,7 @@
 //! Fixtures-only observations of generated and opaque annotation owners.
 use super::{AnnotationBuilder, AnnotationKind, Monotonicity, Severity};
 use crate::{
-    base::accounting::{EngineAccounting, MemoryKind},
+    base::accounting::EngineAccounting,
     frontend::Span,
     storage::{Control, ProviderDiagnosticRef},
 };
@@ -49,15 +49,15 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, String> {
     let engine = EngineAccounting::default();
     let account = engine.query();
     let control = Control::default();
-    let mut parent = AnnotationBuilder::new(&account);
-    let mut child = AnnotationBuilder::new(&account);
+    let mut parent = AnnotationBuilder::new();
+    let mut child = AnnotationBuilder::new();
     for event in events {
         let operation = event.get("op").and_then(Value::as_str);
         if operation == Some("merge") {
             parent
                 .merge(child, &query, None, &account)
                 .map_err(|e| format!("{e:?}"))?;
-            child = AnnotationBuilder::new(&account);
+            child = AnnotationBuilder::new();
             continue;
         }
         let builder = match operation {
@@ -153,23 +153,5 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, String> {
         })
         .collect();
     notes.sort_by(|a, b| a["raw"].as_str().cmp(&b["raw"].as_str()));
-    let held = account.snapshot().memory[MemoryKind::Result as usize].current;
-    let retained = result.clone();
-    if account.snapshot().memory[MemoryKind::Result as usize].current != held {
-        return Err("aliased notes changed allocation ownership".into());
-    }
-    drop(result);
-    if account.snapshot().memory[MemoryKind::Result as usize].current != held {
-        return Err("retained notes lost allocation ownership".into());
-    }
-    drop(retained);
-    let released = account.snapshot().memory[MemoryKind::Result as usize];
-    Ok(json!({
-        "id": id, "notes": notes,
-        "accounting": {
-            "result_held": held, "result_peak": released.peak,
-            "result_current_after_drop": released.current,
-            "result_acquired": released.acquired, "result_released": released.released,
-        },
-    }))
+    Ok(json!({"id": id, "notes": notes}))
 }

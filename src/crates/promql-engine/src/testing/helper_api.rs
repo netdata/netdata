@@ -3,10 +3,10 @@
 //! vocabulary the helpers print. Nothing here is part of the product; the Agent build does not compile it.
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use crate::{
-    base::accounting::{AccountedVec, AllocationContext, EngineAccounting},
-    base::shared::Strong,
+    base::accounting::EngineAccounting,
     eval::execution::{
         CompileError, CompiledQuery, Engine, EngineOptions, ExecutionReport, PreciseQueryRequest,
         QueryRequest,
@@ -151,7 +151,7 @@ pub fn native_histogram_annotation(
 ) -> (Vec<u8>, Vec<u8>) {
     let engine = EngineAccounting::default();
     let account = engine.query();
-    let mut builder = AnnotationBuilder::new(&account);
+    let mut builder = AnnotationBuilder::new();
     // The builder reads the position as `span.start as isize`; a negative start wraps and back.
     let span = Span {
         start: start as usize,
@@ -174,8 +174,8 @@ pub fn native_histogram_annotation(
 
 /// The live in-place reduction of one bucket layout to a coarser exponential schema.
 pub fn reduce_float_in_place(
-    spans: &mut Option<AccountedVec<BucketSpan>>,
-    buckets: &mut Option<AccountedVec<f64>>,
+    spans: &mut Option<Vec<BucketSpan>>,
+    buckets: &mut Option<Vec<f64>>,
     origin: i32,
     target: i32,
 ) -> Result<(), HistogramError> {
@@ -191,19 +191,19 @@ pub fn sort_by<T>(data: &mut [T], compare: impl Fn(&T, &T) -> std::cmp::Ordering
 
 // Histogram kernels: each entry runs the live `_with` kernel with inert work.
 
-/// Live work without control or allocation context.
+/// Work without a control or an account.
 fn inert() -> HistogramWork<'static> {
     HistogramWork::default()
 }
 
 fn compact_pair(
-    buckets: &mut Option<AccountedVec<f64>>,
-    spans: &mut Option<AccountedVec<BucketSpan>>,
-    correction: Option<&mut Option<AccountedVec<f64>>>,
+    buckets: &mut Option<Vec<f64>>,
+    spans: &mut Option<Vec<BucketSpan>>,
+    correction: Option<&mut Option<Vec<f64>>>,
     max_empty: i64,
 ) {
     let result: Result<(), Infallible> =
-        compact_float_pair_with(buckets, spans, correction, max_empty, None, |_| Ok(()));
+        compact_float_pair_with(buckets, spans, correction, max_empty, |_| Ok(()));
     match result {
         Ok(()) => (),
         Err(never) => match never {},
@@ -215,7 +215,7 @@ impl FloatHistogram {
         &mut self,
         other: FloatHistogramRef<'_>,
     ) -> Result<HistogramArithmetic, HistogramError> {
-        self.add_or_sub_with(other, false, None, inert())
+        self.add_or_sub_with(other, false, inert())
             .map_err(HistogramEvaluationError::arithmetic)
     }
 
@@ -223,7 +223,7 @@ impl FloatHistogram {
         &mut self,
         other: FloatHistogramRef<'_>,
     ) -> Result<HistogramArithmetic, HistogramError> {
-        self.add_or_sub_with(other, true, None, inert())
+        self.add_or_sub_with(other, true, inert())
             .map_err(HistogramEvaluationError::arithmetic)
     }
 
@@ -232,7 +232,7 @@ impl FloatHistogram {
         other: FloatHistogramRef<'_>,
         correction: &mut Option<Self>,
     ) -> Result<HistogramArithmetic, HistogramError> {
-        self.kahan_add_with(other, correction, None, inert())
+        self.kahan_add_with(other, correction, inert())
             .map_err(HistogramEvaluationError::arithmetic)
     }
 
@@ -310,17 +310,15 @@ impl FloatHistogram {
 
     /// Copy only the fields that upstream uses for this schema.
     pub fn copy(&self) -> Self {
-        self.copy_with(None, inert()).expect("inert histogram work")
+        self.copy_with(inert()).expect("inert histogram work")
     }
 
     pub fn copy_to(&self, destination: &mut Self) {
         self.as_ref()
-            .copy_fields_to_with(destination, None, inert())
+            .copy_fields_to_with(destination, inert())
             .expect("inert histogram work");
         destination.custom_values = if self.uses_custom_buckets() {
-            self.custom_values
-                .as_ref()
-                .map(|values| values.clone_in(None))
+            self.custom_values.as_ref().cloned()
         } else {
             None
         };
@@ -343,7 +341,7 @@ impl FloatHistogram {
     }
 
     pub fn trim_buckets(&mut self, threshold: f64, upper_trim: bool) -> &mut Self {
-        self.trim_buckets_with(threshold, upper_trim, None, inert())
+        self.trim_buckets_with(threshold, upper_trim, inert())
             .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
     }
 
@@ -394,22 +392,21 @@ impl<'a> FloatHistogramRef<'a> {
     }
 
     pub fn copy_to_schema(self, target: i32) -> FloatHistogram {
-        self.copy_to_schema_with(target, None, inert())
+        self.copy_to_schema_with(target, inert())
             .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
     }
 
     pub fn copy_to(self, destination: &mut FloatHistogram) {
-        self.copy_to_with(destination, None, inert())
+        self.copy_to_with(destination, inert())
             .expect("inert histogram work");
     }
 
     pub fn to_owned(self) -> FloatHistogram {
-        self.to_owned_in(None)
+        self.to_owned_in()
     }
 
-    pub(crate) fn to_owned_in(self, context: Option<&AllocationContext>) -> FloatHistogram {
-        self.to_owned_with(context, inert())
-            .expect("inert histogram work")
+    pub(crate) fn to_owned_in(self) -> FloatHistogram {
+        self.to_owned_with(inert()).expect("inert histogram work")
     }
 
     pub fn equals(self, other: Self) -> bool {
@@ -426,7 +423,7 @@ impl<'a> FloatHistogramRef<'a> {
 #[cfg(feature = "fixtures")]
 impl crate::histogram::IntegerHistogramRef<'_> {
     pub fn to_float_into(self, destination: &mut FloatHistogram) {
-        self.to_float_into_with(destination, None, inert())
+        self.to_float_into_with(destination, inert())
             .expect("inert histogram work");
     }
 }
@@ -511,22 +508,15 @@ impl CompiledQuery {
 
 pub fn parse<C, E>(input: &[u8], options: ParserOptions, mut compile: C) -> ParseOutput
 where
-    C: FnMut(&[u8]) -> Result<Strong<dyn CompiledMatcher>, E>,
-    E: Into<AccountedVec<u8>>,
+    C: FnMut(&[u8]) -> Result<Arc<dyn CompiledMatcher>, E>,
+    E: Into<Vec<u8>>,
 {
     parse_in(input, options, |pattern| Ok(compile(pattern)), None, None).expect("inert parser")
 }
 
 impl Selector {
-    pub fn compile(pattern: &[u8]) -> Result<Strong<dyn CompiledMatcher>, Vec<u8>> {
-        Self::compile_in(pattern, None).map_err(AccountedVec::into_unobserved)
-    }
-
-    pub(crate) fn compile_in(
-        pattern: &[u8],
-        context: Option<&AllocationContext>,
-    ) -> Result<Strong<dyn CompiledMatcher>, AccountedVec<u8>> {
-        Self::compile_checked(pattern, context, None).expect("inert selector compile")
+    pub fn compile(pattern: &[u8]) -> Result<Arc<dyn CompiledMatcher>, Vec<u8>> {
+        Self::compile_checked(pattern, None, None).expect("inert selector compile")
     }
 }
 

@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Shape checks precede raw views; pointer liveness remains the embedding caller's contract.
 use super::types::{self, Bytes};
-use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
-    storage::Control,
-};
+use crate::{base::accounting::QueryAccounting, storage::Control};
 use std::ptr::NonNull;
 
 #[derive(Clone, Copy, Debug)]
@@ -136,69 +133,16 @@ pub(crate) unsafe fn callback<'a>(
     let value = object(value.cast::<Callback<'a>>().cast_mut())?;
     Ok(unsafe { value.as_ref() })
 }
-pub(crate) fn accounting_context(account: &QueryAccounting) -> *const types::AccountingContext {
-    (account as *const QueryAccounting).cast()
-}
-pub(crate) unsafe fn accounting<'a>(
-    value: *const types::AccountingContext,
-) -> Result<&'a QueryAccounting, Invalid> {
-    let value = object(value.cast::<QueryAccounting>().cast_mut())?;
-    Ok(unsafe { value.as_ref() })
-}
 pub(crate) unsafe fn returned_error(
     value: Bytes,
     account: &QueryAccounting,
-) -> Result<AccountedVec<u8>, Invalid> {
+) -> Result<Vec<u8>, Invalid> {
     let value = unsafe { bytes(value) }?;
-    let mut result = AccountedVec::new(account, MemoryKind::Workspace);
+    let mut result = Vec::new();
     // A returned callback error wins over concurrent cancellation, including while its bytes are retained.
     for chunk in value.chunks(1024) {
         account.work(chunk.len() as u64);
         result.extend_from_slice(chunk);
     }
     Ok(result)
-}
-
-#[derive(Clone, Copy)]
-struct Range {
-    start: usize,
-    end: usize,
-}
-pub(crate) struct Footprint {
-    ranges: AccountedVec<Range>,
-}
-impl Footprint {
-    pub(crate) fn new(account: &QueryAccounting) -> Self {
-        Self {
-            ranges: AccountedVec::new(account, MemoryKind::Workspace),
-        }
-    }
-    pub(crate) fn add<T>(&mut self, data: *const T, len: u64) -> Result<(), Invalid> {
-        let (start, end) = region(data, len)?;
-        if end != 0 {
-            self.ranges.push(Range { start, end });
-        }
-        Ok(())
-    }
-    pub(crate) fn add_slice<T>(&mut self, value: Option<&[T]>) -> Result<(), Invalid> {
-        if let Some(value) = value {
-            self.add(value.as_ptr(), value.len() as u64)?;
-        }
-        Ok(())
-    }
-    pub(crate) fn bytes(mut self) -> Result<u64, Invalid> {
-        // Match native page exposure: observe the complete bounded page before cooperative conversion.
-        self.ranges.sort_unstable_by_key(|range| range.start);
-        let mut bytes = 0u64;
-        let mut end = 0;
-        for range in &*self.ranges {
-            if range.end > end {
-                bytes = bytes
-                    .checked_add((range.end - range.start.max(end)) as u64)
-                    .ok_or(Invalid("page exposure overflow"))?;
-                end = range.end;
-            }
-        }
-        Ok(bytes)
-    }
 }

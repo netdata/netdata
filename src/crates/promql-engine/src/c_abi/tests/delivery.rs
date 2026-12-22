@@ -121,7 +121,7 @@ unsafe extern "C" fn commit(
         .set(Some(unsafe { observations.read() }));
     unsafe { delivery.called(3, control, error) }
 }
-unsafe extern "C" fn abort(context: *mut c_void, _: *const types::AccountingContext) {
+unsafe extern "C" fn abort(context: *mut c_void) {
     let delivery = unsafe { delivery(context) };
     delivery.calls[3].set(delivery.calls[3].get() + 1);
     // Returned error bytes expire at this callback, after the engine has retained them.
@@ -185,7 +185,6 @@ fn final_identity_requires_the_complete_optional_output_field() {
         };
         table.prefix.header.struct_size = size as u32;
         let mut sink = unsafe { output::Sink::new(&table.prefix) }.unwrap();
-        sink.bind(&account);
         let supported = size == full_size && callback;
         assert_eq!(sink.supports_final_identity(), supported);
         for status in [
@@ -229,8 +228,6 @@ fn final_identity_requires_the_complete_optional_output_field() {
         drop(sink);
         assert_eq!(delivery.calls[3].get(), aborts + 1);
     }
-    drop(account);
-    engine.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -240,7 +237,6 @@ fn foreign_output_preserves_errors_and_the_successful_commit_boundary() {
             for cancellation in [false, true] {
                 unsafe {
                     let engine = engine();
-                    let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
                     let query = compiled(engine, expression);
                     let mut token = ptr::null_mut();
                     assert_eq!(
@@ -292,10 +288,6 @@ fn foreign_output_preserves_errors_and_the_successful_commit_boundary() {
                         netdata_promql_report_observations(report, &mut observations),
                         types::OK
                     );
-                    assert_eq!(
-                        observations.memory[MemoryKind::BorrowedView as usize].current,
-                        0
-                    );
                     if failure == 0 {
                         assert_eq!(
                             *delivery.values.borrow(),
@@ -311,7 +303,6 @@ fn foreign_output_preserves_errors_and_the_successful_commit_boundary() {
                         );
                         let committed = delivery.commit_observations.get().unwrap();
                         assert_eq!(committed.output_samples, 1);
-                        assert!(committed.memory[MemoryKind::Result as usize].current > 0);
                     } else {
                         let mut error = types::Error::default();
                         assert_eq!(
@@ -320,10 +311,6 @@ fn foreign_output_preserves_errors_and_the_successful_commit_boundary() {
                         );
                         assert_eq!(error.kind, 3);
                         assert_eq!(checked::bytes(error.message).unwrap(), b"sink\0\xfffailure");
-                        assert!(
-                            observations.memory[MemoryKind::Workspace as usize].current
-                                >= error.message.len
-                        );
                     }
                     for (opened, closed) in fixture.opened.iter().zip(&fixture.closed) {
                         assert_eq!(opened.get(), closed.get());
@@ -334,7 +321,6 @@ fn foreign_output_preserves_errors_and_the_successful_commit_boundary() {
                     drop(fixture);
                     drop(delivery);
                     assert_eq!(netdata_promql_report_release(report), types::OK);
-                    account.snapshot().assert_memory_released();
                 }
             }
         }
@@ -349,7 +335,6 @@ fn wide_projected_rows_check_deadlines_by_stride_and_preserve_every_label() {
         .collect();
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let query = compiled(engine, b"avg_over_time(m[1s])");
         let mut fixture = Fixture::new();
         fixture.labels.extend(names.iter().map(|name| types::Label {
@@ -417,7 +402,6 @@ fn wide_projected_rows_check_deadlines_by_stride_and_preserve_every_label() {
         assert_eq!(netdata_promql_control_release(token), types::OK);
         assert_eq!(netdata_promql_query_release(query), types::OK);
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        account.snapshot().assert_memory_released();
     }
 }
 
@@ -426,7 +410,6 @@ fn cancellation_from_provisional_callbacks_aborts_exactly_once() {
     for stage in 1..=2 {
         unsafe {
             let engine = engine();
-            let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
             let query = compiled(engine, b"m");
             let mut token = ptr::null_mut();
             assert_eq!(
@@ -463,7 +446,6 @@ fn cancellation_from_provisional_callbacks_aborts_exactly_once() {
             assert_eq!(netdata_promql_control_release(token), types::OK);
             assert_eq!(netdata_promql_query_release(query), types::OK);
             assert_eq!(netdata_promql_engine_release(engine), types::OK);
-            account.snapshot().assert_memory_released();
         }
     }
 }
@@ -508,12 +490,85 @@ fn valid_foreign_sink_aborts_even_when_later_shape_validation_fails() {
 }
 
 #[test]
+fn a_query_that_fails_before_begin_calls_only_abort() {
+    for case in 0..7 {
+        unsafe {
+            let engine = engine();
+            let query = compiled(engine, if case == 6 { b"m[step()]" } else { b"m" });
+            let mut fixture = Fixture::new();
+            let mut provider = fixture.table();
+            let mut delivery = Delivery::default();
+            let output = delivery.table();
+            let mut request = instant(1000);
+            let mut token = ptr::null_mut();
+            let mut control = ptr::null();
+            let aligned = [0u64; 2];
+            match case {
+                1 => request.kind = u32::MAX,
+                2 => {
+                    control = aligned
+                        .as_ptr()
+                        .cast::<u8>()
+                        .add(1)
+                        .cast::<types::Control>()
+                }
+                3 => provider.header.abi_version = types::ABI_VERSION + 1,
+                4 => {
+                    assert_eq!(
+                        netdata_promql_control_create(engine, ptr::null(), &mut token),
+                        types::OK
+                    );
+                    assert_eq!(netdata_promql_control_cancel(token), types::OK);
+                    control = token;
+                }
+                5 => {
+                    request.kind = types::REQUEST_RANGE;
+                    request.start_ms = 0;
+                    request.end_ms = 1;
+                    request.step_ms = 0;
+                }
+                _ => {}
+            }
+            let mut report = ptr::null_mut();
+            assert_eq!(
+                netdata_promql_execute(
+                    query,
+                    &provider,
+                    if case == 0 { ptr::null() } else { &request },
+                    control,
+                    &output,
+                    &mut report,
+                ),
+                match case {
+                    0..=3 => types::INVALID_ARGUMENT,
+                    4 => types::CANCELLED,
+                    _ => types::EVALUATION_ERROR,
+                },
+                "case {case}"
+            );
+            assert_eq!(
+                delivery.calls.iter().map(Cell::get).collect::<Vec<_>>(),
+                [0, 0, 0, 1],
+                "case {case}"
+            );
+            if !report.is_null() {
+                assert_eq!(netdata_promql_report_release(report), types::OK);
+            }
+            if !token.is_null() {
+                assert_eq!(netdata_promql_control_release(token), types::OK);
+            }
+            assert_eq!(netdata_promql_query_release(query), types::OK);
+            assert_eq!(netdata_promql_engine_release(engine), types::OK);
+        }
+    }
+}
+
+#[test]
 fn provider_errors_preserve_upstream_phase_precedence_and_scratch_lifetimes() {
     for stage in 1..=6 {
         for notes in [false, true] {
             unsafe {
                 let engine = engine();
-                let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
                 // A matrix requires a physical seek; this instant lookup's seek is a no-op.
                 let query = compiled(engine, if stage == 5 { b"m[1s]" } else { b"m" });
                 let mut token = ptr::null_mut();
@@ -597,7 +652,6 @@ fn provider_errors_preserve_upstream_phase_precedence_and_scratch_lifetimes() {
                     );
                 }
                 assert_eq!(netdata_promql_report_release(report), types::OK);
-                account.snapshot().assert_memory_released();
             }
         }
     }
@@ -609,7 +663,6 @@ fn cancellation_at_selection_end_skips_the_terminal_diagnostic_roster() {
     for count in [0, 16_384] {
         unsafe {
             let engine = engine();
-            let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
             let query = compiled(engine, b"m");
             let mut token = ptr::null_mut();
             assert_eq!(
@@ -656,7 +709,6 @@ fn cancellation_at_selection_end_skips_the_terminal_diagnostic_roster() {
             assert_eq!(netdata_promql_query_release(query), types::OK);
             assert_eq!(netdata_promql_control_release(token), types::OK);
             assert_eq!(netdata_promql_engine_release(engine), types::OK);
-            account.snapshot().assert_memory_released();
         }
     }
     assert_eq!(
@@ -670,7 +722,6 @@ fn execution_drops_labels_with_an_empty_value_from_a_foreign_provider() {
     // The C adapter lends its label slice to the row readers, so the drop must also reach that path.
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         for (source, dropped) in [(&b"m"[..], 0), (b"avg_over_time(m[1s])", 1)] {
             let query = compiled(engine, source);
             let mut fixture = Fixture::new();
@@ -699,6 +750,5 @@ fn execution_drops_labels_with_an_empty_value_from_a_foreign_provider() {
             assert_eq!(netdata_promql_query_release(query), types::OK);
         }
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        account.snapshot().assert_memory_released();
     }
 }

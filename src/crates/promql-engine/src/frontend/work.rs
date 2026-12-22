@@ -1,27 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
-    base::accounting::{AccountedVec, AllocationContext, QueryAccounting},
+    base::accounting::QueryAccounting,
     storage::{Control, Interrupted},
 };
 use std::fmt::{self, Write};
 
-/// Borrow the current owner; buffers retain their own leases after this scope ends.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Work<'a> {
-    pub(super) context: Option<&'a AllocationContext>,
     pub(super) account: Option<&'a QueryAccounting>,
     pub(super) control: Option<&'a Control>,
 }
 impl Work<'_> {
     pub(super) fn new<'a>(
-        context: Option<&'a AllocationContext>,
+        account: Option<&'a QueryAccounting>,
         control: Option<&'a Control>,
     ) -> Work<'a> {
-        Work {
-            context,
-            account: context.map(AllocationContext::accounting),
-            control,
-        }
+        Work { account, control }
     }
     pub(super) fn step(self, units: usize) -> Result<(), Interrupted> {
         if let Some(control) = self.control {
@@ -32,20 +26,13 @@ impl Work<'_> {
         }
         Ok(())
     }
-    pub(super) fn buffer<T>(self) -> AccountedVec<T> {
-        AccountedVec::new_in(self.context)
-    }
-    pub(super) fn copy(self, bytes: &[u8]) -> Result<AccountedVec<u8>, Interrupted> {
+    pub(super) fn copy(self, bytes: &[u8]) -> Result<Vec<u8>, Interrupted> {
         self.step(0)?;
-        let mut result = AccountedVec::with_capacity_in(bytes.len(), self.context);
+        let mut result = Vec::with_capacity(bytes.len());
         self.extend(&mut result, bytes)?;
         Ok(result)
     }
-    pub(super) fn extend(
-        self,
-        target: &mut AccountedVec<u8>,
-        bytes: &[u8],
-    ) -> Result<(), Interrupted> {
+    pub(super) fn extend(self, target: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Interrupted> {
         if let (Some(account), Some(control)) = (self.account, self.control) {
             return crate::model::result::append_bytes_checked(target, bytes, account, control);
         }
@@ -98,14 +85,11 @@ impl Work<'_> {
         }
         Ok(true)
     }
-    pub(super) fn format(
-        self,
-        arguments: fmt::Arguments<'_>,
-    ) -> Result<AccountedVec<u8>, Interrupted> {
+    pub(super) fn format(self, arguments: fmt::Arguments<'_>) -> Result<Vec<u8>, Interrupted> {
         self.step(0)?;
         let mut writer = Writer {
             work: self,
-            bytes: self.buffer(),
+            bytes: Vec::new(),
             interrupted: None,
         };
         let result = writer.write_fmt(arguments);
@@ -119,15 +103,15 @@ impl Work<'_> {
     pub(super) fn collect<T>(
         self,
         values: impl IntoIterator<Item = T>,
-    ) -> Result<AccountedVec<T>, Interrupted> {
+    ) -> Result<Vec<T>, Interrupted> {
         self.step(0)?;
-        let mut result = self.buffer();
+        let mut result = Vec::new();
         self.extend_iter(&mut result, values)?;
         Ok(result)
     }
     pub(super) fn extend_iter<T>(
         self,
-        target: &mut AccountedVec<T>,
+        target: &mut Vec<T>,
         values: impl IntoIterator<Item = T>,
     ) -> Result<(), Interrupted> {
         self.step(0)?;
@@ -137,19 +121,15 @@ impl Work<'_> {
         }
         Ok(())
     }
-    pub(super) fn elements<T: Copy>(self, values: &[T]) -> Result<AccountedVec<T>, Interrupted> {
+    pub(super) fn elements<T: Copy>(self, values: &[T]) -> Result<Vec<T>, Interrupted> {
         self.step(0)?;
-        let mut result = AccountedVec::with_capacity_in(values.len(), self.context);
+        let mut result = Vec::with_capacity(values.len());
         self.extend_iter(&mut result, values.iter().copied())?;
         Ok(result)
     }
-    pub(super) fn filled<T: Copy>(
-        self,
-        len: usize,
-        value: T,
-    ) -> Result<AccountedVec<T>, Interrupted> {
+    pub(super) fn filled<T: Copy>(self, len: usize, value: T) -> Result<Vec<T>, Interrupted> {
         self.step(0)?;
-        let mut result = AccountedVec::with_capacity_in(len, self.context);
+        let mut result = Vec::with_capacity(len);
         self.extend_iter(&mut result, std::iter::repeat_n(value, len))?;
         Ok(result)
     }
@@ -195,7 +175,7 @@ impl Work<'_> {
     }
     pub(super) fn discard_prefix<T: Copy>(
         self,
-        values: &mut AccountedVec<T>,
+        values: &mut Vec<T>,
         count: usize,
     ) -> Result<(), Interrupted> {
         self.step(0)?;
@@ -209,9 +189,9 @@ impl Work<'_> {
     }
     pub(super) fn split<T: Copy>(
         self,
-        values: &mut AccountedVec<T>,
+        values: &mut Vec<T>,
         begin: usize,
-    ) -> Result<AccountedVec<T>, Interrupted> {
+    ) -> Result<Vec<T>, Interrupted> {
         let result = self.elements(&values[begin..])?;
         values.truncate(begin);
         Ok(result)
@@ -250,7 +230,7 @@ impl Work<'_> {
 
 struct Writer<'a> {
     work: Work<'a>,
-    bytes: AccountedVec<u8>,
+    bytes: Vec<u8>,
     interrupted: Option<Interrupted>,
 }
 impl Write for Writer<'_> {
@@ -270,7 +250,7 @@ impl Write for Writer<'_> {
 mod tests {
     use super::*;
     use crate::{
-        base::accounting::{EngineAccounting, MemoryKind},
+        base::accounting::EngineAccounting,
         frontend::{float, lexer::Lexer, literal, number, quote},
         testing::test_storage::interrupt_during,
     };
@@ -295,8 +275,7 @@ mod tests {
     fn utf8_validation_matches_byte_and_scalar_boundaries() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let context = AllocationContext::new(&account, MemoryKind::Compiled);
-        let work = Work::new(Some(&context), None);
+        let work = Work::new(Some(&account), None);
         for byte in 0..=255 {
             check_utf8(work, &[byte]);
             for next in 0..=255 {
@@ -322,18 +301,13 @@ mod tests {
                 check_utf8(work, &bytes);
             }
         }
-        account.snapshot().assert_memory_released();
-        drop(context);
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
     fn utf8_validation_charges_only_through_the_first_malformed_byte() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let context = AllocationContext::new(&account, MemoryKind::Compiled);
-        let work = Work::new(Some(&context), None);
+        let work = Work::new(Some(&account), None);
         for malformed in [
             b"\x80".as_slice(),
             b"\xc0\x80",
@@ -352,17 +326,12 @@ mod tests {
                 }
             }
         }
-        account.snapshot().assert_memory_released();
-        drop(context);
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn utf8_validation_preserves_control_precedence_and_release() {
+    fn utf8_validation_preserves_control_precedence() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let context = AllocationContext::new(&account, MemoryKind::Compiled);
         for cancelled in [false, true] {
             let control = Control {
                 deadline: Some(std::time::Instant::now()),
@@ -371,7 +340,7 @@ mod tests {
             if cancelled {
                 control.cancellation.cancel();
             }
-            let work = Work::new(Some(&context), Some(&control));
+            let work = Work::new(Some(&account), Some(&control));
             let expected = if cancelled {
                 Interrupted::Cancelled
             } else {
@@ -382,10 +351,6 @@ mod tests {
                 assert_eq!(account.snapshot().work, 0);
             }
         }
-        account.snapshot().assert_memory_released();
-        drop(context);
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -394,25 +359,19 @@ mod tests {
         for threshold in [1, 1024, 1025, 8192] {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let context = AllocationContext::new(&account, MemoryKind::Compiled);
             let control = Control::default();
-            let work = Work::new(Some(&context), Some(&control));
+            let work = Work::new(Some(&account), Some(&control));
             let input = vec![b'a'; 20_000];
             let result =
                 interrupt_after_work(&account, &control, threshold, || work.valid_utf8(&input));
             assert_eq!(result, Err(Interrupted::Cancelled));
             assert!((threshold..=threshold + 1026).contains(&account.snapshot().work));
-            account.snapshot().assert_memory_released();
-            drop(context);
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
         for malformed in [false, true] {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let context = AllocationContext::new(&account, MemoryKind::Compiled);
             let control = Control::default();
-            let work = Work::new(Some(&context), Some(&control));
+            let work = Work::new(Some(&account), Some(&control));
             let mut input = vec![b'a'; 1024];
             if malformed {
                 input[1023] = 0xff;
@@ -423,10 +382,6 @@ mod tests {
             );
             assert_eq!(account.snapshot().work, 1024);
             assert_eq!(control.check(), Err(Interrupted::Cancelled));
-            account.snapshot().assert_memory_released();
-            drop(context);
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
@@ -442,7 +397,7 @@ mod tests {
             "literal" | "escape" => literal::unquote_in(bytes, work).map(|_| ()),
             "number" => number::number_in(bytes, work).map(|_| ()),
             "float" | "hex-float" => {
-                float::parse_checked(bytes, work.context, work.account, work.control).map(|_| ())
+                float::parse_checked(bytes, work.account, work.control).map(|_| ())
             }
             "duration" => number::duration_in(bytes, work).map(|_| ()),
             "lexer" => Lexer::new_in(bytes, false, work).next_in().map(|_| ()),
@@ -477,20 +432,14 @@ mod tests {
             };
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let context = AllocationContext::new(&account, MemoryKind::Compiled);
             let control = Control::default();
             let work = Work {
-                context: Some(&context),
                 account: Some(&account),
                 control: Some(&control),
             };
             let result = interrupt_during(&account, &control, || operation(work, name, &bytes));
             assert_eq!(result, Err(Interrupted::Cancelled), "{name}");
             assert!(account.snapshot().work >= 8192, "{name}");
-            account.snapshot().assert_memory_released();
-            drop(context);
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
@@ -498,13 +447,11 @@ mod tests {
     fn frontend_deadlines_remain_distinct_from_syntax_errors() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let context = AllocationContext::new(&account, MemoryKind::Compiled);
         let control = Control {
             deadline: Some(std::time::Instant::now()),
             ..Control::default()
         };
         let work = Work {
-            context: Some(&context),
             account: Some(&account),
             control: Some(&control),
         };
@@ -528,9 +475,5 @@ mod tests {
                 "{name}"
             );
         }
-        account.snapshot().assert_memory_released();
-        drop(context);
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 }

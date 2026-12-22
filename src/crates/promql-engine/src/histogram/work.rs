@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
-    base::accounting::{AccountedVec, QueryAccounting},
+    base::accounting::QueryAccounting,
     histogram::HistogramError,
     storage::{Control, Interrupted, StorageError},
 };
+use std::io::Write;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct HistogramWork<'a> {
@@ -113,17 +114,13 @@ impl<'a> HistogramWork<'a> {
             )
         }
     }
-    fn diagnostic(
-        self,
-        arguments: std::fmt::Arguments<'_>,
-    ) -> Result<AccountedVec<u8>, Interrupted> {
+    fn diagnostic(self, arguments: std::fmt::Arguments<'_>) -> Result<Vec<u8>, Interrupted> {
         match (self.control, self.account) {
             (Some(control), Some(account)) => {
                 crate::model::label_sets::formatted(arguments, control, account)
             }
             (None, None) => {
-                use std::fmt::Write;
-                let mut message = AccountedVec::new_in(None);
+                let mut message = Vec::new();
                 message
                     .write_fmt(arguments)
                     .expect("inert diagnostic writer");
@@ -192,7 +189,7 @@ impl From<HistogramEvaluationError> for crate::plan::rules::EvaluationError {
 mod tests {
     use super::*;
     use crate::{
-        base::accounting::{AllocationContext, EngineAccounting, MemoryKind},
+        base::accounting::EngineAccounting,
         histogram::counter::detect_reset_with,
         histogram::{FloatHistogram, Span},
         model::result::OwnedValue,
@@ -205,26 +202,20 @@ mod tests {
         let histogram = FloatHistogram {
             count: 400_000.0,
             sum: 400_000.0,
-            positive_spans: Some(
-                vec![Span {
-                    offset: 0,
-                    length: 400_000,
-                }]
-                .into(),
-            ),
-            positive_buckets: Some(vec![1.0; 400_000].into()),
+            positive_spans: Some(vec![Span {
+                offset: 0,
+                length: 400_000,
+            }]),
+            positive_buckets: Some(vec![1.0; 400_000]),
             ..FloatHistogram::default()
         };
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let context = AllocationContext::new(&account, MemoryKind::Workspace);
         let copied = interrupt_during(&account, &control, || {
-            histogram.as_ref().copy_to_schema_with(
-                -4,
-                Some(&context),
-                HistogramWork::new(&control, &account),
-            )
+            histogram
+                .as_ref()
+                .copy_to_schema_with(-4, HistogramWork::new(&control, &account))
         });
         assert!(matches!(
             copied,
@@ -232,8 +223,6 @@ mod tests {
                 Interrupted::Cancelled
             ))
         ));
-        assert!(account.snapshot().memory[MemoryKind::Workspace as usize].peak > 0);
-        account.snapshot().assert_memory_released();
 
         let account = engine.query();
         let control = Control::default();
@@ -250,7 +239,6 @@ mod tests {
                 Interrupted::Cancelled
             ))
         );
-        account.snapshot().assert_memory_released();
 
         let account = engine.query();
         let control = Control::default();
@@ -260,15 +248,12 @@ mod tests {
                 .equals_with(histogram.as_ref(), HistogramWork::new(&control, &account))
         });
         assert_eq!(equality, Err(Interrupted::Cancelled));
-        account.snapshot().assert_memory_released();
 
         let account = engine.query();
         let control = Control::default();
-        let OwnedValue::Histogram(mut trimmed) = OwnedValue::copy_from(
-            SampleValueRef::FloatHistogram(histogram.as_ref()),
-            &account,
-            MemoryKind::Workspace,
-        ) else {
+        let OwnedValue::Histogram(mut trimmed) =
+            OwnedValue::copy_from(SampleValueRef::FloatHistogram(histogram.as_ref()), &account)
+        else {
             unreachable!()
         };
         let trim = interrupt_during(&account, &control, || {
@@ -276,15 +261,12 @@ mod tests {
         });
         assert_eq!(trim, Err(StorageError::Interrupted(Interrupted::Cancelled)));
         drop(trimmed);
-        account.snapshot().assert_memory_released();
 
         let account = engine.query();
         let control = Control::default();
-        let OwnedValue::Histogram(mut value) = OwnedValue::copy_from(
-            SampleValueRef::FloatHistogram(histogram.as_ref()),
-            &account,
-            MemoryKind::Workspace,
-        ) else {
+        let OwnedValue::Histogram(mut value) =
+            OwnedValue::copy_from(SampleValueRef::FloatHistogram(histogram.as_ref()), &account)
+        else {
             unreachable!()
         };
         let arithmetic = interrupt_during(&account, &control, || {
@@ -296,7 +278,5 @@ mod tests {
                 Interrupted::Cancelled
             ))
         ));
-        drop(value);
-        account.snapshot().assert_memory_released();
     }
 }

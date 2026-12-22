@@ -97,7 +97,7 @@ where
     crate::plan::catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
-    members: AccountedVec<StoredMember<'r, 'q, Q>>,
+    members: Vec<StoredMember<'r, 'q, Q>>,
     collisions: super::graph::CollisionState,
     pub(super) label_checks: Option<super::group::LabelChecks>,
     defer_duplicates: bool,
@@ -116,19 +116,18 @@ where
     'q: 'r,
 {
     pub(super) fn new(
-        roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
+        roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
         spec: &super::graph::StoredSpec,
         defer_duplicates: bool,
         run: &mut FoldRun<'r>,
     ) -> Result<Self, ExecutionError> {
         let changing = spec.window.changing();
-        let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
-        let mut members = AccountedVec::new_in(Some(&workspace));
+        let mut members = Vec::new();
         if changing {
             for (ordinal, row) in roster.iter().enumerate() {
                 run.control.check()?;
                 let reader = match open_matrix(
-                    &row.value,
+                    row,
                     run.scope.data_bounds,
                     spec.window.matrix,
                     run.control,
@@ -155,11 +154,7 @@ where
             label_checks,
             defer_duplicates,
             operands: spec.operands.clone(),
-            output: Some(super::graph::TickVector::with_capacity(
-                0,
-                roster.len(),
-                run.account,
-            )),
+            output: Some(super::graph::TickVector::with_capacity(0, roster.len())),
             len: roster.len(),
             changing,
             first: true,
@@ -211,8 +206,6 @@ where
             SelectorValue::Borrowed(value) => {
                 let value = OwnedValue::from_sample_with(
                     value,
-                    account,
-                    MemoryKind::Workspace,
                     crate::histogram::work::HistogramWork::streaming(row),
                 )?;
                 let float_samples = crate::base::statistics::hold_float(account, value.as_ref());
@@ -230,17 +223,14 @@ where
     fn evaluate_once(
         &mut self,
         spec: &super::graph::StoredSpec,
-        roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
+        roster: &[crate::plan::catalog::SelectedSeries<'_, Q>],
         run: &mut FoldRun<'_>,
         row: &mut crate::eval::series::Row,
     ) -> Result<super::graph::TickVector, ExecutionError> {
         let physical = Self::physical(spec, run);
         let window = at_time(spec.window, &mut self.operands, run.control, run.account)?;
-        let mut output = super::graph::TickVector::with_capacity(
-            window.value_time_ms,
-            roster.len(),
-            run.account,
-        );
+        let mut output =
+            super::graph::TickVector::with_capacity(window.value_time_ms, roster.len());
         // Go checks the function's matrix, then each map's output, before a later map filters it.
         let check = !self.defer_duplicates && self.collisions.has_collisions();
         self.collisions.begin();
@@ -251,7 +241,7 @@ where
         let mut repeated: Option<usize> = None;
         for (ordinal, series_row) in roster.iter().enumerate() {
             run.control.check()?;
-            let series = &series_row.value;
+            let series = series_row;
             let value = if let Some((kind, smoothed)) = window.extended_rate {
                 let (request, offset) = run.rate_clock(&spec.plan, physical.end_ms);
                 let input = crate::functions::range::float::RateInput::for_offset(
@@ -371,7 +361,7 @@ where
     fn evaluate_changing(
         &mut self,
         spec: &super::graph::StoredSpec,
-        roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
+        roster: &[crate::plan::catalog::SelectedSeries<'_, Q>],
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut crate::eval::series::Row,
@@ -399,7 +389,7 @@ where
             if !run.visit_range_member(member.ordinal) {
                 break;
             }
-            let series = &roster[member.ordinal].value;
+            let series = &roster[member.ordinal];
             let reduced = run
                 .reduce_stored(window, physical, &mut member.reader, read, false, row)
                 .and_then(|result| {
@@ -464,7 +454,7 @@ where
     pub(super) fn evaluate(
         &mut self,
         spec: &super::graph::StoredSpec,
-        roster: &[crate::plan::catalog::OwnedSeries<'_, Q>],
+        roster: &[crate::plan::catalog::SelectedSeries<'_, Q>],
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut crate::eval::series::Row,
@@ -480,12 +470,6 @@ where
         let output = self.output.as_mut().expect("stored output");
         output.set_computed_time(time);
         Ok(())
-    }
-
-    pub(super) fn sync_resources(&mut self) {
-        for member in &mut *self.members {
-            member.reader.sync_resources();
-        }
     }
 }
 
@@ -810,7 +794,7 @@ impl FoldRun<'_> {
             || result.annotations.iter().any(Option::is_some)
             || matches!(window.function, RangeFunction::Rate(kind) if kind.checks_counter_name())
         {
-            let name = projected_labels(series, LabelProjection::All, control, account)?.0;
+            let name = projected_labels(series, LabelProjection::All, control)?.0;
             result.check_counter_name(window.function, name);
             self.annotations(&result, Some(window.parameters[0]), name)?;
         }

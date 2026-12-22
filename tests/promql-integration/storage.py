@@ -23,18 +23,11 @@ CHAINED = PHASES[:4]
 PHASE_SECONDS = 600
 FAULT_CASES = {
     "warm-success",
-    "refuse-first-replay",
     "cancel-before-open",
-    "refuse-open",
-    "refuse-partial-page",
-    "refuse-warm-view",
     "cancel-point",
     "cold-success",
-    "refuse-cold-routing",
-    "refuse-worker-view",
     "cancel-worker-view",
     "private-collision-success",
-    "private-refusal-precedes-cancel",
 }
 COLLECTION_CASES = {(name, tier) for name in [
     "mixed-ordinary", "mixed-counter", "negative-extrema", "partial-gap",
@@ -198,7 +191,7 @@ API_HANDLER_CASES = {
     "metadata-zero-cancel",
 }
 MQTT_SOURCE_CASES = {"short-8193", "short-1000000", "timeout-release", "reconnect-purge", "read-error-stops",
-                     "compact-partial", "view-refusal", "wire-limits"}
+                     "compact-partial", "wire-limits"}
 ACLK_SOURCE_CASES = {"plain-8193", "plain-1000000", "gzip-1000000", "long-prefix"}
 OPERATION_CASES = {
     "socket-close",
@@ -441,7 +434,6 @@ def check_rows(rows, result, codec, phase, root):
     faults = [row for row in rows if "storage_fault" in row]
     collections = [row for row in rows if "collection_case" in row]
     providers = [row for row in rows if "provider_case" in row]
-    checkpoint_memory = [row for row in rows if "checkpoint_memory" in row]
     checkpoint_callbacks = [row for row in rows if "checkpoint_callback" in row]
     discoveries = [row for row in rows if "discovery_case" in row]
     outputs = [row for row in rows if "output_case" in row]
@@ -460,13 +452,11 @@ def check_rows(rows, result, codec, phase, root):
     expected_faults = FAULT_CASES if phase == "read" else set()
     expected_collections = COLLECTION_CASES if phase == "read" else set()
     expected_providers = PROVIDER_CASES if phase == "read" else set()
-    expected_checkpoints = {"native", "legacy"} if phase == "read" else set()
     expected_checkpoint_callbacks = CHECKPOINT_CALLBACK_CASES if phase == "read" else set()
     expected_discoveries = DISCOVERY_CASES if phase == "read" else set()
     expected_outputs = OUTPUT_CASES if phase == "read" else set()
     expected_natives = NATIVE_CASES if phase == "read" else Counter()
     expected_readers = {"shared", "private"} if phase == "read" else set()
-    retained_workspace = [row for row in rows if "retained_page_workspace" in row]
     shared_readers = [row for row in rows if "same_page_readers" in row]
     expected_refs = METADATA_REF_CASES if phase == "read" else set()
     expected_descriptions = DESCRIPTION_CASES if phase == "read" else set()
@@ -493,13 +483,11 @@ def check_rows(rows, result, codec, phase, root):
         + len(expected_faults)
         + len(expected_collections)
         + len(expected_providers)
-        + len(expected_checkpoints)
         + len(expected_checkpoint_callbacks)
         + len(expected_discoveries)
         + len(expected_outputs)
         + sum(expected_natives.values())
         + len(expected_readers)
-        + int(phase == "read")
         + len(expected_refs)
         + len(expected_descriptions)
         + len(expected_description_sorts)
@@ -517,15 +505,11 @@ def check_rows(rows, result, codec, phase, root):
         or {row["storage_fault"] for row in faults} != expected_faults
         or {(row["collection_case"], row["tier"]) for row in collections} != expected_collections
         or {row["provider_case"] for row in providers} != expected_providers
-        or {row["checkpoint_memory"] for row in checkpoint_memory} != expected_checkpoints
         or {row["checkpoint_callback"] for row in checkpoint_callbacks} != expected_checkpoint_callbacks
         or {row["discovery_case"] for row in discoveries} != expected_discoveries
         or {row["output_case"] for row in outputs} != expected_outputs
         or Counter(row["native_case"] for row in natives) != expected_natives
-        or len(retained_workspace) != int(phase == "read")
-        or any(row["retained_page_workspace"] is not True for row in retained_workspace)
         or {row["same_page_readers"] for row in shared_readers} != expected_readers
-        or any(row["after_close"] for row in shared_readers)
         or any(not row["short_write"] or row["bytes"] != row["received"] for row in natives)
         or {row["metadata_ref_case"] for row in metadata_refs} != expected_refs
         or {row["metadata_description_case"] for row in descriptions} != expected_descriptions
@@ -540,13 +524,7 @@ def check_rows(rows, result, codec, phase, root):
         or {row["operation_case"] for row in operations} != expected_operations
         or {row["api_route_case"] for row in api_routes} != expected_routes
         or any(row["releases"] != 1 for row in mqtt_sources)
-        or any(
-            (row["rows"] and not row["pointer_checks"])
-            or row["remaining_provider"]
-            or row["remaining_views"]
-            for row in metadata_refs
-        )
-        or any(row["remaining_handles"] for row in faults)
+        or any(row["rows"] and not row["pointer_checks"] for row in metadata_refs)
     ):
         raise RuntimeError(f"{codec}/{phase} failed; retained logs in {root}")
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Statistics decoding and access epochs derive from pinned PromQL/storage; see NOTICE.
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     frontend::{
         ast::{Expr, ParsedExpression},
         token as tokens,
@@ -20,8 +20,8 @@ pub(crate) fn timestamp_selectors(
     preprocessing: &crate::plan::preprocess::Preprocessing,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<AccountedVec<bool>, Interrupted> {
-    let mut result = AccountedVec::new(account, MemoryKind::Compiled);
+) -> Result<Vec<bool>, Interrupted> {
+    let mut result = Vec::new();
     for _ in &expression.arena.nodes {
         control.check()?;
         account.work(1);
@@ -146,8 +146,7 @@ impl StatisticsDecoder {
         let histogram = match value {
             SampleValueRef::FloatHistogram(histogram) => histogram,
             SampleValueRef::IntegerHistogram(_) => {
-                let OwnedValue::Histogram(histogram) =
-                    OwnedValue::copy_from_with(value, work.account(), MemoryKind::Workspace, work)?
+                let OwnedValue::Histogram(histogram) = OwnedValue::copy_from_with(value, work)?
                 else {
                     unreachable!()
                 };
@@ -171,12 +170,8 @@ impl StatisticsDecoder {
                 previous.copy_from_sample_with(SampleValueRef::FloatHistogram(histogram), work)?;
                 previous.set_reset_hint(hint);
             } else {
-                let OwnedValue::Histogram(mut histogram) = OwnedValue::copy_from_with(
-                    SampleValueRef::FloatHistogram(histogram),
-                    work.account(),
-                    MemoryKind::Workspace,
-                    work,
-                )?
+                let OwnedValue::Histogram(mut histogram) =
+                    OwnedValue::copy_from_with(SampleValueRef::FloatHistogram(histogram), work)?
                 else {
                     unreachable!()
                 };
@@ -203,8 +198,7 @@ pub(crate) fn configure(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<(), Interrupted> {
-    let mut tasks = AccountedVec::new(account, MemoryKind::Workspace);
-    tasks.push((expression.root, false, false));
+    let mut tasks = vec![(expression.root, false, false)];
     while let Some((node, mut enabled, mut blocked)) = tasks.pop() {
         control.check()?;
         account.work(1);
@@ -364,6 +358,5 @@ mod tests {
         }
         drop(decoder);
         assert_eq!(hints, [COUNTER_RESET]);
-        account.snapshot().assert_memory_released();
     }
 }

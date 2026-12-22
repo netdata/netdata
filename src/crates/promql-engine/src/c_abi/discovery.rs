@@ -5,7 +5,7 @@ use crate::{
     frontend::ast::ValueType,
     model::annotations::AnnotationBuilder,
     model::result::{OutputChunk, OutputHeader, OutputSink},
-    storage::observed::ObservedQuery,
+    storage::bounded::BoundedQuery,
     storage::{
         Provider, QueryProvider, SelectionHints, SelectionRequest, Series, SeriesSelection,
         TimeBounds, matches_checked,
@@ -30,18 +30,15 @@ fn enumerate(
         },
         control,
         account,
-    )
-    .map_err(|error| ExecutionError::output(error, account))?;
-    let mut notes = AnnotationBuilder::new(account);
+    )?;
+    let mut notes = AnnotationBuilder::new();
     let mut stopped = false;
     let mut row = 0_u64;
     let selected_result = (|| -> Result<(), ExecutionError> {
         control.check_now()?;
         account.provider_call();
-        let query = provider
-            .open(bounds, control)
-            .map_err(|error| error.accounted(account))?;
-        let query = ObservedQuery::new(query, account);
+        let query = provider.open(bounds, control)?;
+        let query = BoundedQuery::new(query);
         for index in 0..selectors.len().max(1) {
             control.check_now()?;
             let selector = selectors.get(index).copied();
@@ -52,7 +49,6 @@ fn enumerate(
                     matchers,
                     bounds,
                     hints: SelectionHints::default(),
-                    accounting: Some(account),
                 },
                 control,
             )?;
@@ -65,9 +61,7 @@ fn enumerate(
                         if !matches_checked(&labels, matchers, Some(account), control)? {
                             continue;
                         }
-                        let keep_going = sink
-                            .metadata_row(row, &labels, control, account)
-                            .map_err(|error| ExecutionError::output(error, account))?;
+                        let keep_going = sink.metadata_row(row, &labels, control, account)?;
                         row = row.checked_add(1).ok_or(ExecutionError::Internal)?;
                         if !keep_going {
                             stopped = true;
@@ -86,10 +80,6 @@ fn enumerate(
                 account.work(1);
                 account.provider_call();
                 selected.diagnostic(index, |note| {
-                    let _view = account.hold(
-                        MemoryKind::BorrowedView,
-                        (size_of_val(&note) + note.message.len()) as u64,
-                    );
                     notes.add_provider(
                         note,
                         selector.map_or(&[][..], |value| value.source()),
@@ -111,8 +101,7 @@ fn enumerate(
     selected_result?;
     control.check()?;
     if !annotations.is_empty() {
-        sink.chunk_checked(OutputChunk::Annotations(annotations), control, account)
-            .map_err(|error| ExecutionError::output(error, account))?;
+        sink.chunk_checked(OutputChunk::Annotations(annotations), control, account)?;
     }
     Ok(())
 }
@@ -127,14 +116,13 @@ export! {
         let mut sink = unsafe { output::Sink::new(raw_output) }?;
         let engine = unsafe { borrow::<Engine, _>(raw_engine) }?;
         let account = engine.core.accounting.query();
-        sink.bind(&account);
         let raw = unsafe { checked::slice(raw_selectors, selector_count) }?;
-        let mut selectors = crate::base::accounting::AccountedVec::new(&account, MemoryKind::Workspace);
-        let control = unsafe { control(raw_control, &engine.core.accounting) }?;
+        let mut selectors = Vec::new();
+        let control = unsafe { control(raw_control) }?;
         let provider = unsafe { provider::Provider::new(raw_provider, &account) }?;
-        let mut report = Report::new(&account, false);
+        let mut report = Report::new(false);
         let observation = account.execution();
-        let control_observation = control.observe(&account);
+        control.begin_scope();
         let mut annotations = Annotations::default();
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Result<(), ExecutionError>, Invalid> {
             let phase = account.phase(crate::base::statistics::Phase::Execution);
@@ -151,21 +139,20 @@ export! {
             let mut observations = account.snapshot();
             observations.elapsed = observations.elapsed.saturating_add(observation.elapsed());
             Ok(sink.commit_checked(&observations, &control, &account)
-                .map_err(|error| ExecutionError::output(error, &account)))
+                .map_err(ExecutionError::from))
         })).unwrap_or(Ok(Err(ExecutionError::Internal)))?;
         let result = if result.is_err() && catch_unwind(AssertUnwindSafe(|| sink.abort())).is_err() {
             Err(ExecutionError::Internal)
         } else { result };
         drop(selectors);
         drop(observation);
-        drop(control_observation);
         if matches!(&result, Err(ExecutionError::Internal)) { annotations = Annotations::default(); }
         let status = execution_status(&result);
-        let slot = report.get_mut().expect("unpublished discovery report");
+        let slot = Arc::get_mut(&mut report).expect("unpublished discovery report");
         slot.outcome = Outcome::Execute(result);
         slot.annotations = annotations;
         slot.observations = account.snapshot();
-        unsafe { out_report.write(report.into_raw().cast()) };
+        unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
         Ok(status)
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Request preparation derives from pinned PromQL durationVisitor/context folding; see NOTICE.
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     frontend::{
         ast::{Expr, NodeId, ParsedExpression, SelectorModifiers, ValueType},
         number, token as tokens,
@@ -12,7 +12,7 @@ use crate::{
     storage::{Control, Interrupted},
     support::numerical,
 };
-use std::fmt::Write;
+use std::io::Write;
 use tokens::TokenKind;
 
 #[derive(Clone, Copy, Debug)]
@@ -98,7 +98,7 @@ pub(crate) struct Prepared<'p> {
     pub(crate) header: OutputHeader,
     clock: RootClock,
     lookback_ns: Option<i64>,
-    durations: Option<AccountedVec<[i64; 3]>>,
+    durations: Option<Vec<[i64; 3]>>,
     request_flags: Option<crate::plan::preprocess::EvaluationFlags>,
     pub(crate) scopes: Option<crate::plan::scopes::Scopes>,
 }
@@ -178,7 +178,7 @@ impl<'p> Prepared<'p> {
             };
         }
         let durations = if needed {
-            let mut durations = AccountedVec::new(account, MemoryKind::Workspace);
+            let mut durations = Vec::new();
             for node in &expression.arena.nodes {
                 control.check()?;
                 account.work(1);
@@ -194,8 +194,7 @@ impl<'p> Prepared<'p> {
                     _ => [0; 3],
                 });
             }
-            let mut tasks = AccountedVec::new(account, MemoryKind::Workspace);
-            tasks.push(expression.root);
+            let mut tasks = vec![expression.root];
             while let Some(node) = tasks.pop() {
                 control.check()?;
                 account.work(1);
@@ -258,7 +257,6 @@ impl<'p> Prepared<'p> {
         if has_info {
             result.request_flags = Some(crate::plan::preprocess::evaluation_flags(
                 expression,
-                MemoryKind::Workspace,
                 control,
                 account,
                 None,
@@ -313,7 +311,7 @@ impl<'p> Prepared<'p> {
         control: &Control,
         account: &QueryAccounting,
     ) -> EvaluationError {
-        let mut message = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut message = Vec::new();
         match crate::model::result::append_bytes_checked(
             &mut message,
             fault.message(),
@@ -435,18 +433,17 @@ impl<'p> Prepared<'p> {
         index: i64,
         length: i64,
         control: &Control,
-        account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         if index >= 0 && index < length {
             return Ok(());
         }
         control.check()?;
-        let mut message = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut message = Vec::new();
         write!(
             message,
             "unexpected error: runtime error: index out of range [{index}] with length {length}"
         )
-        .expect("accounted byte formatting");
+        .expect("byte writer");
         Err(EvaluationError::WrappedRuntime(message))
     }
 
@@ -455,14 +452,13 @@ impl<'p> Prepared<'p> {
         node: NodeId,
         index: i64,
         control: &Control,
-        account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         if let Some(length) = self
             .scopes
             .as_ref()
             .and_then(|scopes| scopes.tracking(node))
         {
-            self.index_error(index, length, control, account)?;
+            self.index_error(index, length, control)?;
         }
         Ok(())
     }
@@ -491,7 +487,7 @@ impl<'p> Prepared<'p> {
         let index =
             crate::plan::scopes::quotient(time_ms.wrapping_sub(grid.start_ms), grid.interval_ms)
                 .map_err(|fault| self.grid_error(fault, control, account))?;
-        self.statistics_index(node, index, control, account)
+        self.statistics_index(node, index, control)
     }
 
     pub(crate) fn slice_capacity(
@@ -555,8 +551,8 @@ impl<'p> Prepared<'p> {
             Visit(NodeId, SelectorReference),
             Finish(usize, bool),
         }
-        let mut tasks = AccountedVec::new(account, MemoryKind::Workspace);
-        let mut values = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut tasks = Vec::new();
+        let mut values = Vec::new();
         tasks.push(Task::Visit(root, SelectorReference::default()));
         let mut first = None::<SelectorReference>;
         let mut uniform = true;
@@ -727,14 +723,9 @@ impl<'p> Prepared<'p> {
     }
 }
 
-fn failure(
-    expression: &ParsedExpression,
-    node: NodeId,
-    message: &str,
-    account: &QueryAccounting,
-) -> EvaluationError {
+fn failure(expression: &ParsedExpression, node: NodeId, message: &str) -> EvaluationError {
     let span = expression.arena[node].span;
-    let mut output = AccountedVec::new(account, MemoryKind::Result);
+    let mut output = Vec::new();
     write!(output, "{}:{}: {message}", span.start, span.end).expect("byte writer");
     EvaluationError::Preparation(output)
 }
@@ -747,8 +738,8 @@ fn duration(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<i64, EvaluationError> {
-    let mut tasks = AccountedVec::new(account, MemoryKind::Workspace);
-    let mut values = AccountedVec::new(account, MemoryKind::Workspace);
+    let mut tasks = Vec::new();
+    let mut values = Vec::new();
     tasks.push((root, false));
     while let Some((node, finish)) = tasks.pop() {
         control.check()?;
@@ -793,7 +784,6 @@ fn duration(
                             } else {
                                 "modulo by zero"
                             },
-                            account,
                         ));
                     }
                     DIV => lhs / rhs,
@@ -817,28 +807,13 @@ fn duration(
     }
     let value = values.pop().expect("duration output");
     if !value.is_finite() {
-        return Err(failure(
-            expression,
-            root,
-            "duration is NaN or infinite",
-            account,
-        ));
+        return Err(failure(expression, root, "duration is NaN or infinite"));
     }
     if value <= 0.0 && !allowed_negative {
-        return Err(failure(
-            expression,
-            root,
-            "duration must be greater than 0",
-            account,
-        ));
+        return Err(failure(expression, root, "duration must be greater than 0"));
     }
     if number::duration_out_of_range(value) {
-        return Err(failure(
-            expression,
-            root,
-            "duration is out of range",
-            account,
-        ));
+        return Err(failure(expression, root, "duration is out of range"));
     }
     Ok(number::go_i64(value * 1000.0).wrapping_mul(1_000_000))
 }

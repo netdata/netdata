@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ordinal replay follows pinned promql/engine.go and quantile.go; see NOTICE.
 use crate::{
-    base::accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
-    base::shared::Strong,
+    base::accounting::QueryAccounting,
     frontend::ast::{Expr, NodeId, ParsedExpression},
     functions::aggregate::StepGroups,
     model::annotations::AnnotationKind,
@@ -15,20 +14,21 @@ use crate::{
     support::numerical::{floor, source_add, source_mul},
     support::position_index::PositionIndex,
 };
+use std::sync::Arc;
 
 const NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
 
 pub(crate) struct Plan {
-    inputs: AccountedVec<Descriptor>,
-    bindings: AccountedVec<usize>,
+    inputs: Vec<Descriptor>,
+    bindings: Vec<usize>,
     index: PositionIndex,
 }
 impl Plan {
-    pub(crate) fn new(account: &QueryAccounting) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            inputs: AccountedVec::new(account, MemoryKind::Workspace),
-            bindings: AccountedVec::new(account, MemoryKind::Workspace),
-            index: PositionIndex::new(account),
+            inputs: Vec::new(),
+            bindings: Vec::new(),
+            index: PositionIndex::new(),
         }
     }
     pub(crate) fn input_group(&self, ordinal: usize) -> usize {
@@ -44,10 +44,10 @@ impl Plan {
 
     fn append_rows(
         &mut self,
-        rows: AccountedVec<Descriptor>,
+        rows: Vec<Descriptor>,
         expression: &ParsedExpression,
         node: NodeId,
-        groups: &mut AccountedVec<GroupDescriptor>,
+        groups: &mut Vec<GroupDescriptor>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
@@ -106,25 +106,25 @@ impl Plan {
         Ok(())
     }
 
-    fn clear_prepared(&mut self, account: &QueryAccounting) {
-        self.inputs = AccountedVec::new(account, MemoryKind::Workspace);
-        self.bindings = AccountedVec::new(account, MemoryKind::Workspace);
-        self.index = PositionIndex::new(account);
+    fn clear_prepared(&mut self) {
+        self.inputs = Vec::new();
+        self.bindings = Vec::new();
+        self.index = PositionIndex::new();
     }
 
     pub(crate) fn prepare_rows(
         &mut self,
-        rows: AccountedVec<Descriptor>,
+        rows: Vec<Descriptor>,
         expression: &ParsedExpression,
         node: NodeId,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<GroupDescriptor>, EvaluationError> {
-        self.clear_prepared(account);
-        let mut groups = AccountedVec::<GroupDescriptor>::new(account, MemoryKind::Workspace);
+    ) -> Result<Vec<GroupDescriptor>, EvaluationError> {
+        self.clear_prepared();
+        let mut groups = Vec::<GroupDescriptor>::new();
         let result = self.append_rows(rows, expression, node, &mut groups, control, account);
         if result.is_err() {
-            self.clear_prepared(account);
+            self.clear_prepared();
         }
         result?;
         Ok(groups)
@@ -132,10 +132,10 @@ impl Plan {
 
     pub(crate) fn append_current_rows(
         &mut self,
-        rows: AccountedVec<Descriptor>,
+        rows: Vec<Descriptor>,
         expression: &ParsedExpression,
         node: NodeId,
-        groups: &mut AccountedVec<GroupDescriptor>,
+        groups: &mut Vec<GroupDescriptor>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
@@ -144,12 +144,12 @@ impl Plan {
 }
 
 struct Group {
-    indices: AccountedVec<usize>,
+    indices: Vec<usize>,
     drop_name: bool,
 }
 struct Snapshot {
     /// Each with its ordinal.
-    groups: AccountedVec<(usize, Group)>,
+    groups: Vec<(usize, Group)>,
     ignored: bool,
 }
 #[derive(Clone, Copy)]
@@ -183,7 +183,7 @@ pub(crate) struct Step<'a> {
     options: EvaluationOptions,
     stage: Stage,
     groups: StepGroups<Group>,
-    snapshot: Option<Strong<Snapshot>>,
+    snapshot: Option<Arc<Snapshot>>,
     parameter: f64,
     input: usize,
     group: usize,
@@ -215,7 +215,7 @@ impl<'a> Step<'a> {
             descriptors,
             options,
             stage: Stage::Scan,
-            groups: StepGroups::new(account),
+            groups: StepGroups::new(),
             snapshot: None,
             parameter,
             input: 0,
@@ -279,18 +279,15 @@ impl<'a> Step<'a> {
     }
     fn publish(&mut self, control: &Control, account: &QueryAccounting) -> Result<(), Interrupted> {
         control.check()?;
-        let groups = std::mem::replace(&mut self.groups, StepGroups::new(account)).finish(
+        let groups = std::mem::replace(&mut self.groups, StepGroups::new()).finish(
             self.follow_presence,
             control,
             account,
         )?;
-        let snapshot = Strong::new_in(
-            Snapshot {
-                groups,
-                ignored: self.ignored,
-            },
-            Some(&AllocationContext::new(account, MemoryKind::Workspace)),
-        );
+        let snapshot = Arc::new(Snapshot {
+            groups,
+            ignored: self.ignored,
+        });
         self.snapshot = Some(snapshot);
         self.group = 0;
         self.stage = Stage::Emit;
@@ -352,7 +349,7 @@ impl<'a> Step<'a> {
                     Pending::Empty => (),
                     value => {
                         let place = self.groups.reach(self.plan.bindings[candidate], || Group {
-                            indices: AccountedVec::new(account, MemoryKind::Workspace),
+                            indices: Vec::new(),
                             drop_name: false,
                         });
                         let group = &mut self.groups[place];
@@ -515,8 +512,7 @@ mod tests {
     };
 
     #[test]
-    fn preparation_preserves_full_groups_before_first_key_allocation_guard() {
-        let mut costs = Vec::new();
+    fn preparation_preserves_full_inputs_and_the_labels_of_every_group() {
         for count in [1, 32] {
             for unique in [false, true] {
                 for fields in [4, 63, 64, 65, 128] {
@@ -538,8 +534,7 @@ mod tests {
                                 .iter()
                                 .map(|row| vec![(b"job".to_vec(), row.labels.0[2].value.to_vec())])
                                 .collect();
-                            let mut plan = Plan::new(&account);
-                            let before = account.snapshot();
+                            let mut plan = Plan::new();
                             let groups = plan
                                 .prepare_rows(
                                     rows,
@@ -549,7 +544,6 @@ mod tests {
                                     &account,
                                 )
                                 .unwrap();
-                            let after = account.snapshot();
                             assert_eq!(fixture::identities(&plan.inputs), expected);
                             assert_eq!(groups.len(), if unique { count } else { 1 });
                             assert_eq!(
@@ -566,29 +560,10 @@ mod tests {
                                         .unwrap()
                                 );
                             }
-                            let acquired = after.memory[MemoryKind::Workspace as usize].acquired
-                                - before.memory[MemoryKind::Workspace as usize].acquired;
-                            assert!(after.memory.iter().all(|memory| !memory.overflowed));
-                            costs.push((count, unique, fields, without, width, acquired));
-                            drop((groups, plan, expression));
-                            account.snapshot().assert_memory_released();
-                            drop(account);
-                            engine.snapshot().assert_memory_released();
                         }
                     }
                 }
             }
-        }
-        assert_eq!(costs.len(), 80);
-        for pair in costs.chunks_exact(2) {
-            let (count, unique, fields, _, _, _) = pair[0];
-            let copied = if unique || fields > 64 { count } else { 1 };
-            assert_eq!(
-                pair[1].5 - pair[0].5,
-                (copied * (4096 - 16)) as u64,
-                "selected-value acquisition must follow surviving first keys or original large-field fallback: {:?}",
-                pair
-            );
         }
     }
 
@@ -604,7 +579,7 @@ mod tests {
                 let expected = fixture::identities(&rows);
                 let expression =
                     fixture::expression(&format!("quantile {grouping}(0.5,m)"), &account, &control);
-                let mut plan = Plan::new(&account);
+                let mut plan = Plan::new();
                 let groups = plan
                     .prepare_rows(rows, &expression, expression.root, &control, &account)
                     .unwrap();
@@ -615,16 +590,12 @@ mod tests {
                     assert_eq!(group.hash, hash);
                     assert_eq!(fixture::raw(&group.labels), labels);
                 }
-                drop((groups, plan, expression));
-                account.snapshot().assert_memory_released();
-                drop(account);
-                engine.snapshot().assert_memory_released();
             }
         }
     }
 
     #[test]
-    fn preparation_interruptions_release_consumed_rows_and_partial_first_keys() {
+    fn preparation_is_interruptible_in_every_phase() {
         for fields in [4, 65] {
             for boundary in 0..4 {
                 let engine = EngineAccounting::default();
@@ -635,8 +606,7 @@ mod tests {
                     &account,
                     &control,
                 );
-                let mut plan = Plan::new(&account);
-                let inputless = account.snapshot().memory[MemoryKind::Workspace as usize].current;
+                let mut plan = Plan::new();
                 let mut raw: Vec<_> = {
                     let rows = fixture::population(2, 65_536, fields, true, &account, &control);
                     rows.iter().map(|row| fixture::raw(&row.labels)).collect()
@@ -647,7 +617,7 @@ mod tests {
                     .unwrap()
                     .1 = b"first".to_vec();
                 let prefix_rows = fixture::rows(vec![raw[0].clone()], &account, &control);
-                let mut prefix = Plan::new(&account);
+                let mut prefix = Plan::new();
                 let start = account.snapshot();
                 let prefix_groups = prefix
                     .prepare_rows(
@@ -659,14 +629,7 @@ mod tests {
                     )
                     .unwrap();
                 let prefix_work = account.snapshot().work - start.work;
-                let prefix_acquired = account.snapshot().memory[MemoryKind::Workspace as usize]
-                    .acquired
-                    - start.memory[MemoryKind::Workspace as usize].acquired;
                 drop((prefix_groups, prefix));
-                assert_eq!(
-                    account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                    inputless
-                );
                 let rows = fixture::rows(raw, &account, &control);
                 let Expr::Aggregate {
                     grouping, without, ..
@@ -700,7 +663,6 @@ mod tests {
                 } else {
                     0
                 };
-                let before = account.snapshot();
                 let budget = match boundary {
                     0 => 1,
                     1 => prefix_work + 1 + 8192,
@@ -720,32 +682,6 @@ mod tests {
                     Err(EvaluationError::Interrupted(Interrupted::Cancelled))
                 ));
                 assert!(plan.inputs.is_empty() && plan.bindings.is_empty());
-                assert_eq!(
-                    account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                    inputless
-                );
-                if fields <= 64 && boundary <= 2 {
-                    assert_eq!(
-                        account.snapshot().memory[MemoryKind::Workspace as usize].acquired
-                            - before.memory[MemoryKind::Workspace as usize].acquired,
-                        if boundary == 0 { 0 } else { prefix_acquired }
-                    );
-                } else if boundary != 0 {
-                    assert!(
-                        account.snapshot().memory[MemoryKind::Workspace as usize].acquired
-                            - before.memory[MemoryKind::Workspace as usize].acquired
-                            > prefix_acquired
-                    );
-                } else {
-                    assert_eq!(
-                        account.snapshot().memory[MemoryKind::Workspace as usize].acquired,
-                        before.memory[MemoryKind::Workspace as usize].acquired
-                    );
-                }
-                drop((plan, expression));
-                account.snapshot().assert_memory_released();
-                drop(account);
-                engine.snapshot().assert_memory_released();
             }
         }
     }
@@ -773,7 +709,7 @@ mod tests {
                 }
                 let rows = fixture::rows(raw, &account, &control);
                 let expected = fixture::identities(&rows);
-                let mut plan = Plan::new(&account);
+                let mut plan = Plan::new();
                 let groups = plan
                     .prepare_rows(rows, &expression, expression.root, &control, &account)
                     .unwrap();
@@ -817,32 +753,18 @@ mod tests {
                         label_hash::grouping(&group.labels, &control, &account).unwrap()
                     );
                 }
-                drop((groups, plan, expression));
-                account.snapshot().assert_memory_released();
-                drop(account);
-                engine.snapshot().assert_memory_released();
             }
         }
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
         let expression = fixture::expression("quantile by()(NaN,m)", &account, &control);
-        let mut plan = Plan::new(&account);
+        let mut plan = Plan::new();
         control.cancellation.cancel();
         let groups = plan
-            .prepare_rows(
-                AccountedVec::new(&account, MemoryKind::Workspace),
-                &expression,
-                expression.root,
-                &control,
-                &account,
-            )
+            .prepare_rows(Vec::new(), &expression, expression.root, &control, &account)
             .unwrap();
         assert!(groups.is_empty() && plan.inputs.is_empty() && plan.bindings.is_empty());
-        drop((groups, plan, expression));
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     fn published<'a>(
@@ -865,8 +787,7 @@ mod tests {
             -1.0,
             account,
         );
-        let mut indices = AccountedVec::new(account, MemoryKind::Workspace);
-        indices.push(0);
+        let indices = vec![0];
         step.groups.reach(0, || Group { indices, drop_name });
         step.publish(&Control::default(), account).unwrap();
         step
@@ -894,11 +815,10 @@ mod tests {
                 }
                 let descriptors = [GroupDescriptor {
                     hash: 0,
-                    labels: OwnedLabels::copy_from(&refs, &account, MemoryKind::Workspace),
+                    labels: OwnedLabels::copy_from(&refs),
                 }];
-                let plan = Plan::new(&account);
+                let plan = Plan::new();
                 let mut step = published(&plan, &descriptors, drop_name, &account);
-                let before = account.snapshot().memory;
                 let Action::Sample(sample) = step.advance(&control, &account).unwrap() else {
                     panic!("published quantile group must emit");
                 };
@@ -912,10 +832,7 @@ mod tests {
                 assert_eq!(value.to_bits(), f64::NEG_INFINITY.to_bits());
                 assert!(matches!(sample.labels, SampleLabels::Borrowed(labels)
                     if std::ptr::eq(labels, &descriptors[0].labels)));
-                assert_eq!(account.snapshot().memory, before);
                 drop((sample.labels, sample.float_samples, step));
-                drop((plan, descriptors));
-                account.snapshot().assert_memory_released();
             }
         }
     }
@@ -925,9 +842,9 @@ mod tests {
         let account = EngineAccounting::default().query();
         let descriptors = [GroupDescriptor {
             hash: 0,
-            labels: OwnedLabels::new(&account, MemoryKind::Workspace),
+            labels: OwnedLabels::new(),
         }];
-        let plan = Plan::new(&account);
+        let plan = Plan::new();
         let mut step = published(&plan, &descriptors, false, &account);
         let control = Control::default();
         control.cancellation.cancel();
@@ -935,8 +852,5 @@ mod tests {
             step.advance(&control, &account),
             Err(EvaluationError::Interrupted(Interrupted::Cancelled))
         ));
-        drop(step);
-        drop((plan, descriptors));
-        account.snapshot().assert_memory_released();
     }
 }

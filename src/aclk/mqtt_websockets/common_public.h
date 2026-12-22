@@ -23,8 +23,8 @@ void _caller_responsibility(void *ptr);
 #define CALLER_RESPONSIBILITY ((free_fnc_t)&_caller_responsibility)
 
 /* Owned publication source. read fills the exact requested interval; window remains mutable and exclusive to
- * the transport after successful enqueue. view accounts exposed transaction-header bytes when supplied.
- * release owns the containing source and its context. No callback may reenter the same MQTT client.
+ * the transport after successful enqueue. release owns the containing source and its context. No callback may
+ * reenter the same MQTT client.
  */
 struct mqtt_payload_source {
     void *context;
@@ -32,7 +32,6 @@ struct mqtt_payload_source {
     unsigned char *window;
     size_t window_size;
     bool (*read)(void *context, uint64_t offset, void *bytes, size_t length);
-    bool (*view)(void *context, uint64_t bytes);
     void (*release)(void *context);
 };
 

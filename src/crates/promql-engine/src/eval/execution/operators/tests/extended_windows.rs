@@ -44,7 +44,6 @@ fn fractional_anchored_and_smoothed_calls_share_physical_membership_and_arithmet
             assert_eq!(floats(&answer.series[0]), points, "{expression}");
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -97,8 +96,6 @@ fn extended_selectors_preserve_the_value_and_source_clocks() {
                 .load(Ordering::Relaxed),
             1
         );
-        drop(result);
-        observed.assert_memory_released();
     }
 }
 
@@ -123,8 +120,7 @@ fn sorting_a_smoothed_selector_keeps_its_child_notes_on_empty_rows() {
                 zero_histogram(i)
             }
         };
-        let (answer, cost, account) =
-            collect_with_account(&query, &provider, range(1_000, 2_000, 1_000));
+        let (answer, cost) = collect(&query, &provider, range(1_000, 2_000, 1_000));
         // Both lookup spans contain the float at 1s and the histogram at 2s.
         assert!(answer.series.is_empty());
         assert_eq!(
@@ -144,10 +140,7 @@ fn sorting_a_smoothed_selector_keeps_its_child_notes_on_empty_rows() {
             usize::from(range_warning)
         );
         assert_eq!(cost.statistics.samples.total_queryable_samples, 0);
-        drop((answer, query));
-        account.snapshot().assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -207,8 +200,6 @@ fn moving_smoothed_selectors_share_float_brackets_and_publish_on_the_request_clo
             .load(Ordering::Relaxed),
         1
     );
-    drop(result);
-    observed.assert_memory_released();
 }
 
 #[test]
@@ -269,8 +260,6 @@ fn smoothed_selector_interpolates_once_on_its_source_clock() {
                 .load(Ordering::Relaxed),
             1
         );
-        drop(result);
-        observed.assert_memory_released();
     }
 }
 
@@ -316,7 +305,6 @@ fn smoothed_native_selector_reads_the_widened_population_once() {
         assert_eq!(observed.statistics.samples.total_queryable_samples, 0);
         assert_eq!(observed.samples_fetched, 3);
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -391,7 +379,6 @@ fn disjoint_native_extensions_release_each_member_without_replay() {
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -405,14 +392,11 @@ fn smoothed_native_validation_stops_at_the_selected_right_neighbor_on_error() {
             FloatHistogram {
                 schema: CUSTOM_BUCKETS_SCHEMA,
                 count: 1.,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: -(index as i32),
-                        length: 1,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![1.].into()),
+                positive_spans: Some(vec![Span {
+                    offset: -(index as i32),
+                    length: 1,
+                }]),
+                positive_buckets: Some(vec![1.]),
                 custom_values: Some(vec![1. + index as f64].into()),
                 ..Default::default()
             }
@@ -515,8 +499,6 @@ fn stored_extended_rates_keep_boundary_resets_in_reference_order() {
                         .load(Ordering::Relaxed),
                     1
                 );
-                drop(result);
-                observed.assert_memory_released();
             }
         }
     }
@@ -576,8 +558,6 @@ fn moving_smoothed_rates_complete_on_the_widened_clock_and_share_a_bracket() {
             .load(Ordering::Relaxed),
         1
     );
-    drop(answer);
-    work.assert_memory_released();
 }
 
 #[test]
@@ -593,7 +573,6 @@ fn anchored_windows_do_not_publish_before_the_first_sample() {
     let request = range(0, 5000, 1000);
     let (answer, observations) = collect(&query, &provider, request);
     reference::check(&query, None, &answer, &observations);
-    observations.assert_memory_released();
     provider.assert_closed();
 }
 
@@ -659,8 +638,6 @@ fn moving_anchored_transitions_expire_a_shared_predecessor_at_each_ticks_left_ed
                     .load(Ordering::Relaxed),
                 1
             );
-            drop(answer);
-            cost.assert_memory_released();
         }
     }
 }
@@ -729,8 +706,6 @@ fn anchored_transitions_count_the_widened_matrix_and_compare_only_its_last_basel
                         .load(Ordering::Relaxed),
                     1
                 );
-                drop(result);
-                observed.assert_memory_released();
             }
         }
     }

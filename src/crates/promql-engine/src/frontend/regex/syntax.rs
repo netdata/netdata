@@ -2,7 +2,7 @@
 // Owned Go regexp syntax and ordered diagnostics, derived from syntax/parse.go; see NOTICE.
 use super::env::{Interrupted, decode_rune};
 use super::runes::{self, Class};
-use super::{AllocationContext, Buffer, Failure, Work};
+use super::{Failure, Work};
 
 pub type Id = usize;
 pub type Flags = u16;
@@ -56,29 +56,29 @@ impl Op {
 pub struct Node {
     pub op: Op,
     pub flags: Flags,
-    pub runes: Buffer<u32>,
+    pub runes: Vec<u32>,
     pub class: Class,
-    pub children: Buffer<Id>,
+    pub children: Vec<Id>,
     pub min: u32,
     pub max: Option<u32>,
     pub capture: u32,
-    pub name: Buffer<u8>,
+    pub name: Vec<u8>,
     height: usize,
     size: u64,
 }
 
 impl Node {
-    pub(super) fn new(op: Op, flags: Flags, context: Option<&AllocationContext>) -> Self {
+    pub(super) fn new(op: Op, flags: Flags) -> Self {
         Self {
             op,
             flags,
-            runes: Buffer::new_in(context),
-            class: Buffer::new_in(context),
-            children: Buffer::new_in(context),
+            runes: Vec::new(),
+            class: Vec::new(),
+            children: Vec::new(),
             min: 0,
             max: Some(0),
             capture: 0,
-            name: Buffer::new_in(context),
+            name: Vec::new(),
             height: 1,
             size: 1,
         }
@@ -105,14 +105,14 @@ impl Node {
 
 #[derive(Debug)]
 pub struct Tree {
-    pub nodes: Buffer<Node>,
+    pub nodes: Vec<Node>,
     pub root: Id,
-    pub names: Buffer<Buffer<u8>>,
+    pub names: Vec<Vec<u8>>,
 }
 #[derive(Debug)]
 pub struct Error {
     pub code: &'static str,
-    pub expression: Buffer<u8>,
+    pub expression: Vec<u8>,
 }
 
 impl Error {
@@ -123,16 +123,15 @@ impl Error {
         }
     }
     #[cfg(feature = "fixtures")]
-    pub fn bytes(&self) -> Buffer<u8> {
-        let context = self.expression.context();
-        self.bytes_checked(Work::new(context.as_ref(), None))
+    pub fn bytes(&self) -> Vec<u8> {
+        self.bytes_checked(Work::default())
             .expect("inert regex diagnostic")
     }
     pub(super) fn bytes_checked(
         &self,
         work: Work<'_>,
-    ) -> std::result::Result<Buffer<u8>, Interrupted> {
-        let mut result = work.buffer();
+    ) -> std::result::Result<Vec<u8>, Interrupted> {
+        let mut result = Vec::new();
         for bytes in [
             b"error parsing regexp: ".as_slice(),
             self.code.as_bytes(),
@@ -153,44 +152,44 @@ struct Parser<'a, 'w> {
     input: &'a [u8],
     position: usize,
     flags: Flags,
-    nodes: Buffer<Node>,
-    stack: Buffer<Id>,
-    names: Buffer<Buffer<u8>>,
+    nodes: Vec<Node>,
+    stack: Vec<Id>,
+    names: Vec<Vec<u8>>,
     rune_count: usize,
     standard: bool,
 }
 
 enum CollapseFrame {
-    Collapse(Buffer<Id>, Op),
+    Collapse(Vec<Id>, Op),
     Literal {
         id: Id,
-        subs: Buffer<Id>,
+        subs: Vec<Id>,
         index: usize,
-        output: Buffer<Id>,
+        output: Vec<Id>,
     },
     LiteralResume {
         id: Id,
-        subs: Buffer<Id>,
+        subs: Vec<Id>,
         index: usize,
-        output: Buffer<Id>,
+        output: Vec<Id>,
         prefix: Id,
     },
     Simple {
         id: Id,
-        subs: Buffer<Id>,
+        subs: Vec<Id>,
         index: usize,
-        output: Buffer<Id>,
+        output: Vec<Id>,
     },
     SimpleResume {
         id: Id,
-        subs: Buffer<Id>,
+        subs: Vec<Id>,
         index: usize,
-        output: Buffer<Id>,
+        output: Vec<Id>,
         prefix: Id,
     },
     Classes {
         id: Id,
-        subs: Buffer<Id>,
+        subs: Vec<Id>,
     },
 }
 
@@ -214,19 +213,18 @@ pub(super) fn parse_standard_in(input: &[u8], flags: Flags, work: Work<'_>) -> R
 
 fn parse_profile(input: &[u8], flags: Flags, standard: bool, work: Work<'_>) -> Result<Tree> {
     work.step(0)?;
-    let context = work.context;
     if flags & LITERAL != 0 {
         check_utf8(input, work)?;
         let mut position = 0;
-        let mut node = Node::new(Op::Literal, flags, context);
+        let mut node = Node::new(Op::Literal, flags);
         while position < input.len() {
             let rune = next_rune(input, &mut position, work)?;
             node.runes.push(rune);
         }
         return Ok(Tree {
-            nodes: buffer![context; node],
+            nodes: vec![node],
             root: 0,
-            names: buffer![context; Buffer::new_in(context)],
+            names: vec![Vec::new()],
         });
     }
     Parser {
@@ -234,9 +232,9 @@ fn parse_profile(input: &[u8], flags: Flags, standard: bool, work: Work<'_>) -> 
         input,
         position: 0,
         flags,
-        nodes: Buffer::new_in(context),
-        stack: Buffer::new_in(context),
-        names: buffer![context; Buffer::new_in(context)],
+        nodes: Vec::new(),
+        stack: Vec::new(),
+        names: vec![Vec::new()],
         rune_count: 0,
         standard,
     }
@@ -274,8 +272,7 @@ fn hex(rune: u32) -> Option<u32> {
 impl Parser<'_, '_> {
     fn alloc(&mut self, op: Op) -> Id {
         let id = self.nodes.len();
-        self.nodes
-            .push(Node::new(op, self.flags, self.work.context));
+        self.nodes.push(Node::new(op, self.flags));
         id
     }
 
@@ -342,9 +339,7 @@ impl Parser<'_, '_> {
         {
             return Ok(false);
         }
-        // The next literal may grow this reused slot, so preserve its allocation factory.
-        let replacement = Buffer::new_in(self.nodes[last].runes.context().as_ref());
-        let runes = std::mem::replace(&mut self.nodes[last].runes, replacement);
+        let runes = std::mem::take(&mut self.nodes[last].runes);
         self.work.extend_iter(&mut self.nodes[first].runes, runes)?;
         self.refresh(first)?;
         if let Some((rune, flags)) = next {
@@ -383,7 +378,7 @@ impl Parser<'_, '_> {
                     return Ok(());
                 }
                 self.nodes[id].op = Op::Literal;
-                self.nodes[id].runes = buffer![self.work.context; rune];
+                self.nodes[id].runes = vec![rune];
                 self.nodes[id].class.clear();
                 self.nodes[id].flags = flags;
             } else {
@@ -419,15 +414,15 @@ impl Parser<'_, '_> {
 
     fn character_class(&self, id: Id) -> Result<Class> {
         Ok(match self.nodes[id].op {
-            Op::Any => buffer![self.work.context; (0, runes::MAX_RUNE)],
-            Op::AnyNotNL => buffer![self.work.context; (0, 9), (11, runes::MAX_RUNE)],
+            Op::Any => vec![(0, runes::MAX_RUNE)],
+            Op::AnyNotNL => vec![(0, 9), (11, runes::MAX_RUNE)],
             Op::Class => self.work.elements(&self.nodes[id].class)?,
             Op::Literal if self.nodes[id].flags & FOLD_CASE != 0 => {
                 let rune = self.nodes[id].runes[0];
-                runes::folded(buffer![self.work.context; (rune, rune)], self.work)?
+                runes::folded(vec![(rune, rune)], self.work)?
             }
             Op::Literal => {
-                buffer![self.work.context; (self.nodes[id].runes[0], self.nodes[id].runes[0])]
+                vec![(self.nodes[id].runes[0], self.nodes[id].runes[0])]
             }
             _ => unreachable!("character-like expression"),
         })
@@ -539,7 +534,7 @@ impl Parser<'_, '_> {
     }
 
     fn equal(&self, left: Id, right: Id) -> Result<bool> {
-        let mut pending = buffer![self.work.context; (left, right)];
+        let mut pending = vec![(left, right)];
         while let Some((left, right)) = pending.pop() {
             self.work.step(1)?;
             let left = &self.nodes[left];
@@ -590,14 +585,14 @@ impl Parser<'_, '_> {
 
     fn factored_concat(&mut self, prefix: Id, suffix: Id) -> Result<Id> {
         let id = self.alloc(Op::Concat);
-        self.nodes[id].children = buffer![self.work.context; prefix, suffix];
+        self.nodes[id].children = vec![prefix, suffix];
         self.refresh(id)?;
         Ok(id)
     }
 
-    fn collapse(&mut self, children: Buffer<Id>, op: Op) -> Result<Id> {
-        let mut frames = buffer![self.work.context; CollapseFrame::Collapse(children, op)];
-        let mut values = Buffer::new_in(self.work.context);
+    fn collapse(&mut self, children: Vec<Id>, op: Op) -> Result<Id> {
+        let mut frames = vec![CollapseFrame::Collapse(children, op)];
+        let mut values = Vec::new();
         'frames: while let Some(frame) = frames.pop() {
             self.work.step(1)?;
             match frame {
@@ -607,7 +602,7 @@ impl Parser<'_, '_> {
                         continue;
                     }
                     let id = self.alloc(op);
-                    let mut subs = Buffer::new_in(self.work.context);
+                    let mut subs = Vec::new();
                     for child in children {
                         self.work.step(1)?;
                         if self.nodes[child].op == op {
@@ -624,7 +619,7 @@ impl Parser<'_, '_> {
                             id,
                             subs,
                             index: 0,
-                            output: Buffer::new_in(self.work.context),
+                            output: Vec::new(),
                         });
                     } else {
                         self.nodes[id].children = subs;
@@ -689,7 +684,7 @@ impl Parser<'_, '_> {
                         id,
                         subs: output,
                         index: 0,
-                        output: Buffer::new_in(self.work.context),
+                        output: Vec::new(),
                     });
                 }
                 CollapseFrame::LiteralResume {
@@ -770,7 +765,7 @@ impl Parser<'_, '_> {
                     });
                 }
                 CollapseFrame::Classes { id, subs } => {
-                    let mut output = Buffer::new_in(self.work.context);
+                    let mut output = Vec::new();
                     let mut index = 0;
                     while index < subs.len() {
                         self.work.step(1)?;
@@ -807,7 +802,7 @@ impl Parser<'_, '_> {
                         output.push(destination);
                         index = end;
                     }
-                    let mut deduplicated = Buffer::new_in(self.work.context);
+                    let mut deduplicated = Vec::new();
                     for (index, &sub) in output.iter().enumerate() {
                         self.work.step(1)?;
                         if self.nodes[sub].op == Op::Empty
@@ -1158,7 +1153,7 @@ impl Parser<'_, '_> {
         let Some(&name) = self.input.get(self.position + 1) else {
             return Ok(None);
         };
-        let Some((mut ranges, negate)) = runes::perl(name, self.work.context) else {
+        let Some((mut ranges, negate)) = runes::perl(name) else {
             return Ok(None);
         };
         self.position += 2;
@@ -1194,7 +1189,7 @@ impl Parser<'_, '_> {
         if negate {
             self.position += 1;
         }
-        let mut ranges = Buffer::new_in(self.work.context);
+        let mut ranges = Vec::new();
         if negate && self.flags & CLASS_NL == 0 {
             ranges.push((10, 10));
         }
@@ -1219,7 +1214,7 @@ impl Parser<'_, '_> {
             {
                 let end = self.position + relative + 4;
                 let name = &self.input[self.position + 2..end - 2];
-                let Some((mut class, negate)) = runes::posix(name, self.work.context) else {
+                let Some((mut class, negate)) = runes::posix(name) else {
                     return Err(Error::failure(
                         "invalid character class range",
                         &self.input[self.position..end],
@@ -1268,7 +1263,7 @@ impl Parser<'_, '_> {
                     self.work,
                 ));
             }
-            let class = buffer![self.work.context; (lo, hi)];
+            let class = vec![(lo, hi)];
             self.work.extend_iter(
                 &mut ranges,
                 if self.flags & FOLD_CASE != 0 {
@@ -1375,7 +1370,7 @@ impl Parser<'_, '_> {
         *self.stack.last_mut().unwrap() = id;
         self.limits(id)?;
         if op == Op::Repeat && (min >= 2 || max.is_some_and(|max| max >= 2)) {
-            let mut pending = buffer![self.work.context; (id, 1000)];
+            let mut pending = vec![(id, 1000)];
             while let Some((id, mut budget)) = pending.pop() {
                 self.work.step(1)?;
                 let node = &self.nodes[id];
@@ -1413,7 +1408,7 @@ impl Parser<'_, '_> {
                     {
                         self.flags()?;
                     } else {
-                        self.names.push(Buffer::new_in(self.work.context));
+                        self.names.push(Vec::new());
                         let id = self.op(Op::LeftParen)?;
                         self.nodes[id].capture = (self.names.len() - 1) as u32;
                         self.position += 1;

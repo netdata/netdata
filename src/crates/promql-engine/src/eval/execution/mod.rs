@@ -4,10 +4,7 @@
 use crate::plan::rules::metadata;
 pub use crate::plan::time::{PreciseQueryRequest, Timestamp};
 use crate::{
-    base::accounting::{
-        AccountedBox, AccountedVec, AllocationContext, EngineAccounting, MemoryKind,
-        QueryAccounting, QueryObservations,
-    },
+    base::accounting::{EngineAccounting, QueryAccounting, QueryObservations},
     frontend::{
         ast::{Expr, NodeId, ParseError, ParsedExpression, ParserOptions, ValueType},
         parser,
@@ -26,7 +23,7 @@ use crate::{
     plan::preparation::Prepared,
     plan::rules::{EvaluationError, EvaluationOptions},
     plan::time::{Request as TimedRequest, Timing},
-    storage::observed::ObservedQuery,
+    storage::bounded::BoundedQuery,
     storage::{Control, Interrupted, Provider, QueryProvider, Series, StorageError, TimeBounds},
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -49,7 +46,7 @@ fn emit_series_point<S: OutputSink>(
         control,
         account,
     )
-    .map_err(|error| ExecutionError::output(error, account))
+    .map_err(ExecutionError::from)
 }
 
 mod operators;
@@ -106,20 +103,20 @@ pub struct Engine {
 pub enum CompileError {
     InvalidOption(&'static str),
     Interrupted(crate::storage::Interrupted),
-    Parse(AccountedVec<ParseError>),
+    Parse(Vec<ParseError>),
     Internal,
 }
 
 #[derive(Debug)]
 pub enum ExecutionError {
     Evaluation(EvaluationError),
-    Sink(AccountedVec<u8>),
+    Sink(Vec<u8>),
     Internal,
 }
-impl ExecutionError {
-    pub(crate) fn output(error: OutputError, account: &QueryAccounting) -> Self {
+impl From<OutputError> for ExecutionError {
+    fn from(error: OutputError) -> Self {
         match error {
-            OutputError::Failure(bytes) => Self::sink(bytes, account),
+            OutputError::Failure(bytes) => Self::Sink(bytes),
             OutputError::DuplicateSeries => {
                 EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET).into()
             }
@@ -129,10 +126,6 @@ impl ExecutionError {
             }
             OutputError::Interrupted(error) => error.into(),
         }
-    }
-    fn sink(mut bytes: AccountedVec<u8>, account: &QueryAccounting) -> Self {
-        bytes.account_if_unobserved(&AllocationContext::new(account, MemoryKind::Workspace));
-        Self::Sink(bytes)
     }
 }
 impl From<EvaluationError> for ExecutionError {
@@ -157,23 +150,6 @@ pub struct ExecutionReport<T> {
     pub observations: QueryObservations,
     pub annotations: Annotations,
 }
-#[cfg(test)]
-impl<T> ExecutionReport<T> {
-    pub(crate) fn assert_retained_callback_error_memory(&self) {
-        let bytes = match &self.result {
-            Err(ExecutionError::Sink(bytes))
-            | Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(
-                bytes,
-            )))) => {
-                assert!(bytes.context().is_some());
-                bytes.capacity() as u64
-            }
-            _ => 0,
-        };
-        self.observations.assert_retained_error_memory(bytes);
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub enum QueryRequest {
     Instant {
@@ -189,7 +165,7 @@ pub enum QueryRequest {
 pub struct CompiledQuery {
     expression: ParsedExpression,
     preprocessing: crate::plan::preprocess::Preprocessing,
-    timestamp_selectors: AccountedVec<bool>,
+    timestamp_selectors: Vec<bool>,
     options: EngineOptions,
     engine: EngineAccounting,
     accounting: QueryAccounting,
@@ -202,10 +178,6 @@ struct EvaluationScope<'a> {
 }
 
 impl Engine {
-    /// The token retains this engine's physical accounting ownership across all aliases.
-    pub fn cancellation(&self) -> crate::storage::Cancellation {
-        crate::storage::Cancellation::new_for_engine(&self.accounting)
-    }
     pub(crate) fn compile_accounted(
         &self,
         source: &[u8],
@@ -215,17 +187,16 @@ impl Engine {
     ) -> Result<CompiledQuery, CompileError> {
         let _compilation = account.compilation();
         catch_unwind(AssertUnwindSafe(|| {
-            let _control_observation = control.observe(account);
+            control.begin_scope();
             control.check().map_err(CompileError::Interrupted)?;
             if options.lookback_ms == 0 {
                 options.lookback_ms = EngineOptions::default().lookback_ms;
             }
             options.validate().map_err(CompileError::InvalidOption)?;
-            let context = AllocationContext::new(account, MemoryKind::Compiled);
             let output = parser::parse_in(
                 source,
                 options.parser,
-                |pattern| Selector::compile_checked(pattern, Some(&context), Some(control)),
+                |pattern| Selector::compile_checked(pattern, Some(account), Some(control)),
                 Some(account),
                 Some(control),
             )
@@ -234,7 +205,7 @@ impl Engine {
             if !output.errors.is_empty() {
                 return Err(CompileError::Parse(output.errors));
             }
-            let mut owned_source = AccountedVec::with_capacity_in(source.len(), Some(&context));
+            let mut owned_source = Vec::with_capacity(source.len());
             crate::model::result::append_bytes_checked(&mut owned_source, source, account, control)
                 .map_err(CompileError::Interrupted)?;
             let mut expression = ParsedExpression {
@@ -244,13 +215,8 @@ impl Engine {
             };
             crate::histogram::stats::configure(&mut expression, control, account)
                 .map_err(CompileError::Interrupted)?;
-            let preprocessing = crate::plan::preprocess::preprocess(
-                &expression,
-                MemoryKind::Compiled,
-                control,
-                account,
-            )
-            .map_err(CompileError::Interrupted)?;
+            let preprocessing = crate::plan::preprocess::preprocess(&expression, control, account)
+                .map_err(CompileError::Interrupted)?;
             let timestamp_selectors = crate::histogram::stats::timestamp_selectors(
                 &expression,
                 &preprocessing,
@@ -274,9 +240,6 @@ impl Engine {
 impl CompiledQuery {
     pub(crate) fn compilation_accounting(&self) -> &QueryAccounting {
         &self.accounting
-    }
-    pub(crate) fn engine_accounting(&self) -> &EngineAccounting {
-        &self.engine
     }
     pub(crate) fn execution_accounting(&self) -> QueryAccounting {
         self.engine.query()
@@ -313,7 +276,7 @@ impl CompiledQuery {
             },
         };
         let account = self.engine.query();
-        let _control_observation = control.observe(&account);
+        control.begin_scope();
         let prepared = Prepared::new(
             &self.expression,
             &self.preprocessing,
@@ -342,7 +305,7 @@ impl CompiledQuery {
     ) -> Result<serde_json::Value, EvaluationError> {
         use serde_json::json;
         let account = self.engine.query();
-        let _control_observation = control.observe(&account);
+        control.begin_scope();
         let header = self.header(request)?;
         let prepared = Prepared::new(
             &self.expression,
@@ -512,7 +475,7 @@ impl CompiledQuery {
         account: &QueryAccounting,
         annotations: &mut Annotations,
     ) -> Result<QueryObservations, ExecutionError> {
-        let control_observation = control.observe(account);
+        control.begin_scope();
         let observation = account.execution();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let execution_phase = account.phase(crate::base::statistics::Phase::Execution);
@@ -537,15 +500,13 @@ impl CompiledQuery {
                 account,
             )?;
             let plan = operators::PreparedQuery::prepare(self, &prepared, control, account)?;
-            sink.begin_checked(prepared.header, control, account)
-                .map_err(|error| ExecutionError::output(error, account))?;
+            sink.begin_checked(prepared.header, control, account)?;
             {
                 account.provider_call();
                 let query = provider
                     .open(data_bounds, control)
-                    .map_err(|error| error.accounted(account))
                     .map_err(EvaluationError::from)?;
-                let query = ObservedQuery::new(query, account);
+                let query = BoundedQuery::new(query);
                 let catalog = Catalog::new(
                     &query,
                     &self.expression,
@@ -567,14 +528,12 @@ impl CompiledQuery {
             }
             control.check().map_err(EvaluationError::from)?;
             if !annotations.is_empty() {
-                sink.chunk_checked(OutputChunk::Annotations(annotations), control, account)
-                    .map_err(|error| ExecutionError::output(error, account))?;
+                sink.chunk_checked(OutputChunk::Annotations(annotations), control, account)?;
             }
             drop(execution_phase);
             let mut observations = account.snapshot();
             observations.elapsed = observations.elapsed.saturating_add(observation.elapsed());
-            sink.commit_checked(&observations, control, account)
-                .map_err(|error| ExecutionError::output(error, account))?;
+            sink.commit_checked(&observations, control, account)?;
             Ok(())
         }))
         .unwrap_or(Err(ExecutionError::Internal))
@@ -597,7 +556,6 @@ impl CompiledQuery {
             return Err(ExecutionError::Internal);
         }
         drop(observation);
-        drop(control_observation);
         outcome.map(|()| account.snapshot())
     }
     fn request_timing(
@@ -662,7 +620,7 @@ impl CompiledQuery {
         }
     }
     fn grouping_drops_metadata(
-        grouping: Option<&[AccountedVec<u8>]>,
+        grouping: Option<&[Vec<u8>]>,
         without: bool,
         control: &Control,
         account: &QueryAccounting,

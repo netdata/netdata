@@ -61,7 +61,7 @@ struct RankingSubsetSink<'a> {
 }
 
 impl OutputSink for RankingSubsetSink<'_> {
-    fn begin(&mut self, header: OutputHeader) -> Result<(), AccountedVec<u8>> {
+    fn begin(&mut self, header: OutputHeader) -> Result<(), Vec<u8>> {
         assert_eq!(header.value_type, ValueType::Matrix);
         assert_eq!(
             (header.start_ms, header.end_ms, header.step_ms),
@@ -69,7 +69,7 @@ impl OutputSink for RankingSubsetSink<'_> {
         );
         self.output.begin(header)
     }
-    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
+    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
         let OutputChunk::Series {
             series_id,
             labels,
@@ -132,7 +132,7 @@ impl OutputSink for RankingSubsetSink<'_> {
         }
         Ok(())
     }
-    fn commit(&mut self, observations: &QueryObservations) -> Result<(), AccountedVec<u8>> {
+    fn commit(&mut self, observations: &QueryObservations) -> Result<(), Vec<u8>> {
         assert_eq!(observations.output_samples, 6);
         assert_eq!(observations.statistics.samples.total_queryable_samples, 18);
         self.output.commit(observations)
@@ -258,11 +258,7 @@ fn ranking_winner_subset_keeps_empty_cold_delivery_and_actual_failure_phases() {
                         );
                     }
                     input.assert_closed();
-                    drop((report, sink));
-                    account.snapshot().assert_memory_released();
                 }
-                drop(compiled);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -361,8 +357,6 @@ fn mapped_ranking_range_avoids_repeated_completed_winner_reads() {
                     );
                     reads.push(report.observations.samples_fetched);
                     input.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
                 observations.push((expression.clone(), page, reads));
             }
@@ -388,10 +382,10 @@ fn completed_ranking_machine_preserves_provider_failures_at_actual_delivery_phas
         control: &'a Control,
     }
     impl OutputSink for Sink<'_> {
-        fn begin(&mut self, header: OutputHeader) -> Result<(), AccountedVec<u8>> {
+        fn begin(&mut self, header: OutputHeader) -> Result<(), Vec<u8>> {
             self.output.begin(header)
         }
-        fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
+        fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
             assert!(matches!(chunk, OutputChunk::Series { .. }));
             self.output.chunk(chunk)?;
             self.marks.push(
@@ -406,7 +400,7 @@ fn completed_ranking_machine_preserves_provider_failures_at_actual_delivery_phas
             }
             Ok(())
         }
-        fn commit(&mut self, observations: &QueryObservations) -> Result<(), AccountedVec<u8>> {
+        fn commit(&mut self, observations: &QueryObservations) -> Result<(), Vec<u8>> {
             self.output.commit(observations)
         }
         fn abort(&mut self) {
@@ -514,18 +508,14 @@ fn completed_ranking_machine_preserves_provider_failures_at_actual_delivery_phas
                         );
                     }
                     input.assert_closed();
-                    drop((report, sink));
-                    account.snapshot().assert_memory_released();
                 }
-                drop(compiled);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
 }
 
 #[test]
-fn aggregate_quantile_keeps_singleton_ieee_operations_and_releases_replay_state() {
+fn aggregate_quantile_keeps_singleton_ieee_operations() {
     fn point<const BITS: u64>(_: usize) -> crate::testing::samples::Sample {
         crate::testing::samples::Sample {
             time_ms: 1000,
@@ -554,7 +544,7 @@ fn aggregate_quantile_keeps_singleton_ieee_operations_and_releases_replay_state(
             let query = engine
                 .compile(source.as_bytes(), EngineOptions::default(), &control)
                 .unwrap();
-            let (result, observed) = query
+            let (result, _) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                 .unwrap();
             assert_eq!(result.series.len(), 1);
@@ -563,10 +553,7 @@ fn aggregate_quantile_keeps_singleton_ieee_operations_and_releases_replay_state(
                 expected,
                 "{source}"
             );
-            assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
             provider.assert_closed();
-            drop((result, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -621,8 +608,6 @@ fn aggregate_quantile_scans_histogram_only_bodies_before_invalid_parameter_resul
             );
         }
         provider.assert_closed();
-        drop((report, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -670,21 +655,8 @@ fn aggregate_quantile_over_sums_keeps_workspace_bounded_across_growing_history()
                     .load(Ordering::Relaxed),
                 3
             );
-            peaks.push(
-                [
-                    MemoryKind::Workspace,
-                    MemoryKind::ProviderHeld,
-                    MemoryKind::BorrowedView,
-                ]
-                .map(|kind| {
-                    let value = observed.memory[kind as usize];
-                    assert_eq!(value.current, 0);
-                    value.peak
-                }),
-            );
+            peaks.push(observed.statistics.samples.peak_samples);
             provider.assert_closed();
-            drop((result, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
         assert_eq!(peaks[0], peaks[1], "quantile page {page_size}");
     }
@@ -709,8 +681,6 @@ fn ratio_warnings_use_the_visited_parameter_span_after_parenthesis_preprocessing
         b"PromQL warning: ratio value should be between -1 and 1, got 2, capping to 1 (1:15)"
     );
     provider.assert_closed();
-    drop((report, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -761,21 +731,8 @@ fn selection_preserves_forward_sum_conservation_with_bounded_workspace() {
                         .load(Ordering::Relaxed),
                     3
                 );
-                peaks.push(
-                    [
-                        MemoryKind::Workspace,
-                        MemoryKind::ProviderHeld,
-                        MemoryKind::BorrowedView,
-                    ]
-                    .map(|kind| {
-                        let value = observed.memory[kind as usize];
-                        assert_eq!(value.current, 0);
-                        value.peak
-                    }),
-                );
+                peaks.push(observed.statistics.samples.peak_samples);
                 provider.assert_closed();
-                drop((result, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
             assert_eq!(peaks[0], peaks[1], "{operator} page {page_size}");
         }
@@ -838,8 +795,6 @@ fn nested_selection_reads_grow_below_the_known_cardinality_factor() {
                     .load(Ordering::Relaxed),
                 24 * (1 + depth)
             );
-            drop((result, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
         // This producer class rules out its known repeated-parameter factor, not every expression shape.
         assert!(reads[1] < reads[0] * 6, "{operator}: {reads:?}");

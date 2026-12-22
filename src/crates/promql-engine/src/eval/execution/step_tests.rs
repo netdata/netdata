@@ -76,7 +76,6 @@ fn evaluate(source: &str, request: QueryRequest, check: impl Fn(&CollectedResult
         );
         provider.assert_closed();
         drop((result, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 

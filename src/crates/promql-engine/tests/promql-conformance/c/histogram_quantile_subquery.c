@@ -80,7 +80,6 @@ static uint32_t subquery_commit(void *context, const netdata_promql_query_observ
                                 netdata_promql_bytes_t *error) {
     subquery_delivery *d = (subquery_delivery *)context;
     assert(d->output.calls[1] == 4 && observed->output_samples == 4);
-    assert(observed->memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
     statistics_valid(&observed->statistics);
     released(&d->source->source);
     return output_status(&d->output, 3, control, error);
@@ -95,7 +94,6 @@ int main(void) {
         if (delayed) options.flags |= NETDATA_PROMQL_DELAYED_NAME_REMOVAL;
         netdata_promql_engine_t *engine = NULL;
         assert(netdata_promql_engine_create(&options, &engine) == NETDATA_PROMQL_OK);
-        netdata_promql_engine_observations_t idle = engine_observations(engine);
         const char *aggregates[] = {"sum", "avg", "count", "min", "max", "group", "stdvar", "stddev"};
         for (unsigned aggregate = 0; aggregate < sizeof(aggregates) / sizeof(aggregates[0]); aggregate++)
         for (unsigned function = 0; function < 3; function++) {
@@ -154,7 +152,6 @@ int main(void) {
                     netdata_promql_query_observations_t observed;
                     assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
                     assert(observed.samples_fetched == source.source.samples_returned);
-                    assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
                     released(&source.source);
                     printf("{\"histogram_quantile_subquery\":\"pass\",\"aggregate\":\"%s\",\"function\":\"%s\",\"page\":%" PRIu64 ",\"delayed\":%u,\"arm\":%u,\"fetched\":%" PRIu64 "}\n",
                            aggregates[aggregate], functions[function], pages[page], delayed, arm, observed.samples_fetched);
@@ -163,7 +160,7 @@ int main(void) {
                 }
             }
             assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
-            balanced(engine, &idle);
+            idle(engine);
         }
         assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
     }

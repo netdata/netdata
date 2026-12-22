@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned Prometheus functions.go:71-442 and engine.go:1770-1879,2891-2957,4946-4993; see NOTICE.
 use crate::{
-    base::accounting::{AccountedBox, AllocationContext, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     functions::range::float::{RateInput, RateKind},
     functions::range::rates::RateOutput,
     histogram::counter::detect_reset_with,
@@ -42,12 +42,7 @@ where
         let account = self.account;
         (self.visit)(&mut |position, sample| {
             if position == index {
-                let owned = OwnedValue::from_sample_with(
-                    sample.value,
-                    account,
-                    MemoryKind::Workspace,
-                    work,
-                )?;
+                let owned = OwnedValue::from_sample_with(sample.value, work)?;
                 let value = crate::base::statistics::ValueParts::new(owned, account);
                 point = Some(Point {
                     time: sample.time_ms,
@@ -370,7 +365,6 @@ impl ForwardRange {
                 native
                     .0
                     .ok_or_else(changed_kind)?
-                    .into_inner()
                     .finish(&self, row, &mut output)?;
             } else if let Some(value) = self.floats.rate(self.kind, self.input.window.range_ns) {
                 output.value = Some(OwnedValue::Float(value));
@@ -420,7 +414,7 @@ impl Point {
 // The last live histogram is a possible endpoint. Delay its correction until a
 // successor proves that it is interior (Prometheus functions.go:247-302).
 #[derive(Default)]
-pub(crate) struct NativeRange(Option<AccountedBox<NativeOperands>>);
+pub(crate) struct NativeRange(Option<Box<NativeOperands>>);
 
 #[derive(Default)]
 enum Prior {
@@ -456,12 +450,9 @@ impl NativeRange {
         sample: SampleRef<'_>,
         row: &crate::eval::series::Row,
     ) {
-        let native = self.0.get_or_insert_with(|| {
-            AccountedBox::new(
-                NativeOperands::default(),
-                &AllocationContext::new(row.account, MemoryKind::Workspace),
-            )
-        });
+        let native = self
+            .0
+            .get_or_insert_with(|| Box::new(NativeOperands::default()));
         if native.incompatible || native.settled {
             return;
         }
@@ -512,13 +503,8 @@ impl NativeOperands {
         let work = HistogramWork::streaming(row);
         if detect_reset_with(current.as_ref(), prior.as_ref(), work)? {
             let mut notes = RateOutput::default();
-            self.correction_omitted = !add_correction_with(
-                &mut self.correction,
-                prior.as_ref(),
-                &mut notes,
-                row.account,
-                work,
-            )?;
+            self.correction_omitted =
+                !add_correction_with(&mut self.correction, prior.as_ref(), &mut notes, work)?;
             // One addition can only report a single kind of incompatibility.
             self.correction_note = notes.annotations[0].or(self.correction_note);
         }
@@ -535,7 +521,7 @@ impl NativeOperands {
         let time = sample.time_ms;
         let counter = rate.kind != RateKind::Delta;
         let work = HistogramWork::streaming(row);
-        let mut current = retain_histogram_with(sample.value, row.account, work)?;
+        let mut current = retain_histogram_with(sample.value, work)?;
         let Some((previous_time, mut previous)) = self.pending.take() else {
             if time > input.range_start_ms {
                 self.left = Some(current.copy_with(work)?);
@@ -550,7 +536,7 @@ impl NativeOperands {
         if opening {
             self.prior = Prior::Left;
             if rate.smoothed && previous_time < input.range_start_ms {
-                let next = retain_histogram_with(sample.value, row.account, work)?;
+                let next = retain_histogram_with(sample.value, work)?;
                 let (left, reset) = interpolate_histogram(
                     previous.as_ref(),
                     next,
@@ -778,12 +764,9 @@ fn changed_kind() -> StorageError {
 
 fn retain_histogram_with(
     value: SampleValueRef<'_>,
-    account: &QueryAccounting,
     work: HistogramWork<'_>,
 ) -> Result<OwnedHistogram, StorageError> {
-    let OwnedValue::Histogram(value) =
-        OwnedValue::from_sample_with(value, account, MemoryKind::Workspace, work)?
-    else {
+    let OwnedValue::Histogram(value) = OwnedValue::from_sample_with(value, work)? else {
         return Err(changed_kind());
     };
     Ok(value)
@@ -822,18 +805,13 @@ fn add_correction_with(
     correction: &mut Option<OwnedHistogram>,
     prior: FloatHistogramRef<'_>,
     output: &mut RateOutput,
-    account: &QueryAccounting,
     work: HistogramWork<'_>,
 ) -> Result<bool, StorageError> {
     if let Some(correction) = correction {
         return arithmetic_with_work(correction, prior, false, output, work);
     }
-    let OwnedValue::Histogram(value) = OwnedValue::copy_from_with(
-        SampleValueRef::FloatHistogram(prior),
-        account,
-        MemoryKind::Workspace,
-        work,
-    )?
+    let OwnedValue::Histogram(value) =
+        OwnedValue::copy_from_with(SampleValueRef::FloatHistogram(prior), work)?
     else {
         unreachable!();
     };
@@ -1082,8 +1060,7 @@ impl ForwardSmooth {
                 &mut neighbors.at_or_after
             };
             *slot = None;
-            let value =
-                retain_histogram_with(sample.value, row.account, HistogramWork::streaming(row))?;
+            let value = retain_histogram_with(sample.value, HistogramWork::streaming(row))?;
             *slot = Some((
                 index,
                 Point {

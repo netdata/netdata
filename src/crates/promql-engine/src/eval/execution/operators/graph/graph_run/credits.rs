@@ -124,7 +124,7 @@ where
         }
         let root = runs.len();
         let account = self.run.account;
-        let mut stack = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut stack = Vec::new();
         let mut result = None;
         let mut next = Visit::Read(Request {
             id: root,

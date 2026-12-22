@@ -8,17 +8,6 @@ typedef struct {
     bool post;
 } REQUEST_CASE;
 
-typedef struct { const REQUEST_CASE *test; PROMQL_FORM *form; int error; } REQUEST_PREPARATION;
-
-static void prepare_form(void *context, void *handle __maybe_unused,
-                          const netdata_promql_accounting_context_t *account) {
-    REQUEST_PREPARATION *preparation = context;
-    const REQUEST_CASE *test = preparation->test;
-    PROMQL_READ_FRAME frame = {.account = account};
-    preparation->form = promql_form_create(promql_bytes(test->target), promql_bytes(test->payload),
-        test->content_type, test->post, &frame, &preparation->error);
-}
-
 int promql_request_fixture(netdata_promql_engine_t *engine) {
     static const REQUEST_CASE tests[] = {
         {"body-first", "/api/v1/series?query=url&match[]=u", "query=body&match[]=a&match[]=b",
@@ -44,17 +33,19 @@ int promql_request_fixture(netdata_promql_engine_t *engine) {
         {"mime-unicode-k", "/api/v1/series?match[]=m", "query=body",
          "\xe2\x84\xaa", "", NULL, 0, 1, true},
     };
-    int errors = 0;
+    // An absent limit parses as zero.
+    netdata_promql_report_t *report = NULL;
+    int64_t limit = -1;
+    int errors = netdata_promql_api_parse_limit(engine, (netdata_promql_bytes_t){0}, NULL, &limit, &report) != NETDATA_PROMQL_OK;
+    errors += limit != 0 || !report;
+    if(report) netdata_promql_report_release(report);
     for(size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
         const REQUEST_CASE *test = &tests[i];
-        netdata_promql_report_t *report = NULL;
-        int64_t limit = -1;
-        uint32_t status = netdata_promql_api_parse_limit(engine, (netdata_promql_bytes_t){0}, NULL, &limit, &report);
-        REQUEST_PREPARATION preparation = {.test = test};
-        int failed = status != NETDATA_PROMQL_OK || limit != 0 || !report;
-        if(!failed) failed += netdata_promql_report_accounted(report, prepare_form, &preparation, NULL) != NETDATA_PROMQL_OK;
-        PROMQL_FORM *form = preparation.form;
-        failed += !form || preparation.error;
+        PROMQL_READ_FRAME frame = {0};
+        int error = 0;
+        PROMQL_FORM *form = promql_form_create(promql_bytes(test->target), promql_bytes(test->payload),
+            test->content_type, test->post, &frame, &error);
+        int failed = !form || error;
         if(form) {
             netdata_promql_bytes_t query = promql_form_value(form, PROMQL_PARAM_QUERY);
             failed += query.len != test->query_length ||
@@ -64,13 +55,6 @@ int promql_request_fixture(netdata_promql_engine_t *engine) {
             if(failed) fprintf(stderr, "request fixture %s: error %s\n", test->name, form->error.message ? form->error.message : "none");
         }
         promql_form_destroy(form);
-        if(report) {
-            netdata_promql_query_observations_t observed;
-            failed += netdata_promql_report_live_observations(report, &observed) != NETDATA_PROMQL_OK;
-            failed += observed.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].current != 0 ||
-                observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current != 0;
-            netdata_promql_report_release(report);
-        }
         printf("{\"request_case\":\"%s\",\"errors\":%d}\n", test->name, failed);
         errors += failed;
     }

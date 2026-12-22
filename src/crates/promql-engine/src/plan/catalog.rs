@@ -1,35 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! AST-site selections and retained metadata; raw values remain cursor/page scoped.
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     frontend::ast::{Expr, Matcher, NodeId, ParsedExpression},
     model::annotations::AnnotationBuilder,
     plan::bounds,
     plan::preparation::Prepared,
     plan::rules::{EvaluationError, EvaluationOptions},
     storage::{
-        Control, QueryProvider, ResourceOwner, ResourcePolicy, SelectionRequest, Series,
-        SeriesSelection, StorageError, matches_checked,
+        Control, QueryProvider, SelectionRequest, Series, SeriesSelection, StorageError,
+        matches_checked,
     },
 };
 use std::cell::{Cell, OnceCell, RefCell};
 
 pub(crate) type SelectedSeries<'q, Q> =
     <<Q as QueryProvider>::Selection<'q> as SeriesSelection>::Series;
-pub(crate) type OwnedSeries<'q, Q> =
-    ResourceOwner<SelectedSeries<'q, Q>, <SelectedSeries<'q, Q> as Series>::Owner>;
-type OwnedSelection<'q, Q> = ResourceOwner<
-    <Q as QueryProvider>::Selection<'q>,
-    <<Q as QueryProvider>::Selection<'q> as SeriesSelection>::Owner,
->;
 enum SiteSelection<'q, Q: QueryProvider + 'q> {
     Unopened,
-    Open(OwnedSelection<'q, Q>),
-    Failed(Option<AccountedVec<u8>>),
+    Open(Q::Selection<'q>),
+    Failed(Option<Vec<u8>>),
 }
 struct Site<'q, Q: QueryProvider + 'q> {
     // Retained descendants release before the provider selection and query.
-    series: OnceCell<AccountedVec<OwnedSeries<'q, Q>>>,
+    series: OnceCell<Vec<SelectedSeries<'q, Q>>>,
     selection: RefCell<SiteSelection<'q, Q>>,
     expanded_empty: Cell<bool>,
 }
@@ -43,7 +37,7 @@ impl<'q, Q: QueryProvider + 'q> Site<'q, Q> {
         }
     }
 
-    fn rows(&self) -> &[OwnedSeries<'q, Q>] {
+    fn rows(&self) -> &[SelectedSeries<'q, Q>] {
         if let Some(series) = self.series.get() {
             return series;
         }
@@ -55,8 +49,8 @@ impl<'q, Q: QueryProvider + 'q> Site<'q, Q> {
 pub(crate) struct Catalog<'q, Q: QueryProvider + 'q> {
     expression: &'q ParsedExpression,
     query: &'q Q,
-    sites: AccountedVec<Option<Site<'q, Q>>>,
-    info_sites: RefCell<AccountedVec<Site<'q, Q>>>,
+    sites: Vec<Option<Site<'q, Q>>>,
+    info_sites: RefCell<Vec<Site<'q, Q>>>,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct InfoSite(usize);
@@ -113,7 +107,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
                 implicit_first,
             );
         }
-        let mut sites = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut sites = Vec::new();
         for node in &expression.arena.nodes {
             control.check()?;
             account.work(1);
@@ -130,22 +124,16 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             let Expr::Selector(selector) = &expression.arena[request.node].expression else {
                 unreachable!("selection site")
             };
-            let selection = query
-                .select(
-                    SelectionRequest {
-                        matchers: &selector.matchers,
-                        bounds: request.bounds,
-                        hints: request.hints,
-                        accounting: Some(account),
-                    },
-                    control,
-                )
-                .map_err(|error| error.accounted(account));
+            let selection = query.select(
+                SelectionRequest {
+                    matchers: &selector.matchers,
+                    bounds: request.bounds,
+                    hints: request.hints,
+                },
+                control,
+            );
             let selection = match selection {
-                Ok(value) => {
-                    let resources = value.resources();
-                    SiteSelection::Open(ResourceOwner::with_policy(value, resources, account))
-                }
+                Ok(value) => SiteSelection::Open(value),
                 Err(StorageError::Provider(bytes)) => SiteSelection::Failed(Some(bytes)),
                 Err(error) => return Err(error.into()),
             };
@@ -155,7 +143,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             expression,
             query,
             sites,
-            info_sites: RefCell::new(AccountedVec::new(account, MemoryKind::Workspace)),
+            info_sites: RefCell::new(Vec::new()),
         })
     }
 
@@ -208,14 +196,8 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
     ) -> Result<SiteSelection<'q, Q>, EvaluationError> {
         control.check_now()?;
         account.provider_call();
-        let selection = self
-            .query
-            .select(request, control)
-            .map_err(|error| error.accounted(account))?;
-        let resources = selection.resources();
-        Ok(SiteSelection::Open(ResourceOwner::with_policy(
-            selection, resources, account,
-        )))
+        let selection = self.query.select(request, control)?;
+        Ok(SiteSelection::Open(selection))
     }
 
     /// The AST site owns the broad roster for the lifetime of its point cursors.
@@ -225,7 +207,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         request: SelectionRequest<'_>,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(&[OwnedSeries<'q, Q>], AnnotationBuilder), EvaluationError> {
+    ) -> Result<(&[SelectedSeries<'q, Q>], AnnotationBuilder), EvaluationError> {
         let site = self.sites[node.0].as_ref().expect("range info site");
         if matches!(*site.selection.borrow(), SiteSelection::Unopened) {
             let selection = self.info_selection(request, control, account)?;
@@ -251,7 +233,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<AnnotationBuilder, ExpansionFailure> {
-        let mut annotations = AnnotationBuilder::new(account);
+        let mut annotations = AnnotationBuilder::new();
         if site.series.get().is_some() {
             return Ok(annotations);
         }
@@ -270,7 +252,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
                 });
             }
         };
-        let mut series = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut series = Vec::new();
         let mut failure = None;
         loop {
             if let Err(error) = control.check_now() {
@@ -280,15 +262,9 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
                 });
             }
             account.provider_call();
-            let result = selection
-                .value
-                .next(control)
-                .map_err(|error| error.accounted(account));
-            selection.lease.update(selection.value.resources());
+            let result = selection.next(control);
             match result {
                 Ok(Some(value)) => {
-                    let resources = value.resources();
-                    let value = ResourceOwner::with_policy(value, resources, account);
                     if let Err(error) = control.check() {
                         return Err(ExpansionFailure {
                             error: error.into(),
@@ -296,7 +272,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
                         });
                     }
                     let result = value
-                        .value
                         .accept_labels(account, control)
                         .map_err(EvaluationError::from)
                         .and_then(|labels| {
@@ -336,8 +311,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             });
         }
         account.provider_call();
-        let count = selection.value.diagnostic_count();
-        selection.lease.update(selection.value.resources());
+        let count = selection.diagnostic_count();
         for index in 0..count {
             if failure.is_none()
                 && let Err(error) = control.check()
@@ -349,11 +323,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             }
             account.work(1);
             account.provider_call();
-            let result = selection.value.diagnostic(index, |diagnostic| {
-                let _view = account.hold(
-                    MemoryKind::BorrowedView,
-                    (size_of_val(&diagnostic) + diagnostic.message.len()) as u64,
-                );
+            let result = selection.diagnostic(index, |diagnostic| {
                 annotations.add_provider(
                     diagnostic,
                     &self.expression.source,
@@ -361,11 +331,10 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
                     account,
                 )
             });
-            selection.lease.update(selection.value.resources());
             if let Err(error) = result {
                 return Err(ExpansionFailure {
                     error: error.into(),
-                    annotations: AnnotationBuilder::new(account),
+                    annotations: AnnotationBuilder::new(),
                 });
             }
         }
@@ -401,19 +370,17 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         ordinal: usize,
         visit: impl for<'s> FnOnce(&'s SelectedSeries<'q, Q>) -> R,
     ) -> Option<R> {
-        self.roster_view(node)
-            .get(ordinal)
-            .map(|series| visit(&series.value))
+        self.roster_view(node).get(ordinal).map(visit)
     }
 
-    pub(crate) fn roster_view(&self, node: NodeId) -> &[OwnedSeries<'q, Q>] {
+    pub(crate) fn roster_view(&self, node: NodeId) -> &[SelectedSeries<'q, Q>] {
         self.sites[node.0].as_ref().expect("selector site").rows()
     }
 
     pub(crate) fn with_roster<R>(
         &self,
         node: NodeId,
-        visit: impl for<'s> FnOnce(&'s [OwnedSeries<'q, Q>]) -> R,
+        visit: impl for<'s> FnOnce(&'s [SelectedSeries<'q, Q>]) -> R,
     ) -> R {
         visit(self.roster_view(node))
     }
@@ -431,20 +398,19 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         self.info_sites.borrow()[site.0]
             .rows()
             .get(ordinal)
-            .map(|series| visit(&series.value))
+            .map(visit)
     }
 }
 
 fn expansion_error(
-    message: AccountedVec<u8>,
+    message: Vec<u8>,
     mode: ExpansionMode,
     account: &QueryAccounting,
 ) -> EvaluationError {
     if matches!(mode, ExpansionMode::Info) {
         return StorageError::Provider(message).into();
     }
-    let mut output = AccountedVec::new(account, MemoryKind::Result);
-    output.extend_from_slice(b"expanding series: ");
+    let mut output = b"expanding series: ".to_vec();
     for bytes in message.chunks(1024) {
         // Formatting an already returned failure cannot replace it with later cancellation.
         account.work(bytes.len() as u64);
@@ -567,7 +533,6 @@ mod tests {
                                 }
                                 provider.assert_closed();
                                 drop((report, query));
-                                engine.accounting.snapshot().assert_memory_released();
                                 complete += 1;
                             }
                         }
@@ -587,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    fn validation_errors_and_label_cancellation_precede_filtering_and_release() {
+    fn validation_errors_and_label_cancellation_precede_filtering() {
         for page in [1, 17, 1024] {
             for (malformed, expected) in [
                 (0, "empty label name"),
@@ -633,8 +598,6 @@ mod tests {
                 );
                 assert_eq!(report.observations.samples_fetched, 0);
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
             for cancel_at in [1, 16, 32] {
                 let provider = provider(1, 32, page);
@@ -672,8 +635,6 @@ mod tests {
                     0
                 );
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
         for page in [1, 17, 1024] {
@@ -718,10 +679,6 @@ mod tests {
                 0
             );
             provider.assert_closed();
-            drop((report, query));
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }

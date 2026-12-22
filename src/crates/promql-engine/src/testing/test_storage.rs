@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::testing::samples::{Sample, SampleValue};
 use crate::{
-    base::accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     frontend::ast::Matcher,
     model::point::Point,
     storage::{
-        Control, CursorNext, LabelRef, ProviderResources, Series, StorageError, TimeBounds,
-        VectorCursor, matches_checked,
+        Control, CursorNext, LabelRef, Series, StorageError, TimeBounds, VectorCursor,
+        matches_checked,
     },
 };
 use std::{
@@ -38,12 +38,7 @@ pub(crate) mod group_preparation {
     };
 
     pub(crate) type RawLabels = Vec<(Vec<u8>, Vec<u8>)>;
-    pub(crate) type RawCase = (
-        AccountedVec<Descriptor>,
-        Vec<(u64, RawLabels)>,
-        Vec<usize>,
-        String,
-    );
+    pub(crate) type RawCase = (Vec<Descriptor>, Vec<(u64, RawLabels)>, Vec<usize>, String);
 
     #[derive(Debug, PartialEq)]
     pub(crate) struct Identity {
@@ -84,21 +79,19 @@ pub(crate) mod group_preparation {
         account: &QueryAccounting,
         control: &Control,
     ) -> ParsedExpression {
-        let context = AllocationContext::new(account, MemoryKind::Compiled);
         let parsed = parser::parse_in(
             source.as_bytes(),
             ParserOptions {
                 experimental_functions: true,
                 ..ParserOptions::default()
             },
-            |pattern| Selector::compile_checked(pattern, Some(&context), Some(control)),
+            |pattern| Selector::compile_checked(pattern, Some(account), Some(control)),
             Some(account),
             Some(control),
         )
         .unwrap();
         assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
-        let mut owned = AccountedVec::new(account, MemoryKind::Compiled);
-        owned.extend_from_slice(source.as_bytes());
+        let owned = source.as_bytes().to_vec();
         ParsedExpression {
             source: owned,
             arena: parsed.arena,
@@ -110,13 +103,13 @@ pub(crate) mod group_preparation {
         raw: Vec<RawLabels>,
         account: &QueryAccounting,
         control: &Control,
-    ) -> AccountedVec<Descriptor> {
+    ) -> Vec<Descriptor> {
         let count = raw.len();
-        let mut result = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut result = Vec::new();
         for (position, fields) in raw.into_iter().enumerate() {
-            let mut labels = OwnedLabels::new(account, MemoryKind::Workspace);
+            let mut labels = OwnedLabels::new();
             for (name, value) in fields {
-                labels.push(&name, &value, account, MemoryKind::Workspace);
+                labels.push(&name, &value);
             }
             let hash = label_hash::full(&labels, control, account).unwrap();
             result.push(Descriptor {
@@ -136,7 +129,7 @@ pub(crate) mod group_preparation {
         unique: bool,
         account: &QueryAccounting,
         control: &Control,
-    ) -> AccountedVec<Descriptor> {
+    ) -> Vec<Descriptor> {
         assert!(fields >= 4);
         rows(
             (0..count)
@@ -661,7 +654,7 @@ impl GeneratedVector<'_> {
             || self.fail_first_acquisition(acquisition)
         {
             return Err(StorageError::Provider(
-                self.source.failure_message().to_vec().into(),
+                self.source.failure_message().to_vec(),
             ));
         }
         work(1);
@@ -696,7 +689,7 @@ impl GeneratedVector<'_> {
             || self.fail_first_acquisition(self.acquisitions)
         {
             return Err(StorageError::Provider(
-                self.source.failure_message().to_vec().into(),
+                self.source.failure_message().to_vec(),
             ));
         }
         Ok(())
@@ -754,7 +747,7 @@ impl GeneratedVector<'_> {
     fn terminal(&self) -> Result<CursorNext<'_>, StorageError> {
         if self.source.fail_terminal {
             return Err(StorageError::Provider(
-                self.source.failure_message().to_vec().into(),
+                self.source.failure_message().to_vec(),
             ));
         }
         Ok(CursorNext::End)
@@ -826,7 +819,7 @@ impl GeneratedVector<'_> {
         #[cfg(test)]
         if self.source.fail_window_ms == Some(first_ms) {
             return Err(StorageError::Provider(
-                self.source.failure_message().to_vec().into(),
+                self.source.failure_message().to_vec(),
             ));
         }
         if first_ms < self.from_ms {
@@ -875,24 +868,6 @@ impl GeneratedVector<'_> {
 }
 
 impl VectorCursor for GeneratedVector<'_> {
-    type Owner = crate::storage::TrackResources;
-
-    fn resources(&self) -> ProviderResources {
-        let mut bytes = size_of::<Self>();
-        if let Some(sample) = &self.current {
-            let (buffers, bounds) = histogram_buffers(&sample.value);
-            bytes += buffers;
-            if let Some(bounds) = bounds {
-                bytes += size_of_val(bounds);
-            }
-        }
-        ProviderResources {
-            held_bytes: bytes as u64,
-            shared_cache_bytes: (self.pins.len() * self.source.page_size * size_of::<Sample>())
-                as u64,
-        }
-    }
-
     fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError> {
         self.next_impl(until_ms, control, &mut |_| {})
     }
@@ -960,16 +935,12 @@ impl Drop for GeneratedVector<'_> {
 }
 
 impl Series for GeneratedSeries {
-    type Owner = crate::storage::TrackResources;
     type Vector<'a> = GeneratedVector<'a>;
     fn label_count(&self) -> usize {
         0
     }
     fn label(&self, _: usize) -> LabelRef<'_> {
         panic!("unlabelled generated series")
-    }
-    fn resources(&self) -> ProviderResources {
-        ProviderResources::default()
     }
     fn vector_cursor(
         &self,
@@ -978,9 +949,7 @@ impl Series for GeneratedSeries {
     ) -> Result<Self::Vector<'_>, StorageError> {
         control.check()?;
         if self.fail_open {
-            return Err(StorageError::Provider(
-                self.failure_message().to_vec().into(),
-            ));
+            return Err(StorageError::Provider(self.failure_message().to_vec()));
         }
         let acquisition = self.opened();
         #[cfg(test)]
@@ -1007,31 +976,6 @@ impl Series for GeneratedSeries {
         (vector.from, vector.forward, vector.replay) = (start, start, start);
         Ok(vector)
     }
-}
-
-fn histogram_buffers(value: &SampleValue) -> (usize, Option<&[f64]>) {
-    let (positive_spans, negative_spans, positive, negative, bounds) = match value {
-        SampleValue::Float(_) => return (0, None),
-        SampleValue::FloatHistogram(h) => (
-            h.positive_spans.as_ref().map_or(0, |v| v.capacity()),
-            h.negative_spans.as_ref().map_or(0, |v| v.capacity()),
-            h.positive_buckets.as_ref().map_or(0, |v| v.capacity()),
-            h.negative_buckets.as_ref().map_or(0, |v| v.capacity()),
-            h.custom_values.as_deref(),
-        ),
-        SampleValue::IntegerHistogram(h) => (
-            h.positive_spans.as_ref().map_or(0, Vec::capacity),
-            h.negative_spans.as_ref().map_or(0, Vec::capacity),
-            h.positive_buckets.as_ref().map_or(0, Vec::capacity),
-            h.negative_buckets.as_ref().map_or(0, Vec::capacity),
-            h.custom_values.as_deref(),
-        ),
-    };
-    let spans = positive_spans + negative_spans;
-    (
-        spans * size_of::<crate::histogram::Span>() + (positive + negative) * size_of::<f64>(),
-        bounds,
-    )
 }
 
 /// A provider operation of a `ScriptedSeries` cursor: cursors are numbered from 1 in opening order, the
@@ -1078,7 +1022,7 @@ impl ScriptedSeries {
             self.cancellation.cancel();
         }
         if self.failure == Some(operation) {
-            return Err(StorageError::Provider(self.message.to_vec().into()));
+            return Err(StorageError::Provider(self.message.to_vec()));
         }
         Ok(())
     }
@@ -1130,12 +1074,6 @@ impl ScriptedVector<'_> {
 
 #[cfg(test)]
 impl VectorCursor for ScriptedVector<'_> {
-    type Owner = crate::storage::TrackResources;
-
-    fn resources(&self) -> ProviderResources {
-        self.inner.resources()
-    }
-
     fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError> {
         let operation = self.next_operation();
         self.owner.observe(operation)?;
@@ -1216,16 +1154,12 @@ impl Drop for ScriptedVector<'_> {
 
 #[cfg(test)]
 impl Series for ScriptedSeries {
-    type Owner = crate::storage::TrackResources;
     type Vector<'a> = ScriptedVector<'a>;
     fn label_count(&self) -> usize {
         0
     }
     fn label(&self, _: usize) -> LabelRef<'_> {
         panic!("unlabelled scripted series")
-    }
-    fn resources(&self) -> ProviderResources {
-        ProviderResources::default()
     }
     fn vector_cursor(
         &self,
@@ -1331,8 +1265,9 @@ pub(crate) struct FixtureQuery<'a> {
 pub(crate) struct FixtureSelection<'a> {
     provider: &'a FixtureProvider,
     index: usize,
-    matchers: Option<AccountedVec<Option<Matcher>>>,
-    accounting: Option<QueryAccounting>,
+    matchers: Option<Vec<Option<Matcher>>>,
+    /// The matching of the test storage is not work of the query.
+    account: QueryAccounting,
 }
 pub(crate) struct FixtureHandle<'a> {
     data: &'a FixtureSeries,
@@ -1356,9 +1291,6 @@ impl crate::storage::QueryProvider for FixtureQuery<'_> {
         = FixtureSelection<'a>
     where
         Self: 'a;
-    fn resources(&self) -> ProviderResources {
-        ProviderResources::default()
-    }
     #[cfg(test)]
     fn forward_range_work(&self, folds: u64, max_windows: u64, _: u64) {
         self.provider
@@ -1376,22 +1308,15 @@ impl crate::storage::QueryProvider for FixtureQuery<'_> {
         control: &Control,
     ) -> Result<Self::Selection<'_>, StorageError> {
         control.check()?;
+        let account = crate::base::accounting::EngineAccounting::default().query();
         let matchers = if self.provider.filter_selectors {
-            let context = request
-                .accounting
-                .map(|account| AllocationContext::new(account, MemoryKind::ProviderHeld));
-            let mut copies = AccountedVec::new_in(context.as_ref());
+            let mut copies = Vec::new();
             for matcher in request.matchers {
                 control.check()?;
-                if let Some(account) = request.accounting {
-                    account.work(1);
-                }
                 copies.push(
                     matcher
                         .as_ref()
-                        .map(|matcher| {
-                            matcher.copy_for(request.accounting, MemoryKind::ProviderHeld, control)
-                        })
+                        .map(|matcher| matcher.copy_for(Some(&account), control))
                         .transpose()?,
                 );
             }
@@ -1403,11 +1328,7 @@ impl crate::storage::QueryProvider for FixtureQuery<'_> {
             provider: self.provider,
             index: 0,
             matchers,
-            accounting: self
-                .provider
-                .filter_selectors
-                .then(|| request.accounting.cloned())
-                .flatten(),
+            account,
         };
         self.provider
             .counts
@@ -1417,25 +1338,7 @@ impl crate::storage::QueryProvider for FixtureQuery<'_> {
     }
 }
 impl<'a> crate::storage::SeriesSelection for FixtureSelection<'a> {
-    type Owner = crate::storage::TrackResources;
     type Series = FixtureHandle<'a>;
-    fn resources(&self) -> ProviderResources {
-        if self.accounting.is_some() {
-            return ProviderResources::default();
-        }
-        let bytes = self.matchers.as_ref().map_or(0, |matchers| {
-            matchers.capacity() * size_of::<Option<Matcher>>()
-                + matchers
-                    .iter()
-                    .flatten()
-                    .map(|matcher| matcher.name.capacity() + matcher.value.capacity())
-                    .sum::<usize>()
-        });
-        ProviderResources {
-            held_bytes: bytes as u64,
-            shared_cache_bytes: 0,
-        }
-    }
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError> {
         loop {
             control.check()?;
@@ -1444,17 +1347,12 @@ impl<'a> crate::storage::SeriesSelection for FixtureSelection<'a> {
             };
             self.index += 1;
             if let Some(matchers) = &self.matchers {
-                let context = self
-                    .accounting
-                    .as_ref()
-                    .map(|account| AllocationContext::new(account, MemoryKind::Workspace));
-                let labels = AccountedVec::from_iter_in(
+                let labels = Vec::from_iter(
                     data.labels
                         .iter()
                         .map(|(name, value)| LabelRef { name, value }),
-                    context.as_ref(),
                 );
-                if !matches_checked(&labels, matchers, self.accounting.as_ref(), control)? {
+                if !matches_checked(&labels, matchers, Some(&self.account), control)? {
                     continue;
                 }
             }
@@ -1470,7 +1368,6 @@ impl<'a> crate::storage::SeriesSelection for FixtureSelection<'a> {
     }
 }
 impl Series for FixtureHandle<'_> {
-    type Owner = crate::storage::TrackResources;
     type Vector<'a>
         = GeneratedVector<'a>
     where
@@ -1485,9 +1382,6 @@ impl Series for FixtureHandle<'_> {
             name: &self.data.labels[index].0,
             value: &self.data.labels[index].1,
         }
-    }
-    fn resources(&self) -> ProviderResources {
-        ProviderResources::default()
     }
     fn vector_cursor(
         &self,
@@ -1567,14 +1461,12 @@ impl FixtureProvider {
 #[cfg(test)]
 mod generated_vector_release_tests {
     use super::*;
-    use crate::base::accounting::EngineAccounting;
 
     /// release(from) leaves the forward decoder at the first point at or after from,
     /// including when the requested bound equals the current permanent bound.
     #[test]
     fn identical_release_still_advances_a_lagging_forward_decoder() {
         let source = GeneratedSeries::new(8, 2, counter);
-        let account = EngineAccounting::default().query();
         let control = Control::default();
         let mut vector = source
             .vector_cursor(
@@ -1598,7 +1490,6 @@ mod generated_vector_release_tests {
         assert!(seen.iter().all(|time| *time >= 3000), "{seen:?}");
         assert!(seen.windows(2).all(|pair| pair[0] < pair[1]), "{seen:?}");
         assert_eq!(seen.first().copied(), Some(3000), "{seen:?}");
-        drop(account);
     }
 }
 
@@ -1637,10 +1528,5 @@ mod work_injection_tests {
         });
         outer.work(8192);
         assert!(after.check().is_ok());
-        outer.snapshot().assert_memory_released();
-        inner.snapshot().assert_memory_released();
-        drop(outer);
-        drop(inner);
-        engine.snapshot().assert_memory_released();
     }
 }

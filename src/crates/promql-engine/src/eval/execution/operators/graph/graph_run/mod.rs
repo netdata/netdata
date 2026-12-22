@@ -22,17 +22,17 @@ struct PublicationKey {
 }
 
 struct Publication {
-    ids: AccountedVec<usize>,
-    keys: AccountedVec<PublicationKey>,
+    ids: Vec<usize>,
+    keys: Vec<PublicationKey>,
     index: crate::support::position_index::PositionIndex,
 }
 
 impl Publication {
-    fn new(account: &QueryAccounting) -> Self {
+    fn new() -> Self {
         Self {
-            ids: AccountedVec::new(account, MemoryKind::Workspace),
-            keys: AccountedVec::new(account, MemoryKind::Workspace),
-            index: crate::support::position_index::PositionIndex::new(account),
+            ids: Vec::new(),
+            keys: Vec::new(),
+            index: crate::support::position_index::PositionIndex::new(),
         }
     }
 
@@ -126,22 +126,18 @@ pub(in crate::eval::execution) struct ChainResources {
 
 pub(in crate::eval::execution) struct ChainTables<'r> {
     progress: PrimaryProgress<'r>,
-    descriptor_nodes: AccountedVec<Option<AccountedVec<crate::plan::descriptors::GroupDescriptor>>>,
-    membership_nodes: AccountedVec<Option<group::Memberships<'r>>>,
+    descriptor_nodes: Vec<Option<Vec<crate::plan::descriptors::GroupDescriptor>>>,
+    membership_nodes: Vec<Option<group::Memberships<'r>>>,
 }
 
 impl ChainResources {
-    pub(in crate::eval::execution) fn new(
-        account: &QueryAccounting,
-        private_progress: bool,
-        operand: usize,
-    ) -> Self {
+    pub(in crate::eval::execution) fn new(private_progress: bool, operand: usize) -> Self {
         Self {
             operand,
             expansion_failed: false,
             expanded: false,
             private_progress,
-            notes: AnnotationBuilder::new(account),
+            notes: AnnotationBuilder::new(),
         }
     }
 }
@@ -150,8 +146,8 @@ impl<'r> ChainTables<'r> {
     pub(in crate::eval::execution) fn new(account: &'r QueryAccounting) -> Self {
         Self {
             progress: PrimaryProgress::new(account, 0, false),
-            descriptor_nodes: AccountedVec::new(account, MemoryKind::Workspace),
-            membership_nodes: AccountedVec::new(account, MemoryKind::Workspace),
+            descriptor_nodes: Vec::new(),
+            membership_nodes: Vec::new(),
         }
     }
 }
@@ -164,11 +160,11 @@ struct Initial<'r, 'q> {
 
 // A chain releases its structural children, then its own cursors, then its scalar sources.
 // Chains without sourced scalars already have that order in the postorder arena.
-struct CloseOrder(AccountedVec<usize>);
+struct CloseOrder(Vec<usize>);
 
 impl CloseOrder {
-    fn new(chains: &[Graph<'_>], account: &QueryAccounting) -> Self {
-        let mut order = AccountedVec::new(account, MemoryKind::Workspace);
+    fn new(chains: &[Graph<'_>]) -> Self {
+        let mut order = Vec::new();
         if chains.iter().any(|chain| chain.arguments.is_some()) {
             order.extend(0..chains.len());
             order.sort_unstable_by_key(|&id| {
@@ -228,23 +224,23 @@ where
 {
     run: FoldRun<'r>,
     catalog: &'r Catalog<'q, Q>,
-    roster: &'r [crate::plan::catalog::OwnedSeries<'q, Q>],
-    membership_nodes: &'r AccountedVec<Option<group::Memberships<'r>>>,
+    roster: &'r [crate::plan::catalog::SelectedSeries<'q, Q>],
+    membership_nodes: &'r Vec<Option<group::Memberships<'r>>>,
     nodes: &'r [Node<'q>],
     selection: Option<&'r SelectionLabels<'q>>,
     root: usize,
     fixed: bool,
-    states: AccountedVec<RuntimeState<'r, 'r, 'q, Q>>,
-    evaluation_stack: AccountedVec<TickFrame>,
-    effects: AccountedVec<Option<MapEffects<'r>>>,
-    group_marks: Option<AccountedBox<AccountedVec<GroupMarkSlot>>>,
-    bound: AccountedVec<usize>,
+    states: Vec<RuntimeState<'r, 'r, 'q, Q>>,
+    evaluation_stack: Vec<TickFrame>,
+    effects: Vec<Option<MapEffects<'r>>>,
+    group_marks: Option<Box<Vec<GroupMarkSlot>>>,
+    bound: Vec<usize>,
     skip: bool,
     single_step: bool,
     complete: Option<i64>,
     has_binary: bool,
     has_info: bool,
-    arguments: Option<AccountedBox<Arguments>>,
+    arguments: Option<Box<Arguments>>,
 }
 
 impl<'r, 'q, Q> GraphRun<'r, 'q, Q>
@@ -262,12 +258,11 @@ where
         account: &'r QueryAccounting,
         resources: &'r mut [ChainResources],
         tables: &'r mut [ChainTables<'r>],
-        sync_order: &[usize],
         completed_body: &mut bool,
         sink: &mut S,
     ) -> Result<(), ExecutionError> {
         let ctx = Context {
-            close_order: CloseOrder::new(chains, account),
+            close_order: CloseOrder::new(chains),
             compiled,
             catalog,
             scope,
@@ -284,25 +279,20 @@ where
                 table: &mut tables[0],
             };
             let mut runtime = Self::enter(input, &ctx, None, false, false)?(&mut [])?;
-            return runtime.drive(&ctx, &mut [], &mut [], &[], completed_body, sink);
+            return runtime.drive(&ctx, &mut [], &mut [], completed_body, sink);
         }
         let root = chains.len() - 1;
-        let mut initial = AccountedVec::new(account, MemoryKind::Workspace);
-        initial.extend((0..=root).map(|_| None));
-        {
-            let mut graphs = AccountedVec::new(account, MemoryKind::Workspace);
-            graphs.extend(chains.iter_mut().map(Some));
-            for (resource, table) in resources.iter_mut().zip(tables) {
-                let id = resource.operand;
-                initial[id] = Some(Initial {
-                    graph: graphs[id].take().expect("unique operand"),
-                    resource,
-                    table,
-                });
-            }
+        let mut initial: Vec<_> = (0..=root).map(|_| None).collect();
+        let mut graphs: Vec<_> = chains.iter_mut().map(Some).collect();
+        for (resource, table) in resources.iter_mut().zip(tables) {
+            let id = resource.operand;
+            initial[id] = Some(Initial {
+                graph: graphs[id].take().expect("unique operand"),
+                resource,
+                table,
+            });
         }
-        let mut runs = AccountedVec::new(account, MemoryKind::Workspace);
-        runs.extend((0..=root).map(|_| None));
+        let mut runs: Vec<_> = (0..=root).map(|_| None).collect();
         let mut row = Row::new(control, account);
         Self::dispatch(&ctx, &mut initial, &mut runs, None, root, None, &mut row)?;
         let (slot, children) = runs.split_last_mut().expect("root slot");
@@ -310,7 +300,6 @@ where
             &ctx,
             &mut initial,
             children,
-            sync_order,
             completed_body,
             sink,
         );
@@ -321,7 +310,7 @@ where
     fn enter(
         input: Initial<'r, 'q>,
         ctx: &Context<'r, 'q, Q>,
-        arguments: Option<AccountedBox<Arguments>>,
+        arguments: Option<Box<Arguments>>,
         nested: bool,
         follows: bool,
     ) -> Result<
@@ -481,7 +470,7 @@ where
             row.begin()?;
             for member in catalog.roster_view(plan.selector) {
                 let (units, histogram) = crate::eval::series::discard_matrix(
-                    &member.value,
+                    member,
                     scope.data_bounds,
                     interval,
                     modifier.map(|(wide, _)| (wide, selector.smoothed)),
@@ -505,7 +494,7 @@ where
                     // The single-tick scalar is exhausted before the second window.
                     let grid = Grid::from(scope.prepared.evaluator_header());
                     let length = grid.steps().expect("nonzero interval");
-                    scope.prepared.index_error(1, length, control, account)?;
+                    scope.prepared.index_error(1, length, control)?;
                 }
             }
             row.end();
@@ -537,7 +526,7 @@ where
             control,
             account,
             work: WindowWork::default(),
-            numeric_scratch: AccountedVec::new(account, MemoryKind::Workspace),
+            numeric_scratch: Vec::new(),
             raw_headers: None,
             range_failure: None,
         };
@@ -550,9 +539,9 @@ where
         {
             selection.preflight(scope.prepared, catalog, plan.selector, control, account)?;
         }
-        let mut states = AccountedVec::new(account, MemoryKind::Workspace);
-        let mut effects = AccountedVec::new(account, MemoryKind::Workspace);
-        let mut bound = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut states = Vec::new();
+        let mut effects = Vec::new();
+        let mut bound = Vec::new();
 
         let produces_on_empty = nodes.iter().any(|node| {
             matches!(
@@ -709,7 +698,7 @@ where
         }
         Ok(move |runs: &mut Runs<'r, 'q, Q>| {
             if !skip && !blocked_before_input {
-                let mut rule_specs = AccountedVec::new(account, MemoryKind::Workspace);
+                let mut rule_specs = Vec::new();
                 for node in nodes.iter_mut() {
                     rule_specs.push(node.rule.take());
                 }
@@ -779,7 +768,6 @@ where
                                     !compiled.options.delayed_name_removal
                                         && (nested || index != *root)
                                         && !spec.plan.reports_absence(compiled),
-                                    account,
                                 ))
                             } else if let Some(smooth) = &spec.smooth {
                                 RuntimeState::Smooth(group::SmoothState::new(
@@ -827,7 +815,7 @@ where
                             let cleanup =
                                 !nested && index == *root && compiled.options.delayed_name_removal;
                             let one_step = one_step(scope.prepared, map_grid, node);
-                            let first = FirstMembers::new(nodes, node, account);
+                            let first = FirstMembers::new(nodes, node);
                             if let Some(descriptors) = descriptor_nodes[index].as_deref() {
                                 RuntimeState::Aggregate(group::AggregateState::new(
                                     node.ast,
@@ -863,7 +851,7 @@ where
                                 rows,
                                 node.fixed,
                                 NodeClock::new(scope.prepared, map_grid, node),
-                                FirstMembers::new(nodes, node, account),
+                                FirstMembers::new(nodes, node),
                                 control,
                                 account,
                                 &compiled.expression,
@@ -876,10 +864,9 @@ where
                                 0,
                                 node.fixed,
                                 NodeClock::new(scope.prepared, map_grid, node),
-                                account,
                             ))
                         }
-                        Operation::Info => RuntimeState::Info(info::State::new(account)),
+                        Operation::Info => RuntimeState::Info(info::State::new()),
                         Operation::Map(_) => RuntimeState::Map(MapState::new(
                             node.fixed,
                             node.name_policy == NamePolicy::LastProductive
@@ -887,14 +874,12 @@ where
                                     node.operation,
                                     Operation::Map(MapOperator::Value(Map::Labels(_)))
                                 ),
-                            account,
                         )),
                         Operation::Subquery => {
                             RuntimeState::Subquery(subquery::SubqueryState::new(
                                 subquery.take().expect("subquery specification"),
                                 runs,
                                 compiled,
-                                account,
                             )?)
                         }
                         Operation::Binary => RuntimeState::Binary(BinaryState::new(
@@ -1070,14 +1055,11 @@ where
                             ))
                 })
                 .then(|| {
-                    let mut marks = AccountedVec::new(account, MemoryKind::Workspace);
+                    let mut marks = Vec::new();
                     for _ in 0..nodes.len() {
                         marks.push(None);
                     }
-                    AccountedBox::new(
-                        marks,
-                        &AllocationContext::new(account, MemoryKind::Workspace),
-                    )
+                    Box::new(marks)
                 });
             Ok(Self {
                 run,
@@ -1091,7 +1073,7 @@ where
                 membership_nodes: &*membership_nodes,
                 effects,
                 group_marks,
-                evaluation_stack: AccountedVec::new(account, MemoryKind::Workspace),
+                evaluation_stack: Vec::new(),
                 bound,
                 skip,
                 single_step: single_step && plan.first == plan.last,
@@ -1109,9 +1091,9 @@ where
         start: usize,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<crate::plan::descriptors::Descriptor>, ExecutionError> {
+    ) -> Result<Vec<crate::plan::descriptors::Descriptor>, ExecutionError> {
         if self.blocked_before_input() {
-            return Ok(AccountedVec::new(account, MemoryKind::Workspace));
+            return Ok(Vec::new());
         }
         Graph::current_descriptors(
             self.nodes,
@@ -1134,7 +1116,7 @@ where
         ordinal: usize,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<LabelRef<'_>>, ExecutionError> {
+    ) -> Result<Vec<LabelRef<'_>>, ExecutionError> {
         Graph::labels(
             self.nodes,
             &mut self.states,
@@ -1153,7 +1135,7 @@ where
         ordinal: usize,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<LabelRef<'a>>, ExecutionError> {
+    ) -> Result<Vec<LabelRef<'a>>, ExecutionError> {
         if let Some(RuntimeState::Subquery(state)) = self.states.get(self.root)
             && let Some(id) = state.bare_child()
         {
@@ -1218,12 +1200,6 @@ where
         parent: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         parent.merge_notes(self.run.take_notes())
-    }
-
-    pub(in crate::eval::execution) fn sync_resources(&mut self) {
-        for state in &mut *self.states {
-            state.sync_resources();
-        }
     }
 
     fn name_at(
@@ -1296,7 +1272,7 @@ where
                 );
             }
             self.run.progress.publish_total(units);
-            return Err(failure.into_inner().error);
+            return Err(failure.error);
         }
         // An empty roster can omit runtime state and still owe a call-site warning.
         if let Some(state) = self.states.get_mut(index) {
@@ -1510,7 +1486,7 @@ where
             }
         }
         let root = runs.len();
-        let mut stack = AccountedVec::new(self.run.account, MemoryKind::Workspace);
+        let mut stack = Vec::new();
         let mut current = Frame::new(root, false);
         let mut child_result: Option<(usize, Result<(), ExecutionError>)> = None;
         loop {
@@ -1642,7 +1618,7 @@ where
         runs: &'a mut Runs<'r, 'q, Q>,
         ordinal: usize,
         drop_reserved: bool,
-    ) -> Result<AccountedVec<LabelRef<'a>>, ExecutionError> {
+    ) -> Result<Vec<LabelRef<'a>>, ExecutionError> {
         let (control, account) = (self.run.control, self.run.account);
         labels::publication_views(
             self.labels(runs, ordinal, control, account)?,
@@ -1676,7 +1652,6 @@ where
                 let row = OwnedLabels::copy_from_checked(
                     &self.publication_views(runs, ordinal, drop_reserved)?,
                     account,
-                    MemoryKind::Workspace,
                     control,
                 )?;
                 let prior = self.publication_views(runs, key.ordinal, key.drop_reserved)?;
@@ -1692,7 +1667,7 @@ where
         runs: &'a mut Runs<'r, 'q, Q>,
         publication: &mut Publication,
         sample: &TickSample,
-    ) -> Result<(usize, AccountedVec<LabelRef<'a>>), ExecutionError> {
+    ) -> Result<(usize, Vec<LabelRef<'a>>), ExecutionError> {
         let ordinal = sample.ordinal;
         let id = if let Some(&id) = publication.ids.get(ordinal)
             && id != usize::MAX
@@ -1873,7 +1848,6 @@ where
         ctx: &Context<'r, 'q, Q>,
         initial: &mut Inputs<'r, 'q>,
         runs: &mut Runs<'r, 'q, Q>,
-        sync_order: &[usize],
         completed_body: &mut bool,
         sink: &mut S,
     ) -> Result<(), ExecutionError> {
@@ -1975,19 +1949,15 @@ where
             || group_cleanup
             || aggregate_aliases
             || delayed_publication)
-            .then(|| Publication::new(self.run.account));
+            .then(Publication::new);
         let late = delayed
             && self.mark_may_change(runs)
             && self.run.plan.first < self.run.plan.last
             && !self.nodes[self.root].fixed
             && self.can_publish_reserved(self.root)?;
-        let mut provisional = late
-            .then(|| AccountedVec::<Option<bool>>::new(self.run.account, MemoryKind::Workspace));
+        let mut provisional = late.then(Vec::<Option<bool>>::new);
         if late && !sink.supports_final_identity() {
-            return Err(ExecutionError::output(
-                crate::model::result::OutputError::FinalIdentityUnavailable,
-                self.run.account,
-            ));
+            return Err(crate::model::result::OutputError::FinalIdentityUnavailable.into());
         }
         let mut cleanup_duplicate = false;
         // Go's cleanup drops reserved labels after the whole evaluation, so its failure waits
@@ -2007,12 +1977,7 @@ where
             .filter(|_| {
                 !ordinal_major && publication.is_none() && provisional.is_none() && !computed_window
             })
-            .map(|projection| {
-                (
-                    projection,
-                    AccountedVec::new(self.run.account, MemoryKind::Workspace),
-                )
-            });
+            .map(|projection| (projection, Vec::new()));
         // A stored projection is fixed for the roster. Remember only a dense
         // prefix of delivered IDs. Holes cost a repeat projection, never a bitmap.
         let reuse_labels = source_labels.is_some() && sink.retains_series_labels();
@@ -2026,7 +1991,6 @@ where
             && !computed_window;
         let mut class_series: Option<ClassSeries> = None;
         let mut delivered = 0;
-        let snapshots = ctx.catalog.query().needs_row_snapshots();
         let mut tick = Some(self.run.plan.first);
         while let Some(time) = tick {
             let mut fixed_unwrap_failed = false;
@@ -2056,8 +2020,7 @@ where
                                 },
                                 self.run.control,
                                 self.run.account,
-                            )
-                            .map_err(|error| ExecutionError::output(error, self.run.account))?;
+                            )?;
                         } else {
                             emit_series_point(
                                 sink,
@@ -2182,7 +2145,7 @@ where
                                 if id < delivered {
                                     (id, &[])
                                 } else {
-                                    let series = &roster[sample.ordinal].value;
+                                    let series = &roster[sample.ordinal];
                                     collect_projected_labels(series, *projection, labels, control)?;
                                     (id, labels)
                                 }
@@ -2223,20 +2186,6 @@ where
                     })
                     .map_or(Ok(()), Err)
             });
-            if snapshots {
-                if let Some((_root, children)) = sync_order.split_last() {
-                    for &id in children {
-                        if let Some(child) = &mut runs[id] {
-                            child.sync_resources();
-                        }
-                    }
-                } else {
-                    for child in runs.iter_mut().flatten() {
-                        child.sync_resources();
-                    }
-                }
-                self.sync_resources();
-            }
             row.end();
             if fixed_unwrap_failed && tick_result.is_ok() {
                 let copies = self.run.plan.fixed.expect("fixed graph").copies;
@@ -2311,7 +2260,7 @@ where
         }
         if let Some(marks) = provisional {
             let (control, account) = (self.run.control, self.run.account);
-            let mut final_keys = Publication::new(account);
+            let mut final_keys = Publication::new();
             for (ordinal, mark) in marks.into_iter().enumerate() {
                 let Some(mark) = mark else {
                     continue;
@@ -2325,8 +2274,7 @@ where
                     &self.publication_views(runs, ordinal, mark)?,
                     control,
                     account,
-                )
-                .map_err(|error| ExecutionError::output(error, account))?;
+                )?;
             }
         }
         Ok(())

@@ -3,7 +3,6 @@
 use crate::histogram::{Bucket, FloatHistogram};
 use crate::support::numerical::{source_add, source_div, source_mul, source_neg, source_sub, sqrt};
 use crate::{
-    base::accounting::AllocationContext,
     histogram::iterator::visit_float_buckets_mut_with,
     histogram::work::{HistogramEvaluationError, HistogramWork},
 };
@@ -13,7 +12,6 @@ impl FloatHistogram {
         &mut self,
         threshold: f64,
         upper_trim: bool,
-        context: Option<&AllocationContext>,
         work: HistogramWork<'_>,
     ) -> Result<&mut Self, HistogramEvaluationError> {
         work.step(1)?;
@@ -86,7 +84,7 @@ impl FloatHistogram {
         if trimmed {
             self.count = count;
             self.sum = sum;
-            self.compact_with(0, context, |units| work.step(units))?;
+            self.compact_with(0, |units| work.step(units))?;
         }
         Ok(self)
     }
@@ -258,8 +256,8 @@ mod tests {
         let mut histogram = FloatHistogram {
             count: 100_000.0,
             sum: original_sum,
-            positive_spans: Some(spans.into()),
-            positive_buckets: Some(buckets.into()),
+            positive_spans: Some(spans),
+            positive_buckets: Some(buckets),
             ..FloatHistogram::default()
         };
         let address = std::ptr::from_ref(&histogram);

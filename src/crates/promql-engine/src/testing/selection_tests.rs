@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Storage phase witnesses grounded in pinned populateSeries/checkAndExpandSeriesSet.
 use crate::{
-    base::accounting::MemoryKind,
     eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
     model::annotations::Severity,
     plan::rules::EvaluationError,
     storage::{
-        Control, LabelRef, Provider, ProviderDiagnosticRef, ProviderResources, QueryProvider,
-        SelectionRequest, Series, SeriesSelection, StorageError, TimeBounds,
+        Control, LabelRef, Provider, ProviderDiagnosticRef, QueryProvider, SelectionRequest,
+        Series, SeriesSelection, StorageError, TimeBounds,
     },
     testing::test_storage::{FixtureHandle, FixtureProvider, FixtureQuery, FixtureSelection},
 };
@@ -133,9 +132,6 @@ impl QueryProvider for Query<'_> {
         = Selection<'a>
     where
         Self: 'a;
-    fn resources(&self) -> ProviderResources {
-        self.inner.resources()
-    }
     fn select(
         &self,
         request: SelectionRequest<'_>,
@@ -155,7 +151,7 @@ impl QueryProvider for Query<'_> {
         if self.source.fail_select == Some(site) {
             let mut message = Vec::with_capacity(8192);
             message.extend_from_slice(b"source-a");
-            return Err(StorageError::Provider(message.into()));
+            return Err(StorageError::Provider(message));
         }
         Ok(Selection {
             source: self.source,
@@ -166,11 +162,7 @@ impl QueryProvider for Query<'_> {
     }
 }
 impl<'a> SeriesSelection for Selection<'a> {
-    type Owner = crate::storage::TrackResources;
     type Series = Handle<'a>;
-    fn resources(&self) -> ProviderResources {
-        self.inner.resources()
-    }
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError> {
         self.source.events.borrow_mut().push(Event::Metadata {
             site: self.site,
@@ -180,7 +172,7 @@ impl<'a> SeriesSelection for Selection<'a> {
             control.cancellation.cancel();
         }
         if self.source.fail_metadata == Some((self.site, self.index)) {
-            return Err(StorageError::Provider(b"metadata-failed".to_vec().into()));
+            return Err(StorageError::Provider(b"metadata-failed".to_vec()));
         }
         let result = self.inner.next(control)?;
         let index = self.index;
@@ -219,7 +211,6 @@ impl<'a> SeriesSelection for Selection<'a> {
     }
 }
 impl Series for Handle<'_> {
-    type Owner = crate::storage::TrackResources;
     type Vector<'a>
         = crate::testing::test_storage::GeneratedVector<'a>
     where
@@ -229,9 +220,6 @@ impl Series for Handle<'_> {
     }
     fn label(&self, index: usize) -> LabelRef<'_> {
         self.inner.label(index)
-    }
-    fn resources(&self) -> ProviderResources {
-        self.inner.resources()
     }
     fn vector_cursor(
         &self,
@@ -244,7 +232,7 @@ impl Series for Handle<'_> {
             end_ms: bounds.end_ms,
         });
         if self.source.fail_cursor == Some((self.site, self.index)) {
-            return Err(StorageError::Provider(b"raw-failed".to_vec().into()));
+            return Err(StorageError::Provider(b"raw-failed".to_vec()));
         }
         self.inner.vector_cursor(bounds, control)
     }
@@ -341,8 +329,6 @@ fn info_keeps_upfront_selector_syntax_without_expanding_it() {
     );
     drop(events);
     source.assert_closed();
-    drop((result, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -380,10 +366,8 @@ fn range_info_preserves_selection_warning_order_with_an_empty_info_roster() {
                 assert!(notes.is_empty());
             }
             source.assert_closed();
-            drop((query, report));
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -418,15 +402,12 @@ fn info_implicit_failures_are_bare_and_discard_unreturned_warnings() {
             matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &bytes[..] == expected)
         );
         assert!(report.annotations.is_empty());
-        report.assert_retained_callback_error_memory();
         source.assert_closed();
-        drop((report, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
 #[test]
-fn info_metadata_cancellation_releases_both_completed_base_and_partial_info_owners() {
+fn info_metadata_cancellation_closes_the_provider() {
     let mut source = info_source();
     source.cancel_metadata = Some((1, 1));
     source.notes = vec![(0, Severity::Warning, b"base-warning".to_vec())];
@@ -452,8 +433,6 @@ fn info_metadata_cancellation_releases_both_completed_base_and_partial_info_owne
             .any(|event| matches!(event, Event::Cursor { site: 1, .. }))
     );
     source.assert_closed();
-    drop((report, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -499,20 +478,7 @@ fn label_runtime_validation_precedes_child_expansion_but_follows_all_selects() {
                 .any(|event| matches!(event, Event::Metadata { site: 1, .. }))
         );
         assert!(report.annotations.is_empty());
-        assert_eq!(
-            report.observations.memory[MemoryKind::Workspace as usize].current,
-            message.capacity() as u64
-        );
-        assert_eq!(
-            report.observations.memory[MemoryKind::RegexEstimate as usize].current,
-            0
-        );
         source.assert_closed();
-        drop(report);
-        assert_eq!(
-            engine.accounting.snapshot().memory[MemoryKind::Workspace as usize].current,
-            0
-        );
     }
 }
 
@@ -559,14 +525,7 @@ fn label_projection_waits_for_late_child_failure_and_drops_pending_regex_on_canc
             )));
         }
         assert!(report.annotations.is_empty());
-        report.assert_retained_callback_error_memory();
-        assert_eq!(
-            report.observations.memory[MemoryKind::RegexEstimate as usize].current,
-            0
-        );
         source.assert_closed();
-        drop((report, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -762,18 +721,6 @@ fn opaque_terminal_annotations_keep_bytes_and_explicit_severity_after_scope_rele
     assert_eq!(notes[0].severity, Severity::Warning);
     assert_eq!(notes[0].span, None);
     assert_eq!(notes[1].severity, Severity::Info);
-    assert_eq!(
-        engine.accounting.snapshot().memory[MemoryKind::Accounting as usize].current,
-        crate::base::accounting::EngineAccounting::allocation_bytes()
-            + crate::base::accounting::QueryAccounting::allocation_bytes()
-    );
-    let references = report.observations.cancellation_references.external;
-    assert_eq!(references.current, 0);
-    assert_eq!(references.acquired, references.released);
-    let observer = engine.accounting.clone();
-    drop(engine);
-    drop(report);
-    observer.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -815,11 +762,6 @@ fn expansion_failure_notes_are_local_and_plain_raw_failure_discards_unfinished_n
             .collect();
         assert_eq!(actual, expected, "{expression}");
         source.assert_closed();
-        drop(report);
-        assert_eq!(
-            engine.accounting.snapshot().memory[MemoryKind::Result as usize].current,
-            0
-        );
     }
     let mut source = Source::new();
     source.notes = vec![(0, Severity::Warning, b"unfinished".to_vec())];
@@ -873,7 +815,7 @@ fn opaque_and_generated_notes_use_the_same_key_with_the_incoming_owner() {
 }
 
 #[test]
-fn deferred_error_capacity_and_cancelled_partial_catalog_owners_release() {
+fn deferred_errors_and_a_cancelled_partial_catalog_close_the_provider() {
     let mut source = Source::new();
     source.fail_select = Some(0);
     let engine = Engine::default();
@@ -883,18 +825,8 @@ fn deferred_error_capacity_and_cancelled_partial_catalog_owners_release() {
         .unwrap();
     let report = query.collect_reported(&source, request(), &control);
     assert!(report.result.is_err());
-    assert!(report.observations.memory[MemoryKind::Workspace as usize].peak >= 8192);
-    assert_eq!(
-        report.observations.memory[MemoryKind::Workspace as usize].current,
-        0
-    );
-    assert!(report.observations.memory[MemoryKind::Result as usize].current > 0);
     source.assert_closed();
     drop(report);
-    assert_eq!(
-        engine.accounting.snapshot().memory[MemoryKind::Result as usize].current,
-        0
-    );
 
     let mut source = Source::new();
     source.cancel_metadata = Some((0, 1));
@@ -912,6 +844,5 @@ fn deferred_error_capacity_and_cancelled_partial_catalog_owners_release() {
         ))
     ));
     assert!(report.annotations.is_empty());
-    report.observations.assert_memory_released();
     source.assert_closed();
 }

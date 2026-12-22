@@ -38,7 +38,6 @@ fn computed_absence_uses_productive_values_and_keeps_child_memberships() {
         );
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -54,8 +53,7 @@ fn instant_absence_publishes_without_a_tick_major_range() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let provider = FixtureProvider::new(1, 1, 1);
-        let (answer, observations) =
-            collect(&query, &provider, QueryRequest::Instant { time_ms: 5000 });
+        let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 5000 });
         assert_eq!(answer.series.len(), 1, "{expression}");
         assert!(answer.series[0].labels.0.is_empty(), "{expression}");
         assert_eq!(
@@ -63,10 +61,8 @@ fn instant_absence_publishes_without_a_tick_major_range() {
             [(5000, 1.0_f64.to_bits())],
             "{expression}"
         );
-        observations.assert_memory_released();
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -97,8 +93,6 @@ fn absence_finishes_every_series_before_publishing_a_gap() {
         assert!(sink.take().is_none());
         assert_eq!(report.observations.output_samples, 0);
         provider.assert_closed();
-        drop((report, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -134,16 +128,13 @@ fn absent_over_time_of_a_subquery_accepts_rows_that_differ_only_in_their_name() 
             for (series, name) in provider.series.iter_mut().zip([b"m", b"n"]) {
                 series.labels = vec![(b"__name__".to_vec(), name.to_vec())];
             }
-            let (answer, cost) =
-                collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
+            let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
             let rows: Vec<_> = answer.series.iter().map(floats).collect();
             assert_eq!(
                 rows,
                 expected.into_iter().collect::<Vec<_>>(),
                 "{expression}/{page}"
             );
-            drop(answer);
-            cost.assert_memory_released();
         }
     }
 }
@@ -193,18 +184,14 @@ fn absence_consumes_the_binary_result_at_each_tick() {
             }
             sample
         };
-        let (answer, cost, account) =
-            collect_with_account(&query, &provider, range(1_000, 3_000, 1_000));
+        let (answer, cost) = collect(&query, &provider, range(1_000, 3_000, 1_000));
         // Only the middle tick lacks a b. Both operands still contribute every live lookup.
         assert_eq!(answer.series.len(), 1);
         assert!(answer.series[0].labels.0.is_empty());
         assert_eq!(floats(&answer.series[0]), [(2_000, 1.0_f64.to_bits())]);
         assert!(answer.annotations.is_empty());
         assert_eq!(cost.statistics.samples.total_queryable_samples, 5);
-        drop((answer, query));
-        account.snapshot().assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -241,7 +228,6 @@ fn raw_absence_consumes_aggregate_membership_on_each_root_tick() {
             );
             assert_eq!(observations.statistics.samples.total_queryable_samples, 0);
             assert_eq!(observations.statistics.samples.samples_read, 0);
-            observations.assert_memory_released();
             provider.assert_closed();
         }
     }
@@ -261,7 +247,6 @@ fn raw_absence_consumes_aggregate_membership_on_each_root_tick() {
         let (answer, observations) = collect(&query, &provider, request);
         assert!(answer.series.is_empty(), "{expression}");
         assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
-        observations.assert_memory_released();
         provider.assert_closed();
     }
 
@@ -293,10 +278,7 @@ fn raw_absence_consumes_aggregate_membership_on_each_root_tick() {
         [(2000, 1f64.to_bits()), (3000, 1f64.to_bits())]
     );
     assert_eq!(observations.statistics.samples.total_queryable_samples, 2);
-    observations.assert_memory_released();
     provider.assert_closed();
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -345,7 +327,6 @@ fn direct_window_absence_scans_all_members_with_equal_projected_labels() {
             assert_eq!(work.statistics.samples.samples_read, 2);
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -373,6 +354,4 @@ fn computed_window_absence_uses_the_union_of_inner_points() {
             assert!(answer.series.is_empty());
         }
     }
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }

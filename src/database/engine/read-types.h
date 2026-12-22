@@ -15,7 +15,6 @@ typedef enum {
     RRDENG_READ_DESCRIPTOR,
     RRDENG_READ_PAYLOAD,
     RRDENG_READ_EXPIRED,
-    RRDENG_READ_ACCOUNTING,
 } RRDENG_READ_ERROR_CODE;
 
 typedef struct {
@@ -24,47 +23,17 @@ typedef struct {
     uint32_t file, block, slot;
 } RRDENG_READ_ERROR;
 
-typedef struct {
-    void *allocation;
-    bool (*resize)(void *allocation, uint64_t bytes);
-    void (*release)(void *allocation);
-} RRDENG_READ_LEASE;
-
-typedef enum {
-    RRDENG_READ_MEMORY_WORKSPACE,
-    RRDENG_READ_MEMORY_PAGE,
-    RRDENG_READ_MEMORY_BORROWED,
-} RRDENG_READ_MEMORY_KIND;
-
 struct rrdeng_read_ahead;
 
 typedef struct {
     void *context;
     bool (*poll)(void *context);
-    bool (*acquire)(void *context, RRDENG_READ_MEMORY_KIND kind, uint64_t bytes, RRDENG_READ_LEASE *lease);
     // Called synchronously only for disk demand, before handing work to the extent worker.
     void (*read_ahead)(void *context, struct rrdeng_read_ahead *ahead);
 } RRDENG_READ_OPERATION;
 
-static inline void rrdeng_read_lease_release(RRDENG_READ_LEASE *lease) {
-    if(lease->allocation)
-        lease->release(lease->allocation);
-    *lease = (RRDENG_READ_LEASE){0};
-}
-
-static inline bool rrdeng_read_lease_resize(RRDENG_READ_LEASE *lease, uint64_t bytes) {
-    return !lease->allocation || lease->resize(lease->allocation, bytes);
-}
-
 static inline bool rrdeng_read_operation_poll(const RRDENG_READ_OPERATION *operation) {
     return !operation || !operation->poll || operation->poll(operation->context);
-}
-
-static inline bool rrdeng_read_lease_acquire(const RRDENG_READ_OPERATION *operation,
-                                           RRDENG_READ_MEMORY_KIND kind, uint64_t bytes,
-                                           RRDENG_READ_LEASE *lease) {
-    *lease = (RRDENG_READ_LEASE){0};
-    return !operation || !operation->acquire || operation->acquire(operation->context, kind, bytes, lease);
 }
 
 typedef enum {

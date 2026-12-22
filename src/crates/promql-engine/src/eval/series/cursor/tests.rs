@@ -6,22 +6,13 @@ use std::cell::Cell;
 
 #[cfg(target_pointer_width = "64")]
 type CReader<'a> = SeriesReader<
-    CursorSource<
-        crate::storage::observed::ObservedVectorCursor<
-            'a,
-            'a,
-            crate::c_abi::provider::Query<'a>,
-            crate::c_abi::provider::Series<'a>,
-            crate::c_abi::provider::Selection<'a>,
-            crate::c_abi::provider::Cursor<'a>,
-        >,
-    >,
+    CursorSource<crate::storage::bounded::BoundedCursor<crate::c_abi::provider::Cursor<'a>>>,
 >;
 
 #[test]
 #[cfg(target_pointer_width = "64")]
-fn c_reader_layout_is_208_bytes() {
-    assert_eq!(std::mem::size_of::<CReader<'static>>(), 208);
+fn c_reader_layout_is_152_bytes() {
+    assert_eq!(std::mem::size_of::<CReader<'static>>(), 152);
 }
 
 struct StrictCursor {
@@ -94,16 +85,10 @@ impl StrictCursor {
 }
 
 impl VectorCursor for StrictCursor {
-    type Owner = crate::storage::TrackResources;
-
-    fn resources(&self) -> ProviderResources {
-        ProviderResources::default()
-    }
-
     fn next(&mut self, until_ms: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
         if self.forward == self.samples.len() {
             if self.terminal_error {
-                return Err(StorageError::Provider(b"terminal fault".to_vec().into()));
+                return Err(StorageError::Provider(b"terminal fault".to_vec()));
             }
             return Ok(CursorNext::End);
         }
@@ -178,25 +163,6 @@ impl VectorCursor for StrictCursor {
 }
 
 #[test]
-fn cursor_source_owns_no_second_lease_while_cursor_policy_is_preserved() {
-    fn tracked_cursor<T: VectorCursor<Owner = crate::storage::TrackResources>>() {}
-    fn self_accounted_source<T: SeriesSource<Owner = crate::storage::SelfAccounting>>() {}
-    tracked_cursor::<StrictCursor>();
-    self_accounted_source::<CursorSource<StrictCursor>>();
-    assert_eq!(std::mem::size_of::<crate::storage::SelfAccounting>(), 0);
-    assert_eq!(
-        std::mem::size_of::<crate::storage::TrackResources>(),
-        std::mem::size_of::<crate::storage::ResourceLease>()
-    );
-    type Source = CursorSource<StrictCursor>;
-    assert_eq!(
-        std::mem::size_of::<ResourceOwner<Source, crate::storage::TrackResources>>()
-            - std::mem::size_of::<ResourceOwner<Source, crate::storage::SelfAccounting>>(),
-        std::mem::size_of::<crate::storage::ResourceLease>()
-    );
-}
-
-#[test]
 fn matrix_arithmetic_replays_stop_at_an_exact_stale_endpoint() {
     let control = Control::default();
     let account = EngineAccounting::default().query();
@@ -205,7 +171,7 @@ fn matrix_arithmetic_replays_stop_at_an_exact_stale_endpoint() {
         SampleValue::Float(f64::from_bits(crate::model::value::STALE_NAN_BITS));
     cursor.terminal_error = true;
     let mut reader = prime_matrix(
-        ResourceOwner::new(cursor, ProviderResources::default(), &account),
+        cursor,
         TimeBounds {
             start_ms: 1,
             end_ms: 3,
@@ -228,7 +194,6 @@ fn matrix_arithmetic_replays_stop_at_an_exact_stale_endpoint() {
         assert_eq!(observed, [(2, false), (3, true)]);
     }
     reader.release(&row).unwrap();
-    account.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -243,12 +208,11 @@ fn forward_visit_rejects_repeated_times_and_preserves_visitor_error_order() {
         let mut cursor = StrictCursor::new(&[1, second], 7);
         cursor.ignore_endpoint = true;
         let mut reader = from_owner(
-            ResourceOwner::new(cursor, ProviderResources::default(), &account),
+            cursor,
             TimeBounds {
                 start_ms: 1,
                 end_ms: 7,
             },
-            &account,
         )
         .unwrap();
         let mut row = Row::new(&control, &account);
@@ -272,7 +236,6 @@ fn forward_visit_rejects_repeated_times_and_preserves_visitor_error_order() {
         assert_eq!(seen, if second == 1 { vec![1] } else { vec![1, 3] });
         assert_eq!(reader.released_through(), released);
     }
-    account.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -282,12 +245,11 @@ fn forward_visit_releases_only_the_consumed_prefix_and_stops_at_the_endpoint() {
     let mut cursor = StrictCursor::new(&[1, 3, 5, 7], 7);
     cursor.terminal_error = true;
     let mut reader = from_owner(
-        ResourceOwner::new(cursor, ProviderResources::default(), &account),
+        cursor,
         TimeBounds {
             start_ms: 1,
             end_ms: 7,
         },
-        &account,
     )
     .unwrap();
     let mut row = Row::new(&control, &account);
@@ -300,7 +262,7 @@ fn forward_visit_releases_only_the_consumed_prefix_and_stops_at_the_endpoint() {
         })
         .unwrap();
     assert_eq!(received, [1, 3, 5]);
-    let source = &reader.source.as_ref().unwrap().value.cursor.value;
+    let source = &reader.source.as_ref().unwrap().cursor;
     assert_eq!(
         (source.from, source.forward, source.forward_decodes),
         (2, 3, 3)
@@ -312,7 +274,7 @@ fn forward_visit_releases_only_the_consumed_prefix_and_stops_at_the_endpoint() {
         })
         .unwrap();
     assert_eq!(received, [1, 3, 5, 7]);
-    let source = &reader.source.as_ref().unwrap().value.cursor.value;
+    let source = &reader.source.as_ref().unwrap().cursor;
     assert_eq!(
         (source.from, source.forward, source.forward_decodes),
         (4, 4, 4)
@@ -323,9 +285,6 @@ fn forward_visit_releases_only_the_consumed_prefix_and_stops_at_the_endpoint() {
         Err(ExecutionError::Evaluation(EvaluationError::Storage(
             StorageError::Provider(ref message)))) if &message[..] == b"terminal fault"
     ));
-    drop(row);
-    drop(reader);
-    account.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -335,12 +294,11 @@ fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
     let mut cursor = StrictCursor::new(&[1, 3, 7, 9, 11, 13, 16], 17);
     cursor.terminal_error = true;
     let mut reader = from_owner(
-        ResourceOwner::new(cursor, ProviderResources::default(), &account),
+        cursor,
         TimeBounds {
             start_ms: 0,
             end_ms: 17,
         },
-        &account,
     )
     .unwrap();
     let mut received = Vec::new();
@@ -354,13 +312,7 @@ fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
             .unwrap();
         // A disk cursor keeps its successor C-owned, so no endpoint successor is exposed.
         assert_eq!(endpoint.next_sample_ms, None);
-        let source = &reader
-            .source
-            .as_ref()
-            .expect("open reader")
-            .value
-            .cursor
-            .value;
+        let source = &reader.source.as_ref().expect("open reader").cursor;
         assert_eq!(source.forward_decodes, forward_decodes);
     }
     assert_eq!(received, [1, 3, 7, 9]);
@@ -385,9 +337,7 @@ fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
         .source
         .as_ref()
         .expect("open reader")
-        .value
         .cursor
-        .value
         .replay_decodes;
     received.clear();
     reader
@@ -397,13 +347,7 @@ fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
         })
         .unwrap();
     assert_eq!(received, [11, 13, 16]);
-    let source = &reader
-        .source
-        .as_ref()
-        .expect("open reader")
-        .value
-        .cursor
-        .value;
+    let source = &reader.source.as_ref().expect("open reader").cursor;
     assert_eq!(source.replay_decodes, before_replay);
     assert_eq!(source.forward_decodes, 7);
     let failure = reader.advance_to(17, &control, &account, |_, _| {
@@ -413,9 +357,6 @@ fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
         matches!(failure, Err(ExecutionError::Evaluation(EvaluationError::Storage(
             StorageError::Provider(ref message)))) if &message[..] == b"terminal fault")
     );
-    drop(failure);
-    drop(reader);
-    account.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -424,12 +365,11 @@ fn replay_never_moves_or_decodes_the_forward_position() {
     let control = Control::default();
     let cursor = StrictCursor::new(&[1, 3, 7, 9], 11);
     let mut reader = from_owner(
-        ResourceOwner::new(cursor, ProviderResources::default(), &account),
+        cursor,
         TimeBounds {
             start_ms: 0,
             end_ms: 11,
         },
-        &account,
     )
     .unwrap();
     reader
@@ -453,13 +393,7 @@ fn replay_never_moves_or_decodes_the_forward_position() {
             .unwrap();
         assert_eq!(replayed, [1, 3]);
     }
-    let source = &reader
-        .source
-        .as_ref()
-        .expect("open reader")
-        .value
-        .cursor
-        .value;
+    let source = &reader.source.as_ref().expect("open reader").cursor;
     let (forward, forward_decodes, replay_decodes) = (
         source.forward,
         source.forward_decodes,
@@ -473,18 +407,10 @@ fn replay_never_moves_or_decodes_the_forward_position() {
         })
         .unwrap();
     assert_eq!(received, [7, 9]);
-    let source = &reader
-        .source
-        .as_ref()
-        .expect("open reader")
-        .value
-        .cursor
-        .value;
+    let source = &reader.source.as_ref().expect("open reader").cursor;
     assert!(source.forward > forward);
     assert!(source.forward_decodes > forward_decodes);
     assert_eq!(source.replay_decodes, replay_decodes);
-    drop(reader);
-    account.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -492,16 +418,11 @@ fn a_terminal_cursor_can_still_certify_later_empty_intervals() {
     let account = EngineAccounting::default().query();
     let control = Control::default();
     let mut reader = from_owner(
-        ResourceOwner::new(
-            StrictCursor::new(&[0], 10),
-            ProviderResources::default(),
-            &account,
-        ),
+        StrictCursor::new(&[0], 10),
         TimeBounds {
             start_ms: 0,
             end_ms: 10,
         },
-        &account,
     )
     .unwrap();
     reader
@@ -525,8 +446,6 @@ fn a_terminal_cursor_can_still_certify_later_empty_intervals() {
         )
         .unwrap();
     assert_eq!(reader.scanned_to(), Some(10));
-    drop(reader);
-    account.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -540,17 +459,13 @@ fn matrix_reset_errors_precede_replay_start_errors_and_release_the_cursor() {
     }
 
     impl VectorCursor for MatrixCursor<'_> {
-        type Owner = crate::storage::TrackResources;
-        fn resources(&self) -> ProviderResources {
-            self.cursor.resources()
-        }
         fn next(
             &mut self,
             until_ms: i64,
             control: &Control,
         ) -> Result<CursorNext<'_>, StorageError> {
             if self.reset_fails {
-                return Err(StorageError::Provider(b"reset fault".to_vec().into()));
+                return Err(StorageError::Provider(b"reset fault".to_vec()));
             }
             self.cursor.next(until_ms, control)
         }
@@ -562,7 +477,7 @@ fn matrix_reset_errors_precede_replay_start_errors_and_release_the_cursor() {
             // Replay may be re-armed by the consumer; the first start must not move forward state.
             self.window_called.set(true);
             if self.window_fails {
-                return Err(StorageError::Provider(b"seek fault".to_vec().into()));
+                return Err(StorageError::Provider(b"seek fault".to_vec()));
             }
             self.cursor.window(first_ms, control)
         }
@@ -597,9 +512,8 @@ fn matrix_reset_errors_precede_replay_start_errors_and_release_the_cursor() {
             window_called: &window_called,
             closed: &closed,
         };
-        let resources = cursor.resources();
         let result = prime_matrix(
-            ResourceOwner::new(cursor, resources, &account),
+            cursor,
             TimeBounds {
                 start_ms: 1,
                 end_ms: 2,
@@ -615,7 +529,7 @@ fn matrix_reset_errors_precede_replay_start_errors_and_release_the_cursor() {
                 stream.consume(&row, |sample| {
                     assert!(failed_callback);
                     assert_eq!(sample.time_ms, 1);
-                    Err(ExecutionError::Sink(b"sink fault".to_vec().into()))
+                    Err(ExecutionError::Sink(b"sink fault".to_vec()))
                 })?;
             }
             Ok(())
@@ -631,7 +545,5 @@ fn matrix_reset_errors_precede_replay_start_errors_and_release_the_cursor() {
         assert_eq!(observed, expected);
         assert_eq!(window_called.get(), did_window);
         assert!(closed.get());
-        drop(result);
-        account.snapshot().assert_memory_released();
     }
 }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::{
-    base::accounting::{AccountedVec, EngineAccounting},
     frontend::{
         ast::{Expr, Matcher, ParsedExpression},
         parser,
@@ -9,11 +8,11 @@ use crate::{
     },
     storage::{LabelRef, matches_checked, validate_labels_checked},
 };
+use std::sync::Arc;
 
 pub(super) struct Selector {
     expression: ParsedExpression,
     account: QueryAccounting,
-    engine: EngineAccounting,
 }
 impl Selector {
     pub(super) fn matchers(&self) -> &[Option<Matcher>] {
@@ -34,33 +33,31 @@ export! {
         unsafe { out.write(std::ptr::null_mut()); out_report.write(std::ptr::null_mut()); }
         let engine = unsafe { borrow::<Engine, _>(raw_engine) }?;
         let source = unsafe { checked::bytes(source) }?;
-        let control = unsafe { control(raw_control, &engine.core.accounting) }?;
+        let control = unsafe { control(raw_control) }?;
         let account = engine.core.accounting.query();
-        let mut report = Report::new(&account, true);
+        let mut report = Report::new(true);
         let timing = account.compilation();
-        let observation = control.observe(&account);
-        let value = (|| -> Result<Strong<Selector>, CompileError> {
+        control.begin_scope();
+        let value = (|| -> Result<Arc<Selector>, CompileError> {
             control.check().map_err(CompileError::Interrupted)?;
-            let context = AllocationContext::new(&account, MemoryKind::Compiled);
             let parsed = parser::parse_metric_selector_in(source, engine.options.parser,
-                |pattern| Regex::compile_checked(pattern, Some(&context), Some(&control)), Some(&account), Some(&control))
+                |pattern| Regex::compile_checked(pattern, Some(&account), Some(&control)), Some(&account), Some(&control))
                 .map_err(CompileError::Interrupted)?;
             if !parsed.errors.is_empty() { return Err(CompileError::Parse(parsed.errors)); }
-            let mut owned = AccountedVec::with_capacity_in(source.len(), Some(&context));
+            let mut owned = Vec::with_capacity(source.len());
             crate::model::result::append_bytes_checked(&mut owned, source, &account, &control).map_err(CompileError::Interrupted)?;
-            Ok(Strong::new_in(Selector { expression: ParsedExpression { source: owned, arena: parsed.arena, root: parsed.root.expect("valid selector root") }, account: account.clone(), engine: engine.core.accounting.clone() }, Some(&context)))
+            Ok(Arc::new(Selector { expression: ParsedExpression { source: owned, arena: parsed.arena, root: parsed.root.expect("valid selector root") }, account: account.clone() }))
         })();
-        drop(observation);
         drop(timing);
         let outcome = match value {
-            Ok(selector) => { unsafe { out.write(selector.into_raw().cast()) }; Ok(()) },
+            Ok(selector) => { unsafe { out.write(Arc::into_raw(selector).cast_mut().cast()) }; Ok(()) },
             Err(error) => Err(error),
         };
         let status = compile_status(&outcome);
-        let slot = report.get_mut().expect("unpublished selector report");
+        let slot = Arc::get_mut(&mut report).expect("unpublished selector report");
         slot.outcome = Outcome::Compile(outcome);
         slot.observations = account.snapshot();
-        unsafe { out_report.write(report.into_raw().cast()) };
+        unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
         Ok(status)
     }
     fn netdata_promql_selector_release(value: *mut types::Selector) { unsafe { release::<Selector, _>(value) } }
@@ -81,8 +78,8 @@ export! {
         let out = checked::object(out)?;
         unsafe { out.write(0) };
         let selector = unsafe { borrow::<Selector, _>(value) }?;
-        let control = unsafe { control(raw_control, &selector.engine) }?;
-        let _observation = control.observe(&selector.account);
+        let control = unsafe { control(raw_control) }?;
+        control.begin_scope();
         for matcher in selector.matchers().iter().flatten() {
             match matcher.matches_with(b"", Some(&selector.account), Some(&control)) {
                 Ok(false) => { unsafe { out.write(1) }; return Ok(types::OK); },
@@ -96,24 +93,17 @@ export! {
         let out = checked::object(out)?;
         unsafe { out.write(0) };
         let selector = unsafe { borrow::<Selector, _>(value) }?;
-        let control = unsafe { control(raw_control, &selector.engine) }?;
-        let _observation = control.observe(&selector.account);
+        let control = unsafe { control(raw_control) }?;
+        control.begin_scope();
         let raw = unsafe { checked::slice(labels.data, labels.len) }?;
-        let mut borrowed = selector.account.hold(MemoryKind::BorrowedView, size_of_val(raw) as u64);
         if let Err(error) = control.check() { return Ok(interrupted_status(error)); }
-        let mut footprint = checked::Footprint::new(&selector.account);
-        footprint.add(labels.data, labels.len)?;
-        let context = AllocationContext::new(&selector.account, MemoryKind::Workspace);
-        let mut values = AccountedVec::with_capacity_in(raw.len(), Some(&context));
+        let mut values = Vec::with_capacity(raw.len());
         let mut status = types::OK;
         for label in raw {
             if let Err(error) = control.check() { status = interrupted_status(error); break; }
             selector.account.work(1);
-            footprint.add(label.name.data, label.name.len)?;
-            footprint.add(label.value.data, label.value.len)?;
             values.push(LabelRef { name: unsafe { checked::bytes(label.name) }?, value: unsafe { checked::bytes(label.value) }? });
         }
-        borrowed.resize(footprint.bytes()?);
         if status != types::OK { return Ok(status); }
         match validate_labels_checked(&values, &selector.account, &control) {
             Ok(()) => (),

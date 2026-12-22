@@ -40,7 +40,6 @@ uint32_t pgd_slots_used(PGD *pg);
 
 uint32_t pgd_buffer_memory_footprint(PGD *pg);
 uint32_t pgd_memory_footprint(PGD *pg);
-size_t pgd_disk_memory_footprint(uint8_t type, uint32_t size);
 uint32_t pgd_capacity(PGD *pg);
 uint32_t pgd_disk_footprint(PGD *pg);
 
@@ -78,7 +77,6 @@ bool pgdc_get_next_point_with_origin(PGDC *pgdc, uint32_t expected_position, STO
 bool pgdc_get_next_point(PGDC *pgdc, uint32_t expected_position, STORAGE_POINT *sp);
 
 void *dbengine_extent_alloc(size_t size);
-size_t dbengine_extent_memory_footprint(size_t size);
 void dbengine_extent_free(void *extent, size_t size);
 
 #ifdef __cplusplus

@@ -391,15 +391,14 @@ mod tests {
     }
 
     #[test]
-    fn quantile_and_fraction_polls_interrupt_main_and_nan_tail_scans_without_allocations() {
+    fn quantile_and_fraction_polls_interrupt_main_and_nan_tail_scans() {
         use crate::{
-            base::accounting::{AllocationContext, EngineAccounting, MemoryKind},
+            base::accounting::EngineAccounting,
             storage::{Control, Interrupted},
         };
         for (quantile, tail) in [(true, false), (true, true), (false, false), (false, true)] {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let context = AllocationContext::new(&account, MemoryKind::Workspace);
             let histogram = FloatHistogramRef {
                 reset_hint: 0,
                 schema: CUSTOM_BUCKETS_SCHEMA,
@@ -416,8 +415,7 @@ mod tests {
                 negative_buckets: None,
                 custom_values: Some(&[1.0, 2.0, 3.0]),
             }
-            .to_owned_in(Some(&context));
-            let memory = account.snapshot().memory;
+            .to_owned_in();
             let control = Control::default();
             let mut visited = 0;
             let poll = || {
@@ -451,14 +449,11 @@ mod tests {
             ));
             assert_eq!(visited, 2);
             assert!(account.snapshot().work > 1);
-            assert_eq!(account.snapshot().memory, memory);
             assert_eq!(histogram.positive_buckets.as_deref(), Some(&[1.0; 4][..]));
             assert_eq!(
                 histogram.custom_values.as_deref(),
                 Some(&[1.0, 2.0, 3.0][..])
             );
-            drop(histogram);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -498,12 +493,11 @@ mod tests {
     #[test]
     fn variance_poll_interrupts_bucket_traversal_without_mutating_input() {
         use crate::{
-            base::accounting::{AllocationContext, EngineAccounting, MemoryKind},
+            base::accounting::EngineAccounting,
             storage::{Control, Interrupted},
         };
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let context = AllocationContext::new(&account, MemoryKind::Workspace);
         let histogram = FloatHistogramRef {
             reset_hint: 0,
             schema: CUSTOM_BUCKETS_SCHEMA,
@@ -520,7 +514,7 @@ mod tests {
             negative_buckets: None,
             custom_values: Some(&[0.0, 2.0, 4.0]),
         }
-        .to_owned_in(Some(&context));
+        .to_owned_in();
         let control = Control::default();
         let mut visited = 0;
         let result = histogram_stdvar_with(
@@ -547,8 +541,6 @@ mod tests {
             1.0f64.to_bits()
         );
         assert_eq!(histogram.positive_buckets.as_deref(), Some(&[1.0, 1.0][..]));
-        drop(histogram);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -557,14 +549,11 @@ mod tests {
             schema: CUSTOM_BUCKETS_SCHEMA,
             count: 100_000.0,
             sum: 100_000.0,
-            positive_spans: Some(
-                vec![Span {
-                    offset: 0,
-                    length: 100_000,
-                }]
-                .into(),
-            ),
-            positive_buckets: Some(vec![1.0; 100_000].into()),
+            positive_spans: Some(vec![Span {
+                offset: 0,
+                length: 100_000,
+            }]),
+            positive_buckets: Some(vec![1.0; 100_000]),
             custom_values: Some((1..100_000).map(f64::from).collect::<Vec<_>>().into()),
             ..FloatHistogram::default()
         };

@@ -83,11 +83,7 @@ fn aggregate_parameter_and_extended_windows_stop_on_later_ticks_when_cancelled()
                     .total_queryable_samples;
                 assert!(0 < reached && reached < samples, "{source}, page {page}");
                 provider.assert_closed();
-                drop(report);
-                account.snapshot().assert_memory_released();
             }
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -154,7 +150,6 @@ fn cancellation_overshoot_with<T>(
         );
         provider.assert_closed();
         drop(report);
-        account.snapshot().assert_memory_released();
         worst = worst.max(after.expect("the cancellation landed"));
     }
     worst
@@ -189,7 +184,6 @@ fn computed_window_replay_observes_cancellation_inside_the_window() {
             cancellation_overshoot(&engine, &query, &provider, range(8_000, 9_000, 1000), 16);
         assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -210,7 +204,6 @@ fn aggregated_window_routes_observe_cancellation_inside_a_member_window() {
             cancellation_overshoot(&engine, &query, &provider, range(40_000, 42_000, 1000), 64);
         assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -228,8 +221,6 @@ fn changing_stored_window_observes_cancellation_inside_a_member_window() {
         .unwrap();
     let worst = cancellation_overshoot(&engine, &query, &provider, range(40_000, 44_000, 1000), 64);
     assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -252,7 +243,6 @@ fn range_steps_over_many_members_observe_cancellation_inside_a_step() {
         let worst = cancellation_overshoot(&engine, &query, &provider, range(1000, 8000, 1000), 64);
         assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -278,7 +268,6 @@ fn half_interval_range_steps_observe_cancellation_inside_a_step_without_points()
         });
         assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -313,5 +302,4 @@ fn window_quantile_sort_observes_cancellation_inside_the_sort() {
         );
         assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
     }
-    engine.accounting.snapshot().assert_memory_released();
 }

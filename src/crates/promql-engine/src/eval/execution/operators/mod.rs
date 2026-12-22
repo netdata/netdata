@@ -39,7 +39,7 @@ use graph_compile::{BinaryParents, Fragment, compile_operands};
 mod tests;
 
 pub(super) enum PreparedQuery<'q> {
-    Graph(AccountedVec<graph::Graph<'q>>),
+    Graph(Vec<graph::Graph<'q>>),
     Scalar(scalar::ScalarPlan<'q>),
     Matrix(matrix::MatrixPlan),
     InactiveGrid,
@@ -262,9 +262,9 @@ impl MatrixCall {
                 )?;
                 Err(EvaluationError::WrappedRuntime(text).into())
             }
-            Self::Generic(RangeFunction::Rate(RateFunction::Instant { .. })) => prepared
-                .index_error(0, 0, control, account)
-                .map_err(Into::into),
+            Self::Generic(RangeFunction::Rate(RateFunction::Instant { .. })) => {
+                prepared.index_error(0, 0, control).map_err(Into::into)
+            }
             _ => Ok(()),
         }
     }
@@ -280,7 +280,7 @@ pub(super) struct Plan {
     matrix_call: MatrixCall,
     statistics_only: bool,
     projection: LabelProjection,
-    maps: AccountedVec<Map>,
+    maps: Vec<Map>,
     parameter_nodes: [Option<NodeId>; 2],
     aggregate: Option<NodeId>,
     fixed: Option<FixedRaw>,
@@ -290,7 +290,7 @@ pub(super) struct Plan {
     last: i64,
 }
 
-pub(super) type RangeOperands = AccountedVec<(usize, scalar::OperandPlan)>;
+pub(super) type RangeOperands = Vec<(usize, scalar::OperandPlan)>;
 
 struct FoldRun<'a> {
     plan: &'a Plan,
@@ -302,9 +302,9 @@ struct FoldRun<'a> {
     control: &'a Control,
     account: &'a QueryAccounting,
     work: WindowWork,
-    numeric_scratch: AccountedVec<u64>,
-    range_failure: Option<AccountedBox<numeric::RangeFailure>>,
-    raw_headers: Option<AccountedBox<AccountedVec<crate::eval::series::selector::HeaderValue>>>,
+    numeric_scratch: Vec<u64>,
+    range_failure: Option<Box<numeric::RangeFailure>>,
+    raw_headers: Option<Box<Vec<crate::eval::series::selector::HeaderValue>>>,
 }
 
 impl FoldRun<'_> {
@@ -320,7 +320,7 @@ impl FoldRun<'_> {
     }
 
     fn take_notes(&mut self) -> AnnotationBuilder {
-        std::mem::replace(self.notes, AnnotationBuilder::new(self.account))
+        std::mem::replace(self.notes, AnnotationBuilder::new())
     }
 
     fn merge_notes(&mut self, later: AnnotationBuilder) -> Result<(), ExecutionError> {
@@ -520,12 +520,7 @@ impl FoldRun<'_> {
 }
 
 impl Plan {
-    fn computed_clock(
-        selector: NodeId,
-        root: NodeId,
-        grid: Grid,
-        account: &QueryAccounting,
-    ) -> Self {
+    fn computed_clock(selector: NodeId, root: NodeId, grid: Grid) -> Self {
         Self {
             selector,
             argument: root,
@@ -535,7 +530,7 @@ impl Plan {
             matrix_call: MatrixCall::Window,
             statistics_only: false,
             projection: LabelProjection::All,
-            maps: AccountedVec::new(account, MemoryKind::Workspace),
+            maps: Vec::new(),
             parameter_nodes: [None; 2],
             aggregate: None,
             fixed: None,
@@ -608,8 +603,7 @@ impl Plan {
         let mut node = input;
         let mut inner_grid = grid;
         let map_grid = inner_grid;
-        let mut graph_maps =
-            AccountedVec::<(NodeId, graph::MapOperator)>::new(account, MemoryKind::Workspace);
+        let mut graph_maps = Vec::<(NodeId, graph::MapOperator)>::new();
         if has_graph_input(query, node, control, account)? {
             while !matches!(
                 arena[node].expression,
@@ -666,7 +660,7 @@ impl Plan {
                         )?
                         .ok_or_else(unsupported)?,
                     };
-                let mut plan = Self::computed_clock(node, root, map_grid, account);
+                let mut plan = Self::computed_clock(node, root, map_grid);
                 map_grid
                     .end_ms
                     .checked_sub(map_grid.start_ms)
@@ -806,7 +800,7 @@ impl Plan {
                 matrix_call: MatrixCall::Window,
                 statistics_only: selector.skip_histogram_buckets,
                 projection: Operator::Raw.labels(),
-                maps: AccountedVec::new(account, MemoryKind::Workspace),
+                maps: Vec::new(),
                 parameter_nodes: [None; 2],
                 aggregate,
                 fixed,
@@ -838,9 +832,8 @@ impl Plan {
                 graph::GraphInput::Storage,
             )?));
         }
-        let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
-        let mut window_maps =
-            AccountedVec::<(NodeId, graph::MapOperator)>::new(account, MemoryKind::Workspace);
+        let mut maps = Vec::new();
+        let mut window_maps = Vec::<(NodeId, graph::MapOperator)>::new();
         let mut invariant_depth = None;
         let mut invariant_graph_depth = 0;
         let (function, parameters, parameter_nodes, argument) = loop {
@@ -1013,7 +1006,7 @@ impl Plan {
             MatrixCall::Window
         };
         if matrix_call != MatrixCall::Window {
-            let mut plan = Self::computed_clock(selector, node, map_grid, account);
+            let mut plan = Self::computed_clock(selector, node, map_grid);
             plan.argument = argument;
             plan.matrix_call = matrix_call;
             plan.operator = Operator::Window(WindowOperator::Present);
@@ -1344,7 +1337,7 @@ impl Plan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<RangeOperands, ExecutionError> {
-        let mut operands = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut operands = Vec::new();
         for (slot, node) in self.parameter_nodes.iter().enumerate() {
             let Some(node) = *node else {
                 continue;
@@ -1620,7 +1613,7 @@ fn projected_keys_collide<Q: QueryProvider>(
 ) -> Result<bool, ExecutionError> {
     catalog.with_roster(selector, |roster| {
         label_keys_collide(roster, control, account, |series| {
-            projected_hash(&series.value, projection, control, account)
+            projected_hash(series, projection, control, account)
         })
     })
 }
@@ -1634,7 +1627,7 @@ fn label_keys_collide<T>(
     if members.len() < 2 {
         return Ok(false);
     }
-    let mut keys = AccountedVec::new(account, MemoryKind::Workspace);
+    let mut keys = Vec::new();
     for member in members {
         control.check()?;
         account.work(1);
@@ -1647,9 +1640,8 @@ fn projected_labels<'a>(
     series: &'a impl Series,
     projection: LabelProjection,
     control: &Control,
-    account: &QueryAccounting,
-) -> Result<(&'a [u8], AccountedVec<crate::storage::LabelRef<'a>>), ExecutionError> {
-    let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
+) -> Result<(&'a [u8], Vec<crate::storage::LabelRef<'a>>), ExecutionError> {
+    let mut labels = Vec::new();
     let name = collect_projected_labels(series, projection, &mut labels, control)?;
     Ok((name, labels))
 }
@@ -1657,7 +1649,7 @@ fn projected_labels<'a>(
 fn collect_projected_labels<'a>(
     series: &'a impl Series,
     projection: LabelProjection,
-    labels: &mut AccountedVec<crate::storage::LabelRef<'a>>,
+    labels: &mut Vec<crate::storage::LabelRef<'a>>,
     control: &Control,
 ) -> Result<&'a [u8], ExecutionError> {
     labels.clear();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Whole-query descriptors retain labels and ordinals, never raw sample timelines.
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     model::label_hash,
     model::result::OwnedLabels,
     plan::rules::EvaluatedSample,
@@ -24,10 +24,10 @@ pub(crate) struct Descriptor {
 impl Descriptor {
     // The low two bits are sample kinds. This metadata-only slot can produce neither kind.
     const UNAVAILABLE: u8 = 4;
-    pub(crate) fn unavailable(ordinal: usize, account: &QueryAccounting) -> Self {
+    pub(crate) fn unavailable(ordinal: usize) -> Self {
         Self {
             ordinal,
-            labels: OwnedLabels::new(account, MemoryKind::Workspace),
+            labels: OwnedLabels::new(),
             hash: 0,
             kinds: Self::UNAVAILABLE,
         }
@@ -46,11 +46,11 @@ impl Descriptor {
 }
 
 pub(crate) struct MergeGuard {
-    hashes: AccountedVec<u64>,
+    hashes: Vec<u64>,
 }
 impl MergeGuard {
     pub(crate) fn new(
-        mut hashes: AccountedVec<u64>,
+        mut hashes: Vec<u64>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, Interrupted> {
@@ -99,7 +99,7 @@ impl MergeGuard {
 #[cfg(test)]
 pub(crate) fn group_key(
     labels: &mut OwnedLabels,
-    grouping: Option<&[AccountedVec<u8>]>,
+    grouping: Option<&[Vec<u8>]>,
     without: bool,
     control: &Control,
     account: &QueryAccounting,
@@ -111,22 +111,21 @@ pub(crate) fn group_key(
 
 pub(crate) fn copy_group_key(
     labels: &OwnedLabels,
-    grouping: Option<&[AccountedVec<u8>]>,
+    grouping: Option<&[Vec<u8>]>,
     without: bool,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<OwnedLabels, Interrupted> {
-    let result =
-        labels.copy_filtered_checked(account, MemoryKind::Workspace, control, |label| {
-            crate::model::label_sets::keep_name(&label.name, grouping, without, control, account)
-        })?;
+    let result = labels.copy_filtered_checked(account, control, |label| {
+        crate::model::label_sets::keep_name(&label.name, grouping, without, control, account)
+    })?;
     control.check()?;
     Ok(result)
 }
 
 pub(crate) fn group_hash(
     labels: &OwnedLabels,
-    grouping: Option<&[AccountedVec<u8>]>,
+    grouping: Option<&[Vec<u8>]>,
     without: bool,
     control: &Control,
     account: &QueryAccounting,
@@ -146,7 +145,7 @@ pub(crate) fn group_hash(
 
 pub(crate) fn group_hash_refs(
     labels: &[LabelRef<'_>],
-    grouping: Option<&[AccountedVec<u8>]>,
+    grouping: Option<&[Vec<u8>]>,
     without: bool,
     control: &Control,
     account: &QueryAccounting,
@@ -174,7 +173,7 @@ enum PreparedGroupLabels<'a> {
 impl<'a> PreparedGroupKey<'a> {
     pub(crate) fn new(
         source: &'a OwnedLabels,
-        grouping: Option<&[AccountedVec<u8>]>,
+        grouping: Option<&[Vec<u8>]>,
         without: bool,
         control: &Control,
         account: &QueryAccounting,
@@ -208,7 +207,7 @@ impl<'a> PreparedGroupKey<'a> {
 
     pub(crate) fn copied(
         source: &'a OwnedLabels,
-        grouping: Option<&[AccountedVec<u8>]>,
+        grouping: Option<&[Vec<u8>]>,
         without: bool,
         control: &Control,
         account: &QueryAccounting,
@@ -237,16 +236,11 @@ impl<'a> PreparedGroupKey<'a> {
         match self.labels {
             PreparedGroupLabels::Copied(labels) => Ok(labels),
             PreparedGroupLabels::Selected { source, mut bits } => {
-                let labels = source.copy_filtered_checked(
-                    account,
-                    MemoryKind::Workspace,
-                    control,
-                    |_| {
-                        let keep = bits & 1 != 0;
-                        bits >>= 1;
-                        Ok(keep)
-                    },
-                )?;
+                let labels = source.copy_filtered_checked(account, control, |_| {
+                    let keep = bits & 1 != 0;
+                    bits >>= 1;
+                    Ok(keep)
+                })?;
                 control.check()?;
                 Ok(labels)
             }
@@ -256,7 +250,7 @@ impl<'a> PreparedGroupKey<'a> {
 
 fn group_hash_with<'a>(
     labels: impl Iterator<Item = LabelRef<'a>>,
-    grouping: Option<&[AccountedVec<u8>]>,
+    grouping: Option<&[Vec<u8>]>,
     without: bool,
     control: &Control,
     account: &QueryAccounting,
@@ -283,7 +277,7 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut source = OwnedLabels::new(&account, MemoryKind::Workspace);
+        let mut source = OwnedLabels::new();
         for (name, value) in [
             (b"__name__".as_slice(), b"m".as_slice()),
             (b"__type__", b"counter"),
@@ -291,13 +285,10 @@ mod tests {
             (b"a", b"first"),
             (b"b", b"value"),
         ] {
-            source.push(name, value, &account, MemoryKind::Workspace);
+            source.push(name, value);
         }
-        let names = [b"a".as_slice(), b"__name__", b"__type__", b"__unit__"].map(|name| {
-            let mut result = AccountedVec::new(&account, MemoryKind::Workspace);
-            result.extend_from_slice(name);
-            result
-        });
+        let names =
+            [b"a".as_slice(), b"__name__", b"__type__", b"__unit__"].map(|name| name.to_vec());
         for (grouping, without, expected) in [
             (
                 Some(names.as_slice()),
@@ -321,25 +312,19 @@ mod tests {
                     .collect::<Vec<_>>(),
                 expected
             );
-            let mut transferred = source
-                .copy_checked(&account, MemoryKind::Workspace, &control)
-                .unwrap();
+            let mut transferred = source.copy_checked(&account, &control).unwrap();
             group_key(&mut transferred, grouping, without, &control, &account).unwrap();
             assert_eq!(copied.compare(&transferred), std::cmp::Ordering::Equal);
         }
         assert_eq!(source.0.len(), 5);
-        drop((source, names));
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn borrowed_group_hash_matches_copied_keys_without_allocating() {
+    fn borrowed_group_hash_matches_copied_keys() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let mut source = OwnedLabels::new(&account, MemoryKind::Workspace);
+        let mut source = OwnedLabels::new();
         for (name, value) in [
             (b"__name__".as_slice(), b"m".as_slice()),
             (b"__type__", b"counter"),
@@ -347,9 +332,9 @@ mod tests {
             (b"a", b"first"),
             (b"b", b"kept"),
         ] {
-            source.push(name, value, &account, MemoryKind::Workspace);
+            source.push(name, value);
         }
-        source.push(b"z", &vec![b'x'; 65_536], &account, MemoryKind::Workspace);
+        source.push(b"z", &vec![b'x'; 65_536]);
         let groupings: [Option<&[&[u8]]>; 6] = [
             None,
             Some(&[]),
@@ -359,16 +344,8 @@ mod tests {
             Some(&[b"z", b"a", b"z"]),
         ];
         for names in groupings {
-            let names: Option<Vec<_>> = names.map(|names| {
-                names
-                    .iter()
-                    .map(|name| {
-                        let mut owned = AccountedVec::new(&account, MemoryKind::Workspace);
-                        owned.extend_from_slice(name);
-                        owned
-                    })
-                    .collect()
-            });
+            let names: Option<Vec<_>> =
+                names.map(|names| names.iter().map(|name| name.to_vec()).collect());
             for without in [false, true] {
                 let expected = {
                     let copied =
@@ -400,15 +377,10 @@ mod tests {
                     expected
                 );
                 assert_eq!(account.snapshot().work - after_owned, owned_work);
-                assert_eq!(account.snapshot().memory, before.memory);
                 assert_eq!(source.0.len(), 6);
                 assert_eq!(source.0[5].value.len(), 65_536);
             }
         }
-        drop(source);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -416,16 +388,12 @@ mod tests {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let names = [b"a".as_slice(), b"c", b"missing"].map(|name| {
-            let mut owned = AccountedVec::new(&account, MemoryKind::Workspace);
-            owned.extend_from_slice(name);
-            owned
-        });
-        let mut first = OwnedLabels::new(&account, MemoryKind::Workspace);
-        first.push(b"a", b"b\xffc\xffd", &account, MemoryKind::Workspace);
-        let mut second = OwnedLabels::new(&account, MemoryKind::Workspace);
-        second.push(b"a", b"b", &account, MemoryKind::Workspace);
-        second.push(b"c", b"d", &account, MemoryKind::Workspace);
+        let names = [b"a".as_slice(), b"c", b"missing"].map(|name| name.to_vec());
+        let mut first = OwnedLabels::new();
+        first.push(b"a", b"b\xffc\xffd");
+        let mut second = OwnedLabels::new();
+        second.push(b"a", b"b");
+        second.push(b"c", b"d");
         assert_eq!(
             group_hash(&first, Some(&names[..2]), false, &control, &account).unwrap(),
             group_hash(&second, Some(&names[..2]), false, &control, &account).unwrap()
@@ -453,10 +421,6 @@ mod tests {
             group_hash(&second, Some(&names[..2]), true, &control, &account),
             Ok(empty_digest)
         );
-        drop((first, second, names));
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -468,27 +432,22 @@ mod tests {
                     let engine = EngineAccounting::default();
                     let account = engine.query();
                     let control = Control::default();
-                    let mut source = OwnedLabels::new(&account, MemoryKind::Workspace);
-                    let mut name = AccountedVec::new(&account, MemoryKind::Workspace);
+                    let mut source = OwnedLabels::new();
+                    let mut name = Vec::new();
                     match shape {
                         0 => {
                             name.extend_from_slice(b"missing");
                             for position in 0..10_000 {
-                                source.push(
-                                    format!("tag_{position:05}").as_bytes(),
-                                    b"omitted",
-                                    &account,
-                                    MemoryKind::Workspace,
-                                );
+                                source.push(format!("tag_{position:05}").as_bytes(), b"omitted");
                             }
                         }
                         1 => {
                             name.extend_from_slice(b"a");
-                            source.push(b"a", &vec![b'x'; 65_536], &account, MemoryKind::Workspace);
+                            source.push(b"a", &vec![b'x'; 65_536]);
                         }
                         _ => {
                             name.extend_from_slice(&vec![b'a'; 16_384]);
-                            source.push(&name, b"value", &account, MemoryKind::Workspace);
+                            source.push(&name, b"value");
                         }
                     }
                     let refs: Vec<_> = source
@@ -545,50 +504,37 @@ mod tests {
                             assert_eq!(work, 0);
                         }
                     }
-                    assert_eq!(account.snapshot().memory, before.memory);
-                    drop((source, name));
-                    account.snapshot().assert_memory_released();
-                    drop(account);
-                    engine.snapshot().assert_memory_released();
                 }
             }
         }
     }
 
     #[test]
-    fn copied_group_key_cancellation_releases_omitted_and_partial_byte_walks() {
+    fn copied_group_key_cancellation_interrupts_omitted_and_partial_byte_walks() {
         for case in 0..3 {
             let engine = EngineAccounting::default();
             let account = engine.query();
             let control = Control::default();
-            let mut source = OwnedLabels::new(&account, MemoryKind::Workspace);
-            let mut names = AccountedVec::new(&account, MemoryKind::Workspace);
+            let mut source = OwnedLabels::new();
+            let mut names = Vec::new();
             match case {
                 0 => {
                     for index in 0..10_000 {
-                        source.push(
-                            format!("tag_{index:05}").as_bytes(),
-                            b"omitted",
-                            &account,
-                            MemoryKind::Workspace,
-                        );
+                        source.push(format!("tag_{index:05}").as_bytes(), b"omitted");
                     }
                 }
                 1 => {
-                    source.push(b"a", &vec![b'x'; 65_536], &account, MemoryKind::Workspace);
-                    let mut name = AccountedVec::new(&account, MemoryKind::Workspace);
-                    name.extend_from_slice(b"a");
+                    source.push(b"a", &vec![b'x'; 65_536]);
+                    let name = b"a".to_vec();
                     names.push(name);
                 }
                 _ => {
                     let value = vec![b'a'; 16_384];
-                    source.push(&value, b"value", &account, MemoryKind::Workspace);
-                    let mut name = AccountedVec::new(&account, MemoryKind::Workspace);
-                    name.extend_from_slice(&value);
+                    source.push(&value, b"value");
+                    let name = value.to_vec();
                     names.push(name);
                 }
             }
-            let before = account.snapshot().memory[MemoryKind::Workspace as usize].current;
             let budget = if case == 0 { 64 } else { 8192 };
             let result = crate::testing::test_storage::interrupt_after_work(
                 &account,
@@ -597,29 +543,20 @@ mod tests {
                 || copy_group_key(&source, Some(&names), false, &control, &account),
             );
             assert!(matches!(result, Err(Interrupted::Cancelled)), "case {case}");
-            assert_eq!(
-                account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                before
-            );
-            drop((source, names));
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
     #[test]
-    fn copied_group_key_polls_after_its_final_accounted_charge() {
+    fn copied_group_key_polls_after_its_final_unit_of_work() {
         let mut terminal_work = 0;
         for boundary in 0..3 {
             let engine = EngineAccounting::default();
             let account = engine.query();
             let control = Control::default();
-            let mut source = OwnedLabels::new(&account, MemoryKind::Workspace);
-            source.push(b"a", b"kept", &account, MemoryKind::Workspace);
-            source.push(b"b", &vec![b'x'; 65_536], &account, MemoryKind::Workspace);
-            let mut name = AccountedVec::new(&account, MemoryKind::Workspace);
-            name.extend_from_slice(b"a");
+            let mut source = OwnedLabels::new();
+            source.push(b"a", b"kept");
+            source.push(b"b", &vec![b'x'; 65_536]);
+            let name = b"a".to_vec();
             let before = account.snapshot();
             let operation = || {
                 copy_group_key(
@@ -655,14 +592,6 @@ mod tests {
                     assert_eq!(account.snapshot().work - before.work, terminal_work);
                 }
             }
-            assert_eq!(
-                account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                before.memory[MemoryKind::Workspace as usize].current
-            );
-            drop((source, name));
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
@@ -672,32 +601,24 @@ mod tests {
         let account = engine.query();
         let control = Control::default();
         let name = vec![b'a'; 16_384];
-        let mut labels = OwnedLabels::new(&account, MemoryKind::Workspace);
-        labels.push(&name, b"value", &account, MemoryKind::Workspace);
-        let mut grouping = AccountedVec::new(&account, MemoryKind::Workspace);
-        grouping.extend_from_slice(&name);
+        let mut labels = OwnedLabels::new();
+        labels.push(&name, b"value");
+        let grouping = name.to_vec();
         let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
             group_key(&mut labels, Some(&[grouping]), false, &control, &account)
         });
         assert_eq!(result, Err(Interrupted::Cancelled));
-        drop(labels);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn cleanup_guard_counts_matrix_rows_and_balances_its_metadata_owner() {
+    fn cleanup_guard_counts_matrix_rows() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
-        let mut hashes = AccountedVec::new(&account, MemoryKind::Workspace);
-        hashes.extend([7, 3, 9, 3]);
+        let hashes = vec![7, 3, 9, 3];
         let guard = MergeGuard::new(hashes, &control, &account).unwrap();
         assert!(guard.checks(3, &control, &account).unwrap());
         for hash in [0, 7, 9, u64::MAX] {
             assert!(!guard.checks(hash, &control, &account).unwrap());
         }
-        drop(guard);
-        account.snapshot().assert_memory_released();
     }
 }

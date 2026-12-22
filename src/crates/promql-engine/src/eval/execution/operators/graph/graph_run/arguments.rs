@@ -15,8 +15,8 @@ struct Argument {
 }
 
 pub(in super::super) struct Arguments {
-    slots: AccountedVec<Argument>,
-    failure: Option<AccountedBox<ArgumentFailure>>,
+    slots: Vec<Argument>,
+    failure: Option<Box<ArgumentFailure>>,
 }
 
 struct ArgumentFailure {
@@ -31,11 +31,8 @@ pub(super) enum ScalarRead {
 }
 
 impl Arguments {
-    pub(super) fn new(specs: &[ArgumentGraph], account: &QueryAccounting) -> Self {
-        let mut slots = AccountedVec::with_capacity_in(
-            specs.len(),
-            Some(&AllocationContext::new(account, MemoryKind::Workspace)),
-        );
+    pub(super) fn new(specs: &[ArgumentGraph]) -> Self {
+        let mut slots = Vec::with_capacity(specs.len());
         for spec in specs {
             slots.push(Argument {
                 owner: spec.owner,
@@ -119,7 +116,6 @@ impl Arguments {
         time: i64,
         result: Result<Produced, ExecutionError>,
         defer: bool,
-        account: &QueryAccounting,
     ) -> Result<f64, ExecutionError> {
         let error = match result {
             Ok(Produced::Scalar(value)) => {
@@ -131,10 +127,7 @@ impl Arguments {
             Err(error) if defer && numeric::deferrable(&error) => Some(error),
             Err(error) => return Err(error),
         };
-        self.failure = Some(AccountedBox::new(
-            ArgumentFailure { index, error },
-            &AllocationContext::new(account, MemoryKind::Workspace),
-        ));
+        self.failure = Some(Box::new(ArgumentFailure { index, error }));
         Ok(f64::NAN)
     }
 
@@ -181,7 +174,7 @@ impl Arguments {
         self.slots
             .iter()
             .any(|slot| slot.owner == owner && slot.before_input && slot.reached)
-            .then(|| std::mem::replace(parent.notes, AnnotationBuilder::new(parent.account)))
+            .then(|| std::mem::replace(parent.notes, AnnotationBuilder::new()))
     }
 
     pub(super) fn next_finish(

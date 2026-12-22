@@ -3,46 +3,28 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    AllocationContext, Buffer, Failure, GoRegex, Work, normalization, runes, string,
+    Failure, GoRegex, Work, normalization, runes, string,
     syntax::{self, FOLD_CASE, Id, Op, Tree},
 };
-use crate::base::accounting::{MemoryKind, MemoryLease};
 use crate::frontend::quote::decode_rune;
-use crate::frontend::regex::buffer;
 use crate::storage::Interrupted;
 
 const SET_THRESHOLD: usize = 256;
 const MAP_THRESHOLD: usize = 16;
 
-fn table_bytes<T>(capacity: usize) -> u64 {
-    if capacity == 0 {
-        return 0;
-    }
-    // Public usable capacity cannot expose bucket layout or hidden growth peaks.
-    capacity
-        .checked_mul(size_of::<T>() + 1)
-        .and_then(|bytes| bytes.checked_add(16))
-        .expect("regex table estimate overflow") as u64
-}
-fn table_owner(context: Option<&AllocationContext>) -> Option<MemoryLease> {
-    context.map(|context| context.with_kind(MemoryKind::RegexEstimate).hold(0))
-}
-
 #[derive(Debug)]
 struct ByteSet {
-    values: HashSet<Buffer<u8>>,
-    estimate: Option<MemoryLease>,
+    values: HashSet<Vec<u8>>,
 }
 impl ByteSet {
     fn from_values(
-        values: impl IntoIterator<Item = Buffer<u8>>,
+        values: impl IntoIterator<Item = Vec<u8>>,
         normalize: bool,
         work: Work<'_>,
     ) -> Result<Self, Interrupted> {
         work.step(0)?;
         let mut result = Self {
             values: HashSet::new(),
-            estimate: table_owner(work.context),
         };
         for value in values {
             work.step(1)?;
@@ -52,9 +34,6 @@ impl ByteSet {
                 value
             };
             result.values.insert(value);
-            if let Some(estimate) = &mut result.estimate {
-                estimate.resize(table_bytes::<Buffer<u8>>(result.values.capacity()));
-            }
             work.step(0)?;
         }
         Ok(result)
@@ -72,35 +51,24 @@ impl ByteSet {
 
 #[derive(Debug)]
 struct ByteMap {
-    values: HashMap<Buffer<u8>, Buffer<usize>>,
-    estimate: Option<MemoryLease>,
+    values: HashMap<Vec<u8>, Vec<usize>>,
 }
 impl ByteMap {
-    fn new(context: Option<&AllocationContext>) -> Self {
+    fn new() -> Self {
         Self {
             values: HashMap::new(),
-            estimate: table_owner(context),
         }
     }
-    fn push(&mut self, key: Buffer<u8>, value: usize, work: Work<'_>) -> Result<(), Interrupted> {
+    fn push(&mut self, key: Vec<u8>, value: usize, work: Work<'_>) -> Result<(), Interrupted> {
         work.step(0)?;
-        let context = work.context;
-        self.values
-            .entry(key)
-            .or_insert_with(|| Buffer::new_in(context))
-            .push(value);
-        if let Some(estimate) = &mut self.estimate {
-            estimate.resize(table_bytes::<(Buffer<u8>, Buffer<usize>)>(
-                self.values.capacity(),
-            ));
-        }
+        self.values.entry(key).or_insert_with(Vec::new).push(value);
         work.step(0)?;
         Ok(())
     }
     fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
-    fn get(&self, key: &[u8], work: Work<'_>) -> Result<Option<&Buffer<usize>>, Interrupted> {
+    fn get(&self, key: &[u8], work: Work<'_>) -> Result<Option<&Vec<usize>>, Interrupted> {
         work.step(0)?;
         let result = self.values.get(key);
         work.step(0)?;
@@ -149,31 +117,31 @@ fn clear_anchors(tree: &mut Tree, id: Id, work: Work<'_>) -> Result<(), Interrup
 
 #[derive(Debug)]
 struct Set {
-    values: Buffer<Buffer<u8>>,
+    values: Vec<Vec<u8>>,
     sensitive: bool,
 }
 
 enum SetFrame {
-    Visit(Id, Buffer<u8>),
+    Visit(Id, Vec<u8>),
     Alternate {
-        children: Buffer<Id>,
-        base: Buffer<u8>,
+        children: Vec<Id>,
+        base: Vec<u8>,
         index: usize,
-        values: Buffer<Buffer<u8>>,
+        values: Vec<Vec<u8>>,
         sensitive: Option<bool>,
     },
     Concat {
-        children: Buffer<Id>,
+        children: Vec<Id>,
         child: usize,
-        prefixes: Buffer<Buffer<u8>>,
+        prefixes: Vec<Vec<u8>>,
         prefix: usize,
-        values: Buffer<Buffer<u8>>,
+        values: Vec<Vec<u8>>,
         sensitive: Option<bool>,
     },
 }
 
 fn append_set(
-    values: &mut Buffer<Buffer<u8>>,
+    values: &mut Vec<Vec<u8>>,
     sensitivity: &mut Option<bool>,
     found: Option<Set>,
     work: Work<'_>,
@@ -193,10 +161,8 @@ fn append_set(
 
 fn find_set(tree: &mut Tree, id: Id, work: Work<'_>) -> Result<Option<Set>, Interrupted> {
     work.step(0)?;
-    let context = work.context.cloned();
-    let mut frames =
-        buffer![context.as_ref(); SetFrame::Visit(id, Buffer::new_in(context.as_ref()))];
-    let mut results = Buffer::<Option<Set>>::new_in(context.as_ref());
+    let mut frames = vec![SetFrame::Visit(id, Vec::new())];
+    let mut results = Vec::<Option<Set>>::new();
     while let Some(frame) = frames.pop() {
         work.step(1)?;
         match frame {
@@ -208,12 +174,12 @@ fn find_set(tree: &mut Tree, id: Id, work: Work<'_>) -> Result<Option<Set>, Inte
                         let mut value = base;
                         work.extend(&mut value, &runes::text(&node.runes, work)?)?;
                         results.push(Some(Set {
-                            values: buffer![context.as_ref(); value],
+                            values: vec![value],
                             sensitive: sensitive(tree, id),
                         }));
                     }
                     Op::Empty if !base.is_empty() => results.push(Some(Set {
-                        values: buffer![context.as_ref(); base],
+                        values: vec![base],
                         sensitive: sensitive(tree, id),
                     })),
                     Op::Class
@@ -222,7 +188,7 @@ fn find_set(tree: &mut Tree, id: Id, work: Work<'_>) -> Result<Option<Set>, Inte
                                 sum + u64::from(hi - lo) + 1
                             })? <= SET_THRESHOLD as u64 =>
                     {
-                        let mut values = Buffer::new_in(context.as_ref());
+                        let mut values = Vec::new();
                         for &(lo, hi) in &node.class {
                             work.step(1)?;
                             for rune in lo..=hi {
@@ -244,7 +210,7 @@ fn find_set(tree: &mut Tree, id: Id, work: Work<'_>) -> Result<Option<Set>, Inte
                             children,
                             base: work.copy(&base)?,
                             index: 0,
-                            values: Buffer::new_in(context.as_ref()),
+                            values: Vec::new(),
                             sensitive: None,
                         });
                         frames.push(SetFrame::Visit(first, base));
@@ -259,9 +225,9 @@ fn find_set(tree: &mut Tree, id: Id, work: Work<'_>) -> Result<Option<Set>, Inte
                         frames.push(SetFrame::Concat {
                             children,
                             child: 0,
-                            prefixes: buffer![context.as_ref(); work.copy(&base)?],
+                            prefixes: vec![work.copy(&base)?],
                             prefix: 0,
-                            values: Buffer::new_in(context.as_ref()),
+                            values: Vec::new(),
                             sensitive: None,
                         });
                         frames.push(SetFrame::Visit(first, base));
@@ -318,7 +284,7 @@ fn find_set(tree: &mut Tree, id: Id, work: Work<'_>) -> Result<Option<Set>, Inte
                         continue;
                     }
                     prefixes = values;
-                    values = Buffer::new_in(context.as_ref());
+                    values = Vec::new();
                     prefix = 0;
                 }
                 let next = children[child];
@@ -345,13 +311,12 @@ fn is_any(tree: &Tree, id: Id) -> bool {
 
 fn optimize_contains(tree: &mut Tree, work: Work<'_>) -> Result<(), Interrupted> {
     work.step(0)?;
-    let context = work.context.cloned();
     let root = tree.root;
     if tree.nodes[root].op != Op::Alternate || tree.nodes[root].children.len() < 2 {
         return Ok(());
     }
     let alternatives = work.elements(&tree.nodes[root].children)?;
-    let mut literals = Buffer::new_in(context.as_ref());
+    let mut literals = Vec::new();
     for &alternative in &alternatives {
         work.step(1)?;
         let node = &tree.nodes[alternative];
@@ -377,14 +342,14 @@ fn optimize_contains(tree: &mut Tree, work: Work<'_>) -> Result<(), Interrupted>
     let any_id = tree.nodes.len();
     tree.nodes.push(any);
     wildcard.flags = syntax::PERL | syntax::DOT_NL;
-    wildcard.children = buffer![context.as_ref(); any_id];
+    wildcard.children = vec![any_id];
     let first = tree.nodes.len();
     tree.nodes.push(wildcard.copy(work)?);
     let last = tree.nodes.len();
     tree.nodes.push(wildcard);
     tree.nodes[root].op = Op::Concat;
     tree.nodes[root].flags = 0;
-    tree.nodes[root].children = buffer![context.as_ref(); first, middle, last];
+    tree.nodes[root].children = vec![first, middle, last];
     Ok(())
 }
 
@@ -395,20 +360,20 @@ enum Matcher {
     NoNewline,
     NonEmpty(bool),
     OptionalRune(bool),
-    Equal(Buffer<u8>, bool),
-    Or(Buffer<usize>),
+    Equal(Vec<u8>, bool),
+    Or(Vec<usize>),
     Prefix {
-        value: Buffer<u8>,
+        value: Vec<u8>,
         sensitive: bool,
         right: usize,
     },
     Suffix {
-        value: Buffer<u8>,
+        value: Vec<u8>,
         sensitive: bool,
         left: usize,
     },
     Contains {
-        values: Buffer<Buffer<u8>>,
+        values: Vec<Vec<u8>>,
         left: Option<usize>,
         right: Option<usize>,
     },
@@ -422,7 +387,7 @@ enum Matcher {
 
 #[derive(Debug, Default)]
 struct Plans {
-    nodes: Buffer<Matcher>,
+    nodes: Vec<Matcher>,
 }
 
 impl Plans {
@@ -434,13 +399,13 @@ impl Plans {
 
     fn multi(
         &mut self,
-        values: Buffer<Buffer<u8>>,
+        values: Vec<Vec<u8>>,
         sensitive: bool,
         work: Work<'_>,
     ) -> Result<usize, Interrupted> {
         work.step(0)?;
         if values.len() < MAP_THRESHOLD {
-            let mut nodes = work.buffer();
+            let mut nodes = Vec::new();
             for value in values {
                 work.step(1)?;
                 nodes.push(self.add(Matcher::Equal(value, sensitive)));
@@ -449,7 +414,7 @@ impl Plans {
         } else {
             Ok(self.add(Matcher::Map {
                 values: ByteSet::from_values(values, !sensitive, work)?,
-                prefixes: ByteMap::new(work.context),
+                prefixes: ByteMap::new(),
                 min_prefix: 0,
                 sensitive,
             }))
@@ -458,13 +423,12 @@ impl Plans {
 
     fn optimize_or(&mut self, root: usize, work: Work<'_>) -> Result<usize, Interrupted> {
         work.step(0)?;
-        let context = work.context.cloned();
         let Matcher::Or(children) = &self.nodes[root] else {
             return Ok(root);
         };
         let mut pending = work.collect(children.iter().rev().copied())?;
-        let mut values = Buffer::new_in(context.as_ref());
-        let mut prefixes = Buffer::new_in(context.as_ref());
+        let mut values = Vec::new();
+        let mut prefixes = Vec::new();
         let mut sensitivity = None;
         let mut min_prefix = usize::MAX;
         while let Some(id) = pending.pop() {
@@ -495,7 +459,7 @@ impl Plans {
             return Ok(root);
         }
         let sensitive = sensitivity.unwrap();
-        let mut prefix_map = ByteMap::new(context.as_ref());
+        let mut prefix_map = ByteMap::new();
         for (value, id) in prefixes {
             work.step(1)?;
             let key = &value[..min_prefix];
@@ -525,7 +489,7 @@ enum PlanFrame {
         right: Option<Id>,
     },
     Fallback {
-        values: Buffer<Buffer<u8>>,
+        values: Vec<Vec<u8>>,
         sensitive: bool,
         left: Option<usize>,
         right: Option<usize>,
@@ -545,7 +509,7 @@ fn combine(
     }
     Ok(match (left, right) {
         (None, None) => {
-            let mut children = work.buffer();
+            let mut children = Vec::new();
             for value in set.values {
                 work.step(1)?;
                 children.push(plans.add(Matcher::Equal(value, set.sensitive)));
@@ -577,9 +541,8 @@ fn from_tree(
     work: Work<'_>,
 ) -> Result<Option<usize>, Interrupted> {
     work.step(0)?;
-    let context = work.context.cloned();
-    let mut frames = buffer![context.as_ref(); PlanFrame::Visit(tree.root)];
-    let mut results = Buffer::<Option<usize>>::new_in(context.as_ref());
+    let mut frames = vec![PlanFrame::Visit(tree.root)];
+    let mut results = Vec::<Option<usize>>::new();
     while let Some(frame) = frames.pop() {
         work.step(1)?;
         match frame {
@@ -655,7 +618,7 @@ fn from_tree(
             PlanFrame::Or(count) => {
                 let begin = results.len() - count;
                 let children = work.split(&mut results, begin)?;
-                let mut values = work.buffer();
+                let mut values = Vec::new();
                 let mut complete = true;
                 for child in children {
                     work.step(1)?;
@@ -690,7 +653,7 @@ fn from_tree(
                         let literal = children[usize::from(suffix)];
                         let other = children[usize::from(prefix)];
                         frames.push(PlanFrame::Fallback {
-                            values: buffer![context.as_ref(); runes::text(&tree.nodes[literal].runes,work)?],
+                            values: vec![runes::text(&tree.nodes[literal].runes, work)?],
                             sensitive: sensitive(tree, literal),
                             left,
                             right,
@@ -811,9 +774,8 @@ enum Resume {
 impl Plans {
     fn matches(&self, root: usize, subject: &[u8], work: Work<'_>) -> Result<bool, Interrupted> {
         work.step(0)?;
-        let context = work.context.cloned();
         let mut action = Eval::Visit(root, 0, subject.len());
-        let mut resumes = Buffer::new_in(context.as_ref());
+        let mut resumes = Vec::new();
         loop {
             work.step(1)?;
             let value = match action {
@@ -1022,30 +984,27 @@ pub struct Program {
     plans: Plans,
     matcher: Option<usize>,
     regex: Option<GoRegex>,
-    prefix: Buffer<u8>,
-    suffix: Buffer<u8>,
-    contains: Buffer<Buffer<u8>>,
+    prefix: Vec<u8>,
+    suffix: Vec<u8>,
+    contains: Vec<Vec<u8>>,
     insensitive_prefix: bool,
-    equality: Option<Buffer<u8>>,
+    equality: Option<Vec<u8>>,
 }
 
 impl Program {
-    pub fn compile(pattern: &[u8], work: Work<'_>) -> Result<Self, Failure<Buffer<u8>>> {
+    pub fn compile(pattern: &[u8], work: Work<'_>) -> Result<Self, Failure<Vec<u8>>> {
         work.step(0)?;
-        let context = work.context.cloned();
         let mut program = Self {
-            plans: Plans {
-                nodes: Buffer::new_in(context.as_ref()),
-            },
+            plans: Plans { nodes: Vec::new() },
             matcher: None,
             regex: None,
-            prefix: Buffer::new_in(context.as_ref()),
-            suffix: Buffer::new_in(context.as_ref()),
-            contains: Buffer::new_in(context.as_ref()),
+            prefix: Vec::new(),
+            suffix: Vec::new(),
+            contains: Vec::new(),
             insensitive_prefix: false,
             equality: None,
         };
-        let mut literals = work.buffer();
+        let mut literals = Vec::new();
         let mut begin = 0;
         for (index, &byte) in pattern.iter().enumerate() {
             work.step(1)?;
@@ -1197,9 +1156,7 @@ mod tests {
     fn selector_backend_keeps_only_implicit_capture_storage() {
         let engine = EngineAccounting::default();
         let compiled = engine.query();
-        let context = AllocationContext::new(&compiled, MemoryKind::Compiled);
         let searched = engine.query();
-        let scratch = AllocationContext::new(&searched, MemoryKind::Workspace);
         let mut compact = true;
         let mut checks = 0;
         for (pattern, subjects) in [
@@ -1237,27 +1194,26 @@ mod tests {
                 [(b"abc".as_slice(), true), (b"a", false), (b"abcdef", false)].as_slice(),
             ),
         ] {
-            let selector = Program::compile(pattern, Work::new(Some(&context), None)).unwrap();
+            let selector = Program::compile(pattern, Work::new(Some(&compiled), None)).unwrap();
             if pattern == b"(?P<x>a[^0-9]+c)" {
                 assert!(selector.matcher.is_none(), "witness must use VM fallback");
             }
             let regex = selector.regex.as_ref().expect("capture-bearing backend");
-            let full = GoRegex::compile_label_replace_in(pattern, Some(&context)).unwrap();
+            let full = GoRegex::compile_label_replace_in(pattern, Some(&compiled)).unwrap();
             assert_eq!(regex.names(), full.names());
             assert_eq!(&*regex.prefix, &*full.prefix);
             let retained = compiled.snapshot();
             for &(subject, expected) in subjects {
                 assert_eq!(
-                    selector.matches(subject, Work::new(Some(&scratch), None)),
+                    selector.matches(subject, Work::new(Some(&searched), None)),
                     Ok(expected)
                 );
                 assert_eq!(
-                    regex.matches_work(subject, Work::new(Some(&scratch), None)),
+                    regex.matches_work(subject, Work::new(Some(&searched), None)),
                     Ok(expected)
                 );
                 assert_eq!(full.captures(subject).is_some(), expected);
                 assert_eq!(compiled.snapshot(), retained);
-                searched.snapshot().assert_memory_released();
                 checks += 1;
             }
             let slots = regex.program.create_captures().slots().len();
@@ -1270,11 +1226,8 @@ mod tests {
             compact &= slots == 2 && cache < full_cache && states < full_states;
         }
         assert_eq!(checks, 21);
-        drop(scratch);
         drop(searched);
-        drop(context);
         drop(compiled);
-        engine.snapshot().assert_memory_released();
         assert!(
             compact,
             "selector backend retained unused explicit capture groups"
@@ -1291,9 +1244,8 @@ mod tests {
         for stage in ["prefix", "suffix", "equal", "contains", "newline"] {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let context = AllocationContext::new(&account, MemoryKind::Workspace);
             let control = Control::default();
-            let work = Work::new(Some(&context), Some(&control));
+            let work = Work::new(Some(&account), Some(&control));
             let result = interrupt_during(&account, &control, || -> Result<(), Interrupted> {
                 match stage {
                     "prefix" => {
@@ -1310,7 +1262,7 @@ mod tests {
                     }
                     "newline" => {
                         let plans = Plans {
-                            nodes: buffer![None; Matcher::NoNewline],
+                            nodes: vec![Matcher::NoNewline],
                         };
                         plans.matches(0, &input, work)?;
                     }
@@ -1319,33 +1271,29 @@ mod tests {
                 Ok(())
             });
             assert_eq!(result, Err(Interrupted::Cancelled), "{stage}");
-            account.snapshot().assert_memory_released();
         }
     }
 
     #[test]
-    fn prefix_table_keys_retry_growth_and_normalization_use_separate_owners() {
+    fn prefix_table_keys_retry_growth_and_normalization() {
         let engine = EngineAccounting::default();
         let compiled = engine.query();
-        let context = AllocationContext::new(&compiled, MemoryKind::Compiled);
-        let mut plans = Plans {
-            nodes: Buffer::new_in(Some(&context)),
-        };
-        let mut children = Buffer::new_in(Some(&context));
+        let mut plans = Plans { nodes: Vec::new() };
+        let mut children = Vec::new();
         for index in 0..64 {
             let right = plans.add(Matcher::Equal(
-                Buffer::from_slice_in(format!("tail{index}").as_bytes(), Some(&context)),
+                format!("tail{index}").as_bytes().to_vec(),
                 false,
             ));
             children.push(plans.add(Matcher::Prefix {
-                value: Buffer::from_slice_in(b"P", Some(&context)),
+                value: b"P".to_vec(),
                 sensitive: false,
                 right,
             }));
         }
         let root = plans.add(Matcher::Or(children));
         let root = plans
-            .optimize_or(root, Work::new(Some(&context), None))
+            .optimize_or(root, Work::new(Some(&compiled), None))
             .unwrap();
         let Matcher::Map { prefixes, .. } = &plans.nodes[root] else {
             panic!("expected prefix table")
@@ -1353,46 +1301,32 @@ mod tests {
         assert_eq!(prefixes.values.len(), 1);
         assert_eq!(
             prefixes
-                .get(b"p", Work::new(Some(&context), None))
+                .get(b"p", Work::new(Some(&compiled), None))
                 .unwrap()
                 .unwrap()
                 .len(),
             64
         );
         let retained = compiled.snapshot();
-        assert!(retained.memory[MemoryKind::RegexEstimate as usize].current > 0);
         let search = engine.query();
-        let scratch = AllocationContext::new(&search, MemoryKind::Workspace);
         assert!(
             plans
-                .matches(root, b"pTAIL63", Work::new(Some(&scratch), None))
+                .matches(root, b"pTAIL63", Work::new(Some(&search), None))
                 .unwrap()
         );
         assert!(
             !plans
-                .matches(root, b"pother", Work::new(Some(&scratch), None))
+                .matches(root, b"pother", Work::new(Some(&search), None))
                 .unwrap()
         );
-        let observed = search.snapshot();
-        assert!(
-            observed.memory[MemoryKind::Workspace as usize].peak
-                >= (63 * size_of::<Resume>()) as u64
-        );
-        observed.assert_memory_released();
         assert_eq!(compiled.snapshot(), retained);
         drop(plans);
 
-        let mut plans = Plans {
-            nodes: Buffer::new_in(Some(&context)),
-        };
-        let alternatives = Buffer::from_iter_in(
-            (0..20).map(|index| {
-                Buffer::from_slice_in(format!("\u{fb03}x{index}").as_bytes(), Some(&context))
-            }),
-            Some(&context),
-        );
+        let mut plans = Plans { nodes: Vec::new() };
+        let alternatives =
+            Vec::from_iter((0..20).map(|index| format!("\u{fb03}x{index}").as_bytes().to_vec()));
         let root = plans
-            .multi(alternatives, false, Work::new(Some(&context), None))
+            .multi(alternatives, false, Work::new(Some(&compiled), None))
             .unwrap();
         let retained = compiled.snapshot();
         assert!(
@@ -1400,7 +1334,7 @@ mod tests {
                 .matches(
                     root,
                     "\u{fb03}X17".as_bytes(),
-                    Work::new(Some(&scratch), None)
+                    Work::new(Some(&search), None)
                 )
                 .unwrap()
         );
@@ -1409,13 +1343,10 @@ mod tests {
                 .matches(
                     root,
                     "\u{fb03}Xmissing".as_bytes(),
-                    Work::new(Some(&scratch), None)
+                    Work::new(Some(&search), None)
                 )
                 .unwrap()
         );
         assert_eq!(compiled.snapshot(), retained);
-        search.snapshot().assert_memory_released();
-        drop(plans);
-        engine.snapshot().assert_memory_released_with_queries(2);
     }
 }

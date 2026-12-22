@@ -14,12 +14,9 @@ typedef struct {
 
 static uint8_t pattern(uint64_t position) { return (uint8_t)('a' + position % 23); }
 
-static void prepare_body(void *context, void *handle __maybe_unused,
-                          const netdata_promql_accounting_context_t *account) {
-    BODY_PREPARATION *preparation = context;
-    PROMQL_READ_FRAME frame = {.account = account};
-    PROMQL_BODY *body = promql_body_create(account,
-                                           NETDATA_PROMQL_MEMORY_RESULT, &preparation->error);
+static void prepare_body(BODY_PREPARATION *preparation) {
+    PROMQL_READ_FRAME frame = {0};
+    PROMQL_BODY *body = promql_body_create(&preparation->error);
     if(!body) return;
     uint8_t bytes[PROMQL_BODY_WINDOW];
     for(uint64_t offset = 0; offset < preparation->length && !preparation->error;) {
@@ -99,13 +96,10 @@ static int compare_source(struct mqtt_payload_source *source, json_object *objec
     return errors;
 }
 
-static int source_case(netdata_promql_engine_t *engine, const char *name, uint64_t length,
-                        bool gzip, size_t id_length) {
-    netdata_promql_report_t *report = NULL;
-    int64_t limit;
-    int errors = netdata_promql_api_parse_limit(engine, (netdata_promql_bytes_t){0}, NULL, &limit, &report) != NETDATA_PROMQL_OK;
+static int source_case(const char *name, uint64_t length, bool gzip, size_t id_length) {
     BODY_PREPARATION preparation = {.length = length, .gzip = gzip};
-    if(!errors) errors += netdata_promql_report_accounted(report, prepare_body, &preparation, NULL) != NETDATA_PROMQL_OK || !preparation.body;
+    prepare_body(&preparation);
+    int errors = !preparation.body;
     char *id = mallocz(id_length + 1);
     const char special[] = "a/<> &\b\f\n\r\t\\\"\x01\x7f\xff\xe2\x80\xa8\xe2\x80\xa9";
     for(size_t i = 0; i < id_length; i++) id[i] = special[i % (sizeof(special) - 1)];
@@ -118,54 +112,41 @@ static int source_case(netdata_promql_engine_t *engine, const char *name, uint64
         .execution_time = UINT64_MAX, .received_time = UINT64_C(9223372036854775808), .version = 2, .code = 200};
     json_object *expected = native_envelope(&envelope);
     struct mqtt_payload_source *source = NULL;
-    struct web_client *client = NULL;
     size_t native_memory = 0;
-    uint64_t bytes = 0, current = 0;
-    if(preparation.body && report && promql_body_attach_report(preparation.body, report)) {
-        report = NULL;
-        client = web_client_create(&native_memory);
+    uint64_t bytes = 0;
+    if(preparation.body) {
+        struct web_client *client = web_client_create(&native_memory);
         errors += !web_client_attach_promql_body(client, preparation.body);
         if(client->response.promql_body) preparation.body = NULL;
         int error = 0;
         source = promql_aclk_source(client->response.promql_body, &envelope, &error);
         errors += !source || error;
         web_client_reuse_from_cache(client);
-        web_client_free(client); client = NULL;
+        web_client_free(client);
         errors += native_memory != 0;
     }
     if(source) {
         bytes = source->length;
-        errors += source->window_size != PROMQL_BODY_WINDOW || !source->view(source->context, 777);
+        errors += source->window_size != PROMQL_BODY_WINDOW;
         char expected_headers[sizeof(headers)];
         memcpy(expected_headers, headers, envelope.headers_length);
         // The lifetime probe must invalidate both inputs even under LTO.
         for(size_t i = 0; i < id_length; i++) ((volatile char *)id)[i] = 'z';
         for(size_t i = 0; i < envelope.headers_length; i++) ((volatile char *)headers)[i] = 'x';
+        // The source owns the envelope and the response after the web client releases its reference.
         errors += compare_source(source, expected, expected_headers, envelope.headers_length, length, gzip);
-        netdata_promql_engine_observations_t observed = {0};
-        errors += netdata_promql_engine_observations(engine, &observed) != NETDATA_PROMQL_OK;
-        current = observed.memory[NETDATA_PROMQL_MEMORY_RESULT].current;
-        // Both envelope and encoded response bytes remain owned after the web client releases its reference.
-        errors += current < bytes;
         source->release(source->context);
     }
     promql_body_release(preparation.body);
-    if(report) netdata_promql_report_release(report);
-    if(client) web_client_free(client);
     json_object_put(expected); freez(id);
-    netdata_promql_engine_observations_t after = {0};
-    errors += netdata_promql_engine_observations(engine, &after) != NETDATA_PROMQL_OK;
-    for(size_t i = 0; i < NETDATA_PROMQL_MEMORY_KINDS; i++)
-        if(i != NETDATA_PROMQL_MEMORY_ACCOUNTING) errors += after.memory[i].current != 0;
-    printf("{\"aclk_source_case\":\"%s\",\"errors\":%d,\"bytes\":%"PRIu64",\"current_result\":%"PRIu64"}\n",
-           name, errors, bytes, current);
+    printf("{\"aclk_source_case\":\"%s\",\"errors\":%d,\"bytes\":%"PRIu64"}\n", name, errors, bytes);
     return errors;
 }
 
-int promql_aclk_source_fixture(netdata_promql_engine_t *engine) {
-    int errors = source_case(engine, "plain-8193", 8193, false, 64);
-    errors += source_case(engine, "plain-1000000", 1000000, false, 64);
-    errors += source_case(engine, "gzip-1000000", 1000000, true, 64);
-    errors += source_case(engine, "long-prefix", 8193, false, 20000);
+int promql_aclk_source_fixture(void) {
+    int errors = source_case("plain-8193", 8193, false, 64);
+    errors += source_case("plain-1000000", 1000000, false, 64);
+    errors += source_case("gzip-1000000", 1000000, true, 64);
+    errors += source_case("long-prefix", 8193, false, 20000);
     return errors;
 }

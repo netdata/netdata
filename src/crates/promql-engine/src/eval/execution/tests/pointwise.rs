@@ -14,14 +14,11 @@ fn native_maps_preserve_results_and_apply_source_copy_between_operators() {
                 schema: -53,
                 count: 3.0,
                 sum: 5.0,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 0,
-                        length: 2,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![1.0, 2.0].into()),
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: 2,
+                }]),
+                positive_buckets: Some(vec![1.0, 2.0]),
                 custom_values: Some(vec![1.0].into()),
                 ..FloatHistogram::default()
             }),
@@ -100,7 +97,6 @@ fn native_maps_preserve_results_and_apply_source_copy_between_operators() {
             }
         }
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -123,14 +119,11 @@ fn native_projections_filter_floats_and_preserve_source_metadata_policy() {
                     } else {
                         4.0
                     },
-                    positive_spans: Some(
-                        vec![Span {
-                            offset: 1,
-                            length: 2,
-                        }]
-                        .into(),
-                    ),
-                    positive_buckets: Some(vec![1.0, 1.0].into()),
+                    positive_spans: Some(vec![Span {
+                        offset: 1,
+                        length: 2,
+                    }]),
+                    positive_buckets: Some(vec![1.0, 1.0]),
                     custom_values: Some(HistogramBounds::from(vec![0.0, 2.0, 4.0])),
                     ..FloatHistogram::default()
                 })
@@ -164,7 +157,7 @@ fn native_projections_filter_floats_and_preserve_source_metadata_policy() {
                     )
                     .unwrap();
                 for time_ms in [1000, 2000, 3500, 4000] {
-                    let (result, observations) = query
+                    let (result, _) = query
                         .collect(&provider, QueryRequest::Instant { time_ms }, &control)
                         .unwrap();
                     assert!(result.annotations.is_empty());
@@ -180,16 +173,10 @@ fn native_projections_filter_floats_and_preserve_source_metadata_policy() {
                                 .labels
                                 .0
                                 .iter()
-                                .all(|label| label.name.as_ref() != b"__name__")
+                                .all(|label| label.name.as_slice() != b"__name__")
                         );
                     }
-                    assert_eq!(
-                        observations.memory[MemoryKind::Workspace as usize].current,
-                        0
-                    );
                 }
-                drop(query);
-                engine.accounting.snapshot().assert_memory_released();
             }
             let engine = Engine::default();
             let control = Control::default();
@@ -215,7 +202,6 @@ fn native_projections_filter_floats_and_preserve_source_metadata_policy() {
                 );
                 assert_eq!(result.series[0].labels.0.len(), 1);
             }
-            engine.accounting.snapshot().assert_memory_released();
         }
         provider.assert_closed();
     }
@@ -267,11 +253,8 @@ fn numeric_map_parameters_keep_history_independent_working_memory() {
             let cursor = &provider.series[0].source.counters;
             assert_eq!(cursor.peak.load(std::sync::atomic::Ordering::Relaxed), 1);
             assert!(observations.samples_fetched >= count as u64);
-            peaks.push(observations.memory[MemoryKind::Workspace as usize].peak);
+            peaks.push(observations.statistics.samples.peak_samples);
             provider.assert_closed();
-            drop(result);
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
         assert_eq!(peaks[0], peaks[1]);
     }

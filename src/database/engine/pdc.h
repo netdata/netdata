@@ -32,7 +32,6 @@ typedef struct {
 typedef struct {
     RRDENG_EXTENT_WANT *pages;
     size_t count, capacity;
-    RRDENG_READ_LEASE allocation;
 } RRDENG_EXTENT_WANTS;
 void pdc_demand_extent_submit(EPDL *epdl, const RRDENG_EXTENT_WANTS *wants);
 void epdl_populate_pages_asynchronously(struct rrdengine_instance *ctx, EPDL *epdl, enum storage_priority priority);
@@ -47,16 +46,14 @@ struct aral_statistics *epdl_extent_aral_stats(void);
 size_t extent_buffer_cache_size(void);
 
 void pdc_init(void);
-struct page_details_control *pdc_create(struct metric *metric, time_t start, time_t end, STORAGE_PRIORITY priority,
-                const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
+struct page_details_control *pdc_create(struct metric *metric, time_t start, time_t end, STORAGE_PRIORITY priority);
 struct page_details;
 struct metric *pdc_query_metric_acquire(struct metric *metric);
 void pdc_query_metric_release(struct metric *metric);
-struct page_details_control *pdc_create_demand(struct metric *metric, time_t start, time_t end, struct page_details *page,
-                                             const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
+struct page_details_control *pdc_create_demand(struct metric *metric, time_t start, time_t end, struct page_details *page);
 void pdc_release_page_details(struct page_details *pd);
 bool pdc_demand_drained(struct page_details_control *pdc);
-struct page_details *pdc_demand_page(const RRDENG_READ_OPERATION *operation);
+struct page_details *pdc_demand_page(void);
 void page_details_init(void);
 void epdl_init(void);
 void deol_init(void);
@@ -65,7 +62,6 @@ void extent_buffer_cleanup1(void);
 
 void epdl_cmd_dequeued(void *epdl_ptr);
 void epdl_cmd_queued(void *epdl_ptr, struct rrdeng_cmd *cmd);
-RRDENG_READ_LEASE *epdl_dispatch_allocation(EPDL *epdl);
 void epdl_dispatch_failed(EPDL *epdl, RRDENG_READ_ERROR_CODE code);
 
 struct extent_buffer {

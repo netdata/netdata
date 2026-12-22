@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Sort semantics derive from pinned PromQL, Go sort and facette/natsort; see NOTICE.
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     frontend::ast::{Expr, NodeId, ParsedExpression},
     model::label_sets,
     model::result::{LabelSet, label_position},
@@ -45,7 +45,7 @@ pub(crate) enum Order {
     Numeric(bool),
     Labels {
         descending: bool,
-        arguments: AccountedVec<NodeId>,
+        arguments: Vec<NodeId>,
     },
 }
 
@@ -69,7 +69,7 @@ impl Order {
             Some(Function::Labels(descending)) => descending,
             None => return Ok(None),
         };
-        let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut labels = Vec::new();
         for &argument in &arguments[1..] {
             control.check()?;
             account.work(1);
@@ -289,21 +289,17 @@ mod tests {
                 before
             );
         }
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
-    fn natural_chunk_walk_interrupts_without_allocating() {
+    fn natural_chunk_walk_is_interruptible() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
         let name = vec![b'a'; 100_000];
-        let before = account.snapshot().memory;
         let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
             natural_before(&name, b"b", &control, &account)
         });
         assert!(matches!(result, Err(Interrupted::Cancelled)));
-        assert_eq!(account.snapshot().memory, before);
-        account.snapshot().assert_memory_released();
     }
 }

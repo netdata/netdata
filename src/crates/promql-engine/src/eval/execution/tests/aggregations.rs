@@ -3,7 +3,7 @@
 use super::*;
 
 #[test]
-fn complete_grouped_rate_threshold_pages_and_owned_release() {
+fn complete_grouped_rate_threshold_pages() {
     for page_size in [1, 17, 1024] {
         let provider = FixtureProvider::new(10_000, page_size, 2);
         let engine = Engine::default();
@@ -42,14 +42,6 @@ fn complete_grouped_rate_threshold_pages_and_owned_release() {
                 .samples_returned
                 .load(Ordering::Relaxed) as u64
         );
-        assert_eq!(
-            observations.memory[MemoryKind::Workspace as usize].current,
-            0
-        );
-        assert_eq!(
-            observations.memory[MemoryKind::ProviderHeld as usize].current,
-            0
-        );
         assert_eq!(result.series.len(), 1);
         assert_eq!(result.series[0].labels.0.len(), 1);
         assert_eq!(&*result.series[0].labels.0[0].name, b"job");
@@ -60,14 +52,7 @@ fn complete_grouped_rate_threshold_pages_and_owned_release() {
         ));
         drop(query);
         drop(provider);
-        assert_eq!(
-            engine.accounting.snapshot().memory[MemoryKind::Compiled as usize].current,
-            0
-        );
-        assert!(engine.accounting.snapshot().memory[MemoryKind::Result as usize].current > 0);
         assert_eq!(&*result.series[0].labels.0[0].value, b"worker");
-        drop(result);
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -106,14 +91,11 @@ fn aggregation_diagnostics_use_the_preprocessed_binary_child_span() {
                 SampleValue::FloatHistogram(FloatHistogram {
                     count: 3.0,
                     sum: 3.0,
-                    positive_spans: Some(
-                        vec![Span {
-                            offset: 0,
-                            length: 1,
-                        }]
-                        .into(),
-                    ),
-                    positive_buckets: Some(vec![3.0].into()),
+                    positive_spans: Some(vec![Span {
+                        offset: 0,
+                        length: 1,
+                    }]),
+                    positive_buckets: Some(vec![3.0]),
                     ..FloatHistogram::default()
                 })
             } else {
@@ -199,7 +181,7 @@ fn native_vector_aggregations_preserve_owned_payloads_and_ignored_input_infos() 
                 let query = engine
                     .compile(source.as_bytes(), options(delayed), &control)
                     .unwrap();
-                let (result, observations) = query
+                let (result, _) = query
                     .collect(
                         &provider,
                         QueryRequest::Range {
@@ -246,14 +228,7 @@ fn native_vector_aggregations_preserve_owned_payloads_and_ignored_input_infos() 
                         }
                     }
                 }
-                assert_eq!(
-                    observations.memory[MemoryKind::ProviderHeld as usize].current,
-                    0
-                );
                 provider.assert_closed();
-                drop(query);
-                drop(result);
-                engine.accounting.snapshot().assert_memory_released();
             }
             // The collected native payload remains valid after the provider is gone.
             let query = engine
@@ -270,8 +245,6 @@ fn native_vector_aggregations_preserve_owned_payloads_and_ignored_input_infos() 
             };
             assert_eq!(histogram.as_ref().count, 24.0);
             assert_eq!(histogram.as_ref().sum, 6.0);
-            drop(result);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }

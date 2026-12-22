@@ -260,16 +260,13 @@ impl ForwardWindow {
                     }
                     let state = match state {
                         Some(state) => state,
-                        None => state.insert(AccountedBox::new(
-                            ComputedInstant {
-                                tails: crate::functions::range::rates::InstantStep::new(
-                                    counter,
-                                    start_timestamps,
-                                ),
-                                logical: window::WindowUnits::new(capacity, row.account)?,
-                            },
-                            &AllocationContext::new(row.account, MemoryKind::Workspace),
-                        )),
+                        None => state.insert(Box::new(ComputedInstant {
+                            tails: crate::functions::range::rates::InstantStep::new(
+                                counter,
+                                start_timestamps,
+                            ),
+                            logical: window::WindowUnits::new(capacity)?,
+                        })),
                     };
                     let live = self.scan.live_memberships(sample.time_ms, lower, capacity);
                     if !sample.value.is_stale() {
@@ -341,13 +338,13 @@ enum WindowState {
     Replay(Option<crate::histogram::stats::StatisticsDecoder>),
     Fold(window::fold::MovingFold),
     Rate(window::rate::MovingRate),
-    Instant(Option<AccountedBox<ComputedInstant>>),
+    Instant(Option<Box<ComputedInstant>>),
     Endpoint(window::endpoint::MovingEndpoint, Option<ValueParts>),
     Transition(
-        Option<AccountedBox<window::transitions::Transitions>>,
+        Option<Box<window::transitions::Transitions>>,
         Option<(i64, ExecutionError)>,
     ),
-    Regression(Option<AccountedBox<numeric::MovingRegression>>),
+    Regression(Option<Box<numeric::MovingRegression>>),
 }
 
 struct ComputedInstant {
@@ -456,15 +453,15 @@ impl TypedRow {
 // Only a change to an already published immediate projection needs a second label binding.
 // The two bindings read the same computed ring.
 struct WindowNames {
-    rows: AccountedVec<(usize, bool)>,
-    by_ring: AccountedVec<[usize; 2]>,
+    rows: Vec<(usize, bool)>,
+    by_ring: Vec<[usize; 2]>,
 }
 
 impl WindowNames {
-    fn new(rows: &[TypedRow], account: &QueryAccounting) -> Self {
+    fn new(rows: &[TypedRow]) -> Self {
         let mut names = Self {
-            rows: AccountedVec::new(account, MemoryKind::Workspace),
-            by_ring: AccountedVec::new(account, MemoryKind::Workspace),
+            rows: Vec::new(),
+            by_ring: Vec::new(),
         };
         for (ring, row) in rows.iter().enumerate() {
             names.bind(ring, row.drop_name);
@@ -512,15 +509,15 @@ pub(super) struct SubqueryState {
     // Equal label sets of one tick are series of their own: Go merges them in its label calls and
     // at the root only.
     keeps_copies: bool,
-    rows: AccountedVec<TypedRow>,
-    window_names: Option<AccountedBox<WindowNames>>,
-    bindings: AccountedVec<usize>,
+    rows: Vec<TypedRow>,
+    window_names: Option<Box<WindowNames>>,
+    bindings: Vec<usize>,
     identities: crate::support::position_index::PositionIndex,
-    hashes: AccountedVec<u64>,
-    values: AccountedVec<Option<InnerValue>>,
+    hashes: Vec<u64>,
+    values: Vec<Option<InnerValue>>,
     // The rows sorted as Go's matrix, by `keys`; both stay empty when rows are made in that order.
-    order: AccountedVec<usize>,
-    keys: AccountedVec<usize>,
+    order: Vec<usize>,
+    keys: Vec<usize>,
     output: Option<super::graph::TickVector>,
 }
 
@@ -529,7 +526,6 @@ impl SubqueryState {
         spec: &'r mut super::graph::SubquerySpec,
         runs: &mut graph_run::Runs<'r, 'q, Q>,
         compiled: &CompiledQuery,
-        account: &QueryAccounting,
     ) -> Result<Self, ExecutionError> {
         let child = runs[spec.child].as_ref().expect("subquery producer");
         child.set_progress_publish(spec.bare);
@@ -554,15 +550,15 @@ impl SubqueryState {
             delayed,
             keeps_copies,
             child: spec.child,
-            rows: AccountedVec::new(account, MemoryKind::Workspace),
+            rows: Vec::new(),
             window_names: None,
-            bindings: AccountedVec::new(account, MemoryKind::Workspace),
-            identities: crate::support::position_index::PositionIndex::new(account),
-            hashes: AccountedVec::new(account, MemoryKind::Workspace),
-            values: AccountedVec::new(account, MemoryKind::Workspace),
-            order: AccountedVec::new(account, MemoryKind::Workspace),
-            keys: AccountedVec::new(account, MemoryKind::Workspace),
-            output: Some(super::graph::TickVector::with_capacity(0, 0, account)),
+            bindings: Vec::new(),
+            identities: crate::support::position_index::PositionIndex::new(),
+            hashes: Vec::new(),
+            values: Vec::new(),
+            order: Vec::new(),
+            keys: Vec::new(),
+            output: Some(super::graph::TickVector::with_capacity(0, 0)),
         })
     }
 
@@ -596,7 +592,7 @@ impl SubqueryState {
         ordinal: usize,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<LabelRef<'_>>, ExecutionError> {
+    ) -> Result<Vec<LabelRef<'_>>, ExecutionError> {
         debug_assert!(self.matrix_use != MatrixUse::Publish);
         self.rows[ordinal]
             .labels
@@ -627,12 +623,11 @@ impl SubqueryState {
         }
         if self.bindings[ordinal] != usize::MAX {
             let ring = self.bindings[ordinal];
-            self.observe_name(ring, ordinal, drop_name, account);
+            self.observe_name(ring, ordinal, drop_name);
             return Ok(ring);
         }
         let source = child.local_labels(ordinal, control, account)?;
-        let labels =
-            OwnedLabels::copy_from_checked(&source, account, MemoryKind::Workspace, control)?;
+        let labels = OwnedLabels::copy_from_checked(&source, account, control)?;
         let metric_index = source
             .iter()
             .position(|label| label.name == b"__name__")
@@ -691,17 +686,11 @@ impl SubqueryState {
             row
         };
         self.bindings[ordinal] = row;
-        self.observe_name(row, ordinal, drop_name, account);
+        self.observe_name(row, ordinal, drop_name);
         Ok(row)
     }
 
-    fn observe_name(
-        &mut self,
-        ring: usize,
-        ordinal: usize,
-        drop_name: bool,
-        account: &QueryAccounting,
-    ) {
+    fn observe_name(&mut self, ring: usize, ordinal: usize, drop_name: bool) {
         if ordinal > self.rows[ring].representative {
             return;
         }
@@ -715,10 +704,7 @@ impl SubqueryState {
                 .iter()
                 .any(|label| crate::plan::rules::metadata(&label.name))
         {
-            self.window_names = Some(AccountedBox::new(
-                WindowNames::new(&self.rows, account),
-                &AllocationContext::new(account, MemoryKind::Workspace),
-            ));
+            self.window_names = Some(Box::new(WindowNames::new(&self.rows)));
         }
         let row = &mut self.rows[ring];
         row.representative = ordinal;
@@ -833,12 +819,8 @@ impl SubqueryState {
                 self.values[binding] = Some(InnerValue::OutsideWindow(kinds | kind));
                 continue;
             }
-            let mut value = OwnedValue::from_sample_checked(
-                sample.value.as_ref(),
-                run.control,
-                run.account,
-                MemoryKind::Workspace,
-            )?;
+            let mut value =
+                OwnedValue::from_sample_checked(sample.value.as_ref(), run.control, run.account)?;
             value.clear_subquery_reset_hint();
             let float_samples = crate::base::statistics::hold_float(run.account, value.as_ref());
             let current = (
@@ -964,7 +946,7 @@ impl SubqueryState {
         projection: LabelProjection,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<LabelRef<'_>>, ExecutionError> {
+    ) -> Result<Vec<LabelRef<'_>>, ExecutionError> {
         let (ring, drop) = if projection == LabelProjection::All
             && let Some(names) = &self.window_names
         {
@@ -995,11 +977,6 @@ impl SubqueryState {
     }
     pub(super) fn restore_output(&mut self, output: super::graph::TickVector) {
         self.output = Some(output);
-    }
-    pub(super) fn sync_resources(&mut self) {
-        for row in &mut *self.rows {
-            row.input.sync_resources();
-        }
     }
 }
 
@@ -1041,8 +1018,8 @@ fn repeats_series(
         let drops = drops_name || row.drop_name;
         views(row, move |label| !drops || !is_reserved(label))
     };
-    let mut positions = crate::support::position_index::PositionIndex::new(account);
-    let mut seen = AccountedVec::new(account, MemoryKind::Workspace);
+    let mut positions = crate::support::position_index::PositionIndex::new();
+    let mut seen = Vec::new();
     for row in rows.iter().filter(|row| row.produced) {
         let drops = drops_name || row.drop_name;
         let hash =
@@ -1075,15 +1052,11 @@ pub(super) struct ComputedWindowState {
 impl ComputedWindowState {
     /// `checks_series`: whether this window owns Go's matrix check. A top-level root leaves it to the
     /// publication, and delayed name removal has none.
-    pub(super) fn new(
-        spec: &super::graph::WindowSpec,
-        checks_series: bool,
-        account: &QueryAccounting,
-    ) -> Self {
+    pub(super) fn new(spec: &super::graph::WindowSpec, checks_series: bool) -> Self {
         Self {
             fixed_complete: false,
             operands: spec.operands.clone(),
-            output: Some(super::graph::TickVector::with_capacity(0, 0, account)),
+            output: Some(super::graph::TickVector::with_capacity(0, 0)),
             checks_series,
             duplicate: false,
         }
@@ -1262,8 +1235,6 @@ impl ComputedWindowState {
                     SelectorValue::Borrowed(value) => {
                         let value = OwnedValue::from_sample_with(
                             value,
-                            run.account,
-                            MemoryKind::Workspace,
                             crate::histogram::work::HistogramWork::streaming(row),
                         )?;
                         let float_samples =
@@ -1412,8 +1383,6 @@ impl ComputedWindowState {
                     SelectorValue::Borrowed(value) => {
                         let value = OwnedValue::from_sample_with(
                             value,
-                            run.account,
-                            MemoryKind::Workspace,
                             crate::histogram::work::HistogramWork::streaming(row),
                         )?;
                         let float_samples =
@@ -1570,7 +1539,6 @@ mod tests {
             }
             assert_eq!(work.folds, 6);
         }
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -1673,6 +1641,5 @@ mod tests {
             // One membership at 1s, two at 2s, then the deferred companion and one at 3s.
             assert_eq!(work.folds, 5);
         }
-        account.snapshot().assert_memory_released();
     }
 }

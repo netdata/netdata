@@ -166,7 +166,6 @@ availability. Requests use the datasource's documented one-second scrape interva
 actual browser interpolation/resolution must be checked separately when changing datasource settings.
 
 `stats=all` now supplies [evaluation resource observations](../../../src/web/api/promql/README.md#optional-evaluation-resource-observations).
-Memory categories are not summed as a total; regex memory is estimated and shared/borrowed categories are references.
 Page encounters and sample batches are not physical disk reads. Successful snapshots precede response assembly, and
 failure snapshots come from the execution report. Caller concurrency is measured separately. No caches are flushed;
 first-pass and repeated live measurements are not claimed isolated cold-cache or warm-cache benchmarks.
@@ -179,9 +178,6 @@ Run a cohort through `measure.py --baseline-cohort NAME --url URL --output NEW.j
 
 `leaves-*` includes the designated plain selector, rate, constructed average and timeout-panel extracts. Subquery extracts use the parent evaluator's aligned child grid and strict lower boundary. One seven-day extract has 20,170 evaluations. It exercises Netdata's public range endpoint beyond the pinned Prometheus HTTP limit of 11,000 steps (11,001 inclusive grid positions). `tier-count` is the pre-registered exact-count candidate. `controls` includes an input-free constant, the selective PostgreSQL metric selector and a broad matcher with a deliberately absent dimension. `controls-host` reads a single host's used-RAM selector. For storage controls, `control_exercised` requires a nonempty answer and fetched samples. For the broad metadata reference it requires an empty answer and positive metrics visited. These cases are additional to the 360. The control cohort writes the IDs of unmet controls and exits unsuccessfully if a case skips its intended work. A changed prefilter can legitimately avoid traversal on the candidate. Use the matched reference and result to document that change.
 
-The manifest's `memory_controls` names three memory controls from two requests that completed in the reference
-capture, each with its recorded peak bytes in one memory category. Record a timeout case's peak as partial. Whole-request peaks for a
-timeout case require completed reference runs on both sides under the same extended deadline. Keep the original
-deadline for the 360-request latency gate. For new runs `semantic_sha256` covers the entire response envelope,
+Keep the original deadline for the 360-request latency gate. For new runs `semantic_sha256` covers the entire response envelope,
 including ordering and diagnostic text, with timing and resource statistics removed. A transport failure has no
 comparable result digest.

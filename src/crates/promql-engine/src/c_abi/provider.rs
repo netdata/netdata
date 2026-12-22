@@ -1,42 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Foreign owners retain one borrowed point view and close successful opens exactly once.
 use super::{
-    checked::{self, Footprint, Invalid},
+    checked::{self, Invalid},
     types,
 };
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, MemoryLease, QueryAccounting},
+    base::accounting::QueryAccounting,
     histogram::{FloatHistogramRef, IntegerHistogramRef},
     model::value::{SampleRef, SampleValueRef},
     storage::{
-        self, Control, Interrupted, LabelRef, ProviderDiagnosticRef, ProviderResources,
-        StorageError, TimeBounds,
+        self, Control, Interrupted, LabelRef, ProviderDiagnosticRef, StorageError, TimeBounds,
     },
 };
 use std::ffi::c_void;
 
-// Private opt-in for Netdata's allocation handles. A zero value returned by
-// an arbitrary callback says nothing about its next snapshot.
-#[cfg(any(test, feature = "netdata-provider"))]
-// Tests also need one address across independently optimized codegen units.
-#[unsafe(no_mangle)]
-pub(super) extern "C" fn netdata_promql_accounted_resources(
-    _: *mut c_void,
-    _: *mut c_void,
-    _: *const types::AccountingContext,
-) -> types::Resources {
-    types::Resources::default()
-}
-
 impl From<Invalid> for StorageError {
     fn from(error: Invalid) -> Self {
         Self::Invalid(error.0)
-    }
-}
-fn resources(value: types::Resources) -> ProviderResources {
-    ProviderResources {
-        held_bytes: value.held_bytes,
-        shared_cache_bytes: value.shared_cache_bytes,
     }
 }
 fn bounds(value: TimeBounds) -> types::Bounds {
@@ -82,16 +62,12 @@ impl<'a> Provider<'a> {
         };
         if table.query_open.is_none()
             || table.query_close.is_none()
-            || table.query_resources.is_none()
             || table.selection_open.is_none()
             || table.selection_close.is_none()
-            || table.selection_resources.is_none()
             || table.selection_next.is_none()
             || table.series_close.is_none()
-            || table.series_resources.is_none()
             || table.cursor_open.is_none()
             || table.cursor_close.is_none()
-            || table.cursor_resources.is_none()
             || table.cursor_release.is_none()
             || table.cursor_window.is_none()
         {
@@ -122,31 +98,12 @@ struct Owner<'a> {
     provider: &'a Provider<'a>,
     handle: *mut c_void,
     close: types::Close,
-    resource: types::ResourceCallback,
-}
-impl Owner<'_> {
-    fn resources(&self) -> ProviderResources {
-        self.provider.account.work(1);
-        resources(unsafe {
-            (self.resource)(
-                self.provider.table.context,
-                self.handle,
-                checked::accounting_context(self.provider.account),
-            )
-        })
-    }
 }
 impl Drop for Owner<'_> {
     fn drop(&mut self) {
         self.provider.account.work(1);
         // Status, rather than the token's value, transferred ownership.
-        unsafe {
-            (self.close)(
-                self.provider.table.context,
-                self.handle,
-                checked::accounting_context(self.provider.account),
-            )
-        };
+        unsafe { (self.close)(self.provider.table.context, self.handle) };
     }
 }
 pub(crate) struct Query<'a> {
@@ -154,16 +111,15 @@ pub(crate) struct Query<'a> {
 }
 pub(crate) struct Selection<'a> {
     owner: Owner<'a>,
-    diagnostics: AccountedVec<ProviderDiagnosticRef<'a>>,
+    diagnostics: Vec<ProviderDiagnosticRef<'a>>,
 }
 pub(crate) struct Series<'a> {
     owner: Owner<'a>,
-    labels: AccountedVec<LabelRef<'a>>,
+    labels: Vec<LabelRef<'a>>,
 }
 pub(crate) struct Cursor<'a> {
     owner: Owner<'a>,
     point: ValidatedPoint,
-    borrowed: MemoryLease,
 }
 
 #[derive(Default)]
@@ -180,7 +136,6 @@ impl storage::Provider for Provider<'_> {
     fn open(&self, time: TimeBounds, control: &Control) -> Result<Self::Query<'_>, StorageError> {
         let table = &self.table;
         let close = table.query_close.expect("validated query close");
-        let resource = table.query_resources.expect("validated query resources");
         let mut handle = std::ptr::null_mut();
         let mut error = types::Bytes::default();
         let status = unsafe {
@@ -198,26 +153,11 @@ impl storage::Provider for Provider<'_> {
                 provider: self,
                 handle,
                 close,
-                resource,
             },
         })
     }
 }
 impl storage::QueryProvider for Query<'_> {
-    #[cfg(any(test, feature = "netdata-provider"))]
-    fn needs_row_snapshots(&self) -> bool {
-        let table = &self.owner.provider.table;
-        let accounted: types::ResourceCallback = netdata_promql_accounted_resources;
-        [
-            table.query_resources,
-            table.selection_resources,
-            table.series_resources,
-            table.cursor_resources,
-        ]
-        .into_iter()
-        .any(|slot| !slot.is_some_and(|f| std::ptr::fn_addr_eq(f, accounted)))
-    }
-
     fn requests_tier_plan(&self) -> bool {
         self.owner.provider.table.query_tier_plan.is_some()
     }
@@ -250,9 +190,6 @@ impl storage::QueryProvider for Query<'_> {
         = Selection<'a>
     where
         Self: 'a;
-    fn resources(&self) -> ProviderResources {
-        self.owner.resources()
-    }
     fn select(
         &self,
         request: storage::SelectionRequest<'_>,
@@ -261,11 +198,8 @@ impl storage::QueryProvider for Query<'_> {
         let provider = self.owner.provider;
         let table = &provider.table;
         let close = table.selection_close.expect("validated selection close");
-        let resource = table
-            .selection_resources
-            .expect("validated selection resources");
-        let mut matchers = AccountedVec::new(provider.account, MemoryKind::Workspace);
-        let mut grouping = AccountedVec::new(provider.account, MemoryKind::Workspace);
+        let mut matchers = Vec::new();
+        let mut grouping = Vec::new();
         for matcher in request.matchers.iter().flatten() {
             control.check()?;
             provider.account.work(1);
@@ -316,24 +250,18 @@ impl storage::QueryProvider for Query<'_> {
                 provider,
                 handle,
                 close,
-                resource,
             },
-            diagnostics: AccountedVec::new(provider.account, MemoryKind::Workspace),
+            diagnostics: Vec::new(),
         })
     }
 }
 impl<'a> storage::SeriesSelection for Selection<'a> {
-    type Owner = storage::TrackResources;
     type Series = Series<'a>;
-    fn resources(&self) -> ProviderResources {
-        self.owner.resources()
-    }
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError> {
         self.diagnostics.clear();
         let provider = self.owner.provider;
         let table = &provider.table;
         let close = table.series_close.expect("validated series close");
-        let resource = table.series_resources.expect("validated series resources");
         let mut series = types::SeriesOpen::default();
         let mut diagnostics = types::ProviderDiagnostics::default();
         let mut error = types::Bytes::default();
@@ -352,28 +280,24 @@ impl<'a> storage::SeriesSelection for Selection<'a> {
                 provider,
                 handle: series.handle,
                 close,
-                resource,
             };
             let mut result = Series {
                 owner,
-                labels: AccountedVec::new(provider.account, MemoryKind::Workspace),
+                labels: Vec::new(),
             };
             let labels = unsafe { checked::slice(series.labels.data, series.labels.len) }?;
             for label in labels {
                 control.check()?;
                 provider.account.work(1);
-                result.labels.push_with_capacity_hint(
-                    LabelRef {
-                        name: unsafe { checked::bytes(label.name) }?,
-                        value: unsafe { checked::bytes(label.value) }?,
-                    },
-                    labels.len(),
-                );
+                result.labels.push(LabelRef {
+                    name: unsafe { checked::bytes(label.name) }?,
+                    value: unsafe { checked::bytes(label.value) }?,
+                });
             }
             control.check()?;
             return Ok(Some(result));
         }
-        // Retain returned error bytes before resource callbacks or terminal-diagnostic construction.
+        // Copy returned error bytes before the terminal diagnostics are built.
         let returned = if status == types::END {
             Ok(())
         } else {
@@ -428,7 +352,6 @@ impl<'a> storage::SeriesSelection for Selection<'a> {
     }
 }
 impl storage::Series for Series<'_> {
-    type Owner = storage::TrackResources;
     fn native_selector_span(&self) -> storage::SelectorSpan {
         self.owner.provider.table.series_selector_span.map_or_else(
             storage::SelectorSpan::default,
@@ -454,9 +377,6 @@ impl storage::Series for Series<'_> {
     fn borrowed_labels(&self) -> Option<storage::LabelsRef<'_>> {
         Some(&self.labels)
     }
-    fn resources(&self) -> ProviderResources {
-        self.owner.resources()
-    }
     fn vector_cursor(
         &self,
         bounds: TimeBounds,
@@ -470,7 +390,6 @@ impl Series<'_> {
         let provider = self.owner.provider;
         let table = &provider.table;
         let close = table.cursor_close.expect("validated cursor close");
-        let resource = table.cursor_resources.expect("validated cursor resources");
         let mut cursor = types::CursorOpen::default();
         let mut error = types::Bytes::default();
         let status = unsafe {
@@ -488,21 +407,16 @@ impl Series<'_> {
             provider,
             handle: cursor.handle,
             close,
-            resource,
         };
         Ok(Cursor {
             owner,
             point: ValidatedPoint::default(),
-            borrowed: provider.account.hold(MemoryKind::BorrowedView, 0),
         })
     }
 }
 impl Cursor<'_> {
     fn invalidate(&mut self) {
         self.point.valid = false;
-        if self.borrowed.bytes() != 0 {
-            self.borrowed.resize(0);
-        }
     }
 
     #[inline(always)]
@@ -535,16 +449,14 @@ impl Cursor<'_> {
         self.validated_histogram(callback, row)
     }
 
-    // Keep the histogram view and footprint off the float cursor's stack.
+    // Keep the histogram view off the float cursor's stack.
     #[inline(never)]
     fn validated_histogram(
         &mut self,
         callback: &checked::Callback<'_>,
         row: Option<&crate::model::point::Row<'_>>,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
-        let mut footprint = Footprint::new(callback.account);
-        let value = unsafe { histogram_value(self.point.point.sample.value, &mut footprint) }?;
-        self.borrowed.resize(footprint.bytes()?);
+        let value = unsafe { histogram_value(self.point.point.sample.value) }?;
         self.finish_point(callback, row, value)
     }
 
@@ -675,17 +587,7 @@ impl Cursor<'_> {
     }
 }
 
-impl Drop for Cursor<'_> {
-    fn drop(&mut self) {
-        self.invalidate();
-    }
-}
-
 impl storage::VectorCursor for Cursor<'_> {
-    type Owner = storage::TrackResources;
-    fn resources(&self) -> ProviderResources {
-        self.owner.resources()
-    }
     fn next(
         &mut self,
         until_ms: i64,
@@ -776,7 +678,6 @@ unsafe fn integers<'a>(value: types::I64Array) -> Result<Option<&'a [i64]>, Inva
 }
 pub(super) unsafe fn float_histogram<'a>(
     pointer: *const types::FloatHistogram,
-    footprint: &mut Footprint,
 ) -> Result<FloatHistogramRef<'a>, Invalid> {
     let h = unsafe { checked::read(pointer) }?;
     let h = FloatHistogramRef {
@@ -793,18 +694,9 @@ pub(super) unsafe fn float_histogram<'a>(
         negative_buckets: unsafe { floats(h.negative_buckets) }?,
         custom_values: unsafe { floats(h.custom_values) }?,
     };
-    footprint.add(pointer, 1)?;
-    footprint.add_slice(h.positive_spans)?;
-    footprint.add_slice(h.negative_spans)?;
-    footprint.add_slice(h.positive_buckets)?;
-    footprint.add_slice(h.negative_buckets)?;
-    footprint.add_slice(h.custom_values)?;
     Ok(h)
 }
-unsafe fn histogram_value<'a>(
-    value: types::Value,
-    footprint: &mut Footprint,
-) -> Result<SampleValueRef<'a>, Invalid> {
+unsafe fn histogram_value<'a>(value: types::Value) -> Result<SampleValueRef<'a>, Invalid> {
     Ok(match value.kind {
         types::VALUE_INTEGER_HISTOGRAM => {
             let pointer = unsafe { value.payload.integer_histogram };
@@ -823,17 +715,11 @@ unsafe fn histogram_value<'a>(
                 negative_buckets: unsafe { integers(h.negative_buckets) }?,
                 custom_values: unsafe { floats(h.custom_values) }?,
             };
-            footprint.add(pointer, 1)?;
-            footprint.add_slice(h.positive_spans)?;
-            footprint.add_slice(h.negative_spans)?;
-            footprint.add_slice(h.positive_buckets)?;
-            footprint.add_slice(h.negative_buckets)?;
-            footprint.add_slice(h.custom_values)?;
             SampleValueRef::IntegerHistogram(h)
         }
         types::VALUE_FLOAT_HISTOGRAM => {
             let pointer = unsafe { value.payload.float_histogram };
-            SampleValueRef::FloatHistogram(unsafe { float_histogram(pointer, footprint) }?)
+            SampleValueRef::FloatHistogram(unsafe { float_histogram(pointer) }?)
         }
         _ => return Err(Invalid("invalid sample value tag")),
     })

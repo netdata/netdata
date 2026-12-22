@@ -3,35 +3,28 @@
 use super::*;
 
 use crate::{
-    base::accounting::AllocationContext,
     functions::info::{Cache, range::Range},
     storage::VectorCursor,
 };
 
 pub(super) struct State<C: VectorCursor> {
     pub(super) labels: Cache,
-    range: Option<AccountedBox<Range<C>>>,
+    range: Option<Box<Range<C>>>,
     pub(super) output: Option<TickVector>,
     pub(super) fixed_done: bool,
-    instant_notes: Option<AccountedBox<AnnotationBuilder>>,
+    instant_notes: Option<Box<AnnotationBuilder>>,
     pub(super) units: u64,
 }
 
 impl<C: VectorCursor> State<C> {
-    pub(super) fn new(account: &QueryAccounting) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            labels: Cache::new(account),
+            labels: Cache::new(),
             range: None,
             output: None,
             fixed_done: false,
             instant_notes: None,
             units: 0,
-        }
-    }
-
-    pub(super) fn sync_resources(&mut self) {
-        if let Some(range) = &mut self.range {
-            range.sync_resources();
         }
     }
 
@@ -44,8 +37,7 @@ impl<C: VectorCursor> State<C> {
             let row = Row::new(run.control, run.account);
             let result = range.finish(&mut self.units, &row)?;
             if result {
-                let notes =
-                    std::mem::replace(&mut range.notes, AnnotationBuilder::new(run.account));
+                let notes = std::mem::replace(&mut range.notes, AnnotationBuilder::new());
                 run.notes.merge(
                     notes,
                     &run.compiled.expression.source,
@@ -56,7 +48,7 @@ impl<C: VectorCursor> State<C> {
         }
         if let Some(notes) = self.instant_notes.take() {
             run.notes.merge(
-                notes.into_inner(),
+                *notes,
                 &run.compiled.expression.source,
                 Some(run.control),
                 run.account,
@@ -79,11 +71,11 @@ pub(super) fn bindings<'r, 'q: 'r, Q: QueryProvider + 'q>(
         &Control,
         &QueryAccounting,
     ) -> Result<OwnedLabels, ExecutionError>,
-) -> Result<AccountedVec<Option<usize>>, ExecutionError> {
+) -> Result<Vec<Option<usize>>, ExecutionError> {
     let (control, account) = (run.control, run.account);
     let prepared = run.scope.prepared;
     let header = prepared.scope_header(node, prepared.evaluator_header());
-    let mut ids = AccountedVec::new(account, MemoryKind::Workspace);
+    let mut ids = Vec::new();
     let mut samples = base.samples.iter();
     let mut emit = |key: Option<(OwnedLabels, u64)>| -> Result<(), ExecutionError> {
         let sample = samples.next().expect("one info decision per active base");
@@ -108,10 +100,7 @@ pub(super) fn bindings<'r, 'q: 'r, Q: QueryProvider + 'q>(
             emit(key)?;
         }
         if !notes.is_empty() {
-            state.instant_notes = Some(AccountedBox::new(
-                notes,
-                &AllocationContext::new(account, MemoryKind::Workspace),
-            ));
+            state.instant_notes = Some(Box::new(notes));
         }
     } else {
         if state.range.is_none() {
@@ -124,10 +113,7 @@ pub(super) fn bindings<'r, 'q: 'r, Q: QueryProvider + 'q>(
                 control,
                 account,
             )?;
-            state.range = Some(AccountedBox::new(
-                range,
-                &AllocationContext::new(account, MemoryKind::Workspace),
-            ));
+            state.range = Some(Box::new(range));
         }
         let range = state.range.as_mut().expect("initialized range info");
         for sample in &base.samples {
@@ -166,9 +152,9 @@ fn instant<Q: QueryProvider>(
         &Control,
         &QueryAccounting,
     ) -> Result<OwnedLabels, ExecutionError>,
-) -> Result<(AccountedVec<Option<(OwnedLabels, u64)>>, AnnotationBuilder), ExecutionError> {
+) -> Result<(Vec<Option<(OwnedLabels, u64)>>, AnnotationBuilder), ExecutionError> {
     let (control, account) = (run.control, run.account);
-    let mut descriptors = AccountedVec::new(account, MemoryKind::Workspace);
+    let mut descriptors = Vec::new();
     for sample in &base.samples {
         let labels = base_labels(sample.ordinal, control, account)?;
         descriptors.push(crate::plan::descriptors::Descriptor {
@@ -189,7 +175,7 @@ fn instant<Q: QueryProvider>(
         time,
         prepared,
     );
-    let mut timestamps = AccountedVec::new(account, MemoryKind::Workspace);
+    let mut timestamps = Vec::new();
     let (plan, notes) = crate::functions::info::Plan::prepare_with(
         descriptors,
         (node, &run.compiled.expression, prepared),
@@ -221,7 +207,7 @@ fn instant<Q: QueryProvider>(
 
 pub(super) fn apply(
     base: &mut TickVector,
-    ids: AccountedVec<Option<usize>>,
+    ids: Vec<Option<usize>>,
     labels: &Cache,
     time: i64,
     control: &Control,

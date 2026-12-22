@@ -40,11 +40,7 @@ class WorkloadTests(unittest.TestCase):
         return self.toolbox.find('helpers')['query']
 
     def test_frozen_replay_and_clock(self):
-        workload = manifest()
-        frozen = workload['cohorts']
-        self.assertEqual(
-            [row['historical_peak_bytes'] for row in workload['memory_controls']], [18637800, 36656948, 160990]
-        )
+        frozen = manifest()['cohorts']
         catalogue = json.loads((HERE / 'workload-catalogue.json').read_text())
         order = {case['id']: i for i, case in enumerate(catalogue['workloads'])}
         counts = {'fleet4': 136, 'instant-fleet': 136, 'focus-host': 16, 'focus-group': 16,

@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Statistics decoding and access epochs derive from pinned PromQL/storage; see NOTICE.
-#[cfg(test)]
-use crate::{
-    base::accounting::MemoryKind,
-    eval::{execution::ExecutionError, instant_select::InstantWindow},
-    model::result::OwnedValue,
-    storage::Series,
-};
 use crate::{
     base::accounting::QueryAccounting,
     eval::instant_select::Projector,
     histogram::stats::{Projection, StatisticsDecoder},
     model::value::SampleValueRef,
     storage::{Control, Interrupted, StorageError},
+};
+#[cfg(test)]
+use crate::{
+    eval::{execution::ExecutionError, instant_select::InstantWindow},
+    model::result::OwnedValue,
+    storage::Series,
 };
 
 pub(crate) struct OwnedProjection {
@@ -119,7 +118,6 @@ pub(crate) fn select<S: Series>(
                 &mut projector,
                 previous.zip(seed.take()),
             );
-            reader.sync_resources();
             row.end();
             let mut state = state?;
             if lookup_ms == window.lookup_ms {
@@ -160,12 +158,7 @@ fn owned(
                     },
                     histogram @ Projection::Histogram { .. } => {
                         crate::base::statistics::ValueParts::new(
-                            OwnedValue::copy_from_checked(
-                                histogram.as_ref(),
-                                control,
-                                account,
-                                MemoryKind::Workspace,
-                            )?,
+                            OwnedValue::copy_from_checked(histogram.as_ref(), control, account)?,
                             account,
                         )
                     }
@@ -213,13 +206,12 @@ mod tests {
             },
         }
     }
-    fn assert_closed(source: &GeneratedSeries, account: &QueryAccounting) {
+    fn assert_closed(source: &GeneratedSeries) {
         assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
         assert_eq!(
             source.counters.opened.load(Ordering::Relaxed),
             source.counters.closed.load(Ordering::Relaxed)
         );
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -263,7 +255,7 @@ mod tests {
                 assert_eq!(histogram.zero_threshold.to_bits(), 0);
                 assert!(histogram.positive_buckets.is_none());
                 drop(result);
-                assert_closed(&source, &account);
+                assert_closed(&source);
             }
         }
     }
@@ -315,7 +307,7 @@ mod tests {
             };
             assert_eq!(h.as_ref().reset_hint, COUNTER_RESET);
             drop(result);
-            assert_closed(&source, &account);
+            assert_closed(&source);
         }
     }
 
@@ -342,7 +334,7 @@ mod tests {
                 .unwrap();
                 assert_eq!(result.is_some(), exists);
                 drop(result);
-                assert_closed(&source, &account);
+                assert_closed(&source);
             }
         }
     }
@@ -374,8 +366,8 @@ mod tests {
                 .unwrap();
                 assert_eq!(result.0, count as i64 * 1000);
                 drop(result);
-                assert_closed(&source, &account);
-                peaks.push(account.snapshot().memory[MemoryKind::Workspace as usize].peak);
+                peaks.push(account.snapshot().statistics.samples.peak_samples);
+                assert_closed(&source);
                 assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
             }
             assert_eq!(peaks[0], peaks[1]);
@@ -400,7 +392,7 @@ mod tests {
                 ),
                 Err(StorageError::Provider(_))
             ));
-            assert_closed(&source, &account);
+            assert_closed(&source);
         }
     }
 }

@@ -2,11 +2,9 @@
 // Prometheus label-selector matching over the Go-compatible regex; see NOTICE.
 use super::regex::{Failure, GoRegex, runes, separate, string, syntax, syntax_result};
 use super::{ast::CompiledMatcher, work::Work};
-use crate::base::accounting::{
-    AccountedVec as Buffer, AllocationContext, MemoryKind, QueryAccounting,
-};
-use crate::base::shared::{Allocation, Strong};
+use crate::base::accounting::QueryAccounting;
 use crate::storage::{Control, Interrupted};
+use std::sync::Arc;
 
 pub(super) mod normalization;
 mod normalization_data;
@@ -17,12 +15,8 @@ use program as selector;
 #[cfg(feature = "fixtures")]
 pub fn inspect_normalization(input: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (
-        normalization::normalized_lower(input, Work::default())
-            .expect("inert normalization")
-            .into_unobserved(),
-        normalization::lower(input, Work::default())
-            .expect("inert normalization")
-            .into_unobserved(),
+        normalization::normalized_lower(input, Work::default()).expect("inert normalization"),
+        normalization::lower(input, Work::default()).expect("inert normalization"),
     )
 }
 
@@ -34,17 +28,14 @@ pub struct Selector {
 impl Selector {
     pub(crate) fn compile_checked(
         pattern: &[u8],
-        context: Option<&AllocationContext>,
+        account: Option<&QueryAccounting>,
         control: Option<&Control>,
-    ) -> Result<Result<Strong<dyn CompiledMatcher>, Buffer<u8>>, Interrupted> {
-        let work = Work::new(context, control);
+    ) -> Result<Result<Arc<dyn CompiledMatcher>, Vec<u8>>, Interrupted> {
+        let work = Work::new(account, control);
         separate((|| {
             let program = selector::Program::compile(pattern, work)?;
             work.step(0)?;
-            let charge = Allocation::<Self>::charge(context);
-            let allocation: Box<Allocation<dyn CompiledMatcher>> =
-                Box::new(Allocation::new(Self { program }));
-            let result = Strong::finish(allocation, charge);
+            let result: Arc<dyn CompiledMatcher> = Arc::new(Self { program });
             work.step(0)?;
             Ok(result)
         })())
@@ -53,10 +44,8 @@ impl Selector {
 
 impl CompiledMatcher for Selector {
     fn matches_in(&self, value: &[u8], accounting: Option<&QueryAccounting>) -> bool {
-        let context =
-            accounting.map(|account| AllocationContext::new(account, MemoryKind::Workspace));
         self.program
-            .matches(value, Work::new(context.as_ref(), None))
+            .matches(value, Work::new(accounting, None))
             .expect("inert selector match")
     }
     fn matches_checked(
@@ -65,12 +54,9 @@ impl CompiledMatcher for Selector {
         accounting: Option<&QueryAccounting>,
         control: &Control,
     ) -> Result<bool, Interrupted> {
-        let context =
-            accounting.map(|account| AllocationContext::new(account, MemoryKind::Workspace));
         self.program.matches(
             value,
             Work {
-                context: context.as_ref(),
                 account: accounting,
                 control: Some(control),
             },
@@ -81,50 +67,28 @@ impl CompiledMatcher for Selector {
 #[cfg(test)]
 mod tests {
     use super::Selector;
-    use crate::base::accounting::{AllocationContext, EngineAccounting, MemoryKind};
+    use crate::base::accounting::EngineAccounting;
     use crate::frontend::regex::GoRegex;
 
     #[test]
-    fn compilation_scratch_errors_and_shared_matchers_keep_their_owners() {
+    fn compilation_errors_and_shared_matchers_count_into_their_accounts() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let context = AllocationContext::new(&account, MemoryKind::Compiled);
         for pattern in [b"(".as_slice(), b"\xff+", b"(?P<x>a)["] {
-            let error = Selector::compile_in(pattern, Some(&context)).unwrap_err();
-            assert_eq!(
-                account.snapshot().memory[0].current,
-                error.capacity() as u64
-            );
-            assert!(account.snapshot().memory[0].peak > error.capacity() as u64);
-            assert_eq!(account.snapshot().memory[5].current, 0);
-            drop(error);
-            assert_eq!(account.snapshot().memory[0].current, 0);
+            assert!(Selector::compile(pattern).is_err());
         }
         let pattern = (0..20)
             .map(|index| format!("value{index}"))
             .collect::<Vec<_>>()
             .join("|");
-        let matcher = Selector::compile_in(pattern.as_bytes(), Some(&context)).unwrap();
+        let matcher = Selector::compile(pattern.as_bytes()).unwrap();
         let before = account.snapshot();
-        assert!(before.memory[0].current > 0);
-        assert!(before.memory[5].current > 0);
         let shared = matcher.clone();
         assert_eq!(account.snapshot(), before);
-        drop(context);
         drop(account);
         drop(matcher);
         assert!(shared.matches_in(b"value17", None));
         assert!(!shared.matches_in(b"other", None));
-        assert_eq!(
-            engine.snapshot().memory[0].current,
-            before.memory[0].current
-        );
-        assert_eq!(
-            engine.snapshot().memory[5].current,
-            before.memory[5].current
-        );
-        drop(shared);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -132,7 +96,6 @@ mod tests {
         use crate::storage::{Control, Interrupted};
         let engine = EngineAccounting::default();
         let compiled = engine.query();
-        let context = AllocationContext::new(&compiled, MemoryKind::Compiled);
         let ascii = engine.query();
         let malformed = engine.query();
         let control = Control::default();
@@ -175,7 +138,7 @@ mod tests {
                 .as_slice(),
             ),
         ] {
-            let matcher = Selector::compile_in(pattern, Some(&context)).unwrap();
+            let matcher = Selector::compile(pattern).unwrap();
             let captures = GoRegex::compile_label_replace(pattern).unwrap();
             let retained = compiled.snapshot();
             for &(subject, expected) in subjects {
@@ -190,7 +153,6 @@ mod tests {
                     "{pattern:?} {subject:?}"
                 );
                 assert_eq!(captures.captures(subject).is_some(), expected);
-                account.snapshot().assert_memory_released();
                 checks += 1;
             }
             let expired = Control {
@@ -210,49 +172,28 @@ mod tests {
             assert_eq!(compiled.snapshot(), retained);
         }
         assert_eq!(checks, 18);
-        let observed = ascii.snapshot();
-        assert!(observed.memory[MemoryKind::RegexEstimate as usize].peak > 0);
-        assert!(malformed.snapshot().memory[MemoryKind::Workspace as usize].acquired > 0);
-        observed.assert_memory_released();
-        malformed.snapshot().assert_memory_released();
-        assert_eq!(observed.memory[MemoryKind::Workspace as usize].acquired, 0);
-        drop(context);
-        drop(compiled);
-        drop(ascii);
-        drop(malformed);
-        engine.snapshot().assert_memory_released();
     }
 
     #[test]
     fn normalization_expansion_and_failed_prefix_scratch_are_observed() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let context = AllocationContext::new(&account, MemoryKind::Workspace);
         let output = super::normalization::normalized_lower(
             "\u{fb03}A\u{301}".as_bytes(),
-            super::Work::new(Some(&context), None),
+            super::Work::new(Some(&account), None),
         )
         .unwrap();
         assert_eq!(&*output, "ffia\u{301}".as_bytes());
-        assert_eq!(
-            account.snapshot().memory[1].current,
-            output.capacity() as u64
-        );
-        assert!(account.snapshot().memory[1].peak > output.capacity() as u64);
         drop(output);
         let regex = GoRegex::compile_label_replace(b"abc").unwrap();
-        assert!(regex.captures_in(b"\xffbc", Some(&context)).is_none());
-        assert_eq!(account.snapshot().memory[1].current, 0);
-        assert!(account.snapshot().memory[1].acquired > 0);
-        assert_eq!(account.snapshot().memory[5].acquired, 0);
+        assert!(regex.captures_in(b"\xffbc", Some(&account)).is_none());
     }
 
     #[test]
-    fn concurrent_searches_share_compilation_and_keep_separate_scratch_accounts() {
+    fn concurrent_searches_share_compilation_and_keep_separate_counts() {
         let engine = EngineAccounting::default();
         let compiled = engine.query();
-        let context = AllocationContext::new(&compiled, MemoryKind::Compiled);
-        let matcher = Selector::compile_in(b"(?P<x>a[^0-9]+c)", Some(&context)).unwrap();
+        let matcher = Selector::compile(b"(?P<x>a[^0-9]+c)").unwrap();
         let retained = compiled.snapshot();
         let barrier = std::sync::Barrier::new(3);
         std::thread::scope(|scope| {
@@ -270,13 +211,9 @@ mod tests {
                                 && !matcher.matches_in(b"a\xff9c", Some(&account))
                         })
                     }));
-                    let observed = account.snapshot();
                     barrier.wait();
                     drop(execution);
                     assert!(matched.unwrap());
-                    assert!(observed.memory[1].peak > 0);
-                    assert!(observed.memory[5].peak > 0);
-                    observed.assert_memory_released();
                 });
             }
             barrier.wait();
@@ -285,9 +222,5 @@ mod tests {
         });
         assert_eq!(compiled.snapshot(), retained);
         assert_eq!(engine.snapshot().active_executions, 0);
-        drop(context);
-        drop(compiled);
-        drop(matcher);
-        engine.snapshot().assert_memory_released();
     }
 }

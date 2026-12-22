@@ -4,13 +4,13 @@ use crate::frontend::{
     float::{FloatError, ParsedFloat},
     work::Work,
 };
-use crate::{base::accounting::AccountedVec, storage::Interrupted};
+use crate::storage::Interrupted;
 
 const DIGITS: usize = 800;
 const MAX_SHIFT: i32 = u64::BITS as i32 - 4;
 
 struct Decimal {
-    digits: AccountedVec<u8>,
+    digits: Vec<u8>,
     used: usize,
     point: i128,
     truncated: bool,
@@ -19,8 +19,7 @@ struct Decimal {
 impl Decimal {
     fn read(mantissa: &[u8], exponent: i128, work: Work<'_>) -> Result<Self, Interrupted> {
         work.step(DIGITS)?;
-        let mut digits = AccountedVec::with_capacity_in(DIGITS, work.context);
-        digits.resize(DIGITS, 0);
+        let digits = vec![0; DIGITS];
         let mut value = Self {
             digits,
             used: 0,

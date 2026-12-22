@@ -32,7 +32,7 @@ fn count_values_preserves_distinct_text_and_changing_output_identities() {
                     &control,
                 )
                 .unwrap();
-            let (result, observations) = query
+            let (result, _) = query
                 .collect(
                     &provider,
                     QueryRequest::Range {
@@ -77,17 +77,9 @@ fn count_values_preserves_distinct_text_and_changing_output_identities() {
             assert_eq!(result.series.len(), expected.len());
             assert!(result.string.is_none());
             assert!(result.annotations.is_empty());
-            for kind in [
-                MemoryKind::Workspace,
-                MemoryKind::ProviderHeld,
-                MemoryKind::BorrowedView,
-            ] {
-                assert_eq!(observations.memory[kind as usize].current, 0);
-            }
             provider.assert_closed();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -132,7 +124,6 @@ fn count_values_invalid_name_precedes_child_expansion_and_retains_quoted_bytes()
         );
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -166,14 +157,11 @@ fn count_values_preserves_raw_custom_histogram_fields_until_string_evaluation() 
             unreachable!()
         };
         histogram.zero_count = 0.0;
-        histogram.negative_spans = Some(
-            vec![Span {
-                offset: 1,
-                length: 1,
-            }]
-            .into(),
-        );
-        histogram.negative_buckets = Some(vec![0.0].into());
+        histogram.negative_spans = Some(vec![Span {
+            offset: 1,
+            length: 1,
+        }]);
+        histogram.negative_buckets = Some(vec![0.0]);
         result
     }
     let engine = Engine::default();
@@ -211,7 +199,6 @@ fn count_values_preserves_raw_custom_histogram_fields_until_string_evaluation() 
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -370,7 +357,6 @@ fn count_values_plural_results_precede_lookup_work_bound() {
                         growth.push((family, observed.work));
                     }
                     drop((result, query));
-                    engine.accounting.snapshot().assert_memory_released();
                     complete += 1;
                 }
             }
@@ -437,5 +423,4 @@ fn nested_count_values_reads_each_child_once_per_activation() {
             provider.assert_closed();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }

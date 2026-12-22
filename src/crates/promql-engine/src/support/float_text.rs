@@ -4,7 +4,7 @@ use std::fmt;
 
 use crate::frontend::float::scale::{fixed_two, num_digits, shortest};
 use crate::{
-    base::accounting::{AccountedVec, QueryAccounting},
+    base::accounting::QueryAccounting,
     model::result::append_bytes_checked,
     storage::{Control, Interrupted},
 };
@@ -170,7 +170,7 @@ impl Decimal {
 
 /// Go's shortest fixed notation writes padding directly into its owned destination.
 pub(crate) fn append_fixed(
-    output: &mut AccountedVec<u8>,
+    output: &mut Vec<u8>,
     value: f64,
     control: &Control,
     account: &QueryAccounting,
@@ -356,7 +356,7 @@ mod tests {
 
     #[test]
     fn fixed_labels_preserve_specials_and_pad_without_exponent_notation() {
-        use crate::base::accounting::{EngineAccounting, MemoryKind};
+        use crate::base::accounting::EngineAccounting;
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
@@ -369,11 +369,11 @@ mod tests {
             (f64::NEG_INFINITY, "-Inf"),
             (f64::from_bits(0xfff8_0000_0000_0042), "NaN"),
         ] {
-            let mut output = AccountedVec::new(&account, MemoryKind::Workspace);
+            let mut output = Vec::new();
             append_fixed(&mut output, value, &control, &account).unwrap();
             assert_eq!(&*output, expected.as_bytes());
         }
-        let mut output = AccountedVec::new(&account, MemoryKind::Workspace);
+        let mut output = Vec::new();
         append_fixed(
             &mut output,
             f64::from_bits((1 << 63) | 1),
@@ -384,9 +384,5 @@ mod tests {
         let expected = format!("-0.{}5", "0".repeat(323));
         assert_eq!(&*output, expected.as_bytes());
         assert_eq!(output.len(), 327);
-        drop(output);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 }

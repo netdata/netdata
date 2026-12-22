@@ -56,7 +56,7 @@ fn absent_infers_labels_with_source_matcher_history() {
             let query = engine
                 .compile(expression, options(delayed), &control)
                 .unwrap();
-            let (result, observed) = query
+            let (result, _) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                 .unwrap();
             assert_eq!(result.series.len(), 1, "{expression:?}");
@@ -74,10 +74,8 @@ fn absent_infers_labels_with_source_matcher_history() {
             assert_eq!(series.points.len(), 1);
             assert_eq!(series.points[0].time_ms, 1000);
             assert_eq!(float_bits(&series.points[0]), 1.0f64.to_bits());
-            assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
         }
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -188,16 +186,8 @@ fn absent_label_inference_respects_visited_argument_edges() {
                         observations.output_samples,
                         (expected.len() * ticks.len()) as u64
                     );
-                    for kind in [
-                        MemoryKind::Workspace,
-                        MemoryKind::ProviderHeld,
-                        MemoryKind::BorrowedView,
-                    ] {
-                        assert_eq!(observations.memory[kind as usize].current, 0);
-                    }
                     drop((result, query));
                     provider.assert_closed();
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -254,17 +244,13 @@ fn absent_counts_every_nonstale_kind_and_exhausts_its_child() {
                 let query = engine
                     .compile(b"absent(counter_total)", options(delayed), &control)
                     .unwrap();
-                let (result, observed) = query
+                let (result, _) = query
                     .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                     .unwrap();
                 assert_eq!(result.series.is_empty(), empty);
                 if !empty {
                     assert_eq!(float_bits(&result.series[0].points[0]), 1.0f64.to_bits());
                 }
-                assert_eq!(
-                    observed.memory[MemoryKind::ProviderHeld as usize].current,
-                    0
-                );
                 provider.assert_closed();
             }
             let engine = Engine::default();
@@ -284,14 +270,6 @@ fn absent_counts_every_nonstale_kind_and_exhausts_its_child() {
                 Err(ExecutionError::Evaluation(EvaluationError::Storage(_)))
             ));
             provider.assert_closed();
-            assert_eq!(
-                report.observations.memory[MemoryKind::ProviderHeld as usize].current,
-                0
-            );
-            report.assert_retained_callback_error_memory();
-            drop(report);
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -511,14 +489,6 @@ fn absent_over_time_validates_all_series_before_global_presence() {
                     ));
                 }
                 provider.assert_closed();
-                report.assert_retained_callback_error_memory();
-                assert_eq!(
-                    report.observations.memory[MemoryKind::ProviderHeld as usize].current,
-                    0
-                );
-                drop(report);
-                drop(query);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -554,18 +524,7 @@ fn absent_over_time_replays_long_raw_windows_without_retaining_history() {
                 assert!(sink.committed && !sink.aborted);
                 assert_eq!(observed.output_samples, 0);
                 assert!(observed.samples_fetched >= (2 * count) as u64);
-                peaks.push(
-                    [
-                        MemoryKind::Workspace,
-                        MemoryKind::ProviderHeld,
-                        MemoryKind::BorrowedView,
-                    ]
-                    .map(|kind| {
-                        let memory = observed.memory[kind as usize];
-                        assert_eq!(memory.current, 0);
-                        memory.peak
-                    }),
-                );
+                peaks.push(observed.statistics.samples.peak_samples);
                 assert_eq!(
                     provider.series[0]
                         .source
@@ -611,6 +570,4 @@ fn empty_absence_reaches_its_late_negative_output_capacity() {
             if &**bytes == b"unexpected error: runtime error: makeslice: cap out of range"));
     assert_eq!(provider.counts.series_opened.load(Ordering::Relaxed), 0);
     provider.assert_closed();
-    drop((failure, query));
-    engine.accounting.snapshot().assert_memory_released();
 }

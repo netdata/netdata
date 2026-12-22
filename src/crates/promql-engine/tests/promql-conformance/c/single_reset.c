@@ -32,7 +32,6 @@ int main(void) {
         if (delayed) options.flags |= NETDATA_PROMQL_DELAYED_NAME_REMOVAL;
         netdata_promql_engine_t *engine = NULL;
         assert(netdata_promql_engine_create(&options, &engine) == NETDATA_PROMQL_OK);
-        netdata_promql_engine_observations_t idle = engine_observations(engine);
         for (unsigned expression = 0; expression < 2; expression++) {
             for (unsigned two = 0; two < 2; two++) {
                 for (unsigned page = 0; page < 3; page++) {
@@ -62,8 +61,6 @@ int main(void) {
                         assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
                         statistics_valid(&observed.statistics);
                         assert(observed.samples_fetched == source.source.samples_returned);
-                        assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
-                        assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
                         assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
                         if (!arm) {
                             netdata_promql_result_info_t info;
@@ -87,7 +84,7 @@ int main(void) {
                         }
                         assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
                         if (source.source.control) assert(netdata_promql_control_release(source.source.control) == NETDATA_PROMQL_OK);
-                        balanced(engine, &idle);
+                        idle(engine);
                         cases++;
                     }
                 }

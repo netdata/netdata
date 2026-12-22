@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Sparse layout algorithms derive from Prometheus model/histogram; see NOTICE.
-use crate::base::accounting::{AccountedVec, AllocationContext};
 use crate::histogram::Span;
+use crate::histogram::polled_copy::PolledCopy;
 use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
 use crate::storage::Interrupted;
 use crate::support::numerical::{compensated_add, source_add};
@@ -75,8 +75,7 @@ impl<T: Copy> ReductionBuffer<T> for Reused<'_, T> {
 
 struct Copied<'a, T> {
     source: &'a [T],
-    target: Option<AccountedVec<T>>,
-    context: Option<&'a AllocationContext>,
+    target: Option<Vec<T>>,
 }
 
 impl<T: Copy> ReductionBuffer<T> for Copied<'_, T> {
@@ -95,9 +94,7 @@ impl<T: Copy> ReductionBuffer<T> for Copied<'_, T> {
         value: T,
         work: HistogramWork<'_>,
     ) -> Result<(), Interrupted> {
-        let target = self
-            .target
-            .get_or_insert_with(|| AccountedVec::new_in(self.context));
+        let target = self.target.get_or_insert_default();
         if index == target.len() {
             target.push_copy_with(value, |units| work.step(units))?;
         } else {
@@ -211,8 +208,8 @@ fn reduce_float_layout(
 }
 
 pub(crate) fn reduce_float_in_place_with(
-    spans: &mut Option<AccountedVec<Span>>,
-    buckets: &mut Option<AccountedVec<f64>>,
+    spans: &mut Option<Vec<Span>>,
+    buckets: &mut Option<Vec<f64>>,
     origin: i32,
     target: i32,
     work: HistogramWork<'_>,
@@ -243,41 +240,36 @@ pub(crate) fn reduce_float_in_place_with(
     Ok(())
 }
 
-type FloatLayout = (Option<AccountedVec<Span>>, Option<AccountedVec<f64>>);
+type FloatLayout = (Option<Vec<Span>>, Option<Vec<f64>>);
 
 pub(crate) fn reduce_float_copy_with(
     spans: Option<&[Span]>,
     buckets: Option<&[f64]>,
     origin: i32,
     target: i32,
-    context: Option<&AllocationContext>,
     work: HistogramWork<'_>,
 ) -> Result<FloatLayout, HistogramEvaluationError> {
     let mut spans = Copied {
         source: spans.unwrap_or(&[]),
         target: None,
-        context,
     };
     let mut buckets = Copied {
         source: buckets.unwrap_or(&[]),
         target: None,
-        context,
     };
     reduce_float_layout(&mut spans, &mut buckets, origin, target, work)?;
     Ok((spans.target, buckets.target))
 }
 
 pub(crate) fn compact_float_pair_with<E>(
-    buckets: &mut Option<AccountedVec<f64>>,
-    spans: &mut Option<AccountedVec<Span>>,
-    correction: Option<&mut Option<AccountedVec<f64>>>,
+    buckets: &mut Option<Vec<f64>>,
+    spans: &mut Option<Vec<Span>>,
+    correction: Option<&mut Option<Vec<f64>>>,
     max_empty: i64,
-    context: Option<&AllocationContext>,
     mut poll: impl FnMut(usize) -> Result<(), E>,
 ) -> Result<(), E> {
     poll(1)?;
-    let (mut absent_buckets, mut absent_spans) =
-        (AccountedVec::new_in(context), AccountedVec::new_in(context));
+    let (mut absent_buckets, mut absent_spans) = (Vec::new(), Vec::new());
     let buckets = buckets.as_mut().unwrap_or(&mut absent_buckets);
     let spans = spans.as_mut().unwrap_or(&mut absent_spans);
     let mut correction = correction.and_then(Option::as_mut);
@@ -555,9 +547,9 @@ fn reduce_kahan_layout(
 }
 
 pub(crate) fn reduce_kahan_in_place_with(
-    spans: &mut Option<AccountedVec<Span>>,
-    buckets: &mut Option<AccountedVec<f64>>,
-    correction: &mut Option<AccountedVec<f64>>,
+    spans: &mut Option<Vec<Span>>,
+    buckets: &mut Option<Vec<f64>>,
+    correction: &mut Option<Vec<f64>>,
     origin: i32,
     target: i32,
     work: HistogramWork<'_>,
@@ -582,13 +574,12 @@ pub(crate) fn reduce_kahan_in_place_with(
     Ok(work.step(1)?)
 }
 
-struct ZeroCopied<'a> {
+struct ZeroCopied {
     source_len: usize,
-    target: Option<AccountedVec<f64>>,
-    context: Option<&'a AllocationContext>,
+    target: Option<Vec<f64>>,
 }
 
-impl ReductionBuffer<f64> for ZeroCopied<'_> {
+impl ReductionBuffer<f64> for ZeroCopied {
     fn source_len(&self) -> usize {
         self.source_len
     }
@@ -605,9 +596,7 @@ impl ReductionBuffer<f64> for ZeroCopied<'_> {
         value: f64,
         work: HistogramWork<'_>,
     ) -> Result<(), Interrupted> {
-        let target = self
-            .target
-            .get_or_insert_with(|| AccountedVec::new_in(self.context));
+        let target = self.target.get_or_insert_default();
         if index == target.len() {
             target.push_copy_with(value, |units| work.step(units))?;
         } else {
@@ -618,9 +607,9 @@ impl ReductionBuffer<f64> for ZeroCopied<'_> {
 }
 
 pub(crate) struct ReducedKahan {
-    pub spans: Option<AccountedVec<Span>>,
-    pub buckets: Option<AccountedVec<f64>>,
-    pub compensation: Option<AccountedVec<f64>>,
+    pub spans: Option<Vec<Span>>,
+    pub buckets: Option<Vec<f64>>,
+    pub compensation: Option<Vec<f64>>,
 }
 
 pub(crate) fn reduce_kahan_copy_with(
@@ -628,24 +617,20 @@ pub(crate) fn reduce_kahan_copy_with(
     buckets: Option<&[f64]>,
     origin: i32,
     target: i32,
-    context: Option<&AllocationContext>,
     work: HistogramWork<'_>,
 ) -> Result<ReducedKahan, HistogramEvaluationError> {
     let mut spans = Copied {
         source: spans.unwrap_or(&[]),
         target: None,
-        context,
     };
     let mut buckets = Copied {
         source: buckets.unwrap_or(&[]),
         target: None,
-        context,
     };
     // Read the upstream zero correction virtually instead of allocating its unreduced array.
     let mut correction = ZeroCopied {
         source_len: buckets.source.len(),
         target: None,
-        context,
     };
     reduce_kahan_layout(
         &mut spans,

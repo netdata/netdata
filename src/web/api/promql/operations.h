@@ -3,7 +3,7 @@
 #ifndef NETDATA_PROMQL_OPERATIONS_H
 #define NETDATA_PROMQL_OPERATIONS_H
 
-#include "memory.h"
+#include "read-frame.h"
 
 typedef struct promql_operation {
     struct promql_operation *next;

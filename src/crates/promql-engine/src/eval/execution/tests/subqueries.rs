@@ -47,7 +47,6 @@ fn subquery_count_keeps_fixed_float_and_native_children_in_one_slot() {
                     float_bits(&result.series[0].points[0]),
                     (count as f64).to_bits()
                 );
-                peaks.push(observed.memory[MemoryKind::Workspace as usize].peak);
                 assert_eq!(
                     provider.series[0]
                         .source
@@ -56,18 +55,12 @@ fn subquery_count_keeps_fixed_float_and_native_children_in_one_slot() {
                         .load(Ordering::Relaxed),
                     1
                 );
-                assert_eq!(
-                    observed.memory[MemoryKind::ProviderHeld as usize].current,
-                    0
-                );
+                peaks.push(observed.statistics.samples.peak_samples);
                 provider.assert_closed();
-                drop((result, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
+            assert_eq!(peaks[0], peaks[1]);
             // The fixed input participates once per inner second. The count
             // owns only one current producer value and a tally for the one output.
-            assert_eq!(peaks[0], peaks[1]);
-            assert!(peaks[0] >= crate::eval::series::TYPED_SLOT_BYTES);
         }
     }
 }
@@ -123,21 +116,12 @@ fn subquery_keeps_one_computed_ring_and_bounded_raw_history() {
                     .load(Ordering::Relaxed),
                 1
             );
-            assert_eq!(
-                observed.memory[MemoryKind::ProviderHeld as usize].current,
-                0
-            );
-            peaks.push((
-                observed.memory[MemoryKind::Workspace as usize].peak,
-                observed.memory[MemoryKind::ProviderHeld as usize].peak,
-            ));
+            peaks.push(observed.statistics.samples.peak_samples);
             provider.assert_closed();
-            drop((result, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
+        assert_eq!(peaks[0], peaks[1]);
         // There is one live producer value and one output tally throughout.
         // Longer history neither widens the computed ring nor pins extra pages.
-        assert_eq!(peaks[0], peaks[1]);
     }
 }
 
@@ -170,9 +154,7 @@ fn subquery_first_productive_tick_limits_remaining_ring_slots() {
             .unwrap();
         assert_eq!(answer.series.len(), 1);
         assert_eq!(float_bits(&answer.series[0].points[0]), 1.0f64.to_bits());
-        peaks.push(observed.memory[MemoryKind::Workspace as usize].peak);
-        drop((answer, query));
-        engine.accounting.snapshot().assert_memory_released();
+        peaks.push(observed.statistics.samples.peak_samples);
     }
     // Both grids have exactly one possible tick from first production to the end.
     assert_eq!(peaks[0], peaks[1]);
@@ -209,14 +191,8 @@ fn direct_subquery_streams_growing_history_without_retaining_output() {
             assert_eq!(report.observations.output_samples, count as u64);
             assert!(report.observations.samples_fetched <= 4 * count as u64 + 16);
             assert!(report.observations.work <= 5000 * count as u64);
-            assert_eq!(
-                report.observations.memory[MemoryKind::Result as usize].peak,
-                0
-            );
-            peaks.push(report.observations.memory[MemoryKind::Workspace as usize].peak);
+            peaks.push(report.observations.statistics.samples.peak_samples);
             provider.assert_closed();
-            drop((report, query, sink));
-            engine.accounting.snapshot().assert_memory_released();
         }
         assert_eq!(peaks[0], peaks[1]);
     }
@@ -258,24 +234,7 @@ fn direct_subquery_keeps_one_raw_page_as_series_cardinality_grows() {
                     report.observations.samples_fetched,
                     counters.samples_returned.load(Ordering::Relaxed) as u64
                 );
-                // Each member's cursor holds its own state and pins at most one page of page_size
-                // Samples; the floats own no bucket arrays.
-                let memory = &report.observations.memory;
-                assert_eq!(
-                    memory[MemoryKind::ProviderHeld as usize].peak,
-                    (metrics * size_of::<crate::testing::test_storage::GeneratedVector<'static>>())
-                        as u64,
-                );
-                // The reader samples the provider's resources after `release(t + 1)`. A one-sample page is
-                // trimmed by that release; a larger one still holds later samples and stays pinned.
-                let pinned = if page_size == 1 { 0 } else { page_size };
-                assert_eq!(
-                    memory[MemoryKind::SharedCacheReference as usize].peak,
-                    (metrics * pinned * size_of::<crate::testing::samples::Sample>()) as u64,
-                );
                 provider.assert_closed();
-                drop((report, query, sink));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -325,9 +284,6 @@ fn direct_subquery_aborts_provisional_output_on_failure_cancellation_and_panic()
                 if phase == 1 { 2 } else { 1 }
             );
             provider.assert_closed();
-            report.assert_retained_callback_error_memory();
-            drop((report, query, sink));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }

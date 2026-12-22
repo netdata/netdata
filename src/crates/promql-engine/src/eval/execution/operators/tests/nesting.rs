@@ -29,7 +29,6 @@ fn prepare_and_drop(query: &[u8]) {
     drop(prepared);
     drop(compiled);
     drop(account);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]

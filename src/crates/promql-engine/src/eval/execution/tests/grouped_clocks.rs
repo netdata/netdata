@@ -217,8 +217,6 @@ fn nested_grouped_clocks_unequal_members() {
                     assert_eq!(float_bits(&row.points[0]), expected.to_bits());
                 }
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -275,8 +273,6 @@ fn projected_grouped_clocks_results() {
                         assert_eq!(float_bits(&row.points[0]), expected.to_bits());
                     }
                     provider.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -394,7 +390,6 @@ fn grouped_selector_clocks_results_case(nested: bool) {
                 );
                 provider.assert_closed();
                 drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -513,11 +508,8 @@ fn value_mapped_grouped_clocks_filtering() {
                     assert!(
                         matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes == b"injected page failure")
                     );
-                    report.assert_retained_callback_error_memory();
                     provider.assert_closed();
                 }
-                drop(query);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -686,10 +678,6 @@ fn value_mapped_grouped_clocks_results() {
                         (count * 8) as u64
                     );
                     assert_eq!(report.observations.output_samples, count as u64);
-                    assert_eq!(
-                        report.observations.memory[MemoryKind::Workspace as usize].current,
-                        0
-                    );
                     assert!(
                         provider.series.iter().all(|series| series
                             .source
@@ -706,8 +694,6 @@ fn value_mapped_grouped_clocks_results() {
                         );
                     }
                     provider.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -922,10 +908,6 @@ fn grouped_arithmetic_clocks_results() {
                         (count * 8) as u64
                     );
                     assert_eq!(report.observations.output_samples, count as u64);
-                    assert_eq!(
-                        report.observations.memory[MemoryKind::Workspace as usize].current,
-                        0
-                    );
                     assert!(
                         provider.series.iter().all(|series| series
                             .source
@@ -943,8 +925,6 @@ fn grouped_arithmetic_clocks_results() {
                         );
                     }
                     provider.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -1011,8 +991,6 @@ fn grouped_arithmetic_clocks_nonfinite_samples_remain_present() {
                 );
                 assert_eq!(report.observations.output_samples, 4);
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -1132,10 +1110,6 @@ fn grouped_comparison_clocks_results() {
                             report.observations.output_samples,
                             result.series.len() as u64
                         );
-                        assert_eq!(
-                            report.observations.memory[MemoryKind::Workspace as usize].current,
-                            0
-                        );
                         assert!(
                             provider.series.iter().all(|series| series
                                 .source
@@ -1153,8 +1127,6 @@ fn grouped_comparison_clocks_results() {
                             );
                         }
                         provider.assert_closed();
-                        drop((report, query));
-                        engine.accounting.snapshot().assert_memory_released();
                     }
                 }
             }
@@ -1285,10 +1257,6 @@ fn grouped_histogram_discovery_preserves_changing_results_and_paged_reads_case(
                             .total_queryable_samples,
                         16
                     );
-                    assert_eq!(
-                        report.observations.memory[MemoryKind::Workspace as usize].current,
-                        0
-                    );
                     assert!(
                         provider.series.iter().all(|row| row
                             .source
@@ -1299,7 +1267,6 @@ fn grouped_histogram_discovery_preserves_changing_results_and_paged_reads_case(
                     );
                     provider.assert_closed();
                     drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -1359,12 +1326,10 @@ fn grouped_histogram_discovery_preserves_every_required_delivery_read_failure_ca
                             .load(Ordering::Relaxed),
                         acquisition
                     );
-                    report.assert_retained_callback_error_memory();
                     provider.assert_closed();
                 }
             }
             drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -1410,7 +1375,6 @@ fn grouped_histogram_discovery_keeps_cold_completion_fresh_reads_and_clearing_ca
         }
         drop((answer, compiled));
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -1525,10 +1489,6 @@ fn grouped_ratio_clocks_preserve_results_statistics_and_paged_reads_case(
                                 .total_queryable_samples,
                             (8 * count) as u64
                         );
-                        assert_eq!(
-                            report.observations.memory[MemoryKind::Workspace as usize].current,
-                            0
-                        );
                         assert!(
                             provider.series.iter().all(|row| {
                                 row.source.counters.peak.load(Ordering::Relaxed) == 1
@@ -1539,7 +1499,6 @@ fn grouped_ratio_clocks_preserve_results_statistics_and_paged_reads_case(
                         }
                         provider.assert_closed();
                         drop((report, query));
-                        engine.accounting.snapshot().assert_memory_released();
                     }
                 }
             }
@@ -1641,12 +1600,10 @@ fn grouped_ratio_clocks_preserve_every_required_delivery_read_failure_case_with_
                         acquisition
                     );
                     assert!(report.annotations.is_empty());
-                    report.assert_retained_callback_error_memory();
                     provider.assert_closed();
                 }
             }
             drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -1778,10 +1735,6 @@ fn grouped_subquery_clocks_preserve_results_statistics_and_paged_reads_case(
                                 .total_queryable_samples,
                             (8 * count) as u64
                         );
-                        assert_eq!(
-                            report.observations.memory[MemoryKind::Workspace as usize].current,
-                            0
-                        );
                         assert!(
                             provider.series.iter().all(|row| {
                                 row.source.counters.peak.load(Ordering::Relaxed) == 1
@@ -1792,7 +1745,6 @@ fn grouped_subquery_clocks_preserve_results_statistics_and_paged_reads_case(
                         }
                         provider.assert_closed();
                         drop((report, query));
-                        engine.accounting.snapshot().assert_memory_released();
                     }
                 }
             }
@@ -1855,12 +1807,9 @@ fn dry_progress_preserves_first_final_and_later_child_failures() {
                         report.result
                     );
                     assert!(sink.begun && sink.aborted && !sink.committed);
-                    report.assert_retained_callback_error_memory();
                     provider.assert_closed();
                 }
             }
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -1955,12 +1904,10 @@ fn grouped_subquery_clocks_preserve_every_required_delivery_read_failure_case_wi
                         acquisition
                     );
                     assert!(report.annotations.is_empty());
-                    report.assert_retained_callback_error_memory();
                     provider.assert_closed();
                 }
             }
             drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -2042,7 +1989,6 @@ fn grouped_ratio_clocks_keep_group_and_pair_completion_separate_case_with_delaye
             }
             drop(compiled);
             provider.assert_closed();
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -2146,8 +2092,6 @@ fn projected_grouped_clocks_validation_errors() {
         }
         assert!(sink.begun && sink.aborted && !sink.committed);
         provider.assert_closed();
-        drop((report, compiled));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -2342,7 +2286,6 @@ fn grouped_clocks_completion_case_with_options(
             }
             provider.assert_closed();
             drop(compiled);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }

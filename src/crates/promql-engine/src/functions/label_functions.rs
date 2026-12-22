@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Whole-series label operations derive from pinned promql/functions.go:2483-2571.
 use crate::{
-    base::accounting::{
-        AccountedBox, AccountedVec, AllocationContext, MemoryKind, QueryAccounting,
-    },
+    base::accounting::QueryAccounting,
     frontend::{
         ast::{Expr, NodeId, ParsedExpression},
         regex::GoRegex,
@@ -29,7 +27,7 @@ pub(crate) enum LabelOperation<'a> {
     Join {
         destination: &'a [u8],
         separator: &'a [u8],
-        sources: AccountedVec<&'a [u8]>,
+        sources: Vec<&'a [u8]>,
     },
 }
 
@@ -39,7 +37,7 @@ fn runtime_error(
     account: &QueryAccounting,
     control: &Control,
 ) -> Result<EvaluationError, EvaluationError> {
-    let mut message = AccountedVec::new(account, MemoryKind::Workspace);
+    let mut message = Vec::new();
     append_bytes_checked(&mut message, prefix, account, control)?;
     append_bytes_checked(&mut message, value, account, control)?;
     Ok(EvaluationError::Runtime(message))
@@ -92,7 +90,7 @@ impl<'a> LabelOperation<'a> {
         prepared: &Prepared,
         account: &QueryAccounting,
         control: &Control,
-    ) -> Result<AccountedBox<Self>, EvaluationError> {
+    ) -> Result<Box<Self>, EvaluationError> {
         let Expr::Call {
             function: Some(function),
             arguments,
@@ -119,7 +117,6 @@ impl<'a> LabelOperation<'a> {
                 Err(string_literal_error(control, account)?)
             }
         };
-        let context = AllocationContext::new(account, MemoryKind::Workspace);
         let operation = if function.name == "label_replace" {
             let destination = string(1)?;
             let replacement = string(2)?;
@@ -127,8 +124,7 @@ impl<'a> LabelOperation<'a> {
             let pattern = string(4)?;
             control.check()?;
             account.work(pattern.len() as u64);
-            let compiled =
-                GoRegex::compile_label_replace_checked(pattern, Some(&context), control)?;
+            let compiled = GoRegex::compile_label_replace_checked(pattern, Some(account), control)?;
             control.check()?;
             let regex = match compiled {
                 Ok(regex) => regex,
@@ -158,7 +154,7 @@ impl<'a> LabelOperation<'a> {
         } else {
             let destination = string(1)?;
             let separator = string(2)?;
-            let mut sources = AccountedVec::new(account, MemoryKind::Workspace);
+            let mut sources = Vec::new();
             for index in 3..arguments.len() {
                 control.check()?;
                 account.work(1);
@@ -187,7 +183,7 @@ impl<'a> LabelOperation<'a> {
                 sources,
             }
         };
-        Ok(AccountedBox::new(operation, &context))
+        Ok(Box::new(operation))
     }
 
     /// Returns whether the operation rewrote the metric name.
@@ -199,7 +195,6 @@ impl<'a> LabelOperation<'a> {
     ) -> Result<bool, EvaluationError> {
         control.check()?;
         account.work(1);
-        let context = AllocationContext::new(account, MemoryKind::Workspace);
         let (destination, value) = match self {
             Self::Replace {
                 destination,
@@ -212,7 +207,7 @@ impl<'a> LabelOperation<'a> {
                 // also when an empty name was written by `histogram_quantiles`.
                 let original = if source.is_empty() { &[][..] } else { original };
                 account.work(original.len() as u64);
-                let captures = regex.captures_checked(original, Some(&context), control)?;
+                let captures = regex.captures_checked(original, Some(account), control)?;
                 control.check()?;
                 let Some(captures) = captures else {
                     return Ok(false);
@@ -222,7 +217,7 @@ impl<'a> LabelOperation<'a> {
                     replacement,
                     original,
                     &captures,
-                    Some(&context),
+                    Some(account),
                     control,
                     |length| crate::model::label_encoding::field_length(length, control, account),
                 )?;
@@ -244,7 +239,7 @@ impl<'a> LabelOperation<'a> {
                         length.saturating_add(labels.get_checked(source, account, control)?.len());
                 }
                 crate::model::label_encoding::field_length(length, control, account)?;
-                let mut value = AccountedVec::with_capacity_in(length, Some(&context));
+                let mut value = Vec::with_capacity(length);
                 for (index, source) in sources.iter().enumerate() {
                     control.check()?;
                     account.work(1);
@@ -260,7 +255,7 @@ impl<'a> LabelOperation<'a> {
         if !value.is_empty() {
             crate::model::label_encoding::field_length(destination.len(), control, account)?;
         }
-        labels.set(destination, &value, account, MemoryKind::Workspace, control)?;
+        labels.set(destination, &value, account, control)?;
         crate::model::label_encoding::finalized(labels, control, account)?;
         Ok(self.targets_metric_name())
     }
@@ -328,7 +323,6 @@ mod tests {
                             drop(failure);
                             drop(query);
                             provider.assert_closed();
-                            engine.accounting.snapshot().assert_memory_released();
                         }
                     }
                 }

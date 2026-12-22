@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Derived from pinned Prometheus promql/parser/ast.go; see NOTICE.
 use super::{Span, functions::Function, token as token_types};
-use crate::{
-    Strong,
-    base::accounting::{AccountedVec, AllocationContext, QueryAccounting},
-};
+use crate::base::accounting::QueryAccounting;
+use std::sync::Arc;
 use token_types::TokenKind;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,9 +52,9 @@ pub enum MatchType {
 #[derive(Clone, Debug)]
 pub struct Matcher {
     pub kind: MatchType,
-    pub name: AccountedVec<u8>,
-    pub value: AccountedVec<u8>,
-    pub compiled: Option<Strong<dyn CompiledMatcher>>,
+    pub name: Vec<u8>,
+    pub value: Vec<u8>,
+    pub compiled: Option<Arc<dyn CompiledMatcher>>,
 }
 
 pub trait CompiledMatcher: std::fmt::Debug + Send + Sync {
@@ -82,7 +80,6 @@ impl Matcher {
         control: Option<&crate::storage::Control>,
     ) -> Result<bool, crate::storage::Interrupted> {
         let work = super::work::Work {
-            context: None,
             account: accounting,
             control,
         };
@@ -107,12 +104,9 @@ impl Matcher {
     pub(crate) fn copy_for(
         &self,
         account: Option<&QueryAccounting>,
-        kind: crate::base::accounting::MemoryKind,
         control: &crate::storage::Control,
     ) -> Result<Self, crate::storage::Interrupted> {
-        let context = account.map(|account| AllocationContext::new(account, kind));
         let work = super::work::Work {
-            context: context.as_ref(),
             account,
             control: Some(control),
         };
@@ -138,9 +132,9 @@ pub enum Cardinality {
 #[derive(Clone, Debug, Default)]
 pub struct VectorMatching {
     pub cardinality: Cardinality,
-    pub labels: Option<AccountedVec<AccountedVec<u8>>>,
+    pub labels: Option<Vec<Vec<u8>>>,
     pub on: bool,
-    pub include: Option<AccountedVec<AccountedVec<u8>>>,
+    pub include: Option<Vec<Vec<u8>>>,
     pub fill_left: Option<f64>,
     pub fill_right: Option<f64>,
 }
@@ -155,9 +149,9 @@ pub struct SelectorModifiers {
 
 #[derive(Clone, Debug, Default)]
 pub struct VectorSelector {
-    pub name: AccountedVec<u8>,
+    pub name: Vec<u8>,
     pub modifiers: SelectorModifiers,
-    pub matchers: AccountedVec<Option<Matcher>>,
+    pub matchers: Vec<Option<Matcher>>,
     pub skip_histogram_buckets: bool,
     pub bypass_empty_matcher_check: bool,
     pub anchored: bool,
@@ -184,13 +178,13 @@ pub enum Expr {
         )]
         duration: bool,
     },
-    String(AccountedVec<u8>),
+    String(Vec<u8>),
     Selector(VectorSelector),
     Aggregate {
         operator: TokenKind,
         expression: Option<NodeId>,
         parameter: Option<NodeId>,
-        grouping: Option<AccountedVec<AccountedVec<u8>>>,
+        grouping: Option<Vec<Vec<u8>>>,
         without: bool,
     },
     Binary {
@@ -202,7 +196,7 @@ pub enum Expr {
     },
     Call {
         function: Option<&'static Function>,
-        arguments: AccountedVec<NodeId>,
+        arguments: Vec<NodeId>,
     },
     Matrix {
         selector: NodeId,
@@ -275,14 +269,12 @@ pub struct Node {
 
 #[derive(Debug, Default)]
 pub struct Arena {
-    pub nodes: AccountedVec<Node>,
+    pub nodes: Vec<Node>,
 }
 
 impl Arena {
-    pub(crate) fn new_in(context: Option<&AllocationContext>) -> Self {
-        Self {
-            nodes: AccountedVec::new_in(context),
-        }
+    pub(crate) fn new_in() -> Self {
+        Self { nodes: Vec::new() }
     }
     /// Evaluation uses the inner argument without mutating captured source nodes.
     pub(crate) fn unparenthesized(
@@ -367,12 +359,12 @@ impl Default for ParserOptions {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParseError {
     pub span: Span,
-    pub message: AccountedVec<u8>,
+    pub message: Vec<u8>,
 }
 
 #[derive(Debug)]
 pub struct ParsedExpression {
-    pub source: AccountedVec<u8>,
+    pub source: Vec<u8>,
     pub arena: Arena,
     pub root: NodeId,
 }
@@ -392,14 +384,11 @@ mod checked_matcher_tests {
     #[test]
     fn not_regex_interruption_is_not_negated_into_a_match() {
         let control = Control::default();
-        let allocation: Box<crate::base::shared::Allocation<dyn CompiledMatcher>> = Box::new(
-            crate::base::shared::Allocation::new(Legacy(control.cancellation.clone())),
-        );
-        let compiled = Strong::finish(allocation, None);
+        let compiled: Arc<dyn CompiledMatcher> = Arc::new(Legacy(control.cancellation.clone()));
         let matcher = Matcher {
             kind: MatchType::NotRegex,
-            name: b"x".to_vec().into(),
-            value: b"a".to_vec().into(),
+            name: b"x".to_vec(),
+            value: b"a".to_vec(),
             compiled: Some(compiled),
         };
         assert_eq!(

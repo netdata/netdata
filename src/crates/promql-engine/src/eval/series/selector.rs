@@ -2,7 +2,7 @@
 //! Instant selection on a prepared clock over one chronological series.
 use super::{CursorSource, Row, SeriesReader, SeriesSource, Vector, open_cursor};
 use crate::{
-    base::accounting::{MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     base::statistics::{self, ValueParts},
     eval::execution::ExecutionError,
     model::result::OwnedValue,
@@ -95,7 +95,7 @@ impl crate::eval::instant_select::Projector for FullValue {
         account: &QueryAccounting,
     ) -> Result<ValueParts, ExecutionError> {
         Ok(ValueParts::new(
-            OwnedValue::from_sample_checked(value, control, account, MemoryKind::Workspace)?,
+            OwnedValue::from_sample_checked(value, control, account)?,
             account,
         ))
     }
@@ -105,7 +105,7 @@ impl crate::eval::instant_select::Projector for FullValue {
         work: crate::histogram::work::HistogramWork<'_>,
     ) -> Result<ValueParts, ExecutionError> {
         Ok(ValueParts::new(
-            OwnedValue::from_sample_with(value, work.account(), MemoryKind::Workspace, work)?,
+            OwnedValue::from_sample_with(value, work)?,
             work.account(),
         ))
     }
@@ -160,7 +160,7 @@ pub(crate) fn scan_projected<S: SeriesSource>(
     mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
 ) -> Result<(), ExecutionError> {
     schedule.validate()?;
-    let _observation = control.observe(account);
+    control.begin_scope();
     let mut seed = None;
     let mut previous = None;
     let mut tick = schedule.start_ms;
@@ -184,7 +184,6 @@ pub(crate) fn scan_projected<S: SeriesSource>(
             &mut FullValue,
             previous.zip(seed.take()),
         );
-        reader.sync_resources();
         row.end();
         let state = state?;
         if let Some(point) = state.selected() {
@@ -302,8 +301,7 @@ impl<S: SeriesSource> ClockMember<S> {
         row: &mut Row,
     ) -> Result<Option<SampleRef<'static>>, ExecutionError> {
         let control = row.control;
-        let account = row.account;
-        let _observation = control.observe(account);
+        control.begin_scope();
         let window = crate::eval::instant_select::InstantWindow::for_selector(
             tick,
             self.lookback_ms,
@@ -323,10 +321,6 @@ impl<S: SeriesSource> ClockMember<S> {
         }))
     }
 
-    pub(crate) fn sync_resources(&mut self) {
-        self.reader.sync_resources();
-    }
-
     pub(crate) fn visit(
         &mut self,
         tick: i64,
@@ -335,7 +329,7 @@ impl<S: SeriesSource> ClockMember<S> {
     ) -> Result<(), ExecutionError> {
         let control = row.control;
         let account = row.account;
-        let _observation = control.observe(account);
+        control.begin_scope();
         let bounds = self.reader.bounds;
         if tick >= bounds.start_ms
             && !self.exhausted
@@ -391,7 +385,7 @@ mod tests {
         histogram::Span,
         model::value::{STALE_NAN_BITS, SampleValueRef},
         plan::rules::EvaluationError,
-        storage::{CursorNext, Interrupted, ProviderResources},
+        storage::{CursorNext, Interrupted},
         testing::test_storage::{GeneratedSeries, counter},
     };
     use std::{
@@ -436,8 +430,6 @@ mod tests {
             crate::histogram::COUNTER_RESET
         );
         assert_eq!(histogram.as_ref().count, 4.0);
-        drop(result);
-        account.snapshot().assert_memory_released();
     }
 
     fn schedule(start_ms: i64, end_ms: i64, step_ms: i64, lookback_ms: i64) -> SelectorSchedule {
@@ -516,7 +508,6 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(selected, Vec::from_iter(expected));
-                account.snapshot().assert_memory_released();
             }
             assert_eq!(series.counters.opened.load(Ordering::Relaxed), 3);
             assert_eq!(series.counters.closed.load(Ordering::Relaxed), 3);
@@ -532,11 +523,6 @@ mod tests {
     }
 
     impl SeriesSource for TierSource<'_> {
-        type Owner = crate::storage::TrackResources;
-        fn resources(&self) -> ProviderResources {
-            ProviderResources::default()
-        }
-
         fn next_point(
             &mut self,
             bounds: TimeBounds,
@@ -608,7 +594,6 @@ mod tests {
                 replay_at: 999,
             },
             bounds(999, 3500),
-            &account,
         )
         .unwrap();
         let mut selected = Vec::new();
@@ -633,7 +618,6 @@ mod tests {
         );
         // Each lookup's walk releases through its own tick; the first also releases the point it passes.
         assert_eq!(*releases.borrow(), [1000, 1500, 2000, 2500, 3000, 3500]);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -689,7 +673,6 @@ mod tests {
             );
             let observed = account.snapshot();
             assert_eq!(observed.samples_fetched, 5);
-            observed.assert_memory_released();
         }
     }
 
@@ -699,11 +682,6 @@ mod tests {
     }
 
     impl SeriesSource for ComputedSamples<'_> {
-        type Owner = crate::storage::TrackResources;
-        fn resources(&self) -> ProviderResources {
-            ProviderResources::default()
-        }
-
         fn next_point(
             &mut self,
             bounds: TimeBounds,
@@ -773,7 +751,6 @@ mod tests {
                 replay: 0,
             },
             bounds(1, 10),
-            &account,
         )
         .unwrap();
         let weight = statistics::weight(histograms[0].as_ref().value);
@@ -814,7 +791,6 @@ mod tests {
         let observed = account.snapshot();
         assert_eq!(observed.statistics.samples.peak_samples, weight);
         assert_eq!(observed.samples_fetched, 0);
-        observed.assert_memory_released();
     }
 
     #[test]
@@ -871,7 +847,6 @@ mod tests {
             }
             drop(result);
             assert_eq!(series.counters.closed.load(Ordering::Relaxed), 1);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -902,7 +877,6 @@ mod tests {
             assert_eq!(seen, COUNT);
             assert_eq!(account.snapshot().samples_fetched, COUNT as u64);
             assert_eq!(series.counters.closed.load(Ordering::Relaxed), 1);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -914,14 +888,11 @@ mod tests {
                 start_time_ms: 0,
                 value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
                     count: 100.0,
-                    positive_spans: Some(
-                        vec![Span {
-                            offset: 0,
-                            length: 100,
-                        }]
-                        .into(),
-                    ),
-                    positive_buckets: Some(vec![1.0; 100].into()),
+                    positive_spans: Some(vec![Span {
+                        offset: 0,
+                        length: 100,
+                    }]),
+                    positive_buckets: Some(vec![1.0; 100]),
                     ..Default::default()
                 }),
             }
@@ -993,15 +964,10 @@ mod tests {
             .unwrap();
             assert_eq!(seen, count);
             let observed = account.snapshot();
-            observed.assert_memory_released();
-            (
-                observed.statistics.samples.peak_samples,
-                observed.memory[MemoryKind::Workspace as usize].peak,
-            )
+            observed.statistics.samples.peak_samples
         });
-        let fixed_slot = std::mem::size_of::<crate::functions::range::float::Point>() as u64;
         // The retained ring slot and the selector's owned projection coexist at each tick.
-        assert_eq!(peaks, [(2, fixed_slot); 2]);
+        assert_eq!(peaks, [2; 2]);
     }
 
     #[test]
@@ -1050,7 +1016,6 @@ mod tests {
                 result.unwrap();
             }
             assert_eq!(seen, Vec::from_iter(expected));
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -1095,6 +1060,5 @@ mod tests {
         assert_eq!(seen, [1000]);
         // The row of the next lookup checks the control when it begins, before the producer runs again.
         assert_eq!(produced.get(), 1);
-        account.snapshot().assert_memory_released();
     }
 }

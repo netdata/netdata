@@ -3,10 +3,8 @@
 use super::*;
 
 #[test]
-fn failed_selection_positions_account_work_without_replacing_provider_error() {
-    use crate::storage::{
-        ProviderDiagnosticRef, ProviderResources, SelectionRequest, SeriesSelection,
-    };
+fn failed_selection_positions_count_work_without_replacing_provider_error() {
+    use crate::storage::{ProviderDiagnosticRef, SelectionRequest, SeriesSelection};
     #[derive(Clone, Copy)]
     struct FailedSelection {
         position: usize,
@@ -19,22 +17,15 @@ fn failed_selection_positions_account_work_without_replacing_provider_error() {
     }
     impl QueryProvider for FailedSelection {
         type Selection<'a> = Self;
-        fn resources(&self) -> ProviderResources {
-            ProviderResources::default()
-        }
         fn select(&self, _: SelectionRequest<'_>, _: &Control) -> Result<Self, StorageError> {
             Ok(*self)
         }
     }
     impl SeriesSelection for FailedSelection {
-        type Owner = crate::storage::TrackResources;
         type Series = crate::testing::test_storage::FixtureHandle<'static>;
-        fn resources(&self) -> ProviderResources {
-            ProviderResources::default()
-        }
         fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError> {
             control.cancellation.cancel();
-            Err(StorageError::Provider(b"selection failure".to_vec().into()))
+            Err(StorageError::Provider(b"selection failure".to_vec()))
         }
         fn diagnostic_count(&self) -> usize {
             1
@@ -88,15 +79,11 @@ fn failed_selection_positions_account_work_without_replacing_provider_error() {
         assert_eq!(note.message, format!(" (1:{})", position + 1).as_bytes());
         assert_eq!(note.span.unwrap().start, position);
         work.push(report.observations.work);
-        drop(report);
-        account.snapshot().assert_memory_released();
     }
     assert!(
         work[1] - work[0] >= 32_768,
         "visited prefix bytes must be charged after a completed error: {work:?}"
     );
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -134,14 +121,10 @@ fn parenthesis_projection_reports_work_and_observes_cancellation() {
     });
     assert_eq!(result, Err(Interrupted::Cancelled));
     assert!(account.snapshot().work - before < 10_000);
-    drop(query);
-    account.snapshot().assert_memory_released();
-    drop(account);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
-fn cancellation_in_label_callbacks_stops_each_metadata_walk_and_releases_owners() {
+fn cancellation_in_label_callbacks_stops_each_metadata_walk() {
     use crate::{storage::Interrupted, testing::test_storage::observe_label_reads};
     const LABELS: usize = 4096;
     for source in [
@@ -173,7 +156,6 @@ fn cancellation_in_label_callbacks_stops_each_metadata_walk_and_releases_owners(
         assert!(reads >= LABELS);
         provider.assert_closed();
         drop((query, sink));
-        engine.accounting.snapshot().assert_memory_released();
         for cancel_at in (2..reads).step_by(provider.series[0].labels.len()) {
             let control = Control::default();
             let query = engine.compile(source, options(true), &control).unwrap();
@@ -197,7 +179,6 @@ fn cancellation_in_label_callbacks_stops_each_metadata_walk_and_releases_owners(
             assert!(sink.begun && sink.aborted && !sink.committed);
             provider.assert_closed();
             drop((error, query, sink));
-            engine.accounting.snapshot().assert_memory_released();
             assert_eq!(
                 observed,
                 cancel_at,
@@ -209,7 +190,7 @@ fn cancellation_in_label_callbacks_stops_each_metadata_walk_and_releases_owners(
 }
 
 #[test]
-fn selection_input_cancellation_and_partial_output_release_all_owners() {
+fn selection_input_cancellation_and_partial_output_close_the_provider() {
     use crate::testing::test_storage::counter as sample;
     fn native_sample(index: usize) -> crate::testing::samples::Sample {
         let mut point = sample(index);
@@ -219,7 +200,7 @@ fn selection_input_cancellation_and_partial_output_release_all_owners() {
                 count: 3.0,
                 sum: 5.0,
                 zero_count: 7.0,
-                positive_buckets: Some(vec![1.0, 2.0].into()),
+                positive_buckets: Some(vec![1.0, 2.0]),
                 custom_values: Some(vec![1.0].into()),
                 ..crate::histogram::FloatHistogram::default()
             },
@@ -279,8 +260,6 @@ fn selection_input_cancellation_and_partial_output_release_all_owners() {
             }
             assert!(sink.begun && sink.aborted && !sink.committed);
             provider.assert_closed();
-            drop((error, query, sink));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -451,10 +430,8 @@ fn reported_figures(
         .collect();
     let observed = &report.observations;
     let figures = format!(
-        "{:?} {:?} {:?} {} {} {} {} {}",
+        "{:?} {} {} {} {} {}",
         observed.statistics.samples,
-        observed.memory,
-        observed.cancellation_references,
         observed.provider_calls,
         observed.samples_fetched,
         observed.work,
@@ -502,7 +479,6 @@ fn deadline_clock_budget_keeps_figures_and_bounds_reads_per_check() {
             drop(report);
             drop(query);
             provider.assert_closed();
-            engine.accounting.snapshot().assert_memory_released();
         }
         assert_eq!(figures[0], figures[1], "{expression}");
     }
@@ -530,7 +506,6 @@ fn deadline_expiring_in_an_aggregation_is_noticed_within_the_clock_budget() {
         drop(report);
         drop(query);
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
         (counts, latency, deadline)
     };
     let (complete, _, failed) = run(None);
@@ -595,5 +570,4 @@ fn deadline_expired_before_a_query_or_between_compile_and_execute_is_noticed_at_
     drop(report);
     drop(query);
     provider.assert_closed();
-    engine.accounting.snapshot().assert_memory_released();
 }

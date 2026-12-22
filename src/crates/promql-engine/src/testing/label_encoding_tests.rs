@@ -61,7 +61,7 @@ fn provider_field_boundaries_are_byte_lengths_and_not_labelset_lengths() {
 }
 
 #[test]
-fn oversized_provider_metadata_releases_owners_before_any_raw_cursor() {
+fn oversized_provider_metadata_fails_before_any_raw_cursor() {
     let engine = Engine::default();
     let control = Control::default();
     let query = engine
@@ -92,8 +92,6 @@ fn oversized_provider_metadata_releases_owners_before_any_raw_cursor() {
         );
         provider.assert_closed();
     }
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -126,7 +124,6 @@ fn label_operations_check_only_the_materialized_fields() {
         }
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -155,7 +152,6 @@ fn absence_materializes_after_provisional_set_and_delete() {
         }
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -196,7 +192,6 @@ fn generated_names_are_validated_before_count_grouping() {
             provider.assert_closed();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -252,5 +247,4 @@ fn replacements_validate_generated_fields_but_allow_unmatched_strings_and_deleti
             provider.assert_closed();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }

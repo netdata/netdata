@@ -41,7 +41,7 @@ static uint32_t output_failure(PROMQL_OUTPUT *output, PROMQL_READ_FRAME *frame, 
 }
 
 static void lane_release(POINT_LANE *lane) {
-    promql_free(lane->points);
+    free(lane->points);
     *lane = (POINT_LANE){0};
 }
 
@@ -58,8 +58,8 @@ static void provisional_release(PROMQL_OUTPUT *output) {
     promql_body_release(output->scalar); output->scalar = NULL;
     promql_notes_destroy(&output->notes);
     for(size_t i = 0; i < output->count; i++) series_release(&output->series[i]);
-    promql_free(output->series); output->series = NULL; output->count = 0;
-    promql_free(output->slots); output->slots = NULL;
+    free(output->series); output->series = NULL; output->count = 0;
+    free(output->slots); output->slots = NULL;
     if(output->child_report) { netdata_promql_report_release(output->child_report); output->child_report = NULL; }
 }
 
@@ -67,13 +67,12 @@ void promql_output_destroy(PROMQL_OUTPUT *output) {
     if(!output) return;
     provisional_release(output);
     promql_body_release(output->body);
-    promql_free(output);
+    free(output);
 }
 
-PROMQL_OUTPUT *promql_output_create(const netdata_promql_accounting_context_t *account,
-                                    uint64_t limit, bool stats, bool gzip, int *error) {
+PROMQL_OUTPUT *promql_output_create(uint64_t limit, bool stats, bool gzip, int *error) {
     *error = 0;
-    PROMQL_OUTPUT *output = promql_try_malloc(account, NETDATA_PROMQL_MEMORY_RESULT, sizeof(*output));
+    PROMQL_OUTPUT *output = calloc(1, sizeof(*output));
     if(!output) { *error = ENOMEM; return NULL; }
     output->limit = limit; output->stats = stats; output->gzip = gzip;
     output->gzip_level = web_gzip_level;
@@ -102,23 +101,9 @@ static bool resource_number(PROMQL_BODY *body, const char *name, uint64_t value,
     return promql_json_text(body, name, frame, error) && promql_json_unsigned(body, value, frame, error);
 }
 
-static bool resource_memory(PROMQL_BODY *body, const netdata_promql_memory_observation_t *value,
-                            PROMQL_READ_FRAME *frame, int *error) {
-    return resource_number(body, "{\"current\":", value->current, frame, error) &&
-        resource_number(body, ",\"peak\":", value->peak, frame, error) &&
-        resource_number(body, ",\"acquired\":", value->acquired, frame, error) &&
-        resource_number(body, ",\"released\":", value->released, frame, error) &&
-        resource_number(body, ",\"overflowed\":", value->overflowed, frame, error) &&
-        promql_json_text(body, "}", frame, error);
-}
-
 bool promql_output_resources(PROMQL_BODY *body, const netdata_promql_query_observations_t *o,
                              PROMQL_OUTPUT_STORAGE storage, const char *snapshot,
                              PROMQL_READ_FRAME *frame, int *error) {
-    static const char *const names[NETDATA_PROMQL_MEMORY_KINDS] = {
-        "compiled", "workspace", "result", "providerHeld", "borrowedView", "regexEstimate",
-        "sharedCacheReference", "accounting"
-    };
     if(!promql_json_text(body, ",\"netdata\":{\"snapshot\":", frame, error) ||
        !promql_json_string(body, promql_bytes(snapshot), PROMQL_JSON_ENVELOPE, frame, error) ||
        !resource_number(body, ",\"samplesRead\":", o->statistics.samples.samples_read, frame, error) ||
@@ -126,14 +111,7 @@ bool promql_output_resources(PROMQL_BODY *body, const netdata_promql_query_obser
        !resource_number(body, ",\"samplesFetched\":", o->samples_fetched, frame, error) ||
        !resource_number(body, ",\"work\":", o->work, frame, error) ||
        !resource_number(body, ",\"outputSamples\":", o->output_samples, frame, error) ||
-       !resource_number(body, ",\"counterOverflowed\":", o->counter_overflowed, frame, error) ||
-       !promql_json_text(body, ",\"memoryBytes\":{", frame, error)) return false;
-    for(size_t i = 0; i < NETDATA_PROMQL_MEMORY_KINDS; i++) {
-        if((i && !promql_json_text(body, ",", frame, error)) ||
-           !promql_json_string(body, promql_bytes(names[i]), PROMQL_JSON_ENVELOPE, frame, error) ||
-           !promql_json_text(body, ":", frame, error) || !resource_memory(body, &o->memory[i], frame, error)) return false;
-    }
-    if(!promql_json_text(body, "}", frame, error)) return false;
+       !resource_number(body, ",\"counterOverflowed\":", o->counter_overflowed, frame, error)) return false;
     if(storage.tiers) {
         if(!promql_json_text(body, ",\"storage\":{\"tiers\":[", frame, error)) return false;
         for(size_t i = 0; i < storage.tiers; i++) {
@@ -178,25 +156,24 @@ static bool series_capacity(PROMQL_OUTPUT *output, PROMQL_READ_FRAME *frame) {
     if(output->count == output->capacity) {
         size_t capacity = output->capacity ? output->capacity * 2 : 16;
         if(capacity < output->capacity || capacity > SIZE_MAX / sizeof(*output->series)) goto overflow;
-        void *series = output->series ? promql_resize(frame->account, output->series, capacity * sizeof(*output->series)) :
-            promql_try_malloc(frame->account, NETDATA_PROMQL_MEMORY_RESULT, capacity * sizeof(*output->series));
+        void *series = realloc(output->series, capacity * sizeof(*output->series));
         if(!series) { output->failure = ENOMEM; return false; }
         output->series = series; output->capacity = capacity;
     }
     if(output->count >= output->slot_count / 2) {
         size_t count = output->slot_count ? output->slot_count * 2 : 32;
         if(count < output->slot_count || count > SIZE_MAX / sizeof(*output->slots)) goto overflow;
-        size_t *slots = promql_try_malloc(frame->account, NETDATA_PROMQL_MEMORY_RESULT, count * sizeof(*slots));
+        size_t *slots = calloc(count, sizeof(*slots));
         if(!slots) { output->failure = ENOMEM; return false; }
         for(size_t i = 0; i < output->count; i++) {
             if(i % 1024 == 0 && !promql_read_poll(frame)) {
-                promql_free(slots); output->failure = ECANCELED; return false;
+                free(slots); output->failure = ECANCELED; return false;
             }
             size_t slot = id_hash(output->series[i].id) & (count - 1);
             while(slots[slot]) slot = (slot + 1) & (count - 1);
             slots[slot] = i + 1;
         }
-        promql_free(output->slots); output->slots = slots; output->slot_count = count;
+        free(output->slots); output->slots = slots; output->slot_count = count;
     }
     return true;
 overflow:
@@ -217,7 +194,7 @@ static OUTPUT_SERIES *find_series(PROMQL_OUTPUT *output, uint64_t id) {
 
 static bool series_labels(PROMQL_OUTPUT *output, OUTPUT_SERIES *series,
                           netdata_promql_labels_t labels, PROMQL_READ_FRAME *frame) {
-    PROMQL_BODY *body = promql_body_create(frame->account, NETDATA_PROMQL_MEMORY_RESULT, &output->failure);
+    PROMQL_BODY *body = promql_body_create(&output->failure);
     if(!body) return false;
     bool valid = promql_key_write(body, (PROMQL_KEY_VIEW){.labels = labels}, frame, &output->failure);
     uint64_t key_length = promql_body_length(body);
@@ -291,12 +268,11 @@ invalid:
     return false;
 }
 
-static bool lane_reserve(POINT_LANE *lane, size_t width, PROMQL_READ_FRAME *frame, int *error) {
+static bool lane_reserve(POINT_LANE *lane, size_t width, int *error) {
     if(lane->count < lane->capacity) return true;
     size_t capacity = lane->capacity ? lane->capacity * 2 : 4;
     if(capacity < lane->capacity || capacity > SIZE_MAX / width) { *error = EOVERFLOW; return false; }
-    void *points = lane->points ? promql_resize(frame->account, lane->points, capacity * width) :
-        promql_try_malloc(frame->account, NETDATA_PROMQL_MEMORY_RESULT, capacity * width);
+    void *points = realloc(lane->points, capacity * width);
     if(!points) { *error = ENOMEM; return false; }
     lane->points = points;
     lane->capacity = capacity;
@@ -336,10 +312,10 @@ static uint32_t point_append(PROMQL_OUTPUT *output, OUTPUT_SERIES *series, const
     }
     if(!promql_read_poll(frame)) { output->failure = ECANCELED; return output_failure(output, frame, error); }
     POINT_LANE *lane = histogram ? &series->histograms : &series->floats;
-    if(!lane_reserve(lane, histogram ? sizeof(HISTOGRAM_POINT) : sizeof(FLOAT_POINT), frame, &output->failure))
+    if(!lane_reserve(lane, histogram ? sizeof(HISTOGRAM_POINT) : sizeof(FLOAT_POINT), &output->failure))
         return output_failure(output, frame, error);
     if(histogram) {
-        PROMQL_BODY *body = promql_body_create(frame->account, NETDATA_PROMQL_MEMORY_RESULT, &output->failure);
+        PROMQL_BODY *body = promql_body_create(&output->failure);
         if(!body) return output_failure(output, frame, error);
         uint32_t status = histogram_write(output, body, point, frame, error);
         if(status != NETDATA_PROMQL_OK) { promql_body_release(body); return status; }
@@ -354,7 +330,7 @@ static uint32_t begin(void *context, const netdata_promql_output_header_t *heade
     PROMQL_OUTPUT *output = context;
     PROMQL_READ_FRAME frame; promql_read_operation(&frame, control);
     output->header = *header;
-    output->body = promql_body_create(frame.account, NETDATA_PROMQL_MEMORY_RESULT, &output->failure);
+    output->body = promql_body_create(&output->failure);
     if(!output->body) return output_failure(output, &frame, error);
     return NETDATA_PROMQL_OK;
 }
@@ -377,7 +353,7 @@ static uint32_t chunk(void *context, const netdata_promql_chunk_t *chunk,
             return NETDATA_PROMQL_OK;
         case NETDATA_PROMQL_CHUNK_SCALAR:
             if(output->scalar) goto invalid_scalar;
-            output->scalar = promql_body_create(frame.account, NETDATA_PROMQL_MEMORY_RESULT, &output->failure);
+            output->scalar = promql_body_create(&output->failure);
             if(!output->scalar || !promql_json_text(output->scalar, "[", &frame, &output->failure) ||
                !promql_json_time(output->scalar, chunk->payload.scalar.time_ms, true, &frame, &output->failure) ||
                !promql_json_text(output->scalar, ",", &frame, &output->failure) ||
@@ -386,7 +362,7 @@ static uint32_t chunk(void *context, const netdata_promql_chunk_t *chunk,
             return NETDATA_PROMQL_OK;
         case NETDATA_PROMQL_CHUNK_STRING:
             if(output->scalar) goto invalid_scalar;
-            output->scalar = promql_body_create(frame.account, NETDATA_PROMQL_MEMORY_RESULT, &output->failure);
+            output->scalar = promql_body_create(&output->failure);
             if(!output->scalar || !promql_json_text(output->scalar, "[", &frame, &output->failure) ||
                !promql_json_time(output->scalar, chunk->payload.string.time_ms, true, &frame, &output->failure) ||
                !promql_json_text(output->scalar, ",", &frame, &output->failure) ||
@@ -448,11 +424,11 @@ static uint32_t merge_lane(PROMQL_OUTPUT *output, POINT_LANE *target, POINT_LANE
         return output_failure(output, frame, error);
     }
     size_t count = target->count + source->count;
-    uint8_t *merged = promql_try_malloc(frame->account, NETDATA_PROMQL_MEMORY_RESULT, count * width);
+    uint8_t *merged = malloc(count * width);
     if(!merged) { output->failure = ENOMEM; return output_failure(output, frame, error); }
     a = b = 0;
     for(size_t i = 0; i < count; i++) {
-        if(!promql_read_poll(frame)) { promql_free(merged); goto cancelled; }
+        if(!promql_read_poll(frame)) { free(merged); goto cancelled; }
         if(b == source->count || (a < target->count && lane_time(left, a, width) < lane_time(right, b, width)))
             memcpy(merged + i * width, left + a++ * width, width);
         else memcpy(merged + i * width, right + b++ * width, width);
@@ -588,7 +564,7 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
     netdata_promql_duration_t sort_time = {0};
     if(type == NETDATA_PROMQL_TYPE_MATRIX && series_count) {
         if(series_count > SIZE_MAX / sizeof(*order)) { output->failure = EOVERFLOW; return output_failure(output, &frame, error); }
-        order = promql_try_malloc(frame.account, NETDATA_PROMQL_MEMORY_WORKSPACE, series_count * sizeof(*order));
+        order = malloc(series_count * sizeof(*order));
         if(!order) { output->failure = ENOMEM; return output_failure(output, &frame, error); }
         for(size_t i = 0; i < series_count; i++) order[i] = i;
         usec_t sort_started = now_monotonic_high_precision_usec();
@@ -599,7 +575,7 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
         if(status != NETDATA_PROMQL_OK) {
             netdata_promql_error_t child;
             if(output->child_report && netdata_promql_report_error(output->child_report, 0, &child) == NETDATA_PROMQL_OK) *error = child.message;
-            promql_free(order); return status;
+            free(order); return status;
         }
         netdata_promql_report_release(output->child_report); output->child_report = NULL;
     }
@@ -626,7 +602,7 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
         if(valid && count < series_count)
             valid = annotation_append(output, 1, promql_bytes("results truncated due to limit"), &frame);
     }
-    promql_free(order);
+    free(order);
     valid = valid && promql_notes_stats(&output->notes, output->stats_parameter, &frame, &output->failure) &&
         write_stats(output, observations, sort_time, &frame) &&
         promql_json_text(output->body, "}", &frame, &output->failure) && promql_notes_write(&output->notes, output->body, &frame, &output->failure) &&
@@ -643,7 +619,7 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
     return NETDATA_PROMQL_OK;
 }
 
-static void abort_output(void *context, const netdata_promql_accounting_context_t *account __maybe_unused) {
+static void abort_output(void *context) {
     PROMQL_OUTPUT *output = context;
     provisional_release(output);
     promql_body_release(output->body); output->body = NULL;

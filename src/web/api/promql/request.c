@@ -77,15 +77,12 @@ static bool parse_fields(PROMQL_FORM *form, netdata_promql_bytes_t input, PROMQL
             if(form->count == form->capacity) {
                 size_t capacity = form->capacity ? form->capacity * 2 : 16;
                 if(capacity < form->capacity || capacity > SIZE_MAX / sizeof(*form->fields)) { *error = EOVERFLOW; return false; }
-                void *fields = form->fields ? promql_resize(frame->account, form->fields, capacity * sizeof(*form->fields)) :
-                    promql_malloc(frame->account, NETDATA_PROMQL_MEMORY_WORKSPACE, capacity * sizeof(*form->fields));
-                if(!fields) { *error = ENOMEM; return false; }
-                form->fields = fields; form->capacity = capacity;
+                form->fields = reallocz(form->fields, capacity * sizeof(*form->fields));
+                form->capacity = capacity;
             }
-            uint8_t *decoded = promql_malloc(frame->account, NETDATA_PROMQL_MEMORY_WORKSPACE, value_length + 1);
-            if(!decoded) { *error = ENOMEM; return false; }
+            uint8_t *decoded = callocz(1, value_length + 1);
             if(!decode_field(value, decoded, &value_length, form_error, frame)) {
-                promql_free(decoded); *error = ECANCELED; return false;
+                freez(decoded); *error = ECANCELED; return false;
             }
             form->fields[form->count++] = (PROMQL_FORM_FIELD){parameter, {decoded, value_length}};
         }
@@ -222,8 +219,7 @@ static bool mime_form(const char *content_type, PROMQL_FORM_ERROR *form_error, P
                 failure = "mime: invalid media parameter"; break;
             }
             consumed = i + 1;
-            decoded = promql_malloc(frame->account, NETDATA_PROMQL_MEMORY_WORKSPACE, length + 1);
-            if(!decoded) { *error = ENOMEM; break; }
+            decoded = callocz(1, length + 1);
             size_t copied = 0;
             for(size_t j = 1; j + 1 < consumed; j++) {
                 if(!(j % PROMQL_BODY_WINDOW) && !promql_read_poll(frame)) { *error = ECANCELED; break; }
@@ -231,7 +227,7 @@ static bool mime_form(const char *content_type, PROMQL_FORM_ERROR *form_error, P
                 if(byte == '\\' && j + 2 < consumed && tspecial(value.data[j + 1])) byte = value.data[++j];
                 decoded[copied++] = byte;
             }
-            if(*error) { promql_free(decoded); break; }
+            if(*error) { freez(decoded); break; }
         }
         else if(!length) { failure = "mime: invalid media parameter"; break; }
         netdata_promql_bytes_t parameter_value = {decoded ? decoded : value.data, length};
@@ -243,9 +239,8 @@ static bool mime_form(const char *content_type, PROMQL_FORM_ERROR *form_error, P
                 failure = "mime: duplicate parameter name"; form = false; break;
             }
         }
-        MIME_PARAMETER *parameter = failure || *error ? NULL :
-            promql_malloc(frame->account, NETDATA_PROMQL_MEMORY_WORKSPACE, sizeof(*parameter));
-        if(!parameter) { promql_free(decoded); if(!failure && !*error) *error = ENOMEM; break; }
+        if(failure || *error) { freez(decoded); break; }
+        MIME_PARAMETER *parameter = callocz(1, sizeof(*parameter));
         // Quoted values own their decoded buffer; token values borrow the native header.
         parameter->name = name; parameter->value = parameter_value; parameter->owned_value = decoded;
         parameter->next = parameters;
@@ -254,8 +249,8 @@ static bool mime_form(const char *content_type, PROMQL_FORM_ERROR *form_error, P
     }
     while(parameters) {
         MIME_PARAMETER *next = parameters->next;
-        promql_free(parameters->owned_value);
-        promql_free(parameters); parameters = next;
+        freez(parameters->owned_value);
+        freez(parameters); parameters = next;
     }
     if(failure) form_error->message = failure;
     return form;
@@ -263,10 +258,9 @@ static bool mime_form(const char *content_type, PROMQL_FORM_ERROR *form_error, P
 
 void promql_form_destroy(PROMQL_FORM *form) {
     if(!form) return;
-    for(size_t i = 0; i < form->count; i++) promql_free((void *)form->fields[i].value.data);
-    promql_free(form->fields);
-    if(form->input_view) netdata_promql_allocation_release(form->input_view);
-    promql_free(form);
+    for(size_t i = 0; i < form->count; i++) freez((void *)form->fields[i].value.data);
+    freez(form->fields);
+    freez(form);
 }
 
 PROMQL_FORM *promql_form_create(netdata_promql_bytes_t target, netdata_promql_bytes_t payload,
@@ -274,13 +268,7 @@ PROMQL_FORM *promql_form_create(netdata_promql_bytes_t target, netdata_promql_by
     *error = 0;
     if(target.len > SIZE_MAX || payload.len > SIZE_MAX || (target.len && !target.data) || (payload.len && !payload.data) ||
        payload.len > UINT64_MAX - target.len) { *error = EINVAL; return NULL; }
-    PROMQL_FORM *form = promql_malloc(frame->account, NETDATA_PROMQL_MEMORY_WORKSPACE, sizeof(*form));
-    if(!form) { *error = ENOMEM; return NULL; }
-    uint64_t bytes = target.len + payload.len, header = content_type ? strlen(content_type) : 0;
-    if(header > UINT64_MAX - bytes || netdata_promql_allocation_acquire(frame->account,
-        NETDATA_PROMQL_MEMORY_BORROWED_VIEW, bytes + header, &form->input_view) != NETDATA_PROMQL_OK) {
-        *error = ENOMEM; promql_form_destroy(form); return NULL;
-    }
+    PROMQL_FORM *form = callocz(1, sizeof(*form));
     PROMQL_FORM_ERROR mime_error = {0}, body_error = {0}, query_error = {0};
     bool parse_body = post && mime_form(content_type, &mime_error, frame, error);
     const uint8_t *question = target.len ? memchr(target.data, '?', (size_t)target.len) : NULL;

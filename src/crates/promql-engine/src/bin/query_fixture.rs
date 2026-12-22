@@ -7,7 +7,7 @@ use std::{
 
 use netdata_promql_engine::testing::samples::{Sample, SampleValue};
 use netdata_promql_engine::{
-    base::accounting::{MemoryKind, QueryObservations},
+    base::accounting::QueryObservations,
     eval::execution::{
         CompileError, Engine, EngineOptions, ExecutionError, PreciseQueryRequest, QueryRequest,
         Timestamp,
@@ -18,9 +18,8 @@ use netdata_promql_engine::{
     model::result::{CollectedResult, OwnedValue},
     plan::rules::EvaluationError,
     storage::{
-        Control, CursorNext, LabelRef, Provider, ProviderDiagnosticRef, ProviderResources,
-        QueryProvider, SelectionRequest, Series, SeriesSelection, StorageError, TimeBounds,
-        VectorCursor,
+        Control, CursorNext, LabelRef, Provider, ProviderDiagnosticRef, QueryProvider,
+        SelectionRequest, Series, SeriesSelection, StorageError, TimeBounds, VectorCursor,
     },
 };
 use serde_json::{Value, json};
@@ -220,12 +219,12 @@ struct FixtureVector<'a> {
 impl FixtureVector<'_> {
     fn fail(&mut self, message: &[u8]) -> StorageError {
         self.failed = Some(message.to_vec());
-        StorageError::Provider(message.to_vec().into())
+        StorageError::Provider(message.to_vec())
     }
 
     fn point_fault(&mut self, index: usize) -> Result<(), StorageError> {
         if let Some(message) = &self.failed {
-            return Err(StorageError::Provider(message.to_vec().into()));
+            return Err(StorageError::Provider(message.to_vec()));
         }
         let Some(fault) = self.fault else {
             return Ok(());
@@ -246,7 +245,7 @@ impl FixtureVector<'_> {
 
     fn operation_fault(&mut self, target: i64) -> Result<(), StorageError> {
         if let Some(message) = &self.failed {
-            return Err(StorageError::Provider(message.to_vec().into()));
+            return Err(StorageError::Provider(message.to_vec()));
         }
         let Some(phase) = self.fault.and_then(|fault| fault.phase.as_ref()) else {
             return Ok(());
@@ -300,9 +299,6 @@ impl QueryProvider for FixtureQuery<'_> {
         = FixtureSelection<'a>
     where
         Self: 'a;
-    fn resources(&self) -> ProviderResources {
-        ProviderResources::default()
-    }
     fn select(
         &self,
         request: SelectionRequest<'_>,
@@ -336,16 +332,12 @@ impl QueryProvider for FixtureQuery<'_> {
     }
 }
 impl<'a> SeriesSelection for FixtureSelection<'a> {
-    type Owner = netdata_promql_engine::storage::TrackResources;
     type Series = FixtureHandle<'a>;
-    fn resources(&self) -> ProviderResources {
-        ProviderResources::default()
-    }
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError> {
         control.check()?;
         let Some(series) = self.provider.series.get(self.index) else {
             if let Some(error) = self.fault.and_then(|fault| fault.set_error.as_ref()) {
-                return Err(StorageError::Provider(error.clone().into()));
+                return Err(StorageError::Provider(error.clone()));
             }
             return Ok(None);
         };
@@ -391,7 +383,6 @@ impl<'a> SeriesSelection for FixtureSelection<'a> {
     }
 }
 impl Series for FixtureHandle<'_> {
-    type Owner = netdata_promql_engine::storage::TrackResources;
     type Vector<'a>
         = FixtureVector<'a>
     where
@@ -402,9 +393,6 @@ impl Series for FixtureHandle<'_> {
     fn label(&self, index: usize) -> LabelRef<'_> {
         let (name, value) = &self.series.labels[index];
         LabelRef { name, value }
-    }
-    fn resources(&self) -> ProviderResources {
-        ProviderResources::default()
     }
     fn vector_cursor(
         &self,
@@ -432,18 +420,9 @@ impl Series for FixtureHandle<'_> {
     }
 }
 impl VectorCursor for FixtureVector<'_> {
-    type Owner = netdata_promql_engine::storage::TrackResources;
-
-    fn resources(&self) -> ProviderResources {
-        ProviderResources {
-            held_bytes: size_of::<Self>() as u64,
-            shared_cache_bytes: (self.pins.len() * self.page_size * size_of::<Sample>()) as u64,
-        }
-    }
-
     fn next(&mut self, until_ms: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
         if let Some(message) = &self.failed {
-            return Err(StorageError::Provider(message.to_vec().into()));
+            return Err(StorageError::Provider(message.to_vec()));
         }
         let next_eof = self
             .fault
@@ -513,7 +492,7 @@ impl VectorCursor for FixtureVector<'_> {
 
     fn window_next(&mut self, until_ms: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
         if let Some(message) = &self.failed {
-            return Err(StorageError::Provider(message.to_vec().into()));
+            return Err(StorageError::Provider(message.to_vec()));
         }
         let Some(to) = self.to else {
             return Ok(CursorNext::End);
@@ -575,11 +554,8 @@ fn result_rows(result: &CollectedResult) -> Vec<Value> {
     }).collect()
 }
 fn observations(observed: &QueryObservations) -> Value {
-    let bytes = |m: netdata_promql_engine::base::accounting::MemoryObservation| json!({"current": m.current, "peak": m.peak, "acquired": m.acquired, "released": m.released, "overflowed": m.overflowed});
-    let memory: Vec<_> = observed.memory.iter().copied().map(bytes).collect();
-    let references = |value: netdata_promql_engine::base::accounting::ReferenceObservation| json!({"current": value.current, "peak": value.peak, "acquired": value.acquired, "released": value.released, "overflowed": value.overflowed});
     let samples = observed.statistics.samples;
-    json!({"statistics": {"total_queryable_samples": samples.total_queryable_samples, "samples_read": samples.samples_read, "peak_samples": samples.peak_samples}, "memory": memory, "cancellation_references": {"engine_owned": references(observed.cancellation_references.engine_owned), "external": references(observed.cancellation_references.external)}, "samples_fetched": observed.samples_fetched, "work": observed.work, "provider_calls": observed.provider_calls, "output_samples": observed.output_samples, "elapsed_ns": observed.elapsed.as_nanos().to_string(), "counter_overflowed": observed.counter_overflowed})
+    json!({"statistics": {"total_queryable_samples": samples.total_queryable_samples, "samples_read": samples.samples_read, "peak_samples": samples.peak_samples}, "samples_fetched": observed.samples_fetched, "work": observed.work, "provider_calls": observed.provider_calls, "output_samples": observed.output_samples, "elapsed_ns": observed.elapsed.as_nanos().to_string(), "counter_overflowed": observed.counter_overflowed})
 }
 fn failure(phase: &str, kind: &str, message: &[u8]) -> Value {
     json!({"phase": phase, "type": kind, "message": encoded_bytes(message)})
@@ -685,7 +661,6 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
         _ => return Err("unknown fixture query mode".into()),
     };
     let engine = Engine::default();
-    let baseline = engine.accounting.snapshot();
     let control = Control::default();
     let mut result = json!({"id": id, "kind": "error", "rows": [], "warnings": [], "infos": []});
     let query = match engine.compile(&source, options, &control) {
@@ -787,25 +762,8 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
     }
     drop(query);
     drop(report.annotations);
-    // Owned output is projected and released before checking query-owned storage cleanup.
-    let snapshot = engine.accounting.snapshot();
-    if snapshot.active_executions != 0
-        || snapshot.memory.iter().enumerate().any(|(index, m)| {
-            index != MemoryKind::SharedCacheReference as usize
-                && m.current != baseline.memory[index].current
-        })
-        || [
-            snapshot.cancellation_references.engine_owned,
-            snapshot.cancellation_references.external,
-        ]
-        .iter()
-        .any(|reference| {
-            reference.current != 0
-                || reference.acquired != reference.released
-                || reference.overflowed
-        })
-    {
-        return Err("fixture query leaked an observed owner".into());
+    if engine.accounting.snapshot().active_executions != 0 {
+        return Err("fixture query left an execution active".into());
     }
     Ok(match unsupported {
         Some(reason) => json!({"id": id, "unsupported": reason, "observations": observed}),

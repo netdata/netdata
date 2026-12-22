@@ -20,8 +20,7 @@ fn grouped_raw_selector_without_preserves_labels_and_sum() {
         )
         .unwrap();
     let provider = FixtureProvider::new(4, 1, 2);
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
     assert_eq!(answer.series.len(), 1);
     assert_eq!(floats(&answer.series[0]), [(4000, 8f64.to_bits())]);
     assert!(
@@ -38,7 +37,6 @@ fn grouped_raw_selector_without_preserves_labels_and_sum() {
             .iter()
             .any(|label| { &label.name[..] == b"instance" })
     );
-    observations.assert_memory_released();
 }
 
 #[test]
@@ -51,8 +49,7 @@ fn grouped_raw_selector_by_name_preserves_the_metric_label() {
         )
         .unwrap();
     let provider = FixtureProvider::new(4, 1, 2);
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
     assert_eq!(answer.series.len(), 1);
     assert_eq!(floats(&answer.series[0]), [(4000, 8f64.to_bits())]);
     assert!(
@@ -60,7 +57,6 @@ fn grouped_raw_selector_by_name_preserves_the_metric_label() {
             &label.name[..] == b"__name__" && &label.value[..] == b"counter_total"
         })
     );
-    observations.assert_memory_released();
 }
 
 #[test]
@@ -82,8 +78,7 @@ fn grouped_raw_selector_groups_on_explicit_metadata() {
             .push((b"__unit__".to_vec(), b"request".to_vec()));
         series.labels.sort_by(|a, b| a.0.cmp(&b.0));
     }
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
     assert_eq!(answer.series.len(), 1);
     assert_eq!(floats(&answer.series[0]), [(4000, 8f64.to_bits())]);
     for (name, value) in [(b"__type__", b"counter"), (b"__unit__", b"request")] {
@@ -95,7 +90,6 @@ fn grouped_raw_selector_groups_on_explicit_metadata() {
                 .any(|label| { &label.name[..] == name && &label.value[..] == value })
         );
     }
-    observations.assert_memory_released();
 }
 
 #[test]
@@ -108,12 +102,10 @@ fn grouped_raw_selector_admits_a_label_only_matcher() {
         )
         .unwrap();
     let provider = FixtureProvider::new(4, 1, 2);
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
     assert_eq!(answer.series.len(), 1);
     assert!(answer.series[0].labels.0.is_empty());
     assert_eq!(floats(&answer.series[0]), [(4000, 8f64.to_bits())]);
-    observations.assert_memory_released();
 }
 
 #[test]
@@ -150,11 +142,6 @@ fn grouped_raw_selector_mixed_input_publishes_the_go_warning() {
         answer.annotations.iter().next().unwrap().kind,
         AnnotationKind::MixedFloatsHistogramsAggregation
     );
-    drop((answer, report, sink, query));
-    output_query.snapshot().assert_memory_released();
-    drop(output_query);
-    output.snapshot().assert_memory_released();
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -166,14 +153,11 @@ fn a_raw_sum_retains_one_groups_buckets_when_all_members_carry() {
             value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
                 count: N as f64,
                 sum: N as f64,
-                positive_spans: Some(
-                    vec![crate::histogram::Span {
-                        offset: 0,
-                        length: N as u32,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![1.0; N].into()),
+                positive_spans: Some(vec![crate::histogram::Span {
+                    offset: 0,
+                    length: N as u32,
+                }]),
+                positive_buckets: Some(vec![1.0; N]),
                 ..Default::default()
             }),
         }
@@ -201,11 +185,7 @@ fn a_raw_sum_retains_one_groups_buckets_when_all_members_carry() {
             };
             assert_eq!(sum.as_ref().count, (64 * N) as f64);
         }
-        let peak = observations.memory[MemoryKind::Workspace as usize].peak;
-        drop((answer, query));
-        observations.assert_memory_released();
-        engine.accounting.snapshot().assert_memory_released();
-        peak
+        observations.statistics.samples.peak_samples as u64
     }
 
     // One group may own its running sum, compensation and arithmetic temporaries.
@@ -244,7 +224,7 @@ fn raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms() {
         let report =
             query.execute_reported(&provider, range(1000, 2000, 1000), &control, &mut sink);
         assert!(
-            matches!(report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(ref message)))) if message.as_ref() == b"injected replay failure"),
+            matches!(report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(ref message)))) if message.as_slice() == b"injected replay failure"),
             "page {page}, outcome {:?}, provisional {}",
             report.result,
             sink.points
@@ -252,10 +232,6 @@ fn raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms() {
         assert_eq!((sink.points, sink.commits, sink.aborts), (1, 0, 1));
         assert!(report.annotations.is_empty());
         provider.assert_closed();
-        assert_eq!(
-            report.observations.memory[MemoryKind::BorrowedView as usize].current,
-            0
-        );
         drop(report);
 
         // A stale marker terminates the first run. A later exact hit starts a fresh one.
@@ -270,7 +246,7 @@ fn raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms() {
             _ => histogram(1),
         };
         stale.series[0].source.fail_window_ms = Some(1000);
-        let (answer, observations) = collect(&query, &stale, range(1000, 4000, 1000));
+        let (answer, _) = collect(&query, &stale, range(1000, 4000, 1000));
         assert_eq!(
             answer.series[0]
                 .points
@@ -279,11 +255,7 @@ fn raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms() {
                 .collect::<Vec<_>>(),
             [1000, 4000]
         );
-        drop(answer);
-        observations.assert_memory_released();
     }
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -306,7 +278,7 @@ fn grouped_raw_selector_typed_sum_preserves_the_histogram() {
                 ..Default::default()
             }),
         };
-        let (answer, observations) = collect(&query, &provider, range(1000, 5000, 1000));
+        let (answer, _) = collect(&query, &provider, range(1000, 5000, 1000));
         assert_eq!(answer.series.len(), 1, "page {page}");
         assert_eq!(answer.series[0].points.len(), 5, "page {page}");
         for (index, point) in answer.series[0].points.iter().enumerate() {
@@ -324,7 +296,6 @@ fn grouped_raw_selector_typed_sum_preserves_the_histogram() {
                 "page {page} tick {index}"
             );
         }
-        observations.assert_memory_released();
     }
 }
 
@@ -357,7 +328,6 @@ fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
                 "{expression}"
             );
             assert_eq!(observations.statistics.samples.samples_read, 2);
-            observations.assert_memory_released();
             provider.assert_closed();
         }
 
@@ -388,12 +358,9 @@ fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
             short_observations.statistics.samples.samples_read,
             observations.statistics.samples.samples_read
         );
-        observations.assert_memory_released();
-        short_observations.assert_memory_released();
         provider.assert_closed();
         short_provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -411,12 +378,10 @@ fn raw_count_and_group_preserve_mixed_membership_and_failure_order() {
             start_time_ms: 0,
             value: SampleValue::FloatHistogram(Default::default()),
         };
-        let (answer, observations) =
-            collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+        let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
         let expected: f64 = if operator == "count" { 2.0 } else { 1.0 };
         assert_eq!(floats(&answer.series[0]), [(1000, expected.to_bits())]);
         assert!(answer.annotations.is_empty());
-        observations.assert_memory_released();
         provider.assert_closed();
 
         for failing in [0, 1] {
@@ -451,11 +416,9 @@ fn raw_count_and_group_preserve_mixed_membership_and_failure_order() {
                 ));
                 assert_eq!((sink.commits, sink.aborts), (0, 1));
                 provider.assert_closed();
-                report.assert_retained_callback_error_memory();
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -471,14 +434,12 @@ fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         provider.series[1].source.sample = doubled_counter;
-        let (answer, observations) =
-            collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
+        let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
         assert_eq!(
             floats(&answer.series[0]),
             [(4000, moving_expected.to_bits())],
             "{expression}"
         );
-        observations.assert_memory_released();
         provider.assert_closed();
 
         for (first_nan, second_nan) in [(true, false), (false, true), (true, true)] {
@@ -486,15 +447,13 @@ fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
             for (series, nan) in provider.series.iter_mut().zip([first_nan, second_nan]) {
                 series.source.sample = if nan { nan_counter } else { two_counter };
             }
-            let (answer, observations) =
-                collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+            let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
             let expected = if first_nan && second_nan {
                 f64::NAN.to_bits()
             } else {
                 2f64.to_bits()
             };
             assert_eq!(floats(&answer.series[0]), [(1000, expected)]);
-            observations.assert_memory_released();
             provider.assert_closed();
         }
 
@@ -511,10 +470,8 @@ fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
             "{expression}"
         );
         assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
-        observations.assert_memory_released();
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -530,27 +487,23 @@ fn raw_stddev_and_stdvar_cover_moving_fixed_and_nonfinite_values() {
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         provider.series[1].source.sample = doubled_counter;
-        let (answer, observations) =
-            collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
+        let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
         assert_eq!(
             floats(&answer.series[0]),
             [(4000, moving_expected.to_bits())],
             "{expression}"
         );
-        observations.assert_memory_released();
         provider.assert_closed();
 
         let mut provider = FixtureProvider::new(1, 1, 2);
         provider.series[0].source.sample = nan_counter;
         provider.series[1].source.sample = two_counter;
-        let (answer, observations) =
-            collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+        let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
         let [(time, value)] = floats(&answer.series[0])[..] else {
             panic!("expected one spread result")
         };
         assert_eq!(time, 1000);
         assert!(f64::from_bits(value).is_nan(), "{expression}");
-        observations.assert_memory_released();
         provider.assert_closed();
 
         let expression = format!("{operator} by(job)(counter_total @ 2)");
@@ -566,10 +519,8 @@ fn raw_stddev_and_stdvar_cover_moving_fixed_and_nonfinite_values() {
             "{expression}"
         );
         assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
-        observations.assert_memory_released();
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -602,7 +553,7 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
                     value: SampleValue::FloatHistogram(Default::default()),
                 };
             }
-            let (answer, _observations, output) = collect_with_account(&query, &provider, request);
+            let (answer, _observations) = collect(&query, &provider, request);
             assert!(answer.series.is_empty(), "{expression}");
             assert_eq!(answer.annotations.len(), 1, "{expression}");
             assert_eq!(
@@ -610,7 +561,6 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
                 AnnotationKind::HistogramIgnoredInAggregation(token)
             );
             drop(answer);
-            output.snapshot().assert_memory_released();
             provider.assert_closed();
 
             let mut provider = FixtureProvider::new(1, 1, 2);
@@ -619,7 +569,7 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
                 start_time_ms: 0,
                 value: SampleValue::FloatHistogram(Default::default()),
             };
-            let (answer, _observations, output) = collect_with_account(&query, &provider, request);
+            let (answer, _observations) = collect(&query, &provider, request);
             let expected = if fixed {
                 vec![
                     (1000, float_result.to_bits()),
@@ -635,11 +585,9 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
                 AnnotationKind::HistogramIgnoredInAggregation(token)
             );
             drop(answer);
-            output.snapshot().assert_memory_released();
             provider.assert_closed();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 fn check_fixed_group_window(request: QueryRequest, times: &[i64]) {
@@ -680,8 +628,6 @@ fn check_fixed_group_window(request: QueryRequest, times: &[i64]) {
         1
     );
     drop((answer, query));
-    cost.assert_memory_released();
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -742,7 +688,7 @@ fn grouped_rate_checks_the_inner_labels_before_delayed_cleanup() {
                 assert_overlapping_window_rows(&query, &provider, request, 0);
                 continue;
             }
-            let (answer, cost) = collect(&query, &provider, request);
+            let (answer, _) = collect(&query, &provider, request);
             // The input counter slopes are 1 and 2. Both the sum and its rolling mean are 3.
             assert_eq!(answer.series.len(), 1);
             let series = &answer.series[0];
@@ -758,11 +704,8 @@ fn grouped_rate_checks_the_inner_labels_before_delayed_cleanup() {
                 [4_000, 5_000, 6_000].map(|t| (t, 3f64.to_bits()))
             );
             assert!(answer.annotations.is_empty());
-            drop((answer, query));
-            cost.assert_memory_released();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -799,7 +742,7 @@ fn matcher_selected_rate_groups_apply_identity_at_the_child_and_root() {
                 );
                 continue;
             }
-            let (answer, cost, account) = collect_with_account(&query, &provider, request);
+            let (answer, cost) = collect(&query, &provider, request);
             let [row] = &*answer.series else {
                 panic!("expected both rates in one job")
             };
@@ -813,11 +756,8 @@ fn matcher_selected_rate_groups_apply_identity_at_the_child_and_root() {
             );
             assert_eq!(cost.statistics.samples.total_queryable_samples, 12);
             assert!(answer.annotations.is_empty());
-            drop((answer, query));
-            account.snapshot().assert_memory_released();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -858,7 +798,7 @@ fn grouped_rate_cleans_distinct_groups_only_after_aggregation() {
 
         let mut provider = rates_with_distinct_units(2);
         provider.series[1].source.sample = |i| doubled_counter(i + 2);
-        let (answer, cost) = collect(&query, &provider, request);
+        let (answer, _) = collect(&query, &provider, request);
         // Each group now has a pair at a different tick. Delayed cleanup joins both points.
         assert_eq!(answer.series.len(), 1);
         assert!(answer.series[0].labels.0.is_empty());
@@ -867,10 +807,7 @@ fn grouped_rate_cleans_distinct_groups_only_after_aggregation() {
             [(2_000, 1f64.to_bits()), (4_000, 2f64.to_bits())]
         );
         assert!(answer.annotations.is_empty());
-        drop((answer, query));
-        cost.assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -913,7 +850,6 @@ fn grouped_raw_selector_resumes_sparse_future_pages() {
             observations.statistics.samples.samples_read, 12,
             "page {page}"
         );
-        observations.assert_memory_released();
     }
 }
 
@@ -967,14 +903,11 @@ fn grouped_raw_selector_failure_drains_every_remaining_tick() {
         );
         assert_eq!((sink.commits, sink.aborts), (0, 1));
         provider.assert_closed();
-        report.assert_retained_callback_error_memory();
     }
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
-fn grouped_member_failures_keep_roster_order_and_forward_reads_are_accounted() {
+fn grouped_member_failures_keep_roster_order_and_forward_reads_are_counted() {
     fn member_a(index: usize) -> Sample {
         let time_ms = (index as i64 + 1) * 1000;
         Sample {
@@ -1070,18 +1003,11 @@ fn grouped_member_failures_keep_roster_order_and_forward_reads_are_accounted() {
                         "{expression} page={page} mode={mode}"
                     );
                     assert_eq!((sink.commits, sink.aborts), (0, 1));
-                    report.assert_retained_callback_error_memory();
                 }
                 provider.assert_closed();
-                if mask == 0 {
-                    report.observations.assert_memory_released();
-                } else {
-                    drop(report);
-                }
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1127,9 +1053,6 @@ fn grouped_open_failure_arbitrates_an_earlier_required_read() {
     assert_eq!(report.observations.statistics.samples.samples_read, 5);
     assert_eq!((sink.commits, sink.aborts), (0, 1));
     provider.assert_closed();
-    report.assert_retained_callback_error_memory();
-    drop((report, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1159,7 +1082,7 @@ fn grouped_window_keeps_float_order_across_a_mixed_tick() {
         provider.series[1].source.sample = point::<2>;
         provider.series[2].source.sample = point::<3>;
         // (1, 2, 3) and (3, 6, 9) survive. The middle mixed group warns once.
-        let (answer, _, account) = collect_with_account(&query, &provider, range(1000, 3000, 1000));
+        let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
         assert_eq!(answer.series.len(), 1);
         assert_eq!(
             floats(&answer.series[0]),
@@ -1170,10 +1093,7 @@ fn grouped_window_keeps_float_order_across_a_mixed_tick() {
             answer.annotations.iter().next().unwrap().kind,
             AnnotationKind::MixedFloatsHistogramsAggregation
         );
-        drop(answer);
-        account.snapshot().assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1202,7 +1122,6 @@ fn grouped_rate_uses_one_cursor_per_member_and_releases_a_short_member() {
         assert_eq!(counts.opened.load(Ordering::Relaxed), 3);
         // Delivered points are counted once and must not depend on the provider page size.
         fetched.push(observed.samples_fetched);
-        observed.assert_memory_released();
     }
     assert!(
         fetched.windows(2).all(|pair| pair[0] == pair[1]),

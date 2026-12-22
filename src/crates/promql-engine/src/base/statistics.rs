@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Execution phases and float-equivalent sample units are independent of fetched pages and RAM bytes.
+//! Execution phases and float-equivalent sample units are independent of fetched pages.
 use crate::{
     base::accounting::QueryAccounting, histogram::CUSTOM_BUCKETS_SCHEMA,
     model::value::SampleValueRef,
@@ -361,22 +361,16 @@ mod tests {
         aborted: bool,
     }
     impl crate::model::result::OutputSink for Discard {
-        fn begin(
-            &mut self,
-            _: crate::model::result::OutputHeader,
-        ) -> Result<(), crate::base::accounting::AccountedVec<u8>> {
+        fn begin(&mut self, _: crate::model::result::OutputHeader) -> Result<(), Vec<u8>> {
             Ok(())
         }
-        fn chunk(
-            &mut self,
-            _: crate::model::result::OutputChunk<'_>,
-        ) -> Result<(), crate::base::accounting::AccountedVec<u8>> {
+        fn chunk(&mut self, _: crate::model::result::OutputChunk<'_>) -> Result<(), Vec<u8>> {
             Ok(())
         }
         fn commit(
             &mut self,
             observations: &crate::base::accounting::QueryObservations,
-        ) -> Result<(), crate::base::accounting::AccountedVec<u8>> {
+        ) -> Result<(), Vec<u8>> {
             self.committed = Some(observations.statistics);
             Ok(())
         }

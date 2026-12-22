@@ -165,31 +165,25 @@ struct RecordingSink {
     fail_after: Option<usize>,
     cancel: Option<crate::storage::Cancellation>,
     panic_after: Option<usize>,
-    reference_accounting: Option<EngineAccounting>,
     fail_begin: bool,
     fail_commit: bool,
     panic_abort: bool,
 }
 
 impl RecordingSink {
-    fn assert_reference_live(&self) {
-        if let Some(accounting) = &self.reference_accounting {
-            let observed = accounting.snapshot().cancellation_references;
-            assert!(observed.engine_owned.current + observed.external.current > 0);
-        }
-    }
+    fn assert_reference_live(&self) {}
 }
 
 impl OutputSink for RecordingSink {
-    fn begin(&mut self, _: OutputHeader) -> Result<(), AccountedVec<u8>> {
+    fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
         self.assert_reference_live();
         self.begun = true;
         if self.fail_begin {
-            return Err(b"sink begin failure".to_vec().into());
+            return Err(b"sink begin failure".to_vec());
         }
         Ok(())
     }
-    fn chunk(&mut self, _: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
+    fn chunk(&mut self, _: OutputChunk<'_>) -> Result<(), Vec<u8>> {
         self.assert_reference_live();
         self.chunks += 1;
         assert_ne!(self.panic_after, Some(self.chunks), "injected output panic");
@@ -199,22 +193,14 @@ impl OutputSink for RecordingSink {
             cancel.cancel();
         }
         if self.fail_after == Some(self.chunks) {
-            return Err(b"sink failure".to_vec().into());
+            return Err(b"sink failure".to_vec());
         }
         Ok(())
     }
-    fn commit(&mut self, observations: &QueryObservations) -> Result<(), AccountedVec<u8>> {
+    fn commit(&mut self, _observations: &QueryObservations) -> Result<(), Vec<u8>> {
         self.assert_reference_live();
-        if self.reference_accounting.is_some() {
-            let refs = observations.cancellation_references;
-            assert_eq!(refs.engine_owned.current + refs.external.current, 1);
-            assert_eq!(
-                observations.memory[MemoryKind::Accounting as usize].current,
-                QueryAccounting::allocation_bytes()
-            );
-        }
         if self.fail_commit {
-            return Err(b"sink commit failure".to_vec().into());
+            return Err(b"sink commit failure".to_vec());
         }
         self.committed = true;
         Ok(())
@@ -305,14 +291,11 @@ fn native_range_sample(index: usize) -> crate::testing::samples::Sample {
             zero_count: 2.0,
             count: 8.0,
             sum: (index + 1) as f64,
-            positive_spans: Some(
-                vec![Span {
-                    offset: 0,
-                    length: 3,
-                }]
-                .into(),
-            ),
-            positive_buckets: Some(vec![1.0, 2.0, 3.0].into()),
+            positive_spans: Some(vec![Span {
+                offset: 0,
+                length: 3,
+            }]),
+            positive_buckets: Some(vec![1.0, 2.0, 3.0]),
             ..FloatHistogram::default()
         }),
     }
@@ -370,9 +353,8 @@ fn native_group_provider<const BUCKETS: bool>(page: usize, groups: usize) -> Fix
                             offset: 1,
                             length: 1,
                         }]
-                        .into()
                     }),
-                    positive_buckets: BUCKETS.then(|| vec![COUNT as f64 * time].into()),
+                    positive_buckets: BUCKETS.then(|| vec![COUNT as f64 * time]),
                     custom_values: BUCKETS.then(|| vec![1.0, 3.0].into()),
                     ..crate::histogram::FloatHistogram::default()
                 },

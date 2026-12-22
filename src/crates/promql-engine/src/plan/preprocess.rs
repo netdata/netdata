@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Logical evaluation scope derives from pinned promql/engine.go preprocessing; see NOTICE.
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     frontend::ast::{Expr, NodeId, ParsedExpression},
     storage::{Control, Interrupted},
 };
@@ -24,11 +24,11 @@ pub(crate) fn at_modifier_unsafe(name: &str) -> bool {
 }
 
 pub(crate) struct EvaluationFlags {
-    pub(crate) invariants: AccountedVec<bool>,
-    pub(crate) boundaries: AccountedVec<bool>,
+    pub(crate) invariants: Vec<bool>,
+    pub(crate) boundaries: Vec<bool>,
 }
 pub(crate) struct Preprocessing {
-    pub(crate) visited: AccountedVec<bool>,
+    pub(crate) visited: Vec<bool>,
     pub(crate) flags: EvaluationFlags,
 }
 impl Preprocessing {
@@ -70,41 +70,32 @@ fn preprocessed_child(
 /// Retain source helper visits and virtual edges without mutating the typed AST.
 pub(crate) fn preprocess(
     expression: &ParsedExpression,
-    kind: MemoryKind,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<Preprocessing, Interrupted> {
-    let mut visited = AccountedVec::new(account, kind);
+    let mut visited = Vec::new();
     for _ in &expression.arena.nodes {
         control.check()?;
         account.work(1);
         visited.push(false);
     }
-    let flags = evaluation_flags(
-        expression,
-        kind,
-        control,
-        account,
-        Some(&mut visited),
-        |_| {
-            // Request preparation resolves INFO's contextual selector references.
-            Ok(true)
-        },
-    )?;
+    let flags = evaluation_flags(expression, control, account, Some(&mut visited), |_| {
+        // Request preparation resolves INFO's contextual selector references.
+        Ok(true)
+    })?;
     Ok(Preprocessing { visited, flags })
 }
 
 pub(crate) fn evaluation_flags(
     expression: &ParsedExpression,
-    kind: MemoryKind,
     control: &Control,
     account: &QueryAccounting,
     mut visited: Option<&mut [bool]>,
     mut info_uniform: impl FnMut(NodeId) -> Result<bool, Interrupted>,
 ) -> Result<EvaluationFlags, Interrupted> {
     let mut result = EvaluationFlags {
-        invariants: AccountedVec::new(account, kind),
-        boundaries: AccountedVec::new(account, kind),
+        invariants: Vec::new(),
+        boundaries: Vec::new(),
     };
     for _ in &expression.arena.nodes {
         control.check()?;
@@ -112,8 +103,7 @@ pub(crate) fn evaluation_flags(
         result.invariants.push(false);
         result.boundaries.push(false);
     }
-    let mut tasks = AccountedVec::new(account, MemoryKind::Workspace);
-    tasks.push((expression.root, false));
+    let mut tasks = vec![(expression.root, false)];
     while let Some((node, finish)) = tasks.pop() {
         control.check()?;
         account.work(1);

@@ -31,13 +31,6 @@ static uint32_t capacity_open(void *context, void *query,
     return NETDATA_PROMQL_OK;
 }
 
-static netdata_promql_resources_t capacity_resources(void *context, void *handle,
-        const netdata_promql_accounting_context_t *account) {
-    netdata_promql_resources_t value = no_resources(context, handle, account);
-    value.held_bytes = sizeof(uint64_t);
-    return value;
-}
-
 static uint32_t capacity_next(void *context, void *handle,
         const netdata_promql_callback_control_t *control, netdata_promql_series_open_t *out,
         netdata_promql_provider_diagnostics_t *diagnostics, netdata_promql_bytes_t *error) {
@@ -103,8 +96,7 @@ static uint32_t capacity_commit(void *context, const netdata_promql_query_observ
     return checked_control(control);
 }
 
-static void capacity_abort(void *context, const netdata_promql_accounting_context_t *account) {
-    assert(account);
+static void capacity_abort(void *context) {
     ((capacity_output *)context)->aborted++;
 }
 
@@ -118,11 +110,10 @@ int main(int argc, char **argv) {
     assert(argc == 4 || argc == 2);
     netdata_promql_engine_t *engine = NULL;
     assert(netdata_promql_engine_create(NULL, &engine) == NETDATA_PROMQL_OK);
-    netdata_promql_engine_observations_t idle = engine_observations(engine);
     if (argc == 2) {
         assert(strcmp(argv[1], "--metadata-controls") == 0);
         metadata_discovery(engine);
-        balanced(engine, &idle);
+        idle(engine);
         assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
         return 0;
     }
@@ -151,9 +142,7 @@ int main(int argc, char **argv) {
     netdata_promql_provider_t input = provider(&source.base);
     input.selection_open = capacity_open;
     input.selection_next = capacity_next;
-    input.selection_resources = capacity_resources;
     netdata_promql_query_t *query = metadata ? NULL : compile(engine, source.width ? "{id=~\".+\"}" : "vector(1)");
-    netdata_promql_engine_observations_t compiled = engine_observations(engine);
     for (unsigned repeat = 0; repeat < 4; repeat++) {
         capacity_output output = {.source = &source, .metadata = metadata};
         netdata_promql_output_t sink = {0};
@@ -175,24 +164,17 @@ int main(int argc, char **argv) {
         statistics_valid(&observed.statistics);
         printf("{\"mode\":\"%s\",\"width\":%" PRIu64 ",\"rows\":%" PRIu64 ",\"repeat\":%u,\"ns\":%" PRIu64
                ",\"calls\":%" PRIu64 ",\"fetched\":%" PRIu64 ",\"work\":%" PRIu64
-               ",\"output_samples\":%" PRIu64 ",\"statistics\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "],\"memory\":[",
+               ",\"output_samples\":%" PRIu64 ",\"statistics\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]}\n",
                argv[3], source.width, source.count, repeat, elapsed, observed.provider_calls,
                observed.samples_fetched, observed.work, observed.output_samples,
                observed.statistics.samples.total_queryable_samples, observed.statistics.samples.samples_read,
                observed.statistics.samples.peak_samples);
-        for (unsigned kind = 0; kind < NETDATA_PROMQL_MEMORY_KINDS; kind++) {
-            netdata_promql_memory_observation_t value = observed.memory[kind];
-            assert(!value.overflowed && value.acquired - value.released == value.current);
-            printf("%s[%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]", kind ? "," : "",
-                   value.current, value.peak, value.acquired, value.released);
-        }
-        puts("]}");
         assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
         released(&source.base);
-        balanced(engine, &compiled);
+        idle(engine);
     }
     if (query) assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
-    balanced(engine, &idle);
+    idle(engine);
     assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
     free(source.labels);
     free(source.ids);

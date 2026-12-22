@@ -4,14 +4,14 @@
 use crate::storage::Control;
 use crate::support::numerical::{source_add, source_div, source_sub};
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     histogram::work::HistogramWork,
     model::annotations::AnnotationKind,
     model::value::{SampleRef, SampleValueRef},
     storage::StorageError,
     support::numerical::{compensated_add, source_mul},
 };
-use std::fmt::Write;
+use std::io::Write;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NumericRangeFunction {
@@ -62,18 +62,18 @@ impl From<StorageError> for NumericRangeError {
     }
 }
 impl NumericRangeError {
-    pub(crate) fn message(trend: bool, value: f64, account: &QueryAccounting) -> AccountedVec<u8> {
-        let mut out = AccountedVec::new(account, MemoryKind::Workspace);
+    pub(crate) fn message(trend: bool, value: f64) -> Vec<u8> {
+        let mut out = Vec::new();
         let factor = if trend { "trend" } else { "smoothing" };
-        write!(out, "invalid {factor} factor. Expected: 0 < ").expect("accounted message writer");
+        write!(out, "invalid {factor} factor. Expected: 0 < ").expect("byte writer");
         let parameter = if trend { "tf" } else { "sf" };
-        write!(out, "{parameter} < 1, got: ").expect("accounted message writer");
+        write!(out, "{parameter} < 1, got: ").expect("byte writer");
         if value == f64::INFINITY {
             out.extend_from_slice(b"+Inf");
         } else if value == f64::NEG_INFINITY {
             out.extend_from_slice(b"-Inf");
         } else {
-            write!(out, "{value:.6}").expect("accounted message writer");
+            write!(out, "{value:.6}").expect("byte writer");
         }
         out
     }
@@ -462,7 +462,6 @@ mod tests {
             source.counters.closed.load(Ordering::Relaxed)
         );
         assert_eq!(account.current_samples(), 0);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -675,9 +674,6 @@ mod tests {
                 source.counters.opened.load(Ordering::Relaxed),
                 source.counters.closed.load(Ordering::Relaxed)
             );
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 
@@ -738,21 +734,15 @@ mod tests {
                         }
                     );
                     assert_eq!(account.current_samples(), 1);
-                    let peak = snapshot.memory[MemoryKind::Workspace as usize].peak;
-                    if let Some(previous) = previous_peak {
-                        assert_eq!(peak, previous);
-                    }
-                    previous_peak = Some(peak);
+                    let peak = account.snapshot().statistics.samples.peak_samples;
+                    assert_eq!(*previous_peak.get_or_insert(peak), peak);
                     assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
                     assert_eq!(
                         source.counters.opened.load(Ordering::Relaxed),
                         source.counters.closed.load(Ordering::Relaxed)
                     );
-                    snapshot.assert_memory_released();
                     drop(result);
                     assert_eq!(account.current_samples(), 0);
-                    drop(account);
-                    engine.snapshot().assert_memory_released();
                 }
             }
         }
@@ -844,12 +834,7 @@ mod tests {
                 assert_eq!(result.value, None);
                 assert_eq!(result.annotation, None);
             }
-            account.snapshot().assert_memory_released();
             // Smoothing retains no workspace; histogram payloads are borrowed point by point.
-            assert_eq!(
-                account.snapshot().memory[MemoryKind::Workspace as usize].peak,
-                0
-            );
         }
     }
 
@@ -896,16 +881,15 @@ mod tests {
             assert!(
                 matches!(error, NumericRangeError::Factor { trend: false, value } if value.to_bits() == (-0.0f64).to_bits())
             );
-            let message = NumericRangeError::message(false, -0.0, &account);
+            let message = NumericRangeError::message(false, -0.0);
             assert_eq!(
-                message.as_ref(),
+                message.as_slice(),
                 b"invalid smoothing factor. Expected: 0 < sf < 1, got: -0.000000"
             );
-            assert!(account.snapshot().memory[MemoryKind::Workspace as usize].current > 0);
             drop(message);
-            let message = NumericRangeError::message(true, f64::INFINITY, &account);
+            let message = NumericRangeError::message(true, f64::INFINITY);
             assert_eq!(
-                message.as_ref(),
+                message.as_slice(),
                 b"invalid trend factor. Expected: 0 < tf < 1, got: +Inf"
             );
             drop(message);
@@ -939,9 +923,6 @@ mod tests {
                     Interrupted::Cancelled
                 )))
             ));
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
         }
     }
 }

@@ -2,7 +2,7 @@
 // Prometheus web/api/v1 and Go RFC3339 fallback semantics; see NOTICE.
 use super::{float, number, quote, work::Work};
 use crate::{
-    base::accounting::{AccountedVec, AllocationContext, QueryAccounting},
+    base::accounting::QueryAccounting,
     plan::time::Timestamp,
     storage::{Control, Interrupted},
 };
@@ -20,9 +20,8 @@ pub fn parse_time(
     input: &[u8],
     account: &QueryAccounting,
     control: &Control,
-) -> Result<Result<Timestamp, AccountedVec<u8>>, Interrupted> {
-    let context = AllocationContext::new(account, crate::base::accounting::MemoryKind::Workspace);
-    let parsed = float::parse_checked(input, Some(&context), Some(account), Some(control))?;
+) -> Result<Result<Timestamp, Vec<u8>>, Interrupted> {
+    let parsed = float::parse_checked(input, Some(account), Some(control))?;
     if parsed.error.is_none() {
         let seconds = parsed.value.trunc();
         let fraction = (parsed.value - seconds) * 1000.0;
@@ -32,7 +31,7 @@ pub fn parse_time(
             number::go_i64(nanos),
         )));
     }
-    let work = Work::new(Some(&context), Some(control));
+    let work = Work::new(Some(account), Some(control));
     if let Some(value) = match input {
         b"-292273086-05-16T16:47:06Z" => Some(MIN_TIME),
         b"292277025-08-18T07:12:54.999999999Z" => Some(MAX_TIME),
@@ -50,10 +49,9 @@ pub fn parse_duration(
     input: &[u8],
     account: &QueryAccounting,
     control: &Control,
-) -> Result<Result<i64, AccountedVec<u8>>, Interrupted> {
-    let context = AllocationContext::new(account, crate::base::accounting::MemoryKind::Workspace);
-    let work = Work::new(Some(&context), Some(control));
-    let parsed = float::parse_checked(input, Some(&context), Some(account), Some(control))?;
+) -> Result<Result<i64, Vec<u8>>, Interrupted> {
+    let work = Work::new(Some(account), Some(control));
+    let parsed = float::parse_checked(input, Some(account), Some(control))?;
     if parsed.error.is_none() {
         let duration = parsed.value * 1_000_000_000.0;
         if duration > i64::MAX as f64 || duration < i64::MIN as f64 {
@@ -77,9 +75,8 @@ pub fn parse_limit(
     input: &[u8],
     account: &QueryAccounting,
     control: &Control,
-) -> Result<Result<i64, AccountedVec<u8>>, Interrupted> {
-    let context = AllocationContext::new(account, crate::base::accounting::MemoryKind::Workspace);
-    let work = Work::new(Some(&context), Some(control));
+) -> Result<Result<i64, Vec<u8>>, Interrupted> {
+    let work = Work::new(Some(account), Some(control));
     work.step(0)?;
     if input.is_empty() {
         return Ok(Ok(0));

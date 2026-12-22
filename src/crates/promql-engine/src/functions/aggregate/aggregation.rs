@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Per-step grouped reducers derive from pinned PromQL aggregation; see NOTICE.
 use crate::{
-    base::accounting::{AccountedBox, AllocationContext, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     frontend::token as tokens,
     histogram::HistogramError,
     histogram::accumulator::{Finalization, NativeAccumulator},
@@ -48,7 +48,7 @@ pub(crate) struct Group {
     has_float: bool,
     has_histogram: bool,
     incompatible: bool,
-    native: Option<AccountedBox<NativeAccumulator>>,
+    native: Option<Box<NativeAccumulator>>,
 }
 
 impl Group {
@@ -114,19 +114,14 @@ impl Group {
         work: HistogramWork<'_>,
     ) -> Result<Option<AnnotationKind>, StorageError> {
         self.accumulate(operator, value, drop_name, work, || {
-            let context = AllocationContext::new(work.account(), MemoryKind::Workspace);
             let sum = match value {
-                SampleValueRef::FloatHistogram(histogram) => {
-                    histogram.to_owned_with(Some(&context), work)?
-                }
-                SampleValueRef::IntegerHistogram(histogram) => {
-                    histogram.to_float_with(Some(&context), work)?
-                }
+                SampleValueRef::FloatHistogram(histogram) => histogram.to_owned_with(work)?,
+                SampleValueRef::IntegerHistogram(histogram) => histogram.to_float_with(work)?,
                 SampleValueRef::Float(_) => {
                     unreachable!("only a histogram initializes a native group")
                 }
             };
-            Ok(OwnedHistogram::new(sum, context))
+            Ok(OwnedHistogram::new(sum, work.account()))
         })
     }
 
@@ -153,10 +148,10 @@ impl Group {
             match operator {
                 SUM | AVG => {
                     if is_histogram {
-                        self.native = Some(AccountedBox::new(
-                            NativeAccumulator::new(operator == AVG, copy_first()?),
-                            &AllocationContext::new(account, MemoryKind::Workspace),
-                        ));
+                        self.native = Some(Box::new(NativeAccumulator::new(
+                            operator == AVG,
+                            copy_first()?,
+                        )));
                         self.has_histogram = true;
                     } else {
                         self.has_float = true;
@@ -201,9 +196,7 @@ impl Group {
                         let histogram = match value {
                             SampleValueRef::FloatHistogram(histogram) => histogram,
                             SampleValueRef::IntegerHistogram(histogram) => {
-                                let context =
-                                    AllocationContext::new(account, MemoryKind::Workspace);
-                                converted = histogram.to_float_with(Some(&context), work)?;
+                                converted = histogram.to_float_with(work)?;
                                 converted.as_ref()
                             }
                             SampleValueRef::Float(_) => unreachable!("native input"),
@@ -301,11 +294,7 @@ impl Group {
             }
         }
         let (value, annotation) = if self.has_histogram {
-            let native = self
-                .native
-                .take()
-                .expect("live histogram group")
-                .into_inner();
+            let native = *self.native.take().expect("live histogram group");
             let mut result = match native.finish(self.count, Finalization::Vector, control, account)
             {
                 Ok(result) => result,
@@ -372,54 +361,10 @@ mod tests {
     };
 
     #[test]
-    fn integer_buckets_are_only_materialized_for_native_aggregation() {
-        let control = Control::default();
-        for operator in [TokenKind::COUNT, TokenKind::MIN, TokenKind::SUM] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let mut group = Group::new();
-            let input = crate::testing::samples::IntegerHistogram {
-                count: 160,
-                sum: 160.0,
-                positive_spans: Some(vec![Span {
-                    offset: 0,
-                    length: 160,
-                }]),
-                positive_buckets: Some(vec![1; 160]),
-                ..Default::default()
-            };
-            let work = HistogramWork::new(&control, &account);
-            let workspace = || account.snapshot().memory[MemoryKind::Workspace as usize];
-            let before = workspace();
-            group
-                .add_sample_with(
-                    operator,
-                    SampleValueRef::IntegerHistogram(input.as_ref()),
-                    false,
-                    work,
-                )
-                .unwrap();
-            let after = workspace();
-            if operator == TokenKind::SUM {
-                // A first SUM value needs one converted bucket array, all of which the group retains.
-                assert_eq!(
-                    after.acquired - before.acquired,
-                    after.current - before.current
-                );
-            } else {
-                // COUNT consumes the kind, and MIN skips the histogram.
-                assert_eq!(after.acquired, before.acquired);
-            }
-            drop(group);
-            account.snapshot().assert_memory_released();
-        }
-    }
-
-    #[test]
     fn each_finished_group_checks_for_a_cancelled_query() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
-        let labels = OwnedLabels::new(&account, MemoryKind::Workspace);
+        let labels = OwnedLabels::new();
         let work = HistogramWork::new(&control, &account);
         let mut group = Group::new();
         let one = SampleValueRef::Float(1.0);
@@ -437,7 +382,7 @@ mod tests {
     fn sequential_schema_failure_and_mixed_kind_precedence_match_source() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let labels = OwnedLabels::new(&account, MemoryKind::Workspace);
+        let labels = OwnedLabels::new();
         let exponential = FloatHistogram {
             count: 1.0,
             sum: 2.0,
@@ -447,14 +392,11 @@ mod tests {
             schema: -53,
             count: 1.0,
             sum: 2.0,
-            positive_spans: Some(
-                vec![Span {
-                    offset: 0,
-                    length: 1,
-                }]
-                .into(),
-            ),
-            positive_buckets: Some(vec![1.0].into()),
+            positive_spans: Some(vec![Span {
+                offset: 0,
+                length: 1,
+            }]),
+            positive_buckets: Some(vec![1.0]),
             custom_values: Some(vec![1.0].into()),
             ..FloatHistogram::default()
         };
@@ -462,13 +404,8 @@ mod tests {
             OwnedValue::copy_from(
                 SampleValueRef::FloatHistogram(exponential.as_ref()),
                 &account,
-                MemoryKind::Workspace,
             ),
-            OwnedValue::copy_from(
-                SampleValueRef::FloatHistogram(custom.as_ref()),
-                &account,
-                MemoryKind::Workspace,
-            ),
+            OwnedValue::copy_from(SampleValueRef::FloatHistogram(custom.as_ref()), &account),
             OwnedValue::Float(3.0),
         ];
         for operator in [TokenKind::SUM, TokenKind::AVG] {
@@ -510,8 +447,5 @@ mod tests {
                 );
             }
         }
-        drop(values);
-        drop(labels);
-        account.snapshot().assert_memory_released();
     }
 }

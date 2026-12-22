@@ -91,7 +91,7 @@ fn start_timestamp_preserves_raw_start_time_and_independent_flags() {
                             &control,
                         )
                         .unwrap();
-                    let (result, observed) = query
+                    let (result, _) = query
                         .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                         .unwrap();
                     assert_eq!(
@@ -107,7 +107,6 @@ fn start_timestamp_preserves_raw_start_time_and_independent_flags() {
                         );
                         assert!(series.labels.0.iter().all(|label| !metadata(&label.name)));
                     }
-                    assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
                     provider.assert_closed();
                 }
             }
@@ -220,11 +219,7 @@ fn start_timestamp_keeps_child_failures_and_enabled_duplicate_checks() {
                         report.result,
                         Err(ExecutionError::Evaluation(EvaluationError::Storage(_)))
                     ));
-                    report.assert_retained_callback_error_memory();
                     provider.assert_closed();
-                    drop(report);
-                    drop(query);
-                    engine.accounting.snapshot().assert_memory_released();
                 }
                 let mut provider = FixtureProvider::new(1, page, 2);
                 for (series, kind) in provider
@@ -252,7 +247,6 @@ fn start_timestamp_keeps_child_failures_and_enabled_duplicate_checks() {
                     assert!(report.result.unwrap().series.is_empty());
                 }
                 provider.assert_closed();
-                report.observations.assert_memory_released();
             }
         }
     }
@@ -286,18 +280,7 @@ fn start_timestamp_keeps_bounded_raw_history_workspace() {
                 assert!(sink.committed && !sink.aborted);
                 assert_eq!(observed.output_samples, 2);
                 assert!(observed.samples_fetched >= (2 * count) as u64);
-                peaks.push(
-                    [
-                        MemoryKind::Workspace,
-                        MemoryKind::ProviderHeld,
-                        MemoryKind::BorrowedView,
-                    ]
-                    .map(|kind| {
-                        let memory = observed.memory[kind as usize];
-                        assert_eq!(memory.current, 0);
-                        memory.peak
-                    }),
-                );
+                peaks.push(observed.statistics.samples.peak_samples);
                 // The timestamp selector has two live series on this tick.
                 assert_eq!(
                     provider.series[0]

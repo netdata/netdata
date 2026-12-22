@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Query-scoped, repeatable typed storage. Providers own their handles and pages.
-pub(crate) mod observed;
+pub(crate) mod bounded;
 
-use crate::{
-    base::accounting::{
-        AccountedVec, EngineAccounting, MemoryKind, MemoryTarget, QueryAccounting, ReferenceLease,
-        reconcile_memory, resize_memory,
-    },
-    base::shared::Strong,
-    frontend::ast::Matcher,
-};
+use crate::{base::accounting::QueryAccounting, frontend::ast::Matcher};
+use std::sync::Arc;
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -56,18 +50,9 @@ pub fn matches_checked(
     Ok(true)
 }
 
-#[derive(Clone, Debug)]
-pub struct Cancellation(Strong<AtomicBool>);
-impl Default for Cancellation {
-    /// Caller-created tokens remain outside every engine's physical memory census.
-    fn default() -> Self {
-        Self(Strong::new_in(AtomicBool::new(false), None))
-    }
-}
+#[derive(Clone, Debug, Default)]
+pub struct Cancellation(Arc<AtomicBool>);
 impl Cancellation {
-    pub(crate) fn new_for_engine(engine: &EngineAccounting) -> Self {
-        Self(Strong::new_for_engine(AtomicBool::new(false), engine))
-    }
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }
@@ -84,11 +69,6 @@ pub struct Control {
 pub enum Interrupted {
     Cancelled,
     Deadline,
-}
-// Drop the token alias before releasing its reference census and query owner.
-pub(crate) struct ControlObservation {
-    _cancellation: Cancellation,
-    _reference: ReferenceLease,
 }
 /// Full checks per deadline clock read in `Control::check`. A clock read costs much more than a check, so
 /// `Control::check` reads the clock once per this many checks; 64 checks stay well inside the 1,024-item
@@ -110,7 +90,7 @@ thread_local!(static CLOCK_BUDGET: std::cell::Cell<ClockBudget> = const {
 });
 impl Control {
     /// Entering a query or call scope makes the next full check read the clock.
-    pub(crate) fn observe(&self, account: &QueryAccounting) -> ControlObservation {
+    pub(crate) fn begin_scope(&self) {
         #[cfg(test)]
         clock_reads::scope();
         // Without the thread's storage (during its teardown) there is no budget: the check reads the clock.
@@ -120,12 +100,6 @@ impl Control {
                 ..budget.get()
             })
         });
-        let cancellation = self.cancellation.clone();
-        let reference = account.hold_cancellation_reference(cancellation.0.engine_owned());
-        ControlObservation {
-            _cancellation: cancellation,
-            _reference: reference,
-        }
     }
     fn check_cancellation(&self) -> Result<(), Interrupted> {
         if self.cancellation.cancelled() {
@@ -296,7 +270,7 @@ pub(crate) mod clock_reads {
         pub(crate) budgeted_reads: u64,
         /// `Control::check_now` calls with a deadline; each reads the clock.
         pub(crate) unconditional: u64,
-        /// `Control::observe` calls: each may add one budgeted read.
+        /// `Control::begin_scope` calls: each may add one budgeted read.
         pub(crate) scopes: u64,
     }
     impl Counts {
@@ -384,35 +358,17 @@ pub(crate) mod clock_reads {
 pub enum StorageError {
     Interrupted(Interrupted),
     Invalid(&'static str),
-    Provider(crate::base::accounting::AccountedVec<u8>),
+    Provider(Vec<u8>),
     /// A reached native operation's pinned evaluation error, separate from provider failures.
     Runtime {
         wrapped: bool,
-        message: crate::base::accounting::AccountedVec<u8>,
+        message: Vec<u8>,
     },
-}
-impl StorageError {
-    pub(crate) fn accounted(mut self, account: &QueryAccounting) -> Self {
-        if let Self::Provider(bytes) | Self::Runtime { message: bytes, .. } = &mut self {
-            bytes.account_if_unobserved(&crate::base::accounting::AllocationContext::new(
-                account,
-                MemoryKind::Workspace,
-            ));
-        }
-        self
-    }
 }
 impl From<Interrupted> for StorageError {
     fn from(value: Interrupted) -> Self {
         Self::Interrupted(value)
     }
-}
-/// Query-held resources are distinct from the existing shared cache.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ProviderResources {
-    /// Bytes owned exclusively by this handle, excluding descendants and shared cache.
-    pub held_bytes: u64,
-    pub shared_cache_bytes: u64,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct TimeBounds {
@@ -425,7 +381,7 @@ pub struct SelectionHints<'a> {
     pub range_ms: i64,
     pub function: &'a str,
     pub by: bool,
-    pub grouping: Option<&'a [AccountedVec<u8>]>,
+    pub grouping: Option<&'a [Vec<u8>]>,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct SelectionRequest<'a> {
@@ -433,15 +389,6 @@ pub struct SelectionRequest<'a> {
     pub bounds: TimeBounds,
     /// Hints borrow the compiled plan for this callback; retained copies belong to the provider.
     pub hints: SelectionHints<'a>,
-    /// Filtering may clone this owner; directly charged scratch is excluded from provider snapshots.
-    #[cfg_attr(
-        not(any(test, feature = "fixtures")),
-        expect(
-            dead_code,
-            reason = "read by the test storage provider; the C adapter has no accounting callback"
-        )
-    )]
-    pub accounting: Option<&'a QueryAccounting>,
 }
 /// Each successful scope, selection, series or cursor releases its resource on Drop.
 pub trait Provider {
@@ -452,11 +399,6 @@ pub trait Provider {
     fn open(&self, bounds: TimeBounds, control: &Control) -> Result<Self::Query<'_>, StorageError>;
 }
 pub trait QueryProvider {
-    /// False only when allocation handles account for the entire cursor ownership chain.
-    #[doc(hidden)]
-    fn needs_row_snapshots(&self) -> bool {
-        true
-    }
     #[doc(hidden)]
     fn requests_tier_plan(&self) -> bool {
         false
@@ -489,7 +431,6 @@ pub trait QueryProvider {
     type Selection<'a>: SeriesSelection + 'a
     where
         Self: 'a;
-    fn resources(&self) -> ProviderResources;
     fn select(
         &self,
         request: SelectionRequest<'_>,
@@ -498,10 +439,7 @@ pub trait QueryProvider {
 }
 
 pub trait SeriesSelection {
-    #[doc(hidden)]
-    type Owner: ResourcePolicy;
     type Series: Series;
-    fn resources(&self) -> ProviderResources;
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError>;
     /// Terminal diagnostics are observed after metadata exhaustion, including a returned error.
     fn diagnostic_count(&self) -> usize {
@@ -543,8 +481,6 @@ impl SelectorSpan {
 }
 pub trait Series {
     #[doc(hidden)]
-    type Owner: ResourcePolicy;
-    #[doc(hidden)]
     fn native_selector_span(&self) -> SelectorSpan {
         SelectorSpan::default()
     }
@@ -565,8 +501,8 @@ pub trait Series {
         &'a self,
         account: &QueryAccounting,
         control: &Control,
-    ) -> Result<crate::base::accounting::AccountedVec<LabelRef<'a>>, Interrupted> {
-        let mut views = crate::base::accounting::AccountedVec::new(account, MemoryKind::Workspace);
+    ) -> Result<Vec<LabelRef<'a>>, Interrupted> {
+        let mut views = Vec::new();
         for index in 0..self.label_count() {
             control.check()?;
             account.work(1);
@@ -581,12 +517,11 @@ pub trait Series {
         &'a self,
         account: &QueryAccounting,
         control: &Control,
-    ) -> Result<crate::base::accounting::AccountedVec<LabelRef<'a>>, StorageError> {
+    ) -> Result<Vec<LabelRef<'a>>, StorageError> {
         let labels = self.label_views_checked(account, control)?;
         validate_labels_checked(&labels, account, control)?;
         Ok(labels)
     }
-    fn resources(&self) -> ProviderResources;
     /// Open the bounded-point cursor that the series readers use.
     fn vector_cursor(
         &self,
@@ -605,8 +540,6 @@ pub enum CursorNext<'a> {
 /// Bounded-point cursor contract of the series readers (`eval::series`).
 #[doc(hidden)]
 pub trait VectorCursor {
-    type Owner: ResourcePolicy;
-    fn resources(&self) -> ProviderResources;
     fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError>;
     fn next_with(
         &mut self,
@@ -714,233 +647,6 @@ fn validate_labels_with(
         control.check()?;
     }
     Ok(())
-}
-
-#[derive(Debug)]
-pub(crate) struct ResourceLease {
-    account: QueryAccounting,
-    held: u64,
-    cache: u64,
-}
-
-#[doc(hidden)]
-pub trait ResourcePolicy: Sized {
-    fn new(account: &QueryAccounting, resources: ProviderResources) -> Self;
-    fn update(&mut self, resources: ProviderResources);
-}
-
-#[doc(hidden)]
-#[repr(transparent)]
-pub struct TrackResources(ResourceLease);
-impl TrackResources {
-    pub(crate) fn update(&mut self, resources: ProviderResources) {
-        self.0.update(resources);
-    }
-}
-impl ResourcePolicy for TrackResources {
-    fn new(account: &QueryAccounting, resources: ProviderResources) -> Self {
-        Self(ResourceLease::new(account, resources))
-    }
-    fn update(&mut self, resources: ProviderResources) {
-        TrackResources::update(self, resources);
-    }
-}
-
-#[doc(hidden)]
-pub struct SelfAccounting;
-impl ResourcePolicy for SelfAccounting {
-    fn new(_account: &QueryAccounting, _resources: ProviderResources) -> Self {
-        Self
-    }
-    fn update(&mut self, _resources: ProviderResources) {}
-}
-
-/// Release accounting after the provider destructor has released its resource.
-pub(crate) struct ResourceOwner<T, P = TrackResources> {
-    pub(crate) value: T,
-    pub(crate) lease: P,
-}
-#[cfg(test)]
-impl<T> ResourceOwner<T> {
-    pub(crate) fn new(value: T, resources: ProviderResources, account: &QueryAccounting) -> Self {
-        Self::with_policy(value, resources, account)
-    }
-}
-impl<T, P: ResourcePolicy> ResourceOwner<T, P> {
-    pub(crate) fn with_policy(
-        value: T,
-        resources: ProviderResources,
-        account: &QueryAccounting,
-    ) -> Self {
-        Self {
-            value,
-            lease: P::new(account, resources),
-        }
-    }
-}
-
-impl ResourceLease {
-    pub(crate) fn quartet(
-        a: (&mut Self, ProviderResources),
-        b: (&mut Self, ProviderResources),
-        c: (&mut Self, ProviderResources),
-        d: (&mut Self, ProviderResources),
-    ) {
-        reconcile_memory([
-            MemoryTarget::new(
-                &a.0.account,
-                MemoryKind::ProviderHeld,
-                &mut a.0.held,
-                a.1.held_bytes,
-            ),
-            MemoryTarget::new(
-                &a.0.account,
-                MemoryKind::SharedCacheReference,
-                &mut a.0.cache,
-                a.1.shared_cache_bytes,
-            ),
-            MemoryTarget::new(
-                &b.0.account,
-                MemoryKind::ProviderHeld,
-                &mut b.0.held,
-                b.1.held_bytes,
-            ),
-            MemoryTarget::new(
-                &b.0.account,
-                MemoryKind::SharedCacheReference,
-                &mut b.0.cache,
-                b.1.shared_cache_bytes,
-            ),
-            MemoryTarget::new(
-                &c.0.account,
-                MemoryKind::ProviderHeld,
-                &mut c.0.held,
-                c.1.held_bytes,
-            ),
-            MemoryTarget::new(
-                &c.0.account,
-                MemoryKind::SharedCacheReference,
-                &mut c.0.cache,
-                c.1.shared_cache_bytes,
-            ),
-            MemoryTarget::new(
-                &d.0.account,
-                MemoryKind::ProviderHeld,
-                &mut d.0.held,
-                d.1.held_bytes,
-            ),
-            MemoryTarget::new(
-                &d.0.account,
-                MemoryKind::SharedCacheReference,
-                &mut d.0.cache,
-                d.1.shared_cache_bytes,
-            ),
-        ]);
-    }
-    pub(crate) fn pair(a: &mut Self, ar: ProviderResources, b: &mut Self, br: ProviderResources) {
-        reconcile_memory([
-            MemoryTarget::new(
-                &a.account,
-                MemoryKind::ProviderHeld,
-                &mut a.held,
-                ar.held_bytes,
-            ),
-            MemoryTarget::new(
-                &a.account,
-                MemoryKind::SharedCacheReference,
-                &mut a.cache,
-                ar.shared_cache_bytes,
-            ),
-            MemoryTarget::new(
-                &b.account,
-                MemoryKind::ProviderHeld,
-                &mut b.held,
-                br.held_bytes,
-            ),
-            MemoryTarget::new(
-                &b.account,
-                MemoryKind::SharedCacheReference,
-                &mut b.cache,
-                br.shared_cache_bytes,
-            ),
-        ]);
-    }
-    pub(crate) fn triple(
-        a: &mut Self,
-        ar: ProviderResources,
-        b: &mut Self,
-        br: ProviderResources,
-        c: &mut Self,
-        cr: ProviderResources,
-    ) {
-        reconcile_memory([
-            MemoryTarget::new(
-                &a.account,
-                MemoryKind::ProviderHeld,
-                &mut a.held,
-                ar.held_bytes,
-            ),
-            MemoryTarget::new(
-                &a.account,
-                MemoryKind::SharedCacheReference,
-                &mut a.cache,
-                ar.shared_cache_bytes,
-            ),
-            MemoryTarget::new(
-                &b.account,
-                MemoryKind::ProviderHeld,
-                &mut b.held,
-                br.held_bytes,
-            ),
-            MemoryTarget::new(
-                &b.account,
-                MemoryKind::SharedCacheReference,
-                &mut b.cache,
-                br.shared_cache_bytes,
-            ),
-            MemoryTarget::new(
-                &c.account,
-                MemoryKind::ProviderHeld,
-                &mut c.held,
-                cr.held_bytes,
-            ),
-            MemoryTarget::new(
-                &c.account,
-                MemoryKind::SharedCacheReference,
-                &mut c.cache,
-                cr.shared_cache_bytes,
-            ),
-        ]);
-    }
-    pub(crate) fn new(account: &QueryAccounting, resources: ProviderResources) -> Self {
-        let mut result = Self {
-            account: account.clone(),
-            held: 0,
-            cache: 0,
-        };
-        result.update(resources);
-        result
-    }
-
-    pub(crate) fn update(&mut self, resources: ProviderResources) {
-        resize_memory(
-            &self.account,
-            MemoryKind::ProviderHeld,
-            &mut self.held,
-            resources.held_bytes,
-        );
-        resize_memory(
-            &self.account,
-            MemoryKind::SharedCacheReference,
-            &mut self.cache,
-            resources.shared_cache_bytes,
-        );
-    }
-}
-impl Drop for ResourceLease {
-    fn drop(&mut self) {
-        self.update(ProviderResources::default());
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1100,227 +806,10 @@ mod tests {
             Err(StorageError::Interrupted(Interrupted::Cancelled))
         ));
         assert!(account.snapshot().work - before < 10_000);
-        account.snapshot().assert_memory_released();
     }
     use super::*;
     use crate::base::accounting::EngineAccounting;
 
-    #[test]
-    fn compact_resource_leases_preserve_batches_transfers_and_release() {
-        #[cfg(target_pointer_width = "64")]
-        assert_eq!(std::mem::size_of::<ResourceLease>(), 24);
-        let engine = EngineAccounting::default();
-        let query = engine.query();
-        let snapshots = [
-            ProviderResources {
-                held_bytes: 100,
-                shared_cache_bytes: 40,
-            },
-            ProviderResources {
-                held_bytes: 20,
-                shared_cache_bytes: 80,
-            },
-            ProviderResources {
-                held_bytes: 30,
-                shared_cache_bytes: 10,
-            },
-            ProviderResources {
-                held_bytes: 10,
-                shared_cache_bytes: 30,
-            },
-        ];
-        let [mut a, mut b, mut c, mut d] =
-            snapshots.map(|resources| ResourceLease::new(&query, resources));
-        let before = (engine.snapshot(), query.snapshot());
-        ResourceLease::pair(&mut a, snapshots[0], &mut b, snapshots[1]);
-        ResourceLease::triple(
-            &mut a,
-            snapshots[0],
-            &mut b,
-            snapshots[1],
-            &mut c,
-            snapshots[2],
-        );
-        ResourceLease::quartet(
-            (&mut a, snapshots[0]),
-            (&mut b, snapshots[1]),
-            (&mut c, snapshots[2]),
-            (&mut d, snapshots[3]),
-        );
-        assert_eq!((engine.snapshot(), query.snapshot()), before);
-
-        ResourceLease::pair(
-            &mut a,
-            ProviderResources {
-                held_bytes: 50,
-                shared_cache_bytes: 70,
-            },
-            &mut b,
-            ProviderResources {
-                held_bytes: 70,
-                shared_cache_bytes: 50,
-            },
-        );
-        let after = query.snapshot();
-        for (kind, delta) in [
-            (MemoryKind::ProviderHeld, 50),
-            (MemoryKind::SharedCacheReference, 30),
-        ] {
-            let before = &before.1.memory[kind as usize];
-            let after = &after.memory[kind as usize];
-            assert_eq!(after.current, before.current);
-            assert_eq!(after.peak, before.peak);
-            assert_eq!(after.acquired, before.acquired + delta);
-            assert_eq!(after.released, before.released + delta);
-        }
-        drop((a, b, c, d));
-        query.snapshot().assert_memory_released();
-        drop(query);
-        engine.snapshot().assert_memory_released();
-    }
-
-    #[test]
-    fn compact_resource_batches_reject_mixed_queries_before_mutation() {
-        let engine = EngineAccounting::default();
-        let left = engine.query();
-        let right = engine.query();
-        let mut a = ResourceLease::new(
-            &left,
-            ProviderResources {
-                held_bytes: 3,
-                shared_cache_bytes: 5,
-            },
-        );
-        let mut b = ResourceLease::new(
-            &right,
-            ProviderResources {
-                held_bytes: 7,
-                shared_cache_bytes: 11,
-            },
-        );
-        let before = (engine.snapshot(), left.snapshot(), right.snapshot());
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                ResourceLease::pair(
-                    &mut a,
-                    ProviderResources::default(),
-                    &mut b,
-                    ProviderResources::default(),
-                );
-            }))
-            .is_err()
-        );
-        assert_eq!(
-            (engine.snapshot(), left.snapshot(), right.snapshot()),
-            before
-        );
-        drop((a, b));
-        left.snapshot().assert_memory_released();
-        right.snapshot().assert_memory_released();
-        drop((left, right));
-        engine.snapshot().assert_memory_released();
-    }
-    #[test]
-    fn cross_engine_and_external_controls_keep_creation_attribution() {
-        use crate::eval::execution::Engine;
-        let creator = Engine::default();
-        let consumer = Engine::default();
-        let token_bytes = Strong::<AtomicBool>::allocation_bytes();
-        let token = creator.cancellation();
-        let before = creator.accounting.snapshot();
-        let alias = token.clone();
-        assert_eq!(creator.accounting.snapshot(), before);
-        assert_eq!(
-            before.memory[MemoryKind::Accounting as usize].current,
-            EngineAccounting::allocation_bytes() + token_bytes
-        );
-        let account = consumer.accounting.query();
-        let control = Control {
-            cancellation: alias,
-            deadline: Some(Instant::now()),
-        };
-        let owned = control.observe(&account);
-        let external_control = Control::default();
-        let external = external_control.observe(&account);
-        let observed = account.snapshot();
-        assert_eq!(observed.cancellation_references.engine_owned.current, 1);
-        assert_eq!(observed.cancellation_references.external.current, 1);
-        assert_eq!(
-            observed.memory[MemoryKind::Accounting as usize].current,
-            QueryAccounting::allocation_bytes()
-        );
-        assert_eq!(
-            consumer.accounting.snapshot().memory[MemoryKind::Accounting as usize].current,
-            EngineAccounting::allocation_bytes() + QueryAccounting::allocation_bytes()
-        );
-        assert_eq!(creator.accounting.snapshot(), before);
-        assert_eq!(control.check(), Err(Interrupted::Deadline));
-        token.cancel();
-        assert!(control.cancellation.cancelled());
-        assert_eq!(control.check(), Err(Interrupted::Cancelled));
-        drop((owned, external));
-        account.snapshot().assert_memory_released();
-        drop((control, account));
-        consumer.accounting.snapshot().assert_memory_released();
-        assert_eq!(
-            creator.accounting.snapshot().memory[MemoryKind::Accounting as usize].current,
-            EngineAccounting::allocation_bytes() + token_bytes
-        );
-        let retained_engine = creator.accounting.clone();
-        drop(creator);
-        drop(token);
-        retained_engine.snapshot().assert_memory_released();
-    }
-    #[test]
-    fn concurrent_scoped_aliases_charge_one_owned_token() {
-        use crate::eval::execution::Engine;
-        let engine = Engine::default();
-        let control = Control {
-            cancellation: engine.cancellation(),
-            deadline: None,
-        };
-        let barrier = std::sync::Barrier::new(3);
-        std::thread::scope(|scope| {
-            for _ in 0..2 {
-                let accounting = &engine.accounting;
-                let control = &control;
-                let barrier = &barrier;
-                scope.spawn(move || {
-                    let account = accounting.query();
-                    let guard = control.observe(&account);
-                    barrier.wait();
-                    assert_eq!(
-                        account
-                            .snapshot()
-                            .cancellation_references
-                            .engine_owned
-                            .current,
-                        1
-                    );
-                    barrier.wait();
-                    drop(guard);
-                    account.snapshot().assert_memory_released();
-                });
-            }
-            barrier.wait();
-            let observed = engine.accounting.snapshot();
-            assert_eq!(observed.cancellation_references.engine_owned.current, 2);
-            assert_eq!(observed.cancellation_references.engine_owned.peak, 2);
-            assert_eq!(
-                observed.memory[MemoryKind::Accounting as usize].current,
-                EngineAccounting::allocation_bytes()
-                    + 2 * QueryAccounting::allocation_bytes()
-                    + Strong::<AtomicBool>::allocation_bytes()
-            );
-            barrier.wait();
-        });
-        let observed = engine.accounting.snapshot();
-        assert_eq!(observed.cancellation_references.engine_owned.current, 0);
-        assert_eq!(observed.cancellation_references.engine_owned.acquired, 2);
-        assert_eq!(observed.cancellation_references.engine_owned.released, 2);
-        drop(control);
-        engine.accounting.snapshot().assert_memory_released();
-    }
     #[test]
     fn clock_budget_is_64_checks() {
         // The latency bound documented in CONTROL_POLLING.md (64 times the longest stretch between two
@@ -1355,9 +844,7 @@ mod tests {
         control.check().unwrap();
         assert_eq!(clock_reads::counts().budgeted_reads, 1);
         // Entering a scope makes the next check read the clock.
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let observation = control.observe(&account);
+        control.begin_scope();
         clock_reads::take_both();
         control.check().unwrap();
         assert_eq!(clock_reads::counts().budgeted_reads, 1);
@@ -1373,8 +860,6 @@ mod tests {
         other.cancellation.cancel();
         assert_eq!(other.check(), Err(Interrupted::Cancelled));
         assert_eq!(clock_reads::counts().budgeted_reads, 2);
-        drop(observation);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -1447,7 +932,6 @@ mod tests {
         // The open reads the clock itself, before it calls the provider.
         assert_eq!(clock_reads::notice_latency(), Some(1));
         assert_eq!(source.counters.opened.load(Ordering::Relaxed), 0);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -1472,6 +956,5 @@ mod tests {
             assert_eq!(clock_reads::notice_latency(), Some(1));
             row.end();
         }
-        account.snapshot().assert_memory_released();
     }
 }

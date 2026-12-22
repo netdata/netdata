@@ -383,7 +383,7 @@ mod tests {
     use super::*;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::{EngineAccounting, MemoryKind},
+        base::accounting::EngineAccounting,
         eval::execution::ExecutionError,
         histogram::FloatHistogram,
         model::result::OwnedValue,
@@ -445,23 +445,15 @@ mod tests {
             InstantWindow::single(lookup_ms, lookback_ms, data_bounds),
             control,
             account,
-            |value| {
-                Ok(OwnedValue::copy_from_checked(
-                    value,
-                    control,
-                    account,
-                    MemoryKind::Workspace,
-                )?)
-            },
+            |value| Ok(OwnedValue::copy_from_checked(value, control, account)?),
         )
     }
-    fn assert_closed(series: &GeneratedSeries, account: &QueryAccounting) {
+    fn assert_closed(series: &GeneratedSeries) {
         assert_eq!(series.counters.active.load(Ordering::Relaxed), 0);
         assert_eq!(
             series.counters.opened.load(Ordering::Relaxed),
             series.counters.closed.load(Ordering::Relaxed)
         );
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -487,7 +479,7 @@ mod tests {
                     });
                 assert_eq!(actual, expected);
             }
-            assert_closed(&series, &account);
+            assert_closed(&series);
         }
     }
 
@@ -527,13 +519,7 @@ mod tests {
                     InstantWindow::single(lookup, 10_000, bounds(5000)),
                     &control,
                     &account,
-                    |value| {
-                        assert_eq!(
-                            account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                            0
-                        );
-                        Ok(!matches!(value, SampleValueRef::Float(_)))
-                    },
+                    |value| Ok(!matches!(value, SampleValueRef::Float(_))),
                 )
                 .unwrap();
                 assert_eq!(actual, expected);
@@ -545,7 +531,7 @@ mod tests {
                 panic!("expected float")
             };
             assert_eq!(value.to_bits(), 0xfff8_0000_0000_1234);
-            assert_closed(&series, &account);
+            assert_closed(&series);
         }
     }
 
@@ -554,45 +540,9 @@ mod tests {
             time_ms: index as i64,
             start_time_ms: 0,
             value: SampleValue::FloatHistogram(FloatHistogram {
-                positive_buckets: Some(vec![index as f64; 64].into()),
+                positive_buckets: Some(vec![index as f64; 64]),
                 ..FloatHistogram::default()
             }),
-        }
-    }
-
-    #[test]
-    fn replacing_owned_histograms_retains_a_constant_number_of_projections() {
-        for page_size in [1, 17, 1024] {
-            let account = EngineAccounting::default().query();
-            let series = GeneratedSeries::new(100, page_size, histogram);
-            let mut retained_size = 0;
-            let control = Control::default();
-            let selected = select(
-                &series,
-                InstantWindow::single(99, 100, bounds(99)),
-                &control,
-                &account,
-                |value| {
-                    let before = account.snapshot().memory[MemoryKind::Workspace as usize].current;
-                    assert!(before <= retained_size);
-                    let value = OwnedValue::copy_from_checked(
-                        value,
-                        &control,
-                        &account,
-                        MemoryKind::Workspace,
-                    )?;
-                    retained_size =
-                        account.snapshot().memory[MemoryKind::Workspace as usize].current - before;
-                    Ok(value)
-                },
-            )
-            .unwrap()
-            .unwrap();
-            assert!(matches!(selected.2, OwnedValue::Histogram(_)));
-            let memory = account.snapshot().memory[MemoryKind::Workspace as usize];
-            assert!(memory.current > 0);
-            drop(selected);
-            assert_closed(&series, &account);
         }
     }
 
@@ -617,18 +567,9 @@ mod tests {
                 assert_eq!(selected.0, end);
                 drop(selected);
                 assert_eq!(series.counters.peak.load(Ordering::Relaxed), 1);
-                let observations = account.snapshot();
-                let peaks = [
-                    MemoryKind::Workspace,
-                    MemoryKind::ProviderHeld,
-                    MemoryKind::BorrowedView,
-                ]
-                .map(|kind| observations.memory[kind as usize].peak);
-                if let Some(previous) = previous {
-                    assert_eq!(peaks, previous);
-                }
-                previous = Some(peaks);
-                assert_closed(&series, &account);
+                let peak = account.snapshot().statistics.samples.peak_samples;
+                assert_eq!(*previous.get_or_insert(peak), peak);
+                assert_closed(&series);
             }
         }
     }
@@ -655,7 +596,7 @@ mod tests {
             }
             drop(result);
             assert!(series.counters.next_calls.load(Ordering::Relaxed) > 1);
-            assert_closed(&series, &account);
+            assert_closed(&series);
         }
     }
 
@@ -680,7 +621,7 @@ mod tests {
             };
             assert_eq!((selected.0, selected.1, value), (1000, 0, 1.0));
             assert_eq!(series.counters.next_calls.load(Ordering::Relaxed), 1);
-            assert_closed(&series, &account);
+            assert_closed(&series);
         }
     }
 
@@ -704,7 +645,7 @@ mod tests {
             assert_eq!(&*bytes, b"injected page failure");
             assert_eq!(series.counters.next_calls.load(Ordering::Relaxed), 2);
             drop(bytes);
-            assert_closed(&series, &account);
+            assert_closed(&series);
         }
     }
 
@@ -715,7 +656,7 @@ mod tests {
                 time_ms: 0,
                 start_time_ms: 0,
                 value: SampleValue::FloatHistogram(FloatHistogram {
-                    positive_buckets: Some(vec![1.0; 100_000].into()),
+                    positive_buckets: Some(vec![1.0; 100_000]),
                     ..FloatHistogram::default()
                 }),
             }
@@ -734,6 +675,6 @@ mod tests {
         assert!((8192..100_000).contains(&work));
         assert_eq!(series.counters.next_calls.load(Ordering::Relaxed), 1);
         drop(result);
-        assert_closed(&series, &account);
+        assert_closed(&series);
     }
 }

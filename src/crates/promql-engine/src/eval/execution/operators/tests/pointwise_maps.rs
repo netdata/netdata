@@ -72,8 +72,6 @@ fn expanded_operand_roster_survives_expansion_of_another_selector() {
         ));
     }
     provider.assert_closed();
-    drop((compiled, account));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -171,8 +169,6 @@ fn label_maps_around_a_fixed_window_timestamp_keep_the_request_clock() {
                 .load(Ordering::Relaxed),
             1
         );
-        drop(answer);
-        cost.assert_memory_released();
     }
 }
 
@@ -184,10 +180,10 @@ fn moving_source_timestamps_publish_the_complete_rewritten_row_on_every_callback
     }
 
     impl OutputSink for Sink {
-        fn begin(&mut self, _: OutputHeader) -> Result<(), AccountedVec<u8>> {
+        fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
             Ok(())
         }
-        fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
+        fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
             if let OutputChunk::Series {
                 series_id,
                 labels,
@@ -212,7 +208,7 @@ fn moving_source_timestamps_publish_the_complete_rewritten_row_on_every_callback
             }
             Ok(())
         }
-        fn commit(&mut self, _: &QueryObservations) -> Result<(), AccountedVec<u8>> {
+        fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
             Ok(())
         }
         fn abort(&mut self) {
@@ -252,7 +248,6 @@ fn moving_source_timestamps_publish_the_complete_rewritten_row_on_every_callback
             6
         );
         provider.assert_closed();
-        report.observations.assert_memory_released();
     }
 }
 
@@ -266,14 +261,11 @@ fn nested_histogram_notes_use_the_metric_name_at_each_label_call() {
                 count: 5.0,
                 zero_count: 1.0,
                 sum: f64::NAN,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 1,
-                        length: 1,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![2.0].into()),
+                positive_spans: Some(vec![Span {
+                    offset: 1,
+                    length: 1,
+                }]),
+                positive_buckets: Some(vec![2.0]),
                 ..Default::default()
             }),
             ..crate::testing::test_storage::counter(index)
@@ -317,7 +309,6 @@ fn nested_histogram_notes_use_the_metric_name_at_each_label_call() {
             assert!(message.ends_with(position), "{message}");
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -441,8 +432,6 @@ fn moving_scalar_left_trim_keeps_the_winning_input_kind_at_each_tick() {
             .collect();
         kinds.sort_unstable();
         assert_eq!(kinds, expected, "{expression}");
-        drop((answer, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -517,8 +506,6 @@ fn nested_scalar_maps_keep_the_diagnostic_from_each_productive_input_type() {
                 ),
             ]
         );
-        drop((answer, q));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -560,7 +547,6 @@ fn scalar_parameters_match_literals_on_selector_and_window_clocks() {
             assert_eq!(run(expression), expected, "{expression}");
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -585,7 +571,6 @@ fn source_free_scalar_operands_use_the_owning_request_tick() {
         let (actual, observed) = collect(&query, &FixtureProvider::new(5, 1, 1), request);
         reference::check(&query, None, &actual, &observed);
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -616,7 +601,7 @@ fn parent_maps_consume_the_value_emitted_by_the_computed_range() {
         if histogram {
             provider.series[0].source.sample = zero_histogram;
         }
-        let (answer, cost) = collect(&query, &provider, range(2000, 4000, 1000));
+        let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000));
         let points: Vec<_> = (2..=4)
             .zip(expected)
             .map(|(s, v): (i64, f64)| (s * 1000, v.to_bits()))
@@ -631,8 +616,6 @@ fn parent_maps_consume_the_value_emitted_by_the_computed_range() {
                 .all(|label| &*label.name != b"__name__")
         );
         assert!(answer.annotations.is_empty());
-        drop((answer, query));
-        cost.assert_memory_released();
     }
 }
 
@@ -735,7 +718,6 @@ fn literal_map_parameters_apply_after_the_window_is_evaluated() {
                 .load(Ordering::Relaxed),
             1
         );
-        stats.assert_memory_released();
     }
 }
 
@@ -776,7 +758,6 @@ fn general_map_dynamic_scalar_children_and_native_parameters() {
             "{expression}"
         );
         assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
-        observations.assert_memory_released();
         provider.assert_closed();
     }
 
@@ -789,7 +770,7 @@ fn general_map_dynamic_scalar_children_and_native_parameters() {
         .unwrap();
     let mut provider = FixtureProvider::new(2, 1, 1);
     provider.series[0].source.sample = native_counter;
-    let (answer, _, output) = collect_with_account(&query, &provider, range(1000, 2000, 1000));
+    let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
     assert_eq!(answer.series.len(), 1);
     let values = floats(&answer.series[0]);
     assert_eq!(values.len(), 2);
@@ -797,10 +778,7 @@ fn general_map_dynamic_scalar_children_and_native_parameters() {
     assert_eq!(values[1], (2000, 0.0f64.to_bits()));
     assert!(!answer.annotations.is_empty());
     drop(answer);
-    output.snapshot().assert_memory_released();
     provider.assert_closed();
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -811,7 +789,7 @@ fn general_map_repeats_lookback_value_at_range_end() {
         .compile(b"abs(counter_total)", EngineOptions::default(), &control)
         .unwrap();
     let provider = FixtureProvider::new(3, 17, 2);
-    let (answer, observations) = collect(&query, &provider, range(2000, 3500, 500));
+    let (answer, _) = collect(&query, &provider, range(2000, 3500, 500));
     assert_eq!(answer.series.len(), 2);
     for series in &answer.series {
         assert_eq!(
@@ -824,7 +802,6 @@ fn general_map_repeats_lookback_value_at_range_end() {
             ]
         );
     }
-    observations.assert_memory_released();
     provider.assert_closed();
 }
 
@@ -841,8 +818,7 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 2);
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
     assert!(
         answer.series[0]
@@ -853,7 +829,6 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
     );
     drop(answer);
     drop(query);
-    observations.assert_memory_released();
     provider.assert_closed();
 
     let query = engine
@@ -864,8 +839,7 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 1);
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 1f64.to_bits())]);
     assert!(
         answer.series[0]
@@ -876,7 +850,6 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
     );
     drop(answer);
     drop(query);
-    observations.assert_memory_released();
     provider.assert_closed();
 
     let query = engine
@@ -901,7 +874,7 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         start_time_ms: 0,
         value: SampleValue::Float(1.0),
     };
-    let (answer, observations) = collect(&query, &provider, range(1000, 4000, 1000));
+    let (answer, _) = collect(&query, &provider, range(1000, 4000, 1000));
     let times: Vec<_> = answer
         .series
         .iter()
@@ -910,7 +883,6 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
     assert_eq!(times, [1000, 4000]);
     drop(answer);
     drop(query);
-    observations.assert_memory_released();
     provider.assert_closed();
 
     for (function, descending) in [("sort", false), ("sort_desc", true)] {
@@ -920,8 +892,7 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
             .unwrap();
         let mut provider = FixtureProvider::new(1, 1, 2);
         provider.series[1].source.sample = two_counter;
-        let (answer, observations) =
-            collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+        let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
         let expected: &[(usize, f64)] = if descending {
             &[(1, 2.0), (0, 1.0)]
         } else {
@@ -948,7 +919,6 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         assert_eq!(actual, expected, "{expression}");
         drop(answer);
         drop(query);
-        observations.assert_memory_released();
         provider.assert_closed();
     }
 
@@ -960,7 +930,7 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 2);
-    let (answer, _, output) = collect_with_account(&query, &provider, range(1000, 2000, 1000));
+    let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
     assert!(
         answer
             .annotations
@@ -969,7 +939,6 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
     );
     drop(answer);
     drop(query);
-    output.snapshot().assert_memory_released();
     provider.assert_closed();
 
     for (expression, expected) in [
@@ -987,8 +956,7 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let provider = FixtureProvider::new(1, 1, 2);
-        let (answer, observations) =
-            collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+        let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
         let Some((time, value)) = answer.scalar else {
             panic!("missing scalar result")
         };
@@ -996,7 +964,6 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         assert_eq!(value.to_bits(), expected, "{expression}");
         drop(answer);
         drop(query);
-        observations.assert_memory_released();
         provider.assert_closed();
     }
 
@@ -1008,7 +975,7 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 2);
-    let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000));
+    let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
     assert_eq!(
         floats(&answer.series[0]),
         [(1000, 2f64.to_bits()), (2000, 2f64.to_bits())]
@@ -1016,7 +983,6 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
     assert!(answer.series[0].labels.0.is_empty());
     drop(answer);
     drop(query);
-    observations.assert_memory_released();
     provider.assert_closed();
 
     let query = engine
@@ -1027,13 +993,9 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 2);
-    let (answer, _, output) =
-        collect_with_account(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
     assert!(answer.series[0].labels.0.is_empty());
     drop(answer);
-    output.snapshot().assert_memory_released();
     provider.assert_closed();
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }

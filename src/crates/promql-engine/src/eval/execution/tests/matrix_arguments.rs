@@ -84,8 +84,6 @@ fn unvisited_parenthesized_matrix_calls_preserve_generic_function_outcomes() {
                             assert!(matches, "{expression}: {result:?}");
                         }
                         provider.assert_closed();
-                        drop((result, query, provider));
-                        engine.accounting.snapshot().assert_memory_released();
                     }
                 }
             }
@@ -131,15 +129,10 @@ fn generic_matrix_argument_discards_long_history_and_preserves_late_errors() {
                 .load(Ordering::Relaxed),
             1
         );
-        peaks.push(observations.memory[MemoryKind::Workspace as usize].peak);
+        peaks.push(observations.statistics.samples.peak_samples);
         provider.assert_closed();
-        drop((result, observations, query, provider));
-        engine.accounting.snapshot().assert_memory_released();
     }
-    assert_eq!(
-        peaks[0], peaks[1],
-        "discarded raw history must not enlarge workspace"
-    );
+    assert_eq!(peaks[0], peaks[1]);
     for page in [1, 17, 1024] {
         let engine = Engine::default();
         let control = Control::default();
@@ -166,7 +159,7 @@ fn generic_matrix_argument_discards_long_history_and_preserves_late_errors() {
         provider.assert_closed();
         drop(failure);
         provider.series[0].source.fail_page = None;
-        let (result, observations) = query
+        let (_, observations) = query
             .collect(
                 &provider,
                 QueryRequest::Instant {
@@ -177,8 +170,6 @@ fn generic_matrix_argument_discards_long_history_and_preserves_late_errors() {
             .unwrap();
         assert_eq!(observations.output_samples, 1);
         provider.assert_closed();
-        drop((result, observations, query, provider));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -264,9 +255,6 @@ fn parenthesized_extended_matrices_in_parameters_reject_histograms_in_the_widene
                 (_, result) => panic!("{source}/{page}: {result:?}"),
             }
             provider.assert_closed();
-            drop(report);
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -356,9 +344,6 @@ fn parenthesized_extended_matrices_in_parameters_count_the_extended_window() {
                 "{source}/{page}"
             );
             provider.assert_closed();
-            drop(report);
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -413,7 +398,6 @@ fn parenthesized_cleanup_checks_the_retained_root_matrix() {
                 }
             }
         }
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -491,7 +475,6 @@ fn parenthesized_range_arguments_keep_values_and_source_positions() {
                     drop(query);
                     drop(result);
                     provider.assert_closed();
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }

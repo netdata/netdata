@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Absence label inference mirrors pinned Prometheus promql/functions.go:2848-2880.
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    base::accounting::QueryAccounting,
     frontend::ast::{Expr, MatchType, NodeId, ParsedExpression},
     model::result::OwnedLabels,
     storage::{Control, Interrupted},
@@ -13,7 +13,7 @@ pub(crate) fn labels(
     account: &QueryAccounting,
     control: &Control,
 ) -> Result<OwnedLabels, Interrupted> {
-    let mut labels = OwnedLabels::new(account, MemoryKind::Workspace);
+    let mut labels = OwnedLabels::new();
     let selector = match &expression.arena[argument].expression {
         Expr::Selector(selector) => selector,
         Expr::Matrix { selector, .. } => {
@@ -24,7 +24,7 @@ pub(crate) fn labels(
         }
         _ => return Ok(labels),
     };
-    let mut equalities = AccountedVec::<&[u8]>::new(account, MemoryKind::Workspace);
+    let mut equalities = Vec::<&[u8]>::new();
     for matcher in selector.matchers.iter().flatten() {
         control.check()?;
         account.work(1);
@@ -41,17 +41,11 @@ pub(crate) fn labels(
             }
         }
         if matcher.kind == MatchType::Equal && !seen {
-            labels.set(
-                &matcher.name,
-                &matcher.value,
-                account,
-                MemoryKind::Workspace,
-                control,
-            )?;
+            labels.set(&matcher.name, &matcher.value, account, control)?;
             // Empty equality also prevents a later equality from restoring this label.
             equalities.push(&matcher.name);
         } else {
-            labels.set(&matcher.name, b"", account, MemoryKind::Workspace, control)?;
+            labels.set(&matcher.name, b"", account, control)?;
         }
     }
     Ok(labels)

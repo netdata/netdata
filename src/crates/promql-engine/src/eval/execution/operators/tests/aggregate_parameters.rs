@@ -66,7 +66,7 @@ fn aggregate_parameter_windows_keep_their_first_matrix_and_move_their_range() {
         let mut provider = FixtureProvider::new(4, 1, 3);
         provider.series[2].labels[0].1 = b"p".to_vec();
         provider.series[2].source.sample = p_sample;
-        let (answer, work, account) = collect_with_account(&query, &provider, request);
+        let (answer, work) = collect(&query, &provider, request);
         assert_eq!(answer.series.len(), 1, "{source}");
         assert_eq!(floats(&answer.series[0]), expected, "{source}");
         let notes: Vec<_> = answer.annotations.iter().map(|note| note.kind).collect();
@@ -96,10 +96,7 @@ fn aggregate_parameter_windows_keep_their_first_matrix_and_move_their_range() {
             "{source}"
         );
         // The info note is result memory until the answer is dropped.
-        drop(answer);
-        account.snapshot().assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 // Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
@@ -154,8 +151,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
             provider.series[2].labels[0].1 = b"p".to_vec();
             provider.series[2].source.sample = p_sample;
             provider.series[2].source.counters = Default::default();
-            let (answer, work, account) =
-                collect_with_account(&query, &provider, range(3000, 5000, 1000));
+            let (answer, work) = collect(&query, &provider, range(3000, 5000, 1000));
             // The inner subquery runs once: one read of p.
             assert_eq!(
                 provider.series[2]
@@ -188,8 +184,6 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
                 statistics,
                 "{source}"
             );
-            drop(answer);
-            account.snapshot().assert_memory_released();
         }
     }
     // The kept matrix does not delay a cancellation: it lands on a later tick.
@@ -216,12 +210,12 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
             let mut provider = FixtureProvider::new(400, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
             provider.series[2].source.sample = p_long;
-            // The kept matrix is one subquery window: the accounted peak does not grow with
+            // The kept matrix is one subquery window: the peak sample count does not grow with
             // the number of request ticks.
             let peak = |request| {
                 let (answer, work) = collect(&query, &provider, request);
                 assert!(!answer.series.is_empty(), "{source}");
-                work.memory[MemoryKind::Workspace as usize].peak
+                work.statistics.samples.peak_samples
             };
             assert_eq!(
                 peak(range(3000, 5000, 1000)),
@@ -266,8 +260,6 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
                     .total_queryable_samples;
                 assert!(0 < reached && reached < samples, "{source}, page {page}");
                 provider.assert_closed();
-                drop(report);
-                account.snapshot().assert_memory_released();
             }
             // A provider failure on a later tick, while the matrix is kept, releases it too.
             if page < 400 {
@@ -277,7 +269,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
                 assert!(
                     matches!(&report.result, Err(ExecutionError::Evaluation(
                         EvaluationError::Storage(StorageError::Provider(message))
-                    )) if message.as_ref() == b"injected page failure"),
+                    )) if message.as_slice() == b"injected page failure"),
                     "{source}, page {page}"
                 );
                 let reached = report
@@ -287,14 +279,9 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
                     .total_queryable_samples;
                 assert!(0 < reached && reached < samples, "{source}, page {page}");
                 provider.assert_closed();
-                drop(report);
-                account.snapshot().assert_memory_released();
             }
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 // Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
@@ -375,10 +362,7 @@ fn aggregated_anchored_and_smoothed_rates_use_their_extended_windows() {
             2,
             "{source}"
         );
-        drop(answer);
-        work.assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 // Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
@@ -454,12 +438,9 @@ fn aggregated_extended_windows_fixed_with_at_keep_their_extension() {
                     2,
                     "{source}"
                 );
-                drop(answer);
-                work.assert_memory_released();
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 // Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
@@ -508,7 +489,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
             (12, 8),
         ),
         (
-            rate.clone(),
+            rate,
             QueryRequest::Instant { time_ms: 4000 },
             &[(4000, 0x3ff0_0000_0000_0000)][..],
             info,
@@ -552,7 +533,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
             (6, 2),
         ),
         (
-            predict.clone(),
+            predict,
             range(1000, 3000, 1000),
             &[
                 (1000, 0x4008_0000_0000_0000),
@@ -570,7 +551,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
             let mut provider = FixtureProvider::new(4, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
             provider.series[2].source.sample = p_sample;
-            let (answer, work, account) = collect_with_account(&query, &provider, request);
+            let (answer, work) = collect(&query, &provider, request);
             assert_eq!(answer.series.len(), 1, "{source}");
             assert_eq!(floats(&answer.series[0]), expected, "{source}");
             let kinds: Vec<_> = answer.annotations.iter().map(|note| note.kind).collect();
@@ -590,8 +571,6 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
                 if source.starts_with("sum") { 1 } else { 3 },
                 "{source}"
             );
-            drop(answer);
-            account.snapshot().assert_memory_released();
         }
     }
     // A provider failure on the second member's read, after the first member's first tick. The
@@ -617,7 +596,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
         assert!(
             matches!(&report.result, Err(ExecutionError::Evaluation(
                 EvaluationError::Storage(StorageError::Provider(message))
-            )) if message.as_ref() == b"injected page failure"),
+            )) if message.as_slice() == b"injected page failure"),
             "page {page}"
         );
         assert_eq!(
@@ -630,8 +609,6 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
             "page {page}"
         );
         provider.assert_closed();
-        drop(report);
-        account.snapshot().assert_memory_released();
     }
     drop(query);
     // The calls on later ticks stop when cancelled, and the kept windows do not grow with the
@@ -659,8 +636,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
             let peak = |request| {
                 let (answer, work) = collect(&query, &provider, request);
                 assert!(!answer.series.is_empty(), "{source}");
-                [MemoryKind::Workspace, MemoryKind::ProviderHeld]
-                    .map(|kind| work.memory[kind as usize].peak)
+                work.statistics.samples.peak_samples
             };
             assert_eq!(
                 peak(range(3000, 5000, 1000)),
@@ -705,14 +681,9 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
                     .total_queryable_samples;
                 assert!(0 < reached && reached < samples, "{source}, page {page}");
                 provider.assert_closed();
-                drop(report);
-                account.snapshot().assert_memory_released();
             }
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 // Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
@@ -848,7 +819,6 @@ fn step_invariant_aggregates_evaluate_parameter_windows_once() {
             "{source}"
         );
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 // Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
@@ -907,8 +877,7 @@ fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
             provider.series[2].labels[0].1 = b"p".to_vec();
             provider.series[2].source.sample = p_sample;
             provider.series[2].source.counters = Default::default();
-            let (answer, work, account) =
-                collect_with_account(&query, &provider, range(2000, 4000, 1000));
+            let (answer, work) = collect(&query, &provider, range(2000, 4000, 1000));
             // The moving window of the same query without @: one read of p.
             assert_eq!(
                 provider.series[2]
@@ -941,8 +910,6 @@ fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
                 statistics,
                 "{source}"
             );
-            drop(answer);
-            account.snapshot().assert_memory_released();
         }
     }
     // A step-invariant aggregation evaluates its parameter once, also through a subquery: Go
@@ -978,7 +945,6 @@ fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
         let notes: Vec<_> = answer.annotations.iter().map(|note| note.kind).collect();
         assert_eq!(notes, [AnnotationKind::PossibleNonCounter], "{source}");
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1051,14 +1017,11 @@ fn timestamp_reads_the_step_time_unless_its_argument_is_a_selector() {
                 member.source.sample = samples[index];
             }
             provider.series[3].source.count = 2;
-            let (answer, _, account) = collect_with_account(&query, &provider, request);
+            let (answer, _) = collect(&query, &provider, request);
             let series: Vec<_> = answer.series.iter().map(floats).collect();
             assert_eq!(series, [expected], "{source}/{page}");
-            drop(answer);
-            account.snapshot().assert_memory_released();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 // Expected bits and messages: the pinned Prometheus oracle (`oracle --cases`) on the same series.
@@ -1210,7 +1173,6 @@ fn step_invariant_aggregates_evaluate_their_parameter_once_at_the_first_tick() {
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 // The parameter of a step-invariant aggregation is read once, whatever the number of ticks.
@@ -1283,15 +1245,13 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
                 (range(3000, 5000, 1000), short),
                 (range(3000, 202_000, 1000), long),
             ] {
-                let (answer, work, account) = collect_with_account(&query, &provider, request);
+                let (_, work) = collect(&query, &provider, request);
                 let samples = work.statistics.samples;
                 assert_eq!(
                     (samples.total_queryable_samples, samples.samples_read),
                     expected,
                     "{source}, page {page}"
                 );
-                drop(answer);
-                account.snapshot().assert_memory_released();
             }
             let request = range(3000, 202_000, 1000);
             let complete = query.collect_reported(&provider, request, &Control::default());
@@ -1320,11 +1280,7 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
                     "{source}, page {page}"
                 );
                 provider.assert_closed();
-                drop(report);
-                account.snapshot().assert_memory_released();
             }
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
     // Interrupts inside the parameter's single evaluation: its 400-sample window is the only
@@ -1363,7 +1319,7 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
                 &Control::default(),
             )
             .unwrap();
-        let (answer, work, account) = collect_with_account(&query, &provider(), request);
+        let (answer, work) = collect(&query, &provider(), request);
         let samples = work.statistics.samples;
         assert_eq!(
             (samples.total_queryable_samples, samples.samples_read),
@@ -1371,7 +1327,6 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
             "page {page}"
         );
         drop(answer);
-        account.snapshot().assert_memory_released();
         for remaining in [alone_work / 2, alone_work * 3 / 4] {
             let provider = provider();
             let control = Control::default();
@@ -1398,11 +1353,7 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
             assert!(report.observations.samples_fetched > 0, "page {page}");
             assert!(report.observations.work < work.work / 4, "page {page}");
             provider.assert_closed();
-            drop(report);
-            account.snapshot().assert_memory_released();
         }
-        drop(query);
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -1477,13 +1428,10 @@ fn maps_above_a_recomputed_step_invariant_input_apply_at_every_tick() {
             let mut provider = FixtureProvider::new(4, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
             provider.series[2].source.sample = p_sample;
-            let (answer, _, account) =
-                collect_with_account(&query, &provider, range(1000, 3000, 1000));
+            let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
             let series: Vec<_> = answer.series.iter().map(floats).collect();
             assert_eq!(series, expected, "{source}, page {page}");
             assert!(answer.annotations.is_empty(), "{source}");
-            drop(answer);
-            account.snapshot().assert_memory_released();
         }
     }
     // The map's operand is recomputed at every tick of a long request, and so is the map:
@@ -1521,13 +1469,8 @@ fn maps_above_a_recomputed_step_invariant_input_apply_at_every_tick() {
                 "page {page}"
             );
             provider.assert_closed();
-            drop(report);
-            account.snapshot().assert_memory_released();
         }
-        drop(query);
-        engine.accounting.snapshot().assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 // Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
@@ -1625,12 +1568,10 @@ fn maps_above_a_binary_operation_follow_whether_its_operands_repeat() {
             let mut provider = FixtureProvider::new(4, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
             provider.series[2].source.sample = p_sample;
-            let (answer, _, account) = collect_with_account(&query, &provider, request);
+            let (answer, _) = collect(&query, &provider, request);
             let series: Vec<_> = answer.series.iter().map(floats).collect();
             assert_eq!(series, expected, "{source}, page {page}");
             assert!(answer.annotations.is_empty(), "{source}");
-            drop(answer);
-            account.snapshot().assert_memory_released();
         }
     }
     // The binary now recomputes at every tick of a long request: cancellation stops it there.
@@ -1667,13 +1608,8 @@ fn maps_above_a_binary_operation_follow_whether_its_operands_repeat() {
                 "page {page}"
             );
             provider.assert_closed();
-            drop(report);
-            account.snapshot().assert_memory_released();
         }
-        drop(query);
-        engine.accounting.snapshot().assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 // Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
@@ -1740,17 +1676,12 @@ fn maps_above_a_step_invariant_absence_apply_at_every_tick() {
             let mut provider = FixtureProvider::new(4, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
             provider.series[2].source.sample = p_sample;
-            let (answer, _, account) = collect_with_account(&query, &provider, request);
+            let (answer, _) = collect(&query, &provider, request);
             let series: Vec<_> = answer.series.iter().map(floats).collect();
             assert_eq!(series, expected, "{source}, page {page}");
             assert!(answer.annotations.is_empty(), "{source}");
-            drop(answer);
-            account.snapshot().assert_memory_released();
         }
-        drop(query);
-        engine.accounting.snapshot().assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 // Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
@@ -1827,7 +1758,7 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
         // A sort below the moving map is step-invariant and stays fixed.
         (
             r#"sort(clamp(sort_desc(last_over_time(counter_total{instance="0"}[2s] @ end())), 0, scalar(p)))"#,
-            vec![clamped.clone()],
+            vec![clamped],
         ),
         // Controls: a map by time(), an instant selector with @, and a moving window.
         (
@@ -1836,7 +1767,7 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
         ),
         (
             r#"sort(counter_total{instance="0"} @ 3 * scalar(p))"#,
-            vec![product.clone()],
+            vec![product],
         ),
         (
             r#"sort(last_over_time(counter_total{instance="0"}[2s]) * scalar(p))"#,
@@ -1888,7 +1819,7 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
                 let p = provider.series.len() - 1;
                 provider.series[p].labels[0].1 = b"p".to_vec();
                 provider.series[p].source.sample = p_sample;
-                let (answer, _, account) = collect_with_account(&query, &provider, ticks);
+                let (answer, _) = collect(&query, &provider, ticks);
                 let series: Vec<_> = answer.series.iter().map(floats).collect();
                 assert_eq!(&series, expected, "{source}, page {page}");
                 assert_eq!(
@@ -1900,11 +1831,7 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
                     [AnnotationKind::SortInRangeQuery],
                     "{source}"
                 );
-                drop(answer);
-                account.snapshot().assert_memory_released();
             }
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
     // The moving map recomputes at every tick of a long request: cancellation stops it on a
@@ -1943,11 +1870,6 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
                 "page {page}"
             );
             provider.assert_closed();
-            drop(report);
-            account.snapshot().assert_memory_released();
         }
-        drop(query);
-        engine.accounting.snapshot().assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }

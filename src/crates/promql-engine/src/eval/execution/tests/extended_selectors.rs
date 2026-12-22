@@ -27,13 +27,14 @@ fn anchored_transition_history_keeps_constant_workspace_and_linear_raw_work() {
                 float_bits(&output.series[0].points[0]),
                 (if changes { (count - 1) as f64 } else { 0.0 }).to_bits()
             );
-            let workspace = report.observations.memory[MemoryKind::Workspace as usize];
-            assert_eq!(workspace.current, 0);
             if let Some((peak, work)) = prior {
-                assert_eq!(workspace.peak, peak);
+                assert_eq!(report.observations.statistics.samples.peak_samples, peak);
                 assert!(report.observations.work <= work * 100);
             }
-            prior = Some((workspace.peak, report.observations.work));
+            prior = Some((
+                report.observations.statistics.samples.peak_samples,
+                report.observations.work,
+            ));
             assert_eq!(
                 provider.series[0]
                     .source
@@ -56,11 +57,7 @@ fn anchored_transition_history_keeps_constant_workspace_and_linear_raw_work() {
                     )))
                 ));
                 provider.assert_closed();
-                drop(report);
-                account.snapshot().assert_memory_released();
             }
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -124,8 +121,6 @@ fn anchored_transition_folds_select_one_anchor_across_widened_pages() {
                         assert!(output.annotations.is_empty());
                         provider.assert_closed();
                     }
-                    drop(query);
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -231,9 +226,6 @@ fn extended_rates_preserve_boundary_interpolation_and_reset_correction() {
                             }
                         }
                         provider.assert_closed();
-                        drop(output);
-                        drop(query);
-                        engine.accounting.snapshot().assert_memory_released();
                     }
                 }
             }
@@ -348,9 +340,6 @@ fn bare_smoothed_selectors_preserve_interpolation_and_direct_clock_delegation() 
                     }
                 }
                 provider.assert_closed();
-                drop(output);
-                drop(query);
-                engine.accounting.snapshot().assert_memory_released();
             }
             for source in [
                 b"(counter_total @ 0 smoothed)[1s:500ms]".as_slice(),
@@ -375,9 +364,6 @@ fn bare_smoothed_selectors_preserve_interpolation_and_direct_clock_delegation() 
                     }
                 }
                 provider.assert_closed();
-                drop(output);
-                drop(query);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -437,16 +423,14 @@ fn bare_smoothed_history_keeps_constant_workspace_and_releases_cancelled_queries
                         assert_eq!(value.reset_hint, crate::histogram::UNKNOWN_RESET);
                     }
                 }
-                let workspace = report.observations.memory[MemoryKind::Workspace as usize];
-                assert_eq!(workspace.current, 0);
                 if let Some((peak, work)) = prior {
-                    assert_eq!(
-                        workspace.peak, peak,
-                        "page={page_size}, native={histograms}"
-                    );
+                    assert_eq!(report.observations.statistics.samples.peak_samples, peak);
                     assert!(report.observations.work <= work * 100);
                 }
-                prior = Some((workspace.peak, report.observations.work));
+                prior = Some((
+                    report.observations.statistics.samples.peak_samples,
+                    report.observations.work,
+                ));
                 assert_eq!(
                     provider.series[0]
                         .source
@@ -469,11 +453,7 @@ fn bare_smoothed_history_keeps_constant_workspace_and_releases_cancelled_queries
                         )))
                     ));
                     provider.assert_closed();
-                    drop(report);
-                    account.snapshot().assert_memory_released();
                 }
-                drop(query);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -539,9 +519,6 @@ fn bare_smoothed_mixed_warnings_survive_empty_rows_and_derived_parents() {
                     assert!(output.series.is_empty(), "{source:?}");
                 }
                 provider.assert_closed();
-                drop(report);
-                drop(query);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -573,16 +550,7 @@ fn extended_matrices_stream_history_with_constant_workspace_and_abort_partial_ou
                 assert!(sink.begun && sink.committed && !sink.aborted);
                 assert_eq!(sink.chunks, count + 2);
                 assert_eq!(report.observations.output_samples, (count + 2) as u64);
-                let peaks = [
-                    MemoryKind::Workspace,
-                    MemoryKind::ProviderHeld,
-                    MemoryKind::BorrowedView,
-                ]
-                .map(|kind| {
-                    let memory = report.observations.memory[kind as usize];
-                    assert_eq!(memory.current, 0);
-                    memory.peak
-                });
+                let peaks = report.observations.statistics.samples.peak_samples;
                 if let Some((prior_peaks, work)) = prior {
                     assert_eq!(peaks, prior_peaks, "{source:?}, page {page}");
                     assert!(report.observations.work <= work * 100);
@@ -626,11 +594,8 @@ fn extended_matrices_stream_history_with_constant_workspace_and_abort_partial_ou
                         assert_eq!(sink.chunks, 2);
                         assert!(sink.begun && sink.aborted && !sink.committed);
                         provider.assert_closed();
-                        drop((report, sink, control));
                     }
                 }
-                drop((query, sink, control));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -700,9 +665,6 @@ fn extended_matrices_preserve_scalar_boundaries_and_histogram_error_phases() {
                 assert_eq!(float_bits(point), value.to_bits(), "{source:?}");
             }
             provider.assert_closed();
-            drop(output);
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
         for generator in [
             native as fn(usize) -> crate::testing::samples::Sample,
@@ -733,9 +695,6 @@ fn extended_matrices_preserve_scalar_boundaries_and_histogram_error_phases() {
                 assert_eq!(&**message, expected);
                 assert!(report.annotations.is_empty());
                 provider.assert_closed();
-                drop(report);
-                drop(query);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
         let mut provider = FixtureProvider::new(4, 1, 2);
@@ -772,9 +731,6 @@ fn extended_matrices_preserve_scalar_boundaries_and_histogram_error_phases() {
             )))
         ));
         provider.assert_closed();
-        drop(report);
-        drop(query);
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -834,16 +790,14 @@ fn extended_rates_keep_constant_history_workspace_and_release_cancelled_queries(
                             assert_eq!(value.zero_count.to_bits(), expected);
                         }
                     }
-                    let workspace = report.observations.memory[MemoryKind::Workspace as usize];
-                    assert_eq!(workspace.current, 0);
                     if let Some((peak, work)) = prior {
-                        assert_eq!(
-                            workspace.peak, peak,
-                            "page={page_size}, native={histograms}, smoothed={smoothed}, count={count}"
-                        );
+                        assert_eq!(report.observations.statistics.samples.peak_samples, peak);
                         assert!(report.observations.work <= work * 100);
                     }
-                    prior = Some((workspace.peak, report.observations.work));
+                    prior = Some((
+                        report.observations.statistics.samples.peak_samples,
+                        report.observations.work,
+                    ));
                     assert_eq!(
                         provider.series[0]
                             .source
@@ -867,11 +821,7 @@ fn extended_rates_keep_constant_history_workspace_and_release_cancelled_queries(
                             )))
                         ));
                         provider.assert_closed();
-                        drop(report);
-                        account.snapshot().assert_memory_released();
                     }
-                    drop(query);
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -935,9 +885,6 @@ fn extended_modifier_rejection_follows_parameters_before_raw_acquisition() {
                         0
                     );
                     provider.assert_closed();
-                    drop(report);
-                    drop(query);
-                    engine.accounting.snapshot().assert_memory_released();
                 }
                 let query = engine.compile(
                     b"predict_linear(m[5s] anchored,scalar(label_replace(vector(1),\"x\",\"y\",\"x\",\"(\")))",
@@ -967,9 +914,6 @@ fn extended_modifier_rejection_follows_parameters_before_raw_acquisition() {
                     0
                 );
                 provider.assert_closed();
-                drop(report);
-                drop(query);
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -1016,9 +960,6 @@ fn bare_anchored_selectors_preserve_ordinary_owned_results() {
                 assert!(actual.annotations.is_empty() && expected.annotations.is_empty());
                 provider.assert_closed();
             }
-            drop(ordinary);
-            drop(anchored);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }

@@ -9,11 +9,7 @@ pub(crate) fn valid_utf8(
     account: &crate::base::accounting::QueryAccounting,
     control: &crate::storage::Control,
 ) -> Result<bool, crate::storage::Interrupted> {
-    let context = crate::base::accounting::AllocationContext::new(
-        account,
-        crate::base::accounting::MemoryKind::Workspace,
-    );
-    super::work::Work::new(Some(&context), Some(control)).valid_utf8(bytes)
+    super::work::Work::new(Some(account), Some(control)).valid_utf8(bytes)
 }
 
 pub(super) fn decode_rune(bytes: &[u8]) -> (i32, usize) {

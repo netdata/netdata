@@ -14,8 +14,6 @@ struct Rows {
     fail: usize,
     cancel: usize,
     token: *const types::Control,
-    lease: Cell<*mut types::AllocationHandle>,
-    body: RefCell<Option<Box<[u8]>>>,
     committed: Cell<Option<types::QueryObservations>>,
 }
 type LabelRow = Vec<(Vec<u8>, Vec<u8>)>;
@@ -28,16 +26,6 @@ impl Rows {
             chunk: Some(chunk),
             commit: Some(commit),
             abort: Some(abort),
-        }
-    }
-    fn release_body(&self) {
-        drop(self.body.borrow_mut().take());
-        let lease = self.lease.replace(ptr::null_mut());
-        if !lease.is_null() {
-            assert_eq!(
-                unsafe { netdata_promql_allocation_release(lease) },
-                types::OK
-            );
         }
     }
     unsafe fn status(
@@ -111,27 +99,6 @@ unsafe extern "C" fn chunk(
                 })
                 .collect(),
         );
-        if rows.lease.get().is_null() {
-            let mut account = ptr::null();
-            assert_eq!(
-                unsafe { netdata_promql_callback_accounting(control, &mut account) },
-                types::OK
-            );
-            let mut lease = ptr::null_mut();
-            assert_eq!(
-                unsafe {
-                    netdata_promql_allocation_acquire(
-                        account,
-                        MemoryKind::Result as u32,
-                        8192,
-                        &mut lease,
-                    )
-                },
-                types::OK
-            );
-            rows.lease.set(lease);
-            *rows.body.borrow_mut() = Some(vec![0_u8; 8192].into_boxed_slice());
-        }
     }
     let status = unsafe { rows.status(2, control, error) };
     if status == types::OK && rows.stop && value.kind == types::CHUNK_SERIES {
@@ -150,14 +117,11 @@ unsafe extern "C" fn commit(
     rows.committed.set(Some(unsafe { value.read() }));
     let value = unsafe { &*value };
     assert_eq!((value.samples_fetched, value.output_samples), (0, 0));
-    assert_eq!(value.memory[MemoryKind::BorrowedView as usize].current, 0);
     unsafe { rows.status(3, control, error) }
 }
-unsafe extern "C" fn abort(context: *mut c_void, account: *const types::AccountingContext) {
-    assert!(!account.is_null());
+unsafe extern "C" fn abort(context: *mut c_void) {
     let rows = unsafe { rows(context) };
     rows.calls[3].set(rows.calls[3].get() + 1);
-    rows.release_body();
 }
 unsafe extern "C" fn open(
     context: *mut c_void,
@@ -229,11 +193,10 @@ fn provider(fixture: &mut Fixture) -> types::Provider {
 }
 
 #[test]
-fn metadata_discovery_streams_selector_union_without_cursor_calls_and_retains_body_credit() {
+fn metadata_discovery_streams_selector_union_without_cursor_calls() {
     for sources in [vec![], vec![b"m".as_slice(), br#"{zone=~"value.*"}"#, b"n"]] {
         unsafe {
             let engine = engine();
-            let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
             let selectors: Vec<_> = sources
                 .iter()
                 .map(|source| selector(engine, source))
@@ -272,9 +235,6 @@ fn metadata_discovery_streams_selector_union_without_cursor_calls_and_retains_bo
             }
             assert_eq!(netdata_promql_report_release(report), types::OK);
             assert_eq!(netdata_promql_engine_release(engine), types::OK);
-            assert!(account.snapshot().memory[MemoryKind::Result as usize].current >= 8192);
-            output.release_body();
-            account.snapshot().assert_memory_released();
         }
     }
 }
@@ -290,7 +250,6 @@ fn metadata_discovery_drops_labels_with_an_empty_value() {
     ] {
         unsafe {
             let engine = engine();
-            let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
             let selector = source.map(|source| selector(engine, source));
             let raw: Vec<_> = selector.iter().map(|value| value.cast_const()).collect();
             let mut fixture = Fixture::new();
@@ -331,8 +290,6 @@ fn metadata_discovery_drops_labels_with_an_empty_value() {
             }
             assert_eq!(netdata_promql_report_release(report), types::OK);
             assert_eq!(netdata_promql_engine_release(engine), types::OK);
-            output.release_body();
-            account.snapshot().assert_memory_released();
         }
     }
 }
@@ -341,7 +298,6 @@ fn metadata_discovery_drops_labels_with_an_empty_value() {
 fn metadata_early_stop_closes_current_series_and_does_not_turn_into_cancellation() {
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let mut fixture = Fixture::new();
         fixture.cancel_stage = 7;
         let table = provider(&mut fixture);
@@ -373,10 +329,8 @@ fn metadata_early_stop_closes_current_series_and_does_not_turn_into_cancellation
         for (opened, closed) in fixture.opened.iter().zip(&fixture.closed) {
             assert_eq!(opened.get(), closed.get());
         }
-        output.release_body();
         assert_eq!(netdata_promql_report_release(report), types::OK);
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        account.snapshot().assert_memory_released();
     }
 }
 
@@ -385,7 +339,6 @@ fn metadata_validates_malformed_nonmatches_and_preserves_provider_error_before_l
     for malformed in [false, true] {
         unsafe {
             let engine = engine();
-            let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
             let selector = selector(engine, b"n");
             let raw = [selector.cast_const()];
             let mut token = ptr::null_mut();
@@ -434,7 +387,6 @@ fn metadata_validates_malformed_nonmatches_and_preserves_provider_error_before_l
             assert_eq!(netdata_promql_control_release(token), types::OK);
             assert_eq!(netdata_promql_report_release(report), types::OK);
             assert_eq!(netdata_promql_engine_release(engine), types::OK);
-            account.snapshot().assert_memory_released();
         }
     }
 }
@@ -444,7 +396,6 @@ fn metadata_output_failures_and_cancellation_abort_once_including_before_begin()
     for (failure, cancellation) in [(1, 1), (2, 2), (3, 3), (0, 0), (0, 1), (0, 2)] {
         unsafe {
             let engine = engine();
-            let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
             let mut token = ptr::null_mut();
             assert_eq!(
                 netdata_promql_control_create(engine, ptr::null(), &mut token),
@@ -481,7 +432,6 @@ fn metadata_output_failures_and_cancellation_abort_once_including_before_begin()
                 }
             );
             assert_eq!(output.calls[3].get(), 1);
-            assert!(output.lease.get().is_null());
             assert_eq!(fixture.opened[3].get(), 0);
             for (opened, closed) in fixture.opened.iter().zip(&fixture.closed) {
                 assert_eq!(opened.get(), closed.get());
@@ -489,7 +439,6 @@ fn metadata_output_failures_and_cancellation_abort_once_including_before_begin()
             assert_eq!(netdata_promql_control_release(token), types::OK);
             assert_eq!(netdata_promql_report_release(report), types::OK);
             assert_eq!(netdata_promql_engine_release(engine), types::OK);
-            account.snapshot().assert_memory_released();
         }
     }
 }
@@ -498,7 +447,6 @@ fn metadata_output_failures_and_cancellation_abort_once_including_before_begin()
 fn cancelled_metadata_roster_stops_before_size_dependent_preparation() {
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let selector = selector(engine, b"m");
         let mut token = ptr::null_mut();
         assert_eq!(
@@ -506,7 +454,6 @@ fn cancelled_metadata_roster_stops_before_size_dependent_preparation() {
             types::OK
         );
         assert_eq!(netdata_promql_control_cancel(token), types::OK);
-        let mut peaks = Vec::new();
         for count in [1, 65536] {
             let raw = vec![selector.cast_const(); count];
             let mut fixture = Fixture::new();
@@ -532,7 +479,6 @@ fn cancelled_metadata_roster_stops_before_size_dependent_preparation() {
                 netdata_promql_report_observations(report, &mut observed),
                 types::OK
             );
-            peaks.push(observed.memory[MemoryKind::Workspace as usize].peak);
             assert_eq!(
                 output.calls.each_ref().map(|value| value.get()),
                 [0, 0, 0, 1]
@@ -543,11 +489,6 @@ fn cancelled_metadata_roster_stops_before_size_dependent_preparation() {
         assert_eq!(netdata_promql_selector_release(selector), types::OK);
         assert_eq!(netdata_promql_control_release(token), types::OK);
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        account.snapshot().assert_memory_released();
-        assert_eq!(
-            peaks[0], peaks[1],
-            "cancelled metadata must not copy the selector roster"
-        );
     }
 }
 
@@ -555,7 +496,6 @@ fn cancelled_metadata_roster_stops_before_size_dependent_preparation() {
 fn metadata_roster_preparation_is_in_work_observations() {
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let selector = selector(engine, b"m");
         let mut work = Vec::new();
         for count in [1, 1024] {
@@ -588,12 +528,10 @@ fn metadata_roster_preparation_is_in_work_observations() {
             );
             work.push(observed.work);
             assert_eq!(output.rows.borrow().len(), 1);
-            output.release_body();
             assert_eq!(netdata_promql_report_release(report), types::OK);
         }
         assert_eq!(netdata_promql_selector_release(selector), types::OK);
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        account.snapshot().assert_memory_released();
         assert_eq!(work[1] - work[0], 1023);
     }
 }
@@ -602,7 +540,6 @@ fn metadata_roster_preparation_is_in_work_observations() {
 fn invalid_metadata_selector_aborts_before_provider_open_without_publishing_a_report() {
     unsafe {
         let engine = engine();
-        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
         let mut fixture = Fixture::new();
         let table = provider(&mut fixture);
         let mut output = Rows::default();
@@ -629,6 +566,5 @@ fn invalid_metadata_selector_aborts_before_provider_open_without_publishing_a_re
         );
         assert!(fixture.opened.iter().all(|value| value.get() == 0));
         assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        account.snapshot().assert_memory_released();
     }
 }

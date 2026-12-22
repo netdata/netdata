@@ -76,7 +76,7 @@ fn literal_filters_on_rates_keep_matches_and_read_each_point_once() {
                                 assert_eq!(result.series.len(), expected.len(), "{expression}");
                                 for (row, (ordinal, value)) in result.series.iter().zip(&expected) {
                                     assert_eq!(
-                                        row.labels.0[0].value.as_ref(),
+                                        row.labels.0[0].value.as_slice(),
                                         ordinal.to_string().as_bytes()
                                     );
                                     assert_eq!(row.points.len(), 1);
@@ -102,8 +102,6 @@ fn literal_filters_on_rates_keep_matches_and_read_each_point_once() {
                                     "{expression}"
                                 );
                                 provider.assert_closed();
-                                drop((report, query));
-                                engine.accounting.snapshot().assert_memory_released();
                             }
                         }
                     }
@@ -186,8 +184,6 @@ fn literal_filter_checks_labels_and_actual_acquisitions() {
                         assert!(report.result.is_err(), "{expression}: label {at}");
                         provider.assert_closed();
                     }
-                    drop(query);
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -314,8 +310,6 @@ fn literal_rate_arithmetic_preserves_values_and_read_statistics() {
                                     "{expression}"
                                 );
                                 provider.assert_closed();
-                                drop((report, query));
-                                engine.accounting.snapshot().assert_memory_released();
                             }
                         }
                     }
@@ -390,9 +384,9 @@ fn boolean_rate_preparation_preserves_values_and_read_statistics() {
                                 _ => unreachable!(),
                             });
                             for (index, row) in result.series.iter().enumerate() {
-                                assert_eq!(row.labels.0[0].name.as_ref(), b"instance");
+                                assert_eq!(row.labels.0[0].name.as_slice(), b"instance");
                                 assert_eq!(
-                                    row.labels.0[0].value.as_ref(),
+                                    row.labels.0[0].value.as_slice(),
                                     index.to_string().as_bytes()
                                 );
                                 assert_eq!(row.points.len(), 1);
@@ -418,8 +412,6 @@ fn boolean_rate_preparation_preserves_values_and_read_statistics() {
                                 "{expression}"
                             );
                             provider.assert_closed();
-                            drop((report, query));
-                            engine.accounting.snapshot().assert_memory_released();
                         }
                     }
                 }
@@ -478,7 +470,7 @@ fn literal_rate_preparation_keeps_sparse_ordinals_and_actual_read_failures() {
                     assert_eq!(result.series.len(), ordinals.len());
                     for (row, ordinal) in result.series.iter().zip(ordinals) {
                         assert_eq!(
-                            row.labels.0[0].value.as_ref(),
+                            row.labels.0[0].value.as_slice(),
                             ordinal.to_string().as_bytes()
                         );
                         let expected: f64 =
@@ -532,8 +524,6 @@ fn literal_rate_preparation_keeps_sparse_ordinals_and_actual_read_failures() {
                         );
                         failed.assert_closed();
                     }
-                    drop(query);
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -621,7 +611,7 @@ fn literal_rate_preparation_keeps_empty_warnings_and_native_fallback() {
                                 usize::from(ordinary) + usize::from(survives)
                             );
                             if survives {
-                                assert_eq!(result.series[0].labels.0[0].value.as_ref(), b"0");
+                                assert_eq!(result.series[0].labels.0[0].value.as_slice(), b"0");
                                 let first: f64 = if function == "deriv" {
                                     if arithmetic { 2.0 } else { 0.0 }
                                 } else if matches!(function, "changes" | "resets") {
@@ -651,7 +641,7 @@ fn literal_rate_preparation_keeps_empty_warnings_and_native_fallback() {
                             }
                             if ordinary {
                                 let row = &result.series[usize::from(survives)];
-                                assert_eq!(row.labels.0[0].value.as_ref(), b"1");
+                                assert_eq!(row.labels.0[0].value.as_slice(), b"1");
                                 assert_eq!(float_bits(&row.points[0]), expected.to_bits());
                             }
                             let annotation = if summary {
@@ -707,8 +697,6 @@ fn literal_rate_preparation_keeps_empty_warnings_and_native_fallback() {
                                 );
                             }
                             provider.assert_closed();
-                            drop((report, query));
-                            engine.accounting.snapshot().assert_memory_released();
                         }
                     }
                 }
@@ -778,8 +766,6 @@ fn literal_rate_preparation_keeps_late_input_errors_before_duplicates() {
                     // Delayed cleanup has published the first equal-key member and the independent third member.
                     assert_eq!(sink.chunks, 2 * usize::from(delayed && !failed));
                     provider.assert_closed();
-                    drop((report, query, sink));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -793,14 +779,11 @@ fn literal_rate_preparation_keeps_late_input_errors_before_duplicates() {
                 schema: if index == 0 { 0 } else { i32::MIN },
                 count: 1.0,
                 sum: 1.0,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 0,
-                        length: 1,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![1.0].into()),
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: 1,
+                }]),
+                positive_buckets: Some(vec![1.0]),
                 ..FloatHistogram::default()
             });
         }
@@ -856,8 +839,6 @@ fn literal_rate_preparation_keeps_late_input_errors_before_duplicates() {
                     );
                     assert!(sink.aborted && !sink.committed && sink.chunks == 0);
                     provider.assert_closed();
-                    drop((report, query, sink));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -928,14 +909,8 @@ fn derived_float_completion_avoids_nested_restarts_after_complete_results() {
                         .samples_returned
                         .load(Ordering::Relaxed) as u64
                 );
-                assert_eq!(
-                    report.observations.memory[MemoryKind::ProviderHeld as usize].current,
-                    0
-                );
                 measured.push((delayed, count, depth, fetched));
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -989,8 +964,6 @@ fn plain_selector_later_clocks_keep_results_before_work_growth() {
             assert_eq!(report.observations.output_samples, 1);
             measured.push((delayed, count, report.observations.work));
             provider.assert_closed();
-            drop((report, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
     for delayed in [false, true] {
@@ -1051,14 +1024,8 @@ fn mapped_identity_growth_checks_complete_results_before_work_bound() {
                     assert_eq!(float_bits(point), (tick as f64 + 1.0).to_bits());
                 }
             }
-            assert_eq!(
-                report.observations.memory[MemoryKind::Workspace as usize].current,
-                0
-            );
             measured.push((count, delayed, report.observations.work));
             provider.assert_closed();
-            drop((report, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
     // Delayed cleanup also has a separate hash-to-output-ID merge lookup.

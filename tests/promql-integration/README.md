@@ -76,7 +76,7 @@ python3 -m pytest 'tests/promql-integration/test_agent.py::test_storage[gorilla-
 | `--promql-scratch DIR` | `NETDATA_PROMQL_SCRATCH` | Make the directory of each run in `DIR`. |
 | `--promql-keep` | none | Keep the directory of this run. |
 
-The C probe results are module checks with shims. They do not measure the memory accounting of the daemon.
+The C probe results are module checks with shims. They do not measure the memory of the daemon.
 
 ### Run tests in parallel
 
@@ -167,19 +167,17 @@ limit of the product.
   ordinary and counter formats, and rejected repeated writes. Every decoded point is compared with the fixture's
   timestamp, format, statistics, flags and independently calculated counter endpoint.
 - The read process also checks the reader cases: warm and cold success, cancellation before opening and while
-  decoding, refused workspace, page and view accounting, worker cancellation, and a pinned failed-cache collision.
-  Every case waits for its libuv work to retire and requires zero remaining allocation handles.
+  decoding, worker cancellation, and a pinned failed-cache collision. Closing the
+  reader must end the storage query of every case.
 - The provider cases read counters across many forced page boundaries, up to 2,049 pages, as native and legacy
-  series, with resets, gaps and negative legacy values. Each sum must be exact. The memory that the provider holds
-  for the longest history must stay within 12 KiB of the memory for 129 pages: a cursor keeps one counter position,
-  not one for each page.
+  series, with resets, gaps and negative legacy values. Each sum must be exact.
 - The moving counter window cases (`prefix_cost`, six repeats each) store 256 one-second points for a native counter,
   a legacy counter and a gauge, then open 255 cursors in one query, each over a two-point window: every cursor must
   return two points, a counter must fold from the query's common origin (2 + 3 + ... + 256 positions in all), and the
   gauge must not fold.
 - The collection checks use real chart and dimension owners, the live contexts bridge, tier seams and replay,
   discovery bounds, form parsing, native handlers and ordinary API dispatch. Output checks cover plain and gzip
-  bodies, allocation failures, partial writes, retries and pooled-client release. Controlled MQTT and ACLK sources
+  bodies, partial writes, retries and pooled-client release. Controlled MQTT and ACLK sources
   cover short writes, packet ceilings, acknowledgement and discard ownership. Operation checks cover socket
   retirement, copied IDs, descriptor reuse, deadline precedence, watcher retirement and shutdown.
 - The restart cases include ordinary one-sample pages whose sampling interval was not stored. They check the

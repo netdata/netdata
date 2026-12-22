@@ -58,8 +58,7 @@ fn a_group_of_groups_moves_to_the_place_of_its_first_member() {
             let query = engine
                 .compile(expression.as_bytes(), options, &control)
                 .unwrap();
-            let (answer, _, account) =
-                collect_with_account(&query, &provider, QueryRequest::Instant { time_ms: 9000 });
+            let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 9000 });
             let rows: Vec<_> = answer
                 .series
                 .iter()
@@ -69,8 +68,6 @@ fn a_group_of_groups_moves_to_the_place_of_its_first_member() {
                 })
                 .collect();
             assert_eq!(&rows, expected, "{expression}/{page}");
-            drop(answer);
-            account.snapshot().assert_memory_released();
         }
     }
 }
@@ -103,7 +100,7 @@ fn general_aggregate_nested_fixed_and_dynamic_rules() {
             } else {
                 QueryRequest::Instant { time_ms: 1000 }
             };
-            let (answer, observations) = collect(&query, &provider, request);
+            let (answer, _) = collect(&query, &provider, request);
             let expected: Vec<_> = if fixed {
                 [2000, 3000, 4000]
                     .map(|time| (time, expected.to_bits()))
@@ -112,7 +109,6 @@ fn general_aggregate_nested_fixed_and_dynamic_rules() {
                 vec![(1000, expected.to_bits())]
             };
             assert_eq!(floats(&answer.series[0]), expected, "{expression}");
-            observations.assert_memory_released();
             provider.assert_closed();
         }
     }
@@ -126,7 +122,7 @@ fn general_aggregate_nested_fixed_and_dynamic_rules() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let provider = FixtureProvider::new(3, 17, 2);
-        let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000));
+        let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
         let mut values: Vec<_> = answer
             .series
             .iter()
@@ -151,10 +147,8 @@ fn general_aggregate_nested_fixed_and_dynamic_rules() {
         } else {
             assert_eq!(values, vec![(1000, first), (2000, second)], "{expression}");
         }
-        observations.assert_memory_released();
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -182,8 +176,7 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
             )
             .unwrap();
         let provider = FixtureProvider::new(1, 1, 2);
-        let (answer, observations) =
-            collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+        let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
         let maximum: f64 = answer
             .series
             .iter()
@@ -197,7 +190,6 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
             .fold(f64::NEG_INFINITY, f64::max);
         assert_eq!(maximum, expected, "{expression}");
         assert_eq!(answer.series.len(), rows, "{expression}");
-        observations.assert_memory_released();
         provider.assert_closed();
     }
 
@@ -210,8 +202,7 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
         .unwrap();
     let mut provider = FixtureProvider::new(1, 1, 2);
     provider.series[1].source.sample = two_counter;
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     let mut values: Vec<_> = answer
         .series
         .iter()
@@ -236,7 +227,6 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
     }
     drop(answer);
     drop(query);
-    observations.assert_memory_released();
     provider.assert_closed();
 
     let query = engine
@@ -254,14 +244,10 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
         .expect("job label")
         .1
         .clear();
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert!(answer.series[0].labels.0.is_empty());
     drop(answer);
-    observations.assert_memory_released();
     provider.assert_closed();
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -386,7 +372,7 @@ fn one_step_aggregations_order_groups_by_their_first_present_series() {
                 .compile(expression.as_bytes(), options, &control)
                 .unwrap();
             let members = provider(page);
-            let (answer, _, account) = collect_with_account(&query, &members, request);
+            let (answer, _) = collect(&query, &members, request);
             let rows: Vec<_> = answer
                 .series
                 .iter()
@@ -408,7 +394,6 @@ fn one_step_aggregations_order_groups_by_their_first_present_series() {
                 .collect();
             assert_eq!(rows, expected, "{expression}/{page}");
             drop(answer);
-            account.snapshot().assert_memory_released();
             members.assert_closed();
         }
     }
@@ -455,8 +440,6 @@ fn ranking_validates_the_complete_parameter_series_after_required_body_reads() {
         assert_eq!((sink.commits, sink.aborts), (0, 1));
         provider.assert_closed();
     }
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -485,9 +468,7 @@ fn general_aggregate_selection_reads_body_before_parameter_errors() {
         ));
         assert_eq!((sink.commits, sink.aborts), (0, 1), "{expression}");
         provider.assert_closed();
-        report.assert_retained_callback_error_memory();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -508,7 +489,6 @@ fn general_aggregate_window_inputs_include_typed_pending_values() {
         let request = range(4000, 8000, 1000);
         let (answer, observations) = collect(&query, &provider, request);
         reference::check(&query, None, &answer, &observations);
-        observations.assert_memory_released();
         provider.assert_closed();
     }
 
@@ -523,17 +503,13 @@ fn general_aggregate_window_inputs_include_typed_pending_values() {
     for series in &mut provider.series {
         series.source.sample = native_counter;
     }
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 2000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 2000 });
     let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
         panic!("native grouped last_over_time")
     };
     assert_eq!(value.as_ref().count.to_bits(), 4f64.to_bits());
     assert_eq!(value.as_ref().sum.to_bits(), 8f64.to_bits());
-    observations.assert_memory_released();
     provider.assert_closed();
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -549,7 +525,7 @@ fn general_aggregate_rebinds_generated_and_histogram_parent_identities() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let provider = FixtureProvider::new(3, 17, 1);
-        let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000));
+        let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
         let points: Vec<_> = answer
             .series
             .iter()
@@ -573,7 +549,6 @@ fn general_aggregate_rebinds_generated_and_histogram_parent_identities() {
                 );
             }
         }
-        observations.assert_memory_released();
         provider.assert_closed();
     }
 
@@ -592,10 +567,8 @@ fn general_aggregate_rebinds_generated_and_histogram_parent_identities() {
         let request = QueryRequest::Instant { time_ms: 1000 };
         let (answer, observations) = collect(&query, &provider, request);
         reference::check(&query, None, &answer, &observations);
-        observations.assert_memory_released();
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -611,10 +584,8 @@ fn computed_aggregates_bind_the_initial_child_cardinality() {
         )
         .unwrap();
     let provider = FixtureProvider::new(3, 17, 2);
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
-    observations.assert_memory_released();
     provider.assert_closed();
     drop(query);
 
@@ -626,7 +597,7 @@ fn computed_aggregates_bind_the_initial_child_cardinality() {
         )
         .unwrap();
     let provider = FixtureProvider::new(3, 17, 2);
-    let (answer, observations) = collect(&query, &provider, range(2000, 4000, 1000));
+    let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000));
     assert_eq!(
         floats(&answer.series[0]),
         [
@@ -635,7 +606,6 @@ fn computed_aggregates_bind_the_initial_child_cardinality() {
             (4000, 2f64.to_bits()),
         ]
     );
-    observations.assert_memory_released();
     provider.assert_closed();
     drop(query);
 
@@ -657,9 +627,8 @@ fn computed_aggregates_bind_the_initial_child_cardinality() {
     for series in &mut provider.series {
         series.source.sample = late_counter;
     }
-    let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000));
+    let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
     assert_eq!(floats(&answer.series[0]), [(2000, 2f64.to_bits())]);
-    observations.assert_memory_released();
     provider.assert_closed();
     drop(query);
 
@@ -671,13 +640,9 @@ fn computed_aggregates_bind_the_initial_child_cardinality() {
         )
         .unwrap();
     let provider = FixtureProvider::new(3, 17, 2);
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
-    observations.assert_memory_released();
     provider.assert_closed();
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -698,7 +663,7 @@ fn computed_aggregate_map_parents_grow_collision_tables() {
         } else {
             QueryRequest::Instant { time_ms: 1000 }
         };
-        let (answer, observations) = collect(&query, &provider, request);
+        let (answer, _) = collect(&query, &provider, request);
         let bits = (-51f64).to_bits();
         let expected = if fixed {
             vec![(2000, bits), (3000, bits)]
@@ -706,10 +671,8 @@ fn computed_aggregate_map_parents_grow_collision_tables() {
             vec![(1000, bits)]
         };
         assert_eq!(floats(&answer.series[0]), expected, "{expression}");
-        observations.assert_memory_released();
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -762,7 +725,6 @@ fn raw_outer_arithmetic_composes_selector_aggregate_and_map_nodes() {
             };
             assert_eq!(floats(&answer.series[0]), expected, "{expression}");
             assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
-            observations.assert_memory_released();
             provider.assert_closed();
         }
     }
@@ -789,10 +751,8 @@ fn raw_outer_arithmetic_composes_selector_aggregate_and_map_nodes() {
             );
         }
         assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
-        observations.assert_memory_released();
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -808,8 +768,7 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 1);
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, (-1f64).to_bits())]);
     assert!(
         answer.series[0]
@@ -820,7 +779,6 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     );
     drop(answer);
     drop(query);
-    observations.assert_memory_released();
     provider.assert_closed();
 
     let query = engine
@@ -831,8 +789,7 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 1);
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 1f64.to_bits())]);
     assert!(
         answer.series[0]
@@ -843,7 +800,6 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     );
     drop(answer);
     drop(query);
-    observations.assert_memory_released();
     provider.assert_closed();
 
     let query = engine
@@ -854,8 +810,7 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 1);
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
     assert!(
         answer.series[0]
@@ -866,7 +821,6 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     );
     drop(answer);
     drop(query);
-    observations.assert_memory_released();
     provider.assert_closed();
 
     let query = engine
@@ -886,8 +840,7 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
             ..Default::default()
         }),
     };
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
         panic!("expected native negation")
     };
@@ -896,7 +849,6 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     assert_eq!(value.sum.to_bits(), (-4f64).to_bits());
     drop(answer);
     drop(query);
-    observations.assert_memory_released();
     provider.assert_closed();
 
     let query = engine
@@ -914,8 +866,7 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
         .expect("instance label")
         .1
         .clear();
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 1f64.to_bits())]);
     assert!(
         answer.series[0]
@@ -933,7 +884,6 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     );
     drop(answer);
     drop(query);
-    observations.assert_memory_released();
     provider.assert_closed();
 
     let query = engine
@@ -965,9 +915,6 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     ));
     assert_eq!((sink.commits, sink.aborts), (0, 1));
     provider.assert_closed();
-    report.assert_retained_callback_error_memory();
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -986,7 +933,6 @@ fn raw_count_and_group_empty_and_disappearing_membership() {
             assert!(answer.series.is_empty(), "{expression}");
             assert_eq!(observations.statistics.samples.total_queryable_samples, 0);
             assert_eq!(observations.statistics.samples.samples_read, 0);
-            observations.assert_memory_released();
             provider.assert_closed();
         }
 
@@ -1017,10 +963,8 @@ fn raw_count_and_group_empty_and_disappearing_membership() {
         assert_eq!(floats(&answer.series[0]), [(1000, 1f64.to_bits())]);
         assert_eq!(floats(&answer.series[1]), [(4000, 1f64.to_bits())]);
         assert_eq!(observations.statistics.samples.total_queryable_samples, 2);
-        observations.assert_memory_released();
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1048,8 +992,7 @@ fn ranking_and_label_updates_consume_grouped_window_rows() {
             (format!("sum by (job)(abs({group}))"), None),
         ] {
             let query = engine.compile(expr.as_bytes(), options, &control).unwrap();
-            let (answer, cost, account) =
-                collect_with_account(&query, &provider, range(3_000, 4_000, 1_000));
+            let (answer, cost) = collect(&query, &provider, range(3_000, 4_000, 1_000));
             let [row] = &*answer.series else {
                 panic!("expected one grouped series for {expr}")
             };
@@ -1084,9 +1027,6 @@ fn ranking_and_label_updates_consume_grouped_window_rows() {
                 cost.statistics.samples.total_queryable_samples, 12,
                 "{expr}"
             );
-            drop((answer, query));
-            account.snapshot().assert_memory_released();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }

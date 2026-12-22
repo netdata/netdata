@@ -23,7 +23,7 @@ static uint32_t native_open(void *context, void *series, netdata_promql_bounds_t
     if (status != NETDATA_PROMQL_OK) return status;
     native_cursor *c = (native_cursor *)calloc(1, sizeof(*c));
     if (!c) {
-        cursor_close(context, out->handle, callback_account(control));
+        cursor_close(context, out->handle);
         out->handle = NULL;
         return NETDATA_PROMQL_PROVIDER_ERROR;
     }
@@ -33,19 +33,10 @@ static uint32_t native_open(void *context, void *series, netdata_promql_bounds_t
     return NETDATA_PROMQL_OK;
 }
 
-static void native_close(void *context, void *handle,
-                         const netdata_promql_accounting_context_t *account) {
+static void native_close(void *context, void *handle) {
     native_cursor *c = (native_cursor *)handle;
-    cursor_close(context, c->raw, account);
+    cursor_close(context, c->raw);
     free(c);
-}
-
-static netdata_promql_resources_t native_resources(
-        void *context, void *handle, const netdata_promql_accounting_context_t *account) {
-    native_cursor *c = (native_cursor *)handle;
-    netdata_promql_resources_t result = cursor_resources(context, c->raw, account);
-    result.held_bytes += sizeof(*c);
-    return result;
 }
 
 static uint32_t native_release(void *context, void *handle, int64_t time_ms,
@@ -78,7 +69,6 @@ int main(void) {
         if (delayed) options.flags |= NETDATA_PROMQL_DELAYED_NAME_REMOVAL;
         netdata_promql_engine_t *engine = NULL;
         assert(netdata_promql_engine_create(&options, &engine) == NETDATA_PROMQL_OK);
-        netdata_promql_engine_observations_t idle = engine_observations(engine);
         for (unsigned page = 0; page < 3; page++)
             for (unsigned mode = 0; mode < 3; mode++)
                 for (unsigned average = 0; average < 2; average++)
@@ -103,7 +93,6 @@ int main(void) {
                         input.selection_next = join_selection_next;
                         input.cursor_open = native_open;
                         input.cursor_close = native_close;
-                        input.cursor_resources = native_resources;
                         input.cursor_release = native_release;
                         input.cursor_next = native_next;
                         char expression[100];
@@ -162,7 +151,7 @@ int main(void) {
                         assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
                         assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
                         assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
-                        balanced(engine, &idle);
+                        idle(engine);
                         cases++;
                     }
         assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);

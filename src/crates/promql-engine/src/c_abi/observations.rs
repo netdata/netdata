@@ -10,32 +10,6 @@ pub(crate) fn duration(value: std::time::Duration) -> types::Duration {
         reserved: 0,
     }
 }
-fn memory(value: accounting::MemoryObservation) -> types::MemoryObservation {
-    types::MemoryObservation {
-        current: value.current,
-        peak: value.peak,
-        acquired: value.acquired,
-        released: value.released,
-        overflowed: u32::from(value.overflowed),
-        reserved: 0,
-    }
-}
-fn reference(value: accounting::ReferenceObservation) -> types::ReferenceObservation {
-    types::ReferenceObservation {
-        current: value.current,
-        peak: value.peak,
-        acquired: value.acquired,
-        released: value.released,
-        overflowed: u32::from(value.overflowed),
-        reserved: 0,
-    }
-}
-fn references(value: accounting::CancellationReferences) -> types::CancellationReferences {
-    types::CancellationReferences {
-        engine_owned: reference(value.engine_owned),
-        external: reference(value.external),
-    }
-}
 pub(crate) fn query(value: &accounting::QueryObservations) -> types::QueryObservations {
     types::QueryObservations {
         statistics: types::Statistics {
@@ -52,8 +26,6 @@ pub(crate) fn query(value: &accounting::QueryObservations) -> types::QueryObserv
                 peak_samples: value.statistics.samples.peak_samples,
             },
         },
-        memory: value.memory.map(memory),
-        cancellation_references: references(value.cancellation_references),
         provider_calls: value.provider_calls,
         samples_fetched: value.samples_fetched,
         work: value.work,
@@ -65,8 +37,6 @@ pub(crate) fn query(value: &accounting::QueryObservations) -> types::QueryObserv
 }
 pub(crate) fn engine(value: &accounting::EngineObservations) -> types::EngineObservations {
     types::EngineObservations {
-        memory: value.memory.map(memory),
-        cancellation_references: references(value.cancellation_references),
         active_executions: value.active_executions,
         peak_executions: value.peak_executions,
         completed_executions: value.completed_executions,

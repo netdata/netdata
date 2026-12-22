@@ -11,8 +11,6 @@ struct extent_page_details_list {
     struct rrdengine_datafile *datafile;
     struct page_details *demand_page;
     const RRDENG_EXTENT_WANTS *successors;
-    size_t scratch_bytes;
-    size_t borrowed_bytes;
 
     EPDL_EXTENT *extent_base; // the extent this epdl is merged onto - resolved once by epdl_pending_add()
     bool head_to_datafile_extent_queries_pending_for_extent;
@@ -76,9 +74,7 @@ ALWAYS_INLINE PDC *pdc_get(void) {
 }
 
 static ALWAYS_INLINE void pdc_release(PDC *pdc) {
-    RRDENG_READ_LEASE allocation = pdc->allocation;
     aral_freez(pdc_globals.pdc.ar, pdc);
-    rrdeng_read_lease_release(&allocation);
 }
 
 struct aral_statistics *pdc_aral_stats(void) {
@@ -107,15 +103,9 @@ ALWAYS_INLINE struct page_details *page_details_get(void) {
 }
 
 static ALWAYS_INLINE void page_details_release(struct page_details *pd) {
-    RRDENG_READ_LEASE allocation = pd->allocation;
     if(pd->private_page)
         pgd_free(pd->private_page);
-    rrdeng_read_lease_release(&pd->private_allocation);
-    rrdeng_read_lease_release(&pd->scratch_allocation);
-    rrdeng_read_lease_release(&pd->borrowed_allocation);
-    rrdeng_read_lease_release(&pd->extent_allocation);
     aral_freez(pdc_globals.pd.ar, pd);
-    rrdeng_read_lease_release(&allocation);
 }
 
 struct aral_statistics *pd_aral_stats(void) {
@@ -272,8 +262,7 @@ void extent_buffer_cleanup1(void) {
     }
 }
 
-static struct extent_buffer *extent_buffer_get_accounted(size_t size, RRDENG_READ_LEASE *borrowed,
-                                                        size_t other_bytes) {
+ALWAYS_INLINE struct extent_buffer *extent_buffer_get(size_t size) {
     internal_fatal(size > extent_buffer_globals.max_size, "DBENGINE: extent size is too big");
 
     struct extent_buffer *eb = NULL;
@@ -299,23 +288,13 @@ static struct extent_buffer *extent_buffer_get_accounted(size_t size, RRDENG_REA
 
     if(unlikely(!eb)) {
         size_t bytes = sizeof(struct extent_buffer) + size;
-        if(borrowed && !rrdeng_read_lease_resize(borrowed, other_bytes + bytes))
-            return NULL;
         eb = mallocz(bytes);
         eb->bytes = size;
         __atomic_add_fetch(&extent_buffer_globals.atomics.allocated, 1, __ATOMIC_RELAXED);
         __atomic_add_fetch(&extent_buffer_globals.atomics.allocated_bytes, bytes, __ATOMIC_RELAXED);
     }
-    else if(borrowed && !rrdeng_read_lease_resize(borrowed, other_bytes + sizeof(*eb) + eb->bytes)) {
-        extent_buffer_release(eb);
-        return NULL;
-    }
 
     return eb;
-}
-
-ALWAYS_INLINE struct extent_buffer *extent_buffer_get(size_t size) {
-    return extent_buffer_get_accounted(size, NULL, 0);
 }
 
 ALWAYS_INLINE void extent_buffer_release(struct extent_buffer *eb) {
@@ -336,7 +315,6 @@ size_t extent_buffer_cache_size(void) {
 
 static ALWAYS_INLINE void epdl_destroy(EPDL *epdl)
 {
-    struct page_details *demand_page = epdl->demand_page;
     Pvoid_t *pd_by_start_time_s_JudyL;
     Word_t metric_id_index = 0;
     bool metric_id_first = true;
@@ -347,10 +325,6 @@ static ALWAYS_INLINE void epdl_destroy(EPDL *epdl)
 
     PDCJudyLFreeArray(&epdl->page_details_by_metric_id_JudyL, PJE0);
     epdl_release(epdl);
-    if(demand_page) {
-        rrdeng_read_lease_resize(&demand_page->scratch_allocation, 0);
-        rrdeng_read_lease_resize(&demand_page->borrowed_allocation, 0);
-    }
 }
 
 static ALWAYS_INLINE void epdl_mark_all_not_loaded_pages_as_failed(EPDL *epdl, PDC_PAGE_STATUS tags, size_t *statistics_counter)
@@ -490,16 +464,8 @@ static ALWAYS_INLINE void pdc_destroy(PDC *pdc) {
 }
 
 static PDC *create_control(METRIC *metric, time_t start, time_t end, STORAGE_PRIORITY priority,
-                           struct page_details *demand_page, const RRDENG_READ_OPERATION *operation,
-                           RRDENG_READ_ERROR *error) {
-    RRDENG_READ_LEASE allocation;
-    if(!rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE,
-                                 aral_actual_element_size(pdc_globals.pdc.ar), &allocation)) {
-        if(error) error->code = RRDENG_READ_ACCOUNTING;
-        return NULL;
-    }
+                           struct page_details *demand_page) {
     PDC *pdc = pdc_get();
-    pdc->allocation = allocation;
     pdc->ctx = (struct rrdengine_instance *)mrg_metric_section(main_mrg, metric);
     pdc->refcount = 1;
     spinlock_init(&pdc->refcount_spinlock);
@@ -512,38 +478,23 @@ static PDC *create_control(METRIC *metric, time_t start, time_t end, STORAGE_PRI
     pdc->demand_page = demand_page;
     pdc->metric = demand_page ? metric : pdc_query_metric_acquire(metric);
     if(!pdc->metric) {
-        if(error) error->code = RRDENG_READ_EXPIRED;
         pdc_destroy(pdc);
         return NULL;
     }
     return pdc;
 }
 
-PDC *pdc_create(METRIC *metric, time_t start, time_t end, STORAGE_PRIORITY priority,
-                const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
-    return create_control(metric, start, end, priority, NULL, operation, error);
+PDC *pdc_create(METRIC *metric, time_t start, time_t end, STORAGE_PRIORITY priority) {
+    return create_control(metric, start, end, priority, NULL);
 }
 
-PDC *pdc_create_demand(METRIC *metric, time_t start, time_t end, struct page_details *page,
-                       const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
-    return create_control(metric, start, end, STORAGE_PRIORITY_NORMAL, page, operation, error);
+PDC *pdc_create_demand(METRIC *metric, time_t start, time_t end, struct page_details *page) {
+    return create_control(metric, start, end, STORAGE_PRIORITY_NORMAL, page);
 }
 
-struct page_details *pdc_demand_page(const RRDENG_READ_OPERATION *operation) {
-    RRDENG_READ_LEASE allocation;
-    if(!rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE,
-                                 aral_actual_element_size(pdc_globals.pd.ar), &allocation))
-        return NULL;
+struct page_details *pdc_demand_page(void) {
     struct page_details *pd = page_details_get();
-    pd->allocation = allocation;
     pd->demand = true;
-    if(!rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE, 0, &pd->scratch_allocation) ||
-       !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_PAGE, 0, &pd->private_allocation) ||
-       !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_BORROWED, 0, &pd->borrowed_allocation) ||
-       !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE, 0, &pd->extent_allocation)) {
-        page_details_release(pd);
-        return NULL;
-    }
     return pd;
 }
 
@@ -584,10 +535,6 @@ ALWAYS_INLINE bool pdc_release_and_destroy_if_unreferenced(PDC *pdc, bool worker
 
     spinlock_unlock(&pdc->refcount_spinlock);
     return false;
-}
-
-RRDENG_READ_LEASE *epdl_dispatch_allocation(EPDL *epdl) {
-    return epdl->demand_page ? &epdl->demand_page->extent_allocation : NULL;
 }
 
 void epdl_dispatch_failed(EPDL *epdl, RRDENG_READ_ERROR_CODE code) {
@@ -719,41 +666,14 @@ static void epdl_read_error(EPDL *epdl, RRDENG_READ_ERROR_CODE code, int system_
     }
 }
 
-static bool epdl_scratch_resize(EPDL *epdl, size_t bytes) {
-    epdl->scratch_bytes = bytes;
-    struct page_details *pd = epdl->demand_page;
-    if(!pd) return true;
-    if(rrdeng_read_lease_resize(&pd->scratch_allocation, aral_actual_element_size(pdc_globals.epdl.ar) + bytes))
-        return true;
-    epdl_read_error(epdl, RRDENG_READ_ACCOUNTING, 0);
-    return false;
-}
-
-static bool epdl_borrowed_resize(EPDL *epdl, size_t bytes) {
-    struct page_details *pd = epdl->demand_page;
-    epdl->borrowed_bytes = bytes;
-    if(!pd)
-        return true;
-    if(rrdeng_read_lease_resize(&pd->borrowed_allocation, bytes))
-        return true;
-    epdl_read_error(epdl, RRDENG_READ_ACCOUNTING, 0);
-    pdc_page_status_set(pd, PDC_PAGE_FAILED);
-    return false;
-}
-
 static void epdl_page_read_error(struct page_details *pd_list, RRDENG_READ_ERROR error) {
     for(struct page_details *pd = pd_list; pd; pd = pd->load.next)
         if(!pd->error.code) pd->error = error;
 }
 
-// The extent read of one demand page. NULL when its workspace is refused; the page then holds the error.
+// The extent read of one demand page.
 EPDL *pdc_demand_extent(PDC *pdc) {
     struct page_details *pd = pdc->demand_page;
-    if(!rrdeng_read_lease_resize(&pd->scratch_allocation, aral_actual_element_size(pdc_globals.epdl.ar))) {
-        pd->error.code = RRDENG_READ_ACCOUNTING;
-        pdc_page_status_set(pd, PDC_PAGE_FAILED);
-        return NULL;
-    }
     EPDL *epdl = epdl_get();
     epdl->pdc = pdc;
     epdl->demand_page = pd;
@@ -1362,8 +1282,6 @@ static void cache_extent_successors(EPDL *epdl, const struct rrdeng_df_extent_he
                                     size_t *materialized, size_t *inserted) {
     const RRDENG_EXTENT_WANTS *wants = epdl->successors;
     if(!wants || !wants->count) return;
-    struct page_details *owner = epdl->demand_page;
-    size_t scratch = aral_actual_element_size(pdc_globals.epdl.ar) + epdl->scratch_bytes;
     size_t offset = 0;
     for(size_t i = 0; i < header->number_of_pages; i++) {
         const struct rrdeng_extent_page_descr *descr = &header->descr[i];
@@ -1378,8 +1296,6 @@ static void cache_extent_successors(EPDL *epdl, const struct rrdeng_df_extent_he
             VALIDATED_PAGE_DESCRIPTOR vd = validate_extent_page_descr(descr, now, want->cadence, false);
             if(!vd.is_valid || vd.page_length != length || vd.start_time_s != want->first ||
                vd.end_time_s != want->last || vd.update_every_s != want->cadence) break;
-            size_t footprint = pgd_disk_memory_footprint(descr->type, length);
-            if(!rrdeng_read_lease_resize(&owner->scratch_allocation, scratch + footprint)) return;
             PGD *pgd = pgd_create_from_disk_data(descr->type, (void *)source, length);
             if(pgd != PGD_EMPTY && pgd_slots_used(pgd) == vd.entries) {
                 bool added = false;
@@ -1395,7 +1311,6 @@ static void cache_extent_successors(EPDL *epdl, const struct rrdeng_df_extent_he
                 (*materialized)++;
             }
             else pgd_free(pgd);
-            rrdeng_read_lease_resize(&owner->scratch_allocation, scratch);
             break;
         }
     }
@@ -1478,30 +1393,16 @@ static bool epdl_populate_pages_from_extent_data(
         }
 
         if(likely(!have_read_error)) {
-            if(epdl->demand_page) {
-                eb = extent_buffer_get_accounted(uncompressed_payload_length,
-                        &epdl->demand_page->borrowed_allocation, epdl->borrowed_bytes);
-                if(!eb) {
-                    epdl_read_error(epdl, RRDENG_READ_ACCOUNTING, 0);
-                    return false;
-                }
-                epdl->borrowed_bytes += sizeof(*eb) + eb->bytes;
-            }
-            else
-                eb = extent_buffer_get(uncompressed_payload_length);
+            eb = extent_buffer_get(uncompressed_payload_length);
             uncompressed_buf = eb->data;
 
-            bool accounting_failed;
-            size_t bytes = dbengine_decompress_accounted(uncompressed_buf, data + payload_offset,
+            size_t bytes = dbengine_decompress(uncompressed_buf, data + payload_offset,
                                                uncompressed_payload_length, payload_length,
-                                               header->compression_algorithm,
-                                               epdl->demand_page ? &epdl->demand_page->scratch_allocation : NULL,
-                                               aral_actual_element_size(pdc_globals.epdl.ar) + epdl->scratch_bytes,
-                                               &accounting_failed);
+                                               header->compression_algorithm);
 
             if(bytes != uncompressed_payload_length) {
                 have_read_error = true;
-                epdl_read_error(epdl, accounting_failed ? RRDENG_READ_ACCOUNTING : RRDENG_READ_DECOMPRESSION, 0);
+                epdl_read_error(epdl, RRDENG_READ_DECOMPRESSION, 0);
             }
             else {
                 __atomic_add_fetch(&ctx->stats.before_decompress_bytes, payload_length, __ATOMIC_RELAXED);
@@ -1525,13 +1426,6 @@ static bool epdl_populate_pages_from_extent_data(
 
     struct epdl_wanted_metric wanted_on_stack[EPDL_WANTED_METRICS_ON_STACK];
     size_t queries = epdl_queries_count(epdl);
-    size_t wanted_bytes = queries <= EPDL_WANTED_METRICS_ON_STACK ? 0 : queries * sizeof(struct epdl_wanted_metric);
-    size_t scratch_bytes = wanted_bytes;
-    if(!epdl_scratch_resize(epdl, scratch_bytes)) {
-        extent_buffer_release(eb);
-        epdl_borrowed_resize(epdl, dbengine_extent_memory_footprint(data_length));
-        return false;
-    }
     struct epdl_wanted_metric *wanted = (queries <= EPDL_WANTED_METRICS_ON_STACK) ?
         wanted_on_stack : mallocz(queries * sizeof(*wanted));
     size_t wanted_count = epdl_wanted_metrics_get(epdl, wanted);
@@ -1577,12 +1471,6 @@ static bool epdl_populate_pages_from_extent_data(
             stats_load_invalid_page++;
         }
         else {
-            size_t footprint = pgd_disk_memory_footprint(header->descr[i].type, vd.page_length);
-            if(!epdl_scratch_resize(epdl, scratch_bytes + footprint)) {
-                page_error.code = RRDENG_READ_ACCOUNTING;
-                epdl_page_read_error(pd_list, page_error);
-                continue;
-            }
             if (RRDENG_COMPRESSION_NONE == header->compression_algorithm) {
                 if (unlikely(vd.page_length > payload_length ||
                              page_offset > payload_length - vd.page_length)) {
@@ -1656,10 +1544,6 @@ static bool epdl_populate_pages_from_extent_data(
                     bool replaced = pd->exact_replay &&
                                     !rrdeng_page_location_equal(cached_location, selected_location);
                     if(!pd->demand || pd->error.code || (!failed_cache && !replaced)) continue;
-                    if(!rrdeng_read_lease_resize(&pd->private_allocation, pgd_memory_footprint(fresh))) {
-                        pd->error.code = RRDENG_READ_ACCOUNTING;
-                        continue;
-                    }
                     void *source = header->compression_algorithm == RRDENG_COMPRESSION_NONE ?
                         data + payload_offset + page_offset : uncompressed_buf + page_offset;
                     pd->private_page = pgd_create_from_disk_data(header->descr[i].type, source, vd.page_length);
@@ -1673,8 +1557,6 @@ static bool epdl_populate_pages_from_extent_data(
         }
         else
             stats_data_from_extent++;
-        // The cache owns an inserted PGD; a rejected fresh copy has already been freed.
-        epdl_scratch_resize(epdl, scratch_bytes);
 
         // One reference per pd. pgc_page_add_and_acquire() above returned the page with a
         // single reference held; take the remaining ones here, BEFORE publishing any pd.
@@ -1767,8 +1649,6 @@ static bool epdl_populate_pages_from_extent_data(
         freez(wanted);
 
     extent_buffer_release(eb);
-    epdl_borrowed_resize(epdl, dbengine_extent_memory_footprint(data_length));
-    epdl_scratch_resize(epdl, 0);
 
     return true;
 }
@@ -1859,18 +1739,11 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
         loaded_pages_tag |= PDC_PAGE_EXTENT_FROM_CACHE;
         not_loaded_pages_tag |= PDC_PAGE_EXTENT_FROM_CACHE;
         extent_found_in_cache = true;
-        if(!epdl_borrowed_resize(epdl, dbengine_extent_memory_footprint(epdl->extent_size))) {
-            pgc_page_release(extent_cache, extent_cache_page);
-            goto cleanup;
-        }
     }
     else {
         if(worker)
             worker_is_busy(UV_EVENT_DBENGINE_EXTENT_MMAP);
 
-        size_t io_workspace = ALIGN_BYTES_CEILING(epdl->extent_size) +
-                              dbengine_extent_memory_footprint(epdl->extent_size);
-        if(!epdl_scratch_resize(epdl, io_workspace)) goto cleanup;
         int read_error;
         void *extent_data = datafile_extent_read(ctx, epdl->datafile->file,
                                                epdl->extent_block, epdl->extent_size, &read_error);
@@ -1893,7 +1766,6 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
             void *tmp = dbengine_extent_alloc(epdl->extent_size);
             memcpy(tmp, extent_data, epdl->extent_size);
             datafile_extent_read_free(extent_data);
-            epdl_scratch_resize(epdl, dbengine_extent_memory_footprint(epdl->extent_size));
             extent_data = tmp;
 
             if(worker)
@@ -1923,12 +1795,6 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
             }
 
             extent_compressed_data = pgc_page_data(extent_cache_page);
-
-            epdl_scratch_resize(epdl, 0);
-            if(!epdl_borrowed_resize(epdl, dbengine_extent_memory_footprint(epdl->extent_size))) {
-                pgc_page_release(extent_cache, extent_cache_page);
-                goto cleanup;
-            }
 
             loaded_pages_tag |= PDC_PAGE_EXTENT_FROM_DISK;
             not_loaded_pages_tag |= PDC_PAGE_EXTENT_FROM_DISK;
@@ -1960,7 +1826,6 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
 
     if(extent_cache_page)
         pgc_page_release(extent_cache, extent_cache_page);
-    epdl_borrowed_resize(epdl, 0);
 
 cleanup:
     // remove it from the datafile extent_queries

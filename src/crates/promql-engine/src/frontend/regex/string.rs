@@ -2,10 +2,10 @@
 // Go AST flag spans and canonical serialization, derived from syntax/regexp.go; see NOTICE.
 use super::env::Interrupted;
 use super::{
-    Buffer, Work, runes,
+    Work, runes,
     syntax::{FOLD_CASE, Id, NON_GREEDY, Op, Tree, WAS_DOLLAR},
 };
-use std::fmt::Write as _;
+use std::io::Write as _;
 
 const I: u8 = 1;
 const M: u8 = 2;
@@ -19,12 +19,11 @@ fn span(flags: &mut [u8], start: Id, last: Id, required: u8) {
     flags[last] |= OFF;
 }
 
-fn calc(tree: &Tree, work: Work<'_>) -> Result<(Buffer<u8>, u8, u8), Interrupted> {
+fn calc(tree: &Tree, work: Work<'_>) -> Result<(Vec<u8>, u8, u8), Interrupted> {
     work.step(0)?;
-    let context = work.context.cloned();
     let mut flags = work.filled(tree.nodes.len(), 0)?;
     let mut needs = work.filled(tree.nodes.len(), (0u8, 0u8))?;
-    let mut pending = buffer![context.as_ref(); (tree.root, false)];
+    let mut pending = vec![(tree.root, false)];
     while let Some((id, finish)) = pending.pop() {
         work.step(1)?;
         let node = &tree.nodes[id];
@@ -98,12 +97,7 @@ fn calc(tree: &Tree, work: Work<'_>) -> Result<(Buffer<u8>, u8, u8), Interrupted
     Ok((flags, must, cant))
 }
 
-fn escape(
-    output: &mut Buffer<u8>,
-    rune: u32,
-    force: bool,
-    work: Work<'_>,
-) -> Result<(), Interrupted> {
+fn escape(output: &mut Vec<u8>, rune: u32, force: bool, work: Work<'_>) -> Result<(), Interrupted> {
     work.step(1)?;
     if crate::frontend::unicode::is_print(rune) {
         if force || rune < 128 && b"\\.+*?()|[]{}^$".contains(&(rune as u8)) {
@@ -125,7 +119,7 @@ fn escape(
     Ok(())
 }
 
-fn range(output: &mut Buffer<u8>, lo: u32, hi: u32, work: Work<'_>) -> Result<(), Interrupted> {
+fn range(output: &mut Vec<u8>, lo: u32, hi: u32, work: Work<'_>) -> Result<(), Interrupted> {
     escape(output, lo, lo == u32::from(b'-'), work)?;
     if hi != lo {
         if hi != lo + 1 {
@@ -138,19 +132,18 @@ fn range(output: &mut Buffer<u8>, lo: u32, hi: u32, work: Work<'_>) -> Result<()
 
 enum WriteFrame {
     Node(Id, u8),
-    Bytes(Buffer<u8>),
+    Bytes(Vec<u8>),
 }
 
-pub fn canonical(tree: &Tree, work: Work<'_>) -> Result<Buffer<u8>, Interrupted> {
+pub fn canonical(tree: &Tree, work: Work<'_>) -> Result<Vec<u8>, Interrupted> {
     work.step(0)?;
-    let context = work.context.cloned();
     let (flags, mut must, cant) = calc(tree, work)?;
     must |= (cant & !I) << NEG_SHIFT;
     if must != 0 {
         must |= OFF;
     }
-    let mut pending = buffer![context.as_ref(); WriteFrame::Node(tree.root, must)];
-    let mut output = Buffer::new_in(context.as_ref());
+    let mut pending = vec![WriteFrame::Node(tree.root, must)];
+    let mut output = Vec::new();
     while let Some(frame) = pending.pop() {
         work.step(1)?;
         let WriteFrame::Node(id, mut active) = frame else {
@@ -184,17 +177,11 @@ pub fn canonical(tree: &Tree, work: Work<'_>) -> Result<Buffer<u8>, Interrupted>
             output.push(b':');
         }
         if active & OFF != 0 {
-            pending.push(WriteFrame::Bytes(Buffer::from_slice_in(
-                b")",
-                context.as_ref(),
-            )));
+            pending.push(WriteFrame::Bytes(b")".to_vec()));
         }
         if active & PRECEDENCE != 0 {
             output.extend_from_slice(b"(?:");
-            pending.push(WriteFrame::Bytes(Buffer::from_slice_in(
-                b")",
-                context.as_ref(),
-            )));
+            pending.push(WriteFrame::Bytes(b")".to_vec()));
         }
         match node.op {
             Op::NoMatch => output.extend_from_slice(br"[^\x00-\x{10FFFF}]"),
@@ -242,16 +229,13 @@ pub fn canonical(tree: &Tree, work: Work<'_>) -> Result<Buffer<u8>, Interrupted>
                     work.extend(&mut output, &node.name)?;
                     output.push(b'>');
                 }
-                pending.push(WriteFrame::Bytes(Buffer::from_slice_in(
-                    b")",
-                    context.as_ref(),
-                )));
+                pending.push(WriteFrame::Bytes(b")".to_vec()));
                 if tree.nodes[node.children[0]].op != Op::Empty {
                     pending.push(WriteFrame::Node(node.children[0], flags[node.children[0]]));
                 }
             }
             Op::Star | Op::Plus | Op::Quest | Op::Repeat => {
-                let mut suffix = Buffer::new_in(context.as_ref());
+                let mut suffix = Vec::new();
                 match node.op {
                     Op::Star => suffix.push(b'*'),
                     Op::Plus => suffix.push(b'+'),
@@ -295,10 +279,7 @@ pub fn canonical(tree: &Tree, work: Work<'_>) -> Result<Buffer<u8>, Interrupted>
                     work.step(1)?;
                     pending.push(WriteFrame::Node(child, 0));
                     if index > 0 {
-                        pending.push(WriteFrame::Bytes(Buffer::from_slice_in(
-                            b"|",
-                            context.as_ref(),
-                        )));
+                        pending.push(WriteFrame::Bytes(b"|".to_vec()));
                     }
                 }
             }

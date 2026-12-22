@@ -5,7 +5,7 @@ use super::{
     types,
 };
 use crate::{
-    base::accounting::{AccountedVec, MemoryKind, QueryAccounting, QueryObservations},
+    base::accounting::{QueryAccounting, QueryObservations},
     model::result::{OutputChunk, OutputError, OutputHeader, OutputSink},
     model::value::SampleValueRef,
     storage::{Control, ControlStride, Interrupted},
@@ -117,15 +117,15 @@ fn output_labels(
     values: &[crate::storage::LabelRef<'_>],
     control: &Control,
     account: &QueryAccounting,
-) -> Result<AccountedVec<types::Label>, Interrupted> {
+) -> Result<Vec<types::Label>, Interrupted> {
     control.check()?;
-    let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
+    let mut labels = Vec::new();
     fill_output_labels(&mut labels, values, control, account)?;
     Ok(labels)
 }
 
 fn fill_output_labels(
-    labels: &mut AccountedVec<types::Label>,
+    labels: &mut Vec<types::Label>,
     values: &[crate::storage::LabelRef<'_>],
     control: &Control,
     account: &QueryAccounting,
@@ -136,13 +136,10 @@ fn fill_output_labels(
     for value in values {
         stride.tick()?;
         account.work(1);
-        labels.push_with_capacity_hint(
-            types::Label {
-                name: types::Bytes::of(value.name),
-                value: types::Bytes::of(value.value),
-            },
-            values.len(),
-        );
+        labels.push(types::Label {
+            name: types::Bytes::of(value.name),
+            value: types::Bytes::of(value.value),
+        });
     }
     Ok(())
 }
@@ -152,8 +149,7 @@ pub(crate) struct Sink {
     final_identity: Option<types::FinalIdentityCallback>,
     pub(super) retains_series_labels: bool,
     finished: bool,
-    account: Option<QueryAccounting>,
-    labels: Option<AccountedVec<types::Label>>,
+    labels: Option<Vec<types::Label>>,
 }
 impl Sink {
     pub(crate) unsafe fn new(table: *const types::Output) -> Result<Self, Invalid> {
@@ -178,12 +174,8 @@ impl Sink {
             final_identity,
             retains_series_labels: false,
             finished: false,
-            account: None,
             labels: None,
         })
-    }
-    pub(crate) fn bind(&mut self, account: &QueryAccounting) {
-        self.account = Some(account.clone());
     }
     pub(crate) fn metadata_row(
         &mut self,
@@ -238,10 +230,8 @@ pub(super) unsafe fn callback_status(
     error: types::Bytes,
     account: &QueryAccounting,
 ) -> Result<(), OutputError> {
-    fn invalid(message: &'static str, account: &QueryAccounting) -> AccountedVec<u8> {
-        let mut bytes = AccountedVec::new(account, MemoryKind::Workspace);
-        bytes.extend_from_slice(message.as_bytes());
-        bytes
+    fn invalid(message: &'static str) -> Vec<u8> {
+        message.as_bytes().to_vec()
     }
     match status {
         types::OK => Ok(()),
@@ -250,13 +240,12 @@ pub(super) unsafe fn callback_status(
         types::OUTPUT_ERROR => {
             let bytes = match unsafe { checked::returned_error(error, account) } {
                 Ok(bytes) => bytes,
-                Err(error) => invalid(error.0, account),
+                Err(error) => invalid(error.0),
             };
             Err(OutputError::Failure(bytes))
         }
         _ => Err(OutputError::Failure(invalid(
             "invalid output callback status",
-            account,
         ))),
     }
 }
@@ -309,26 +298,20 @@ impl OutputSink for Sink {
         }
     }
 
-    fn begin(&mut self, _: OutputHeader) -> Result<(), AccountedVec<u8>> {
+    fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
         panic!("foreign output requires checked delivery")
     }
-    fn chunk(&mut self, _: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
+    fn chunk(&mut self, _: OutputChunk<'_>) -> Result<(), Vec<u8>> {
         panic!("foreign output requires checked delivery")
     }
-    fn commit(&mut self, _: &QueryObservations) -> Result<(), AccountedVec<u8>> {
+    fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
         panic!("foreign output requires checked delivery")
     }
     fn abort(&mut self) {
         self.labels = None;
         if !self.finished {
             self.finished = true;
-            let account = self
-                .account
-                .as_ref()
-                .map_or(std::ptr::null(), checked::accounting_context);
-            unsafe {
-                self.table.abort.expect("validated output abort")(self.table.context, account)
-            };
+            unsafe { self.table.abort.expect("validated output abort")(self.table.context) };
         }
     }
     fn begin_checked(
@@ -364,7 +347,7 @@ impl OutputSink for Sink {
         control.check()?;
         let value = match value {
             OutputChunk::Annotations(value) => {
-                annotations = AccountedVec::new(account, MemoryKind::Workspace);
+                annotations = Vec::new();
                 for value in value.iter() {
                     control.check()?;
                     account.work(1);
@@ -406,9 +389,7 @@ impl OutputSink for Sink {
                 labels: source_labels,
                 points: source_points,
             } => {
-                let labels = self
-                    .labels
-                    .get_or_insert_with(|| AccountedVec::new(account, MemoryKind::Workspace));
+                let labels = self.labels.get_or_insert_with(Vec::new);
                 fill_output_labels(labels, source_labels, control, account)?;
                 let point_view = if let [point] = source_points
                     && let SampleValueRef::Float(value) = point.value
@@ -427,9 +408,9 @@ impl OutputSink for Sink {
                         len: 1,
                     }
                 } else {
-                    points = AccountedVec::new(account, MemoryKind::Workspace);
-                    histograms = AccountedVec::new(account, MemoryKind::Workspace);
-                    integer_histograms = AccountedVec::new(account, MemoryKind::Workspace);
+                    points = Vec::new();
+                    histograms = Vec::new();
+                    integer_histograms = Vec::new();
                     // Finish all histogram buffers before recording pointers that growth could invalidate.
                     for point in source_points {
                         control.check()?;

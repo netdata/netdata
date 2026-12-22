@@ -189,7 +189,7 @@ impl Kernel {
                     .take()
                     .expect("numeric pass")
                     .finish(account)
-                    .map_err(|error| crate::plan::rules::numeric_range_error(error, account))?;
+                    .map_err(crate::plan::rules::numeric_range_error)?;
                 result.into()
             }
             Self::Mad(step) => {

@@ -4,20 +4,18 @@
 #include <zlib.h>
 
 struct promql_body {
-    uint32_t references, kind;
+    uint32_t references;
     uint64_t length, plain_length;
     bool sealed, gzip;
-    netdata_promql_report_t *report;
     uint8_t *first, **blocks;
     size_t first_capacity, count, capacity;
 };
 
-PROMQL_BODY *promql_body_create(const netdata_promql_accounting_context_t *account, uint32_t kind, int *error) {
+PROMQL_BODY *promql_body_create(int *error) {
     *error = 0;
-    PROMQL_BODY *body = promql_try_malloc(account, kind, sizeof(*body));
+    PROMQL_BODY *body = calloc(1, sizeof(*body));
     if(!body) { *error = ENOMEM; return NULL; }
     body->references = 1;
-    body->kind = kind;
     return body;
 }
 
@@ -32,12 +30,10 @@ bool promql_body_acquire(PROMQL_BODY *body) {
 
 void promql_body_release(PROMQL_BODY *body) {
     if(!body || __atomic_sub_fetch(&body->references, 1, __ATOMIC_ACQ_REL)) return;
-    netdata_promql_report_t *report = body->report;
-    promql_free(body->first);
-    for(size_t i = 0; i < body->count; i++) promql_free(body->blocks[i]);
-    promql_free(body->blocks);
-    promql_free(body);
-    if(report) netdata_promql_report_release(report);
+    free(body->first);
+    for(size_t i = 0; i < body->count; i++) free(body->blocks[i]);
+    free(body->blocks);
+    free(body);
 }
 
 uint64_t promql_body_length(const PROMQL_BODY *body) { return body ? body->length : 0; }
@@ -48,21 +44,19 @@ uint64_t promql_body_plain_length(const PROMQL_BODY *body) {
 bool promql_body_is_sealed(const PROMQL_BODY *body) { return body && body->sealed; }
 bool promql_body_is_gzip(const PROMQL_BODY *body) { return body && body->gzip; }
 
-static bool body_append_block(PROMQL_BODY *body, PROMQL_READ_FRAME *frame, int *error) {
+static bool body_append_block(PROMQL_BODY *body, int *error) {
     if(body->count == body->capacity) {
         size_t capacity = body->capacity ? body->capacity * 2 : 4;
         if(capacity < body->capacity || capacity > SIZE_MAX / sizeof(*body->blocks)) {
             *error = EOVERFLOW;
             return false;
         }
-        size_t bytes = capacity * sizeof(*body->blocks);
-        void *blocks = body->blocks ? promql_resize(frame->account, body->blocks, bytes) :
-            promql_try_malloc(frame->account, body->kind, bytes);
+        void *blocks = realloc(body->blocks, capacity * sizeof(*body->blocks));
         if(!blocks) { *error = ENOMEM; return false; }
         body->blocks = blocks;
         body->capacity = capacity;
     }
-    uint8_t *block = promql_try_malloc(frame->account, body->kind, PROMQL_BODY_WINDOW);
+    uint8_t *block = malloc(PROMQL_BODY_WINDOW);
     if(!block) { *error = ENOMEM; return false; }
     body->blocks[body->count++] = block;
     return true;
@@ -82,8 +76,7 @@ bool promql_body_append(PROMQL_BODY *body, const void *bytes, size_t length, PRO
             if(offset + count > body->first_capacity) {
                 size_t capacity = MAX(body->first_capacity, 64);
                 while(capacity < offset + count) capacity *= 2;
-                void *first = body->first ? promql_resize(frame->account, body->first, capacity) :
-                    promql_try_malloc(frame->account, body->kind, capacity);
+                void *first = realloc(body->first, capacity);
                 if(!first) { *error = ENOMEM; return false; }
                 body->first = first;
                 body->first_capacity = capacity;
@@ -91,7 +84,7 @@ bool promql_body_append(PROMQL_BODY *body, const void *bytes, size_t length, PRO
             block = body->first;
         }
         else {
-            if(!offset && !body_append_block(body, frame, error)) return false;
+            if(!offset && !body_append_block(body, error)) return false;
             block = body->blocks[body->count - 1];
         }
         memcpy(block + offset, source, count);
@@ -184,34 +177,15 @@ bool promql_body_seal(PROMQL_BODY *body, PROMQL_READ_FRAME *frame, int *error) {
     return true;
 }
 
-bool promql_body_attach_report(PROMQL_BODY *body, netdata_promql_report_t *report) {
-    if(!body || !body->sealed || body->report || !report) return false;
-    body->report = report;
-    return true;
-}
-
-uint32_t promql_body_accounted(PROMQL_BODY *body, netdata_promql_close_t callback, void *context, void *handle) {
-    if(!body || !body->report) return NETDATA_PROMQL_INVALID_ARGUMENT;
-    return netdata_promql_report_accounted(body->report, callback, context, handle);
-}
-
-static voidpf gzip_allocate(voidpf opaque, uInt count, uInt width) {
-    PROMQL_READ_FRAME *frame = opaque;
-    if(width && count > SIZE_MAX / width) return NULL;
-    return promql_try_malloc(frame->account, NETDATA_PROMQL_MEMORY_RESULT, (size_t)count * width);
-}
-
-static void gzip_free(voidpf opaque __maybe_unused, voidpf memory) { promql_free(memory); }
-
 PROMQL_BODY *promql_body_gzip(PROMQL_BODY *plain, PROMQL_READ_FRAME *frame, int level, int strategy, int *error) {
     *error = 0;
-    if(!plain || !plain->sealed || plain->gzip || plain->report || !frame || !frame->account ||
+    if(!plain || !plain->sealed || plain->gzip || !frame ||
        __atomic_load_n(&plain->references, __ATOMIC_RELAXED) != 1) { *error = EINVAL; return NULL; }
-    PROMQL_BODY *encoded = promql_body_create(frame->account, NETDATA_PROMQL_MEMORY_RESULT, error);
+    PROMQL_BODY *encoded = promql_body_create(error);
     if(!encoded) return NULL;
-    uint8_t *window = promql_try_malloc(frame->account, NETDATA_PROMQL_MEMORY_RESULT, PROMQL_BODY_WINDOW);
+    uint8_t *window = malloc(PROMQL_BODY_WINDOW);
     if(!window) { *error = ENOMEM; promql_body_release(encoded); return NULL; }
-    z_stream stream = {.zalloc = gzip_allocate, .zfree = gzip_free, .opaque = frame};
+    z_stream stream = {0};
     bool initialized = deflateInit2(&stream, level, Z_DEFLATED, 15 + 16, 8, strategy) == Z_OK;
     if(!initialized) *error = ENOMEM;
     uint64_t offset = 0;
@@ -234,7 +208,7 @@ PROMQL_BODY *promql_body_gzip(PROMQL_BODY *plain, PROMQL_READ_FRAME *frame, int 
         int status = deflate(&stream, offset == plain->length ? Z_FINISH : Z_NO_FLUSH);
         if(status != Z_OK && status != Z_STREAM_END) { *error = EIO; break; }
         if(consuming && !stream.avail_in) {
-            promql_free(*consuming);
+            free(*consuming);
             *consuming = NULL;
             consuming = NULL;
         }
@@ -243,7 +217,7 @@ PROMQL_BODY *promql_body_gzip(PROMQL_BODY *plain, PROMQL_READ_FRAME *frame, int 
         finished = status == Z_STREAM_END;
     }
     if(initialized) deflateEnd(&stream);
-    promql_free(window);
+    free(window);
     if(!*error && (!finished || !promql_body_seal(encoded, frame, error))) {
         if(!*error) *error = EIO;
     }

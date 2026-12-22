@@ -56,18 +56,15 @@ fn label_sort_orders_the_current_vector_by_effective_labels_and_keeps_histograms
             ),
         ] {
             let query = engine.compile(expr.as_bytes(), options, &control).unwrap();
-            let (answer, _, account) =
-                collect_with_account(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+            let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
             assert_eq!(&jobs(&answer), expected, "{expr}");
             assert!(answer.annotations.is_empty());
-            drop((answer, query));
-            account.snapshot().assert_memory_released();
         }
     }
     let query = engine
         .compile(br#"sort_by_label(m, "instance")"#, options, &control)
         .unwrap();
-    let (answer, _, account) = collect_with_account(&query, &provider, range(1_000, 2_000, 1_000));
+    let (answer, _) = collect(&query, &provider, range(1_000, 2_000, 1_000));
     // The range result is sorted by the full labels, starting with n10, on publication.
     assert_eq!(jobs(&answer), b"baz");
     assert!(answer.series.iter().all(|series| series.points.len() == 2));
@@ -79,9 +76,6 @@ fn label_sort_orders_the_current_vector_by_effective_labels_and_keeps_histograms
             .count(),
         1
     );
-    drop((answer, query));
-    account.snapshot().assert_memory_released();
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -158,8 +152,7 @@ fn label_sort_reads_an_empty_label_name_as_empty() {
             let query = engine
                 .compile(source.as_bytes(), options, &control)
                 .unwrap();
-            let (answer, _, account) =
-                collect_with_account(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
+            let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
             let rows: Vec<_> = answer
                 .series
                 .iter()
@@ -184,11 +177,8 @@ fn label_sort_reads_an_empty_label_name_as_empty() {
                 .map(|(labels, value)| (labels.clone(), vec![(3000, *value)]))
                 .collect();
             assert_eq!(rows, expected, "{source}/{page}");
-            drop((answer, query));
-            account.snapshot().assert_memory_released();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -217,7 +207,7 @@ fn empty_range_sort_warns_at_each_call_site() {
             QueryRequest::Instant { time_ms: 1000 },
             range(1000, 2000, 1000),
         ] {
-            let (answer, cost, account) = collect_with_account(&query, &provider, request);
+            let (answer, cost) = collect(&query, &provider, request);
             assert!(answer.series.is_empty(), "{expression}");
             let expected = matches!(request, QueryRequest::Range { .. }).then_some((
                 AnnotationKind::SortInRangeQuery,
@@ -232,11 +222,8 @@ fn empty_range_sort_warns_at_each_call_site() {
             assert!(answer.annotations.get(1).is_none(), "{expression}");
             let stats = cost.statistics.samples;
             assert_eq!((stats.total_queryable_samples, stats.samples_read), (0, 0));
-            drop(answer);
-            account.snapshot().assert_memory_released();
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -267,7 +254,6 @@ fn vector_sort_warns_on_its_local_clock() {
             "{expression}"
         );
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -284,8 +270,6 @@ fn vector_sort_credits_histograms_held_for_the_next_lookup() {
     // Each lookup selects the same header-only 11-unit histogram before sort discards it.
     assert_eq!(work.statistics.samples.total_queryable_samples, 22);
     assert_eq!(work.statistics.samples.samples_read, 22);
-    drop((answer, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -388,7 +372,6 @@ fn sparse_rate_aborts_late_failures_once() {
     );
     assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 1);
     drop(answer);
-    cost.assert_memory_released();
 
     p.series[0].source.fail_position = Some(6);
     let q = engine
@@ -410,5 +393,4 @@ fn sparse_rate_aborts_late_failures_once() {
     assert!(report.annotations.is_empty());
     assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 2);
     p.assert_closed();
-    report.assert_retained_callback_error_memory();
 }

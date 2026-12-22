@@ -31,8 +31,6 @@ fn failed_parent_retains_completed_selector_sample_totals() {
             2
         );
         provider.assert_closed();
-        drop((report, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -173,8 +171,6 @@ fn failed_statistics_keep_primary_siblings_and_private_scopes_separate() {
                 "{source}, {request:?}, page {page}"
             );
             provider.assert_closed();
-            drop((report, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -222,8 +218,6 @@ fn failed_statistics_preserve_completed_source_windows_and_matrix_series() {
                 "{source}, {request:?}, page {page}"
             );
             provider.assert_closed();
-            drop((report, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -266,8 +260,6 @@ fn earlier_projected_member_terminal_error_precedes_later_open_or_read() {
                 1
             );
             provider.assert_closed();
-            drop((report, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -312,8 +304,6 @@ fn failed_statistics_preserve_info_float_admission_before_histogram_error() {
             2
         );
         provider.assert_closed();
-        drop((report, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -387,8 +377,6 @@ fn cancelled_statistics_preserve_completed_source_contributions() {
                 );
             }
             provider.assert_closed();
-            drop((report, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -431,8 +419,6 @@ fn cancelled_statistics_preserve_reached_invariant_copies() {
         assert_eq!(samples.total_queryable_samples % 2, 0);
         assert!(sink.aborted && !sink.committed);
         provider.assert_closed();
-        drop((report, query, sink, account));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -475,8 +461,6 @@ fn raw_matrix_output_statistics_charge_only_the_current_owned_point() {
                     assert_eq!(report.observations.output_samples, count as u64);
                 }
                 provider.assert_closed();
-                drop((report, query, sink));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -496,22 +480,16 @@ fn matrix_copy_phase_keeps_exact_native_irate_operands_and_overlap() {
                     zero_count: 7.0 + index as f64,
                     zero_threshold: [0.001, 0.002][index],
                     custom_values: Some(vec![1.0].into()),
-                    positive_spans: Some(
-                        vec![crate::histogram::Span {
-                            offset: 0,
-                            length: 1,
-                        }]
-                        .into(),
-                    ),
-                    positive_buckets: Some(vec![1.0].into()),
-                    negative_spans: Some(
-                        vec![crate::histogram::Span {
-                            offset: 1,
-                            length: 1,
-                        }]
-                        .into(),
-                    ),
-                    negative_buckets: Some(vec![2.0].into()),
+                    positive_spans: Some(vec![crate::histogram::Span {
+                        offset: 0,
+                        length: 1,
+                    }]),
+                    positive_buckets: Some(vec![1.0]),
+                    negative_spans: Some(vec![crate::histogram::Span {
+                        offset: 1,
+                        length: 1,
+                    }]),
+                    negative_buckets: Some(vec![2.0]),
                     ..crate::histogram::FloatHistogram::default()
                 },
             ),
@@ -602,8 +580,6 @@ fn matrix_copy_phase_keeps_exact_native_irate_operands_and_overlap() {
                 );
             }
             provider.assert_closed();
-            drop((report, query, provider));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -622,14 +598,11 @@ fn unvisited_native_statistics_preserve_reached_bounds_errors_and_query_reuse() 
                     zero_count: 1.0,
                     zero_threshold: 0.001 + index as f64 * 0.001,
                     custom_values: Some(vec![1.0].into()),
-                    positive_spans: Some(
-                        vec![crate::histogram::Span {
-                            offset: 2,
-                            length: 1,
-                        }]
-                        .into(),
-                    ),
-                    positive_buckets: Some(vec![2.0 + index as f64].into()),
+                    positive_spans: Some(vec![crate::histogram::Span {
+                        offset: 2,
+                        length: 1,
+                    }]),
+                    positive_buckets: Some(vec![2.0 + index as f64]),
                     ..crate::histogram::FloatHistogram::default()
                 },
             ),
@@ -695,8 +668,6 @@ fn unvisited_native_statistics_preserve_reached_bounds_errors_and_query_reuse() 
                 assert!(f64::from_bits(float_bits(&result.series[0].points[0])).is_nan());
             }
             provider.assert_closed();
-            drop((report, query, provider));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -725,20 +696,11 @@ fn delayed_cleanup_failure_keeps_owned_infos_while_ordinary_evaluation_failure_d
             assert!(info.message.ends_with(b"(1:6)"));
         }
         provider.assert_closed();
-        drop(query);
-        if delayed {
-            assert!(engine.accounting.snapshot().memory[MemoryKind::Result as usize].current > 0);
-        }
-        drop(report);
-        assert_eq!(
-            engine.accounting.snapshot().memory[MemoryKind::Result as usize].current,
-            0
-        );
     }
 }
 
 #[test]
-fn failed_execution_retains_counters_and_releases_partial_output() {
+fn failed_execution_keeps_counters_and_returns_no_output() {
     let engine = Engine::default();
     let provider = FixtureProvider::new(10, 1, 1);
     let control = Control::default();
@@ -762,11 +724,6 @@ fn failed_execution_retains_counters_and_releases_partial_output() {
     assert!(matches!(report.result, Err(ExecutionError::Sink(_))));
     assert_eq!(report.observations.output_samples, 1);
     assert!(report.observations.provider_calls > 0 && report.observations.samples_fetched > 0);
-    assert_eq!(
-        report.observations.memory[MemoryKind::ProviderHeld as usize].current,
-        0
-    );
-    report.assert_retained_callback_error_memory();
     assert!(sink.aborted);
     provider.assert_closed();
     drop(report);
@@ -778,13 +735,7 @@ fn failed_execution_retains_counters_and_releases_partial_output() {
         &cancelled,
     );
     assert!(report.result.is_err());
-    assert_eq!(
-        report.observations.memory[MemoryKind::Result as usize].current,
-        0
-    );
     assert_eq!(engine.accounting.snapshot().active_executions, 0);
-    drop((report, query, sink, provider));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 /// Runs `(query, start, end, step, total queryable samples, samples read)` over twelve samples a
@@ -1166,16 +1117,10 @@ fn the_cost_of_a_query_does_not_grow_with_the_square_of_the_steps() {
                     steps as usize,
                     "{expression}"
                 );
-                let acquired: u64 = observed.memory.iter().map(|memory| memory.acquired).sum();
-                [observed.work, acquired]
+                observed.work
             });
-            // Eight times the steps. A scan of the rows or the notes at each step takes 64 times the
-            // work, and a structure for all of them that each step makes, 64 times the memory.
-            assert!(cost[1][0] < 14 * cost[0][0], "{expression}: work {cost:?}");
-            assert!(
-                cost[1][1] < 14 * cost[0][1],
-                "{expression}: memory {cost:?}"
-            );
+            // Eight times the steps. A scan of the rows or the notes at each step takes 64 times the work.
+            assert!(cost[1] < 14 * cost[0], "{expression}: work {cost:?}");
         }
     }
 }

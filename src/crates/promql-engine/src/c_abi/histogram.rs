@@ -13,12 +13,8 @@ unsafe fn visit(
     unsafe { out_report.write(std::ptr::null_mut()) };
     let callback = callback.ok_or(Invalid("missing histogram bucket callback"))?;
     let control = unsafe { checked::callback(raw_control) }?;
-    let mut footprint = checked::Footprint::new(control.account);
-    let histogram = unsafe { provider::float_histogram(raw_histogram, &mut footprint) }?;
-    let borrowed = control
-        .account
-        .hold(MemoryKind::BorrowedView, footprint.bytes()?);
-    let mut report = Report::new(control.account, false);
+    let histogram = unsafe { provider::float_histogram(raw_histogram) }?;
+    let mut report = Report::new(false);
     let work = HistogramWork::new(control.control, control.account);
     let value = (|| {
         let mut iterator = AllFloatBucketIterator::new_with(histogram, false, work)
@@ -37,18 +33,16 @@ unsafe fn visit(
             };
             let mut error = types::Bytes::default();
             let status = unsafe { callback(context, &value, raw_control, &mut error) };
-            unsafe { output::callback_status(status, error, control.account) }
-                .map_err(|error| ExecutionError::output(error, control.account))?;
+            unsafe { output::callback_status(status, error, control.account) }?;
         }
         control.control.check()?;
         Ok(())
     })();
-    drop(borrowed);
     let status = execution_status(&value);
-    let slot = report.get_mut().expect("unpublished histogram report");
+    let slot = Arc::get_mut(&mut report).expect("unpublished histogram report");
     slot.outcome = Outcome::Execute(value);
     slot.observations = control.account.snapshot();
-    unsafe { out_report.write(report.into_raw().cast()) };
+    unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
     Ok(status)
 }
 
@@ -120,21 +114,18 @@ mod tests {
     fn simple_histogram() -> FloatHistogram {
         FloatHistogram {
             schema: 0,
-            positive_spans: Some(
-                vec![Span {
-                    offset: 0,
-                    length: 2,
-                }]
-                .into(),
-            ),
-            positive_buckets: Some(vec![0.0, 4.0].into()),
+            positive_spans: Some(vec![Span {
+                offset: 0,
+                length: 2,
+            }]),
+            positive_buckets: Some(vec![0.0, 4.0]),
             zero_count: 2.0,
             zero_threshold: 0.25,
             ..FloatHistogram::default()
         }
     }
     #[test]
-    fn buckets_keep_zero_counts_and_borrowed_payload_is_released() {
+    fn buckets_keep_zero_counts() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let histogram = simple_histogram();
@@ -162,23 +153,7 @@ mod tests {
             assert_eq!(actual.lower_inclusive, lower_inclusive);
             assert_eq!(actual.upper_inclusive, upper_inclusive);
         }
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::BorrowedView as usize].current,
-            0
-        );
-        assert!(
-            account.snapshot().memory[MemoryKind::BorrowedView as usize].peak
-                >= size_of::<types::FloatHistogram>() as u64
-        );
         assert_eq!(unsafe { netdata_promql_report_release(report) }, types::OK);
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].current,
-            0
-        );
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Result as usize].current,
-            0
-        );
     }
     #[test]
     fn callback_error_precedes_cancellation_and_owns_its_bytes() {
@@ -215,7 +190,7 @@ mod tests {
         }
     }
     #[test]
-    fn invalid_array_shapes_leave_no_report_or_borrowed_lease() {
+    fn invalid_array_shapes_leave_no_report() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         for kind in 0..4 {
@@ -234,44 +209,7 @@ mod tests {
             );
             assert_eq!(status, types::INVALID_ARGUMENT);
             assert!(report.is_null());
-            assert_eq!(
-                account.snapshot().memory[MemoryKind::BorrowedView as usize].current,
-                0
-            );
-            assert_eq!(
-                account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                0
-            );
         }
-    }
-    #[test]
-    fn large_payload_keeps_constant_adapter_workspace() {
-        let mut peaks = Vec::new();
-        for length in [17, 100_000] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let histogram = FloatHistogram {
-                schema: 0,
-                positive_spans: Some(vec![Span { offset: 0, length }].into()),
-                positive_buckets: Some(vec![1.0; length as usize].into()),
-                ..FloatHistogram::default()
-            };
-            let (status, report) = call(
-                &output::float_histogram(histogram.as_ref()),
-                &CoreControl::default(),
-                &account,
-                &mut Receiver::default(),
-            );
-            assert_eq!(status, types::OK);
-            assert_eq!(unsafe { netdata_promql_report_release(report) }, types::OK);
-            peaks.push(account.snapshot().memory[MemoryKind::Workspace as usize].peak);
-            assert_eq!(
-                account.snapshot().memory[MemoryKind::BorrowedView as usize].current,
-                0
-            );
-        }
-        assert_eq!(peaks[0], peaks[1]);
-        assert!(peaks[0] < 4096);
     }
     #[test]
     fn construction_and_traversal_poll_the_enclosing_control() {
@@ -280,24 +218,18 @@ mod tests {
             let account = engine.query();
             let histogram = FloatHistogram {
                 schema: 0,
-                negative_spans: Some(
-                    vec![
-                        Span {
-                            offset: 0,
-                            length: 1
-                        };
-                        if many_spans { 100_000 } else { 1 }
-                    ]
-                    .into(),
-                ),
-                positive_spans: Some(
-                    vec![Span {
+                negative_spans: Some(vec![
+                    Span {
                         offset: 0,
-                        length: 100_000,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![1.0; 100_000].into()),
+                        length: 1
+                    };
+                    if many_spans { 100_000 } else { 1 }
+                ]),
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: 100_000,
+                }]),
+                positive_buckets: Some(vec![1.0; 100_000]),
                 ..FloatHistogram::default()
             };
             let control = CoreControl::default();
@@ -318,10 +250,6 @@ mod tests {
                 assert!(!receiver.buckets.is_empty());
             }
             assert_eq!(unsafe { netdata_promql_report_release(report) }, types::OK);
-            assert_eq!(
-                account.snapshot().memory[MemoryKind::BorrowedView as usize].current,
-                0
-            );
         }
         let engine = EngineAccounting::default();
         let account = engine.query();
@@ -424,10 +352,6 @@ mod tests {
                 );
             }
             assert_eq!(unsafe { netdata_promql_report_release(report) }, types::OK);
-            assert_eq!(
-                account.snapshot().memory[MemoryKind::BorrowedView as usize].current,
-                0
-            );
             cases += 1;
         }
         assert_eq!(cases, 9, "original declared all-bucket fixture roster");

@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct BinaryParents {
     pub(super) series_root: SeriesRoot,
     pub(super) aggregate: Option<NodeId>,
-    pub(super) maps: AccountedVec<(NodeId, graph::MapOperator)>,
+    pub(super) maps: Vec<(NodeId, graph::MapOperator)>,
     pub(super) root_ast: NodeId,
 }
 
@@ -20,7 +20,7 @@ pub(super) enum Fragment<'q> {
         expression: NodeId,
         window: subquery::ComputedRange,
         aggregate: Option<NodeId>,
-        maps: AccountedVec<(NodeId, graph::MapOperator)>,
+        maps: Vec<(NodeId, graph::MapOperator)>,
         root_ast: NodeId,
     },
     BareSubquery {
@@ -35,15 +35,15 @@ pub(super) fn compile_operands<'q>(
     prepared: &Prepared<'_>,
     control: &Control,
     account: &'q QueryAccounting,
-) -> Result<AccountedVec<graph::Graph<'q>>, ExecutionError> {
+) -> Result<Vec<graph::Graph<'q>>, ExecutionError> {
     enum Visit<'q> {
         Operand(NodeId, Option<Grid>),
         Assemble(Fragment<'q>),
         Arguments(graph::Graph<'q>, usize),
     }
-    let mut chains = AccountedVec::new(account, MemoryKind::Workspace);
-    let mut pending = AccountedVec::new(account, MemoryKind::Workspace);
-    let mut results = AccountedVec::new(account, MemoryKind::Workspace);
+    let mut chains = Vec::new();
+    let mut pending = Vec::new();
+    let mut results = Vec::new();
     let mut fragment = Some(root);
     loop {
         if let Some(part) = fragment.take() {
@@ -175,7 +175,6 @@ pub(super) fn compile_operands<'q>(
                                 *return_bool,
                                 grid,
                                 ast,
-                                account,
                             ),
                         }
                     }

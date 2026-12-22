@@ -29,10 +29,10 @@ _Static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024,
  * with the previous header is refused or misread. That is a field removed, reordered, retyped or given another
  * meaning in any table or output struct; a field added to an output struct; a required field added to an input
  * table; a changed function or callback signature or contract; a changed constant or enum value (status codes, flag
- * bits, NETDATA_PROMQL_MEMORY_KINDS, which sizes the memory[] arrays of outputs). An optional field appended to an
- * input table, which the engine accepts when struct_size leaves it out, is compatible. Input tables start with
- * {abi_version, struct_size}: the engine refuses another version or a smaller size before reading them. Output
- * structs (observations, results) carry no size, so only the version protects their layout.
+ * bits). An optional field appended to an input table, which the engine accepts when struct_size leaves it out, is
+ * compatible. Input tables start with {abi_version, struct_size}: the engine refuses another version or a smaller
+ * size before reading them. Output structs (observations, results) carry no size, so only the version protects their
+ * layout.
  */
 #define NETDATA_PROMQL_ABI_VERSION UINT32_C(1)
 #define NETDATA_PROMQL_OK UINT32_C(0)
@@ -67,15 +67,6 @@ _Static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024,
 #define NETDATA_PROMQL_START_TIMESTAMPS UINT32_C(16)
 #define NETDATA_PROMQL_DELAYED_NAME_REMOVAL UINT32_C(32)
 #define NETDATA_PROMQL_OPTION_FLAGS UINT32_C(63)
-#define NETDATA_PROMQL_MEMORY_KINDS 8
-#define NETDATA_PROMQL_MEMORY_COMPILED 0
-#define NETDATA_PROMQL_MEMORY_WORKSPACE 1
-#define NETDATA_PROMQL_MEMORY_RESULT 2
-#define NETDATA_PROMQL_MEMORY_PROVIDER_HELD 3
-#define NETDATA_PROMQL_MEMORY_BORROWED_VIEW 4
-#define NETDATA_PROMQL_MEMORY_REGEX_ESTIMATE 5
-#define NETDATA_PROMQL_MEMORY_SHARED_CACHE_REFERENCE 6
-#define NETDATA_PROMQL_MEMORY_ACCOUNTING 7
 #define NETDATA_PROMQL_ERROR_PARSE UINT32_C(1)
 #define NETDATA_PROMQL_ERROR_PROVIDER UINT32_C(2)
 #define NETDATA_PROMQL_ERROR_OUTPUT UINT32_C(3)
@@ -104,8 +95,6 @@ typedef struct netdata_promql_result_t netdata_promql_result_t;
 typedef struct netdata_promql_report_t netdata_promql_report_t;
 typedef struct netdata_promql_control_t netdata_promql_control_t;
 typedef struct netdata_promql_callback_control_t netdata_promql_callback_control_t;
-typedef struct netdata_promql_accounting_context_t netdata_promql_accounting_context_t;
-typedef struct netdata_promql_allocation_handle_t netdata_promql_allocation_handle_t;
 typedef struct netdata_promql_selector_t netdata_promql_selector_t;
 
 typedef struct netdata_promql_header_t {
@@ -226,11 +215,6 @@ typedef struct netdata_promql_samples_t {
     uint64_t len;
 } netdata_promql_samples_t;
 
-typedef struct netdata_promql_resources_t {
-    uint64_t held_bytes;
-    uint64_t shared_cache_bytes;
-} netdata_promql_resources_t;
-
 typedef struct netdata_promql_bounds_t {
     int64_t start_ms;
     int64_t end_ms;
@@ -298,9 +282,7 @@ typedef struct netdata_promql_selector_span_t {
     int64_t widest_ms;
 } netdata_promql_selector_span_t;
 
-typedef void (*netdata_promql_close_t)(void *, void *, const netdata_promql_accounting_context_t *);
-
-typedef netdata_promql_resources_t (*netdata_promql_resource_callback_t)(void *, void *, const netdata_promql_accounting_context_t *);
+typedef void (*netdata_promql_close_t)(void *, void *);
 
 typedef uint32_t (*netdata_promql_query_open_callback_t)(void *, netdata_promql_bounds_t, const netdata_promql_callback_control_t *, void * *, netdata_promql_bytes_t *);
 
@@ -325,16 +307,12 @@ typedef struct netdata_promql_provider_t {
     void * context;
     netdata_promql_query_open_callback_t query_open;
     netdata_promql_close_t query_close;
-    netdata_promql_resource_callback_t query_resources;
     netdata_promql_selection_open_callback_t selection_open;
     netdata_promql_close_t selection_close;
-    netdata_promql_resource_callback_t selection_resources;
     netdata_promql_selection_next_callback_t selection_next;
     netdata_promql_close_t series_close;
-    netdata_promql_resource_callback_t series_resources;
     netdata_promql_cursor_open_callback_t cursor_open;
     netdata_promql_close_t cursor_close;
-    netdata_promql_resource_callback_t cursor_resources;
     netdata_promql_next_callback_t cursor_next;
     netdata_promql_release_callback_t cursor_release;
     netdata_promql_window_callback_t cursor_window;
@@ -447,29 +425,6 @@ typedef struct netdata_promql_chunk_t {
     netdata_promql_chunk_payload_t payload;
 } netdata_promql_chunk_t;
 
-typedef struct netdata_promql_memory_observation_t {
-    uint64_t current;
-    uint64_t peak;
-    uint64_t acquired;
-    uint64_t released;
-    uint32_t overflowed;
-    uint32_t reserved;
-} netdata_promql_memory_observation_t;
-
-typedef struct netdata_promql_reference_observation_t {
-    uint64_t current;
-    uint64_t peak;
-    uint64_t acquired;
-    uint64_t released;
-    uint32_t overflowed;
-    uint32_t reserved;
-} netdata_promql_reference_observation_t;
-
-typedef struct netdata_promql_cancellation_references_t {
-    netdata_promql_reference_observation_t engine_owned;
-    netdata_promql_reference_observation_t external;
-} netdata_promql_cancellation_references_t;
-
 typedef struct netdata_promql_statistics_timings_t {
     netdata_promql_duration_t eval_total_time;
     netdata_promql_duration_t query_preparation_time;
@@ -492,11 +447,9 @@ typedef struct netdata_promql_statistics_t {
 /* Finalized before commit. Timings observe Rust phases; peak counts real owning sample values.
  * total_queryable_samples and samples_read are Prometheus's totalQueryableSamples and samplesRead.
  * Native histogram counts use pinned Go AMD64 float-equivalent units. Queue time is zero.
- * Fetched pages, byte allocations and work remain separate observations below. */
+ * Fetched pages and work remain separate observations below. */
 typedef struct netdata_promql_query_observations_t {
     netdata_promql_statistics_t statistics;
-    netdata_promql_memory_observation_t memory[NETDATA_PROMQL_MEMORY_KINDS];
-    netdata_promql_cancellation_references_t cancellation_references;
     uint64_t provider_calls;
     uint64_t samples_fetched;
     uint64_t work;
@@ -507,8 +460,6 @@ typedef struct netdata_promql_query_observations_t {
 } netdata_promql_query_observations_t;
 
 typedef struct netdata_promql_engine_observations_t {
-    netdata_promql_memory_observation_t memory[NETDATA_PROMQL_MEMORY_KINDS];
-    netdata_promql_cancellation_references_t cancellation_references;
     uint64_t active_executions;
     uint64_t peak_executions;
     uint64_t completed_executions;
@@ -525,7 +476,7 @@ typedef uint32_t (*netdata_promql_commit_callback_t)(void *, const netdata_promq
 typedef uint32_t (*netdata_promql_histogram_bucket_callback_t)(void *, const netdata_promql_histogram_bucket_t *, const netdata_promql_callback_control_t *, netdata_promql_bytes_t *);
 typedef uint32_t (*netdata_promql_sort_compare_callback_t)(void *, uint64_t left, uint64_t right, const netdata_promql_callback_control_t *, int32_t *ordering, netdata_promql_bytes_t *);
 
-typedef void (*netdata_promql_abort_callback_t)(void *, const netdata_promql_accounting_context_t *);
+typedef void (*netdata_promql_abort_callback_t)(void *);
 
 /* Provisional series can receive their final labels after the last input row. The first
  * event for a final key uses the source's own ID as canonical_id. Later sources merge
@@ -620,15 +571,10 @@ static inline double netdata_promql_double_from_bits(uint64_t bits) {
  * Point/histogram/array views live until that cursor's next/release/window/window_next or close; other cursors
  * cannot invalidate them. Sequential next within a C page neither reacquires it nor restarts its codec prefix.
  * Errors are observed at actual physical operations; callbacks have no fixed per-query call roster.
- * Resource snapshots are polled through cursor_resources at row/operation synchronization, not per point.
- * Resources exclude descendants, directly accounted adapter buffers, and bytes covered by allocation handles.
- * Snapshots describe residual owner memory; never subtract the query's total leased bytes from each owner.
- * Shared cache is external. BorrowedView measures exposed views separately from physical allocation storage.
  * Returned error bytes stay live until the next callback; the engine copies them first.
  * Callback control is borrowed only for that callback. Poll it cooperatively during blocking work.
- * Resource/close callbacks receive the same actual-query accounting capability without a cancellation contract.
  * The provider supplies no storage for evaluation: quantile_over_time and mad_over_time rank the current window
- * in replay passes and sort its float values in accounted engine memory when ranks cannot select the value.
+ * in replay passes and sort its float values in engine memory when ranks cannot select the value.
  */
 
 /* Output contract:
@@ -637,7 +583,6 @@ static inline double netdata_promql_double_from_bits(uint64_t bits) {
  * Borrowed chunk descriptors/payloads expire when their callback returns; copy retained values.
  * Returned errors win over concurrent cancellation. No fallible construction follows successful commit.
  * abort is infallible. All callbacks and context remain valid until execution returns.
- * abort receives actual-query accounting even before begin when a valid query was established; otherwise NULL.
  * All caps/admission/implicit deadlines are disabled. Owned collection may grow with derived output.
  */
 
@@ -658,21 +603,6 @@ uint32_t netdata_promql_control_cancel(const netdata_promql_control_t *);
 uint32_t netdata_promql_control_state(const netdata_promql_control_t *, netdata_promql_control_state_t *);
 uint32_t netdata_promql_control_release(netdata_promql_control_t *);
 uint32_t netdata_promql_callback_control_state(const netdata_promql_callback_control_t *, netdata_promql_control_state_t *);
-/* Accounting contexts are borrowed only during the current callback and must not be retained or released.
- * Acquired handles retain their actual creator query independently of callback/query/report/engine lifetimes.
- * Report requested live allocation bytes, excluding allocator-internal overhead; these calls do not allocate
- * or free foreign storage. Resize reports the new live size of one allocation. Two overlapping allocations
- * require two handles, including allocate/copy/free replacement. Release after the foreign storage is freed.
- * Valid payload kinds: COMPILED, WORKSPACE, RESULT, PROVIDER_HELD, BORROWED_VIEW. Shared cache/pool views
- * use BORROWED_VIEW and do not imply physical ownership. Handle wrapper bytes are charged precisely to
- * ACCOUNTING. Observation/bootstrap categories are invalid payload kinds. Zero-byte handles are valid.
- * Acquire initializes its out handle to NULL on failure. Release must not race any use of the handle.
- * Normal callbacks obtain accounting through callback_accounting; cleanup receives it directly.
- */
-uint32_t netdata_promql_callback_accounting(const netdata_promql_callback_control_t *, const netdata_promql_accounting_context_t **);
-uint32_t netdata_promql_allocation_acquire(const netdata_promql_accounting_context_t *, uint32_t kind, uint64_t bytes, netdata_promql_allocation_handle_t **);
-uint32_t netdata_promql_allocation_resize(const netdata_promql_allocation_handle_t *, uint64_t bytes);
-uint32_t netdata_promql_allocation_release(netdata_promql_allocation_handle_t *);
 uint32_t netdata_promql_compile(const netdata_promql_engine_t *, netdata_promql_bytes_t, const netdata_promql_control_t *, netdata_promql_query_t **, netdata_promql_report_t **);
 uint32_t netdata_promql_query_release(netdata_promql_query_t *);
 uint32_t netdata_promql_query_source(const netdata_promql_query_t *, netdata_promql_bytes_t *);
@@ -709,7 +639,7 @@ uint32_t netdata_promql_callback_histogram_buckets(const netdata_promql_float_hi
  * exclusively borrowed and mutated during this synchronous call: the comparator MUST NOT access it, directly
  * or through aliases. Compare immutable metadata identified by the supplied index values; return negative,
  * zero or positive ordering on OK. Report/index storage must not overlap. Count zero accepts a NULL array.
- * Uses the enclosing callback's control/account; observes array exposure and sort work, without copying indices.
+ * Uses the enclosing callback's control and observes sort work, without copying indices.
  * Failure may leave a partial permutation. This helper owns its child report and no surrounding output transaction;
  * the caller handles abort, and keeps child error bytes live until copied or the enclosing callback returns.
  */
@@ -729,26 +659,19 @@ uint32_t netdata_promql_selector_matches(const netdata_promql_selector_t *, netd
  * union/deduplication, final ordering and endpoint limits. Each series is validated and released after its callback.
  * Output begins as VECTOR and emits label-only SERIES chunks with increasing IDs and zero points. Returning END
  * from such a row requests successful early stop; this is distinct from cancellation and ordinary execute output.
- * All other output/error/cleanup and query allocation-handle contracts apply. Commit follows provider cleanup.
+ * All other output/error/cleanup contracts apply. Commit follows provider cleanup.
  * Selector handles remain live through this synchronous call. API empty-matcher guards remain caller validation.
  */
 uint32_t netdata_promql_discover(const netdata_promql_engine_t *, const netdata_promql_provider_t *, netdata_promql_bounds_t,
     const netdata_promql_selector_t *const *, uint64_t selector_count, const netdata_promql_control_t *,
     const netdata_promql_output_t *, netdata_promql_report_t **);
 uint32_t netdata_promql_report_release(netdata_promql_report_t *);
-/* Invoke an infallible caller callback with this report's actual borrowed account. This supports accounted
- * caller preparation/error-body construction outside execute callbacks. Keep the report live throughout the call;
- * borrow the account only in the callback. Retained foreign allocations use independently owned handles.
- * The helper has no cancellation/commit semantics; the caller owns its construction status and publication.
- */
-uint32_t netdata_promql_report_accounted(const netdata_promql_report_t *, netdata_promql_close_t, void *context, void *handle);
 uint32_t netdata_promql_report_status(const netdata_promql_report_t *, uint32_t *);
 uint32_t netdata_promql_report_error_count(const netdata_promql_report_t *, uint64_t *);
 uint32_t netdata_promql_report_error(const netdata_promql_report_t *, uint64_t, netdata_promql_error_t *);
 uint32_t netdata_promql_report_annotation_count(const netdata_promql_report_t *, uint64_t *);
 uint32_t netdata_promql_report_annotation(const netdata_promql_report_t *, uint64_t, netdata_promql_annotation_t *);
 uint32_t netdata_promql_report_observations(const netdata_promql_report_t *, netdata_promql_query_observations_t *);
-uint32_t netdata_promql_report_live_observations(const netdata_promql_report_t *, netdata_promql_query_observations_t *);
 uint32_t netdata_promql_result_release(netdata_promql_result_t *);
 uint32_t netdata_promql_result_info(const netdata_promql_result_t *, netdata_promql_result_info_t *);
 uint32_t netdata_promql_result_scalar(const netdata_promql_result_t *, netdata_promql_scalar_t *);
@@ -758,15 +681,12 @@ uint32_t netdata_promql_result_label(const netdata_promql_result_t *, uint64_t, 
 uint32_t netdata_promql_result_point(const netdata_promql_result_t *, uint64_t, uint64_t, netdata_promql_point_info_t *);
 uint32_t netdata_promql_result_histogram(const netdata_promql_result_t *, uint64_t, uint64_t, netdata_promql_float_histogram_t *);
 uint32_t netdata_promql_result_annotation(const netdata_promql_result_t *, uint64_t, netdata_promql_annotation_t *);
-uint32_t netdata_promql_result_live_observations(const netdata_promql_result_t *, netdata_promql_query_observations_t *);
 
 /* Output handles are initialized to NULL after their slots validate. Shape errors may have no report.
- * Completion observations are fixed; live observations follow independently retained ownership.
+ * Completion observations are fixed.
  * Result/report/query views expire only at their respective paired release. C must not free Rust memory.
  * Engine elapsed sums completed execution-attempt durations (including overlaps), not CPU/uptime/compile time.
- * Compilation elapsed belongs to the compilation account. Cooperative deadlines do not preempt callbacks.
- * Borrowed/provider-held/shared-cache categories are observations, not a deduplicated process RSS total.
- * Regex backend/table memory is explicitly estimated; no total including it is an exact allocation bound.
+ * Compilation elapsed belongs to the compiled query. Cooperative deadlines do not preempt callbacks.
  */
 #ifdef __cplusplus
 }

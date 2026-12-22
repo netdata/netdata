@@ -22,14 +22,11 @@ fn histogram_count_over_rate_preserves_bucket_resets_before_projection() {
                 schema: CUSTOM_BUCKETS_SCHEMA,
                 count: buckets.iter().sum(),
                 sum,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 1,
-                        length: 2,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(buckets.to_vec().into()),
+                positive_spans: Some(vec![Span {
+                    offset: 1,
+                    length: 2,
+                }]),
+                positive_buckets: Some(buckets.to_vec()),
                 custom_values: Some(vec![0., 2., 6.].into()),
                 ..Default::default()
             }),
@@ -91,14 +88,11 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
                 schema: CUSTOM_BUCKETS_SCHEMA,
                 count: 4.0,
                 sum: 12.0,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 1,
-                        length: 1,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![4.0].into()),
+                positive_spans: Some(vec![Span {
+                    offset: 1,
+                    length: 1,
+                }]),
+                positive_buckets: Some(vec![4.0]),
                 custom_values: Some(vec![0.0, 4.0].into()),
                 ..Default::default()
             }),
@@ -130,7 +124,7 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = histogram;
-        let (answer, work) = collect(&query, &provider, range(2000, 4000, 1000));
+        let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000));
         assert_eq!(
             floats(&answer.series[0]),
             [2000, 3000, 4000].map(|t| (t, expected.to_bits()))
@@ -144,7 +138,6 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
                 .load(Ordering::Relaxed),
             1
         );
-        work.assert_memory_released();
     }
 
     let expression = b"histogram_fraction(0, 2, last_over_time(counter_total[3s]))";
@@ -170,8 +163,6 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
         let note = answer.annotations.get(0).expect("missing bucket label");
         assert_eq!(note.kind, AnnotationKind::BadBucketLabel);
         reference::check(&query, None, &answer, &work);
-        drop((answer, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 
     let query = engine
@@ -193,8 +184,6 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
         [AnnotationKind::InvalidQuantile]
     );
     assert_eq!(work.statistics.samples.total_queryable_samples, 0);
-    drop((answer, query));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -214,8 +203,6 @@ fn dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings() {
     assert_eq!(actual.annotations.len(), 3);
     reference::check(&query, None, &actual, &observed);
     assert_eq!(observed.statistics.samples.total_queryable_samples, 0);
-    drop((actual, query, observed));
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -272,7 +259,6 @@ fn raw_histogram_count_and_sum_use_composable_map_nodes() {
                     .all(|label| &*label.name != b"__name__")
             );
             assert_eq!(observations.statistics.samples.total_queryable_samples, 66);
-            observations.assert_memory_released();
             provider.assert_closed();
         }
     }
@@ -292,10 +278,8 @@ fn raw_histogram_count_and_sum_use_composable_map_nodes() {
         let (answer, observations) = collect(&query, &provider, request);
         assert!(answer.series.is_empty(), "{expression}");
         assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
-        observations.assert_memory_released();
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -351,7 +335,6 @@ fn histogram_graph_root_projects_native_labels_and_joins_disjoint_ticks() {
         assert_eq!((sink.commits, sink.aborts), (0, 1));
         provider.assert_closed();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -409,8 +392,6 @@ fn histogram_graph_root_plural_collision_yields_to_a_later_required_read() {
         assert_eq!((sink.commits, sink.aborts), (0, 1));
         provider.assert_closed();
     }
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -463,7 +444,6 @@ fn histogram_graph_classic_monotonicity_counts_shared_callbacks() {
                 .ends_with(position)
         );
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -542,7 +522,7 @@ fn general_map_classic_and_plural_histogram_calls() {
             } else {
                 range(1000, 3000, 1000)
             };
-            let (answer, observations) = collect(&query, &provider, request);
+            let (answer, _) = collect(&query, &provider, request);
             assert_eq!(answer.series.len(), 1, "{expression}");
             let times = if fixed {
                 [2000, 3000, 4000]
@@ -555,7 +535,6 @@ fn general_map_classic_and_plural_histogram_calls() {
                 "{expression}"
             );
             assert!(answer.annotations.is_empty(), "{expression}");
-            observations.assert_memory_released();
             provider.assert_closed();
         }
     }
@@ -574,8 +553,7 @@ fn general_map_classic_and_plural_histogram_calls() {
         )
         .unwrap();
     let provider = classic_histogram();
-    let (answer, observations) =
-        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(answer.series.len(), 2);
     for (quantile, expected) in [("0.25", 1.0_f64), ("0.75", 2.0_f64)] {
         let series = answer
@@ -598,7 +576,6 @@ fn general_map_classic_and_plural_histogram_calls() {
     }
     drop(answer);
     drop(query);
-    observations.assert_memory_released();
     provider.assert_closed();
 
     let query = engine
@@ -617,15 +594,11 @@ fn general_map_classic_and_plural_histogram_calls() {
             .expect("le label")
             .1 = b"invalid".to_vec();
     }
-    let (answer, _, output) =
-        collect_with_account(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert!(answer.series.is_empty());
     assert!(!answer.annotations.is_empty());
     drop(answer);
-    output.snapshot().assert_memory_released();
     provider.assert_closed();
-    drop(query);
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -763,9 +736,6 @@ fn delayed_cleanup_failure_keeps_the_annotations_of_the_whole_evaluation() {
                 "{expression}/{page}"
             );
             members.assert_closed();
-            drop(report);
-            drop(sink);
-            output.snapshot().assert_memory_released();
         }
     }
 }
@@ -802,8 +772,7 @@ fn histogram_maps_over_grouped_windows_use_the_compiled_bucket_projection() {
         let query = engine
             .compile(expr.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
-        let (answer, _, account) =
-            collect_with_account(&query, &provider, range(3_000, 4_000, 1_000));
+        let (answer, _) = collect(&query, &provider, range(3_000, 4_000, 1_000));
         let [row] = &*answer.series else {
             panic!("expected one grouped native result for {expr}")
         };
@@ -813,10 +782,7 @@ fn histogram_maps_over_grouped_windows_use_the_compiled_bucket_projection() {
             [(3000, values[0].to_bits()), (4000, values[1].to_bits())]
         );
         assert!(answer.annotations.is_empty());
-        drop((answer, query));
-        account.snapshot().assert_memory_released();
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -879,7 +845,6 @@ fn histogram_window_rate_groups_classic_buckets_at_every_clock() {
             assert_eq!(&row.labels.0[0].name[..], b"job");
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -897,14 +862,11 @@ fn histogram_group_statistics_decode_each_series_before_aggregation() {
             value: SampleValue::FloatHistogram(FloatHistogram {
                 count,
                 sum: 1.0,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 0,
-                        length: 3,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![1.0; 3].into()),
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: 3,
+                }]),
+                positive_buckets: Some(vec![1.0; 3]),
                 ..Default::default()
             }),
         }
@@ -948,7 +910,6 @@ fn histogram_group_statistics_decode_each_series_before_aggregation() {
             );
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -1055,8 +1016,6 @@ fn statistics_windows_forget_the_previous_histogram_where_go_seeks() {
                 assert_eq!(kinds, notes, "{name} {expr} page {page_size}");
             }
         }
-        drop(query);
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -1073,14 +1032,11 @@ fn histogram_binary_operands_keep_their_own_decoding_mode() {
             count: 10.0,
             sum: 50.0,
             reset_hint: GAUGE,
-            positive_spans: Some(
-                vec![Span {
-                    offset: 0,
-                    length: 4,
-                }]
-                .into(),
-            ),
-            positive_buckets: Some(vec![1.0, 2.0, 3.0, 4.0].into()),
+            positive_spans: Some(vec![Span {
+                offset: 0,
+                length: 4,
+            }]),
+            positive_buckets: Some(vec![1.0, 2.0, 3.0, 4.0]),
             ..Default::default()
         }),
     };
@@ -1111,5 +1067,4 @@ fn histogram_binary_operands_keep_their_own_decoding_mode() {
             "{expr}"
         );
     }
-    engine.accounting.snapshot().assert_memory_released();
 }

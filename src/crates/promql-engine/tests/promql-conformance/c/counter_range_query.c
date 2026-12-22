@@ -28,9 +28,7 @@ int main(int argc, char **argv) {
                                   "max_over_time(rate(m_total[2s])[20s:10s])"};
     netdata_promql_engine_t *engine = NULL;
     assert(netdata_promql_engine_create(NULL, &engine) == NETDATA_PROMQL_OK);
-    netdata_promql_engine_observations_t idle = engine_observations(engine);
     netdata_promql_query_t *query = compile(engine, expressions[operation]);
-    netdata_promql_engine_observations_t compiled = engine_observations(engine);
     for (unsigned repeat = 0; repeat < repeats; repeat++) {
         fixture f;
         init_fixture(&f, count, page);
@@ -78,21 +76,16 @@ int main(int argc, char **argv) {
         statistics_valid(&observed.statistics);
         assert(observed.samples_fetched == f.samples_returned);
         printf("{\"count\":%u,\"page\":%u,\"step\":%u,\"op\":%u,\"repeat\":%u,\"deadline\":%u,\"ns\":%" PRIu64
-               ",\"work\":%" PRIu64 ",\"fetched\":%" PRIu64 ",\"calls\":%" PRIu64 ",\"read\":%" PRIu64 ",\"memory\":[",
+               ",\"work\":%" PRIu64 ",\"fetched\":%" PRIu64 ",\"calls\":%" PRIu64 ",\"read\":%" PRIu64 "}\n",
                count, page, step, operation, repeat, deadline, elapsed, observed.work,
                observed.samples_fetched, observed.provider_calls, observed.statistics.samples.samples_read);
-        for (unsigned i = 0; i < NETDATA_PROMQL_MEMORY_KINDS; i++) {
-            netdata_promql_memory_observation_t m = observed.memory[i];
-            printf("%s[%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]", i ? "," : "", m.current, m.peak, m.acquired, m.released);
-        }
-        puts("]}");
         assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
         assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
         assert(netdata_promql_control_release(f.control) == NETDATA_PROMQL_OK);
-        balanced(engine, &compiled);
+        idle(engine);
     }
     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
-    balanced(engine, &idle);
+    idle(engine);
     assert(netdata_promql_engine_release(engine) == NETDATA_PROMQL_OK);
     return 0;
 }

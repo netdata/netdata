@@ -134,7 +134,7 @@ fn answer(report: &ExecutionReport<CollectedResult>, sorted: bool) -> Vec<String
     let mut notes: Vec<_> = report
         .annotations
         .iter()
-        .map(|note| text(&note.message))
+        .map(|note| text(note.message))
         .collect();
     notes.sort_unstable();
     lines.extend(notes);
@@ -175,7 +175,6 @@ fn check(cases: &[Case]) {
             }
             provider.assert_closed();
             drop((report, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }

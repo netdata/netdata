@@ -27,14 +27,11 @@ fn fractional_rate_offset_does_not_cross_the_source_alert_threshold() {
         point.value = SampleValue::FloatHistogram(FloatHistogram {
             count: value,
             sum: 2.0 * value,
-            positive_spans: Some(
-                vec![Span {
-                    offset: 0,
-                    length: 1,
-                }]
-                .into(),
-            ),
-            positive_buckets: Some(vec![value].into()),
+            positive_spans: Some(vec![Span {
+                offset: 0,
+                length: 1,
+            }]),
+            positive_buckets: Some(vec![value]),
             ..FloatHistogram::default()
         });
         point
@@ -82,9 +79,6 @@ fn fractional_rate_offset_does_not_cross_the_source_alert_threshold() {
                 .collect(&provider, QueryRequest::Instant { time_ms: 3500 }, &control)
                 .unwrap();
             assert!(output.series.is_empty());
-            drop(output);
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -151,9 +145,6 @@ fn fixed_fractional_offsets_preserve_scan_and_original_storage_bounds() {
                 .collect::<Vec<_>>(),
             [6000, 6001, 6500, 8500]
         );
-        drop(output);
-        drop(query);
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -191,7 +182,6 @@ fn evaluation_clock_conversion_preserves_the_original_preprocessing_context() {
             assert_eq!(output.header.start_ms, evaluated_time_ms);
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -244,7 +234,6 @@ fn wrapped_duration_dispatch_keeps_raw_and_evaluator_clocks_separate() {
             drop(output);
             drop(query);
             provider.assert_closed();
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -296,7 +285,6 @@ fn root_activation_keeps_empty_bounds_and_division_before_child_errors() {
         drop(output);
         drop(query);
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
     }
     assert_eq!(provider.counts.series_opened.load(Ordering::Relaxed), 0);
 }
@@ -342,7 +330,6 @@ fn range_parameter_exhaustion_uses_completed_scalar_length() {
         drop(failure);
         drop(query);
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -366,7 +353,6 @@ fn default_subquery_interval_requires_positive_milliseconds() {
             ));
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -408,8 +394,6 @@ fn direct_timestamp_keeps_the_generic_singleton_shortcut() {
                 (-0.002_f64).to_bits()
             );
             provider.assert_closed();
-            drop((output, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -454,7 +438,7 @@ fn fixed_direct_clocks_freeze_wrapped_lookups_at_the_scope_start() {
                         let query = engine
                             .compile(source.as_bytes(), settings, &control)
                             .unwrap();
-                        let (result, observations) = query
+                        let (result, _) = query
                             .collect(
                                 &provider,
                                 QueryRequest::Range {
@@ -469,20 +453,12 @@ fn fixed_direct_clocks_freeze_wrapped_lookups_at_the_scope_start() {
                         assert!(result.series.is_empty(), "{source}");
                         assert!(result.string.is_none());
                         assert!(result.annotations.is_empty());
-                        for kind in [
-                            MemoryKind::Workspace,
-                            MemoryKind::ProviderHeld,
-                            MemoryKind::BorrowedView,
-                        ] {
-                            assert_eq!(observations.memory[kind as usize].current, 0);
-                        }
                         provider.assert_closed();
                     }
                 }
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -530,7 +506,7 @@ fn a_fixed_clock_whose_lookup_wraps_selects_nothing() {
                             let query = engine
                                 .compile(source.as_bytes(), settings, &control)
                                 .unwrap();
-                            let (result, observations) = query
+                            let (result, _) = query
                                 .collect(
                                     &provider,
                                     QueryRequest::Range {
@@ -544,13 +520,6 @@ fn a_fixed_clock_whose_lookup_wraps_selects_nothing() {
                             assert!(result.series.is_empty(), "{source}");
                             assert!(result.string.is_none());
                             assert!(result.annotations.is_empty());
-                            for kind in [
-                                MemoryKind::Workspace,
-                                MemoryKind::ProviderHeld,
-                                MemoryKind::BorrowedView,
-                            ] {
-                                assert_eq!(observations.memory[kind as usize].current, 0);
-                            }
                             provider.assert_closed();
                         }
                     }
@@ -558,7 +527,6 @@ fn a_fixed_clock_whose_lookup_wraps_selects_nothing() {
             }
         }
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -598,7 +566,6 @@ fn a_fixed_time_at_the_first_millisecond_has_an_empty_range() {
             String::from_utf8_lossy(expression)
         );
     }
-    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -640,7 +607,7 @@ fn fixed_timestamp_offsets_preserve_lookup_and_original_storage_scopes() {
                 let query = engine
                     .compile(source.as_bytes(), options, &control)
                     .unwrap();
-                let (result, observations) = query
+                let (result, _) = query
                     .collect(
                         &provider,
                         QueryRequest::Range {
@@ -663,14 +630,9 @@ fn fixed_timestamp_offsets_preserve_lookup_and_original_storage_scopes() {
                     assert_eq!(points[0].time_ms, 4000, "{source}");
                     assert_eq!(float_bits(&points[0]), value.to_bits(), "{source}");
                 }
-                assert_eq!(
-                    observations.memory[MemoryKind::Workspace as usize].current,
-                    0
-                );
             }
         }
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -807,7 +769,7 @@ fn zero_lookback_uses_the_source_default_and_fractional_rate_keeps_threshold_bit
 }
 
 #[test]
-fn duration_preparation_errors_precede_storage_and_retain_accounted_messages() {
+fn duration_preparation_errors_precede_storage_and_keep_their_messages() {
     let engine = Engine::default();
     let provider = FixtureProvider::new(10, 1, 1);
     let control = Control::default();
@@ -836,14 +798,6 @@ fn duration_preparation_errors_precede_storage_and_retain_accounted_messages() {
         assert!(!sink.committed);
         assert_eq!(provider.counts.scopes_opened.load(Ordering::Relaxed), 0);
         assert_eq!(engine.accounting.snapshot().active_executions, 0);
-        assert_eq!(
-            engine.accounting.snapshot().memory[MemoryKind::Workspace as usize].current,
-            0
-        );
-        drop(query);
-        assert!(engine.accounting.snapshot().memory[MemoryKind::Result as usize].current > 0);
-        drop(error);
-        engine.accounting.snapshot().assert_memory_released();
     }
     provider.assert_closed();
 }

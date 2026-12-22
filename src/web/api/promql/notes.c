@@ -12,7 +12,7 @@ static PROMQL_BODY *note_begin(PROMQL_NOTES *notes, unsigned severity,
     uint64_t count = notes->counts[severity]++;
     if(count >= 10) return NULL;
     if(!notes->bodies[severity])
-        notes->bodies[severity] = promql_body_create(frame->account, NETDATA_PROMQL_MEMORY_RESULT, error);
+        notes->bodies[severity] = promql_body_create(error);
     PROMQL_BODY *body = notes->bodies[severity];
     if(!body || (count && !promql_json_text(body, ",", frame, error))) return NULL;
     return body;

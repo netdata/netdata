@@ -11,11 +11,11 @@ struct Sink {
 }
 
 impl OutputSink for Sink {
-    fn begin(&mut self, _: OutputHeader) -> Result<(), AccountedVec<u8>> {
+    fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
         Ok(())
     }
 
-    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
+    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
         if let OutputChunk::Series { labels, points, .. } = chunk {
             assert!(labels.iter().all(|label| label.name != b"__name__"));
             for point in points {
@@ -28,7 +28,7 @@ impl OutputSink for Sink {
         Ok(())
     }
 
-    fn commit(&mut self, _: &QueryObservations) -> Result<(), AccountedVec<u8>> {
+    fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
         self.committed = true;
         Ok(())
     }
@@ -36,38 +36,6 @@ impl OutputSink for Sink {
     fn abort(&mut self) {
         self.aborted = true;
     }
-}
-
-#[test]
-fn label_preflight_releases_unchanged_label_bytes_before_sampling() {
-    let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            br#"label_replace(label_join(counter_total, "row", "/", "job", "instance"), "copy", "$1", "row", "(.*)")"#,
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
-    let members = 64;
-    let widths = [1, 8192];
-    let peaks = widths.map(|width| {
-        let mut provider = FixtureProvider::new(0, 1, members);
-        for row in &mut provider.series {
-            row.labels.push((b"padding".to_vec(), vec![b'x'; width]));
-        }
-        let report =
-            query.collect_reported(&provider, QueryRequest::Instant { time_ms: 1000 }, &control);
-        assert!(report.result.unwrap().series.is_empty());
-        provider.assert_closed();
-        report.observations.memory[MemoryKind::Workspace as usize].peak
-    });
-    // Keeping every member's unchanged field would add at least this entire payload.
-    let roster_growth = members * (widths[1] - widths[0]);
-    assert!(
-        peaks[1].saturating_sub(peaks[0]) < roster_growth as u64 / 2,
-        "{peaks:?}"
-    );
 }
 
 #[test]
@@ -124,8 +92,6 @@ fn label_calls_preserve_selector_values_and_rewrite_each_fixed_or_moving_member(
             2
         );
         provider.assert_closed();
-        drop((answer, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -217,7 +183,6 @@ fn a_fixed_value_map_reads_each_member_once_and_uses_the_request_output_clock() 
         2
     );
     provider.assert_closed();
-    report.observations.assert_memory_released();
 }
 
 #[test]
@@ -278,7 +243,6 @@ fn a_fixed_direct_clock_uses_the_raw_lookup_and_counts_one_read() {
             1
         );
         provider.assert_closed();
-        report.observations.assert_memory_released();
     }
 }
 
@@ -345,7 +309,6 @@ fn request_clock_maps_evaluate_after_the_fixed_child() {
             1
         );
         provider.assert_closed();
-        report.observations.assert_memory_released();
     }
 }
 
@@ -383,7 +346,6 @@ fn fixed_clock_faults_follow_the_lookup_and_the_original_storage_bounds() {
         if succeeds {
             report.result.unwrap();
             assert_eq!(sink.points, [(15_000, 3.0_f64.to_bits())]);
-            report.observations.assert_memory_released();
         } else {
             assert!(matches!(
                 report.result,
@@ -392,7 +354,6 @@ fn fixed_clock_faults_follow_the_lookup_and_the_original_storage_bounds() {
                 )))
             ));
             assert!(sink.aborted && sink.points.is_empty());
-            report.assert_retained_callback_error_memory();
         }
         provider.assert_closed();
     }
@@ -451,7 +412,6 @@ fn a_fixed_request_boundary_uses_the_requested_time_even_between_output_ticks() 
             1
         );
         provider.assert_closed();
-        report.observations.assert_memory_released();
     }
 }
 
@@ -465,14 +425,11 @@ fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks(
                 schema: 0,
                 count: 6.0,
                 sum: 9.0,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 0,
-                        length: 3,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![1.0, 2.0, 3.0].into()),
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: 3,
+                }]),
+                positive_buckets: Some(vec![1.0, 2.0, 3.0]),
                 ..Default::default()
             }),
             ..counter(i)
@@ -483,10 +440,10 @@ fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks(
         points: i64,
     }
     impl OutputSink for HistogramSink {
-        fn begin(&mut self, _: OutputHeader) -> Result<(), AccountedVec<u8>> {
+        fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
             Ok(())
         }
-        fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
+        fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
             if let OutputChunk::Series { labels, points, .. } = chunk {
                 assert!(labels.iter().any(|label| label.name == b"__name__"));
                 for point in points {
@@ -500,7 +457,7 @@ fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks(
             }
             Ok(())
         }
-        fn commit(&mut self, _: &QueryObservations) -> Result<(), AccountedVec<u8>> {
+        fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
             Ok(())
         }
         fn abort(&mut self) {
@@ -535,11 +492,7 @@ fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks(
         assert_eq!(samples.total_queryable_samples, 13 * ticks as u64);
         assert_eq!(report.observations.samples_fetched, 1);
         provider.assert_closed();
-        report.observations.assert_memory_released();
-        (
-            samples.peak_samples,
-            report.observations.memory[MemoryKind::Workspace as usize].peak,
-        )
+        samples.peak_samples
     });
     assert_eq!(peaks[0], peaks[1]);
 
@@ -573,7 +526,6 @@ fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks(
         (26, 26, 13)
     );
     provider.assert_closed();
-    report.observations.assert_memory_released();
 }
 
 #[test]
@@ -625,7 +577,6 @@ fn nested_maps_keep_distinct_rows_with_the_same_intermediate_hash() {
         report.result.unwrap();
         assert_eq!(sink.points, [(1000, 2.0_f64.to_bits()); 2]);
         provider.assert_closed();
-        report.observations.assert_memory_released();
     }
 }
 
@@ -741,7 +692,6 @@ fn a_late_provider_failure_precedes_a_productive_map_collision() {
         ));
         assert!(sink.aborted && sink.points.is_empty());
         provider.assert_closed();
-        report.assert_retained_callback_error_memory();
     }
 }
 
@@ -786,7 +736,6 @@ fn a_late_selector_error_aborts_emitted_clock_values_after_releasing_the_cursor(
             1
         );
         provider.assert_closed();
-        report.assert_retained_callback_error_memory();
     }
 }
 
@@ -826,7 +775,6 @@ fn direct_clocks_reach_earlier_member_faults_before_reading_later_ticks() {
         assert_eq!(row.source.counters.next_calls.load(Ordering::Relaxed), 1);
     }
     provider.assert_closed();
-    report.assert_retained_callback_error_memory();
 }
 
 #[test]
@@ -881,7 +829,6 @@ fn direct_clocks_reuse_sparse_predecessors_and_stop_after_the_final_hit() {
     // Page reborrow retains the lookahead for its own tick instead of fetching it twice.
     assert_eq!(report.observations.samples_fetched, 4);
     provider.assert_closed();
-    report.observations.assert_memory_released();
 }
 
 #[test]
@@ -972,14 +919,11 @@ fn histogram_map_errors_follow_the_completed_input_and_the_evaluation_clock() {
                 schema: CUSTOM_BUCKETS_SCHEMA,
                 count: 1.0,
                 sum: 1.0,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: if i == BAD_AT { INDEX } else { 0 },
-                        length: 1,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![1.0].into()),
+                positive_spans: Some(vec![Span {
+                    offset: if i == BAD_AT { INDEX } else { 0 },
+                    length: 1,
+                }]),
+                positive_buckets: Some(vec![1.0]),
                 custom_values: Some(vec![1.0].into()),
                 ..Default::default()
             }),

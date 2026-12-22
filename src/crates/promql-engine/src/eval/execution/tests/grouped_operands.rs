@@ -104,8 +104,6 @@ fn composed_float_map_join_avoids_repeated_all_row_reads() {
                     report.observations.work,
                 ));
                 input.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -210,13 +208,10 @@ fn grouped_float_joins_keep_results_without_repeated_all_row_reads() {
                         .load(Ordering::Relaxed)
                         == 1)
                 );
-                assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
                 if count != 2 {
                     growth.push((observed.samples_fetched, observed.work));
                 }
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -328,17 +323,11 @@ fn local_grouped_operands_check_complete_results_before_bounded_work() {
                         .load(Ordering::Relaxed)
                         == 1)
                 );
-                assert_eq!(
-                    report.observations.memory[MemoryKind::Workspace as usize].current,
-                    0
-                );
                 growth.push((
                     report.observations.samples_fetched,
                     report.observations.work,
                 ));
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -438,17 +427,11 @@ fn selection_grouped_inputs_check_complete_results_before_bounded_work() {
                             assert!(provider.series[..groups * 2].iter().all(|row| {
                                 row.source.counters.peak.load(Ordering::Relaxed) == 1
                             }));
-                            assert_eq!(
-                                report.observations.memory[MemoryKind::Workspace as usize].current,
-                                0
-                            );
                             growth.push((
                                 report.observations.samples_fetched,
                                 report.observations.work,
                             ));
                             provider.assert_closed();
-                            drop((report, query));
-                            engine.accounting.snapshot().assert_memory_released();
                         }
                     }
                 }
@@ -537,17 +520,11 @@ fn quantile_grouped_inputs_check_complete_results_before_bounded_work() {
                                 row.source.counters.peak.load(Ordering::Relaxed) <= 1
                             })
                         );
-                        assert_eq!(
-                            report.observations.memory[MemoryKind::Workspace as usize].current,
-                            0
-                        );
                         growth.push((
                             report.observations.samples_fetched,
                             report.observations.work,
                         ));
                         provider.assert_closed();
-                        drop((report, query));
-                        engine.accounting.snapshot().assert_memory_released();
                     }
                 }
             }
@@ -598,13 +575,11 @@ fn grouped_input_failure_checks(expression: &str) {
                 } else {
                     assert!(matches!(&report.result, Err(ExecutionError::Sink(bytes))
                         if &**bytes == b"sink failure"));
-                    report.assert_retained_callback_error_memory();
                 }
                 assert!(sink.begun && sink.aborted && !sink.committed);
                 provider.assert_closed();
             }
             drop(query);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -779,7 +754,6 @@ fn check_completed_single_group_ratio_results(scalar: bool, literal_left: Option
                             }
                             provider.assert_closed();
                             drop((report, query));
-                            engine.accounting.snapshot().assert_memory_released();
                             complete += 1;
                         }
                     }
@@ -865,7 +839,6 @@ fn derived_float_kind_preserves_post_preparation_read_failures() {
             let first = acquisitions(&first_input);
             assert_eq!(first, last);
             first_input.assert_closed();
-            report.assert_retained_callback_error_memory();
             drop(report);
 
             for acquisition in 1..=last {
@@ -882,11 +855,8 @@ fn derived_float_kind_preserves_post_preparation_read_failures() {
                 assert_eq!(sink.chunks, 0);
                 assert_eq!(report.observations.output_samples, sink.chunks as u64);
                 assert!(report.annotations.is_empty());
-                report.assert_retained_callback_error_memory();
                 input.assert_closed();
             }
-            drop(compiled);
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -975,7 +945,6 @@ fn check_completed_single_group_read_phases(scalar: bool, literal_left: Option<b
             }
             drop((answer, compiled));
             provider.assert_closed();
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -1100,8 +1069,6 @@ fn empty_group_owners_keep_productive_singleton_joins_and_later_rows() {
                             report.observations.samples_fetched,
                         ));
                         provider.assert_closed();
-                        drop((report, query));
-                        engine.accounting.snapshot().assert_memory_released();
                     }
                     // Excluded name and clock scopes retain the ordinary reduction path.
                     assert!(growth[3].0 <= growth[1].0 * 32 && growth[3].1 <= growth[1].1 * 32);
@@ -1161,8 +1128,6 @@ fn empty_group_owners_keep_opposite_input_and_parameter_failures() {
                     1
                 );
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -1218,8 +1183,6 @@ fn quantile_grouped_inputs_keep_parameter_errors_and_invalid_q_body_reads() {
                     );
                 }
                 provider.assert_closed();
-                drop((report, query));
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -1285,8 +1248,6 @@ fn selection_grouped_inputs_keep_parameter_and_late_body_error_priority() {
                         );
                     }
                     provider.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -1371,8 +1332,6 @@ fn selection_grouped_inputs_keep_nested_parameter_clock_and_error_order() {
                             assert_eq!(report.observations.output_samples, points as u64);
                         }
                         provider.assert_closed();
-                        drop((report, query));
-                        engine.accounting.snapshot().assert_memory_released();
                     }
                 }
             }

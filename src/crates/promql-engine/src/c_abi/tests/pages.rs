@@ -1,20 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 
-unsafe fn observe_invalidation(
-    context: *mut c_void,
-    account: *const types::AccountingContext,
-    kind: u8,
-) {
-    let account = unsafe { checked::accounting(account) }.unwrap();
+unsafe fn record(context: *mut c_void, kind: u8) {
     unsafe { fixture(context) }
-        .borrowed_before_mutation
+        .cursor_calls
         .borrow_mut()
-        .push((
-            kind,
-            account.snapshot().memory[MemoryKind::BorrowedView as usize].current,
-        ));
+        .push(kind);
 }
+
 unsafe extern "C" fn observed_point_next(
     context: *mut c_void,
     handle: *mut c_void,
@@ -23,8 +16,7 @@ unsafe extern "C" fn observed_point_next(
     out: *mut types::Point,
     error: *mut types::Bytes,
 ) -> u32 {
-    let account = unsafe { checked::callback(control) }.unwrap().account;
-    unsafe { observe_invalidation(context, checked::accounting_context(account), 1) };
+    unsafe { record(context, 1) };
     unsafe { cursor_next(context, handle, until_ms, control, out, error) }
 }
 
@@ -36,8 +28,7 @@ unsafe extern "C" fn observed_point_window_next(
     out: *mut types::Point,
     error: *mut types::Bytes,
 ) -> u32 {
-    let account = unsafe { checked::callback(control) }.unwrap().account;
-    unsafe { observe_invalidation(context, checked::accounting_context(account), 2) };
+    unsafe { record(context, 2) };
     unsafe { cursor_window_next(context, handle, until_ms, control, out, error) }
 }
 
@@ -48,18 +39,13 @@ unsafe extern "C" fn observed_point_window(
     control: *const types::CallbackControl,
     error: *mut types::Bytes,
 ) -> u32 {
-    let account = unsafe { checked::callback(control) }.unwrap().account;
-    unsafe { observe_invalidation(context, checked::accounting_context(account), 2) };
+    unsafe { record(context, 2) };
     unsafe { cursor_window(context, handle, first_ms, control, error) }
 }
 
-unsafe extern "C" fn observed_page_close(
-    context: *mut c_void,
-    handle: *mut c_void,
-    account: *const types::AccountingContext,
-) {
-    unsafe { observe_invalidation(context, account, 3) };
-    unsafe { cursor_close(context, handle, account) };
+unsafe extern "C" fn observed_page_close(context: *mut c_void, handle: *mut c_void) {
+    unsafe { record(context, 3) };
+    unsafe { cursor_close(context, handle) };
 }
 
 unsafe extern "C" fn invalid_shape_point_next(
@@ -147,13 +133,12 @@ unsafe extern "C" fn observed_point_release(
     control: *const types::CallbackControl,
     error: *mut types::Bytes,
 ) -> u32 {
-    let account = unsafe { checked::callback(control) }.unwrap().account;
-    unsafe { observe_invalidation(context, checked::accounting_context(account), 4) };
+    unsafe { record(context, 4) };
     unsafe { cursor_release(context, handle, from_ms, control, error) }
 }
 
 #[test]
-fn foreign_point_views_end_before_mutation_failure_and_unwind_close() {
+fn cursor_calls_keep_their_order_and_close_once_after_a_failure_or_unwind() {
     use crate::storage::{
         CursorNext, Provider, QueryProvider, Series, SeriesSelection, VectorCursor,
     };
@@ -215,20 +200,17 @@ fn foreign_point_views_end_before_mutation_failure_and_unwind_close() {
                     matchers: &[],
                     bounds,
                     hints: crate::storage::SelectionHints::default(),
-                    accounting: Some(&account),
                 },
                 &control,
             )
             .unwrap();
         let series = selection.next(&control).unwrap().unwrap();
         drop(selection);
-        let borrowed = || account.snapshot().memory[MemoryKind::BorrowedView as usize].current;
         if mode == 2 {
             let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut cursor = series.vector_cursor(bounds, &control).unwrap();
                 let next = cursor.next(1000, &control).unwrap();
                 assert!(matches!(next, CursorNext::Point(point) if point.sample.time_ms == 0));
-                assert!(borrowed() > 0);
                 panic!("held point view unwind fixture");
             }));
             assert!(unwind.is_err());
@@ -237,7 +219,6 @@ fn foreign_point_views_end_before_mutation_failure_and_unwind_close() {
             let next = cursor.next(1000, &control).unwrap();
             assert!(matches!(next, CursorNext::Point(point) if point.sample.time_ms == 0));
             // The histogram view stays borrowed until the next cursor operation.
-            assert!(borrowed() > 0);
             if mode == 1 {
                 // Mutate through the foreign context token without invalidating its pointer provenance.
                 unsafe { ptr::addr_of_mut!((*table.context.cast::<Fixture>()).failure).write(6) };
@@ -246,31 +227,24 @@ fn foreign_point_views_end_before_mutation_failure_and_unwind_close() {
                 cursor.release(1, &control).unwrap();
                 let next = cursor.next(1000, &control).unwrap();
                 assert!(matches!(next, CursorNext::Point(point) if point.sample.time_ms == 1000));
-                assert!(borrowed() > 0);
                 cursor.window(1, &control).unwrap();
                 let next = cursor.window_next(1000, &control).unwrap();
                 assert!(matches!(next, CursorNext::Point(point) if point.sample.time_ms == 1000));
-                assert!(borrowed() > 0);
             }
         }
-        assert_eq!(borrowed(), 0);
         drop(series);
         drop(query);
-        let observed = fixture.borrowed_before_mutation.borrow();
         assert_eq!(
-            observed.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            *fixture.cursor_calls.borrow(),
             match mode {
                 0 => vec![1, 4, 1, 2, 2, 3],
                 1 => vec![1, 1, 3],
                 _ => vec![1, 3],
             }
         );
-        assert!(observed.iter().all(|(_, bytes)| *bytes == 0));
-        drop(observed);
         for (opened, closed) in fixture.opened.iter().zip(&fixture.closed) {
             assert_eq!(opened.get(), closed.get());
         }
-        account.snapshot().assert_memory_released();
     }
 }
 
@@ -309,9 +283,8 @@ fn label_fixture(count: usize) -> Fixture {
 }
 
 #[test]
-fn adapted_label_descriptors_keep_no_growth_slack() {
+fn adapted_labels_borrow_the_provider_bytes_and_count_one_step_each() {
     use crate::storage::{LabelRef, Provider, QueryProvider, Series, SeriesSelection};
-    let mut observed = Vec::new();
     let mut checks = 0;
     for count in [0, 1, 3, 4, 5, 8, 9, 16, 17] {
         let engine = crate::base::accounting::EngineAccounting::default();
@@ -331,7 +304,6 @@ fn adapted_label_descriptors_keep_no_growth_slack() {
                     matchers: &[],
                     bounds,
                     hints: crate::storage::SelectionHints::default(),
-                    accounting: Some(&account),
                 },
                 &control,
             )
@@ -339,8 +311,6 @@ fn adapted_label_descriptors_keep_no_growth_slack() {
         let before = account.snapshot();
         let series = selection.next(&control).unwrap().unwrap();
         let after = account.snapshot();
-        let retained = after.memory[MemoryKind::Workspace as usize].current
-            - before.memory[MemoryKind::Workspace as usize].current;
         drop(selection);
         assert_eq!(series.label_count(), count);
         for (index, label) in fixture.labels.iter().enumerate() {
@@ -361,24 +331,12 @@ fn adapted_label_descriptors_keep_no_growth_slack() {
             assert_eq!(opened.get(), usize::from(index != 3));
             assert_eq!(opened.get(), closed.get());
         }
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
-        observed.push((count, retained));
     }
     assert_eq!(checks, 63);
-    let expected: Vec<_> = observed
-        .iter()
-        .map(|&(count, _)| (count, (count * size_of::<LabelRef<'_>>()) as u64))
-        .collect();
-    assert_eq!(
-        observed, expected,
-        "known label count must not retain geometric slack"
-    );
 }
 
 #[test]
-fn adapted_label_descriptor_failures_preserve_growth_and_close_phases() {
+fn adapted_label_failures_count_their_work_and_close_every_phase() {
     use crate::storage::{Interrupted, Provider, QueryProvider, SeriesSelection, StorageError};
     let mut cases = Vec::new();
     for index in [0, 4, 8] {
@@ -427,7 +385,6 @@ fn adapted_label_descriptor_failures_preserve_growth_and_close_phases() {
                     matchers: &[],
                     bounds,
                     hints: crate::storage::SelectionHints::default(),
-                    accounting: Some(&account),
                 },
                 &control,
             )
@@ -458,27 +415,15 @@ fn adapted_label_descriptor_failures_preserve_growth_and_close_phases() {
             );
         }
         let after = account.snapshot();
-        // A failed conversion also closes the series through its accounted owner.
+        // A failed conversion also closes the series and counts one step for it.
         let work = bad.map_or_else(|| budget.unwrap_or(0), |(index, _)| index as u64 + 1) + 1;
         assert_eq!(after.work - before.work, work);
-        let memory = after.memory[MemoryKind::Workspace as usize];
-        assert_eq!(
-            memory.current,
-            before.memory[MemoryKind::Workspace as usize].current
-        );
-        assert_eq!(
-            memory.acquired - before.memory[MemoryKind::Workspace as usize].acquired,
-            memory.released - before.memory[MemoryKind::Workspace as usize].released
-        );
         drop(selection);
         drop(query);
         for (index, (opened, closed)) in fixture.opened.iter().zip(&fixture.closed).enumerate() {
             assert_eq!(opened.get(), usize::from(index != 3));
             assert_eq!(opened.get(), closed.get());
         }
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 }
 
@@ -508,7 +453,6 @@ fn source_histogram_formatter_errors_survive_foreign_and_plan_release() {
         ] {
             unsafe {
                 let engine = engine();
-                let accounting = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
                 let query = compiled(engine, expression);
                 let histogram = types::FloatHistogram {
                     schema,
@@ -571,7 +515,6 @@ fn source_histogram_formatter_errors_survive_foreign_and_plan_release() {
                 assert_eq!((error.kind, error.position_present), (6, 0));
                 assert_eq!(checked::bytes(error.message).unwrap(), expected);
                 assert_eq!(netdata_promql_report_release(report), types::OK);
-                accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -582,7 +525,6 @@ fn successful_opens_close_after_invalid_nested_metadata() {
     for bad_labels in [true] {
         unsafe {
             let engine = engine();
-            let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
             let query = compiled(engine, b"m");
             let mut fixture = Fixture::new();
             if bad_labels {
@@ -620,7 +562,6 @@ fn successful_opens_close_after_invalid_nested_metadata() {
             assert_eq!(netdata_promql_report_release(report), types::OK);
             assert_eq!(netdata_promql_query_release(query), types::OK);
             assert_eq!(netdata_promql_engine_release(engine), types::OK);
-            account.snapshot().assert_memory_released();
         }
     }
 }

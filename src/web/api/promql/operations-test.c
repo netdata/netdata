@@ -145,10 +145,6 @@ static int shutdown_case(netdata_promql_engine_t *engine) {
     promql_operation_end(&refused);
     promql_operation_end(&first); promql_operation_end(&second);
     errors += promql_operations_active();
-    netdata_promql_engine_observations_t observed = {0};
-    errors += netdata_promql_engine_observations(engine, &observed) != NETDATA_PROMQL_OK;
-    for(size_t i = 0; i < NETDATA_PROMQL_MEMORY_KINDS; i++)
-        if(i != NETDATA_PROMQL_MEMORY_ACCOUNTING) errors += observed.memory[i].current != 0;
     return operation_result("shutdown-admission", errors);
 }
 

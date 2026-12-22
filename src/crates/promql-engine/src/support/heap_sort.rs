@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Interruptible, accounted heap sort for metadata.
+//! Interruptible heap sort for metadata.
 use crate::{
     base::accounting::QueryAccounting,
     storage::{Control, Interrupted},

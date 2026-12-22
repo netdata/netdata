@@ -162,7 +162,6 @@ fn mapped_subqueries_match_go_reference_and_open_each_source_once() {
                 );
                 drop(query);
                 provider.assert_closed();
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -227,7 +226,6 @@ fn scalar_operand_subquery_windows_match_go_reference_with_special_values() {
                     check_reference(&query, &provider, request, &control, delayed, 0);
                     drop(query);
                     provider.assert_closed();
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -283,7 +281,6 @@ fn fixed_scalar_windows_preserve_name_projection_and_native_fallback() {
                 check_reference(&query, &provider, request, &control, delayed, mode);
                 drop(query);
                 provider.assert_closed();
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -332,7 +329,6 @@ fn grouped_subqueries_return_exact_averages_for_many_sources() {
         }
         drop((result, query));
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -368,7 +364,6 @@ fn drained_aggregate_source_failure_prevents_publication() {
         assert_eq!(report.observations.output_samples, 0);
         drop((report, query));
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
     }
 }
 
@@ -406,7 +401,6 @@ fn mapped_aggregate_source_failure_prevents_publication() {
             assert_eq!(report.observations.output_samples, 0);
             drop((report, query));
             provider.assert_closed();
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -467,7 +461,6 @@ fn computed_selector_points_preserve_mixed_values_source_clocks_and_logical_stat
                 check_reference(&query, &provider, request, &control, delayed, 0);
                 drop(query);
                 provider.assert_closed();
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -529,7 +522,6 @@ fn completed_windows_materialize_exact_nan_and_zero_bits_for_temporal_sort() {
             }
             drop((actual, query));
             provider.assert_closed();
-            engine.accounting.snapshot().assert_memory_released();
         }
     }
 }
@@ -570,7 +562,6 @@ fn computed_groups_match_go_reference_across_pages_and_name_modes() {
                 check_reference(&query, &provider, request, &control, delayed, 0);
                 drop(query);
                 provider.assert_closed();
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -619,7 +610,6 @@ fn dry_progress_preserves_sparse_stale_windows_and_annotations() {
                 check_reference(&query, &provider, request, &control, delayed, 0);
                 drop(query);
                 provider.assert_closed();
-                engine.accounting.snapshot().assert_memory_released();
             }
         }
     }
@@ -665,6 +655,5 @@ fn root_timestamp_group_returns_each_step_time_for_every_group() {
         }
         drop((actual, query));
         provider.assert_closed();
-        engine.accounting.snapshot().assert_memory_released();
     }
 }

@@ -56,22 +56,16 @@ mod tests {
                     count: 1.0,
                     sum: 1.0,
                     custom_values: Some(vec![1.0].into()),
-                    positive_spans: Some(
-                        vec![Span {
-                            offset: 0,
-                            length: 1,
-                        }]
-                        .into(),
-                    ),
-                    positive_buckets: Some(vec![1.0].into()),
-                    negative_spans: Some(
-                        vec![Span {
-                            offset: 1,
-                            length: 1,
-                        }]
-                        .into(),
-                    ),
-                    negative_buckets: Some(vec![2.0].into()),
+                    positive_spans: Some(vec![Span {
+                        offset: 0,
+                        length: 1,
+                    }]),
+                    positive_buckets: Some(vec![1.0]),
+                    negative_spans: Some(vec![Span {
+                        offset: 1,
+                        length: 1,
+                    }]),
+                    negative_buckets: Some(vec![2.0]),
                     ..FloatHistogram::default()
                 }),
             }

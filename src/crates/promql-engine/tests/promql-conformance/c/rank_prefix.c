@@ -1,17 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Adjacent values (1 and the next double) make the rank passes of quantile_over_time prove a common prefix. Two
  * quantiles check the selected ranks: a rank one too high changes the answer of .5, and a rank one too low changes
- * the answer of upper_quantile. Over a raw selector the query's memory does not grow with the window. */
+ * the answer of upper_quantile. Over a raw selector the peak sample count does not grow with the window. */
 #define main retained_embedding_main
 #include "c_embedding.c"
 #undef main
 
 #define SMALL_ROWS UINT64_C(2048)
 #define LARGE_ROWS UINT64_C(100000)
-/* Bytes of one slot of the computed-series ring: size_of::<Option<TypedPoint>>(), which src/eval/series/memory.rs
- * asserts to be 48 at compile time on 64-bit targets (its tests name it TYPED_SLOT_BYTES). A change there fails
- * this program. */
-#define TYPED_RING_SLOT_BYTES UINT64_C(48)
 
 static uint64_t adjacent_bits(uint64_t ordinal) {
     return UINT64_C(0x3ff0000000000000) + ordinal % 2;
@@ -110,25 +106,14 @@ static netdata_promql_query_observations_t adjacent_window(netdata_promql_engine
     assert(observed.statistics.samples.total_queryable_samples == rows && observed.output_samples == 1);
     assert(observed.statistics.samples.samples_read == rows);
     assert(observed.samples_fetched == f.samples_returned);
-    assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
-    assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
-    /* By-value float points expose no borrowed page view. */
-    assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == 0);
     assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
     assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
     printf("{\"adjacent_points\":%" PRIu64 ",\"quantile\":%.17g,\"computed\":%u,\"page_size\":%" PRIu64
            ",\"fetched\":%" PRIu64 ",\"cursors\":%" PRIu64
-           ",\"work\":%" PRIu64 ",\"logical_samples\":%" PRIu64 ",\"sample_peak\":%" PRIu64 ",\"memory\":[",
+           ",\"work\":%" PRIu64 ",\"logical_samples\":%" PRIu64 ",\"sample_peak\":%" PRIu64 "}\n",
            rows, quantile, computed, maximum, observed.samples_fetched, f.opened[3], observed.work,
            observed.statistics.samples.total_queryable_samples, observed.statistics.samples.peak_samples);
-    for (unsigned kind = 0; kind < NETDATA_PROMQL_MEMORY_KINDS; kind++) {
-        netdata_promql_memory_observation_t memory = observed.memory[kind];
-        printf("%s{\"current\":%" PRIu64 ",\"peak\":%" PRIu64 ",\"acquired\":%" PRIu64
-               ",\"released\":%" PRIu64 ",\"overflowed\":%u}", kind ? "," : "", memory.current,
-               memory.peak, memory.acquired, memory.released, (unsigned)memory.overflowed);
-    }
-    puts("]}");
     return observed;
 }
 
@@ -138,7 +123,6 @@ int main(void) {
     options.lookback_ms = 1;
     netdata_promql_engine_t *engine = NULL;
     assert(netdata_promql_engine_create(&options, &engine) == NETDATA_PROMQL_OK);
-    netdata_promql_engine_observations_t idle = engine_observations(engine);
     const uint64_t pages[] = {1, 17, 1024};
     unsigned queries = 0;
     for (unsigned quantile = 0; quantile < 2; quantile++) {
@@ -147,28 +131,21 @@ int main(void) {
                 netdata_promql_query_observations_t first =
                     adjacent_window(engine, SMALL_ROWS, pages[page], computed,
                                     quantile ? upper_quantile(SMALL_ROWS) : .5);
-                balanced(engine, &idle);
+                idle(engine);
                 netdata_promql_query_observations_t second =
                     adjacent_window(engine, LARGE_ROWS, pages[page], computed,
                                     quantile ? upper_quantile(LARGE_ROWS) : .5);
-                balanced(engine, &idle);
+                idle(engine);
                 queries += 2;
-                for (unsigned kind = 0; kind < NETDATA_PROMQL_MEMORY_KINDS; kind++) {
-                    /* Raw samples are replayed, never retained. */
-                    if (!computed) assert(first.memory[kind].peak == second.memory[kind].peak);
-                    assert(!first.memory[kind].overflowed && !second.memory[kind].overflowed);
-                }
                 if (!computed) {
+                    /* Raw samples are replayed, never retained. */
                     assert(first.statistics.samples.peak_samples == second.statistics.samples.peak_samples);
                     continue;
                 }
-                /* The subquery's completed values stay in an accounted ring that holds the window. One more row
-                 * is one more ring slot of workspace and two more sample units: the value keeps its own unit in
-                 * the slot (eval/series/memory.rs, TickLanes::Float) and the ring charges one more for it
-                 * (TypedMemoryVector::push). The rest of the peak does not depend on the window. */
-                assert(second.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].peak -
-                       first.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].peak ==
-                       (LARGE_ROWS - SMALL_ROWS) * TYPED_RING_SLOT_BYTES);
+                /* The subquery's completed values stay in a ring that holds the window. One more row is two more
+                 * sample units: the value keeps its own unit in the slot (eval/series/memory.rs, TickLanes::Float)
+                 * and the ring charges one more for it (TypedMemoryVector::push). The rest of the peak does not
+                 * depend on the window. */
                 assert(second.statistics.samples.peak_samples - first.statistics.samples.peak_samples ==
                        2 * (LARGE_ROWS - SMALL_ROWS));
             }

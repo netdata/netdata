@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::{base::accounting::AccountedVec, frontend::http, plan::time::Timestamp};
+use crate::{frontend::http, plan::time::Timestamp};
 use std::fmt::Write;
 
 pub(super) enum Error {
-    Parse(AccountedVec<u8>),
+    Parse(Vec<u8>),
     Interrupted(Interrupted),
 }
 pub(super) fn status(value: &Result<(), Error>) -> u32 {
@@ -25,7 +25,7 @@ unsafe fn parse<T: Copy + Default>(
         &[u8],
         &QueryAccounting,
         &CoreControl,
-    ) -> Result<Result<T, AccountedVec<u8>>, Interrupted>,
+    ) -> Result<Result<T, Vec<u8>>, Interrupted>,
 ) -> Result<u32, Invalid> {
     let (out, out_report) = checked::distinct_outputs(out, out_report)?;
     unsafe {
@@ -34,11 +34,11 @@ unsafe fn parse<T: Copy + Default>(
     }
     let engine = unsafe { borrow::<Engine, _>(raw_engine) }?;
     let source = unsafe { checked::bytes(source) }?;
-    let control = unsafe { control(raw_control, &engine.core.accounting) }?;
+    let control = unsafe { control(raw_control) }?;
     let account = engine.core.accounting.query();
-    let mut report = Report::new(&account, true);
+    let mut report = Report::new(true);
     let timing = account.compilation();
-    let observation = control.observe(&account);
+    control.begin_scope();
     let value = match operation(source, &account, &control) {
         Ok(Ok(value)) => {
             unsafe { out.write(value) };
@@ -47,13 +47,12 @@ unsafe fn parse<T: Copy + Default>(
         Ok(Err(error)) => Err(Error::Parse(error)),
         Err(error) => Err(Error::Interrupted(error)),
     };
-    drop(observation);
     drop(timing);
     let status = status(&value);
-    let slot = report.get_mut().expect("unpublished protocol report");
+    let slot = Arc::get_mut(&mut report).expect("unpublished protocol report");
     slot.outcome = Outcome::Protocol(value);
     slot.observations = account.snapshot();
-    unsafe { out_report.write(report.into_raw().cast()) };
+    unsafe { out_report.write(Arc::into_raw(report).cast_mut().cast()) };
     Ok(status)
 }
 

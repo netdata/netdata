@@ -2,7 +2,7 @@
 use super::*;
 use crate::testing::samples::IntegerHistogram;
 use crate::{
-    base::accounting::{EngineAccounting, MemoryObservation},
+    base::accounting::EngineAccounting,
     histogram::{FloatHistogram, Span},
     model::result::{OutputChunk, OutputError, OutputSink},
     model::value::{SampleRef, SampleValueRef},
@@ -45,7 +45,7 @@ unsafe extern "C" fn commit(
 ) -> u32 {
     types::OK
 }
-unsafe extern "C" fn abort(context: *mut c_void, _: *const types::AccountingContext) {
+unsafe extern "C" fn abort(context: *mut c_void) {
     let points = unsafe { &*context.cast::<Points<'_>>() };
     points.aborts.set(points.aborts.get() + 1);
 }
@@ -221,7 +221,7 @@ fn measured(
     points: &[SampleRef<'_>],
     rounds: u64,
     verify: bool,
-) -> (u128, MemoryObservation, u64) {
+) -> (u128, u64) {
     let engine = EngineAccounting::default();
     let account = engine.query();
     let control = Control::default();
@@ -235,7 +235,6 @@ fn measured(
     };
     let table = fixture.table();
     let mut sink = unsafe { output::Sink::new(&table) }.unwrap();
-    sink.bind(&account);
     let before = account.snapshot();
     let started = std::time::Instant::now();
     for _ in 0..rounds {
@@ -270,26 +269,13 @@ fn measured(
         after.work - before.work,
         (labels.len() + 2 * points.len()) as u64 * rounds
     );
-    let memory = after.memory[MemoryKind::Workspace as usize];
-    let before = before.memory[MemoryKind::Workspace as usize];
     // The sink reuses exactly one descriptor per label across calls. Borrowed
     // label bytes and the temporary point descriptors do not survive a call.
-    let descriptors = (labels.len() * std::mem::size_of::<types::Label>()) as u64;
-    assert_eq!(memory.current - before.current, descriptors);
-    assert_eq!(
-        (memory.acquired - before.acquired) - (memory.released - before.released),
-        descriptors
-    );
     sink.abort();
-    assert_eq!(
-        account.snapshot().memory[MemoryKind::Workspace as usize].current,
-        before.current
-    );
     drop(sink);
     assert_eq!(fixture.aborts.get(), 1);
     drop(account);
-    engine.snapshot().assert_memory_released();
-    (elapsed, memory, expected)
+    (elapsed, expected)
 }
 
 const LABELS: [LabelRef<'_>; 2] = [
@@ -355,16 +341,13 @@ fn series_descriptors_preserve_complete_payloads_and_release_temporary_owners() 
         zero_count: -0.0,
         count: 7.0,
         sum: -1.0,
-        positive_spans: Some(
-            vec![Span {
-                offset: 0,
-                length: 2,
-            }]
-            .into(),
-        ),
+        positive_spans: Some(vec![Span {
+            offset: 0,
+            length: 2,
+        }]),
         negative_spans: None,
-        positive_buckets: Some(vec![1.0, -0.0].into()),
-        negative_buckets: Some(vec![].into()),
+        positive_buckets: Some(vec![1.0, -0.0]),
+        negative_buckets: Some(vec![]),
         custom_values: None,
     };
     let integer = SampleRef {
@@ -388,16 +371,6 @@ fn series_descriptors_preserve_complete_payloads_and_release_temporary_owners() 
 }
 
 #[test]
-fn singleton_float_descriptors_do_not_acquire_temporary_heap_memory() {
-    let (_, memory, _) = measured(&[], &[float(-1, 42, (-0.0f64).to_bits())], 17, true);
-    assert_eq!(
-        memory.acquired, 0,
-        "singleton C descriptors must borrow stack storage"
-    );
-    assert_eq!(memory.peak, 0);
-}
-
-#[test]
 fn singleton_float_delivery_preserves_work_interruption_boundaries() {
     for threshold in 1..=4 {
         let engine = EngineAccounting::default();
@@ -414,7 +387,6 @@ fn singleton_float_delivery_preserves_work_interruption_boundaries() {
         };
         let table = fixture.table();
         let mut sink = unsafe { output::Sink::new(&table) }.unwrap();
-        sink.bind(&account);
         let result = crate::testing::test_storage::interrupt_after_work(
             &account,
             &control,
@@ -441,8 +413,6 @@ fn singleton_float_delivery_preserves_work_interruption_boundaries() {
         assert_eq!(fixture.calls.get(), 0);
         drop(sink);
         assert_eq!(fixture.aborts.get(), 1);
-        drop(account);
-        engine.snapshot().assert_memory_released();
     }
 }
 
@@ -465,12 +435,9 @@ fn measure_streamed_point_descriptors() {
         ("empty", &[][..], &pair[..0], 100_000),
         ("histogram", &[][..], &native[..], 10_000),
     ] {
-        let (elapsed, memory, checksum) = measured(labels, points, rounds, false);
+        let (elapsed, checksum) = measured(labels, points, rounds, false);
         println!(
-            "{{\"case\":\"{name}\",\"rounds\":{rounds},\"elapsed_ns\":{elapsed},\"workspace_acquired\":{},\"workspace_released\":{},\"workspace_peak\":{},\"work\":{},\"checksum\":{checksum}}}",
-            memory.acquired,
-            memory.released,
-            memory.peak,
+            "{{\"case\":\"{name}\",\"rounds\":{rounds},\"elapsed_ns\":{elapsed},\"work\":{},\"checksum\":{checksum}}}",
             (labels.len() + 2 * points.len()) as u64 * rounds
         );
     }

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned Prometheus promql/functions.go:452-758,830-964; see NOTICE.
 use crate::{
-    base::accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
-    base::shared::Strong,
+    base::accounting::QueryAccounting,
     functions::range::float::{
         Extrapolation, FloatStep, RateInput, RateKind, RateResult, RateValue, RateWindow,
         extrapolation_factor, start_time_overlap, start_timestamp_reset, uses_first_start,
@@ -15,6 +14,7 @@ use crate::{
     model::value::{SampleRef, SampleValueRef},
     storage::{Control, StorageError},
 };
+use std::sync::Arc;
 
 pub(crate) fn possible_non_counter_name(name: &[u8]) -> bool {
     !name.is_empty()
@@ -209,9 +209,7 @@ fn own_histogram_with(
     value: SampleValueRef<'_>,
     work: HistogramWork<'_>,
 ) -> Result<OwnedHistogram, StorageError> {
-    let OwnedValue::Histogram(value) =
-        OwnedValue::from_sample_with(value, work.account(), MemoryKind::Workspace, work)?
-    else {
+    let OwnedValue::Histogram(value) = OwnedValue::from_sample_with(value, work)? else {
         return Err(StorageError::Invalid(
             "provider replay changed sample kinds",
         ));
@@ -229,10 +227,9 @@ impl HistogramPoint {
         sample: SampleRef<'_>,
         window: RateWindow,
         work: HistogramWork<'_>,
-    ) -> Result<Strong<Self>, StorageError> {
+    ) -> Result<Arc<Self>, StorageError> {
         let point = Self::copy_with(sample, window, work)?;
-        let context = AllocationContext::new(work.account(), MemoryKind::Workspace);
-        Ok(Strong::new_in(point, Some(&context)))
+        Ok(Arc::new(point))
     }
 
     fn sample(&self) -> SampleRef<'_> {
@@ -666,8 +663,8 @@ fn add_native_reset(
 }
 
 pub(crate) struct NativeRateEvents {
-    last: Option<Strong<HistogramPoint>>,
-    events: AccountedVec<NativeRateEvent>,
+    last: Option<Arc<HistogramPoint>>,
+    events: Vec<NativeRateEvent>,
     head: usize,
 }
 
@@ -675,22 +672,22 @@ struct NativeRateEvent {
     previous_time: i64,
     time: i64,
     overlap: bool,
-    reset: Option<Strong<HistogramPoint>>,
+    reset: Option<Arc<HistogramPoint>>,
     fault: Option<StorageError>,
 }
 
 impl NativeRateEvents {
-    pub(crate) fn new(account: &QueryAccounting) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             last: None,
-            events: AccountedVec::new(account, MemoryKind::Workspace),
+            events: Vec::new(),
             head: 0,
         }
     }
 
     pub(crate) fn receive(
         &mut self,
-        current: &Strong<HistogramPoint>,
+        current: &Arc<HistogramPoint>,
         lower: i64,
         kind: RateKind,
         work: HistogramWork<'_>,
@@ -716,14 +713,15 @@ impl NativeRateEvents {
                     Err(error) => (None, Some(error)),
                 };
                 self.events
-                    .try_push(NativeRateEvent {
-                        previous_time: previous.time,
-                        time: current.time,
-                        overlap,
-                        reset,
-                        fault,
-                    })
+                    .try_reserve(1)
                     .map_err(|_| StorageError::Invalid("cannot allocate histogram rate events"))?;
+                self.events.push(NativeRateEvent {
+                    previous_time: previous.time,
+                    time: current.time,
+                    overlap,
+                    reset,
+                    fault,
+                });
             }
         }
         if kind != RateKind::Delta {
@@ -732,7 +730,7 @@ impl NativeRateEvents {
         Ok(())
     }
 
-    pub(crate) fn expire(&mut self, lower: i64, account: &QueryAccounting) {
+    pub(crate) fn expire(&mut self, lower: i64) {
         if self.last.as_ref().is_some_and(|point| point.time <= lower) {
             self.last = None;
         }
@@ -745,7 +743,7 @@ impl NativeRateEvents {
         self.head += expired;
         if self.head == self.events.len() {
             if self.head != 0 {
-                self.events = AccountedVec::new(account, MemoryKind::Workspace);
+                self.events = Vec::new();
                 self.head = 0;
             }
         } else if self.head != 0 && self.head >= self.events.len() - self.head {
@@ -757,9 +755,9 @@ impl NativeRateEvents {
 
 #[derive(Default)]
 pub(crate) struct NativeRateWindow {
-    first: Option<Strong<HistogramPoint>>,
-    second: Option<Strong<HistogramPoint>>,
-    last: Option<Strong<HistogramPoint>>,
+    first: Option<Arc<HistogramPoint>>,
+    second: Option<Arc<HistogramPoint>>,
+    last: Option<Arc<HistogramPoint>>,
     count: u64,
     // Facts for points after the first. The effective first may be the synthetic zero.
     schema: Option<i32>,
@@ -769,7 +767,7 @@ pub(crate) struct NativeRateWindow {
 }
 
 impl NativeRateWindow {
-    pub(crate) fn receive(&mut self, point: &Strong<HistogramPoint>, kind: RateKind) {
+    pub(crate) fn receive(&mut self, point: &Arc<HistogramPoint>, kind: RateKind) {
         self.count += 1;
         if self.first.is_none() {
             self.first = Some(point.clone());
@@ -1103,12 +1101,7 @@ impl InstantPoint {
             }
             (expired, _) => {
                 drop(expired);
-                OwnedValue::from_sample_with(
-                    sample.value,
-                    work.account(),
-                    MemoryKind::Workspace,
-                    work,
-                )?
+                OwnedValue::from_sample_with(sample.value, work)?
             }
         };
         Ok(Self {
@@ -1337,7 +1330,6 @@ mod tests {
                 assert!(output.annotations.iter().all(Option::is_none));
                 drop((step, output));
                 assert_eq!(account.current_samples(), 0);
-                account.snapshot().assert_memory_released();
             }
         }
     }
@@ -1415,12 +1407,11 @@ mod tests {
             }
             drop(step);
             assert_eq!(account.current_samples(), 0);
-            account.snapshot().assert_memory_released();
         }
     }
 
     #[test]
-    fn native_second_owner_replay_faults_and_retirement_cancellation_release_owners() {
+    fn native_second_owner_replay_faults_and_retirement_cancellation_close_the_cursor() {
         for kind in [RateKind::Rate, RateKind::Increase] {
             for page in [1, 17, 1024] {
                 let control = Control::default();
@@ -1470,7 +1461,7 @@ mod tests {
                             assert!(matches!(result, Err(StorageError::Interrupted(_))));
                         } else {
                             assert!(
-                                matches!(result, Err(StorageError::Provider(ref message)) if message.as_ref() == b"rate acquisition failed")
+                                matches!(result, Err(StorageError::Provider(ref message)) if message.as_slice() == b"rate acquisition failed")
                             );
                         }
                         assert!(source.operations.borrow().contains(&operation));
@@ -1507,7 +1498,6 @@ mod tests {
             }
             drop(step);
             assert_eq!(account.current_samples(), 0);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -1538,8 +1528,8 @@ mod tests {
                             histogram.custom_values = Some(vec![1.0].into());
                         }
                         "empty" => {
-                            histogram.negative_spans = Some(Vec::new().into());
-                            histogram.negative_buckets = Some(Vec::new().into());
+                            histogram.negative_spans = Some(Vec::new());
+                            histogram.negative_buckets = Some(Vec::new());
                         }
                         "extra-custom" => histogram.custom_values = Some(vec![1.0].into()),
                         _ => {}
@@ -1578,8 +1568,6 @@ mod tests {
                 if shape == "ordinary" && reset {
                     assert_eq!(value.positive_buckets.unwrap().as_ptr(), pointer);
                 }
-                drop((output, step));
-                account.snapshot().assert_memory_released();
             }
         }
     }
@@ -1603,7 +1591,7 @@ mod tests {
                     };
                     histogram.reset_hint = if counter { 0 } else { GAUGE };
                     histogram.positive_spans.as_mut().unwrap()[0].length = 4096;
-                    histogram.positive_buckets = Some(vec![index as f64 + 1.0; 4096].into());
+                    histogram.positive_buckets = Some(vec![index as f64 + 1.0; 4096]);
                     step.receive(sample.as_ref(), &control, &account).unwrap();
                 }
                 let (result, owners) = crate::testing::test_storage::observe_sample_owners(
@@ -1636,14 +1624,12 @@ mod tests {
                 assert_eq!(owners.created, 0);
                 assert_eq!(owners.released, 2);
                 assert!(step.histograms.iter().all(Option::is_none));
-                drop((result, step));
-                account.snapshot().assert_memory_released();
             }
         }
     }
 
     #[test]
-    fn instant_native_final_owner_releases_partial_errors_and_schema_warnings() {
+    fn instant_native_final_owner_reports_partial_errors_and_schema_warnings() {
         for mode in ["error", "custom-first", "custom-last"] {
             let account = EngineAccounting::default().query();
             let control = Control::default();
@@ -1660,7 +1646,7 @@ mod tests {
                 };
                 histogram.reset_hint = GAUGE;
                 if mode == "error" && index == 0 {
-                    histogram.positive_buckets = Some(vec![1.0].into());
+                    histogram.positive_buckets = Some(vec![1.0]);
                 } else if (mode == "custom-first" && index == 0)
                     || (mode == "custom-last" && index == 1)
                 {
@@ -1700,13 +1686,11 @@ mod tests {
                 );
             }
             assert!(step.histograms.iter().all(Option::is_none));
-            drop((result, step));
-            account.snapshot().assert_memory_released();
         }
     }
 
     #[test]
-    fn instant_native_expired_owners_preserve_values_and_reduce_allocations() {
+    fn instant_native_expired_owners_preserve_values() {
         for (counter, varying) in [(false, false), (true, false), (false, true), (true, true)] {
             let account = EngineAccounting::default().query();
             let reference_account = EngineAccounting::default().query();
@@ -1732,11 +1716,10 @@ mod tests {
                             };
                             let width = 2 + index % 3;
                             histogram.positive_spans.as_mut().unwrap()[0].length = width as u32;
-                            histogram.positive_buckets =
-                                Some(vec![index as f64 + 1.0; width].into());
+                            histogram.positive_buckets = Some(vec![index as f64 + 1.0; width]);
                         }
                         actual.receive(sample.as_ref(), &control, &account).unwrap();
-                        // Force the pre-reuse fresh-copy path for an independent allocation baseline.
+                        // Without a retained histogram the reference takes the fresh-copy path.
                         drop(reference.histograms[0].take());
                         reference
                             .receive(sample.as_ref(), &control, &reference_account)
@@ -1753,20 +1736,9 @@ mod tests {
             let after = account.snapshot();
             assert_eq!(after.work, before.work);
             assert_eq!(after.statistics.samples, before.statistics.samples);
-            for (after, before) in after.memory.iter().zip(before.memory) {
-                assert!(after.peak <= before.peak);
-            }
-            let workspace = MemoryKind::Workspace as usize;
-            assert!(after.memory[workspace].acquired * 4 < before.memory[workspace].acquired);
             let expected = reference.finish(&control, &reference_account).unwrap();
             let output = actual.finish(&control, &account).unwrap();
             assert_instant_outputs_equal(&output, &expected);
-            drop(actual);
-            drop(reference);
-            drop(expected);
-            drop(output);
-            account.snapshot().assert_memory_released();
-            reference_account.snapshot().assert_memory_released();
         }
     }
 
@@ -1786,7 +1758,7 @@ mod tests {
                 unreachable!()
             };
             histogram.positive_spans.as_mut().unwrap()[0].length = 4096;
-            histogram.positive_buckets = Some(vec![1.0; 4096].into());
+            histogram.positive_buckets = Some(vec![1.0; 4096]);
             for index in 0..2 {
                 sample.time_ms = (index + 1) * 1000;
                 step.receive(sample.as_ref(), &control, &account).unwrap();
@@ -1826,8 +1798,6 @@ mod tests {
                     step.histograms[0].as_ref().unwrap().point.value.as_ref()
                 )
             );
-            drop(step);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -1882,9 +1852,6 @@ mod tests {
         let expected = reference.finish(&control, &reference_account).unwrap();
         let output = actual.finish(&control, &account).unwrap();
         assert_instant_outputs_equal(&output, &expected);
-        drop((actual, reference, expected, output));
-        account.snapshot().assert_memory_released();
-        reference_account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -1912,16 +1879,15 @@ mod tests {
                     "width" => {
                         let width = if index % 4 < 2 { 256 } else { 8 };
                         histogram.positive_spans.as_mut().unwrap()[0].length = width;
-                        histogram.positive_buckets =
-                            Some(vec![index as f64 + 1.0; width as usize].into());
+                        histogram.positive_buckets = Some(vec![index as f64 + 1.0; width as usize]);
                     }
                     "custom" => {
                         histogram.schema = crate::histogram::CUSTOM_BUCKETS_SCHEMA;
                         histogram.custom_values = Some(vec![1.0].into());
                     }
                     "empty" => {
-                        histogram.negative_spans = (index % 4 < 2).then(|| Vec::new().into());
-                        histogram.negative_buckets = (index % 4 < 2).then(|| Vec::new().into());
+                        histogram.negative_spans = (index % 4 < 2).then(|| Vec::new());
+                        histogram.negative_buckets = (index % 4 < 2).then(|| Vec::new());
                     }
                     _ => {}
                 }
@@ -1949,18 +1915,10 @@ mod tests {
                 let after = account.snapshot();
                 assert_eq!(after.work, before.work);
                 assert_eq!(after.statistics.samples, before.statistics.samples);
-                assert_eq!(after.memory, before.memory);
             }
             let expected = reference.finish(&control, &reference_account).unwrap();
             let output = actual.finish(&control, &account).unwrap();
             assert_instant_outputs_equal(&output, &expected);
-            drop(actual);
-            drop(reference);
-            drop(expected);
-            drop(output);
-            account.snapshot().assert_memory_released();
-            other.snapshot().assert_memory_released();
-            reference_account.snapshot().assert_memory_released();
         }
     }
 
@@ -1973,14 +1931,11 @@ mod tests {
                 reset_hint: NOT_RESET,
                 count: 3.0 * value,
                 sum: 5.0 * value,
-                positive_spans: Some(
-                    vec![Span {
-                        offset: 0,
-                        length: 2,
-                    }]
-                    .into(),
-                ),
-                positive_buckets: Some(vec![value, 2.0 * value].into()),
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: 2,
+                }]),
+                positive_buckets: Some(vec![value, 2.0 * value]),
                 ..FloatHistogram::default()
             }),
         }
@@ -2039,7 +1994,6 @@ mod tests {
                     drop(output);
                     assert_eq!(account.current_samples(), 0);
                     assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                    account.snapshot().assert_memory_released();
                 }
             }
         }
@@ -2067,7 +2021,6 @@ mod tests {
             series.source.counters.closed.load(Ordering::Relaxed)
         );
         assert_eq!(account.current_samples(), 0);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -2134,7 +2087,7 @@ mod tests {
                         let result = evaluate(&source, window(2), function, &control, &account);
                         assert!(
                             matches!(&result, Err(StorageError::Provider(message))
-                            if message.as_ref() == b"rate acquisition failed"),
+                            if message.as_slice() == b"rate acquisition failed"),
                             "{operation:?}"
                         );
                         drop(result);
@@ -2184,7 +2137,6 @@ mod tests {
                     assert!(output.annotations.iter().all(Option::is_none));
                     drop(output);
                     assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                    account.snapshot().assert_memory_released();
                 }
             }
         }
@@ -2211,13 +2163,8 @@ mod tests {
                     };
                     assert_eq!(value.to_bits(), 1.0f64.to_bits());
                     // The kernel's own workspace does not grow with the history.
-                    let peak = account.snapshot().memory[MemoryKind::Workspace as usize].peak;
-                    if let Some(prior) = prior {
-                        assert_eq!(peak, prior);
-                    }
-                    prior = Some(peak);
-                    drop(output);
-                    account.snapshot().assert_memory_released();
+                    let peak = account.snapshot().statistics.samples.peak_samples;
+                    assert_eq!(*prior.get_or_insert(peak), peak);
                 }
             }
         }
@@ -2328,8 +2275,6 @@ mod tests {
                         );
                         drop(output);
                         assert_eq!(account.current_samples(), 0);
-                        let observed = account.snapshot();
-                        observed.assert_memory_released();
                         guarded.push((count, page, counter, start_timestamps, owners.created));
                         completed += 1;
                     }
@@ -2475,7 +2420,6 @@ mod tests {
             assert!(tail.histograms.iter().all(Option::is_none));
             drop(step);
             assert_eq!(account.current_samples(), 0);
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -2511,8 +2455,6 @@ mod tests {
             assert_eq!(b.snapshot().statistics.samples.peak_samples, 3);
             drop((output, step));
             assert_eq!((a.current_samples(), b.current_samples()), (0, 0));
-            a.snapshot().assert_memory_released();
-            b.snapshot().assert_memory_released();
         }
     }
 
@@ -2582,8 +2524,6 @@ mod tests {
         assert_eq!(step.index, prefix + 1);
         step.receive(sample, &control, &account).unwrap();
         assert_eq!(step.index, prefix + 2);
-        drop(step);
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -2617,8 +2557,6 @@ mod tests {
                 Some(AnnotationKind::MixedFloatsHistograms)
             );
             assert!(result.annotations[1..].iter().all(Option::is_none));
-            drop((result, step));
-            account.snapshot().assert_memory_released();
         }
     }
 
@@ -2646,8 +2584,6 @@ mod tests {
         let result = step.finish_pass(&control, &account).unwrap().unwrap();
         assert!(result.value.is_none());
         assert!(result.annotations.iter().all(Option::is_none));
-        drop((result, step));
-        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -2706,29 +2642,13 @@ mod tests {
                         &[increment * factor, 2.0 * increment * factor]
                     );
                     assert_eq!(value.as_ref().reset_hint, GAUGE);
-                    let snapshot = account.snapshot();
                     assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
                     assert_eq!(
                         source.counters.opened.load(Ordering::Relaxed),
                         source.counters.closed.load(Ordering::Relaxed)
                     );
-                    let peak = snapshot.memory[MemoryKind::Workspace as usize].peak;
-                    if let Some(previous_peak) = previous_peak {
-                        assert_eq!(peak, previous_peak);
-                    }
-                    previous_peak = Some(peak);
-                    assert_eq!(
-                        snapshot.memory[MemoryKind::BorrowedView as usize].current,
-                        0
-                    );
-                    assert_eq!(
-                        snapshot.memory[MemoryKind::ProviderHeld as usize].current,
-                        0
-                    );
-                    assert!(snapshot.memory[MemoryKind::Workspace as usize].current > 0);
-                    drop(account);
-                    drop(result);
-                    engine.snapshot().assert_memory_released();
+                    let peak = account.snapshot().statistics.samples.peak_samples;
+                    assert_eq!(*previous_peak.get_or_insert(peak), peak);
                 }
             }
         }
@@ -2744,14 +2664,11 @@ mod tests {
                     reset_hint: NOT_RESET,
                     count: 7.0,
                     sum: 14.0,
-                    positive_spans: Some(
-                        vec![Span {
-                            offset: 0,
-                            length: 3,
-                        }]
-                        .into(),
-                    ),
-                    positive_buckets: Some(vec![3.0, 0.0, 4.0].into()),
+                    positive_spans: Some(vec![Span {
+                        offset: 0,
+                        length: 3,
+                    }]),
+                    positive_buckets: Some(vec![3.0, 0.0, 4.0]),
                     ..FloatHistogram::default()
                 }),
             }
@@ -2781,13 +2698,11 @@ mod tests {
                 &[3.0 * 0.1, 0.0, 4.0 * 0.1]
             );
             assert_eq!(value.as_ref().count.to_bits(), (7.0f64 * 0.1).to_bits());
-            drop(value);
-            account.snapshot().assert_memory_released();
         }
     }
 
     #[test]
-    fn native_rate_failure_and_cancellation_release_every_owner() {
+    fn native_rate_failure_and_cancellation_close_the_cursor() {
         for function in [
             RateFunction::Extrapolated(RateKind::Rate),
             RateFunction::Instant { counter: true },
@@ -2806,7 +2721,6 @@ mod tests {
                 Err(StorageError::Provider(_))
             ));
             assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-            account.snapshot().assert_memory_released();
             let control = Control::default();
             control.cancellation.cancel();
             assert!(matches!(
@@ -2817,7 +2731,6 @@ mod tests {
                 source.counters.opened.load(Ordering::Relaxed),
                 source.counters.closed.load(Ordering::Relaxed)
             );
-            account.snapshot().assert_memory_released();
         }
     }
 }

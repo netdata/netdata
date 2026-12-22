@@ -6,8 +6,8 @@ use crate::support::position_index::PositionIndex;
 // A set emits an operand without changing its mark. If its child can finalize
 // the mark later, retain the first contributing operand of each output series.
 enum OutputNames {
-    Marks(AccountedVec<bool>),
-    Operands(AccountedVec<usize>),
+    Marks(Vec<bool>),
+    Operands(Vec<usize>),
 }
 
 impl OutputNames {
@@ -82,13 +82,13 @@ pub(crate) struct BinaryState {
     plan: crate::functions::binary::vector_matching::Plan,
     cache: crate::functions::binary::vector_matching::Cache,
     output: Option<TickVector>,
-    output_labels: AccountedVec<OwnedLabels>,
+    output_labels: Vec<OwnedLabels>,
     output_names: OutputNames,
-    output_hashes: AccountedVec<u64>,
+    output_hashes: Vec<u64>,
     output_index: PositionIndex,
-    copies: Option<AccountedVec<Copies>>,
+    copies: Option<Vec<Copies>>,
     clock: NodeClock,
-    matching_error: Option<AccountedBox<EvaluationError>>,
+    matching_error: Option<Box<EvaluationError>>,
     complete: bool,
     fixed_complete: bool,
 }
@@ -130,18 +130,17 @@ impl BinaryState {
             operator: *operator,
             return_bool: *return_bool,
             plan,
-            cache: crate::functions::binary::vector_matching::Cache::new(account),
+            cache: crate::functions::binary::vector_matching::Cache::new(),
             output: None,
-            output_labels: AccountedVec::new(account, MemoryKind::Workspace),
+            output_labels: Vec::new(),
             output_names: if inherit {
-                OutputNames::Operands(AccountedVec::new(account, MemoryKind::Workspace))
+                OutputNames::Operands(Vec::new())
             } else {
-                OutputNames::Marks(AccountedVec::new(account, MemoryKind::Workspace))
+                OutputNames::Marks(Vec::new())
             },
-            output_hashes: AccountedVec::new(account, MemoryKind::Workspace),
-            output_index: PositionIndex::new(account),
-            copies: (delayed && clock.one_step())
-                .then(|| AccountedVec::new(account, MemoryKind::Workspace)),
+            output_hashes: Vec::new(),
+            output_index: PositionIndex::new(),
+            copies: (delayed && clock.one_step()).then(Vec::new),
             clock,
             matching_error: None,
             complete: false,
@@ -154,7 +153,7 @@ impl BinaryState {
         ordinal: usize,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<LabelRef<'_>>, ExecutionError> {
+    ) -> Result<Vec<LabelRef<'_>>, ExecutionError> {
         self.output_labels[ordinal]
             .views_checked(account, control)
             .map_err(Into::into)
@@ -212,7 +211,7 @@ impl BinaryState {
                 .logical_units(runs, parent.plan.last);
             crate::base::statistics::add_units(&mut total, right, parent.account);
             parent.progress.publish_total(total);
-            return Err(error.into_inner().into());
+            return Err((*error).into());
         }
         if let OutputNames::Operands(entries) = &mut self.output_names {
             for entry in &mut **entries {
@@ -283,11 +282,11 @@ impl BinaryState {
             &self.matching,
             self.operator,
             self.return_bool,
-            run.account,
         );
-        let mut output = self.output.take().unwrap_or_else(|| {
-            TickVector::with_capacity(time, self.output_labels.len(), run.account)
-        });
+        let mut output = self
+            .output
+            .take()
+            .unwrap_or_else(|| TickVector::with_capacity(time, self.output_labels.len()));
         output.samples.clear();
         // A fixed join runs again at every step while an operand such as vector(1) does not count as complete.
         for copies in self.copies.iter_mut().flat_map(|copies| copies.iter_mut()) {
@@ -303,10 +302,7 @@ impl BinaryState {
                     if !(runs[self.left].as_ref().unwrap().fixed
                         && runs[self.right].as_ref().unwrap().fixed) =>
                 {
-                    self.matching_error = Some(AccountedBox::new(
-                        error,
-                        &AllocationContext::new(run.account, MemoryKind::Workspace),
-                    ));
+                    self.matching_error = Some(Box::new(error));
                     output.samples.clear();
                     break;
                 }
@@ -322,7 +318,6 @@ impl BinaryState {
                             sample.value.as_ref(),
                             run.control,
                             run.account,
-                            MemoryKind::Workspace,
                         )?;
                         step.receive(crate::base::statistics::ValueParts::new(value, run.account));
                     } else {
@@ -364,11 +359,8 @@ impl BinaryState {
                         ordinal
                     } else {
                         let ordinal = self.output_labels.len();
-                        self.output_labels.push(labels.copy_checked(
-                            run.account,
-                            MemoryKind::Workspace,
-                            run.control,
-                        )?);
+                        self.output_labels
+                            .push(labels.copy_checked(run.account, run.control)?);
                         self.output_names.push(drop_name, selected.0, selected.1);
                         if let Some(copies) = &mut self.copies {
                             copies.push(Copies {
