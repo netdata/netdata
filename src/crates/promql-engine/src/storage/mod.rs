@@ -656,36 +656,18 @@ pub(crate) enum CursorAction {
     Stop,
 }
 
-fn validate_sample_fields<E: From<StorageError>>(
-    time_ms: i64,
-    bounds: TimeBounds,
-    minimum: i64,
-    previous: Option<i64>,
-) -> Result<(), E> {
-    if time_ms < bounds.start_ms || time_ms > bounds.end_ms {
-        return Err(StorageError::Invalid("sample outside cursor bounds").into());
-    }
-    if time_ms < minimum {
-        return Err(StorageError::Invalid("sample before cursor seek target").into());
-    }
-    if previous.is_some_and(|time| time_ms <= time) {
-        return Err(StorageError::Invalid("sample timestamps are not strictly increasing").into());
-    }
-    Ok(())
-}
-
 pub(crate) fn validate_stream_sample(
     time_ms: i64,
     bounds: TimeBounds,
     previous: Option<i64>,
     row: &crate::model::point::Row,
 ) -> Result<(), crate::eval::execution::ExecutionError> {
-    validate_sample_fields::<crate::eval::execution::ExecutionError>(
-        time_ms,
-        bounds,
-        bounds.start_ms,
-        previous,
-    )?;
+    if time_ms < bounds.start_ms || time_ms > bounds.end_ms {
+        return Err(StorageError::Invalid("sample outside cursor bounds").into());
+    }
+    if previous.is_some_and(|time| time_ms <= time) {
+        return Err(StorageError::Invalid("sample timestamps are not strictly increasing").into());
+    }
     row.work(1);
     Ok(())
 }

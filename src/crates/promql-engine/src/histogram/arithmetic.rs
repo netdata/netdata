@@ -480,10 +480,7 @@ fn clone_spans_with(
         let destination = destination.get_or_insert_with(|| Vec::with_capacity(source.len()));
         destination.clear();
         destination.reserve(source.len());
-        for chunk in source.chunks(1024) {
-            work.step(chunk.len())?;
-            destination.extend_from_slice(chunk);
-        }
+        work.extend(destination, source)?;
     } else {
         *destination = None;
     }

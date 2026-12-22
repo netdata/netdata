@@ -196,7 +196,7 @@ where
     states: Vec<RuntimeState<'r, 'r, 'q, Q>>,
     evaluation_stack: Vec<TickFrame>,
     effects: Vec<Option<MapEffects<'r>>>,
-    group_marks: Option<Box<Vec<GroupMarkSlot>>>,
+    group_marks: Option<Vec<GroupMarkSlot>>,
     bound: Vec<usize>,
     skip: bool,
     single_step: bool,
@@ -1020,7 +1020,7 @@ where
                     for _ in 0..nodes.len() {
                         marks.push(None);
                     }
-                    Box::new(marks)
+                    marks
                 });
             Ok(Self {
                 run,

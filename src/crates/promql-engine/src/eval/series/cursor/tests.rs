@@ -207,8 +207,8 @@ fn forward_visit_rejects_repeated_times_and_preserves_visitor_error_order() {
     ] {
         let mut cursor = StrictCursor::new(&[1, second], 7);
         cursor.ignore_endpoint = true;
-        let mut reader = from_owner(
-            cursor,
+        let mut reader = SeriesReader::new(
+            CursorSource::new(cursor),
             TimeBounds {
                 start_ms: 1,
                 end_ms: 7,
@@ -244,8 +244,8 @@ fn forward_visit_releases_only_the_consumed_prefix_and_stops_at_the_endpoint() {
     let control = Control::default();
     let mut cursor = StrictCursor::new(&[1, 3, 5, 7], 7);
     cursor.terminal_error = true;
-    let mut reader = from_owner(
-        cursor,
+    let mut reader = SeriesReader::new(
+        CursorSource::new(cursor),
         TimeBounds {
             start_ms: 1,
             end_ms: 7,
@@ -293,8 +293,8 @@ fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
     let control = Control::default();
     let mut cursor = StrictCursor::new(&[1, 3, 7, 9, 11, 13, 16], 17);
     cursor.terminal_error = true;
-    let mut reader = from_owner(
-        cursor,
+    let mut reader = SeriesReader::new(
+        CursorSource::new(cursor),
         TimeBounds {
             start_ms: 0,
             end_ms: 17,
@@ -364,8 +364,8 @@ fn replay_never_moves_or_decodes_the_forward_position() {
     let account = EngineAccounting::default().query();
     let control = Control::default();
     let cursor = StrictCursor::new(&[1, 3, 7, 9], 11);
-    let mut reader = from_owner(
-        cursor,
+    let mut reader = SeriesReader::new(
+        CursorSource::new(cursor),
         TimeBounds {
             start_ms: 0,
             end_ms: 11,
@@ -417,8 +417,8 @@ fn replay_never_moves_or_decodes_the_forward_position() {
 fn a_terminal_cursor_can_still_certify_later_empty_intervals() {
     let account = EngineAccounting::default().query();
     let control = Control::default();
-    let mut reader = from_owner(
-        StrictCursor::new(&[0], 10),
+    let mut reader = SeriesReader::new(
+        CursorSource::new(StrictCursor::new(&[0], 10)),
         TimeBounds {
             start_ms: 0,
             end_ms: 10,

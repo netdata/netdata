@@ -30,8 +30,10 @@ struct Signature {
 enum CacheKey {
     // Original-side positions remain valid for this Plan's immutable labels.
     Rows([usize; 2]),
-    Encoded(Box<Vec<u8>>),
+    Encoded(Vec<u8>),
 }
+// One entry for each result row.
+const _: () = assert!(size_of::<CacheKey>() == size_of::<Vec<u8>>());
 struct CacheEntry {
     key: CacheKey,
     hash: u64,
@@ -409,7 +411,7 @@ impl<'a> Step<'a> {
             for labels in operands {
                 label_sets::append(&mut bytes, labels, None, control, account)?;
             }
-            CacheKey::Encoded(Box::new(bytes))
+            CacheKey::Encoded(bytes)
         };
         let labels = label_sets::projected(
             operands[0],

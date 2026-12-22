@@ -33,9 +33,6 @@ impl Work<'_> {
         Ok(result)
     }
     pub(super) fn extend(self, target: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Interrupted> {
-        if let (Some(account), Some(control)) = (self.account, self.control) {
-            return crate::model::result::append_bytes_checked(target, bytes, account, control);
-        }
         for chunk in bytes.chunks(1024) {
             self.step(chunk.len())?;
             target.extend_from_slice(chunk);

@@ -754,7 +754,7 @@ where
             for _ in roster {
                 headers.push(crate::eval::series::selector::HeaderValue::default());
             }
-            run.raw_headers = Some(Box::new(headers));
+            run.raw_headers = Some(headers);
         }
         Ok(Self {
             members,

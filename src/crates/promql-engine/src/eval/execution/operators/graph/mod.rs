@@ -594,7 +594,7 @@ pub(super) struct SelectionLabels<'q> {
     delayed: bool,
     root_cleanup: bool,
     selector_clock: Option<SelectorLabelClock>,
-    encoding_failures: Option<Box<Vec<(usize, usize)>>>,
+    encoding_failures: Option<Vec<(usize, usize)>>,
     pub(super) root: SeriesRoot,
 }
 
@@ -649,8 +649,9 @@ impl<'q> SelectionLabels<'q> {
                 );
                 match result {
                     Err(error) if crate::model::label_encoding::is_too_long(&error) => {
-                        let rows = failed.get_or_insert_with(|| Box::new(Vec::new()));
-                        rows.push((ordinal, label_depth));
+                        failed
+                            .get_or_insert_with(Vec::new)
+                            .push((ordinal, label_depth));
                     }
                     other => {
                         other?;
@@ -1042,7 +1043,7 @@ pub(in crate::eval::execution) struct Graph<'q> {
     root_plan: Plan,
     binary: Option<Box<BinarySpec>>,
     subquery: Option<Box<SubquerySpec>>,
-    arguments: Option<Box<Vec<ArgumentGraph>>>,
+    arguments: Option<Vec<ArgumentGraph>>,
     selection_labels: Option<SelectionLabels<'q>>,
 }
 
@@ -1762,9 +1763,9 @@ struct MapState {
     duplicate: bool,
     encoding_failed: bool,
     may_have_unavailable: bool,
-    unavailable: Option<Box<Vec<usize>>>,
+    unavailable: Option<Vec<usize>>,
     // Rows with an empty first label name, which Go's label drop fails on.
-    undroppable: Option<Box<Vec<usize>>>,
+    undroppable: Option<Vec<usize>>,
     labels: Option<MapLabels>,
     scalar_values: Vec<(NodeId, f64)>,
     input_names: Vec<Vec<u8>>,
@@ -1809,11 +1810,7 @@ impl MapState {
 
     fn exclude(&mut self, ordinal: usize) {
         self.may_have_unavailable = true;
-        Self::list(&mut self.unavailable).push(ordinal);
-    }
-
-    fn list<'a>(rows: &'a mut Option<Box<Vec<usize>>>) -> &'a mut Vec<usize> {
-        rows.get_or_insert_with(|| Box::new(Vec::new()))
+        self.unavailable.get_or_insert_default().push(ordinal);
     }
 
     fn excludes(&self, ordinal: usize) -> bool {
@@ -3386,7 +3383,7 @@ impl<'q> Graph<'q> {
         Ok(graph)
     }
 
-    fn argument_graphs(nodes: &[Node<'q>]) -> Option<Box<Vec<ArgumentGraph>>> {
+    fn argument_graphs(nodes: &[Node<'q>]) -> Option<Vec<ArgumentGraph>> {
         let mut arguments = Vec::new();
         for (index, node) in nodes.iter().enumerate().rev() {
             let mut add = |operand: &scalar::OperandPlan| {
@@ -3419,7 +3416,7 @@ impl<'q> Graph<'q> {
                 add(operand);
             }
         }
-        (!arguments.is_empty()).then(|| Box::new(arguments))
+        (!arguments.is_empty()).then_some(arguments)
     }
 
     pub(super) fn finish_operand(&mut self, earlier: &[Self]) {
@@ -4974,7 +4971,7 @@ impl<'q> Graph<'q> {
             };
             let map = selection.maps[depth];
             if let Some(failed) = &selection.encoding_failures {
-                for &(ordinal, failed_depth) in &**failed {
+                for &(ordinal, failed_depth) in failed {
                     if failed_depth == depth && ordinal >= previous && ordinal < len {
                         state.exclude(ordinal);
                     }
@@ -5137,7 +5134,7 @@ impl<'q> Graph<'q> {
             } else if !checks_copies {
                 match crate::plan::rules::drop_reserved(&mut output, name_only, account, control) {
                     Err(error) if crate::plan::rules::is_reserved_name_failure(&error) => {
-                        MapState::list(&mut state.undroppable).push(ordinal);
+                        state.undroppable.get_or_insert_default().push(ordinal);
                     }
                     result => result?,
                 }

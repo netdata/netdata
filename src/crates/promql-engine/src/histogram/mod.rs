@@ -73,10 +73,7 @@ impl From<Vec<f64>> for HistogramBounds {
 fn copy_slice_with<T: Copy>(values: &[T], work: HistogramWork<'_>) -> Result<Vec<T>, Interrupted> {
     work.step(1)?;
     let mut result = Vec::with_capacity(values.len());
-    for chunk in values.chunks(1024) {
-        work.step(chunk.len())?;
-        result.extend_from_slice(chunk);
-    }
+    work.extend(&mut result, values)?;
     work.step(1)?;
     Ok(result)
 }
@@ -94,11 +91,7 @@ fn retain_optional_with<T: Copy>(
     let destination = destination.get_or_insert_default();
     destination.clear();
     destination.reserve(source.len());
-    for chunk in source.chunks(1024) {
-        work.step(chunk.len())?;
-        destination.extend_from_slice(chunk);
-    }
-    Ok(())
+    work.extend(destination, source)
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -168,11 +161,7 @@ fn overwrite_with<T: Copy>(
     let destination = destination.get_or_insert_default();
     destination.clear();
     destination.reserve(source.len());
-    for chunk in source.chunks(1024) {
-        work.step(chunk.len())?;
-        destination.extend_from_slice(chunk);
-    }
-    Ok(())
+    work.extend(destination, source)
 }
 
 fn clear_if_present<T>(destination: &mut Option<Vec<T>>) {

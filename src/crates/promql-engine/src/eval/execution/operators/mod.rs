@@ -304,7 +304,7 @@ struct FoldRun<'a> {
     work: WindowWork,
     numeric_scratch: Vec<u64>,
     range_failure: Option<Box<numeric::RangeFailure>>,
-    raw_headers: Option<Box<Vec<crate::eval::series::selector::HeaderValue>>>,
+    raw_headers: Option<Vec<crate::eval::series::selector::HeaderValue>>,
 }
 
 impl FoldRun<'_> {

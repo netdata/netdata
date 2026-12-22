@@ -84,6 +84,18 @@ impl<'a> HistogramWork<'a> {
         }
         Ok(())
     }
+    /// Appends in blocks and polls before each.
+    pub(crate) fn extend<T: Copy>(
+        self,
+        target: &mut Vec<T>,
+        source: &[T],
+    ) -> Result<(), Interrupted> {
+        for chunk in source.chunks(1024) {
+            self.step(chunk.len())?;
+            target.extend_from_slice(chunk);
+        }
+        Ok(())
+    }
     pub(crate) fn source(
         self,
         arguments: std::fmt::Arguments<'_>,

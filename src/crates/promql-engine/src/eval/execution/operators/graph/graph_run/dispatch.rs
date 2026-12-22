@@ -150,9 +150,7 @@ where
             self.membership_nodes,
             &mut self.effects,
             &mut self.bound,
-            self.group_marks
-                .as_deref_mut()
-                .map_or(&mut [][..], |marks| &mut marks[..]),
+            self.group_marks.as_deref_mut().unwrap_or_default(),
             self.arguments.as_deref(),
             self.catalog,
             frame.node,

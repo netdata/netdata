@@ -24,74 +24,17 @@ pub(crate) fn open_cursor<'a, S: Series>(
     if bounds.start_ms > bounds.end_ms {
         return Err(StorageError::Invalid("invalid stream bounds"));
     }
-    from_owner(own_cursor(series, bounds, control, account)?, bounds)
+    SeriesReader::new(open_source(series, bounds, control, account)?, bounds)
 }
 
-fn own_cursor<'a, S: Series>(
+fn open_source<'a, S: Series>(
     series: &'a S,
     bounds: TimeBounds,
     control: &Control,
     account: &'a QueryAccounting,
-) -> Result<S::Vector<'a>, StorageError> {
+) -> Result<CursorSource<S::Vector<'a>>, StorageError> {
     account.provider_call();
-    series.vector_cursor(bounds, control)
-}
-
-fn from_owner<C: VectorCursor>(
-    cursor: C,
-    bounds: TimeBounds,
-) -> Result<SeriesReader<CursorSource<C>>, StorageError> {
-    SeriesReader::new(
-        CursorSource {
-            cursor,
-            exhausted: false,
-        },
-        bounds,
-    )
-}
-
-fn from_position<C: VectorCursor>(
-    cursor: C,
-    bounds: TimeBounds,
-    scanned_to: Option<i64>,
-    released_through: Option<i64>,
-) -> Result<SeriesReader<CursorSource<C>>, StorageError> {
-    SeriesReader::at_position(
-        CursorSource {
-            cursor,
-            exhausted: false,
-        },
-        bounds,
-        scanned_to,
-        released_through,
-    )
-}
-
-fn next_raw<'a, C: VectorCursor>(
-    cursor: &'a mut C,
-    until_ms: i64,
-    row: &mut Row<'_>,
-) -> Result<CursorNext<'a>, StorageError> {
-    row.provider_call();
-    cursor.next_with(until_ms, row)
-}
-
-fn release_raw<C: VectorCursor>(
-    cursor: &mut C,
-    from_ms: i64,
-    row: &mut Row,
-) -> Result<(), StorageError> {
-    row.account.provider_call();
-    cursor.release_with(from_ms, row)
-}
-
-fn window_raw<C: VectorCursor>(
-    cursor: &mut C,
-    first_ms: i64,
-    row: &mut Row,
-) -> Result<(), StorageError> {
-    row.account.provider_call();
-    cursor.window_with(first_ms, row)
+    Ok(CursorSource::new(series.vector_cursor(bounds, control)?))
 }
 
 /// Source membership is left-open. Sub-millisecond smoothing can place the initial
@@ -422,7 +365,7 @@ pub(crate) fn open_matrix_observed<'a, S: Series>(
 ) -> Result<Option<MatrixStream<CursorSource<S::Vector<'a>>>>, ExecutionError> {
     control.check_now()?;
     prime_matrix_observed(
-        own_cursor(series, physical, control, account)?,
+        open_source(series, physical, control, account)?,
         physical,
         interval,
         control,
@@ -556,9 +499,9 @@ pub(crate) fn discard_matrix<S: Series>(
         }
         Ok(())
     };
-    let cursor = own_cursor(series, physical, row.control, row.account)?;
+    let source = open_source(series, physical, row.control, row.account)?;
     if let Some(mut matrix) = prime_matrix_observed(
-        cursor,
+        source,
         physical,
         read,
         row.control,
@@ -603,8 +546,8 @@ pub(crate) fn open_window_cursor<'a, S: Series>(
     ExecutionError,
 > {
     control.check_now()?;
-    let cursor = own_cursor(series, bounds, control, account)?;
-    let reader = prime_matrix_observed(cursor, bounds, initial_matrix, control, account, initial)?;
+    let source = open_source(series, bounds, control, account)?;
+    let reader = prime_matrix_observed(source, bounds, initial_matrix, control, account, initial)?;
     Ok(reader.map(|matrix| {
         // A float retains its one unit. A projected histogram contributes its header.
         let primed = matrix.initial_read.map(|units| {
@@ -665,11 +608,12 @@ fn prime_matrix<C: VectorCursor>(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<Option<MatrixStream<CursorSource<C>>>, ExecutionError> {
-    prime_matrix_observed(cursor, physical, interval, control, account, |_, _| Ok(()))
+    let source = CursorSource::new(cursor);
+    prime_matrix_observed(source, physical, interval, control, account, |_, _| Ok(()))
 }
 
 fn prime_matrix_observed<C: VectorCursor>(
-    mut cursor: C,
+    mut source: CursorSource<C>,
     physical: TimeBounds,
     interval: MatrixInterval,
     control: &Control,
@@ -689,7 +633,7 @@ fn prime_matrix_observed<C: VectorCursor>(
     let mut primed = false;
     let mut primed_float = None;
     if seek_ms != i64::MIN || lower_ms == end_ms || bounds.start_ms > bounds.end_ms {
-        let first = match next_raw(&mut cursor, physical.end_ms, &mut row) {
+        let first = match source.read(physical, &mut row) {
             Ok(CursorNext::Point(point)) => {
                 let time_ms = point.sample.time_ms;
                 validate_stream_sample(time_ms, physical, None, &row)?;
@@ -724,22 +668,22 @@ fn prime_matrix_observed<C: VectorCursor>(
         control.check()?;
         bounds.start_ms = first.max(seek_ms);
         if bounds.start_ms > bounds.end_ms {
-            while let Ok(CursorNext::Point(_)) = next_raw(&mut cursor, physical.end_ms, &mut row) {}
+            while let Ok(CursorNext::Point(_)) = source.read(physical, &mut row) {}
             return control.check().map(|()| None).map_err(Into::into);
         }
         if seek_ms > first {
-            release_raw(&mut cursor, seek_ms, &mut row)?;
+            source.release(seek_ms, &mut row)?;
             scanned_to = seek_ms.checked_sub(1);
             released_through = scanned_to;
         } else {
             // Keep the first point replayable without publishing it before its evaluation tick.
-            window_raw(&mut cursor, bounds.start_ms, &mut row)?;
+            source.window(bounds.start_ms, &mut row)?;
             scanned_to = first.checked_sub(1);
             primed = true;
         }
     }
     let mut result = MatrixStream::new(
-        from_position(cursor, bounds, scanned_to, released_through)?,
+        SeriesReader::at_position(source, bounds, scanned_to, released_through)?,
         lower_ms,
         end_ms,
     );
@@ -752,6 +696,19 @@ fn prime_matrix_observed<C: VectorCursor>(
 }
 
 impl<C: VectorCursor> CursorSource<C> {
+    fn new(cursor: C) -> Self {
+        Self {
+            cursor,
+            exhausted: false,
+        }
+    }
+
+    /// One counted read, outside a reader.
+    fn read(&mut self, bounds: TimeBounds, row: &mut Row) -> Result<CursorNext<'_>, StorageError> {
+        row.provider_call();
+        self.pull(bounds, row)
+    }
+
     #[inline(always)]
     fn pull(&mut self, bounds: TimeBounds, row: &mut Row) -> Result<CursorNext<'_>, StorageError> {
         let next = self.cursor.next_with(bounds.end_ms, row);

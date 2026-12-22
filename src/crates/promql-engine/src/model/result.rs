@@ -88,18 +88,7 @@ pub(crate) fn append_bytes_checked(
     account: &QueryAccounting,
     control: &Control,
 ) -> Result<(), Interrupted> {
-    append_bytes_with(target, bytes, HistogramWork::new(control, account))
-}
-fn append_bytes_with(
-    target: &mut Vec<u8>,
-    bytes: &[u8],
-    work: HistogramWork<'_>,
-) -> Result<(), Interrupted> {
-    for chunk in bytes.chunks(1024) {
-        work.step(chunk.len())?;
-        target.extend_from_slice(chunk);
-    }
-    Ok(())
+    HistogramWork::new(control, account).extend(target, bytes)
 }
 fn copy_label_with(
     label: LabelRef<'_>,
@@ -108,8 +97,8 @@ fn copy_label_with(
     debug_assert!(!label.value.is_empty(), "a label without a value");
     let mut name = Vec::with_capacity(label.name.len());
     let mut value = Vec::with_capacity(label.value.len());
-    append_bytes_with(&mut name, label.name, work)?;
-    append_bytes_with(&mut value, label.value, work)?;
+    work.extend(&mut name, label.name)?;
+    work.extend(&mut value, label.value)?;
     Ok(OwnedLabel { name, value })
 }
 impl OwnedLabels {
@@ -877,7 +866,7 @@ impl Collector {
             }
             OutputChunk::String { time_ms, value } => {
                 let mut bytes = Vec::with_capacity(value.len());
-                append_bytes_with(&mut bytes, value, work)?;
+                work.extend(&mut bytes, value)?;
                 result.string = Some((time_ms, bytes));
             }
             OutputChunk::Series {
