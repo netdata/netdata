@@ -1439,6 +1439,11 @@ where
         }
     }
 
+    /// Whether a node of this chain found an error that it raises later. A chain without input has no states.
+    fn fails(&self) -> bool {
+        (0..self.states.len()).any(|node| self.keeps_failure(node))
+    }
+
     /// Whether `node` found an error that it raises in `finish_node`.
     fn keeps_failure(&self, node: usize) -> bool {
         match &self.states[node] {

@@ -766,11 +766,7 @@ where
                         .add(child.logical_units(operands, child.run.plan.last));
                 }
                 // The function above a subquery runs after every step of it.
-                let failed = owner.single_step
-                    && children[..=id]
-                        .iter()
-                        .flatten()
-                        .any(|run| (0..run.nodes.len()).any(|node| run.keeps_failure(node)));
+                let failed = owner.single_step && children[..=id].iter().flatten().any(Self::fails);
                 *returned = Some(Ok(if state.blocked || failed {
                     Produced::Blocked
                 } else {

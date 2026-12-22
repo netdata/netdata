@@ -806,6 +806,15 @@ fn the_error_of_the_operand_that_runs_first_is_the_answer() {
             None,
         ),
         (
+            "n + max_over_time(topk(scalar(last_over_time(m[1s] anchored)), n)[1s:1s])",
+            INSTANT,
+            true,
+            &[
+                "error: anchored modifier can only be used with: changes, delta, increase, rate, resets - not with last_over_time",
+            ],
+            None,
+        ),
+        (
             "topk(scalar(n + on() sum by(__type__)(m)), n)",
             INSTANT,
             true,
