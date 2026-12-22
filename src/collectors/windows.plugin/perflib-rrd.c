@@ -69,8 +69,10 @@ uint64_t perflib_counter_delta(uint64_t previous, uint64_t current, bool is_32bi
     return delta < (UINT64_C(1) << 31) ? delta : 0;
 }
 
-// Interval average of a PERF_AVERAGE_TIMER/PERF_AVERAGE_BULK counter, whose base is stored in Time.
-// Returns the base delta, or 0 for an idle interval; false when the two samples cannot form an interval.
+// Interval base of a PERF_AVERAGE_TIMER/PERF_AVERAGE_BULK counter, whose base is stored in Time.
+// Returns true for a valid interval, with the base delta in *base_delta; 0 there means an idle interval (no
+// operation completed). Returns false when the samples cannot form an interval; read *base_delta only on
+// success.
 static bool perflib_average_base_delta(const COUNTER_DATA *d, DWORD counter_type, uint64_t *base_delta)
 {
     if (!d->updated || d->current.CounterType != counter_type || d->previous.CounterType != counter_type ||

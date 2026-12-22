@@ -10,31 +10,25 @@
 // --------------------------------------------------------------------------------------------------------------------
 // Reference-counted array for pluginsd dimension caching
 //
-// This structure provides thread-safe access to the dimension cache array used by the pluginsd protocol.
-// The reference counting ensures that the array is not freed while any thread is still using it.
+// Each chart caches its slot -> RRDDIM_ACQUIRED lookups in a PRD_ARRAY. A reference keeps the array memory
+// alive; it does not protect the entries. Moving entries to a new array and detaching the array from the chart
+// happen under st->pluginsd.spinlock; RRDDIM_ACQUIRED references are released after unlocking.
 //
-// THREAD SAFETY - LIFECYCLE SEPARATION:
-// -------------------------------------
-// The design relies on collector and cleanup never running concurrently on the same chart:
-//
-// 1. collector_tid: Primary synchronization mechanism
-//    - Collector sets collector_tid BEFORE accessing the array
-//    - Collector clears collector_tid AFTER all operations are complete
-//    - Cleanup code checks collector_tid and SKIPS if non-zero
-//    - This allows the collector to use lock-free operations (get_unsafe, replace, release)
-//
-// 2. spinlock + refcount: Coordinates concurrent cleanup operations
-//    - prd_array_acquire(): Takes spinlock, loads pointer, increments refcount
-//    - Used by cleanup code when collector is NOT active
-//    - Prevents races between multiple cleanup threads
-//
-// 3. Lifecycle guarantee: In production, cleanup only runs when:
-//    - Stream receiver is stopped (collector thread terminated)
-//    - collector_tid is explicitly cleared before cleanup
-//    - Therefore, collector's replace+release never races with cleanup's acquire
-//
-// HOT PATH (collector active, collector_tid set): Lock-free
-// CLEANUP PATH (collector stopped, collector_tid == 0): Uses spinlock
+// - The active collector (st->pluginsd.collector_tid == its tid) reads the array and writes its entries
+//   without the spinlock or a reference: unslot and cleanup called from other threads check collector_tid
+//   under the spinlock and skip while a different thread is registered as the collector.
+// - Growth is not lock-free. The collector allocates the larger array outside the spinlock, re-checks the size
+//   under it, then copies the entries, clears them in the old array, swaps the pointer and releases the old
+//   array.
+// - Unslot skips detaching if a different thread is the collector (it still clears the host's slot mapping).
+//   The collector itself borrows the array; any other caller takes a reference and detaches only if the
+//   refcount is exactly 2 (the chart's and its own). Entries are detached under the spinlock and their
+//   RRDDIM_ACQUIRED references released after unlocking.
+// - Cleanup also skips if a different thread is the collector. A call from the collector itself is a lifecycle
+//   violation: fatal with NETDATA_INTERNAL_CHECKS, otherwise it clears collector_tid and continues. It swaps the
+//   array pointer to NULL under the spinlock and, after unlocking, releases the entries and the array only if
+//   it holds the only reference. With any other refcount it drops its own reference and returns, leaving the
+//   entries in the array (fatal with NETDATA_INTERNAL_CHECKS).
 // --------------------------------------------------------------------------------------------------------------------
 
 typedef struct pluginsd_rrddim_array {
@@ -78,8 +72,9 @@ static inline PRD_ARRAY *prd_array_acquire_locked(PRD_ARRAY **array_ptr) {
 // Returns NULL if no array exists
 // The caller MUST call prd_array_release() when done
 //
-// IMPORTANT: Only call this when collector_tid == 0 (collector not active).
-// Uses spinlock to coordinate with other cleanup operations.
+// Takes the spinlock only for the load and the increment, for paths that do not already hold it.
+// Only valid while no collector is active (collector_tid == 0). Currently unused: unslot holds the spinlock
+// and calls prd_array_acquire_locked(), and the active collector borrows the array with prd_array_get_unsafe().
 static inline PRD_ARRAY *prd_array_acquire(PRD_ARRAY **array_ptr, SPINLOCK *spinlock) {
     spinlock_lock(spinlock);
     PRD_ARRAY *arr = prd_array_acquire_locked(array_ptr);
@@ -122,13 +117,10 @@ static inline void prd_array_release(PRD_ARRAY *arr) {
     }
 }
 
-// Atomically replace the array pointer with a new array
-// Returns the old array (caller must release it) or NULL if there was no old array
-// The new_arr can be NULL to clear the array
-//
-// Thread safety depends on context:
-// - Collector (collector_tid set): No spinlock needed - cleanup will skip
-// - Cleanup (collector_tid == 0): Should hold spinlock to coordinate with other cleanup
+// Atomically swap the array pointer; new_arr may be NULL to clear it. Returns the old array, whose reference
+// the caller now owns and must release (or NULL). The exchange moves no entries: growth copies them into the
+// new array under st->pluginsd.spinlock before swapping; cleanup swaps to NULL under the spinlock and, after
+// unlocking, releases the entries only if it holds the only reference.
 static inline PRD_ARRAY *prd_array_replace(PRD_ARRAY **array_ptr, PRD_ARRAY *new_arr) {
     return __atomic_exchange_n(array_ptr, new_arr, __ATOMIC_ACQ_REL);
 }
@@ -137,7 +129,8 @@ static inline PRD_ARRAY *prd_array_replace(PRD_ARRAY **array_ptr, PRD_ARRAY *new
 // when external synchronization guarantees the array won't be freed)
 // WARNING: The returned pointer may become invalid at any time unless:
 // - The caller holds the spinlock, OR
-// - The caller is the collector thread with collector_tid set (preventing cleanup)
+// - The caller is the active collector (collector_tid is its tid): unslot and cleanup from other threads skip
+//   the array while it is registered
 static inline PRD_ARRAY *prd_array_get_unsafe(PRD_ARRAY **array_ptr) {
     return __atomic_load_n(array_ptr, __ATOMIC_ACQUIRE);
 }

@@ -14,7 +14,7 @@
  * In clone mode, the dictionary does all the memory management.
  * The default is clone for both names and values.
  * Set DICT_OPTION_NAME_LINK_DONT_CLONE to link names.
- * Set DICT_OPTION_VALUE_LINK_DONT_CLONE to link names.
+ * Set DICT_OPTION_VALUE_LINK_DONT_CLONE to link values.
  *
  * ORDERED
  * Items are ordered in the order they are added (new items are appended at the end).
@@ -137,21 +137,19 @@ DICTIONARY *dictionary_create_view(DICTIONARY *master);
 typedef void (*dict_cb_insert_t)(const DICTIONARY_ITEM *item, void *value, void *data);
 void dictionary_register_insert_callback(DICTIONARY *dict, dict_cb_insert_t insert_callback, void *data);
 
-// a delete callback to be called just before an item is deleted forever
-// this callback is called while the dictionary is write locked!
+// a delete callback, called before an existing value is replaced and before the last reference to the shared
+// value is freed; it may run with or without the dictionary write lock held
 typedef void (*dict_cb_delete_t)(const DICTIONARY_ITEM *item, void *value, void *data);
 void dictionary_register_delete_callback(DICTIONARY *dict, dict_cb_delete_t delete_callback, void *data);
 
-// a merge callback to be called when DICT_OPTION_DONT_OVERWRITE_VALUE
-// and an item is already found in the dictionary - the dictionary does nothing else in this case
-// the old_value will remain in the dictionary - the new_value is ignored
-// The callback should return true if the value has been updated (it increases the dictionary version).
+// Called when DICT_OPTION_DONT_OVERWRITE_VALUE is set and the item already exists. The dictionary keeps
+// old_value and does not overwrite it; the callback receives both values and may merge new_value into
+// old_value. It should return true if it updated the value (this increases the dictionary version).
 typedef bool (*dict_cb_conflict_t)(const DICTIONARY_ITEM *item, void *old_value, void *new_value, void *data);
 void dictionary_register_conflict_callback(DICTIONARY *dict, dict_cb_conflict_t conflict_callback, void *data);
 
-// a reaction callback to be called after every item insertion or conflict
-// after the constructors have finished and the items are fully available for use
-// and the dictionary is not write locked anymore
+// a reaction callback, called after an item is inserted or replaced, or after a conflict callback returns true,
+// once the constructors have finished and the dictionary is no longer write locked
 typedef void (*dict_cb_react_t)(const DICTIONARY_ITEM *item, void *value, void *data);
 void dictionary_register_react_callback(DICTIONARY *dict, dict_cb_react_t react_callback, void *data);
 
@@ -181,35 +179,31 @@ size_t cleanup_destroyed_dictionaries(bool shutdown);
 void dictionary_print_still_allocated_stacktraces(void);
 
 // ----------------------------------------------------------------------------
-// Set an item in the dictionary
+// Set an item in a master dictionary (views: see dictionary_view_set*() below)
 //
-// - if an item with the same name does not exist, create one
-// - if an item with the same name exists, then:
-//        a) if DICT_OPTION_DONT_OVERWRITE_VALUE is set, just return the existing value (ignore the new value)
-//   else b) reset the value to the new value passed at the call
+// - if no item with this name exists, create one
+// - if one exists:
+//     a) without DICT_OPTION_DONT_OVERWRITE_VALUE, replace its value (the delete callback runs on the old
+//        value, then the insert callback on the new one)
+//     b) with it, keep the existing value. If a conflict callback is registered, it receives the new value
+//        and may merge it into the existing one.
 //
-// When DICT_OPTION_VALUE_LINK_DONT_CLONE is set, the value is linked, otherwise it is copied
-// When DICT_OPTION_NAME_LINK_DONT_CLONE is set, the name is linked, otherwise it is copied
+// Values are copied unless DICT_OPTION_VALUE_LINK_DONT_CLONE is set; names are copied unless
+// DICT_OPTION_NAME_LINK_DONT_CLONE is set. Copied memory is owned by the dictionary.
 //
-// When neither DICT_OPTION_VALUE_LINK_DONT_CLONE nor DICT_OPTION_NAME_LINK_DONT_CLONE are set, all the
-// memory management for names and values is done by the dictionary.
-//
-// Passing NULL as value, the dictionary will callocz() the newly allocated value, otherwise it will copy it.
-// Passing 0 as value_len, the dictionary will set the value to NULL (no allocations for value will be made).
+// Copied values: a NULL value with value_len > 0 allocates zeroed memory; value_len == 0 stores NULL.
+// Linked values: the pointer is stored as given, even when value_len == 0.
 //
 // The set family MAY REFUSE THE INSERT: if another thread is destroying the
 // dictionary, nothing is inserted. How that is reported depends on the form:
 //
-//   dictionary_set_and_acquire_item*() - returns NULL. This is the ONLY
-//       unambiguous failure signal in the family: a successful insert always
-//       returns an acquired item. Callers that can race a dictionary_destroy()
-//       must check it.
-//   dictionary_set() / dictionary_set_advanced() / dictionary_view_set*() -
-//       return the item's value, so NULL is AMBIGUOUS. They also return NULL
-//       after a SUCCESSFUL insert with value_len == 0 (the value is NULL by
-//       design, see above), and on invalid input (bad or over-long name,
-//       over-long value). A caller that must distinguish refusal from either
-//       of those has to use the *_and_acquire_item*() form.
+//   dictionary_set_and_acquire_item*() / dictionary_view_set_and_acquire_item*() - return NULL
+//       on failure and an acquired item on success, so they are the forms that tell success from
+//       failure. Callers that can race a dictionary_destroy() must check it. They do not tell refusal
+//       from invalid input (bad or over-long name, over-long value): both return NULL.
+//   dictionary_set() / dictionary_set_advanced() / dictionary_view_set() / dictionary_view_set_advanced() -
+//       return the item's value, so NULL is AMBIGUOUS: failure, or success with a NULL value (e.g. a
+//       copied value set with value_len == 0). Use the *_and_acquire_item*() form to tell them apart.
 //
 // Concurrency contract for dictionary_destroy():
 //   Safe   - other threads already inside the dictionary API (a set/get/del
@@ -240,7 +234,9 @@ void *dictionary_view_set_advanced(DICTIONARY *dict, const char *name, ssize_t n
 
 // ----------------------------------------------------------------------------
 // Get an item from the dictionary
-// If it returns NULL, the item is not found
+// dictionary_get() returns the item's value. NULL does not prove the key is absent: a present item can have a
+// NULL value. To test presence, use dictionary_get_and_acquire_item() and release the item with
+// dictionary_acquired_item_release() when done.
 
 #define dictionary_get(dict, name) dictionary_get_advanced(dict, name, -1)
 void *dictionary_get_advanced(DICTIONARY *dict, const char *name, ssize_t name_len);

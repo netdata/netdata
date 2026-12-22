@@ -82,52 +82,33 @@ struct journal_v2_block_trailer {
 /*
  * Journal File V2 Format
  *
- * File Layout:
- * +------------------------------------------------+
- * | HEADER SECTION                                 |
- * |   +--------------------------------------------+
- * |   | Header (72 bytes)                          |
- * |   |   - magic, times, counts, offsets          |
- * |   +--------------------------------------------+
- * |   | Padding (to 4096 bytes)                    |
- * +------------------------------------------------+
- * | EXTENT SECTION                                 |
- * |   +--------------------------------------------+
- * |   | Extent Items                               |
- * |   |   - Array of Extent Entries (16 bytes each)|
- * |   +--------------------------------------------+
- * |   | Extent Section Trailer (4 bytes CRC)       |
- * +------------------------------------------------+
- * | METRICS SECTION                                |
- * |   +--------------------------------------------+
- * |   | Metric List                                |
- * |   |   - Array of Metric Entries (36 bytes each)|
- * |   +--------------------------------------------+
- * |   | Metric List Trailer (4 bytes CRC)          |
- * +------------------------------------------------+
- * | PAGE DATA SECTION                              |
- * |   +--------------------------------------------+
- * |   | For each metric:                           |
- * |   |   - Page Header (28 bytes)                 |
- * |   |   - Page Entries (20 bytes each)           |
- * |   |   - Page Trailer (4 bytes CRC)             |
- * +------------------------------------------------+
- * | FILE TRAILER                                   |
- * |   - File CRC (4 bytes)                         |
- * +------------------------------------------------+
+ * Sections in file order. Offsets are from the start of the file; the header stores them, except the samples
+ * section's, which is in its descriptor.
+ *
+ *   1. Header block, RRDENG_BLOCK_SIZE (4 KiB), zero-filled:
+ *        - struct journal_v2_header. Its size depends on the ABI (it ends with a pointer and may have
+ *          alignment padding): 72 bytes on LP64, less on some 32-bit builds.
+ *        - the optional samples descriptor, at JOURNAL_V2_SAMPLES_DESCRIPTOR_OFFSET (see below)
+ *   2. Extent list:  extent_count x struct journal_extent_list (16 bytes), then a 4-byte CRC trailer
+ *   3. Metric list:  metric_count x struct journal_metric_list (36 bytes), then a 4-byte CRC trailer
+ *   4. Page lists, one per metric: struct journal_page_header, its journal_page_list entries (20 bytes),
+ *      then a 4-byte CRC trailer over the entries. The writer reserves header and trailer space per page
+ *      but writes them per metric, so unused space can follow the last page list.
+ *   5. Optional samples section: uint32_t samples[metric_count], then a 4-byte CRC trailer
+ *   6. File trailer: 4-byte CRC32 of struct journal_v2_header
  *
  * Data Integrity:
- * - All sections have CRC32 checksums
- * - The file header CRC is stored in the file trailer
- * - Each section (extent list, metric list) has its own trailer with CRC
- * - Each page header includes a CRC of its content
+ * - The extent list, the metric list, every page list and the samples section end with their own CRC32.
+ * - Each journal_page_header carries a CRC32 of itself, computed with its crc field set to JOURVAL_V2_MAGIC.
+ * - The file trailer covers sizeof(struct journal_v2_header), including its internal padding, and nothing else:
+ *   not the rest of the header block nor the samples descriptor, which carries its own CRC32.
  *
  * Time Representation:
  * - File-level times are stored in microseconds (start_time_ut, end_time_ut)
  * - Page-level times are stored as deltas in seconds relative to the journal start time
  */
 
-// Journal v2 header (72 bytes)
+// Journal v2 header. sizeof() is ABI-dependent (72 bytes on LP64); see JOURNAL_V2_SAMPLES_DESCRIPTOR_OFFSET.
 struct journal_v2_header {
     // File type identifier
     //   - 0x01230317: Normal journal file
@@ -135,7 +116,7 @@ struct journal_v2_header {
     //   - 0x02230317: File should be skipped
     uint32_t magic;
 
-    // --- implicit padding of 4-bytes because the struct is not packed ---
+    // --- 4 bytes of implicit padding on ABIs that align usec_t to 8 bytes (none on i386) ---
 
     // Mininimum start time in microseconds
     usec_t start_time_ut;

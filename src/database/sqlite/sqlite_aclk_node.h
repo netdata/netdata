@@ -50,17 +50,17 @@ static inline uint64_t manifest_publication_key(uint64_t hash, usec_t session)
 // insertion order, so that tail is the same hosts on every pass, and a pass that takes longer than
 // the timer period (it is skipped while alert_push_running) lowers B*W further.
 //
-// So the oldest deadline wins instead of the lowest index. A host that is not served only gets
-// older, so its position strictly improves every pass until it is inside the budget, whatever the
-// fleet size - while the budget itself stays fixed.
+// So the cutoff below favors older deadlines across passes instead of the lowest index: a host that is not
+// served keeps its deadline while hosts that re-arm get later ones, whatever the fleet size, and the budget
+// itself stays fixed. Within a pass, eligible hosts are served in traversal order until the budget runs out.
 //
-// `cutoff` is carried from the previous pass, because the deadlines that decide it are only known
-// once the walk that collects them has finished. It is the oldest deadline the previous pass left
-// UNSERVED (of the MAX_NODE_MANIFESTS_PER_SCAN oldest such), which is exactly the set the next pass
-// should admit; deadlines only age, so a pass of lag cannot reorder them. Zero means unrestricted -
-// no due host went unserved, so there is nothing to prioritize - and is also the initial value, so
-// the first pass behaves as a plain budget. An armed deadline is never itself 0, so the sentinel is
-// unambiguous, and manifest_pacer_end() restores it whenever a pass leaves nothing waiting.
+// `cutoff` is carried from the previous pass, because the deadlines that decide it are only known once the
+// walk that collects them has finished. Each pass tracks up to MAX_NODE_MANIFESTS_PER_SCAN of the oldest
+// deadlines it could not serve; the newest of those becomes the next pass's inclusive cutoff. The next pass
+// then admits only hosts at least as overdue as that set, so hosts re-armed with newer deadlines wait. The
+// publish budget still applies on top; equal deadlines can qualify more hosts than it allows. Zero means no
+// cutoff: it is the initial value and what manifest_pacer_end() sets when a pass deferred nothing. An armed
+// deadline is never 0, so the sentinel is unambiguous.
 typedef struct manifest_pacer {
     time_t cutoff;                                 // carried across passes; 0 means unrestricted
     time_t deadlines[MAX_NODE_MANIFESTS_PER_SCAN]; // oldest deadlines this pass could not serve
@@ -112,9 +112,9 @@ static inline void manifest_pacer_defer(MANIFEST_PACER *pacer, time_t deadline)
     pacer->deadlines[i] = deadline;
 }
 
-// Ends a pass: hand the next one the oldest deadline this one could not serve, so those hosts are
-// admitted ahead of any host that re-arms in the meantime. Nothing left waiting means no
-// restriction, which is also what keeps a stale cutoff from outliving the backlog that produced it.
+// Ends a pass: carry the newest tracked deferred deadline into the next pass as its inclusive cutoff, so hosts
+// with newer deadlines must wait. A pass that deferred nothing clears the cutoff, so a stale one cannot outlive
+// the backlog that produced it.
 static inline void manifest_pacer_end(MANIFEST_PACER *pacer)
 {
     pacer->cutoff = pacer->deferred ? pacer->deadlines[pacer->deferred - 1] : 0;

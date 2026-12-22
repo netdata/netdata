@@ -76,9 +76,9 @@ static inline void rrdset_clear_host_chart_slot_mapping(RRDSET *st, int32_t last
 // This is called when switching charts, marking them obsolete, or during cleanup.
 //
 // Safe to call from:
-// - The collector thread itself (collector_tid == gettid_cached()): uses lock-free access
-// - Any thread when the collector is fully stopped (collector_tid == 0): uses refcount
-// Skips with a warning if a DIFFERENT thread's collector is active.
+// - The collector thread itself (collector_tid == gettid_cached()): borrows the array, detaches under the spinlock
+// - Any thread when no collector is active (collector_tid == 0): takes a reference, detaches under the spinlock
+// Skips with a warning if a DIFFERENT thread's collector is active; the host's slot mapping is still cleared.
 
 void rrdset_pluginsd_receive_unslot(RRDSET *st) {
     if(!st)
