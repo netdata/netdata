@@ -4,270 +4,349 @@ package riakkv
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
-
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataStats, _ = os.ReadFile("testdata/stats.json")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-		"dataStats":      dataStats,
-	} {
-		require.NotNil(t, data, name)
-
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	configJSON := readFile(t, "testdata/config.json")
+	configYAML := readFile(t, "testdata/config.yaml")
+	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		wantFail bool
-		config   Config
+		prepare func(*Collector)
+		wantErr string
 	}{
-		"success with default": {
-			wantFail: false,
-			config:   New().Config,
+		"default config": {},
+		"missing URL": {
+			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: "config validation: 'url' not set",
 		},
-		"fail when URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
+		"URL without scheme": {
+			prepare: func(c *Collector) { c.URL = "127.0.0.1:8098/stats" },
+			wantErr: "config validation: the URL cannot be parsed",
+		},
+		"missing TLS CA": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: "init HTTP client",
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+			c := New()
+			if test.prepare != nil {
+				test.prepare(c)
 			}
+			err := c.Init(t.Context())
+			if test.wantErr != "" {
+				assert.ErrorContains(t, err, test.wantErr)
+			} else {
+				assert.NoError(t, err)
+			}
+			c.Cleanup(t.Context())
 		})
 	}
 }
 
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		prepare  func(t *testing.T) (collr *Collector, cleanup func())
-	}{
-		"success on valid response": {
-			wantFail: false,
-			prepare:  caseOkResponse,
-		},
-		"fail on invalid data response": {
-			wantFail: true,
-			prepare:  caseInvalidDataResponse,
-		},
-		"fail on connection refused": {
-			wantFail: true,
-			prepare:  caseConnectionRefused,
-		},
-		"fail on 404 response": {
-			wantFail: true,
-			prepare:  case404,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
+func TestCollector_Cleanup(t *testing.T) {
+	c := New()
+	c.Cleanup(t.Context())
+	require.NoError(t, c.Init(t.Context()))
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
 }
 
 func TestCollector_Collect(t *testing.T) {
+	// Only the older Search engine, which Riak 2.0 replaced, has these.
+	isOldSearchStat := func(name string) bool { return strings.HasPrefix(name, "riak_search_") }
+	isSearchStat := func(name string) bool { return strings.HasPrefix(name, "search_") || isOldSearchStat(name) }
+
 	tests := map[string]struct {
-		prepare     func(t *testing.T) (collr *Collector, cleanup func())
-		wantMetrics map[string]int64
+		fixture string
+		// missing reports the charted statistics that the fixture does not have.
+		missing func(name string) bool
 	}{
-		"success on valid response": {
-			prepare: caseOkResponse,
-			wantMetrics: map[string]int64{
-				"consistent_get_time_100":          1,
-				"consistent_get_time_95":           1,
-				"consistent_get_time_99":           1,
-				"consistent_get_time_mean":         1,
-				"consistent_get_time_median":       1,
-				"consistent_gets_total":            1,
-				"consistent_put_time_100":          1,
-				"consistent_put_time_95":           1,
-				"consistent_put_time_99":           1,
-				"consistent_put_time_mean":         1,
-				"consistent_put_time_median":       1,
-				"consistent_puts_total":            1,
-				"index_fsm_active":                 1,
-				"list_fsm_active":                  1,
-				"memory_processes":                 274468041,
-				"memory_processes_used":            274337336,
-				"node_get_fsm_active":              1,
-				"node_get_fsm_objsize_100":         1037,
-				"node_get_fsm_objsize_95":          1,
-				"node_get_fsm_objsize_99":          1025,
-				"node_get_fsm_objsize_mean":        791,
-				"node_get_fsm_objsize_median":      669,
-				"node_get_fsm_rejected":            1,
-				"node_get_fsm_siblings_100":        1,
-				"node_get_fsm_siblings_95":         1,
-				"node_get_fsm_siblings_99":         1,
-				"node_get_fsm_siblings_mean":       1,
-				"node_get_fsm_siblings_median":     1,
-				"node_get_fsm_time_100":            678351,
-				"node_get_fsm_time_95":             1,
-				"node_get_fsm_time_99":             10148,
-				"node_get_fsm_time_mean":           2161,
-				"node_get_fsm_time_median":         1022,
-				"node_gets_total":                  422626,
-				"node_put_fsm_active":              1,
-				"node_put_fsm_rejected":            1,
-				"node_put_fsm_time_100":            1049568,
-				"node_put_fsm_time_95":             19609,
-				"node_put_fsm_time_99":             37735,
-				"node_put_fsm_time_mean":           11828,
-				"node_put_fsm_time_median":         5017,
-				"node_puts_total":                  490965,
-				"object_counter_merge_time_100":    1,
-				"object_counter_merge_time_95":     1,
-				"object_counter_merge_time_99":     1,
-				"object_counter_merge_time_mean":   1,
-				"object_counter_merge_time_median": 1,
-				"object_map_merge_time_100":        1,
-				"object_map_merge_time_95":         1,
-				"object_map_merge_time_99":         1,
-				"object_map_merge_time_mean":       1,
-				"object_map_merge_time_median":     1,
-				"object_set_merge_time_100":        1,
-				"object_set_merge_time_95":         1,
-				"object_set_merge_time_99":         1,
-				"object_set_merge_time_mean":       1,
-				"object_set_merge_time_median":     1,
-				"pbc_active":                       46,
-				"read_repairs":                     1,
-				"sys_process_count":                2169,
-				"vnode_counter_update_total":       1,
-				"vnode_map_update_total":           1,
-				"vnode_set_update_total":           1,
-			},
+		"Riak KV 2.2.3":             {fixture: "testdata/v2.2.3/stats.json", missing: isSearchStat},
+		"Riak KV 2.2.3 with Search": {fixture: "testdata/v2.2.3/stats-search.json", missing: isOldSearchStat},
+		"Riak KV 3.4.2":             {fixture: "testdata/v3.4.2/stats.json", missing: isSearchStat},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			data := readFile(t, test.fixture)
+			c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/stats", r.URL.RequestURI())
+				_, _ = w.Write(data)
+			})
+
+			var response map[string]any
+			require.NoError(t, json.Unmarshal(data, &response))
+			want := make(map[string]float64)
+			for name := range c.metrics {
+				if test.missing(name) {
+					assert.NotContains(t, response, name)
+				} else if assert.IsType(t, float64(0), response[name], name) {
+					want[name] = response[name].(float64)
+				}
+			}
+
+			require.NoError(t, c.Check(t.Context()))
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+func TestCollector_ChartsShowEveryStatistic(t *testing.T) {
+	c := New()
+	response := make(map[string]float64)
+	var want []int64
+	for name := range c.metrics {
+		value := len(response) + 1
+		response[name] = float64(value)
+		want = append(want, int64(value))
+	}
+	body, err := json.Marshal(response)
+	require.NoError(t, err)
+
+	c = newTestCollector(t, respond(string(body)))
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	gaps, values := splitUpdates(plan)
+	assert.Empty(t, gaps)
+	assert.ElementsMatch(t, want, values)
+	charts, err := collecttest.ChartTemplateCharts(chartTemplateYAML)
+	require.NoError(t, err)
+	var dimensions int
+	for _, chart := range charts {
+		dimensions += len(chart.Dimensions)
+	}
+	assert.Len(t, values, dimensions, "a chart shows a statistic that is not collected")
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+
+	// Only the charts of rates may use counters.
+	for _, action := range plan.Actions {
+		if dim, ok := action.(chartengine.CreateDimensionAction); ok {
+			isRate := strings.HasSuffix(dim.ChartMeta.Units, "/s")
+			assert.Equal(t, isRate, dim.Algorithm == "incremental", "%s/%s", dim.ChartID, dim.Name)
+		}
+	}
+}
+
+func TestCollector_StatisticWithoutNumber(t *testing.T) {
+	tests := map[string]string{
+		"missing":                     `{"node_gets_total":5}`,
+		"null":                        `{"node_gets_total":5,"node_puts_total":null}`,
+		"turned off in Riak KV 2.2.3": `{"node_gets_total":5,"node_puts_total":"undefined"}`,
+		"turned off in Riak KV 3.2.6": `{"node_gets_total":5,"node_puts_total":"disabled"}`,
+	}
+
+	for name, body := range tests {
+		t.Run(name, func(t *testing.T) {
+			response := `{"node_gets_total":4,"node_puts_total":0}`
+			c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(response)) })
+			engine := collecttest.NewChartEngine(t, c)
+
+			gaps, values := splitUpdates(collecttest.CollectPlan(t, c, engine))
+			assert.Empty(t, gaps)
+			assert.ElementsMatch(t, []int64{4, 0}, values)
+
+			response = body
+			gaps, values = splitUpdates(collecttest.CollectPlan(t, c, engine))
+			assert.Len(t, gaps, 1)
+			assert.Equal(t, []int64{5}, values)
+		})
+	}
+}
+
+func TestCollector_LateStatistic(t *testing.T) {
+	// Riak 2.x answers for some seconds after its start without the statistics of Search.
+	response := `{"node_gets_total":4}`
+	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(response)) })
+	require.NoError(t, c.Check(t.Context()))
+	engine := collecttest.NewChartEngine(t, c)
+	_, values := splitUpdates(collecttest.CollectPlan(t, c, engine))
+	assert.Equal(t, []int64{4}, values)
+
+	response = `{"node_gets_total":5,"search_query_throughput_count":7}`
+	_, values = splitUpdates(collecttest.CollectPlan(t, c, engine))
+	assert.ElementsMatch(t, []int64{5, 7}, values)
+}
+
+func TestCollector_SearchChartsSurviveRestart(t *testing.T) {
+	withSearch := readFile(t, "testdata/v2.2.3/stats-search.json")
+	withoutSearch := readFile(t, "testdata/v2.2.3/stats.json")
+
+	response := withSearch
+	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(response) })
+	engine := collecttest.NewChartEngine(t, c)
+	collecttest.CollectPlan(t, c, engine)
+
+	// More polls than the default expiry of a chart.
+	response = withoutSearch
+	for range 7 {
+		for _, action := range collecttest.CollectPlan(t, c, engine).Actions {
+			_, removed := action.(chartengine.RemoveChartAction)
+			assert.False(t, removed, "%+v", action)
+		}
+	}
+}
+
+func TestCollector_Errors(t *testing.T) {
+	const (
+		noStats       = "the response has no Riak KV statistics"
+		loginRejected = "Riak, or a proxy in front of it, rejected the login (HTTP 401 Unauthorized)"
+		notFound      = "the server has no Riak KV statistics at the configured URL (HTTP 404 Not Found)"
+		requiresHTTPS = "Riak requires HTTPS for this request (HTTP 426 Upgrade Required)"
+	)
+
+	tests := map[string]struct {
+		handler    http.HandlerFunc
+		wantErr    string
+		wantPublic string
+	}{
+		"no statistics": {
+			handler:    respond(`{}`),
+			wantErr:    noStats,
+			wantPublic: noStats,
 		},
-		"fail on invalid data response": {
-			prepare:     caseInvalidDataResponse,
-			wantMetrics: nil,
+		"no charted statistics": {
+			handler:    respond(`{"nodename":"riak@127.0.0.1","node_gets":1}`),
+			wantErr:    noStats,
+			wantPublic: noStats,
 		},
-		"fail on connection refused": {
-			prepare:     caseConnectionRefused,
-			wantMetrics: nil,
+		"login rejected": {
+			handler:    respondStatus(http.StatusUnauthorized),
+			wantErr:    loginRejected + ": GET '",
+			wantPublic: loginRejected,
 		},
-		"fail on 404 response": {
-			prepare:     case404,
-			wantMetrics: nil,
+		"not found": {
+			handler:    respondStatus(http.StatusNotFound),
+			wantErr:    notFound + ": GET '",
+			wantPublic: notFound,
+		},
+		"HTTPS required": {
+			handler:    respondStatus(http.StatusUpgradeRequired),
+			wantErr:    requiresHTTPS + ": GET '",
+			wantPublic: requiresHTTPS,
+		},
+		"other status": {
+			handler: respondStatus(http.StatusServiceUnavailable),
+			wantErr: "returned HTTP status code: 503",
+		},
+		"invalid JSON": {
+			handler: respond("not JSON"),
+			wantErr: "error on parsing response",
+		},
+		"connection refused": {
+			wantErr: "error on HTTP request",
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
+			c := newTestCollector(t, test.handler)
+			err := c.Check(t.Context())
+			assert.ErrorContains(t, err, test.wantErr)
+			public, _ := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
 
-			_ = collr.Check(context.Background())
-
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-
-			if len(test.wantMetrics) > 0 {
-				require.True(t, len(*collr.Charts()) > 0, "charts > 0")
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-				seen := make(map[string]bool)
-				for _, chart := range *collr.Charts() {
-					assert.NotEmptyf(t, chart.Dims, "chart %q has no dimensions", chart.ID)
-					assert.Falsef(t, seen[chart.ID], "chart %q is listed twice", chart.ID)
-					seen[chart.ID] = true
-				}
-			}
+			_, err = collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
+			assert.Empty(t, c.MetricStore().Read().HostScopes())
 		})
 	}
 }
 
-func caseOkResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write(dataStats)
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
+func TestCollector_Recovery(t *testing.T) {
+	response := `{"node_gets_total":7}`
+	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(response)) })
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{"node_gets_total": 7}, got)
 
-	return collr, srv.Close
+	response = "not JSON"
+	_, err = collecttest.CollectScalarSeries(c)
+	require.Error(t, err)
+
+	response = `{"node_gets_total":0}`
+	got, err = collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{"node_gets_total": 0}, got)
 }
 
-func caseInvalidDataResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+func TestCollector_CanceledRequest(t *testing.T) {
+	c := newTestCollector(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected request after cancellation")
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
-func caseConnectionRefused(t *testing.T) (*Collector, func()) {
+// newTestCollector returns a collector of a server with the given handler, or of a closed port without one.
+func newTestCollector(t *testing.T, handler http.HandlerFunc) *Collector {
 	t.Helper()
-	collr := New()
-	collr.URL = "http://127.0.0.1:65001"
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, func() {}
+	srv := httptest.NewServer(handler)
+	if handler == nil {
+		srv.Close()
+	} else {
+		t.Cleanup(srv.Close)
+	}
+	c := New()
+	c.URL = srv.URL + "/stats"
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
 }
 
-func case404(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
+func respond(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }
+}
 
-	return collr, srv.Close
+func respondStatus(code int) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+}
+
+// splitUpdates returns the dimensions without a value and the values of the other ones.
+func splitUpdates(plan chartengine.Plan) (gaps []string, values []int64) {
+	for _, action := range plan.Actions {
+		update, ok := action.(chartengine.UpdateChartAction)
+		if !ok {
+			continue
+		}
+		for _, v := range update.Values {
+			if v.IsEmpty {
+				gaps = append(gaps, update.ChartID+"/"+v.Name)
+			} else {
+				values = append(values, v.Int64)
+			}
+		}
+	}
+	return gaps, values
+}
+
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return data
 }

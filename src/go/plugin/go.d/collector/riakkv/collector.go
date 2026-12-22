@@ -5,13 +5,10 @@ package riakkv
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
-	"sync"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -19,102 +16,70 @@ import (
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("riakkv", collectorapi.Creator{
-		Create: func() collectorapi.CollectorV1 { return New() },
-		// Riak updates the metrics on the /stats endpoint every 1 second.
-		// If we use 1 here, it means we might get weird jitter in the graph,
-		// so the default is set to 2 seconds to prevent that.
+		JobConfigSchema: configSchema,
 		Defaults: collectorapi.Defaults{
+			// Riak caches its statistics for one second, so polling every second can read the same values twice.
 			UpdateEvery: 2,
 		},
-		JobConfigSchema: configSchema,
-		Config:          func() any { return &Config{} },
+		CreateV2: func() collectorapi.CollectorV2 { return New() },
+		Config:   func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			HTTPConfig: web.HTTPConfig{
-				RequestConfig: web.RequestConfig{
-					// https://docs.riak.com/riak/kv/2.2.3/developing/api/http/status.1.html
-					URL: "http://127.0.0.1:8098/stats",
-				},
-				ClientConfig: web.ClientConfig{
-					Timeout: confopt.Duration(time.Second),
-				},
-			},
-		},
-		once:   &sync.Once{},
-		charts: charts.Copy(),
+		Config:  defaultConfig(),
+		store:   store,
+		metrics: newStatsMetrics(store),
 	}
-}
-
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	web.HTTPConfig     `       yaml:",inline"                       json:""`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	once   *sync.Once
-	charts *collectorapi.Charts
+	store   metrix.CollectorStore
+	metrics statsMetrics
 
 	httpClient *http.Client
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if c.URL == "" {
-		return errors.New("config: url not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 
 	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("init HTTP client: %v", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
 	c.httpClient = httpClient
-
-	c.Debugf("using URL %s", c.RedactedURL())
-	c.Debugf("using timeout: %s", c.Timeout)
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect(ctx)
+	_, err := c.collectStats(ctx)
+	return err
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	stats, err := c.collectStats(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-
+	for name, value := range stats {
+		c.metrics[name](value)
 	}
 	return nil
-}
-
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
 }
 
 func (c *Collector) Cleanup(context.Context) {
@@ -122,3 +87,7 @@ func (c *Collector) Cleanup(context.Context) {
 		c.httpClient.CloseIdleConnections()
 	}
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
