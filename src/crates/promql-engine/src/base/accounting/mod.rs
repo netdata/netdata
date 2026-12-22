@@ -70,7 +70,8 @@ fn raise_peak(peak: &AtomicU64, current: u64) {
 }
 
 /// The memory of one kind; the released bytes are the acquired ones less the current ones.
-/// Every change updates the query's and the engine's figures at once, so both peaks are exact.
+/// Every change updates the query's and the engine's figures before it returns, so both peaks are
+/// exact.
 #[derive(Debug, Default)]
 struct MemoryFigures {
     current: AtomicU64,

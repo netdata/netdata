@@ -381,10 +381,11 @@ of the repository.
   output samples and elapsed time (`QueryObservations`, `base/accounting/mod.rs`); the engine counts active, peak and
   completed executions (`EngineObservations`).
 - **Exact without a lock.** The memory figures and the held samples are atomics (`MemoryLedger`,
-  `QueryAccounting::resize_samples`). Every change updates the figures of the query and of its engine at once, so each
-  peak is exact, also the engine's peak over concurrent queries. A transfer between owners is one change of its kind.
-  A snapshot that another thread's changes overlap can combine figures of different moments; after the last change all
-  figures fit together. Pinned by `concurrent_memory_changes_keep_the_figures_exact_and_transfers_whole` and
+  `QueryAccounting::resize_samples`). Every change updates the figures of the query and of its engine before it
+  returns, so each peak is exact, also the engine's peak over concurrent queries. A transfer between owners is one
+  change of its kind. A snapshot that another thread's changes overlap can combine figures of different moments; after
+  the last change all figures fit together. Pinned by
+  `concurrent_memory_changes_keep_the_figures_exact_and_transfers_whole` and
   `the_engine_peak_is_the_largest_sum_over_its_queries`.
 - **Memory kinds.** `Compiled`, `Workspace`, `Result`, `ProviderHeld`, `BorrowedView`, `RegexEstimate`,
   `SharedCacheReference` and `Accounting` (`MemoryKind`). `MEMORY_KINDS` equals the header's
