@@ -88,3 +88,29 @@ def rejected_element_cases():
         for mode in ("instant", "range")
         for index, expression in enumerate(expressions)
     ]
+
+
+def fault_cases():
+    """A selector that fails after a trim has rejected an element: the answer is the fault."""
+    dataset = {"schema_version": 1, "series": [
+        series({"__name__": "m", "id": str(index)}, [(time * 1000, float(time), "float") for time in times])
+        for index, times in enumerate(((0, 1, 2, 3, 5, 6), (2, 3, 5, 6), range(7)))]}
+    return [
+        {
+            "request": {
+                "id": f"scalar-trim-fault:{profile}:{index}",
+                "query": expression,
+                "profile": profile,
+                "mode": "range",
+                "start_ms": 2000,
+                "end_ms": 6000,
+                "step_ms": 500,
+                "lookback_ms": 1000,
+                "subquery_step_ms": 1000,
+            },
+            "dataset": dataset,
+            "faults": {"m": {"next_times": [4000], "message": "m fault"}},
+        }
+        for profile in ("server-default", "upstream-tests")
+        for index, expression in enumerate(("1 >/ sum_over_time(m[2s])", "sum(1 </ sum_over_time(m[2s]))"))
+    ]

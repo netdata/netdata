@@ -19,6 +19,7 @@ struct MapFailure {
 
 /// The annotations of a scalar operation. Go keeps the last incompatible element of each step,
 /// and merges the steps. The two kinds differ in the type of the vector's element.
+/// The steps come in order, except after a failed read: the query then returns no annotations.
 struct ScalarNotes {
     node: NodeId,
     time_ms: i64,
@@ -28,7 +29,6 @@ struct ScalarNotes {
 
 impl ScalarNotes {
     fn add(&mut self, time_ms: i64, kind: AnnotationKind) {
-        debug_assert!(self.time_ms <= time_ms, "a map sees its steps in order");
         if self.time_ms != time_ms {
             self.settle();
             self.time_ms = time_ms;

@@ -274,3 +274,63 @@ fn an_annotation_of_a_function_over_a_subquery_points_at_the_start_of_the_query(
         });
     }
 }
+
+#[test]
+fn a_failed_read_below_a_scalar_operation_returns_its_error() {
+    // Only the last series has a point at 4 s. When its read fails, the group finishes the earlier series, so the
+    // operation sees earlier steps again.
+    fn at(second: usize) -> Sample {
+        let mut sample = counter(second);
+        sample.time_ms = second as i64 * 1000;
+        sample
+    }
+    fn sparse(index: usize) -> Sample {
+        at(index + usize::from(index > 3))
+    }
+    let mut failures = 0;
+    for (page, position) in [1, 2, 17]
+        .into_iter()
+        .flat_map(|page| (0..7).map(move |position| (page, position)))
+    {
+        let mut provider = FixtureProvider::new(7, page, 3);
+        let samples: [(usize, fn(usize) -> Sample); 3] =
+            [(6, sparse), (4, |index| sparse(index + 2)), (7, at)];
+        for ((series, id), (count, sample)) in provider
+            .series
+            .iter_mut()
+            .zip([b"1", b"2", b"3"])
+            .zip(samples)
+        {
+            series.labels = vec![
+                (b"__name__".to_vec(), b"m".to_vec()),
+                (b"id".to_vec(), id.to_vec()),
+            ];
+            series.source.count = count;
+            series.source.sample = sample;
+        }
+        provider.series[2].source.fail_position = Some(position);
+        let request = QueryRequest::Range {
+            start_ms: 2000,
+            end_ms: 6000,
+            step_ms: 500,
+        };
+        let control = Control::default();
+        let query = Engine::default()
+            .compile(
+                b"1 >/ sum_over_time(m[2s])",
+                EngineOptions::default(),
+                &control,
+            )
+            .unwrap();
+        match query.collect(&provider, request, &control) {
+            Ok((result, _)) => assert!(floats(&result).is_empty()),
+            Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(
+                _,
+            )))) => {
+                failures += 1;
+            }
+            Err(error) => panic!("page {page}, position {position}: {error:?}"),
+        }
+    }
+    assert!(failures > 0);
+}
