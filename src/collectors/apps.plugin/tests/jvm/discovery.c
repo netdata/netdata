@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../apps_plugin.h"
 #include <sys/syscall.h>
+#include <sys/wait.h>
 
 static long unavailable;
 static unsigned probes;
@@ -149,6 +150,22 @@ static void launch_owner(void) {
     string_freez(p.comm_orig);
 }
 
+static void vanished_pid(void) {
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (!pid)
+        _exit(0);
+    CHECK(waitpid(pid, NULL, 0) == pid);
+
+    struct pid_stat p = {.pid = pid};
+    apps_jvm_scan_begin();
+    apps_jvm_scan_pid(&p);
+    CHECK(staged.scan.state == JVM_SCAN_COMPLETE && !staged.scan.omitted);
+    p.pid = getpid();
+    apps_jvm_scan_pid(&p);
+    CHECK(staged.scan.state == JVM_SCAN_PARTIAL && staged.scan.omitted == 1);
+}
+
 static void exited_candidates(void) {
     struct pid_stat p = {.comm_orig = string_strdupz("java"), .comm_collected = true, .pid = 78,
                          .uid = 1001, .starttime = 100, .updated = true, .state = 'T'};
@@ -247,6 +264,7 @@ int main(void) {
     apps_jvm_enabled = true;
     presence();
     exited_candidates();
+    vanished_pid();
     launch_names();
     launch_owner();
     struct pid_stat candidate = {.comm_orig = string_strdupz("java"), .comm_collected = true,

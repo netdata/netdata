@@ -33,7 +33,7 @@ typedef struct {
         uint64_t last_admitted;
     } starts[JVM_NEW_PER_HOUR];
     char boot[33];
-    uint64_t summary_revision;
+    uint64_t summary_revision, checked_clipped_revision;
     bool summary_defined, coverage_defined, pipe, retried;
     int stop;
     pthread_t thread;
@@ -217,10 +217,46 @@ static bool retained(PUBLISHER *p, const HISTORY *h) {
     return false;
 }
 
+static void retire_history(PUBLISHER *p, HISTORY *h) {
+    BLOCK b = {0};
+    for (unsigned j = 0; j < CHARTS; j++)
+        if (h->defined & (1U << j))
+            define_chart(&b, j, h->key, NULL);
+    if (!h->defined || send_block(p, &b, NULL))
+        *h = (HISTORY){0};
+}
+
+static void retire_clipped(PUBLISHER *p, const JVM_VIEW *v) {
+    if (v->scan.state != JVM_SCAN_COMPLETE || v->scan_expired || !v->scan.deferred ||
+        p->checked_clipped_revision == v->scan.revision || netdata_mutex_trylock(&apps_pids_mutex))
+        return;
+
+    // Discovery marks every candidate before selecting the rotating read window.
+    // Check at most one PID per history once per scan. Release the PID lock before output.
+    bool departed[JVM_CACHE_MAX] = {0};
+    if (v->scan.revision == __atomic_load_n(&scanning, __ATOMIC_ACQUIRE)) {
+        p->checked_clipped_revision = v->scan.revision;
+        for (size_t i = 0; i < JVM_CACHE_MAX; i++) {
+            const HISTORY *h = &p->histories[i];
+            if (!*h->key)
+                continue;
+            const struct pid_stat *pid = find_pid_entry((pid_t)h->owner.pid);
+            departed[i] = !pid || pid->jvm_last_scan != v->scan.revision ||
+                          pid->jvm_last_birth != h->owner.start_ticks || pid->jvm_last_uid != h->owner.uid;
+        }
+    }
+    netdata_mutex_unlock(&apps_pids_mutex);
+    for (size_t i = 0; i < JVM_CACHE_MAX; i++)
+        if (departed[i])
+            retire_history(p, &p->histories[i]);
+}
+
 static void retire_absent(PUBLISHER *p) {
     const JVM_DISCOVERY *d = &p->report.discovery;
-    if (!d->view.membership_complete)
+    if (!d->view.membership_complete) {
+        retire_clipped(p, &d->view);
         return;
+    }
 
     // Release a verified role change before matching successors, regardless of row order.
     // Missing parent evidence cannot revoke ownership. Process keys stay with the process.
@@ -236,12 +272,7 @@ static void retire_absent(PUBLISHER *p) {
         HISTORY *h = &p->histories[i];
         if (!*h->key || retained(p, h))
             continue;
-        BLOCK b = {0};
-        for (unsigned j = 0; j < CHARTS; j++)
-            if (h->defined & (1U << j))
-                define_chart(&b, j, h->key, NULL);
-        if (!h->defined || send_block(p, &b, NULL))
-            *h = (HISTORY){0};
+        retire_history(p, h);
     }
 }
 

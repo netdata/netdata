@@ -7,6 +7,7 @@
 
 #include <limits.h>
 #include <linux/seccomp.h>
+#include <signal.h>
 #include <sys/syscall.h>
 
 #if (defined(__x86_64__) || defined(__aarch64__)) && !defined(__ILP32__) && defined(SYS_close_range) && \
@@ -138,6 +139,9 @@ void apps_jvm_scan_pid(struct pid_stat *p) {
     if (!staged.scan.revision)
         return;
     if (!p || !p->updated || !p->comm_collected) {
+        // A failed stat or status read can race with exit. Collection may have cleared errno.
+        if (p && !p->updated && p->pid > 0 && kill(p->pid, 0) == -1 && errno == ESRCH)
+            return;
         apps_jvm_scan_missed();
         return;
     }

@@ -7,7 +7,7 @@
 #define CHECK(test) do { if (!(test)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #test); abort(); } } while (0)
 
 int update_every = 1;
-netdata_mutex_t apps_and_stdout_mutex;
+netdata_mutex_t apps_and_stdout_mutex, apps_pids_mutex;
 static bool current = true;
 static JVM_CACHE *cache;
 static uint64_t clock_us;
@@ -392,29 +392,75 @@ static void contenders(PUBLISHER *p) {
     CHECK(strstr(drain(true), "BEGIN jvm.p"));
 }
 
+static struct pid_stat clipped_pids[JVM_CACHE_MAX];
+
+static void mark_seen(size_t index, JVM_OWNER owner, uint64_t revision) {
+    clipped_pids[index] = (struct pid_stat){.pid = (pid_t)owner.pid, .jvm_last_scan = revision,
+                                           .jvm_last_birth = owner.start_ticks, .jvm_last_uid = owner.uid};
+}
+
+struct pid_stat *find_pid_entry(pid_t pid) {
+    for (size_t i = 0; i < JVM_CACHE_MAX; i++)
+        if (clipped_pids[i].pid == pid)
+            return &clipped_pids[i];
+    return NULL;
+}
+
 static void clipped(PUBLISHER *p) {
     JVM_REPORT *r = &p->report;
     JVM_VIEW *v = &r->discovery.view;
     v->scan = (JVM_SCAN){.revision = 1, .boot_us = 10000000, .state = JVM_SCAN_COMPLETE};
-    v->capacity_loss = 1;
+    v->capacity_loss = v->scan.deferred = 1;
     v->count = JVM_CACHE_MAX;
+    jvm_publisher_scanning(v->scan.revision);
     for (size_t i = 0; i < v->count; i++) {
         char path[64];
         snprintf(path, sizeof(path), "/system.slice/unit%zu.service", i);
         r->discovery.roles[i] = role(path, 1, i + 25, "systemd", false);
         r->discovery.roles[i].sightings = 3;
         v->rows[i] = reading(i + 25, 100, i + 1);
+        mark_seen(i, v->rows[i].owner, v->scan.revision);
         publish_row(p, i);
         CHECK(r->owners[i].state == JVM_ADMITTED && r->owners[i].key[0] == 'p');
         drain(true);
     }
+    // Rotating a live JVM out of the selected window cannot free its slot.
+    JVM_OWNER previous = v->rows[0].owner;
     v->rows[0] = reading(999, 300, 101);
+    retire_absent(p);
     publish_row(p, 0);
-    CHECK(r->owners[0].state == JVM_LIMITED);
+    CHECK(r->owners[0].state == JVM_LIMITED && owner_history(p, previous));
     drain(false);
+
+    // Reuse of that PID is evidence of departure only in a fresh, complete scan.
+    clipped_pids[0].jvm_last_birth++;
+    v->scan.revision = 2;
+    jvm_publisher_scanning(2);
+    v->scan.state = JVM_SCAN_PARTIAL;
+    retire_absent(p);
+    v->scan.state = JVM_SCAN_COMPLETE;
+    v->scan_expired = true;
+    retire_absent(p);
+    v->scan_expired = false;
+    jvm_publisher_scanning(3);
+    retire_absent(p);
+    CHECK(owner_history(p, previous));
+    drain(false);
+
+    v->scan.revision = 3;
+    for (size_t i = 0; i < JVM_CACHE_MAX; i++)
+        clipped_pids[i].jvm_last_scan = 3;
+    v->rows[0].sample.job.scan = 3;
+    retire_absent(p);
+    CHECK(!owner_history(p, previous));
+    CHECK(strstr(drain(true), "obsolete"));
+    publish_row(p, 0);
+    CHECK(r->owners[0].state == JVM_ADMITTED && r->owners[0].key[0] == 'p');
+    drain(true);
 }
 
 static void replace(PUBLISHER *p, bool contend) {
+    jvm_publisher_scanning(1);
     JVM_REPORT *r = &p->report;
     JVM_VIEW *v = &r->discovery.view;
     v->scan = (JVM_SCAN){.revision = 1, .boot_us = 10000000, .state = JVM_SCAN_COMPLETE};
@@ -475,6 +521,11 @@ static JVM_REPLY scan_owner(PUBLISHER *p, unsigned revision, JVM_OWNER owner, co
                             JVM_SCAN_STATE state, size_t deferred, uint64_t ticks) {
     uint64_t t = revision * USEC_PER_SEC;
     JVM_SCAN scan = {7, revision, t, state, 1, 0, deferred};
+    // These one-slot rotation cases keep both processes alive throughout the clipped scans.
+    if (deferred) {
+        mark_seen(0, owner, revision);
+        mark_seen(1, p->histories[0].owner, revision);
+    }
     JVM_DISCOVERY *d = &p->report.discovery;
     d->roles[0] = role(path, 1, owner.pid, "systemd", false);
     jvm_publisher_scanning(revision);
@@ -1032,6 +1083,7 @@ int main(void) {
     input = fd[0];
     CHECK(fcntl(input, F_SETFL, O_NONBLOCK) == 0);
     netdata_mutex_init(&apps_and_stdout_mutex);
+    netdata_mutex_init(&apps_pids_mutex);
     static PUBLISHER p = {.boot = "boot", .pipe = true};
     identities();
     chart_navigation();
@@ -1056,6 +1108,7 @@ int main(void) {
     returning_service();
     function_deadline();
     limits(&p);
+    netdata_mutex_destroy(&apps_pids_mutex);
     netdata_mutex_destroy(&apps_and_stdout_mutex);
     close(input);
     fprintf(stderr, "JVM publication tests passed\n");
