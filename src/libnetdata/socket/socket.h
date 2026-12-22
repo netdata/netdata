@@ -18,9 +18,18 @@ bool is_socket_closed(int fd);
 bool sock_create_loopback_pair(int fds[2]);
 
 // A wake-up channel between threads: fds[0] is the read end, fds[1] the write end.
-// A close-on-exec pipe on POSIX; a loopback socket pair on Windows, where poll() (WSAPoll)
-// only accepts sockets. On failure both ends are -1.
-bool nd_wakeup_create(int fds[2], bool nonblock_read, bool nonblock_write);
+// A pipe on POSIX; a loopback socket pair on Windows, where poll() (WSAPoll) only accepts sockets.
+// cloexec creates the pipe with pipe2(O_CLOEXEC); it is ignored on macOS (no pipe2()) and Windows.
+// On failure both ends are -1.
+bool nd_wakeup_create(int fds[2], bool nonblock_read, bool nonblock_write, bool cloexec);
+
+// The Windows wake-up sockets are non-blocking at both ends, so a full channel never blocks
+// the sender; the POSIX pipes of the same callers block.
+#if defined(OS_WINDOWS)
+#define ND_WAKEUP_NONBLOCK_ON_WINDOWS true
+#else
+#define ND_WAKEUP_NONBLOCK_ON_WINDOWS false
+#endif
 // Closes one end and sets it to -1; an end that is already -1 is left alone.
 void nd_wakeup_close(int *fd);
 // read()/write() on a wake-up channel end. A non-blocking end that would block fails with EAGAIN.

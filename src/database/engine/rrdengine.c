@@ -1957,7 +1957,6 @@ void datafile_delete(
     journal_file_bytes = journalfile_accounted_size_get(journal_file);
     size_t journal_v2_bytes = journalfile_v2_deletion_size_get(
         journal_file, __atomic_load_n(&datafile->rejected_v2_size, __ATOMIC_RELAXED));
-    bool has_njfv2 = journalfile_v2_data_available(journal_file);
 
     // scheduling cannot fail: the deletion queue owns the files from here on
     journalfile_destroy_unsafe(journal_file, datafile, journal_v2_bytes);
@@ -1975,8 +1974,8 @@ void datafile_delete(
     char size_for_humans[128];
     size_snprintf(size_for_humans, sizeof(size_for_humans), scheduled_bytes, "B", false);
 
-    netdata_log_info("DBENGINE: tier %u: scheduled deletion of " DATAFILE_PREFIX RRDENG_FILE_NUMBER_PRINT_TMPL " (%s), reclaiming %s after completion.",
-                     tier, datafile_tier, fileno, has_njfv2 ? ".ndf, .njf, .njfv2" : ".ndf, .njf", size_for_humans);
+    netdata_log_info("DBENGINE: tier %u: scheduled deletion of " DATAFILE_PREFIX RRDENG_FILE_NUMBER_PRINT_TMPL " (.ndf, .njf, .njfv2), reclaiming %s after completion.",
+                     tier, datafile_tier, fileno, size_for_humans);
 }
 
 static void *database_rotate_tp_worker(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t *uv_work_req __maybe_unused) {

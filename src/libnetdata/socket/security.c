@@ -838,7 +838,7 @@ int ssl_security_location_for_context(SSL_CTX *ctx, const char *file, const char
     }
 
     if(!netdata_ssl_load_default_ca_certs(ctx)) {
-        netdata_log_info("Can not load the default CA certificates to validate certificates!");
+        netdata_log_info("Can not verify default OpenSSL configuration to validate certificates!");
         load_default = 0;
     }
 

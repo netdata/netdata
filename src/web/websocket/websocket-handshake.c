@@ -101,7 +101,7 @@ static bool websocket_thread_init_poll(WEBSOCKET_THREAD *wth) {
     // Create the command wake channel.
     if(wth->cmd.pipe[PIPE_READ] == -1 || wth->cmd.pipe[PIPE_WRITE] == -1) {
         // the read end is non-blocking; writers block until the whole command is queued
-        if (!nd_wakeup_create(wth->cmd.pipe, true, false)) {
+        if (!nd_wakeup_create(wth->cmd.pipe, true, false, false)) {
             netdata_log_error("WEBSOCKET[%zu]: Failed to create command pipe: %s", wth->id, strerror(errno));
             goto cleanup;
         }

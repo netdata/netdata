@@ -18,11 +18,13 @@
 #define POLLFD_SOCKET  0
 #define POLLFD_PIPE    1
 
+#if defined(OS_WINDOWS)
 static ERROR_LIMIT mqtt_wss_wakeup_error_erl = {
     .spinlock = SPINLOCK_INITIALIZER,
     .log_every = 60,
     .last_logged = -60, // Make the first failure visible immediately.
 };
+#endif
 
 typedef int mqtt_wss_wakeup_fd_t;
 
@@ -308,9 +310,10 @@ mqtt_wss_client mqtt_wss_new(
         goto fail_1;
     }
 
-    // both ends non-blocking: a full channel already holds a pending wake-up
-    if (!nd_wakeup_create(client->write_notif_pipe, true, true)) {
-        nd_log(NDLS_DAEMON, NDLP_ERR, "Couldn't create ACLK wakeup channel");
+    // on Windows both ends are non-blocking: a full channel already holds a pending wake-up
+    if (!nd_wakeup_create(client->write_notif_pipe,
+                          ND_WAKEUP_NONBLOCK_ON_WINDOWS, ND_WAKEUP_NONBLOCK_ON_WINDOWS, true)) {
+        nd_log(NDLS_DAEMON, NDLP_ERR, "Couldn't create pipe");
         goto fail_2;
     }
 
@@ -590,11 +593,19 @@ int mqtt_wss_connect(
     }
 
     if (!(client->ssl_flags & MQTT_WSS_SSL_DONT_CHECK_CERTS)) {
-        if (!netdata_ssl_load_default_ca_certs(client->ssl_ctx)) {
-            nd_log(NDLS_DAEMON, NDLP_ERR, "ACLK: cannot load the default CA certificates");
+        // OpenSSL's default verify paths are best effort here, as they have always been; Windows has
+        // no usable default paths, so there a certificate store that cannot be loaded is fatal
+        bool ca_loaded = netdata_ssl_load_default_ca_certs(client->ssl_ctx);
+#if defined(OS_WINDOWS)
+        if (!ca_loaded) {
+            nd_log(NDLS_DAEMON, NDLP_ERR,
+                   "ACLK: failed to load CA certs from Windows Certificate Store");
             mqtt_wss_close_sockfd(client);
             return -1;
         }
+#else
+        (void)ca_loaded;
+#endif
         SSL_CTX_set_verify(client->ssl_ctx, SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE, cert_verify_callback);
     } else
         nd_log(NDLS_DAEMON, NDLP_ERR, "SSL Certificate checking completely disabled!!!");
@@ -897,9 +908,11 @@ static void mqtt_wss_wakeup(mqtt_wss_client client)
     if (nd_wakeup_write(client->write_notif_pipe[PIPE_WRITE_END], " ", 1) == 1 || errno == EAGAIN)
         return;
 
+#if defined(OS_WINDOWS)
     // other errors mean the service loop may not observe newly queued work promptly
     nd_log_limit(&mqtt_wss_wakeup_error_erl, NDLS_ACLK, NDLP_WARNING,
-                 "ACLK: wakeup channel write failed: %s", strerror(errno));
+                 "ACLK: wakeup socket send failed: %s", strerror(errno));
+#endif
 }
 
 #define THROWAWAY_BUF_SIZE 32
@@ -909,8 +922,10 @@ static void util_clear_pipe(mqtt_wss_wakeup_fd_t fd)
     if (nd_wakeup_read(fd, throwaway, THROWAWAY_BUF_SIZE) > 0 || errno == EAGAIN)
         return;
 
+#if defined(OS_WINDOWS)
     nd_log_limit(&mqtt_wss_wakeup_error_erl, NDLS_ACLK, NDLP_WARNING,
-                 "ACLK: wakeup channel read failed: %s", strerror(errno));
+                 "ACLK: wakeup socket receive failed: %s", strerror(errno));
+#endif
 }
 
 // Did either wire counter move? Split out so the comparison is unit-testable.
