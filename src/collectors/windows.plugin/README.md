@@ -15,6 +15,7 @@ To change a setting, remove the comment symbol (`#`) from the beginning of the l
 ```text
 [plugin:windows]
         # GetSystemUptime = yes
+        # GetRebootRequired = yes
         # GetSystemRAM = yes
         # GetPowerSupply = yes
         # GetSensors = yes

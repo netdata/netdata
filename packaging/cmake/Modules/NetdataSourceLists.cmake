@@ -760,6 +760,7 @@ set(WINDOWS_PLUGIN_FILES
         src/collectors/windows.plugin/windows_plugin.c
         src/collectors/windows.plugin/windows_plugin.h
         src/collectors/windows.plugin/GetSystemUptime.c
+        src/collectors/windows.plugin/GetRebootRequired.c
         src/collectors/windows.plugin/GetSystemRAM.c
         src/collectors/windows.plugin/GetPowerSupply.c
         src/collectors/windows.plugin/GetServicesStatus.c
