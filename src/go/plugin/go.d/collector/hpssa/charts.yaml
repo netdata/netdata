@@ -17,10 +17,7 @@ groups:
         lifecycle:
           expire_after_cycles: 1
         dimensions:
-          - selector: 'controller_status{controller_status="ok"}'
-            name: ok
-          - selector: 'controller_status{controller_status="nok"}'
-            name: nok
+          - selector: controller_status
       - context: controller_temperature
         title: Controller temperature
         units: Celsius
@@ -50,10 +47,7 @@ groups:
         lifecycle:
           expire_after_cycles: 1
         dimensions:
-          - selector: 'cache_presence_status{cache_presence_status="present"}'
-            name: present
-          - selector: 'cache_presence_status{cache_presence_status="not_present"}'
-            name: not_present
+          - selector: cache_presence_status
       - context: controller_cache_module_status
         title: Controller cache module status
         units: status
@@ -100,10 +94,7 @@ groups:
         lifecycle:
           expire_after_cycles: 1
         dimensions:
-          - selector: 'array_status{array_status="ok"}'
-            name: ok
-          - selector: 'array_status{array_status="nok"}'
-            name: nok
+          - selector: array_status
 
   - family: logical drives
     chart_defaults:
@@ -119,10 +110,7 @@ groups:
         lifecycle:
           expire_after_cycles: 1
         dimensions:
-          - selector: 'logical_drive_status{logical_drive_status="ok"}'
-            name: ok
-          - selector: 'logical_drive_status{logical_drive_status="nok"}'
-            name: nok
+          - selector: logical_drive_status
 
   - family: physical drives
     chart_defaults:
@@ -139,10 +127,7 @@ groups:
         lifecycle:
           expire_after_cycles: 1
         dimensions:
-          - selector: 'physical_drive_status{physical_drive_status="ok"}'
-            name: ok
-          - selector: 'physical_drive_status{physical_drive_status="nok"}'
-            name: nok
+          - selector: physical_drive_status
       - context: physical_drive_temperature
         title: Physical Drive temperature
         units: Celsius

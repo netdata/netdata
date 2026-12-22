@@ -20,9 +20,15 @@ import (
 func TestArtifacts(t *testing.T) {
 	metadata, err := os.ReadFile("metadata.yaml")
 	require.NoError(t, err)
-	template := New().ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
+
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, map[string][]string{
+		"controller_status":     {"ok", "nok"},
+		"cache_presence_status": {"present", "not_present"},
+		"array_status":          {"ok", "nok"},
+		"logical_drive_status":  {"ok", "nok"},
+		"physical_drive_status": {"ok", "nok"},
+	})
 	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
 		collecttest.ConfigSchemaCheck{
 			Defaults: true,
@@ -45,7 +51,7 @@ func TestMetadataDocumentsChartLabels(t *testing.T) {
 	}
 	require.NoError(t, yaml.Unmarshal(data, &metadata))
 	require.Len(t, metadata.Modules, 1)
-	documented := make(map[string][]string)
+	documented := make(map[string][]string) // label names by context
 	for _, scope := range metadata.Modules[0].Metrics.Scopes {
 		for _, metric := range scope.Metrics {
 			for _, label := range scope.Labels {
@@ -55,8 +61,8 @@ func TestMetadataDocumentsChartLabels(t *testing.T) {
 		}
 	}
 
-	c := newTestCollector(&fakeCLI{
-		data: fixture(t, "ssacli-P400ar.txt"),
+	c := newTestCollector(&fakeSsacli{
+		report: []byte(healthyReport),
 	})
 	created := make(map[string][]string)
 	for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {

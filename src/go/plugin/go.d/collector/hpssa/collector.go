@@ -5,7 +5,6 @@ package hpssa
 import (
 	"context"
 	_ "embed"
-	"fmt"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -41,19 +40,15 @@ func New() *Collector {
 	}
 }
 
-type Config struct {
-	UpdateEvery int              `yaml:"update_every,omitempty" json:"update_every"`
-	Timeout     confopt.Duration `yaml:"timeout,omitempty"      json:"timeout"`
-}
-
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store       metrix.CollectorStore
-	metrics     metrics
-	exec        ssacliBinary
-	controllers map[string]*hpssaController
+	store   metrix.CollectorStore
+	metrics metrics
+
+	cli         ssacli
+	controllers map[string]*controller // the last successful report, by slot
 }
 
 func (c *Collector) Configuration() any {
@@ -69,11 +64,11 @@ func (c *Collector) ChartTemplateYAML() string {
 }
 
 func (c *Collector) Init(context.Context) error {
-	ssacli, err := c.initSsacliBinary()
+	cli, err := c.initSsacli()
 	if err != nil {
-		return fmt.Errorf("ssacli exec initialization: %w", err)
+		return err
 	}
-	c.exec = ssacli
+	c.cli = cli
 	return nil
 }
 
@@ -82,11 +77,7 @@ func (c *Collector) Check(ctx context.Context) error {
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	if err := c.poll(ctx); err != nil {
-		return err
-	}
-	c.metrics.write(c.controllers)
-	return nil
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {}

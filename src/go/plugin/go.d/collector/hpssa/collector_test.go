@@ -17,8 +17,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// healthyReport has one device of each kind, with all readings.
+const healthyReport = `Smart Array P440ar in Slot 0
+   Controller Status: OK
+   Controller Temperature (C): 47
+   Cache Board Present: True
+   Cache Status: OK
+   Cache Module Temperature (C): 41
+   Battery/Capacitor Status: OK
+
+   Array: A
+      Interface Type: SATA
+      Status: OK
+      Array Type: Data
+
+      Logical Drive: 1
+         Status: OK
+         Disk Name: /dev/sda
+         Drive Type: Data
+
+      physicaldrive 1I:1:1
+         Status: OK
+         Drive Type: Data Drive
+         Interface Type: SATA
+         Model: disk
+         Current Temperature (C): 27
+`
+
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, New(), fixture(t, "config.json"), fixture(t, "config.yaml"))
+	collecttest.TestConfigurationSerialize(t, New(), readFixture(t, "config.json"), readFixture(t, "config.yaml"))
 }
 
 func TestCollector_Init(t *testing.T) {
@@ -32,7 +59,7 @@ func TestCollector_Init(t *testing.T) {
 }
 
 func TestCollector_Collect(t *testing.T) {
-	for name, test := range map[string]struct {
+	for name, tc := range map[string]struct {
 		controllers map[string]map[string]float64
 		// Slot, array, logical drive and physical location as reported by ssacli.
 		drives map[string]float64
@@ -93,8 +120,8 @@ func TestCollector_Collect(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cli := &fakeCLI{
-				data: fixture(t, "ssacli-"+name+".txt"),
+			cli := &fakeSsacli{
+				report: readFixture(t, "ssacli-"+name+".txt"),
 			}
 			c := newTestCollector(cli)
 			defer c.Cleanup(t.Context())
@@ -106,12 +133,12 @@ func TestCollector_Collect(t *testing.T) {
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 
 			// In these reports all controllers have cache boards and all drives and arrays report OK.
-			want := test.controllers
+			want := tc.controllers
 			for _, values := range want {
 				values["controller_status/ok"], values["controller_status/nok"] = 1, 0
 				values["cache_presence_status/present"], values["cache_presence_status/not_present"] = 1, 0
 			}
-			for path, temp := range test.drives {
+			for path, temp := range tc.drives {
 				want[path] = map[string]float64{
 					"physical_drive_status/ok": 1, "physical_drive_status/nok": 0, "physical_drive_temperature": temp,
 				}
@@ -130,7 +157,7 @@ func TestCollector_Collect(t *testing.T) {
 }
 
 func TestCollector_StatusAndTemperature(t *testing.T) {
-	for name, test := range map[string]struct {
+	for name, tc := range map[string]struct {
 		status           string
 		temperature      string
 		ok, nok, celsius float64
@@ -140,74 +167,90 @@ func TestCollector_StatusAndTemperature(t *testing.T) {
 		"empty status and measured zero": {temperature: "0"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			data := strings.NewReplacer(
-				"Controller Status: OK", "Controller Status: "+test.status,
-				"Cache Status: OK", "Cache Status: "+test.status,
-				"         Status: OK", "         Status: "+test.status,
-				"Temperature (C): 47", "Temperature (C): "+test.temperature,
-			).Replace(fullReport)
-			c := newTestCollector(&fakeCLI{
-				data: []byte(data),
+			report := strings.NewReplacer(
+				"Controller Status: OK", "Controller Status: "+tc.status,
+				"Cache Status: OK", "Cache Status: "+tc.status,
+				"         Status: OK", "         Status: "+tc.status,
+				"Temperature (C): 47", "Temperature (C): "+tc.temperature,
+			).Replace(healthyReport)
+			c := newTestCollector(&fakeSsacli{
+				report: []byte(report),
 			})
 			collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
 			got := readings(c)
 			assert.Equal(t, map[string]float64{
-				"controller_status/ok": test.ok, "controller_status/nok": test.nok,
+				"controller_status/ok": tc.ok, "controller_status/nok": tc.nok,
 				"cache_presence_status/present": 1, "cache_presence_status/not_present": 0,
-				"cache_status_ok": test.ok, "cache_status_nok": test.nok,
-				"controller_temperature": test.celsius, "cache_temperature": 41,
+				"cache_status_ok": tc.ok, "cache_status_nok": tc.nok,
+				"controller_temperature": tc.celsius, "cache_temperature": 41,
 				"cache_battery_status_ok": 1, "cache_battery_status_nok": 0,
 			}, got["0"])
 			assert.Equal(t, map[string]float64{
-				"physical_drive_status/ok": test.ok, "physical_drive_status/nok": test.nok,
+				"physical_drive_status/ok": tc.ok, "physical_drive_status/nok": tc.nok,
 				"physical_drive_temperature": 27,
 			}, got["0/A/1/1I:1:1"])
 		})
 	}
 }
 
+// A failed poll writes nothing and does not retire hardware.
 func TestCollector_FailedReport(t *testing.T) {
-	for name, test := range map[string]struct {
-		report    string
-		err       error
-		wantError string
+	for name, tc := range map[string]struct {
+		report  string
+		err     error
+		wantErr string
 	}{
-		"command failure": {err: errors.New("command failed"), wantError: "command failed"},
-		"empty":           {wantError: "no controllers"},
-		"unexpected":      {report: "unexpected output", wantError: "no controllers"},
-		"bad header":      {report: "Smart Array", wantError: "malformed Smart Array"},
-		"truncated inventory": {
-			report:    "Smart Array P212 in Slot 5\n" + strings.Repeat("x", bufio.MaxScanTokenSize),
-			wantError: "scan",
+		"command fails": {
+			err:     errors.New("command failed"),
+			wantErr: "query controllers: command failed",
 		},
-		"partial report": {
-			report:    "Smart Array P212 in Slot 5\n\n      physicaldrive 1I:1:1\n",
-			wantError: "logical device is nil",
+		"empty": {
+			wantErr: "parse the ssacli report: no controllers found",
+		},
+		"not a report": {
+			report:  "unexpected output",
+			wantErr: "parse the ssacli report: no controllers found",
+		},
+		"malformed controller": {
+			report:  "Smart Array",
+			wantErr: `parse the ssacli report: malformed controller line "Smart Array"`,
+		},
+		"malformed physical drive": {
+			report:  "Smart Array P212 in Slot 5\n\n      physicaldrive\n",
+			wantErr: `parse the ssacli report: malformed physical drive line "      physicaldrive"`,
+		},
+		"physical drive outside a logical drive": {
+			report:  "Smart Array P212 in Slot 5\n\n      physicaldrive 1I:1:1\n",
+			wantErr: "parse the ssacli report: physical drive 1I:1:1 has no logical drive",
+		},
+		"unassigned physical drive without a controller": {
+			report:  "   Unassigned\n\n      physicaldrive 1I:1:1\n",
+			wantErr: "parse the ssacli report: unassigned physical drive 1I:1:1 has no controller",
+		},
+		"unreadable after the first controller": {
+			report:  "Smart Array P212 in Slot 5\n" + strings.Repeat("x", bufio.MaxScanTokenSize),
+			wantErr: "parse the ssacli report: bufio.Scanner: token too long",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cli := &fakeCLI{
-				data: []byte(test.report),
-				err:  test.err,
+			cli := &fakeSsacli{
+				report: []byte(tc.report),
+				err:    tc.err,
 			}
-			require.ErrorContains(t, newTestCollector(cli).Check(t.Context()), test.wantError)
+			require.EqualError(t, newTestCollector(cli).Check(t.Context()), tc.wantErr)
 
-			good := fixture(t, "ssacli-P400ar.txt")
-			cli.data, cli.err = good, nil
+			cli.report, cli.err = []byte(healthyReport), nil
 			c := newTestCollector(cli)
 			engine := collecttest.NewChartEngine(t, c)
 			collecttest.CollectPlan(t, c, engine)
-			previous := readings(c)
+			before := readings(c)
 
-			cli.data, cli.err = []byte(test.report), test.err
-			require.ErrorContains(t, failedCycle(t, c, t.Context()), test.wantError)
-			meta := c.MetricStore().Read().CollectMeta()
-			assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
-			assert.Equal(t, uint64(1), meta.LastSuccessSeq)
+			cli.report, cli.err = []byte(tc.report), tc.err
+			require.EqualError(t, abortedCollect(t.Context(), t, c), tc.wantErr)
 
-			cli.data, cli.err = good, nil
-			collecttest.CollectPlan(t, c, engine)
-			assert.Equal(t, previous, readings(c))
+			cli.report, cli.err = []byte(healthyReport), nil
+			requireSameCharts(t, collecttest.CollectPlan(t, c, engine))
+			assert.Equal(t, before, readings(c))
 		})
 	}
 }
@@ -217,8 +260,8 @@ func TestCollector_Cancellation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			cli := &fakeCLI{
-				data: fixture(t, "ssacli-P400ar.txt"),
+			cli := &fakeSsacli{
+				report: readFixture(t, "ssacli-P400ar.txt"),
 			}
 			if during {
 				cli.onCall = cancel
@@ -226,14 +269,15 @@ func TestCollector_Cancellation(t *testing.T) {
 				cancel()
 			}
 			c := newTestCollector(cli)
-			require.ErrorIs(t, failedCycle(t, c, ctx), context.Canceled)
+			require.ErrorIs(t, abortedCollect(ctx, t, c), context.Canceled)
 			assert.Equal(t, during, cli.calls == 1)
 			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 		})
 	}
 }
 
-func failedCycle(t *testing.T, c *Collector, ctx context.Context) error {
+// abortedCollect runs a collection that must not be committed.
+func abortedCollect(ctx context.Context, t *testing.T, c *Collector) error {
 	t.Helper()
 	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
 	require.True(t, ok)
@@ -243,6 +287,8 @@ func failedCycle(t *testing.T, c *Collector, ctx context.Context) error {
 	return c.Collect(ctx)
 }
 
+// readings returns the values of the last successful collection by device path and metric. A path is the slot, array,
+// logical drive, and location of the device, as far as it has them. The metric of a status has the state appended.
 func readings(c *Collector) map[string]map[string]float64 {
 	out := make(map[string]map[string]float64)
 	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
@@ -263,7 +309,7 @@ func readings(c *Collector) map[string]map[string]float64 {
 	return out
 }
 
-func fixture(t *testing.T, name string) []byte {
+func readFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile("testdata/" + name)
 	require.NoError(t, err)
@@ -271,23 +317,23 @@ func fixture(t *testing.T, name string) []byte {
 	return data
 }
 
-func newTestCollector(cli *fakeCLI) *Collector {
+func newTestCollector(cli *fakeSsacli) *Collector {
 	c := New()
-	c.exec = cli
+	c.cli = cli
 	return c
 }
 
-type fakeCLI struct {
-	data   []byte
+type fakeSsacli struct {
+	report []byte
 	err    error
 	calls  int
 	onCall func()
 }
 
-func (f *fakeCLI) controllersInfo() ([]byte, error) {
+func (f *fakeSsacli) showConfig() ([]byte, error) {
 	f.calls++
 	if f.onCall != nil {
 		f.onCall()
 	}
-	return f.data, f.err
+	return f.report, f.err
 }

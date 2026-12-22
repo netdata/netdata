@@ -7,29 +7,30 @@ import (
 	"fmt"
 )
 
-// Detection and collection use the same inventory. Only a successful report can retire hardware.
+func (c *Collector) collect(ctx context.Context) error {
+	if err := c.poll(ctx); err != nil {
+		return err
+	}
+	c.metrics.write(c.controllers)
+	return nil
+}
+
+// poll replaces the tracked hardware with a new report. A failed poll keeps the last one, so it cannot retire charts.
 func (c *Collector) poll(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	data, err := c.exec.controllersInfo()
+	output, err := c.cli.showConfig()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err != nil {
-		return fmt.Errorf("query ssacli controllers: %w", err)
+		return fmt.Errorf("query controllers: %w", err)
 	}
-
-	controllers, err := parseSsacliControllersInfo(data)
+	controllers, err := parseReport(output)
 	if err != nil {
-		return fmt.Errorf("parse ssacli controller report: %w", err)
+		return fmt.Errorf("parse the ssacli report: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	for slot, controller := range controllers {
-		c.metrics.trackController(controller, c.controllers[slot])
-	}
-	c.controllers = controllers
+	c.trackHardware(controllers)
 	return nil
 }
