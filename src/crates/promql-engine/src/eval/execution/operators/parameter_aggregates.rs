@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Current-tick adapters for value-dependent aggregate kernels.
-use super::graph::{TickSample, TickVector, scope_end, scope_start};
+use super::graph::{NodeClock, TickSample, TickVector};
 use super::*;
 use crate::{
     model::result::{OwnedLabels, OwnedValue},
@@ -41,6 +41,11 @@ impl Spec {
             )?);
         }
         Ok(())
+    }
+
+    /// Whether the aggregation returns rows of its input instead of a row for each group.
+    pub(super) fn selects(&self) -> bool {
+        matches!(self.operator, Operator::Selection(_))
     }
 
     pub(super) fn dynamic(&self) -> bool {
@@ -127,8 +132,8 @@ pub(super) struct State {
     positions: AccountedVec<usize>,
     pub(super) output: Option<TickVector>,
     fixed: bool,
-    // Go's evaluator for this node has one timestamp: groups follow the present inputs.
-    one_step: bool,
+    // On one step the groups follow the present inputs.
+    clock: NodeClock,
     pub(super) first: super::graph::FirstMembers,
     fixed_complete: bool,
 }
@@ -155,7 +160,7 @@ impl State {
         spec: Spec,
         rows: AccountedVec<crate::plan::descriptors::Descriptor>,
         fixed: bool,
-        one_step: bool,
+        clock: NodeClock,
         first: super::graph::FirstMembers,
         control: &Control,
         account: &QueryAccounting,
@@ -213,7 +218,7 @@ impl State {
             positions,
             output: Some(TickVector::with_capacity(0, count, account)),
             fixed,
-            one_step,
+            clock,
             first,
             fixed_complete: false,
         })
@@ -294,17 +299,6 @@ impl State {
         }
         .expect("rule label ordinal");
         labels.views_checked(account, control).map_err(Into::into)
-    }
-
-    fn options(&self, time: i64, run: &FoldRun<'_>) -> crate::plan::rules::EvaluationOptions {
-        crate::plan::rules::EvaluationOptions {
-            time_ms: time,
-            start_ms: scope_start(run),
-            end_ms: scope_end(run),
-            step_ms: run.plan.schedule.step_ms,
-            lookback_ms: run.compiled.options.lookback_ms,
-            delayed_name_removal: run.compiled.options.delayed_name_removal,
-        }
     }
 
     fn feed<'a>(
@@ -390,7 +384,7 @@ impl State {
             }
         }
         self.first.settle(&key, control)?;
-        let options = self.options(time, run);
+        let options = self.clock.options(run, time);
         let parameter = self.parameter.unwrap_or(0.0);
         let output = self.output.as_mut().expect("rule output");
         output.samples.clear();
@@ -399,7 +393,7 @@ impl State {
                 let mut step = crate::functions::aggregate::topk::Step::new_current(
                     plan, options, parameter, account,
                 );
-                if self.one_step {
+                if self.clock.one_step() {
                     step.follow_presence(account);
                 }
                 loop {
@@ -463,12 +457,12 @@ impl State {
                     parameter,
                     account,
                 );
-                if self.one_step {
+                if self.clock.one_step() {
                     step.follow_presence(account);
                 }
                 loop {
                     let action = match input {
-                        Some(vector) if self.one_step => step.advance_in_order(
+                        Some(vector) if self.clock.one_step() => step.advance_in_order(
                             vector.samples.len(),
                             |index| vector.samples[index].ordinal,
                             control,

@@ -170,8 +170,10 @@ ROWS = [
     Row("logical_bucket", "logical_bucket_cases", ("cases",), **SCRIPTED, construction_errors=False,
         statistics_exempt="every case is an error answer (histograms with malformed spans), and an error "
                           "answer is not compared", cases=96),
-    Row("output_label", "output_label_cases", ("cases", "late_cleanup_cases"),
-        **SCRIPTED, construction_errors=False, cases=264),
+    Row("output_label", "output_label_cases",
+        ("cases",
+         "late_cleanup_cases", "equal_label_set_cases", "mixed_name_cases"),
+        **SCRIPTED, construction_errors=False, cases=760),
     Row("parse_error", "parse_error_cases", ("parse_error_cases",), **SCRIPTED,
         statistics_exempt="every case is a parse error, which has no statistics", cases=88),
     Row("scalar_trim", "scalar_trim_cases", ("cases", "rejected_element_cases", "fault_cases"), **SCRIPTED,

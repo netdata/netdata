@@ -889,7 +889,7 @@ where
                                 rule_specs[index].take().expect("rule specification"),
                                 rows,
                                 node.fixed,
-                                one_step(scope.prepared, map_grid, node),
+                                NodeClock::new(scope.prepared, map_grid, node),
                                 FirstMembers::new(nodes, node, account),
                                 control,
                                 account,
@@ -902,21 +902,13 @@ where
                                 node.histogram.as_ref().expect("histogram specification"),
                                 0,
                                 node.fixed,
+                                NodeClock::new(scope.prepared, map_grid, node),
                                 account,
                             ))
                         }
                         Operation::Info => RuntimeState::Info(info::State::new(account)),
                         Operation::Map(_) => RuntimeState::Map(MapState::new(
                             node.fixed,
-                            // Delayed removal keeps each name through the operator; the root's
-                            // cleanup merges equal labels and checks each value lane.
-                            compiled.options.delayed_name_removal
-                                && (map_grid.start_ms == map_grid.end_ms
-                                    || (!nested && index == *root))
-                                && (selection_labels
-                                    .as_ref()
-                                    .is_none_or(|labels| labels.selector_clock.is_some())
-                                    || index == *root),
                             node.name_policy == NamePolicy::LastProductive
                                 && matches!(
                                     node.operation,
@@ -935,6 +927,8 @@ where
                         Operation::Binary => RuntimeState::Binary(BinaryState::new(
                             binary.take().expect("binary specification"),
                             runs,
+                            compiled.options.delayed_name_removal,
+                            NodeClock::new(scope.prepared, map_grid, node),
                             control,
                             account,
                         )?),
@@ -1712,6 +1706,46 @@ where
         ))
     }
 
+    /// Whether a label call made the rows that this graph returns: with delayed name removal it is
+    /// the only operator that joins the series of equal label sets.
+    pub(in crate::eval::execution) fn merges_labels(&self) -> bool {
+        let source = self.row_source();
+        let labels = |map: &Map| matches!(map, Map::Labels(_));
+        let mut index = self.root;
+        while index != source {
+            if matches!(&self.nodes[index].operation,
+                Operation::Map(MapOperator::Value(map)) if labels(map))
+            {
+                return true;
+            }
+            index = self.nodes[index].children[0];
+        }
+        self.nodes[source]
+            .operation
+            .storage_input()
+            .is_some_and(|plan| plan.maps.iter().any(labels))
+    }
+
+    /// The node that makes the root's rows. Ranking, sorting and value maps pass rows on, and with
+    /// them equal label sets and removal marks that only the root's cleanup may resolve.
+    fn row_source(&self) -> usize {
+        let mut index = self.root;
+        while matches!(
+            self.states.get(index),
+            Some(RuntimeState::Rule(state)) if state.forwards_ordinals()
+        ) || matches!(
+            &self.nodes[index].operation,
+            Operation::Map(MapOperator::Value(_) | MapOperator::Sort(_))
+        ) && !self
+            .states
+            .get(index)
+            .is_some_and(RuntimeState::has_deferred_collisions)
+        {
+            index = self.nodes[index].children[0];
+        }
+        index
+    }
+
     /// The map whose own label table gives the root's final labels, through nodes that pass
     /// their input's ordinals and labels on unchanged; or a window leaf whose fused maps do.
     fn identity_map(&self, runs: &Runs<'r, 'q, Q>) -> Option<(Option<usize>, usize)> {
@@ -1899,19 +1933,25 @@ where
             Some(RuntimeState::ComputedAggregate(_)) => delayed,
             _ => false,
         };
+        let row_source = self.row_source();
         let delayed_publication = delayed
             && (matches!(
                 self.nodes[self.root].name_policy,
                 NamePolicy::LastProductive | NamePolicy::Drop
-            ) || Graph::maps_computed_window(self.nodes, self.root)
-                || root_state.is_some_and(RuntimeState::has_deferred_collisions)
+            ) || self
+                .states
+                .get(row_source)
+                .is_some_and(RuntimeState::has_deferred_collisions)
                 || matches!(
-                    self.nodes[self.root].operation,
+                    self.nodes[row_source].operation,
                     Operation::Binary
                         | Operation::Window(_)
                         | Operation::Subquery
                         | Operation::Info
-                        | Operation::Map(MapOperator::Sort(_))
+                )
+                || matches!(
+                    self.nodes[self.root].operation,
+                    Operation::Map(MapOperator::Sort(_))
                 ));
         let mut publication = (merge_output
             || histogram_root

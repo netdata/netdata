@@ -506,6 +506,9 @@ struct Node<'q> {
     rule: Option<parameter_aggregates::Spec>,
     dynamic: bool,
     evaluation_time_ms: Option<i64>,
+    // One tick can hold several rows of one label set. Go leaves them to its final cleanup when an
+    // evaluator with one step made them.
+    copies: bool,
 }
 
 pub(super) enum MapOperator {
@@ -1125,14 +1128,6 @@ where
 
     fn has_deferred_collisions(&self) -> bool {
         match self {
-            Self::Map(state) => {
-                state.deferred_duplicates
-                    && state
-                        .labels
-                        .as_ref()
-                        .and_then(MapLabels::collision_classes)
-                        .is_some_and(CollisionState::has_collisions)
-            }
             Self::Stored(state) => state.has_deferred_collisions(),
             _ => false,
         }
@@ -1720,7 +1715,6 @@ struct MapState {
     matrix_lanes: Option<AccountedBox<MatrixLanes>>,
     fixed: bool,
     fixed_complete: bool,
-    deferred_duplicates: bool,
     duplicate: bool,
     encoding_failed: bool,
     may_have_unavailable: bool,
@@ -1748,17 +1742,11 @@ impl MapState {
             .is_some_and(|lanes| lanes.invariant_mixed && lanes.consumer == consumer)
     }
 
-    fn new(
-        fixed: bool,
-        deferred_duplicates: bool,
-        track_representative: bool,
-        account: &QueryAccounting,
-    ) -> Self {
+    fn new(fixed: bool, track_representative: bool, account: &QueryAccounting) -> Self {
         Self {
             matrix_lanes: None,
             fixed,
             fixed_complete: false,
-            deferred_duplicates,
             duplicate: false,
             encoding_failed: false,
             may_have_unavailable: false,
@@ -1961,7 +1949,7 @@ impl MapState {
             )?;
             input.set_computed_time(time);
             self.fixed_complete = self.fixed;
-            return Ok(());
+            return self.check_copies(input, defer_failure, control);
         }
         debug_assert!(matches!(operator, MapOperator::Value(_)));
         let mut retained = 0;
@@ -2058,9 +2046,7 @@ impl MapState {
             } else {
                 Ok(())
             }
-        } else if !self.deferred_duplicates
-            && let Some(collisions) = self.collisions()
-        {
+        } else if let Some(collisions) = self.collisions() {
             collisions.check(input, control)
         } else {
             Ok(())
@@ -2088,6 +2074,28 @@ impl MapState {
         }
         self.fixed_complete = self.fixed;
         Ok(())
+    }
+
+    /// A sort passes its input's rows on, so only equal label sets of the input can fail it.
+    fn check_copies(
+        &mut self,
+        input: &mut TickVector,
+        defer_failure: bool,
+        control: &Control,
+    ) -> Result<(), ExecutionError> {
+        let Some(collisions) = self.collisions() else {
+            return Ok(());
+        };
+        match collisions.check(input, control) {
+            Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                crate::histogram::call::DUPLICATE_LABELSET,
+            ))) if defer_failure => {
+                self.duplicate = true;
+                input.samples.clear();
+                Ok(())
+            }
+            result => result,
+        }
     }
 }
 
@@ -2201,6 +2209,7 @@ struct HistogramState {
     scalars: AccountedVec<Option<f64>>,
     empty_labels: OwnedLabels,
     fixed: bool,
+    clock: NodeClock,
     fixed_complete: bool,
     duplicate: bool,
 }
@@ -2210,6 +2219,7 @@ impl HistogramState {
         spec: &HistogramSpec<'_>,
         members: usize,
         fixed: bool,
+        clock: NodeClock,
         account: &QueryAccounting,
     ) -> Self {
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
@@ -2233,6 +2243,7 @@ impl HistogramState {
             scalars,
             empty_labels: OwnedLabels::new(account, MemoryKind::Workspace),
             fixed,
+            clock,
             fixed_complete: false,
             duplicate: false,
         }
@@ -2292,14 +2303,7 @@ impl HistogramState {
         }
         let output = self.output.as_mut().expect("histogram vector");
         output.samples.clear();
-        let options = crate::plan::rules::EvaluationOptions {
-            time_ms: time,
-            start_ms: scope_start(run),
-            end_ms: scope_end(run),
-            step_ms: run.plan.schedule.step_ms,
-            lookback_ms: compiled.options.lookback_ms,
-            delayed_name_removal: compiled.options.delayed_name_removal,
-        };
+        let options = self.clock.options(run, time);
         let plan = self.plan.as_ref().expect("initialized histogram plan");
         let mut step = crate::histogram::call::Step::new_current(plan, spec.arguments, account);
         loop {
@@ -2406,21 +2410,87 @@ impl HistogramState {
     }
 }
 
-pub(super) fn scope_start(run: &FoldRun<'_>) -> i64 {
-    run.scope.prepared.evaluator_header().start_ms
+/// The first and the last timestamp of the evaluator that Go runs a node with. They are equal for
+/// a fixed node of a range query, and Go then neither sorts nor merges the rows of the node.
+#[derive(Clone, Copy)]
+pub(super) struct NodeClock {
+    start_ms: i64,
+    end_ms: i64,
 }
 
-pub(super) fn scope_end(run: &FoldRun<'_>) -> i64 {
-    run.scope.prepared.evaluator_header().end_ms
+impl NodeClock {
+    fn new(prepared: &Prepared<'_>, map_grid: &Grid, node: &Node<'_>) -> Self {
+        let header = prepared.scope_header(node.ast, map_grid.header(prepared.evaluator_header()));
+        Self {
+            start_ms: header.start_ms,
+            end_ms: if node.fixed {
+                header.start_ms
+            } else {
+                header.end_ms
+            },
+        }
+    }
+
+    pub(super) fn one_step(self) -> bool {
+        self.start_ms == self.end_ms
+    }
+
+    pub(super) fn options(
+        self,
+        run: &FoldRun<'_>,
+        time_ms: i64,
+    ) -> crate::plan::rules::EvaluationOptions {
+        crate::plan::rules::EvaluationOptions {
+            time_ms,
+            start_ms: self.start_ms,
+            end_ms: self.end_ms,
+            step_ms: run.plan.schedule.step_ms,
+            lookback_ms: run.compiled.options.lookback_ms,
+            delayed_name_removal: run.compiled.options.delayed_name_removal,
+        }
+    }
 }
 
 /// Whether a node evaluates on one step: Go's evaluator for it has one timestamp.
 fn one_step(prepared: &Prepared<'_>, map_grid: &Grid, node: &Node<'_>) -> bool {
-    let header = prepared.scope_header(node.ast, map_grid.header(prepared.evaluator_header()));
-    header.start_ms == header.end_ms || node.fixed
+    NodeClock::new(prepared, map_grid, node).one_step()
 }
 
 impl<'q> Graph<'q> {
+    fn bind_copies(&mut self, children: &[Self], prepared: &Prepared<'_>, delayed: bool) {
+        if !delayed {
+            return;
+        }
+        for index in 0..self.nodes.len() {
+            let node = &self.nodes[index];
+            let input = || {
+                node.children
+                    .first()
+                    .is_some_and(|&child| self.nodes[child].copies)
+            };
+            let one_step = || one_step(prepared, &self.map_grid, node);
+            let copies = match &node.operation {
+                Operation::Binary | Operation::Map(MapOperator::HistogramCall(_)) => one_step(),
+                Operation::Subquery => self.subquery.as_ref().is_some_and(|spec| {
+                    let child = &children[spec.child];
+                    child.nodes[child.root].copies
+                }),
+                Operation::Window(spec) if spec.computed => input(),
+                Operation::Rule => input() && node.rule.as_ref().is_some_and(|rule| rule.selects()),
+                Operation::Map(MapOperator::Value(Map::Labels(_))) => false,
+                Operation::Map(MapOperator::Value(Map::Negate)) => input(),
+                // The engine keeps the answer of some maps that Go evaluates on every step.
+                Operation::Map(_) => {
+                    input()
+                        && (prepared.flags().invariants[node.ast.0] && node.fixed
+                            || self.map_grid.start_ms == self.map_grid.end_ms)
+                }
+                _ => false,
+            };
+            self.nodes[index].copies = copies;
+        }
+    }
+
     fn bind_matrix_order(
         &mut self,
         prepared: &Prepared<'_>,
@@ -2785,6 +2855,7 @@ impl<'q> Graph<'q> {
                 rule: None,
                 dynamic: false,
                 evaluation_time_ms: None,
+                copies: false,
             });
             parameter_nodes.push(nodes.len() - 1);
         }
@@ -2816,6 +2887,7 @@ impl<'q> Graph<'q> {
                     rule: None,
                     dynamic: false,
                     evaluation_time_ms: None,
+                    copies: false,
                 });
                 parameter_nodes.push(nodes.len() - 1);
             }
@@ -2869,6 +2941,7 @@ impl<'q> Graph<'q> {
             rule: None,
             dynamic: false,
             evaluation_time_ms: None,
+            copies: false,
         });
         Ok(nodes.len() - 1)
     }
@@ -3559,6 +3632,7 @@ impl<'q> Graph<'q> {
             rule: None,
             dynamic: false,
             evaluation_time_ms: None,
+            copies: false,
         });
         if outer_window {
             let plan = outer_plan.expect("outer subquery plan");
@@ -3587,6 +3661,7 @@ impl<'q> Graph<'q> {
                 rule: None,
                 dynamic: false,
                 evaluation_time_ms: None,
+                copies: false,
             });
         }
         let mut parent = usize::from(outer_window);
@@ -3631,6 +3706,7 @@ impl<'q> Graph<'q> {
                     rule: None,
                     dynamic: false,
                     evaluation_time_ms: None,
+                    copies: false,
                 });
                 children.push(nodes.len() - 1);
             }
@@ -3658,6 +3734,7 @@ impl<'q> Graph<'q> {
                 rule,
                 dynamic: false,
                 evaluation_time_ms: parameter_time,
+                copies: false,
             });
             parent = nodes.len() - 1;
         }
@@ -3686,6 +3763,7 @@ impl<'q> Graph<'q> {
                 rule: None,
                 dynamic: false,
                 evaluation_time_ms: None,
+                copies: false,
             });
             parent = nodes.len() - 1;
         }
@@ -3929,6 +4007,7 @@ impl<'q> Graph<'q> {
             rule: None,
             dynamic: true,
             evaluation_time_ms: None,
+            copies: false,
         });
         Self {
             subtree_start: 0,
@@ -4207,8 +4286,12 @@ impl<'q> Graph<'q> {
                     },
                 );
                 output.set_computed_time(time);
+                let checked = sorted.and_then(|()| {
+                    let several = run.plan.map_grid.start_ms != run.plan.map_grid.end_ms;
+                    state.check_copies(&mut output, several, run.control)
+                });
                 inputs[owner].restore_output(output);
-                sorted?;
+                checked?;
                 state.fixed_complete = state.fixed;
                 Ok(Produced::Vector(owner))
             }
@@ -4706,16 +4789,6 @@ impl<'q> Graph<'q> {
         Ok(rows)
     }
 
-    fn maps_computed_window(nodes: &[Node<'_>], mut index: usize) -> bool {
-        while matches!(
-            nodes[index].operation,
-            Operation::Map(MapOperator::Value(_) | MapOperator::Sort(_))
-        ) {
-            index = nodes[index].children[0];
-        }
-        matches!(&nodes[index].operation, Operation::Window(spec) if spec.computed)
-    }
-
     /// Whether the labels `index` presents can hold a reserved label (`__name__`, `__type__`,
     /// `__unit__`) that a label call wrote: the map that owns them, through maps that forward their
     /// input's labels and label calls that keep them, is such a call.
@@ -4917,10 +4990,14 @@ impl<'q> Graph<'q> {
                     Operation::Map(MapOperator::Value(map))
                         if map.projects(LabelProjection::All) == LabelProjection::DropName
                 ));
-        if matches!(nodes[index].operation, Operation::Map(MapOperator::Sort(_)))
-            || (label_operation.is_none()
-                && !drops_written_name
-                && (defer_cleanup || nodes[index].projection == nodes[input].projection))
+        // Several steps make this an error of the map itself, so it needs its input's classes.
+        let checks_copies =
+            nodes[input].copies && !nodes[index].copies && label_operation.is_none();
+        if !checks_copies
+            && (matches!(nodes[index].operation, Operation::Map(MapOperator::Sort(_)))
+                || (label_operation.is_none()
+                    && !drops_written_name
+                    && (defer_cleanup || nodes[index].projection == nodes[input].projection)))
         {
             state.labels.get_or_insert(MapLabels::Forward);
             return Ok(());
@@ -4992,7 +5069,7 @@ impl<'q> Graph<'q> {
                     LabelProjection::DropName if !rewrote_name => drop_reserved(&mut output, true)?,
                     _ => {}
                 }
-            } else {
+            } else if !checks_copies {
                 drop_reserved(&mut output, name_only)?;
             }
             labels.push(output);
@@ -5376,6 +5453,11 @@ impl<'q> Graph<'q> {
             let chain = &mut rest[0];
             let nested = index + 1 < count;
             chain.bind_name_policies(children, compiled, nested);
+            chain.bind_copies(
+                children,
+                scope.prepared,
+                compiled.options.delayed_name_removal,
+            );
             chain.bind_matrix_order(scope.prepared, compiled, nested, account);
             if let Some(subquery) = &chain.subquery
                 && subquery.ring_capacity.is_some()

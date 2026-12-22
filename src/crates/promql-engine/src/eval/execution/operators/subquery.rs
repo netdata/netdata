@@ -439,6 +439,9 @@ pub(super) struct SubqueryState {
     clock: Clock,
     matrix_use: MatrixUse,
     delayed: bool,
+    // Equal label sets of one tick are series of their own: Go merges them in its label calls and
+    // at the root only.
+    keeps_copies: bool,
     rows: AccountedVec<TypedRow>,
     window_names: Option<AccountedBox<WindowNames>>,
     bindings: AccountedVec<usize>,
@@ -458,10 +461,10 @@ impl SubqueryState {
         compiled: &CompiledQuery,
         account: &QueryAccounting,
     ) -> Result<Self, ExecutionError> {
-        runs[spec.child]
-            .as_ref()
-            .expect("subquery producer")
-            .set_progress_publish(spec.bare);
+        let child = runs[spec.child].as_ref().expect("subquery producer");
+        child.set_progress_publish(spec.bare);
+        let delayed = compiled.options.delayed_name_removal;
+        let keeps_copies = delayed && !child.merges_labels();
         Ok(Self {
             inner: spec.inner,
             blocked: false,
@@ -477,7 +480,8 @@ impl SubqueryState {
             } else {
                 MatrixUse::Discard
             },
-            delayed: compiled.options.delayed_name_removal,
+            delayed,
+            keeps_copies,
             child: spec.child,
             rows: AccountedVec::new(account, MemoryKind::Workspace),
             window_names: None,
@@ -564,12 +568,15 @@ impl SubqueryState {
             .unwrap_or(usize::MAX);
         drop(source);
         let hash = crate::model::label_hash::full(&labels, control, account)?;
-        let row = if let Some(row) = self.identities.find(
+        let known = self.identities.find(
             hash,
             |prior| Ok(self.rows[prior].labels.same(&labels)),
             control,
             account,
-        )? {
+        )?;
+        let row = if let Some(row) = known
+            && !(self.keeps_copies && self.values[row].is_some())
+        {
             row
         } else {
             control.check()?;
@@ -601,13 +608,15 @@ impl SubqueryState {
             });
             self.values.push(None);
             self.hashes.push(hash);
-            self.identities.insert_new(
-                hash,
-                row,
-                |prior| Ok(self.hashes[prior]),
-                control,
-                account,
-            )?;
+            if known.is_none() {
+                self.identities.insert_new(
+                    hash,
+                    row,
+                    |prior| Ok(self.hashes[prior]),
+                    control,
+                    account,
+                )?;
+            }
             row
         };
         self.bindings[ordinal] = row;

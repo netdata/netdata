@@ -178,6 +178,20 @@ of the repository.
   `label_join` with the target `__name__` take the mark back (`Graph::rebind_map`, `operators/graph/mod.rs`).
 - **Pinned by** `a_label_call_reads_what_the_last_cleanup_will_drop` and the `output_label` cases `late-cleanup:*`.
 
+### Rows with equal label sets
+
+- **Rule.** With delayed name removal, an operator that runs on one step can return several rows with one label set:
+  a binary operation, or `histogram_quantiles`. Each of them stays a row of its own through every parent, also in the
+  matrix of a subquery. Only `label_replace`, `label_join` and the end of the query join rows, and two values of one
+  label set at one time are an error there. An operator that runs on several steps raises this error itself.
+- **Reason.** Pinned Go returns the vector of one step as it is and leaves the check to its last cleanup
+  ([engine.go:1580](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L1580), [4345](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L4345)).
+- **Code.** `NodeClock` (the steps of the evaluator that Go runs a node with), `Node::copies` and `Graph::bind_copies`
+  (`operators/graph/mod.rs`), `Copies` (`graph_run/binary.rs`), `row_source` (`graph_run/mod.rs`) and
+  `SubqueryState::keeps_copies` (`operators/subquery.rs`).
+- **Pinned by** `rows_with_equal_label_sets_stay_apart_until_the_query_ends` and the `output_label` cases
+  `equal-label-sets:*` and `mixed-names:*`.
+
 ### Go AMD64 arithmetic on every target
 
 - **Rule.** On every target the engine computes what pinned Go computes on linux/amd64, including the fused

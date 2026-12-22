@@ -448,3 +448,135 @@ fn a_label_call_reads_what_the_last_cleanup_will_drop() {
         ),
     ]);
 }
+
+#[test]
+fn rows_with_equal_label_sets_stay_apart_until_the_query_ends() {
+    // With one step, Go leaves equal label sets to its last cleanup. Several steps make them an error at once.
+    check(&[
+        (
+            "m % on(__type__, a) m",
+            INSTANT,
+            true,
+            &["error: vector cannot contain metrics with the same labelset"],
+            None,
+        ),
+        (
+            "topk(3, m % on(__type__, a) m)",
+            INSTANT,
+            true,
+            &["error: vector cannot contain metrics with the same labelset"],
+            None,
+        ),
+        (
+            "(m % on(__type__, a) m) > -1",
+            INSTANT,
+            true,
+            &["error: vector cannot contain metrics with the same labelset"],
+            None,
+        ),
+        (
+            "sum(m * on(__type__, a) m)",
+            INSTANT,
+            true,
+            &["{} 500@10s"],
+            Some(4),
+        ),
+        (
+            "sort_desc(m * on(__type__, a) m)",
+            INSTANT,
+            true,
+            &["error: vector cannot contain metrics with the same labelset"],
+            None,
+        ),
+        (
+            "count(last_over_time((m * on(__type__, a) m)[1s:1s]))",
+            INSTANT,
+            true,
+            &["{} 2@10s"],
+            Some(2),
+        ),
+        (
+            "sum(m @ 9 * on(__type__, a) m @ 9)",
+            RANGE,
+            true,
+            &["{} 405@8s 405@9s 405@10s"],
+            Some(12),
+        ),
+        (
+            "topk(1, m @ 9 * on(__type__, a) m @ 9)",
+            RANGE,
+            true,
+            &[r#"{a="x"} 324@8s 324@9s 324@10s"#],
+            Some(12),
+        ),
+        (
+            "sum(m * on(__type__, a) m)",
+            RANGE,
+            true,
+            &["error: vector cannot contain metrics with the same labelset"],
+            None,
+        ),
+        (
+            "absent(m @ 9 * on(__type__, a) m @ 9)",
+            RANGE,
+            true,
+            &["(empty)"],
+            Some(12),
+        ),
+        (
+            "(m @ 9 * on(__type__, a) m @ 9) + time()",
+            RANGE,
+            true,
+            &["error: vector cannot contain metrics with the same labelset"],
+            None,
+        ),
+        (
+            r#"sum(histogram_quantiles(b @ 9, "q", 1, 1))"#,
+            RANGE,
+            true,
+            &[
+                "{} 2@8s 2@9s 2@10s",
+                r#"PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) for metric name "b", from buckets 1 to 1, with a max diff of 9, over 1 samples from 1970-01-01T00:00:08Z to 1970-01-01T00:00:08Z (1:25)"#,
+            ],
+            Some(9),
+        ),
+        (
+            r#"last_over_time(histogram_quantiles(b, "q", 1, 1)[1s:1s])"#,
+            INSTANT,
+            true,
+            &[
+                "error: vector cannot contain metrics with the same labelset",
+                r#"PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) for metric name "b", from buckets 1 to 1, with a max diff of 10, over 1 samples from 1970-01-01T00:00:10Z to 1970-01-01T00:00:10Z (1:36)"#,
+            ],
+            None,
+        ),
+        (
+            r#"label_replace(m * on(__type__, a) m, "c", "d", "", "")"#,
+            INSTANT,
+            true,
+            &["error: vector cannot contain metrics with the same labelset"],
+            None,
+        ),
+        (
+            r#"topk(5, abs(m{__type__="gauge"}) or n)"#,
+            INSTANT,
+            true,
+            &[r#"n{a="x"} 40@10s"#, r#"{a="x"} 20@10s"#],
+            Some(2),
+        ),
+        (
+            r#"(abs(m{__type__="gauge"}) or n) > 0"#,
+            INSTANT,
+            true,
+            &[r#"{a="x"} 20@10s"#, r#"n{a="x"} 40@10s"#],
+            Some(2),
+        ),
+        (
+            r#"topk(5, abs(m{__type__="gauge"}) or n)"#,
+            INSTANT,
+            false,
+            &[r#"{a="x"} 20@10s"#],
+            Some(2),
+        ),
+    ]);
+}

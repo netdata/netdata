@@ -108,6 +108,38 @@ def _typed_cases(name, queries, profiles=("upstream-tests",)):
     ]
 
 
+def equal_label_set_cases():
+    """An operator with one step returns rows with equal label sets when the removal of names is delayed. They stay
+    rows of their own until a label call or the end of the query merges them, and several steps make them an error."""
+    pair = "m % on(__type__, a) m"
+    fixed = "m @ 9 % on(__type__, a) m @ 9"
+    quantiles = 'histogram_quantiles(b, "q", 1, 1)'
+    fixed_quantiles = 'histogram_quantiles(b @ 9, "q", 1, 1)'
+    parents = ("{}", "topk(3, {})", "bottomk(1, {})", "limitk(2, {})", "limit_ratio(1, {})", "sum({})",
+               "count by(a)({})",
+               'count_values("v", {})', "sort({})", "sort_desc({})", 'sort_by_label({}, "a")', "abs({})", "-({})",
+               "clamp_min({}, time())", "timestamp({})", "day_of_week({})", "({}) > -1", "({}) or n", "n or ({})",
+               "({}) + on(a) group_left n", "absent({})", "scalar({})", 'label_replace({}, "c", "d", "", "")',
+               'label_join(abs({}), "__name__", "-", "a")', "info({})", "abs(sort({}))", "sort(abs({}))",
+               "last_over_time(({})[2s:1s])", "sum(last_over_time(({})[1s:1s]))", "sum_over_time(topk(3, {})[2s:1s])",
+               "histogram_quantile(0.5, {})")
+    return _typed_cases("equal-label-sets", [parent.format(inner) for inner in (pair, fixed) for parent in parents]
+                        + [parent.format(inner) for inner in (quantiles, fixed_quantiles)
+                           for parent in parents[:1] + parents[5:7] + parents[8:18] + parents[26:29]])
+
+
+def mixed_name_cases():
+    """Rows that lost their name next to rows that keep it, below operators that pass rows on."""
+    return _typed_cases("mixed-names", (
+        "abs(m) or n", "topk(1, abs(m) or n)", "topk(5, abs(m) or n)", "bottomk(5, n or abs(m))",
+        "count by(__name__)(abs(m) or n)", "sort(abs(m) or n)", "sort_desc(n or -m)", "(abs(m) or n) > 0",
+        "(abs(m) or n) > bool 0",
+        "topk(5, sort(abs(m) or n))", "sort(topk(5, abs(m) or n))", "max_over_time((abs(m) or n)[2s:1s])",
+        "last_over_time(topk(5, abs(m) or n)[2s:1s])", "topk(5, rate(m[2s]) or n)",
+        "topk(5, m unless on(a) abs(n) or n)",
+    ), ("server-default", "upstream-tests"))
+
+
 def late_cleanup_cases():
     """A removed name and the reserved labels are readable until the end of the query when their removal is delayed."""
     return _typed_cases("late-cleanup", (

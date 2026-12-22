@@ -35,6 +35,44 @@ impl OutputNames {
     }
 }
 
+// Go returns the rows of a one-step evaluation as they are and leaves equal label sets to the final
+// cleanup, so a parent must meet each of them under its own ordinal.
+struct Copies {
+    copy: usize,
+    seen: usize,
+}
+
+/// The index key of a row, which of the equal rows of this tick it is, and its known ordinal.
+fn locate(
+    index: &PositionIndex,
+    rows: &[OwnedLabels],
+    copies: Option<&mut [Copies]>,
+    labels: &OwnedLabels,
+    hash: u64,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<(u64, usize, Option<usize>), Interrupted> {
+    let Some(copies) = copies else {
+        let same = |prior: usize| Ok(rows[prior].same(labels));
+        return Ok((hash, 0, index.find(hash, same, control, account)?));
+    };
+    let find = |copies: &[Copies], key, copy| {
+        let same = |prior: usize| Ok(copies[prior].copy == copy && rows[prior].same(labels));
+        index.find(key, same, control, account)
+    };
+    let Some(first) = find(copies, hash, 0)? else {
+        return Ok((hash, 0, None));
+    };
+    let copy = copies[first].seen;
+    copies[first].seen += 1;
+    if copy == 0 {
+        return Ok((hash, 0, Some(first)));
+    }
+    // Each copy has its own key, so that many equal rows do not form one long probe chain.
+    let key = hash ^ crate::model::label_hash::avalanche(copy as u64);
+    Ok((key, copy, find(copies, key, copy)?))
+}
+
 pub(crate) struct BinaryState {
     pub(super) left: usize,
     pub(super) right: usize,
@@ -48,6 +86,8 @@ pub(crate) struct BinaryState {
     output_names: OutputNames,
     output_hashes: AccountedVec<u64>,
     output_index: PositionIndex,
+    copies: Option<AccountedVec<Copies>>,
+    clock: NodeClock,
     bounds: [usize; 2],
     matching_error: Option<AccountedBox<EvaluationError>>,
     complete: bool,
@@ -58,6 +98,8 @@ impl BinaryState {
     pub(crate) fn new<'r, 'q, Q: QueryProvider>(
         spec: &'r mut BinarySpec,
         runs: &mut Runs<'r, 'q, Q>,
+        delayed: bool,
+        clock: NodeClock,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, ExecutionError> {
@@ -97,6 +139,9 @@ impl BinaryState {
             },
             output_hashes: AccountedVec::new(account, MemoryKind::Workspace),
             output_index: PositionIndex::new(account),
+            copies: (delayed && clock.one_step())
+                .then(|| AccountedVec::new(account, MemoryKind::Workspace)),
+            clock,
             bounds,
             matching_error: None,
             complete: false,
@@ -235,14 +280,7 @@ impl BinaryState {
         }
         let left_output = runs[self.left].as_ref().unwrap().output(left_owner);
         let right_output = runs[self.right].as_ref().unwrap().output(right_owner);
-        let options = crate::plan::rules::EvaluationOptions {
-            time_ms: time,
-            start_ms: scope_start(run),
-            end_ms: scope_end(run),
-            step_ms: run.plan.schedule.step_ms,
-            lookback_ms: run.compiled.options.lookback_ms,
-            delayed_name_removal: run.compiled.options.delayed_name_removal,
-        };
+        let options = self.clock.options(run, time);
         let mut step = crate::functions::binary::vector_matching::Step::new(
             &self.plan,
             &self.matching,
@@ -254,6 +292,10 @@ impl BinaryState {
             TickVector::with_capacity(time, self.output_labels.len(), run.account)
         });
         output.samples.clear();
+        for copies in self.copies.iter_mut().flat_map(|copies| copies.iter_mut()) {
+            run.control.check()?;
+            copies.seen = 0;
+        }
         let mut selected = (0, 0, false);
         loop {
             let action = match step.advance(options, &mut self.cache, run.control, run.account) {
@@ -312,12 +354,16 @@ impl BinaryState {
                     } else {
                         drop_name
                     };
-                    let ordinal = if let Some(ordinal) = self.output_index.find(
+                    let (key, copy, existing) = locate(
+                        &self.output_index,
+                        &self.output_labels,
+                        self.copies.as_deref_mut(),
+                        labels,
                         hash,
-                        |prior| Ok(self.output_labels[prior].same(labels)),
                         run.control,
                         run.account,
-                    )? {
+                    )?;
+                    let ordinal = if let Some(ordinal) = existing {
                         // rangeEval fixes a set series' mark when its first point creates the series.
                         if !self.operator.is_set() {
                             if drop_name {
@@ -333,9 +379,15 @@ impl BinaryState {
                             run.control,
                         )?);
                         self.output_names.push(drop_name, selected.0, selected.1);
-                        self.output_hashes.push(hash);
+                        if let Some(copies) = &mut self.copies {
+                            copies.push(Copies {
+                                copy,
+                                seen: usize::from(copy == 0),
+                            });
+                        }
+                        self.output_hashes.push(key);
                         self.output_index.insert_new(
-                            hash,
+                            key,
                             ordinal,
                             |prior| Ok(self.output_hashes[prior]),
                             run.control,

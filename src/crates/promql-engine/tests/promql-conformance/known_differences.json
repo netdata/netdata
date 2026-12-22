@@ -74,7 +74,7 @@
     "count-values:full-hash-True:upstream-tests:3:0",
     "count-values:full-hash-True:upstream-tests:3:1",
     "count-values:full-hash-True:upstream-tests:3:2",
-    "count-values:full-hash-True:upstream-tests:4:3"
+    "count-values:full-hash-True:upstream-tests:3:3"
    ],
    "F": [
     "count-values:iterator-error:server-default:0:3",
