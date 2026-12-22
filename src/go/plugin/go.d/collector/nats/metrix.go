@@ -45,6 +45,10 @@ func newMetrics(store metrix.CollectorStore) metrics {
 	}
 }
 
+func (m *metrics) entityGroups() [5]*entityGroup {
+	return [...]*entityGroup{&m.accounts, &m.routes, &m.inbound, &m.outbound, &m.leafNodes}
+}
+
 // readings is a snapshot measure set gauge: the only instrument that can keep every chart of a failed request with
 // gaps. The chart template marks the cumulative fields as incremental.
 type readings struct {

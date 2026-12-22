@@ -31,8 +31,9 @@ type entityGroup struct {
 type entityKey [4]string
 
 type entity struct {
-	labels metrix.LabelSet // the labels of the entity and of the server
-	seen   bool            // reported by the current poll
+	ownLabels []metrix.Label
+	labelSet  metrix.LabelSet // the labels of the entity and of the server
+	seen      bool            // reported by the current poll
 }
 
 // updateEntities writes the readings of a poll as its mode allows and updates the inventory. Only a probe or
@@ -52,14 +53,13 @@ func (c *Collector) updateEntities(res *pollResult, mode pollMode) {
 		c.writeLeafNodes(res.leafNodes.LeafNodes, mode)
 	}
 
-	m := &c.metrics
-	for _, group := range [...]*entityGroup{&m.accounts, &m.routes, &m.inbound, &m.outbound, &m.leafNodes} {
+	for _, group := range c.metrics.entityGroups() {
 		for key, e := range group.members {
 			switch {
 			case e.seen:
 				e.seen = false
 			case mode == partial:
-				group.observeGap(e.labels)
+				group.observeGap(e.labelSet)
 			default:
 				delete(group.members, key)
 			}
@@ -82,15 +82,29 @@ func (c *Collector) writeEntity(
 			return
 		}
 		e = &entity{
-			labels: c.metrics.meter.LabelSet(slices.Concat(labels, c.server.labels)...),
+			ownLabels: slices.Clone(labels),
+			labelSet:  c.newEntityLabelSet(labels),
 		}
 		group.members[key] = e
 	}
 
 	e.seen = true
 	if mode != probe {
-		group.ObserveFields(fields, e.labels)
+		group.ObserveFields(fields, e.labelSet)
 	}
+}
+
+// relabelEntities gives every known entity the current server labels.
+func (c *Collector) relabelEntities() {
+	for _, group := range c.metrics.entityGroups() {
+		for _, e := range group.members {
+			e.labelSet = c.newEntityLabelSet(e.ownLabels)
+		}
+	}
+}
+
+func (c *Collector) newEntityLabelSet(ownLabels []metrix.Label) metrix.LabelSet {
+	return c.metrics.meter.LabelSet(slices.Concat(ownLabels, c.server.labels)...)
 }
 
 func newEntityKey(labels []metrix.Label) entityKey {

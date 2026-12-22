@@ -46,7 +46,7 @@ type Collector struct {
 
 	httpClient *http.Client
 
-	// server is built from the first /varz response and kept for the life of the job.
+	// server follows the server labels in /varz. It is nil until the first response.
 	server *serverScope
 }
 

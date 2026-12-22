@@ -65,7 +65,7 @@ modules:
         limits:
           description: |
             - Netdata sends the requests in the order of the table above, and stops at the first one that fails. The charts of that request and of the requests after it show gaps until the next successful collection. Without an answer from `/healthz`, all charts show gaps.
-            - Netdata reads the `cluster_name`, `server_id`, and `server_name` labels when the job starts, and keeps them until the job restarts. NATS creates a new server ID each time it starts, and uses it as the server name when `server_name` is not set, so these labels are out of date after a NATS restart. The name of a cluster without a configured name can also change when its servers connect to each other.
+            - When a cluster has no configured name, the `cluster_name` label can differ between its servers. Each server generates a name, and `/varz` keeps reporting it after the servers agree on one. To avoid this, set `name` in the `cluster` block of the NATS configuration of every server, and restart NATS.
             - Accounts, gateways, or leaf nodes whose names differ only in dots, spaces, and underscores, such as the accounts `app.one` and `app_one`, share their charts, which then show the sum of their values.
         performance_impact:
           description: |

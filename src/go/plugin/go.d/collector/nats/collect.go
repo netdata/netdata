@@ -61,9 +61,7 @@ func (c *Collector) poll(ctx context.Context) (*pollResult, error) {
 		}
 		return &res, err
 	}
-	if c.server == nil {
-		c.server = c.newServerScope(res.varz)
-	}
+	c.updateServer(res.varz)
 
 	// Without "unused", NATS leaves out the accounts that have no connections.
 	if res.accounts, err = fetchJSON[accstatzResponse](ctx, c, urlPathAccstatz, web.URLQuery("unused", "1")); err != nil {
@@ -84,12 +82,22 @@ func (c *Collector) poll(ctx context.Context) (*pollResult, error) {
 	return &res, ctx.Err()
 }
 
-func (c *Collector) newServerScope(varz *varzResponse) *serverScope {
+// updateServer applies the server labels of a /varz response to all charts when they changed. NATS has a new server ID
+// after each restart.
+func (c *Collector) updateServer(varz *varzResponse) {
 	labels := []metrix.Label{
 		{Key: "cluster_name", Value: varz.Cluster.Name},
 		{Key: "server_id", Value: varz.ServerID},
 		{Key: "server_name", Value: varz.ServerName},
 	}
+	if c.server != nil && slices.Equal(c.server.labels, labels) {
+		return
+	}
+	c.server = c.newServerScope(labels)
+	c.relabelEntities()
+}
+
+func (c *Collector) newServerScope(labels []metrix.Label) *serverScope {
 	server := &serverScope{
 		labels:    labels,
 		labelSet:  c.metrics.meter.LabelSet(labels...),

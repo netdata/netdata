@@ -5,6 +5,7 @@ package nats
 import (
 	"context"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"sync/atomic"
@@ -203,6 +204,55 @@ func TestCollector_EntityLifecycle(t *testing.T) {
 		}
 	}
 	assert.Equal(t, entities, returned)
+}
+
+func TestCollector_ServerRestart(t *testing.T) {
+	for name, failingPath := range map[string]string{
+		"complete poll": "",
+		"partial poll":  urlPathAccstatz,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var restarted atomic.Bool
+			c := testCollector(t, func(w http.ResponseWriter, r *http.Request) bool {
+				if !restarted.Load() {
+					return false
+				}
+				switch r.URL.Path {
+				case urlPathVarz:
+					_, _ = io.WriteString(w, `{"server_id":"new-id","server_name":"new-name","cluster":{"name":"new"}}`)
+				case failingPath:
+					w.WriteHeader(http.StatusServiceUnavailable)
+				default:
+					return false
+				}
+				return true
+			})
+			engine := collecttest.NewChartEngine(t, c)
+			want := map[string]map[string]string{}
+			for _, a := range collecttest.CollectPlan(t, c, engine).Actions {
+				if ch, ok := a.(chartengine.CreateChartAction); ok {
+					labels := maps.Clone(ch.Labels)
+					labels["server_id"], labels["server_name"], labels["cluster_name"] = "new-id", "new-name", "new"
+					want[ch.ChartID] = labels
+				}
+			}
+			require.NotEmpty(t, want)
+
+			restarted.Store(true)
+			got := map[string]map[string]string{}
+			for _, a := range collecttest.CollectPlan(t, c, engine).Actions {
+				switch a := a.(type) {
+				case chartengine.UpdateChartLabelsAction:
+					got[a.ChartID] = a.Labels
+				case chartengine.UpdateChartAction:
+				default:
+					assert.Failf(t, "the restart must keep every chart", "unexpected %T", a)
+				}
+			}
+			assert.Equal(t, want, got)
+			assertOnlyUpdates(t, collecttest.CollectPlan(t, c, engine))
+		})
+	}
 }
 
 func TestCollector_AccountIdentity(t *testing.T) {
