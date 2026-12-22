@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Whole queries of the options that the `upstream-tests` profile sets: experimental functions, anchored and smoothed
+//! selectors, and delayed name removal. Expected answers: the pinned Prometheus with the same data.
+use super::*;
+use crate::histogram::FloatHistogram;
+use crate::model::result::{OwnedLabels, OwnedValue};
+use crate::testing::{
+    samples::{Sample, SampleValue},
+    test_storage::FixtureProvider,
+};
+
+const INSTANT: QueryRequest = QueryRequest::Instant { time_ms: 10_000 };
+const BETWEEN: QueryRequest = QueryRequest::Instant { time_ms: 9500 };
+const RANGE: QueryRequest = range(1000);
+const WIDE_RANGE: QueryRequest = range(2000);
+
+const fn range(step_ms: i64) -> QueryRequest {
+    QueryRequest::Range {
+        start_ms: 8000,
+        end_ms: 10_000,
+        step_ms,
+    }
+}
+
+/// A query, its times, whether names go at the end of the query, its answer, and its samples if it does not fail.
+type Case = (
+    &'static str,
+    QueryRequest,
+    bool,
+    &'static [&'static str],
+    Option<u64>,
+);
+
+fn float<const FACTOR: usize>(index: usize) -> Sample {
+    Sample {
+        time_ms: (index as i64 + 1) * 1000,
+        start_time_ms: 0,
+        value: SampleValue::Float((FACTOR * (index + 1)) as f64),
+    }
+}
+
+fn histogram(index: usize) -> Sample {
+    let count = (index + 1) as f64;
+    Sample {
+        value: SampleValue::FloatHistogram(FloatHistogram {
+            zero_threshold: 0.001,
+            zero_count: count,
+            count,
+            sum: count,
+            ..FloatHistogram::default()
+        }),
+        ..float::<1>(index)
+    }
+}
+
+/// Eleven samples, one each second: at n seconds, a series has n times its factor.
+fn provider(page: usize) -> FixtureProvider {
+    let series: [(&str, fn(usize) -> Sample); 9] = [
+        ("b a=x le=0.5", float::<3>),
+        ("b a=x le=1", float::<2>),
+        ("b a=x le=+Inf", float::<5>),
+        ("h a=x", histogram),
+        ("m __type__=counter a=x", float::<1>),
+        ("m __type__=gauge a=x", float::<2>),
+        ("n a=x", float::<4>),
+        ("target_info instance=i job=j region=eu", float::<1>),
+        ("v __type__=gauge instance=i job=j", float::<1>),
+    ];
+    let mut provider = FixtureProvider::new(11, page, series.len());
+    for (target, (labels, sample)) in provider.series.iter_mut().zip(series) {
+        let (name, labels) = labels.split_once(' ').expect("labels");
+        target.labels = vec![(b"__name__".to_vec(), name.into())];
+        for (name, value) in labels.split(' ').filter_map(|label| label.split_once('=')) {
+            target.labels.push((name.into(), value.into()));
+        }
+        target.source.counters = Default::default();
+        target.source.sample = sample;
+    }
+    provider
+}
+
+fn labels(labels: &OwnedLabels) -> String {
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+    let mut name = String::new();
+    let mut others = Vec::new();
+    for label in &labels.0 {
+        if label.name[..] == *b"__name__" {
+            name = text(&label.value);
+        } else {
+            others.push(format!("{}=\"{}\"", text(&label.name), text(&label.value)));
+        }
+    }
+    format!("{name}{{{}}}", others.join(","))
+}
+
+/// The rows (those of a range in the order of their text) or the error, then the annotations.
+fn answer(report: &ExecutionReport<CollectedResult>, sorted: bool) -> Vec<String> {
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+    let mut lines: Vec<_> = match &report.result {
+        Ok(result) if result.series.is_empty() => vec!["(empty)".into()],
+        Ok(result) => result
+            .series
+            .iter()
+            .map(|series| {
+                let mut line = labels(&series.labels);
+                for point in &series.points {
+                    let OwnedValue::Float(value) = point.value else {
+                        panic!("expected float");
+                    };
+                    line += &format!(" {value}@{}s", point.time_ms as f64 / 1000.0);
+                }
+                line
+            })
+            .collect(),
+        Err(ExecutionError::Evaluation(EvaluationError::Invalid(message))) => {
+            vec![format!("error: {message}")]
+        }
+        Err(ExecutionError::Evaluation(EvaluationError::Runtime(message))) => {
+            vec![format!("error: {}", text(message))]
+        }
+        Err(ExecutionError::Evaluation(EvaluationError::WrappedRuntime(message))) => {
+            vec![format!("error: {}", text(message))]
+        }
+        Err(error) => panic!("{error:?}"),
+    };
+    if sorted {
+        lines.sort_unstable();
+    }
+    let mut notes: Vec<_> = report
+        .annotations
+        .iter()
+        .map(|note| text(&note.message))
+        .collect();
+    notes.sort_unstable();
+    lines.extend(notes);
+    lines
+}
+
+fn check(cases: &[Case]) {
+    for page in [1, 17, 1024] {
+        for &(source, request, delayed_name_removal, expected, samples) in cases {
+            let provider = provider(page);
+            let engine = Engine::default();
+            let mut options = EngineOptions {
+                lookback_ms: 1000,
+                no_step_subquery_interval_ms: 1000,
+                start_timestamps: true,
+                delayed_name_removal,
+                ..EngineOptions::default()
+            };
+            options.parser.experimental_functions = true;
+            options.parser.extended_range_selectors = true;
+            let control = Control::default();
+            let query = engine
+                .compile(source.as_bytes(), options, &control)
+                .unwrap();
+            let report = query.collect_reported(&provider, request, &control);
+            let sorted = matches!(request, QueryRequest::Range { .. });
+            assert_eq!(answer(&report, sorted), expected, "{source} at page {page}");
+            if let Some(samples) = samples {
+                assert_eq!(
+                    report
+                        .observations
+                        .statistics
+                        .samples
+                        .total_queryable_samples,
+                    samples,
+                    "{source}"
+                );
+            }
+            provider.assert_closed();
+            drop((report, query));
+            engine.accounting.snapshot().assert_memory_released();
+        }
+    }
+}
+
+#[test]
+fn a_binary_operation_leaves_the_call_of_its_left_operand_to_the_operand() {
+    // The error of the call is the operand's: the operation itself has no range to check.
+    check(&[
+        (
+            "abs(last_over_time(m[1s] anchored) + n)",
+            INSTANT,
+            true,
+            &[
+                "error: anchored modifier can only be used with: changes, delta, increase, rate, resets - not with last_over_time",
+            ],
+            None,
+        ),
+        (
+            "sum(deriv(m[2s] smoothed) or n)",
+            RANGE,
+            true,
+            &[
+                "error: smoothed modifier can only be used with: delta, increase, rate - not with deriv",
+            ],
+            None,
+        ),
+        (
+            "abs(rate(m[2s] anchored) + on(a, __type__) m)",
+            INSTANT,
+            true,
+            &[
+                "error: vector cannot contain metrics with the same labelset",
+                r#"PromQL info: metric might not be a counter, name does not end in _total/_sum/_count/_bucket: "m" (1:10)"#,
+            ],
+            None,
+        ),
+    ]);
+}

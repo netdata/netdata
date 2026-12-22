@@ -451,3 +451,46 @@ def subquery_annotation_cases():
     return _subquery_cases('subquery-annotation', [(f'{shape}-{parent}', template.format(call))
                                                    for shape, call in calls for parent, template in (
         ('or', 'float or {}'), ('sum', 'sum({})'))], ('instant', 'range'))
+
+
+def _extended_records():
+    """`m`, `n`: uneven floats, so that a smoothed value differs from the last one; `h`: histograms and one float;
+    `b`: a classic histogram; `e`: a series that starts late and one that ends early."""
+    def points(factor, times=range(3700, 13000, 700)):
+        return [(time, float(factor * (index * index % 7 + 1)), 'float') for index, time in enumerate(times)]
+
+    records = [series({'__name__': 'b', 'id': '0', 'le': bound}, points(factor))
+               for bound, factor in (('0.5', 1), ('1', 3), ('+Inf', 5))]
+    records += [series({'__name__': 'e', 'id': '0'}, points(1, range(8900, 13000, 500))),
+                series({'__name__': 'e', 'id': '1'}, points(2, range(2000, 8800, 500)))]
+    records += [series({'__name__': 'h', 'id': str(index)},
+                       [(time, float(time % 5 + index), 'float_histogram') for time in range(3700, 13000, 700)])
+                for index in range(2)]
+    records += [series({'__name__': name, 'id': str(index), 'job': 'ab'[index % 2]}, points(index + factor))
+                for name, factor in (('m', 1), ('n', 5)) for index in range(3)]
+    return records
+
+
+def _extended_cases(name, expressions, contexts=(('instant', 1000), ('range', 1000))):
+    """Each expression with and without delayed name removal; a range has steps of 500 ms or of the given length."""
+    dataset = {'schema_version': 1, 'series': _extended_records()}
+    return [{'shape': 'control', 'dataset': dataset,
+             'request': {'id': f'geometry-{name}-{index}-{mode}-{step}-{int(delayed)}', 'query': expression,
+                         'profile': 'upstream-tests', 'mode': mode, 'time_ms': 10000, 'start_ms': 7000,
+                         'end_ms': 12000, 'step_ms': step, 'lookback_ms': 1000, 'subquery_step_ms': 1000,
+                         'delayed_name_removal': delayed}}
+            for index, expression in enumerate(expressions)
+            for mode, step in contexts for delayed in (False, True)]
+
+
+def rejected_modifier_cases():
+    """A function that takes no anchored or smoothed range, in an operand of a binary operation."""
+    return _extended_cases('rejected-modifier', (
+        'last_over_time(m[1s] anchored) + n',
+        'abs(last_over_time(m[1s] anchored) + n)',
+        'sum by(job)(deriv(m[2s] smoothed) * n)',
+        'topk(1, last_over_time(m[1s] smoothed) or n)',
+        'max_over_time((last_over_time(m[1s] anchored) + n)[2s:1s])',
+        'n + last_over_time(m[1s] anchored)',
+        'abs(rate(m[2s] anchored) + last_over_time(n[1s] smoothed))',
+    ))

@@ -59,6 +59,8 @@ mod scalar;
 #[cfg(test)]
 mod lookup_tests;
 #[cfg(test)]
+mod profile_tests;
+#[cfg(test)]
 mod selector_range_tests;
 #[cfg(test)]
 mod step_tests;

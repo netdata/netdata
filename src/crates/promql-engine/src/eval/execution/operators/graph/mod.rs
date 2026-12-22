@@ -3845,13 +3845,7 @@ impl<'q> Graph<'q> {
         root_ast: NodeId,
         account: &'q QueryAccounting,
     ) -> Self {
-        let fixed = chains[left].fixed && chains[right].fixed;
-        let mut root_plan = chains[left].root_plan.clone();
-        root_plan.fixed = if fixed {
-            chains[left].root_plan.fixed
-        } else {
-            None
-        };
+        let (root_plan, fixed) = Self::binary_plan(left, right, chains, account);
         let mut nodes = AccountedVec::new(account, MemoryKind::Workspace);
         nodes.push(Node {
             name_policy: NamePolicy::Keep,
@@ -3913,22 +3907,11 @@ impl<'q> Graph<'q> {
         root_ast: NodeId,
         account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
-        let fixed = chains[left].fixed && chains[right].fixed;
-        let mut plan = chains[left].root_plan.clone();
+        let (mut plan, fixed) = Self::binary_plan(left, right, chains, account);
         plan.argument = binary_ast;
         plan.root = series_root;
         plan.fold = aggregate.unwrap_or(binary_ast);
-        plan.operator = Operator::Raw;
-        plan.statistics_only = false;
-        plan.projection = Operator::Raw.labels();
-        plan.maps = AccountedVec::new(account, MemoryKind::Workspace);
-        plan.parameter_nodes = [None; 2];
         plan.aggregate = aggregate;
-        plan.fixed = if fixed {
-            chains[left].root_plan.fixed
-        } else {
-            None
-        };
         plan.map_grid = map_grid;
         Self::raw(
             plan,
@@ -3946,6 +3929,28 @@ impl<'q> Graph<'q> {
                 Self::operand_roots_repeat(chains, left, right),
             ),
         )
+    }
+
+    /// The clock of a binary operation comes from its left operand. The operand's own call, with
+    /// its modifiers and parameters, belongs to the operand's chain and must not run again here.
+    fn binary_plan(
+        left: usize,
+        right: usize,
+        chains: &[Self],
+        account: &'q QueryAccounting,
+    ) -> (Plan, bool) {
+        let fixed = chains[left].fixed && chains[right].fixed;
+        let mut plan = chains[left].root_plan.clone();
+        plan.operator = Operator::Raw;
+        plan.matrix_call = MatrixCall::Window;
+        plan.statistics_only = false;
+        plan.projection = Operator::Raw.labels();
+        plan.maps = AccountedVec::new(account, MemoryKind::Workspace);
+        plan.parameter_nodes = [None; 2];
+        if !fixed {
+            plan.fixed = None;
+        }
+        (plan, fixed)
     }
 
     /// Whether `BinaryState` keeps its output after the first tick: it does exactly when both
