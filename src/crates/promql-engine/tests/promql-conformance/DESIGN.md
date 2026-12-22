@@ -196,6 +196,9 @@ of the repository.
   a binary operation, or `histogram_quantiles`. Each of them stays a row of its own through every parent, also in the
   matrix of a subquery. Only `label_replace`, `label_join` and the end of the query join rows, and two values of one
   label set at one time are an error there. An operator that runs on several steps raises this error itself.
+- **Exception.** In a range query, `topk`, `bottomk`, `limitk` and `limit_ratio` over a range function of such rows,
+  where every selector has a fixed time (`topk(3, rate((m @ 9 * on (a) m @ 9)[3s:1s]))`), return in Prometheus a
+  matrix with two points at one time. The engine returns the error of equal label sets.
 - **Reason.** Pinned Go returns the vector of one step as it is and leaves the check to its last cleanup
   ([engine.go:1580](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L1580), [4345](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L4345)).
 - **Code.** `NodeClock` (the steps of the evaluator that Go runs a node with), `Node::copies` and `Graph::bind_copies`

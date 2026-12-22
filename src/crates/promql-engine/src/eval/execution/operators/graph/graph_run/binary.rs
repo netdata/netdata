@@ -296,6 +296,7 @@ impl BinaryState {
             TickVector::with_capacity(time, self.output_labels.len(), run.account)
         });
         output.samples.clear();
+        // A fixed join runs again at every step while an operand such as vector(1) does not count as complete.
         for copies in self.copies.iter_mut().flat_map(|copies| copies.iter_mut()) {
             run.control.check()?;
             copies.seen = 0;
