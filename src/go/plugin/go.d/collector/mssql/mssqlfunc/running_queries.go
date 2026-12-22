@@ -515,17 +515,28 @@ func (f *funcRunningQueries) Handle(
 	}
 	sortCol := runningQueriesSortColumn(params.GetOne(paramSort))
 	timeout := r.cfg.runningQueriesTimeout()
-	db := r.deps.SessionDB()
-	return r.runFunction(ctx, db, timeout, func(queryCtx context.Context) *funcapi.FunctionResponse {
-		rows, err := f.readRows(queryCtx, sessionReader{
+	queryCtx, cancel := context.WithTimeout(ctx, timeout.value)
+	defer cancel()
+
+	var rows []*sessionRow
+	var failure *funcapi.FunctionResponse
+	err := r.deps.WithSession(queryCtx, func(db Queryer, server ServerInfo) {
+		var readErr error
+		rows, readErr = f.readRows(queryCtx, sessionReader{
 			db:     db,
-			server: r.deps.ServerInfo(),
+			server: server,
 		}, sortCol)
-		if err != nil {
-			return f.errorResponse(queryCtx, timeout, err)
+		if readErr != nil {
+			failure = f.errorResponse(queryCtx, timeout, server, readErr)
 		}
-		return runningQueriesResponse(rows, sortCol)
 	})
+	if err != nil {
+		return timeout.serverInfoError(queryCtx, err)
+	}
+	if failure != nil {
+		return failure
+	}
+	return runningQueriesResponse(rows, sortCol)
 }
 
 func (f *funcRunningQueries) readRows(
@@ -555,13 +566,14 @@ func (f *funcRunningQueries) readRows(
 func (f *funcRunningQueries) errorResponse(
 	ctx context.Context,
 	timeout mssqlFunctionTimeout,
+	server ServerInfo,
 	err error,
 ) *funcapi.FunctionResponse {
 	if response := timeout.contextError(ctx, err); response != nil {
 		return response
 	}
 	if isPermissionError(err) {
-		permission := f.router.serverStatePermission()
+		permission := server.serverStatePermission()
 		return funcapi.ErrorResponse(
 			403,
 			"running-queries requires %s permission. Grant with: GRANT %s TO [netdata_user];",

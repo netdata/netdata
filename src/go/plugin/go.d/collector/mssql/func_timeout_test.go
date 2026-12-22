@@ -70,6 +70,7 @@ func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 					response := callFunction(ctx, handler, method)
 					assert.Equal(t, tc.wantStatus, response.Status, response.Message)
 					assert.Equal(t, strings.ReplaceAll(tc.wantMessage, "<option>", option), response.Message)
+					assert.Zero(t, db.Stats().InUse)
 					require.NoError(t, mock.ExpectationsWereMet())
 				})
 			}

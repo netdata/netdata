@@ -57,7 +57,7 @@ The discovered job sends no password. If your Rspamd requires one, add a job nam
 
 #### Limits
 
-- Rspamd does not count the actions `discard` and `quarantine`, or actions that you define yourself. These messages appear only in the Scanned messages chart, and the dimensions `discard`, `quarantine`, and `custom` of the Actions chart stay at zero.
+- Rspamd does not count the actions `discard` and `quarantine`, or actions that you define yourself. These messages appear only in the Scanned messages chart.
 - The Connections chart shows only connections to the normal workers. If a proxy worker scans the messages itself (`self_scan = yes`), the chart stays at zero.
 - The Control connections chart includes the requests of Netdata, one per data collection.
 
@@ -393,7 +393,7 @@ Metrics:
 | Metric | Description | Dimensions | Unit |
 |:------|:------------|:----------|:----|
 | rspamd.classifications | Classifications | ham, spam | messages/s |
-| rspamd.actions | Actions | reject, soft_reject, rewrite_subject, add_header, greylist, custom, discard, quarantine, no_action | messages/s |
+| rspamd.actions | Actions | reject, soft_reject, rewrite_subject, add_header, greylist, no_action | messages/s |
 | rspamd.scans | Scanned messages | scanned | messages/s |
 | rspamd.learns | Learned messages | learned | messages/s |
 | rspamd.connections | Connections | connections | connections/s |

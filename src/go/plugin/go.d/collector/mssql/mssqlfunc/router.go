@@ -47,25 +47,36 @@ func (r *router) runFunction(
 	collect func(context.Context) *funcapi.FunctionResponse,
 ) *funcapi.FunctionResponse {
 	if db == nil {
-		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
+		return funcapi.UnavailableResponse(ErrNotInitialized.Error())
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, timeout.value)
 	defer cancel()
 	if err := r.deps.EnsureServerInfo(queryCtx, db); err != nil {
-		if response := timeout.contextError(queryCtx, err); response != nil {
-			return response
-		}
-		return funcapi.ErrorResponse(500, "failed to detect SQL engine edition: %v", err)
+		return timeout.serverInfoError(queryCtx, err)
 	}
 	return collect(queryCtx)
 }
 
-// serverStatePermission is the grant that server-wide views and Extended Events targets need.
+func (t mssqlFunctionTimeout) serverInfoError(ctx context.Context, err error) *funcapi.FunctionResponse {
+	if errors.Is(err, ErrNotInitialized) {
+		return funcapi.UnavailableResponse(ErrNotInitialized.Error())
+	}
+	if response := t.contextError(ctx, err); response != nil {
+		return response
+	}
+	return funcapi.ErrorResponse(500, "failed to detect SQL engine edition: %v", err)
+}
+
 func (r *router) serverStatePermission() string {
-	if r.deps.ServerInfo().AzureSQLDatabase {
+	return r.deps.ServerInfo().serverStatePermission()
+}
+
+// serverStatePermission is the grant that server-wide views and Extended Events targets need.
+func (s ServerInfo) serverStatePermission() string {
+	if s.AzureSQLDatabase {
 		return "VIEW DATABASE PERFORMANCE STATE"
 	}
-	if r.deps.ServerInfo().MajorVersion >= 16 {
+	if s.MajorVersion >= 16 {
 		return "VIEW SERVER PERFORMANCE STATE"
 	}
 	return "VIEW SERVER STATE"
