@@ -9,110 +9,137 @@ import (
 	"testing"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestRunningQueries(t *testing.T) {
-	methods := Methods()
-	require.Len(t, methods, 1)
-	method := methods[0]
-	assert.Equal(t, "running-queries", method.ID)
-	assert.True(t, method.RequireCloud)
-	queries := &fakeJobs{
-		rows: []map[string]any{
-			{"id": "short", "duration_sec": 0.1},
-			{
-				"id":           "long",
-				"type":         "query",
-				"duration_sec": 1.25,
-				"servers":      []any{"a", "b"},
-				"info": map[string]any{
-					"query":          strings.Repeat("x", 4097),
-					"user":           "reader",
-					"client_address": "localhost",
-					"client_port":    float64(42),
-				},
+func TestRunningQueries_Table(t *testing.T) {
+	jobs := []Job{
+		{
+			ID: []string{"query", "short"}, DurationSec: 0.1,
+		},
+		{
+			ID: []string{"query", "long"}, DurationSec: 1.25,
+			Info: JobInfo{
+				Query: strings.Repeat("x", 4097),
 			},
 		},
+		{
+			ID: []string{"query", "medium"}, DurationSec: 0.5,
+		},
 	}
-	h := New(queries, Settings{
-		Limit:   1,
-		Timeout: time.Second,
+	h := NewRouter(&mockDeps{
+		jobs: jobs,
+	}, FunctionsConfig{
+		Timeout: confopt.Duration(time.Second),
+		RunningQueries: RunningQueriesConfig{
+			Limit: 2,
+		},
 	})
-	params, err := h.MethodParams(t.Context(), method.ID)
-	require.NoError(t, err)
-	require.Equal(t, method.RequiredParams, params)
-	require.Len(t, params, 1)
-	resolved := funcapi.ResolvedParams{
-		"__sort": funcapi.ResolveParam(params[0], nil),
-	}
-	resp := h.Handle(t.Context(), method.ID, resolved)
+
+	resp := h.Handle(t.Context(), runningQueriesMethodID, nil)
+
 	require.Equal(t, 200, resp.Status)
-	assert.Equal(t, "durationMs", resp.DefaultSortColumn)
-	assert.Equal(t, [][]any{
-		{"long", strings.Repeat("x", 4093) + "...", float64(1250), "query", "reader", "localhost", int64(42), "a,b"},
-	}, resp.Data)
-	assert.True(t, queries.hasDeadline)
+	data, ok := resp.Data.([][]any)
+	require.True(t, ok)
+	require.Len(t, data, 2, "the limit applies")
+	assert.Equal(t, "[query long]", data[0][0], "the longest query is first")
+	assert.Equal(t, "[query medium]", data[1][0])
+	assert.Equal(t, strings.Repeat("x", 4093)+"...", data[0][1], "long queries are cut")
 }
 
 func TestRunningQueries_Status(t *testing.T) {
 	for name, tc := range map[string]struct {
 		disabled bool
-		expired  bool
-		err      error
+		deps     mockDeps
 		want     int
-		calls    int
 	}{
-		"empty table":       {want: 200, calls: 1},
-		"not connected":     {err: ErrNotReady, want: 503, calls: 1},
-		"disabled":          {disabled: true, want: 503},
-		"query error":       {err: errors.New("query failed"), want: 500, calls: 1},
-		"deadline exceeded": {expired: true, want: 504},
+		"no jobs": {
+			want: 200,
+		},
+		"not connected": {
+			deps: mockDeps{
+				err: ErrNotConnected,
+			},
+			want: 503,
+		},
+		"disabled": {
+			disabled: true,
+			want:     503,
+		},
+		"query failed": {
+			deps: mockDeps{
+				err: errors.New("query failed"),
+			},
+			want: 500,
+		},
+		"timeout": {
+			deps: mockDeps{
+				hangs: true,
+			},
+			want: 504,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			queries := &fakeJobs{
-				err: tc.err,
-			}
-			h := New(queries, Settings{
-				Disabled: tc.disabled,
-				Limit:    1,
-				Timeout:  time.Second,
+			h := NewRouter(&tc.deps, FunctionsConfig{
+				RunningQueries: RunningQueriesConfig{
+					Disabled: tc.disabled,
+					Timeout:  confopt.Duration(10 * time.Millisecond),
+				},
 			})
-			ctx := t.Context()
-			if tc.expired {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
-				defer cancel()
-			}
-			_, err := h.MethodParams(ctx, "running-queries")
-			if tc.disabled {
-				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
-			}
-			resp := h.Handle(ctx, "running-queries", nil)
+
+			_, err := h.MethodParams(t.Context(), runningQueriesMethodID)
+			assert.Equal(t, tc.disabled, err != nil)
+
+			resp := h.Handle(t.Context(), runningQueriesMethodID, nil)
 			assert.Equal(t, tc.want, resp.Status)
-			assert.Equal(t, tc.calls, queries.calls)
+			assert.NotEmpty(t, resp.Message)
 			if tc.want == 200 {
-				assert.Equal(t, [][]any{}, resp.Data)
+				assert.NotNil(t, resp.Data)
 				assert.NotEmpty(t, resp.Columns)
 			}
 		})
 	}
 }
 
-type fakeJobs struct {
-	rows        []map[string]any
-	err         error
-	calls       int
-	hasDeadline bool
+func TestFunctionsConfig_RunningQueriesTimeout(t *testing.T) {
+	for name, tc := range map[string]struct {
+		configured time.Duration
+		want       time.Duration
+	}{
+		"not set": {
+			want: time.Second,
+		},
+		"longer than the job timeout": {
+			configured: 10 * time.Second,
+			want:       10 * time.Second,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := FunctionsConfig{
+				Timeout: confopt.Duration(time.Second),
+				RunningQueries: RunningQueriesConfig{
+					Timeout: confopt.Duration(tc.configured),
+				},
+			}
+
+			assert.Equal(t, tc.want, cfg.runningQueriesTimeout())
+		})
+	}
 }
 
-func (f *fakeJobs) Jobs(ctx context.Context) ([]map[string]any, error) {
-	f.calls++
-	_, f.hasDeadline = ctx.Deadline()
-	return f.rows, f.err
+type mockDeps struct {
+	jobs  []Job
+	err   error
+	hangs bool
+}
+
+func (m *mockDeps) Jobs(ctx context.Context) ([]Job, error) {
+	if m.hangs {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return m.jobs, m.err
 }

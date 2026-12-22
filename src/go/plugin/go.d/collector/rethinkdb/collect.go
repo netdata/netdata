@@ -7,107 +7,93 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-// https://rethinkdb.com/docs/system-stats/
-type serverStats struct {
-	ID          []string         `json:"id"`
-	Server      string           `json:"server"`
-	QueryEngine queryEngineStats `json:"query_engine"`
-	Error       string           `json:"error"`
-}
-
-type queryEngineStats struct {
-	ClientConnections int64 `json:"client_connections"`
-	ClientsActive     int64 `json:"clients_active"`
-	QueriesTotal      int64 `json:"queries_total"`
-	ReadDocsTotal     int64 `json:"read_docs_total"`
-	WrittenDocsTotal  int64 `json:"written_docs_total"`
-}
-
-type clusterStats struct {
-	success, timeout int64
-	queryEngineStats
-}
-
-// Check validates the same rows as Collect and remembers the labels discovered
-// there, but only Collect runs inside a metric-store cycle.
-func (c *Collector) collectStats(ctx context.Context, publish bool) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if c.rdb == nil {
-		conn, err := c.newConn(c.Config)
-		if err != nil {
-			return fmt.Errorf("connect to RethinkDB: %w", err)
-		}
-		c.rdbMu.Lock()
-		c.rdb = conn
-		c.rdbMu.Unlock()
-	}
-	rows, err := c.rdb.stats(ctx)
+func (c *Collector) collect(ctx context.Context) error {
+	servers, err := c.queryServers(ctx)
 	if err != nil {
-		return fmt.Errorf("query rethinkdb.stats: %w", err)
-	}
-	if len(rows) == 0 {
-		return errors.New("empty stats response from server")
-	}
-
-	var cluster clusterStats
-	var srv serverStats
-	labels := make(map[string]metrix.LabelSet, len(c.serverLabels))
-	for _, row := range rows {
-		// Reuse the ID slice across stats rows, including table and table_server rows.
-		srv = serverStats{
-			ID: srv.ID[:0],
-		}
-		if err := json.Unmarshal(row, &srv); err != nil {
-			return fmt.Errorf("invalid stats response: %w", err)
-		}
-		if len(srv.ID) == 0 || srv.ID[0] == "" {
-			return errors.New("invalid stats response: empty id")
-		}
-		if srv.ID[0] != "server" {
-			continue
-		}
-		if len(srv.ID) != 2 || srv.ID[1] == "" {
-			return errors.New("invalid stats response: unexpected server id")
-		}
-
-		uuid := srv.ID[1]
-		// A member keeps its first reported name until it leaves the cluster.
-		ls, ok := c.serverLabels[uuid]
-		if !ok {
-			ls = c.metrics.labels(uuid, srv.Server)
-		}
-		labels[uuid] = ls
-		if publish {
-			c.metrics.writeServer(srv, ls)
-			cluster.add(srv)
-		}
-	}
-	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if publish {
-		c.metrics.writeCluster(cluster)
-	}
-	c.serverLabels = labels
+	c.metrics.write(servers)
 	return nil
 }
 
-func (s *clusterStats) add(srv serverStats) {
-	if srv.Error != "" {
-		s.timeout++
-		return
+// queryServers reads the statistics of every server in the cluster.
+func (c *Collector) queryServers(ctx context.Context) ([]serverStats, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	s.success++
-	q := srv.QueryEngine
-	s.ClientConnections += q.ClientConnections
-	s.ClientsActive += q.ClientsActive
-	s.QueriesTotal += q.QueriesTotal
-	s.ReadDocsTotal += q.ReadDocsTotal
-	s.WrittenDocsTotal += q.WrittenDocsTotal
+	conn, err := c.ensureConn()
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
+	defer cancel()
+
+	rows, err := conn.readSystemTable(ctx, "stats")
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, errors.New("the stats table is empty")
+	}
+	return parseServerStats(rows)
+}
+
+// parseServerStats returns the rows that describe a server. The others describe the cluster and the tables.
+func parseServerStats(rows [][]byte) ([]serverStats, error) {
+	var servers []serverStats
+	for _, row := range rows {
+		var stats serverStats
+		if err := json.Unmarshal(row, &stats); err != nil {
+			return nil, fmt.Errorf("parse a row of the stats table: %w", err)
+		}
+		if stats.ID.kind() == "" {
+			return nil, errors.New("a row of the stats table has no id")
+		}
+		if stats.ID.kind() != statsKindServer {
+			continue
+		}
+		if stats.ID.uuid() == "" {
+			return nil, errors.New("a server in the stats table has no UUID")
+		}
+		servers = append(servers, stats)
+	}
+	return servers, nil
+}
+
+// ensureConn connects on the first poll. The connection then stays open for the life of the job.
+func (c *Collector) ensureConn() (dbConn, error) {
+	if conn := c.currentConn(); conn != nil {
+		return conn, nil
+	}
+	conn, err := c.connect(c.Config)
+	if err != nil {
+		return nil, err
+	}
+
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	c.conn = conn
+	return conn, nil
+}
+
+// currentConn returns nil while the job is not connected.
+func (c *Collector) currentConn() dbConn {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	return c.conn
+}
+
+func (c *Collector) closeConn() error {
+	c.connMu.Lock()
+	conn := c.conn
+	c.conn = nil
+	c.connMu.Unlock()
+
+	if conn == nil {
+		return nil
+	}
+	return conn.close()
 }

@@ -5,97 +5,92 @@ package rethinkdb
 import (
 	"context"
 	"errors"
-	"time"
+	"fmt"
+	"strings"
 
-	"gopkg.in/rethinkdb/rethinkdb-go.v6"
+	driver "gopkg.in/rethinkdb/rethinkdb-go.v6"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
-type rdbConn interface {
-	stats(ctx context.Context) ([][]byte, error)
-	jobs(ctx context.Context) ([]map[string]any, error)
+// systemDB is the database with the tables that describe the cluster.
+// See https://rethinkdb.com/docs/system-tables/
+const systemDB = "rethinkdb"
+
+// dbConn is a connection to a RethinkDB server. It is safe for concurrent use, and reconnects by itself.
+type dbConn interface {
+	// readSystemTable returns the rows of a table of systemDB, each as a JSON document.
+	readSystemTable(ctx context.Context, table string) ([][]byte, error)
 	close() error
 }
 
-func newRethinkdbConn(cfg Config) (rdbConn, error) {
-	sess, err := rethinkdb.Connect(rethinkdb.ConnectOpts{
+func connectRethinkDB(cfg Config) (dbConn, error) {
+	session, err := driver.Connect(driver.ConnectOpts{
 		Address:  cfg.Address,
 		Username: cfg.Username,
 		Password: cfg.Password,
+		Timeout:  cfg.Timeout.Duration(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("connect to RethinkDB: %w", describeError(err))
+	}
+	return &rethinkConn{
+		session: session,
+	}, nil
+}
+
+type rethinkConn struct {
+	session *driver.Session
+}
+
+func (c *rethinkConn) readSystemTable(ctx context.Context, table string) ([][]byte, error) {
+	rows, err := c.readTable(ctx, driver.DB(systemDB).Table(table))
+	if err != nil {
+		// The driver reports a timeout for a canceled context too.
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("read the %s.%s table: %w", systemDB, table, describeError(err))
+	}
+	return rows, nil
+}
+
+func (c *rethinkConn) readTable(ctx context.Context, table driver.Term) ([][]byte, error) {
+	cursor, err := table.Run(c.session, driver.RunOpts{
+		Context: ctx,
 	})
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = cursor.Close() }()
 
-	client := &rethinkdbClient{
-		timeout: cfg.Timeout.Duration(),
-		sess:    sess,
-	}
-
-	return client, nil
-}
-
-type rethinkdbClient struct {
-	timeout time.Duration
-
-	sess *rethinkdb.Session
-}
-
-func (c *rethinkdbClient) stats(ctx context.Context) ([][]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-
-	opts := rethinkdb.RunOpts{
-		Context: ctx,
-	}
-
-	cur, err := rethinkdb.DB("rethinkdb").Table("stats").Run(c.sess, opts)
-	if err != nil {
-		return nil, err
-	}
-
-	defer func() { _ = cur.Close() }()
-	if cur.IsNil() {
-		return nil, errors.New("no stats found (cursor is nil)")
-	}
-
-	var stats [][]byte
+	var rows [][]byte
 	for {
-		bs, ok := cur.NextResponse()
+		row, ok := cursor.NextResponse()
 		if !ok {
-			break
+			return rows, cursor.Err()
 		}
-		stats = append(stats, bs)
+		rows = append(rows, row)
 	}
-
-	return stats, cur.Err()
 }
 
-func (c *rethinkdbClient) jobs(ctx context.Context) ([]map[string]any, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-
-	opts := rethinkdb.RunOpts{
-		Context: ctx,
-	}
-
-	cur, err := rethinkdb.DB("rethinkdb").Table("jobs").Run(c.sess, opts)
-	if err != nil {
-		return nil, err
-	}
-
-	defer func() { _ = cur.Close() }()
-	if cur.IsNil() {
-		return nil, errors.New("no jobs found (cursor is nil)")
-	}
-
-	var rows []map[string]any
-	if err := cur.All(&rows); err != nil {
-		return nil, err
-	}
-
-	return rows, nil
+func (c *rethinkConn) close() error {
+	return c.session.Close()
 }
 
-func (c *rethinkdbClient) close() (err error) {
-	return c.sess.Close()
+// describeError gives the common failures a public message. Netdata hides every other message of a job that takes an
+// option, such as its password, from a secret reference.
+func describeError(err error) error {
+	if errors.Is(err, driver.ErrQueryTimeout) {
+		return dyncfg.NewPublicError("query timed out", err)
+	}
+	if _, ok := errors.AsType[driver.RQLAuthError](err); ok {
+		return fmt.Errorf("%w: %v", dyncfg.NewPublicError("login failed", err), err)
+	}
+	// The driver has a type for every error of a query except a missing permission.
+	if _, ok := errors.AsType[driver.RQLRuntimeError](err); ok {
+		reason, _, _ := strings.Cut(err.Error(), " in:\n") // the text of the query follows
+		return fmt.Errorf("%w: %s", dyncfg.NewPublicError("permission denied", err), reason)
+	}
+	return err
 }

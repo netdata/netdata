@@ -5,7 +5,7 @@ package rethinkdb
 import (
 	"context"
 	_ "embed"
-	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -28,7 +28,13 @@ func init() {
 		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 		SharedFunctions: rethinkdbfunc.Methods,
-		MethodHandler:   rethinkdbFunctionHandler,
+		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+			c, ok := job.Collector().(*Collector)
+			if !ok {
+				return nil
+			}
+			return c.funcRouter
+		},
 	})
 }
 
@@ -38,15 +44,15 @@ func New() *Collector {
 		Config: Config{
 			Address: "127.0.0.1:28015",
 			Timeout: confopt.Duration(time.Second),
-			Functions: FunctionsConfig{
-				RunningQueries: RunningQueriesConfig{
-					Limit: defaultRunningQueriesLimit,
+			Functions: rethinkdbfunc.FunctionsConfig{
+				RunningQueries: rethinkdbfunc.RunningQueriesConfig{
+					Limit: rethinkdbfunc.DefaultRunningQueriesLimit,
 				},
 			},
 		},
 		store:   store,
 		metrics: newMetrics(store),
-		newConn: newRethinkdbConn,
+		connect: connectRethinkDB,
 	}
 }
 
@@ -54,56 +60,49 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store        metrix.CollectorStore
-	metrics      metrics
-	serverLabels map[string]metrix.LabelSet
+	store   metrix.CollectorStore
+	metrics metrics
 
-	newConn func(Config) (rdbConn, error)
+	connect func(Config) (dbConn, error)
 
-	// Functions can read the connection while the job starts or stops.
-	rdbMu   sync.Mutex
-	rdb     rdbConn
-	handler funcapi.MethodHandler
+	connMu sync.Mutex // Functions use the connection concurrently with collection
+	conn   dbConn     // nil while the job is not connected
+
+	funcRouter funcapi.MethodHandler
 }
 
 func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
-	if c.Address == "" {
-		return errors.New("config: address is not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
-	c.handler = rethinkdbfunc.New(funcDeps{c}, rethinkdbfunc.Settings{
-		Disabled: c.Functions.RunningQueries.Disabled,
-		Timeout:  c.runningQueriesTimeout(),
-		Limit:    c.runningQueriesLimit(),
-	})
+
+	funcCfg := c.Functions
+	funcCfg.Timeout = c.Timeout
+	c.funcRouter = rethinkdbfunc.NewRouter(funcDeps{c}, funcCfg)
+
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	return c.collectStats(ctx, false)
+	_, err := c.queryServers(ctx)
+	return err
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.collect(ctx)
+}
+
+func (c *Collector) Cleanup(ctx context.Context) {
+	if c.funcRouter != nil {
+		c.funcRouter.Cleanup(ctx)
+	}
+	if err := c.closeConn(); err != nil {
+		c.Warningf("cleanup: error on closing the connection to %s: %v", c.Address, err)
+	}
 }
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
 func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
-
-func (c *Collector) Collect(ctx context.Context) error {
-	return c.collectStats(ctx, true)
-}
-
-func (c *Collector) Cleanup(ctx context.Context) {
-	if c.handler != nil {
-		c.handler.Cleanup(ctx)
-	}
-	c.serverLabels = nil
-	c.rdbMu.Lock()
-	conn := c.rdb
-	c.rdb = nil
-	c.rdbMu.Unlock()
-	if conn != nil {
-		if err := conn.close(); err != nil {
-			c.Warningf("cleanup: error on closing client [%s]: %v", c.Address, err)
-		}
-	}
-}
