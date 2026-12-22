@@ -41,9 +41,10 @@ type journalWriter = eventjournal.Writer[*row]
 // that are gone.
 type Store struct {
 	*logger.Logger
-	root    string
-	host    *eventjournal.HostIdentity
-	running chan struct{} // closed when Run starts
+	root     string
+	host     *eventjournal.HostIdentity
+	restrict func(root string) error
+	running  chan struct{} // closed when Run starts
 
 	mu      sync.Mutex
 	closed  bool
@@ -54,11 +55,12 @@ type Store struct {
 // such as a plugin started in a terminal, can only read.
 func NewStore(root string, host *eventjournal.HostIdentity) *Store {
 	return &Store{
-		Logger:  logger.New().With("collector", "mssql"),
-		root:    root,
-		host:    host,
-		running: make(chan struct{}),
-		streams: make(map[string]*openStream),
+		Logger:   logger.New().With("collector", "mssql"),
+		root:     root,
+		host:     host,
+		restrict: restrictDir,
+		running:  make(chan struct{}),
+		streams:  make(map[string]*openStream),
 	}
 }
 
@@ -157,8 +159,9 @@ func (s *Store) streamLocked(name string) (*openStream, error) {
 	stream, ok := s.streams[name]
 	if !ok {
 		stream = &openStream{
-			dir:  filepath.Join(s.root, name),
-			host: s.host,
+			dir:      filepath.Join(s.root, name),
+			host:     s.host,
+			restrict: s.restrict,
 		}
 		s.streams[name] = stream
 	}
@@ -249,6 +252,7 @@ func (s *Store) Record(ctx context.Context, job string, policy eventjournal.Poli
 type openStream struct {
 	dir      string
 	host     *eventjournal.HostIdentity
+	restrict func(root string) error
 	recorded bool // a job writes it; under Store.mu
 
 	mu     sync.Mutex // serializes opening and closing
@@ -277,6 +281,9 @@ func (o *openStream) configure(ctx context.Context, job string, policy eventjour
 		if writer := o.writer.Swap(nil); writer != nil {
 			_ = writer.Close()
 		}
+		if err := o.restrictRoot(); err != nil {
+			return err
+		}
 		if err := savePolicy(o.dir, wanted); err != nil {
 			return fmt.Errorf("save the limits of the session history: %w", err)
 		}
@@ -302,6 +309,10 @@ func (o *openStream) openLocked(ctx context.Context) (*journalWriter, error) {
 	}
 	if writer := o.writer.Load(); writer != nil {
 		return writer, nil
+	}
+	// Each time, because the directory can be deleted while the process runs.
+	if err := o.restrictRoot(); err != nil {
+		return nil, err
 	}
 	if o.policy == (storedPolicy{}) {
 		policy, err := readPolicy(o.dir)
@@ -333,6 +344,15 @@ func (o *openStream) openLocked(ctx context.Context) (*journalWriter, error) {
 	}
 	o.writer.Store(writer)
 	return writer, nil
+}
+
+// restrictRoot keeps other local users away from the query text of all streams. Nothing is written when that fails.
+func (o *openStream) restrictRoot() error {
+	root := filepath.Dir(o.dir)
+	if err := o.restrict(root); err != nil {
+		return fmt.Errorf("restrict the access to %s: %w", root, err)
+	}
+	return nil
 }
 
 // discard closes a writer that failed. The next open replaces it.

@@ -4,6 +4,7 @@ package sessionhistory
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"os"
 	"path/filepath"
@@ -263,6 +264,34 @@ func TestStore_Record(t *testing.T) {
 		stored, err := readPolicy(recorder.Dir())
 		require.NoError(t, err)
 		assert.Equal(t, policy, stored.Policy)
+	})
+	t.Run("nothing is written where others could read it", func(t *testing.T) {
+		root := t.TempDir()
+		store := newTestStore(t, root)
+		var restricted []string
+		store.restrict = func(dir string) error {
+			restricted = append(restricted, dir)
+			return errors.New("access denied")
+		}
+		_, err := store.Record(t.Context(), "local", DefaultPolicy())
+		assert.ErrorContains(t, err, "access denied")
+		assert.Equal(t, []string{root}, restricted)
+		entries, err := os.ReadDir(root)
+		require.NoError(t, err)
+		assert.Empty(t, entries)
+
+		// The process starts again and finds a stream.
+		dir := filepath.Join(root, streamName("local"))
+		require.NoError(t, savePolicy(dir, storedPolicy{
+			Version: policyVersion,
+			Job:     "local",
+			Policy:  DefaultPolicy(),
+		}))
+		store.maintain(t.Context())
+		entries, err = os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		assert.Equal(t, policyName, entries[0].Name())
 	})
 	t.Run("a failed journal is opened again", func(t *testing.T) {
 		recorder := newTestRecorder(t, newTestStore(t, t.TempDir()), "local", DefaultPolicy())

@@ -466,9 +466,9 @@ modules:
                 under `mssql/session-history` in the log directory of Netdata, separately for every job. It holds raw query
                 text, which can contain personal or business data, and the login and host name of each session.
 
-                On Windows, every local user of the computer that runs the Agent can read this directory, because it
-                inherits its permissions. Before you turn the option on there, restrict the directory to `SYSTEM` and
-                `Administrators`, or make sure that nobody else can log in.
+                On Windows, only `SYSTEM` and `Administrators` can read this directory. Netdata restricts it, because every
+                local user can read the log directory around it. If you give the directory permissions of its own, Netdata
+                keeps them.
 
                 Turning the option off, or removing the job, stops the recording. What is stored stays readable until it
                 reaches `functions.session_history.retention.max_duration`. Renaming a job starts a new history.
@@ -1994,7 +1994,7 @@ modules:
           performance: |
             Reads only the history on the disk of the Agent: about 0.1 seconds for a week of a busy server, and up to 2 seconds when the files are not in memory. The recording itself is described under Performance Impact.
           security: |
-            Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata. On Windows, every local user of the computer that runs the Agent can read that directory unless you restrict it.
+            Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata.
           prerequisites:
             list:
               - title: Record blocked processes while Netdata is down
@@ -2353,7 +2353,7 @@ modules:
           performance: |
             Reads only the history on the disk of the Agent: about 1 second for a page at 1 GB of history, and up to 3 seconds at 2 GB for an old timeframe. The recording itself is described under Performance Impact.
           security: |
-            Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata. On Windows, every local user of the computer that runs the Agent can read that directory unless you restrict it.
+            Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata.
           availability: |
             Appears when a job with the option has started, and answers while the job, or SQL Server, is down. Sampling needs the same versions and grants as `running-queries`. Returns HTTP 503 when there is no history, and HTTP 404 when the selected job has none.
           require_cloud: true
