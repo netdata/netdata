@@ -116,10 +116,12 @@ var queryTypes = []string{
 	"TYPE255",
 }
 
-var queryTypeNumberMap = map[string]string{
-	"TYPE251": "IXFR",
-	"TYPE252": "AXFR",
-	"TYPE253": "MAILB",
-	"TYPE254": "MAILA",
-	"TYPE255": "ANY",
+var serverFields = []string{
+	"num.queries",
+	"num.udp", "num.udp6", "num.tcp", "num.tcp6", "num.tls", "num.tls6",
+	"num.rxerr", "num.txerr", "num.dropped",
+	"zone.master", "zone.slave",
+	"num.raxfr", "num.rixfr",
+	"size.xfrd.mem", "size.db.disk", "size.db.mem",
+	"time.boot",
 }

@@ -20,16 +20,11 @@ modules:
         description: ""
     overview:
       data_collection:
-        metrics_description: >
-          This collector monitors NSD statistics like queries, zones, protocols, query types and more.
-          It relies on the [`nsd-control`](https://nsd.docs.nlnetlabs.nl/en/latest/manpages/nsd-control.html) CLI tool but avoids directly executing the binary.
-          Instead, it utilizes `ndsudo`, a Netdata helper specifically designed to run privileged commands securely within the Netdata environment.
-          This approach eliminates the need to use `sudo`, improving security and potentially simplifying permission management.
-          
-          Executed commands:
-          
-          - `nsd-control stats_noreset`
-        method_description: ""
+        metrics_description: |
+          Monitor DNS queries, response codes, zone transfers, and memory usage on an NSD server.
+        method_description: |
+          At each collection, Netdata uses `ndsudo` to run [`nsd-control stats_noreset`](https://nsd.docs.nlnetlabs.nl/en/latest/manpages/nsd-control.html).
+          This reads the server statistics without resetting the counters.
       supported_platforms:
         include: [ Linux, BSD, macOS ]
         exclude: [ ]
@@ -38,30 +33,35 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock `nsd` job starts when `nsd-control stats_noreset` returns statistics from the local server.
         limits:
           description: ""
         performance_impact:
           description: ""
     setup:
       prerequisites:
-        list: [ ]
+        list:
+          - title: Verify access to NSD statistics
+            description: |
+              The collector needs the `nsd-control` command and a working NSD control interface.
+              Run `nsd-control stats_noreset` as root on the Netdata host and check for output such as `num.queries=0`.
       configuration:
         file:
           name: go.d/nsd.conf
         options:
           description: |
-            The following options can be defined globally: update_every.
+            You can set `update_every` globally or per job.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
             - name: timeout
-              description: nsd-control binary execution timeout.
+              description: Command execution timeout, in seconds.
               default_value: 2
               required: false
         examples:
@@ -69,12 +69,17 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: Custom update_every
-              description: Allows you to override the default data collection interval.
+            - name: Local NSD server
+              description: Collect statistics from the local NSD server every 10 seconds.
               config: |
                 jobs:
                   - name: nsd
-                    update_every: 5  # Collect logical volume statistics every 5 seconds
+            - name: More frequent collection
+              description: Collect NSD statistics every 5 seconds.
+              config: |
+                jobs:
+                  - name: nsd
+                    update_every: 5
     troubleshooting:
       problems:
         list: [ ]
@@ -86,7 +91,7 @@ modules:
       availability: [ ]
       scopes:
         - name: global
-          description: These metrics refer to the the entire monitored application.
+          description: These metrics cover the entire NSD server.
           labels: [ ]
           metrics:
             - name: nsd.queries
@@ -164,10 +169,7 @@ modules:
                 - name: "CAA"
                 - name: "AVC"
                 - name: "DLV"
-                - name: "IXFR"
                 - name: "AXFR"
-                - name: "MAILB"
-                - name: "MAILA"
                 - name: "ANY"
             - name: nsd.queries_by_opcode
               description: Queries Opcode
