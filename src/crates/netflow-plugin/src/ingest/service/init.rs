@@ -432,19 +432,20 @@ mod tests {
 
         // A clean drop archives the journal. Restore the Online state left by
         // an unclean shutdown so startup exercises the reopen path.
-        let repository_file =
-            journal_sdk_core::repository::File::from_path(Path::new(&active_path))
-                .expect("parse journal path");
-        let mut journal_file =
-            journal_sdk_core::JournalFile::<journal_sdk_core::file::MmapMut>::open_for_append(
-                &repository_file,
-                8 * 1024 * 1024,
-            )
+        // Write the header state byte directly: `open_for_append` refuses archived files.
+        let mut journal = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&active_path)
             .expect("open journal for state update");
-        journal_file.journal_header_mut().state =
-            journal_sdk_core::file::JournalState::Online as u8;
-        journal_file.sync().expect("persist online state");
-        drop(journal_file);
+        std::io::Seek::seek(&mut journal, std::io::SeekFrom::Start(16))
+            .expect("seek to header state");
+        std::io::Write::write_all(
+            &mut journal,
+            &[journal_sdk_core::file::JournalState::Online as u8],
+        )
+        .expect("write journal state");
+        journal.sync_all().expect("persist journal state");
+        drop(journal);
 
         let reopened = Log::new(tmp.path(), config()).expect("reopen journal");
         assert_eq!(
