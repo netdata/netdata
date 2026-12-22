@@ -59,13 +59,27 @@ func TestCollector_Collect(t *testing.T) {
 		"heap-memory":{"committed":1,"init":2,"max":3,"used":4},
 		"non-heap-memory":{"committed":5,"init":6,"max":7,"used":8},
 		"file-descriptors":{"used":9,"max":10}}}}}}`
+	distinctValuesSeries := map[string]float64{
+		"cpu_usage":             27123,
+		"gc_cpu_usage":          1234,
+		"jvm_heap_committed":    1,
+		"jvm_heap_init":         2,
+		"jvm_heap_max":          3,
+		"jvm_heap_used":         4,
+		"jvm_nonheap_committed": 5,
+		"jvm_nonheap_init":      6,
+		"jvm_nonheap_max":       7,
+		"jvm_nonheap_used":      8,
+		"fd_used":               9,
+		"fd_max":                10,
+	}
 
 	for name, test := range map[string]struct {
 		response http.HandlerFunc
 		want     map[string]float64
 	}{
 		"Puppet Server 8.4.0": {
-			response: respond(http.StatusOK, string(readFile(t, "testdata/status_v1_services.json"))),
+			response: respondJSON(http.StatusOK, string(readFile(t, "testdata/status_v1_services.json"))),
 			want: map[string]float64{
 				"cpu_usage":             49,
 				"gc_cpu_usage":          0,
@@ -82,21 +96,13 @@ func TestCollector_Collect(t *testing.T) {
 			},
 		},
 		"distinct values": {
-			response: respond(http.StatusOK, distinctValues),
-			want: map[string]float64{
-				"cpu_usage":             27123,
-				"gc_cpu_usage":          1234,
-				"jvm_heap_committed":    1,
-				"jvm_heap_init":         2,
-				"jvm_heap_max":          3,
-				"jvm_heap_used":         4,
-				"jvm_nonheap_committed": 5,
-				"jvm_nonheap_init":      6,
-				"jvm_nonheap_max":       7,
-				"jvm_nonheap_used":      8,
-				"fd_used":               9,
-				"fd_max":                10,
-			},
+			response: respondJSON(http.StatusOK, distinctValues),
+			want:     distinctValuesSeries,
+		},
+		// Puppet Server sends the whole status with HTTP 503 while any of its services is not running.
+		"service not running": {
+			response: respondJSON(http.StatusServiceUnavailable, distinctValues),
+			want:     distinctValuesSeries,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -126,16 +132,20 @@ func TestCollector_FailedRequest(t *testing.T) {
 			response: respond(http.StatusForbidden, "Forbidden request: /status/v1/services (method :get)."),
 			wantErr:  "returned HTTP status code: 403",
 		},
+		"proxy without a server": {
+			response: respond(http.StatusServiceUnavailable, "<html>Service Unavailable</html>"),
+			wantErr:  "returned HTTP status code: 503",
+		},
 		"invalid JSON": {
 			response: respond(http.StatusOK, "invalid"),
 			wantErr:  "error on parsing response",
 		},
 		"not Puppet Server": {
-			response: respond(http.StatusOK, `{"other-service":{}}`),
+			response: respondJSON(http.StatusOK, `{"other-service":{}}`),
 			wantErr:  errNoStatusService.Error(),
 		},
 		"no JVM metrics": {
-			response: respond(http.StatusOK, `{"status-service":{"status":{"experimental":{}}}}`),
+			response: respondJSON(http.StatusOK, `{"status-service":{"status":{"experimental":{}}}}`),
 			wantErr:  errNoJVMMetrics.Error(),
 		},
 	} {
@@ -163,6 +173,13 @@ func respond(code int, body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(code)
 		_, _ = io.WriteString(w, body)
+	}
+}
+
+func respondJSON(code int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		respond(code, body)(w, r)
 	}
 }
 

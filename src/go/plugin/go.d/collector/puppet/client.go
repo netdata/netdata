@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"mime"
+	"net/http"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
@@ -26,7 +28,7 @@ func (c *Collector) fetchJVMMetrics(ctx context.Context) (*jvmMetrics, error) {
 	req.URL.RawQuery = "level=debug" // the only level with JVM metrics
 
 	var services servicesResponse
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &services); err != nil {
+	if err := web.DoHTTP(c.httpClient).OnNokCode(acceptNotRunning).RequestJSON(req, &services); err != nil {
 		return nil, err
 	}
 
@@ -38,4 +40,14 @@ func (c *Collector) fetchJVMMetrics(ctx context.Context) (*jvmMetrics, error) {
 		return nil, errNoJVMMetrics
 	}
 	return jvm, nil
+}
+
+// acceptNotRunning accepts the HTTP 503 that Puppet Server sends, with the whole status in JSON, while any of its services
+// is not running. The 503 of a reverse proxy, usually an HTML page, stays an error.
+func acceptNotRunning(resp *http.Response) (bool, error) {
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		return false, nil
+	}
+	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	return err == nil && mediaType == "application/json", nil
 }
