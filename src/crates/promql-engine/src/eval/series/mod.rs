@@ -641,30 +641,16 @@ impl<S: SeriesSource> SeriesReader<S> {
             return self.seek_to(target, row);
         }
         self.check_stream()?;
+        // A reader that keeps samples for a replay releases none here, so samples that nobody
+        // asked for can still come before the end. The seek passes them, as Go's does.
+        while !self.eof
+            && self
+                .read_next(self.bounds, self.previous(), row, |_, _| Ok(()))?
+                .is_some()
+        {}
         if !self.eof {
-            let source = self.source.as_mut().expect("checked stream");
-            row.provider_call();
-            match source.value.next_point(
-                TimeBounds {
-                    start_ms: self.bounds.end_ms.saturating_add(1),
-                    end_ms: self.bounds.end_ms,
-                },
-                row,
-            ) {
-                Ok(CursorNext::End) => self.eof = true,
-                Ok(CursorNext::BeforeNext) => {
-                    self.failed = true;
-                    return Err(StorageError::Invalid("missing terminal cursor proof").into());
-                }
-                Ok(CursorNext::Point(_)) => {
-                    self.failed = true;
-                    return Err(StorageError::Invalid("cursor point beyond opening bounds").into());
-                }
-                Err(error) => {
-                    self.failed = true;
-                    return Err(error);
-                }
-            }
+            self.failed = true;
+            return Err(StorageError::Invalid("missing terminal cursor proof").into());
         }
         self.set_scanned_to(Some(self.bounds.end_ms));
         Ok(())

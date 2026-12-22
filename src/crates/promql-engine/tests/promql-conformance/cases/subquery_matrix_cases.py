@@ -67,12 +67,14 @@ def fixed_grid_cases():
     records = [
         series({"__name__": "m", "a": "x"}, [(t * 1000, t * t, "float") for t in range(21)]),
         series({"__name__": "m", "a": "y"}, [(t * 1000, 9 - t, "float") for t in range(3, 21)]),
+        series({"__name__": "h"}, [(t * 1000, 4 * t + 4, "histogram") for t in range(21)]),
     ]
     inputs = [
         "m", "last_over_time(m[1s])", "abs(last_over_time(m[1s]))", "-rate(m[2s])", "rate(m[2s] smoothed)",
         "delta(m[2s] anchored)", "quantile_over_time(0.5, m[1s])", "deriv(m[2s])", "absent_over_time(m[1s])",
         "sum by (a) (last_over_time(m[1s]))", "last_over_time(m[2s:1s])", "m + last_over_time(m[1s])",
-        "topk(1, last_over_time(m[1s]))", "last_over_time(m[1s] offset 1s)",
+        "topk(1, last_over_time(m[1s]))", "last_over_time(m[1s] offset 1s)", "h", "count(h)", "sum(h)", "group(h)",
+        "histogram_count(h)",
     ]
     output = []
     for text in inputs:

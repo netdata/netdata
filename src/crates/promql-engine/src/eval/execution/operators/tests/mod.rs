@@ -4247,6 +4247,61 @@ fn a_fixed_subquery_reads_nothing_from_windows_beyond_the_data_of_the_query() {
 }
 
 #[test]
+fn a_fixed_subquery_passes_the_samples_before_the_end_that_no_step_reads() {
+    // The clock of `[1s:3s] @ 10` has steps at 9s and 12s. The lookup at 12s lies past the end of
+    // the selector's range, and the sample at 10s was never read. Expected answers: Prometheus
+    // v0.315.0 through the conformance oracle.
+    fn histogram(index: usize) -> Sample {
+        Sample {
+            time_ms: index as i64 * 1000,
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count: 1.0,
+                sum: 1.0,
+                zero_count: 1.0,
+                ..Default::default()
+            }),
+        }
+    }
+    let options = EngineOptions {
+        lookback_ms: 1000,
+        ..Default::default()
+    };
+    let control = Control::default();
+    let engine = Engine::default();
+    let one = 1f64.to_bits();
+    let constant: Vec<_> = (6..=12).map(|second| (second * 1000, one)).collect();
+    for page in [1, 17, 1024] {
+        let mut provider = FixtureProvider::new(20, page, 1);
+        provider.series[0].source.sample = histogram;
+        for (expression, expected) in [
+            ("predict_linear(count(counter_total)[1s:3s] @ 10, 5)", None),
+            (
+                "predict_linear(count(counter_total)[5s:3s] @ 10, 5)",
+                Some(&constant),
+            ),
+            (
+                "quantile_over_time(1 / time(), group(counter_total)[5s:3s] @ 10)",
+                Some(&constant),
+            ),
+        ] {
+            let query = engine
+                .compile(expression.as_bytes(), options, &control)
+                .unwrap();
+            let (answer, cost) = collect(&query, &provider, range(6000, 12000, 1000));
+            let rows: Vec<_> = answer.series.iter().map(floats).collect();
+            assert_eq!(
+                rows.iter().collect::<Vec<_>>(),
+                expected.into_iter().collect::<Vec<_>>(),
+                "{expression}/{page}"
+            );
+            drop(answer);
+            cost.assert_memory_released();
+        }
+    }
+}
+
+#[test]
 fn absent_over_time_of_a_subquery_accepts_rows_that_differ_only_in_their_name() {
     // Go answers before it checks the matrix for equal label sets (engine.go:2473, 2512).
     // Expected answers: Prometheus v0.315.0 through the conformance oracle.

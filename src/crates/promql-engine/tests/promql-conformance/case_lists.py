@@ -163,7 +163,7 @@ ROWS = [
     Row("default_profile", "default_profile_cases", ("cases",), arguments=default_profile,
         inputs=("upstream_evaluation",), **SCRIPTED, cases=42),
     Row("subquery_matrix", "subquery_matrix_cases", ("empty_grid_cases", "fixed_grid_cases", "order_cases"), **SCRIPTED,
-        cases=3717),
+        cases=3957),
     Row("streaming_identity", "streaming_identity_cases", ("cases",), **SCRIPTED | {"ordered": False}, cases=124),
     Row("streaming_chain", "streaming_chain_cases", ("cases",), **SCRIPTED,
         validator=checked_answers("streaming_chain_cases"), cases=96),
