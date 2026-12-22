@@ -16,8 +16,9 @@ type Queryer interface {
 
 // ServerInfo is the server information needed to select diagnostic SQL and permissions.
 type ServerInfo struct {
-	MajorVersion     int
-	AzureSQLDatabase bool
+	MajorVersion            int
+	AzureSQLDatabase        bool
+	AzureSQLManagedInstance bool
 }
 
 // Deps provides the Function pools and the server information shared with metric collection.

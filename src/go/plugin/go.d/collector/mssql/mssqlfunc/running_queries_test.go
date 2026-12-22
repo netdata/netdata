@@ -112,7 +112,10 @@ func TestRunningQueries_Response(t *testing.T) {
 				databaseID: 8,
 			}.values(),
 		},
-		transactions: [][]driver.Value{{57, localAgo(6 * time.Second), localAgo(time.Hour)}, {60, localAgo(10 * time.Second), localAgo(time.Hour)}},
+		transactions: [][]driver.Value{
+			{57, serverNow.Add(-6 * time.Second), localAgo(time.Hour)},
+			{60, serverNow.Add(-10 * time.Second), localAgo(time.Hour)},
+		},
 		sessions: [][]driver.Value{
 			fixtureSession(57, true, "shop", 2),
 			fixtureSession(58, true, "backup", 0),
@@ -265,7 +268,7 @@ func TestRunningQueries_RowLimit(t *testing.T) {
 	mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(25, requestRows))
 	mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(3, nil))
 	for batch := range slices.Chunk(sessions, sessionIDBatch) {
-		mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(13, batch))
+		mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(15, batch))
 	}
 	mock.ExpectQuery("sys.databases").WillReturnRows(rowsOf(2, nil))
 	for range runningQueriesLimit / sessionIDBatch {
@@ -476,6 +479,7 @@ func TestRunningQueries_BlockerResumed(t *testing.T) {
 	blocker := fixtureSessionStatus(63, true, "running", "holder", 1)
 	blocker[7] = localAgo(-5 * time.Millisecond)
 	blocker[12] = serverNow.Add(10 * time.Millisecond)
+	blocker[14] = serverNow.Add(5 * time.Millisecond)
 	sessionFixture{
 		requests: [][]driver.Value{
 			fixtureRequest{
@@ -483,7 +487,7 @@ func TestRunningQueries_BlockerResumed(t *testing.T) {
 				waitType: "LCK_M_X", waitMs: 950, blockedBy: 63,
 			}.values(),
 		},
-		transactions: [][]driver.Value{{63, localAgo(time.Minute), localAgo(time.Hour)}},
+		transactions: [][]driver.Value{{63, serverNow.Add(-time.Minute), localAgo(time.Hour)}},
 		sessions:     [][]driver.Value{fixtureSessionStatus(57, true, "running", "worker", 0), blocker},
 	}.expect(mock)
 	mock.ExpectQuery("sys.databases").WillReturnRows(rowsOf(2, nil))

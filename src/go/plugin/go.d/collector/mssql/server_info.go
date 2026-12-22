@@ -10,7 +10,10 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 )
 
-const engineEditionAzureSQLDatabase = 5
+const (
+	engineEditionAzureSQLDatabase        = 5
+	engineEditionAzureSQLManagedInstance = 8
+)
 
 const (
 	majorVersion2016 = 13

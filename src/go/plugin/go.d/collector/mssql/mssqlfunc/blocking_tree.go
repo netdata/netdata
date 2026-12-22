@@ -5,6 +5,7 @@ package mssqlfunc
 import (
 	"context"
 	"maps"
+	"slices"
 )
 
 // blockingTree resolves the sessions that rows wait for to the rows of those sessions.
@@ -102,6 +103,7 @@ func (t blockingTree) limitRows(ctx context.Context, rows []*sessionRow, limit i
 	}
 	keep := make(map[*sessionRow]bool, limit)
 	seen := make(map[*sessionRow]bool, limit)
+	parents := make([]*sessionRow, 0, limit+1)
 	group := make([]*sessionRow, 0, limit+1)
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -117,23 +119,22 @@ func (t blockingTree) limitRows(ctx context.Context, rows []*sessionRow, limit i
 
 		// Even the fallback needs all parents. Reject overlong chains before
 		// searching the graph of additional blockers.
-		group = group[:0]
-		for p := row; p != nil && !keep[p] && len(group) <= remaining; p = p.parent {
-			group = append(group, p)
+		parents = parents[:0]
+		for p := row; p != nil && !keep[p] && len(parents) <= remaining; p = p.parent {
+			parents = append(parents, p)
 		}
-		if len(group) > remaining {
+		if len(parents) > remaining {
 			continue
 		}
-		parents := group
-		group = t.withBlockers(ctx, parents, seen, keep, remaining)
+
+		clear(seen)
+		group = t.addBlockers(ctx, row, group[:0], seen, keep, remaining)
 		if len(group) > remaining {
-			// Fall back to parents only if the row and all its blockers could
-			// never fit, even in an empty result. A kept parent may itself
-			// have been included without its additional blockers.
-			if len(keep) > 0 && len(t.withBlockers(ctx, parents, seen, nil, limit)) <= limit {
+			group = t.fallbackGroup(ctx, parents, group[:0], seen, limit)
+			group = slices.DeleteFunc(group, func(r *sessionRow) bool { return keep[r] })
+			if len(group) > remaining {
 				continue
 			}
-			group = parents
 		}
 		for _, member := range group {
 			keep[member] = true
@@ -149,15 +150,36 @@ func (t blockingTree) limitRows(ctx context.Context, rows []*sessionRow, limit i
 	return limited, ctx.Err()
 }
 
-// withBlockers extends group with missing blockers, stopping at the first row over budget.
-func (t blockingTree) withBlockers(
-	ctx context.Context, group []*sessionRow, seen, keep map[*sessionRow]bool, budget int,
+// A waiter may exceed the cap while its parent and all of that parent's blockers
+// fit. Start at the highest missing parent. Each step toward the waiter can only
+// add blockers, so the first overflow also applies to every row below it.
+func (t blockingTree) fallbackGroup(
+	ctx context.Context, parents, group []*sessionRow, seen map[*sessionRow]bool, limit int,
 ) []*sessionRow {
 	clear(seen)
-	for _, row := range group {
-		seen[row] = true
+	for i := len(parents) - 1; i >= 0; i-- {
+		complete := len(group)
+		// Traverse kept rows too. A previous fallback may have omitted their blockers.
+		group = t.addBlockers(ctx, parents[i], group, seen, nil, limit)
+		if len(group) > limit {
+			return append(group[:complete], parents[:i+1]...)
+		}
 	}
-	for i := 0; i < len(group) && ctx.Err() == nil; i++ {
+	return group
+}
+
+// addBlockers extends a complete group with row and its missing blockers. Visit
+// only newly added rows and stop at the first one over budget.
+func (t blockingTree) addBlockers(
+	ctx context.Context, row *sessionRow, group []*sessionRow, seen, keep map[*sessionRow]bool, budget int,
+) []*sessionRow {
+	if seen[row] {
+		return group
+	}
+	start := len(group)
+	group = append(group, row)
+	seen[row] = true
+	for i := start; i < len(group) && len(group) <= budget && ctx.Err() == nil; i++ {
 		for _, blocker := range group[i].blockers {
 			next := t.bySession[blocker.sessionID]
 			if next == nil || seen[next.row] || keep[next.row] {

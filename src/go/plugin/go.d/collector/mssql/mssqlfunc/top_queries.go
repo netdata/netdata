@@ -466,12 +466,13 @@ FROM (
              ORDER BY qs.last_execution_time DESC, qs.plan_handle, qs.statement_start_offset
            ) AS execution_rank,
            DB_NAME(qt.dbid) AS database_name,
-           SUBSTRING(qt.text,
+           -- The offsets count UTF-16 bytes. Slice in code units, then aggregate in the database collation.
+           SUBSTRING(qt.text COLLATE Latin1_General_100_BIN2,
                      (qs.statement_start_offset / 2) + 1,
                      ((CASE qs.statement_end_offset
                          WHEN -1 THEN DATALENGTH(qt.text)
                          ELSE qs.statement_end_offset
-                       END - qs.statement_start_offset) / 2) + 1) AS query_sql_text
+                       END - qs.statement_start_offset) / 2) + 1) COLLATE DATABASE_DEFAULT AS query_sql_text
     FROM sys.dm_exec_query_stats AS qs
     CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS qt
     WHERE (DB_NAME(qt.dbid) IS NULL OR DB_NAME(qt.dbid) NOT IN ('master', 'tempdb', 'model', 'msdb'))

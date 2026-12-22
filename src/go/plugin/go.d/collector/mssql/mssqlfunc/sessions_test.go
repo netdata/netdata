@@ -56,7 +56,7 @@ type fixtureRequest struct {
 
 func (r fixtureRequest) values() []driver.Value {
 	return []driver.Value{
-		serverNow, r.id, r.request, localAgo(r.started), r.status, r.command, r.handle,
+		serverNow.Add(-r.started), r.id, r.request, localAgo(r.started), r.status, r.command, r.handle,
 		r.start, r.end, r.databaseID, r.blockedBy, r.waitType, r.waitMs, r.resource,
 		r.transactions, r.cpuMs, r.logicalReads, r.writes, r.isolation, r.queryHash,
 		max(0, r.started.Milliseconds()), r.connection, r.task, localAgo(time.Hour), localAgo(time.Hour),
@@ -74,11 +74,18 @@ func fixtureLastStart(status string) time.Time {
 	return localAgo(2 * time.Minute)
 }
 
+func fixtureLastActivity(status string) time.Time {
+	if status == "running" {
+		return serverNow.Add(-2 * time.Millisecond)
+	}
+	return serverNow.Add(-time.Minute)
+}
+
 func fixtureSessionStatus(id int, user bool, status, app string, transactions int) []driver.Value {
 	return []driver.Value{
 		id, user, status, "login of " + app, "host of " + app, app,
 		localAgo(time.Hour), fixtureLastStart(status), localAgo(time.Minute), 7,
-		transactions, 2, serverNow,
+		transactions, 2, serverNow, serverNow.Add(-time.Hour), fixtureLastActivity(status),
 	}
 }
 
@@ -94,7 +101,7 @@ func (f sessionFixture) expect(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery("dm_os_waiting_tasks").WillReturnRows(rowsOf(10, f.waits))
 	mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(25, f.requests))
 	mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(3, f.transactions))
-	mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(13, f.sessions))
+	mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(15, f.sessions))
 }
 
 func TestSessionReader_ReadSessions(t *testing.T) {
@@ -183,11 +190,11 @@ func TestSessionReader_ReadSessions(t *testing.T) {
 			}.values(),
 		},
 		transactions: [][]driver.Value{
-			{57, localAgo(9 * time.Second), localAgo(time.Hour)},
-			{61, localAgo(30 * time.Minute), localAgo(time.Hour)},
-			{62, localAgo(time.Second), localAgo(time.Hour)},
-			{64, localAgo(time.Millisecond), localAgo(time.Hour)},
-			{7, localAgo(time.Second), localAgo(time.Hour)},
+			{57, serverNow.Add(-9 * time.Second), localAgo(time.Hour)},
+			{61, serverNow.Add(-30 * time.Minute), localAgo(time.Hour)},
+			{62, serverNow.Add(-time.Second), localAgo(time.Hour)},
+			{64, serverNow.Add(-time.Millisecond), localAgo(time.Hour)},
+			{7, serverNow.Add(-time.Second), localAgo(time.Hour)},
 		},
 		sessions: [][]driver.Value{
 			fixtureSession(5, false, "system", 0),
@@ -220,10 +227,12 @@ func TestSessionReader_ReadSessions(t *testing.T) {
 			login:            "login of " + app,
 			host:             "host of " + app,
 			application:      app,
-			loginTime:        localAgo(time.Hour),
+			loginLocal:       localAgo(time.Hour),
 			lastRequestStart: sql.NullTime{Time: fixtureLastStart(status), Valid: true},
 			lastRequestEnd:   sql.NullTime{Time: localAgo(time.Minute), Valid: true},
 			now:              serverNow,
+			loginTime:        serverNow.Add(-time.Hour),
+			lastActivity:     sql.NullTime{Time: fixtureLastActivity(status), Valid: true},
 			databaseID:       7,
 			openTransactions: tx,
 			isolationLevel:   2,
@@ -583,7 +592,7 @@ func TestSessionReader_ReassignedBlocker(t *testing.T) {
 		requests: [][]driver.Value{
 			fixtureRequest{id: 57, blockedBy: 60, started: 8 * time.Second}.values(),
 		},
-		transactions: [][]driver.Value{{60, localAgo(time.Minute), localAgo(time.Hour)}},
+		transactions: [][]driver.Value{{60, serverNow.Add(-time.Minute), localAgo(time.Hour)}},
 		sessions: [][]driver.Value{
 			fixtureSessionStatus(57, true, "running", "worker", 0), replacement,
 		},
@@ -606,7 +615,7 @@ func TestSessionReader_ConnectionReassignedBeforeLookup(t *testing.T) {
 	}))
 
 	got, err := (sessionReader{db: db}).readConnections(t.Context(), map[int]*sessionInfo{
-		60: {loginTime: localAgo(time.Hour)},
+		60: {loginLocal: localAgo(time.Hour)},
 	})
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())

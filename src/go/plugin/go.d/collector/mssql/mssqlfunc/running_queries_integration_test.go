@@ -89,7 +89,7 @@ func TestIntegration_RunningQueries(t *testing.T) {
 		waiter.start("UPDATE dbo.t SET v = 2 WHERE id = 1")
 		lab.waitBlocked(t, waiter)
 
-		rows := lab.callBefore(t, querySessionRequests, func() {
+		rows := lab.callBefore(t, lab.info.sessionQueries().requests, func() {
 			root.exec("ROLLBACK")
 			lab.eventually(t, "SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE session_id = @id AND status = 'sleeping'", waiter)
 			waiter.start("WAITFOR DELAY '00:01:00'")
@@ -107,7 +107,7 @@ func TestIntegration_RunningQueries(t *testing.T) {
 		waiter.start("UPDATE dbo.t SET v = 2 WHERE id = 1")
 		lab.waitBlocked(t, waiter)
 
-		rows := lab.callBefore(t, querySessionInfo, func() {
+		rows := lab.callBefore(t, lab.info.sessionQueries().info, func() {
 			root.start("SELECT 1 AS earlier_statement; WAITFOR DELAY '00:01:00'")
 			lab.waitForDelay(t, root)
 		})
@@ -131,6 +131,54 @@ func TestIntegration_RunningQueries(t *testing.T) {
 		assert.Equal(t, "sleeping", row["Status"])
 		assert.NotEmpty(t, row["Client Address"])
 		assert.Nil(t, row["Query"])
+	})
+
+	t.Run("supplementary character before the active statement", func(t *testing.T) {
+		worker := lab.open(t, "unicode")
+		worker.start("SELECT N'😀'; WAITFOR DELAY '00:01:00'")
+		lab.waitForDelay(t, worker)
+		row := lab.call(t, "").byApp["unicode"]
+		require.NotNil(t, row)
+		assert.Equal(t, "WAITFOR DELAY '00:01:00'", row["Query"])
+	})
+
+	t.Run("historical offsets across a clock change", func(t *testing.T) {
+		holder, waiter := lab.open(t, "holder"), lab.open(t, "waiter")
+		holder.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 1")
+		waiter.start("UPDATE dbo.t SET v = 2 WHERE id = 1")
+		lab.waitBlocked(t, waiter)
+		// Exercise the pre-2022 fixed-offset SQL even on a newer test server.
+		legacy := *lab
+		legacy.info = ServerInfo{MajorVersion: 15}
+		rows := legacy.call(t, "")
+		for _, field := range []string{"Login Time", "Transaction Start", "Request Start"} {
+			require.IsType(t, int64(0), rows.byApp["waiter"][field], field)
+			assert.WithinDuration(t, lab.now(t), time.UnixMilli(rows.byApp["waiter"][field].(int64)), time.Minute, field)
+		}
+
+		for name, tc := range map[string]struct {
+			start, now string
+			elapsed    time.Duration
+		}{
+			"spring": {"2026-03-08T01:50:00-05:00", "2026-03-08T03:10:00-04:00", 20 * time.Minute},
+			"fall":   {"2026-11-01T01:50:00-04:00", "2026-11-01T02:10:00-05:00", 80 * time.Minute},
+		} {
+			t.Run(name, func(t *testing.T) {
+				if lab.info.MajorVersion < 16 {
+					t.Skip("SQL Server does not expose its time zone ID")
+				}
+				start, err := time.Parse(time.RFC3339, tc.start)
+				require.NoError(t, err)
+				db := &sessionClockFixture{Queryer: lab.admin, start: tc.start[:19], now: tc.now}
+				response := lab.callAs(t, db, "")
+				require.Equal(t, 200, response.Status, response.Message)
+				rows := newLabRows(t, response)
+				assert.Equal(t, start.UnixMilli(), rows.byApp["waiter"]["Request Start"])
+				assert.Equal(t, start.UnixMilli(), rows.byApp["holder"]["Login Time"])
+				assert.Equal(t, start.UnixMilli(), rows.byApp["holder"]["Transaction Start"])
+				assert.Equal(t, tc.elapsed.Milliseconds(), rows.byApp["holder"]["Duration"])
+			})
+		}
 	})
 
 	t.Run("idle session that blocks nobody", func(t *testing.T) {
@@ -621,6 +669,29 @@ func (l *sessionLab) call(t *testing.T, sort string) *labRows {
 	response := l.callAs(t, l.admin, sort)
 	require.Equal(t, 200, response.Status, response.Message)
 	return newLabRows(t, response)
+}
+
+// Keep real queries, sessions and lock state. Supply deterministic local clock
+// inputs so the server can exercise both transitions in any season and time zone.
+type sessionClockFixture struct {
+	Queryer
+	start, now string
+}
+
+func (f *sessionClockFixture) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	local := "CAST('" + f.start + "' AS datetime)"
+	query = strings.NewReplacer(
+		"SYSDATETIMEOFFSET()", "CAST('"+f.now+"' AS datetimeoffset)",
+		"CURRENT_TIMEZONE_ID()", "N'Eastern Standard Time'",
+		"r.start_time", local,
+		"s.login_time", local,
+		"b.login_time", local,
+		", owner.login_time\nFROM", ", "+local+"\nFROM",
+		"s.last_request_start_time", local,
+		"s.last_request_end_time", local,
+		"a.transaction_begin_time", local,
+	).Replace(query)
+	return f.Queryer.QueryContext(ctx, query, args...)
 }
 
 // Pause the real reader once at a statement boundary while another connection changes state.

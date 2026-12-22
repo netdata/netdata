@@ -243,6 +243,19 @@ func TestBlockingTree_LimitRows(t *testing.T) {
 			limit: 4,
 			want:  "51:0 52 53:0 54",
 		},
+		"an oversized child cannot leave a parent missing a blocker": {
+			rows:  []*sessionRow{idleRow(51), blockedRow(54, 0, 53), idleRow(52), blockedRow(53, 0, 51, 52)},
+			limit: 3,
+			want:  "51 52 53:0",
+		},
+		"the parent and its additional blocker fit with an oversized child": {
+			rows: []*sessionRow{
+				blockedRow(54, 0, 53, 55, 56), blockedRow(53, 0, 51, 52),
+				idleRow(51), idleRow(55), idleRow(56), idleRow(52),
+			},
+			limit: 4,
+			want:  "54:0 53:0 51 52",
+		},
 		"a cycle is kept whole": {
 			rows:  []*sessionRow{blockedRow(51, 0, 52), blockedRow(70, 0), blockedRow(52, 0, 51)},
 			limit: 2,
@@ -274,6 +287,31 @@ func TestBlockingTree_LimitRows(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBlockingTree_ParentNeedsEntireLimit(t *testing.T) {
+	// The coordinator waits for the root, a worker waits for a chain. The parent
+	// and all its blockers fit exactly. Adding its waiter would drop a blocker.
+	root := idleRow(51)
+	parent := blockedRow(52, 0, 51, 54)
+	waiter := blockedRow(53, 0, 52)
+	rows := []*sessionRow{root, parent, waiter}
+	for id := 54; id < 51+runningQueriesLimit; id++ {
+		rows = append(rows, blockedRow(id, 0, id+1))
+	}
+	rows = append(rows, idleRow(51+runningQueriesLimit))
+	tree, err := linkBlockingTree(t.Context(), rows)
+	require.NoError(t, err)
+	root.hasDuration, root.duration = true, time.Hour
+	waiter.hasDuration, waiter.duration = true, time.Minute
+	parent.hasDuration, parent.duration = true, time.Second
+	sortRunningQueries(rows, runningQueriesSortColumn("duration"))
+	got, err := tree.limitRows(t.Context(), rows, runningQueriesLimit)
+	require.NoError(t, err)
+	require.Len(t, got, runningQueriesLimit)
+	assert.False(t, slices.Contains(got, waiter))
+	assert.True(t, slices.Contains(got, parent))
+	assert.True(t, slices.Contains(got, rows[3]))
 }
 
 func TestBlockingTree_Canceled(t *testing.T) {

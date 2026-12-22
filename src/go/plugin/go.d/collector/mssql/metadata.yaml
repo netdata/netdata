@@ -1552,11 +1552,16 @@ modules:
             - The Function reads several system views in sequence. A blocker can disappear between reads. If it starts
               a request after the request list was read, its status and last request start are shown, but its query and
               request counters are empty. If an idle session runs another batch during the lookup, its text is omitted.
+            - Running requests use SQL Server's elapsed time for `Duration`. SQL Server 2022 and later and Azure SQL
+              Managed Instance use the server's time zone rules for timestamps and idle time. During a repeated hour,
+              SQL Server uses the offset before the clock change. Older versions only expose the current offset, so
+              timestamps and idle time can be off across a clock change.
             - Query text is limited to 4096 UTF-8 bytes, including the trailing `...` when shortened.
             - The Function leaves out its own session. Netdata's metric queries can be listed while they run.
 
             The 500-row limit includes each row and its direct and indirect blockers. If that group exceeds 500 rows,
-            only the chain of parents needs to fit. A row is skipped if its group does not fit in the remaining space.
+            the row still needs its parent chain. Each parent must also keep all its blockers if its own group fits the
+            limit. Rows are skipped when the remaining space cannot hold the required group.
             For queries that have finished, see [Query History](#query-history).
           parameters:
             - id: __job

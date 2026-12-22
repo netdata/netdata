@@ -256,7 +256,7 @@ var runningQueriesColumns = slices.Concat(shown(
 	timeColumn(
 		"Login Time",
 		"When the session logged in",
-		func(r *sessionRow) time.Time { return serverTime(r.session.loginTime, r.session.now) },
+		func(r *sessionRow) time.Time { return r.session.loginTime },
 	),
 	textColumn(
 		"Client Address",
@@ -485,7 +485,8 @@ func (f *funcRunningQueries) Handle(
 	db := r.deps.SessionDB()
 	return r.runFunction(ctx, db, timeout, func(queryCtx context.Context) *funcapi.FunctionResponse {
 		rows, err := f.readRows(queryCtx, sessionReader{
-			db: db,
+			db:     db,
+			server: r.deps.ServerInfo(),
 		}, sortCol)
 		if err != nil {
 			return f.errorResponse(queryCtx, timeout, err)
