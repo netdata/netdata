@@ -5,55 +5,25 @@
 package isc_dhcpd
 
 import (
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	_ "embed"
+	"strings"
+	"unicode"
+
+	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
 )
 
-const (
-	prioLeasesTotal = collectorapi.Priority + iota
+//go:embed charts.yaml
+var chartTemplateYAML string
 
-	prioDHCPPoolUtilization
-	prioDHCPPoolActiveLeases
-)
-
-var activeLeasesTotalChart = collectorapi.Chart{
-	ID:       "active_leases_total",
-	Title:    "Active Leases Total",
-	Units:    "leases",
-	Fam:      "summary",
-	Ctx:      "isc_dhcpd.active_leases_total",
-	Priority: prioLeasesTotal,
-	Dims: collectorapi.Dims{
-		{ID: "active_leases_total", Name: "active"},
-	},
+// Pool names are both chart labels and instance IDs. Normalize backslashes as the Agent does
+// before chartengine can turn them into underscores and combine distinct pools.
+func poolChartIdentity(name string) (label, id string) {
+	label = netdataapi.SanitizeWireValue(name)
+	id = strings.ReplaceAll(label, " ", "_")
+	id = strings.ReplaceAll(id, ".", "_")
+	return label, id
 }
 
-var dhcpPoolChartsTmpl = collectorapi.Charts{
-	dhcpPoolActiveLeasesChartTmpl.Copy(),
-	dhcpPoolUtilizationChartTmpl.Copy(),
+func invalidPoolSpace(r rune) bool {
+	return r != ' ' && unicode.IsSpace(r)
 }
-
-var (
-	dhcpPoolUtilizationChartTmpl = collectorapi.Chart{
-		ID:       "dhcp_pool_%s_utilization",
-		Title:    "DHCP Pool Utilization",
-		Units:    "percent",
-		Fam:      "pools",
-		Ctx:      "isc_dhcpd.dhcp_pool_utilization",
-		Priority: prioDHCPPoolUtilization,
-		Type:     collectorapi.Area,
-		Dims: collectorapi.Dims{
-			{ID: "dhcp_pool_%s_utilization", Name: "utilization", Div: precision},
-		},
-	}
-	dhcpPoolActiveLeasesChartTmpl = collectorapi.Chart{
-		ID:       "dhcp_pool_%s_active_leases",
-		Title:    "DHCP Pool Active Leases",
-		Units:    "leases",
-		Fam:      "pools",
-		Ctx:      "isc_dhcpd.dhcp_pool_active_leases",
-		Priority: prioDHCPPoolActiveLeases,
-		Dims: collectorapi.Dims{
-			{ID: "dhcp_pool_%s_active_leases", Name: "active"},
-		},
-	}
-)

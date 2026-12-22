@@ -118,8 +118,8 @@ modules:
               chart_type: line
               dimensions:
                 - name: active
-        - name: global
-          description: These metrics refer to the DHCP pool.
+        - name: DHCP pool
+          description: These metrics refer to each configured DHCP pool.
           labels:
             - name: dhcp_pool_name
               description: The DHCP pool name defined in the collector configuration.
@@ -131,7 +131,7 @@ modules:
               dimensions:
                 - name: utilization
             - name: isc_dhcpd.dhcp_pool_active_leases
-              description: Active Leases Total
+              description: DHCP Pool Active Leases
               unit: leases
               chart_type: line
               dimensions:

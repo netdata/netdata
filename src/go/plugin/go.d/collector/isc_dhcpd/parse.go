@@ -86,6 +86,9 @@ func parseDHCPdLeasesFile(filepath string) ([]leaseEntry, error) {
 		}
 	}
 
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
 	if len(leasesSet) == 0 {
 		return nil, nil
 	}

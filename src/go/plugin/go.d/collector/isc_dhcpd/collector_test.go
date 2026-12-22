@@ -5,358 +5,232 @@
 package isc_dhcpd
 
 import (
-	"cmp"
+	"bufio"
+	"bytes"
 	"context"
-	"net/netip"
+	"fmt"
+	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
-
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-)
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
+	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
-}
-
-func TestCollector_Cleanup(t *testing.T) {
-	assert.NotPanics(t, func() { New().Cleanup(context.Background()) })
+	json, err := os.ReadFile("testdata/config.json")
+	require.NoError(t, err)
+	yaml, err := os.ReadFile("testdata/config.yaml")
+	require.NoError(t, err)
+	collecttest.TestConfigurationSerialize(t, New(), json, yaml)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		config   Config
-		wantFail bool
+	const network = "192.0.2.0/24"
+	for name, tc := range map[string]struct {
+		pools   []PoolConfig
+		noPath  bool
+		wantErr bool
 	}{
-		"default": {
-			wantFail: true,
-			config:   New().Config,
+		"default without pools": {wantErr: true},
+		"missing path":          {noPath: true, pools: []PoolConfig{{Name: "lan", Networks: network}}, wantErr: true},
+		"missing name":          {pools: []PoolConfig{{Networks: network}}, wantErr: true},
+		"missing networks":      {pools: []PoolConfig{{Name: "lan"}}, wantErr: true},
+		"invalid networks":      {pools: []PoolConfig{{Name: "lan", Networks: "192.0.2./24"}}, wantErr: true},
+		"invalid whitespace":    {pools: []PoolConfig{{Name: "a\tb", Networks: network}}, wantErr: true},
+		"duplicate name": {
+			pools:   []PoolConfig{{Name: "lan", Networks: network}, {Name: "lan", Networks: "10.0.0.0/8"}},
+			wantErr: true,
 		},
-		"'leases_path' not set": {
-			wantFail: true,
-			config: Config{
-				LeasesPath: "",
-				Pools: []PoolConfig{
-					{Name: "test", Networks: "10.220.252.0/24"},
-				},
-			},
+		"colliding chart IDs": {
+			pools:   []PoolConfig{{Name: "a.b", Networks: network}, {Name: "a b", Networks: "10.0.0.0/8"}},
+			wantErr: true,
 		},
-		"'pools' not set": {
-			wantFail: true,
-			config: Config{
-				LeasesPath: "testdata/dhcpd.leases_ipv4",
-			},
-		},
-		"'pools->pool.networks' invalid syntax": {
-			wantFail: true,
-			config: Config{
-				LeasesPath: "testdata/dhcpd.leases_ipv4",
-				Pools: []PoolConfig{
-					{Name: "test", Networks: "10.220.252./24"},
-				},
-			}},
-		"ok config ('leases_path' and 'pools' are set)": {
-			config: Config{
-				LeasesPath: "testdata/dhcpd.leases_ipv4",
-				Pools: []PoolConfig{
-					{Name: "test", Networks: "10.220.252.0/24"},
-				},
-			},
-		},
-	}
-
-	for name, test := range tests {
+		"valid": {pools: []PoolConfig{{Name: "lan", Networks: network}}},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+			c := New()
+			if tc.noPath {
+				c.LeasesPath = ""
+			}
+			c.Pools = tc.pools
+			err := c.Init(t.Context())
+			if tc.wantErr {
+				assert.Error(t, err)
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+				assert.NoError(t, err)
 			}
 		})
 	}
 }
 
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepare  func() *Collector
-		wantFail bool
-	}{
-		"lease db not exists":                     {prepare: prepareDHCPdLeasesNotExists, wantFail: true},
-		"lease db is an empty file":               {prepare: prepareDHCPdLeasesEmpty},
-		"lease db ipv4":                           {prepare: prepareDHCPdLeasesIPv4},
-		"lease db ipv4 with only inactive leases": {prepare: prepareDHCPdLeasesIPv4Inactive},
-		"lease db ipv4 with backup leases":        {prepare: prepareDHCPdLeasesIPv4Backup},
-		"lease db ipv6":                           {prepare: prepareDHCPdLeasesIPv6},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-			require.NoError(t, collr.Init(context.Background()))
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	collr := New()
-	collr.LeasesPath = "leases_path"
-	collr.Pools = []PoolConfig{
-		{Name: "name", Networks: "192.0.2.0/24"},
-	}
-	require.NoError(t, collr.Init(context.Background()))
-
-	assert.NotNil(t, collr.Charts())
-}
-
-// A pool's utilization chart shows its active leases as a percentage of the pool's addresses, scaled by each
-// dimension's multiplier and divisor. The expected value comes from the fixture's pool networks, not the collector.
-func TestCollector_PoolUtilizationChartsArePercent(t *testing.T) {
-	collr := prepareDHCPdLeasesIPv4()
-	require.NoError(t, collr.Init(context.Background()))
-	mx := collr.Collect(context.Background())
-	require.NotEmpty(t, mx)
-
-	got, want := make(map[string]float64), make(map[string]float64)
-	for _, pool := range collr.Pools {
-		prefix := netip.MustParsePrefix(pool.Networks)
-		size := float64(uint64(1) << (prefix.Addr().BitLen() - prefix.Bits()))
-		want[pool.Name] = float64(mx["dhcp_pool_"+pool.Name+"_active_leases"]) * 100 / size
-	}
-	for _, chart := range *collr.Charts() {
-		if chart.Ctx != "isc_dhcpd.dhcp_pool_utilization" {
-			continue
-		}
-		for _, dim := range chart.Dims {
-			got[chart.Labels[0].Value] = float64(mx[dim.ID]) * float64(cmp.Or(dim.Mul, 1)) / float64(cmp.Or(dim.Div, 1))
-		}
-	}
-	require.Len(t, got, len(want))
-	for name, percent := range want {
-		assert.InDeltaf(t, percent, got[name], 0.05, "pool %s", name)
-	}
+func TestCollector_Cleanup(t *testing.T) {
+	c := New()
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepare       func() *Collector
-		wantCollected map[string]int64
-	}{
-		"lease db not exists": {
-			prepare:       prepareDHCPdLeasesNotExists,
-			wantCollected: nil,
-		},
-		"lease db is an empty file": {
-			prepare: prepareDHCPdLeasesEmpty,
-			wantCollected: map[string]int64{
-				"active_leases_total":          0,
-				"dhcp_pool_net1_active_leases": 0,
-				"dhcp_pool_net1_utilization":   0,
-				"dhcp_pool_net2_active_leases": 0,
-				"dhcp_pool_net2_utilization":   0,
-				"dhcp_pool_net3_active_leases": 0,
-				"dhcp_pool_net3_utilization":   0,
-				"dhcp_pool_net4_active_leases": 0,
-				"dhcp_pool_net4_utilization":   0,
-				"dhcp_pool_net5_active_leases": 0,
-				"dhcp_pool_net5_utilization":   0,
-				"dhcp_pool_net6_active_leases": 0,
-				"dhcp_pool_net6_utilization":   0,
-			},
-		},
-		"lease db ipv4": {
-			prepare: prepareDHCPdLeasesIPv4,
-			wantCollected: map[string]int64{
-				"active_leases_total":          5,
-				"dhcp_pool_net1_active_leases": 2,
-				"dhcp_pool_net1_utilization":   158,
-				"dhcp_pool_net2_active_leases": 1,
-				"dhcp_pool_net2_utilization":   39,
-				"dhcp_pool_net3_active_leases": 0,
-				"dhcp_pool_net3_utilization":   0,
-				"dhcp_pool_net4_active_leases": 1,
-				"dhcp_pool_net4_utilization":   79,
-				"dhcp_pool_net5_active_leases": 0,
-				"dhcp_pool_net5_utilization":   0,
-				"dhcp_pool_net6_active_leases": 1,
-				"dhcp_pool_net6_utilization":   39,
-			},
-		},
-		"lease db ipv4 with only inactive leases": {
-			prepare: prepareDHCPdLeasesIPv4Inactive,
-			wantCollected: map[string]int64{
-				"active_leases_total":          0,
-				"dhcp_pool_net1_active_leases": 0,
-				"dhcp_pool_net1_utilization":   0,
-				"dhcp_pool_net2_active_leases": 0,
-				"dhcp_pool_net2_utilization":   0,
-				"dhcp_pool_net3_active_leases": 0,
-				"dhcp_pool_net3_utilization":   0,
-				"dhcp_pool_net4_active_leases": 0,
-				"dhcp_pool_net4_utilization":   0,
-				"dhcp_pool_net5_active_leases": 0,
-				"dhcp_pool_net5_utilization":   0,
-				"dhcp_pool_net6_active_leases": 0,
-				"dhcp_pool_net6_utilization":   0,
-			},
-		},
-		"lease db ipv4 with backup leases": {
-			prepare: prepareDHCPdLeasesIPv4Backup,
-			wantCollected: map[string]int64{
-				"active_leases_total":          2,
-				"dhcp_pool_net1_active_leases": 1,
-				"dhcp_pool_net1_utilization":   79,
-				"dhcp_pool_net2_active_leases": 0,
-				"dhcp_pool_net2_utilization":   0,
-				"dhcp_pool_net3_active_leases": 0,
-				"dhcp_pool_net3_utilization":   0,
-				"dhcp_pool_net4_active_leases": 1,
-				"dhcp_pool_net4_utilization":   79,
-				"dhcp_pool_net5_active_leases": 0,
-				"dhcp_pool_net5_utilization":   0,
-				"dhcp_pool_net6_active_leases": 0,
-				"dhcp_pool_net6_utilization":   0,
-			},
-		},
-		"lease db ipv6": {
-			prepare: prepareDHCPdLeasesIPv6,
-			wantCollected: map[string]int64{
-				"active_leases_total":          6,
-				"dhcp_pool_net1_active_leases": 6,
-				"dhcp_pool_net1_utilization":   5454,
-				"dhcp_pool_net2_active_leases": 0,
-				"dhcp_pool_net2_utilization":   0,
-			},
-		},
+	ipv4 := []string{
+		"192.168.3.0/25", "10.254.251.0/24", "10.254.252.0/24",
+		"10.254.253.0/25", "10.254.254.0/25", "10.254.255.0/24",
 	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-			require.NoError(t, collr.Init(context.Background()))
-
-			mx := collr.Collect(context.Background())
-
-			assert.Equal(t, test.wantCollected, mx)
-			if len(mx) > 0 {
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+	// The overlapping /64 excludes the network address. Its size exceeds int64.
+	ipv6 := []string{"2001:db8::-2001:db8::a", "2001:db8:0:1::-2001:db8:0:1::a", "2001:db8::/64"}
+	type counts struct {
+		active      float64
+		utilization float64 // hundredths of a percent
+	}
+	for fixture, tc := range map[string]struct {
+		networks []string
+		total    float64
+		pools    map[string]counts // omitted pools must report both zeros
+	}{
+		"empty":         {networks: ipv4},
+		"ipv4_inactive": {networks: ipv4},
+		"ipv4": {
+			networks: ipv4,
+			total:    5,
+			pools:    map[string]counts{"net1": {2, 158}, "net2": {1, 39}, "net4": {1, 79}, "net6": {1, 39}},
+		},
+		"ipv4_backup": {
+			networks: ipv4,
+			total:    2,
+			pools:    map[string]counts{"net1": {1, 79}, "net4": {1, 79}},
+		},
+		"ipv6": {
+			networks: ipv6,
+			total:    6,
+			pools:    map[string]counts{"net1": {6, 5454}, "net3": {5, 0}},
+		},
+	} {
+		t.Run(fixture, func(t *testing.T) {
+			c := New()
+			c.LeasesPath = "testdata/dhcpd.leases_" + fixture
+			want := map[string]float64{"active_leases_total": tc.total}
+			for i, network := range tc.networks {
+				name := fmt.Sprintf("net%d", i+1)
+				c.Pools = append(c.Pools, PoolConfig{
+					Name:     name,
+					Networks: network,
+				})
+				labels := fmt.Sprintf(`{dhcp_pool_name=%q}`, name)
+				want["dhcp_pool_active_leases"+labels] = tc.pools[name].active
+				want["dhcp_pool_utilization"+labels] = tc.pools[name].utilization
 			}
+			require.NoError(t, c.Init(t.Context()))
+			require.NoError(t, c.Check(t.Context()))
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+
+			for range 2 {
+				got, err := collecttest.CollectScalarSeries(c)
+				require.NoError(t, err)
+				assert.Equal(t, want, got)
+			}
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func prepareDHCPdLeasesNotExists() *Collector {
-	collr := New()
-	collr.Config = Config{
-		LeasesPath: "testdata/dhcpd.leases_not_exists",
-		Pools: []PoolConfig{
-			{Name: "net1", Networks: "192.168.3.0/25"},
-			{Name: "net2", Networks: "10.254.251.0/24"},
-			{Name: "net3", Networks: "10.254.252.0/24"},
-			{Name: "net4", Networks: "10.254.253.0/25"},
-			{Name: "net5", Networks: "10.254.254.0/25"},
-			{Name: "net6", Networks: "10.254.255.0/24"},
-		},
+func TestCollector_LeaseFileReplacement(t *testing.T) {
+	c := New()
+	c.LeasesPath = filepath.Join(t.TempDir(), "dhcpd.leases")
+	c.Pools = []PoolConfig{{Name: "lan", Networks: "192.0.2.1"}}
+	require.NoError(t, c.Init(t.Context()))
+
+	// dhcpd rotates the database by renaming a new file into place. Its size and mtime can match.
+	stamp := time.Unix(1700000000, 0)
+	replace := func(state string) {
+		t.Helper()
+		path := c.LeasesPath + ".new"
+		data := "lease 192.0.2.1 {\n  binding state " + state + ";\n}\n"
+		require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+		require.NoError(t, os.Chtimes(path, stamp, stamp))
+		require.NoError(t, os.Rename(path, c.LeasesPath))
 	}
-	return collr
+	replace("active")
+	require.NoError(t, c.Check(t.Context()))
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, 1.0, got["active_leases_total"])
+
+	replace("backup")
+	got, err = collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{
+		"active_leases_total":                           0,
+		`dhcp_pool_active_leases{dhcp_pool_name="lan"}`: 0,
+		`dhcp_pool_utilization{dhcp_pool_name="lan"}`:   0,
+	}, got)
 }
 
-func prepareDHCPdLeasesEmpty() *Collector {
-	collr := New()
-	collr.Config = Config{
-		LeasesPath: "testdata/dhcpd.leases_empty",
-		Pools: []PoolConfig{
-			{Name: "net1", Networks: "192.168.3.0/25"},
-			{Name: "net2", Networks: "10.254.251.0/24"},
-			{Name: "net3", Networks: "10.254.252.0/24"},
-			{Name: "net4", Networks: "10.254.253.0/25"},
-			{Name: "net5", Networks: "10.254.254.0/25"},
-			{Name: "net6", Networks: "10.254.255.0/24"},
-		},
+func TestCollector_LeaseReadFailure(t *testing.T) {
+	var logs bytes.Buffer
+	logger.Level.Set(slog.LevelDebug)
+	t.Cleanup(func() { logger.Level.Set(slog.LevelInfo) })
+	c := New()
+	c.Logger = logger.NewWithWriter(&logs)
+	c.LeasesPath = filepath.Join(t.TempDir(), "dhcpd.leases")
+	c.Pools = []PoolConfig{{Name: "lan", Networks: "192.0.2.1-192.0.2.4"}}
+	require.NoError(t, c.Init(t.Context()))
+	require.ErrorIs(t, c.Check(t.Context()), os.ErrNotExist)
+	_, err := collecttest.CollectScalarSeries(c)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	// A partial scan must not replace the last successful snapshot or mark the file as processed.
+	stamp := time.Unix(1700000000, 0)
+	write := func(data string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(c.LeasesPath, []byte(data), 0600))
+		require.NoError(t, os.Chtimes(c.LeasesPath, stamp, stamp))
 	}
-	return collr
+	const marker = "private_lease_marker"
+	const lease = "lease 192.0.2.1 {\n  binding state active;\n  client-hostname \"" + marker + "\";\n}\n"
+	write(lease)
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, 1.0, got["active_leases_total"])
+	before := c.MetricStore().Read().CollectMeta().LastSuccessSeq
+
+	bad := lease + marker + strings.Repeat("x", bufio.MaxScanTokenSize)
+	write(bad)
+	err = c.Check(t.Context())
+	require.Error(t, err)
+	collecttest.AssertErrorOmits(t, err, marker)
+	_, err = collecttest.CollectScalarSeries(c)
+	require.Error(t, err)
+	collecttest.AssertErrorOmits(t, err, marker)
+	assert.NotEmpty(t, logs.String())
+	assert.NotContains(t, logs.String(), marker)
+	assert.Equal(t, before, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+
+	// The repaired file has the same timestamp and length as the failed read.
+	write(strings.Repeat("\n", len(bad)))
+	got, err = collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	require.Contains(t, got, "active_leases_total")
+	assert.Zero(t, got["active_leases_total"])
 }
 
-func prepareDHCPdLeasesIPv4() *Collector {
-	collr := New()
-	collr.Config = Config{
-		LeasesPath: "testdata/dhcpd.leases_ipv4",
-		Pools: []PoolConfig{
-			{Name: "net1", Networks: "192.168.3.0/25"},
-			{Name: "net2", Networks: "10.254.251.0/24"},
-			{Name: "net3", Networks: "10.254.252.0/24"},
-			{Name: "net4", Networks: "10.254.253.0/25"},
-			{Name: "net5", Networks: "10.254.254.0/25"},
-			{Name: "net6", Networks: "10.254.255.0/24"},
-		},
-	}
-	return collr
-}
-
-func prepareDHCPdLeasesIPv4Backup() *Collector {
-	collr := New()
-	collr.Config = Config{
-		LeasesPath: "testdata/dhcpd.leases_ipv4_backup",
-		Pools: []PoolConfig{
-			{Name: "net1", Networks: "192.168.3.0/25"},
-			{Name: "net2", Networks: "10.254.251.0/24"},
-			{Name: "net3", Networks: "10.254.252.0/24"},
-			{Name: "net4", Networks: "10.254.253.0/25"},
-			{Name: "net5", Networks: "10.254.254.0/25"},
-			{Name: "net6", Networks: "10.254.255.0/24"},
-		},
-	}
-	return collr
-}
-
-func prepareDHCPdLeasesIPv4Inactive() *Collector {
-	collr := New()
-	collr.Config = Config{
-		LeasesPath: "testdata/dhcpd.leases_ipv4_inactive",
-		Pools: []PoolConfig{
-			{Name: "net1", Networks: "192.168.3.0/25"},
-			{Name: "net2", Networks: "10.254.251.0/24"},
-			{Name: "net3", Networks: "10.254.252.0/24"},
-			{Name: "net4", Networks: "10.254.253.0/25"},
-			{Name: "net5", Networks: "10.254.254.0/25"},
-			{Name: "net6", Networks: "10.254.255.0/24"},
-		},
-	}
-	return collr
-}
-
-func prepareDHCPdLeasesIPv6() *Collector {
-	collr := New()
-	collr.Config = Config{
-		LeasesPath: "testdata/dhcpd.leases_ipv6",
-		Pools: []PoolConfig{
-			{Name: "net1", Networks: "2001:db8::-2001:db8::a"},
-			{Name: "net2", Networks: "2001:db8:0:1::-2001:db8:0:1::a"},
-		},
-	}
-	return collr
+func TestCollector_Canceled(t *testing.T) {
+	c := New()
+	c.LeasesPath = "testdata/dhcpd.leases_ipv4"
+	c.Pools = []PoolConfig{{Name: "lan", Networks: "192.168.3.0/25"}}
+	require.NoError(t, c.Init(t.Context()))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
+	cycle.AbortCycle()
 }
