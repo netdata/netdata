@@ -11,11 +11,15 @@ modules:
         categories:
           - data-collection.storage
       keywords:
-        - storage
-        - raid-controller
-        - hp
+        - ssacli
         - hpssa
-        - array
+        - hpssacli
+        - hpe
+        - hp
+        - proliant
+        - smart array
+        - hardware raid
+        - raid controller
       related_resources:
         integrations:
           list: []
@@ -24,13 +28,24 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Monitor the health of HPE Smart Array controllers, cache modules, arrays, logical drives and physical drives.
-          The collector tracks unassigned drives and reports controller, cache and physical drive temperatures when available.
+          Monitor HPE Smart Array controllers and their drives: health status, cache modules, arrays, and temperatures.
+
+          - **Controllers**: status and temperature.
+          - **Cache modules**: whether the module is present, its status and temperature, and the status of its battery or capacitor.
+          - **Arrays and logical drives**: status.
+          - **Physical drives**, including unassigned ones: status and temperature.
         method_description: |
-          Each poll runs `ssacli ctrl all show config detail` once. Netdata runs `ssacli` directly on Windows
-          and through the `ndsudo` helper on other platforms.
+          Every collection runs one command of `ssacli`, the HPE command-line tool for these controllers:
+
+          ```bash
+          ssacli ctrl all show config detail
+          ```
+
+          On Linux and BSD, it runs as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed. On Windows, Netdata runs it directly.
+
+          The collector only reads this report. It never changes the configuration of controllers or drives.
       supported_platforms:
-        include: []
+        include: [Linux, BSD, Windows]
         exclude: []
       multi_instance: false
       additional_permissions:
@@ -38,9 +53,17 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            The default job runs `ssacli` at startup. If it finds a Smart Array controller, Netdata starts monitoring the local controllers and their drives.
+            The stock configuration runs one `hpssa` job that monitors all Smart Array controllers of the host.
+
+            The job does not start when `ssacli` is missing, fails, does not answer in time, or reports no Smart Array controller. It does not log the reason: to see it, run the collector in debug mode (see Diagnostics). After you fix the cause, for example by installing `ssacli`, restart Netdata.
         limits:
-          description: ""
+          description: |
+            - Only controllers that `ssacli` lists as `Smart Array` or `HPE Smart Array` are supported. Others, such as `Smart HBA H240` or `Dynamic Smart Array B140i`, are not. On a host with both kinds, the devices of an unsupported controller can appear under the Smart Array listed before it.
+            - If an array has several logical drives, only the last one in the report is monitored.
+            - For controllers listed as `HPE Smart Array`, the `model` label is `HPE` and the `slot` label is the model, such as `P408i-a`. If a host has two of the same model, only the last one in the report is monitored.
+            - Temperature, cache module, and battery charts exist only if the reading was there when Netdata first saw the device. After you add a cache module or a battery, restart Netdata.
+            - A device that is missing from the report loses its charts at once, and gets them back when it returns. If `ssacli` fails, the charts stay and have gaps.
+            - A drive replaced between two collections keeps the labels of the old one, such as its model, until Netdata restarts.
         performance_impact:
           description: ""
     setup:
@@ -48,7 +71,23 @@ modules:
         list:
           - title: Install ssacli
             description: |
-              See [official installation instructions](https://support.hpe.com/connect/s/softwaredetails?language=en_US&collectionId=MTX-0cb3f808e2514d3d).
+              Netdata does not include `ssacli`. Get it from HPE: the [Smart Storage Administrator CLI download](https://support.hpe.com/connect/s/softwaredetails?language=en_US&collectionId=MTX-0cb3f808e2514d3d), or the `ssacli` package in the [Management Component Pack](https://downloads.linux.hpe.com/SDR/project/mcp/) repository for Linux. If Netdata runs in a container, `ssacli` must be installed in the container and have access to the controller.
+
+              Netdata looks for it in these places:
+
+              | Platform | Executable name | Directories |
+              |----------|-----------------|-------------|
+              | Linux, BSD | `ssacli` | `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin` |
+              | Windows | `ssacli.exe` or `hpssacli.exe` | The directories in `PATH` |
+              | Windows | `ssacli.exe` | `%ProgramFiles%\Smart Storage Administrator\ssacli\bin`, `%ProgramFiles(x86)%\Smart Storage Administrator\ssacli\bin` |
+              | Windows | `hpssacli.exe` | `%ProgramFiles%\HP\hpssacli\bin` |
+              | Windows | `hpacucli.exe` | `%ProgramFiles%\Compaq\Hpacucli\Bin` |
+
+              Then check that it lists your controllers. On Windows, run it as Administrator, without `sudo`:
+
+              ```bash
+              sudo ssacli ctrl all show config detail
+              ```
       configuration:
         file:
           name: go.d/hpssa.conf
@@ -60,11 +99,11 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection interval, measured in seconds.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
             - name: timeout
-              description: Timeout for executing the `ssacli` binary, specified in seconds.
+              description: Command execution timeout, in seconds.
               default_value: 2
               required: false
         examples:
@@ -72,29 +111,73 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: Custom update_every
-              description: Allows you to override the default data collection interval.
+            - name: Basic
+              description: The stock configuration. One job monitors all Smart Array controllers of the host.
               config: |
                 jobs:
                   - name: hpssa
-                    update_every: 5  # Collect HPE Smart Array statistics every 5 seconds
+            - name: Slow controllers
+              description: Use this when `ssacli` needs more than 2 seconds to answer, for example on controllers with many drives. The longer interval runs it less often.
+              config: |
+                jobs:
+                  - name: hpssa
+                    update_every: 30
+                    timeout: 10
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "query controllers: RunNDSudo: `ndsudo` ssacli-controllers-info: exit status 4 (stderr: ssacli : not available in PATH.)"
+            when: On Linux or BSD.
+            cause: "`ssacli` is not installed, or it is in a directory where Netdata does not look. If Netdata runs in a container, `ssacli` is missing in the container."
+            fix: Install `ssacli` as described in Prerequisites, then restart Netdata.
+          - error: "find the ssacli binary: executable not found in PATH (ssacli, SSACLI, hpssacli) or default locations"
+            when: On Windows.
+            cause: "`ssacli` is not installed, or it is in a directory where Netdata does not look."
+            fix: Install `ssacli` in one of the directories listed in Prerequisites, or add its directory to the system `PATH`, then restart Netdata.
+          - error: "query controllers: RunNDSudo: `ndsudo` ssacli-controllers-info: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
+            when: On Linux or BSD.
+            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+          - error: "query controllers: RunNDSudo: `ndsudo` ssacli-controllers-info: context deadline exceeded (stderr: `message`)"
+            when: On Windows, the message has the `ssacli` command instead of `RunNDSudo`.
+            cause: "`ssacli` did not answer within `timeout`. Controllers with many drives, busy controllers, and failing drives can make it slow."
+            fix: Raise `timeout`, for example to `10`. If `ssacli` still does not answer, check the drives and the system log for controller errors.
+          - error: "query controllers: RunNDSudo: `ndsudo` ssacli-controllers-info: a previous run that timed out has not exited (stderr: )"
+            when: On Linux or BSD.
+            cause: An earlier `ssacli` command timed out and still runs. It runs as root, so Netdata cannot stop it, and it does not start another one until it exits. The charts show gaps until then.
+            fix: Check the kernel log (`dmesg`) for controller errors. To stop the command, find it with `ps aux | grep -i ssacli` and run `sudo kill` with its process ID. If `ssacli` is only slow, raise `timeout`.
+          - error: "query controllers: RunNDSudo: `ndsudo` ssacli-controllers-info: exit status `code` (stderr: `message`)"
+            when: Without one of the messages above. On Windows, the message has the `ssacli` command instead of `RunNDSudo`.
+            cause: "`ssacli` ran but could not report the controllers, for example because it found none."
+            fix: Run `ssacli ctrl all show config detail` as root, or as Administrator on Windows, and follow the message it prints. If it finds no controller, check that the operating system detects it, for example with `lspci | grep -iE 'raid|sas'` on Linux.
+          - error: "parse the ssacli report: no controllers found"
+            cause: "`ssacli` works, but its report has no controller that the collector supports. The supported controllers are described in Limits."
+            fix: Run `ssacli ctrl all show config detail` as root, or as Administrator on Windows, and check how it names the controllers. This collector cannot monitor controllers with other names.
+          - error: "parse the ssacli report: physical drive `location` has no logical drive"
+            cause: The report lists a drive before any logical drive, and not as unassigned, for example because its array has no logical drive yet. This collection has no data for any controller.
+            fix: Run `ssacli ctrl all show config detail` as root, or as Administrator on Windows, and find the drive named in the message. If its array has no logical drive, monitoring starts working after you create one.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        The controller, cache module, battery, array, and drive status charts have two dimensions, `1` when true and `0` when not:
+
+        | Dimension | Meaning |
+        |-----------|---------|
+        | `ok` | `ssacli` reports the status `OK`. |
+        | `nok` | `ssacli` reports any other status, such as `Failed` or `Predictive Failure`. |
+
+        Both are `0` if `ssacli` does not report the status of the device. A temperature that `ssacli` does not report leaves a gap, not a zero.
       availability: []
       scopes:
         - name: controller
-          description: These metrics refer to the Controller.
+          description: One controller. If its cache module is no longer present, the other cache module charts have gaps.
           labels:
             - name: slot
-              description: Slot number
+              description: Slot of the controller, for example `0`. For controllers listed as `HPE Smart Array`, their model.
             - name: model
-              description: Controller model
+              description: Controller model, for example `P440ar`. For controllers listed as `HPE Smart Array`, it is `HPE`.
           metrics:
             - name: hpssa.controller_status
               description: Controller status
@@ -137,16 +220,16 @@ modules:
                 - name: ok
                 - name: nok
         - name: array
-          description: These metrics refer to the Array.
+          description: One array of a controller.
           labels:
             - name: slot
-              description: Slot number
+              description: Slot of the controller, as in the controller charts.
             - name: array_id
-              description: Array id
+              description: ID of the array, for example `A`.
             - name: interface_type
-              description: Array interface type (e.g. SATA)
+              description: Interface type of the array, for example `SATA`.
             - name: array_type
-              description: Array type (e.g. Data)
+              description: Type of the array, for example `Data`.
           metrics:
             - name: hpssa.array_status
               description: Array status
@@ -156,18 +239,18 @@ modules:
                 - name: ok
                 - name: nok
         - name: logical drive
-          description: These metrics refer to the Logical Drive.
+          description: One logical drive. If an array has several, only the last one in the report is monitored.
           labels:
             - name: slot
-              description: Slot number
+              description: Slot of the controller, as in the controller charts.
             - name: array_id
-              description: Array id
+              description: ID of the array the logical drive belongs to.
             - name: logical_drive_id
-              description: Logical Drive id (number)
+              description: Number of the logical drive, for example `1`.
             - name: disk_name
-              description: Disk name (e.g. /dev/sda)
+              description: Name of the disk in the operating system, for example `/dev/sda`.
             - name: drive_type
-              description: Drive type (e.g. Data)
+              description: Type of the logical drive, for example `Data`.
           metrics:
             - name: hpssa.logical_drive_status
               description: Logical Drive status
@@ -177,22 +260,22 @@ modules:
                 - name: ok
                 - name: nok
         - name: physical drive
-          description: These metrics refer to the Physical Drive.
+          description: One physical drive, in an array or unassigned.
           labels:
             - name: slot
-              description: Slot number
+              description: Slot of the controller, as in the controller charts.
             - name: array_id
-              description: Array id or "na" if unassigned
+              description: ID of the array the drive belongs to, or `na` if it is unassigned.
             - name: logical_drive_id
-              description: Logical Drive id or "na" if unassigned
+              description: Number of the logical drive the drive belongs to, or `na` if it is unassigned.
             - name: location
-              description: Drive location in port:box:bay format (e.g. 1I:1:1)
+              description: Location of the drive as port, box, and bay, for example `1I:1:1`.
             - name: interface_type
-              description: Drive interface type (e.g. SATA)
+              description: Interface type of the drive, for example `SATA`.
             - name: drive_type
-              description: Drive type (e.g. Data Drive, Unassigned Drive)
+              description: Role of the drive, for example `Data Drive` or `Unassigned Drive`.
             - name: model
-              description: Drive model
+              description: Model of the drive as `ssacli` reports it.
           metrics:
             - name: hpssa.physical_drive_status
               description: Physical Drive status
