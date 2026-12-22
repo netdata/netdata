@@ -10,35 +10,35 @@ struct rrdlabels_formatting_v2 {
 };
 
 struct rrdlabels_keys_dict_entry {
-    const char *name;
     DICTIONARY *values;
     STORAGE_POINT query_points;
     QUERY_METRICS_COUNTS metrics;
 };
 
+// The label strings are printed after every instance was walked, when the label sets are no longer locked: a
+// concurrent change of a set (a new value, a flush, a refill) can free a pair no other set uses. So the entry keeps
+// its own reference on the value; the key is the name of the outer dictionary item, which is a copy.
 struct rrdlabels_key_value_dict_entry {
-    const char *key;
-    const char *value;
+    bool added;
+    STRING *value;  // NULL for an empty value
     STORAGE_POINT query_points;
     QUERY_METRICS_COUNTS metrics;
 };
 
-static int rrdlabels_formatting_v2(const char *name, const char *value, RRDLABEL_SRC ls __maybe_unused, void *data) {
+static int rrdlabels_formatting_v2(STRING *name, STRING *value, RRDLABEL_SRC ls __maybe_unused, void *data) {
     struct rrdlabels_formatting_v2 *t = data;
 
-    struct rrdlabels_keys_dict_entry *d = dictionary_set(t->keys, name, NULL, sizeof(*d));
-    if(!d->values) {
-        d->name = name;
+    struct rrdlabels_keys_dict_entry *d = dictionary_set(t->keys, string2str(name), NULL, sizeof(*d));
+    if(!d->values)
         d->values = dictionary_create(DICT_OPTION_SINGLE_THREADED | DICT_OPTION_DONT_OVERWRITE_VALUE);
-    }
 
     char n[RRD_ID_LENGTH_MAX * 2 + 2];
-    snprintfz(n, RRD_ID_LENGTH_MAX * 2, "%s:%s", name, value);
+    snprintfz(n, RRD_ID_LENGTH_MAX * 2, "%s:%s", string2str(name), string2str(value));
 
     struct rrdlabels_key_value_dict_entry *z = dictionary_set(d->values, n, NULL, sizeof(*z));
-    if(!z->key) {
-        z->key = name;
-        z->value = value;
+    if(!z->added) {
+        z->added = true;
+        z->value = string_dup(value);
     }
 
     if(t->v2) {
@@ -138,7 +138,7 @@ static int label_values_walkthrough_cb(const DICTIONARY_ITEM *item __maybe_unuse
     }
 
     // Output this value normally using our helper function
-    output_label_value(lwt->wb, qt, z->value, NULL, &z->metrics, &z->query_points);
+    output_label_value(lwt->wb, qt, string2str(z->value), NULL, &z->metrics, &z->query_points);
 
     // Add to summary totals
     aggregate_into_summary_totals(totals, &z->metrics);
@@ -155,7 +155,7 @@ void query_target_summary_labels_v12(BUFFER *wb, QUERY_TARGET *qt, const char *k
     for (long c = 0; c < (long) qt->instances.used; c++) {
         QUERY_INSTANCE *qi = query_instance(qt, c);
         t.qi = qi;
-        rrdlabels_walkthrough_read(query_instance_labels(qi), rrdlabels_formatting_v2, &t);
+        rrdlabels_walkthrough_read_string(query_instance_labels(qi), rrdlabels_formatting_v2, &t);
     }
 
     size_t cardinality_limit = query_target_summary_cardinality_limit(qt);
@@ -222,13 +222,18 @@ void query_target_summary_labels_v12(BUFFER *wb, QUERY_TARGET *qt, const char *k
             struct rrdlabels_key_value_dict_entry *z;
             dfe_start_read(d->values, z){
                 buffer_json_add_array_item_array(wb);
-                buffer_json_add_array_item_string(wb, z->key);
-                buffer_json_add_array_item_string(wb, z->value);
+                buffer_json_add_array_item_string(wb, d_dfe.name);
+                buffer_json_add_array_item_string(wb, string2str(z->value));
                 buffer_json_array_close(wb);
             }
             dfe_done(z);
         }
 
+        struct rrdlabels_key_value_dict_entry *z;
+        dfe_start_read(d->values, z) {
+            string_freez(z->value);
+        }
+        dfe_done(z);
         dictionary_destroy(d->values);
     }
     dfe_done(d);
