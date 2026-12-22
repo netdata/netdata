@@ -1,123 +1,117 @@
 version: v1
 context_namespace: riak
 
-# Keep the existing chart IDs and priorities for chart history and ordering.
-# Snapshot fields carry gaps, so throughput charts set the rate algorithm explicitly.
+# Keep the existing chart IDs and default order.
 groups:
   - family: throughput
     metrics:
-      - stats_node_gets_total
-      - stats_node_puts_total
-      - stats_vnode_counter_update_total
-      - stats_vnode_set_update_total
-      - stats_vnode_map_update_total
-      - stats_search_query_throughput_count
-      - stats_search_index_throughput_count
-      - stats_consistent_gets_total
-      - stats_consistent_puts_total
+      - node_gets_total
+      - node_puts_total
+      - vnode_counter_update_total
+      - vnode_set_update_total
+      - vnode_map_update_total
+      - search_query_throughput_count
+      - search_index_throughput_count
+      - consistent_gets_total
+      - consistent_puts_total
     charts:
       - id: kv_node_operations
         context: kv.throughput
         title: Reads & writes coordinated by this node
         units: operations/s
-        algorithm: incremental
         dimensions:
-          - selector: stats_node_gets_total
+          - selector: node_gets_total
             name: gets
-          - selector: stats_node_puts_total
+          - selector: node_puts_total
             name: puts
       - id: dt_vnode_updates
         context: dt.vnode_updates
         title: Update operations coordinated by local vnodes by data type
         units: operations/s
         priority: 70001
-        algorithm: incremental
         dimensions:
-          - selector: stats_vnode_counter_update_total
+          - selector: vnode_counter_update_total
             name: counters
-          - selector: stats_vnode_set_update_total
+          - selector: vnode_set_update_total
             name: sets
-          - selector: stats_vnode_map_update_total
+          - selector: vnode_map_update_total
             name: maps
       - id: search_queries
         context: search
         title: Search queries on the node
         units: queries/s
         priority: 70002
-        algorithm: incremental
         dimensions:
-          - selector: stats_search_query_throughput_count
+          - selector: search_query_throughput_count
             name: queries
       - id: search_documents
         context: search.documents
         title: Documents indexed by search
         units: documents/s
         priority: 70003
-        algorithm: incremental
         dimensions:
-          - selector: stats_search_index_throughput_count
+          - selector: search_index_throughput_count
             name: indexed
       - id: consistent_operations
         context: consistent.operations
         title: Consistent node operations
         units: operations/s
         priority: 70004
-        algorithm: incremental
         dimensions:
-          - selector: stats_consistent_gets_total
+          - selector: consistent_gets_total
             name: gets
-          - selector: stats_consistent_puts_total
+          - selector: consistent_puts_total
             name: puts
 
   - family: latency
     metrics:
-      - stats_node_get_fsm_time_mean
-      - stats_node_get_fsm_time_median
-      - stats_node_get_fsm_time_95
-      - stats_node_get_fsm_time_99
-      - stats_node_get_fsm_time_100
-      - stats_node_put_fsm_time_mean
-      - stats_node_put_fsm_time_median
-      - stats_node_put_fsm_time_95
-      - stats_node_put_fsm_time_99
-      - stats_node_put_fsm_time_100
-      - stats_object_counter_merge_time_mean
-      - stats_object_counter_merge_time_median
-      - stats_object_counter_merge_time_95
-      - stats_object_counter_merge_time_99
-      - stats_object_counter_merge_time_100
-      - stats_object_set_merge_time_mean
-      - stats_object_set_merge_time_median
-      - stats_object_set_merge_time_95
-      - stats_object_set_merge_time_99
-      - stats_object_set_merge_time_100
-      - stats_object_map_merge_time_mean
-      - stats_object_map_merge_time_median
-      - stats_object_map_merge_time_95
-      - stats_object_map_merge_time_99
-      - stats_object_map_merge_time_100
-      - stats_search_query_latency_median
-      - stats_search_query_latency_min
-      - stats_search_query_latency_95
-      - stats_search_query_latency_99
-      - stats_search_query_latency_999
-      - stats_search_query_latency_max
-      - stats_search_index_latency_median
-      - stats_search_index_latency_min
-      - stats_search_index_latency_95
-      - stats_search_index_latency_99
-      - stats_search_index_latency_999
-      - stats_search_index_latency_max
-      - stats_consistent_get_time_mean
-      - stats_consistent_get_time_median
-      - stats_consistent_get_time_95
-      - stats_consistent_get_time_99
-      - stats_consistent_get_time_100
-      - stats_consistent_put_time_mean
-      - stats_consistent_put_time_median
-      - stats_consistent_put_time_95
-      - stats_consistent_put_time_99
-      - stats_consistent_put_time_100
+      - node_get_fsm_time_mean
+      - node_get_fsm_time_median
+      - node_get_fsm_time_95
+      - node_get_fsm_time_99
+      - node_get_fsm_time_100
+      - node_put_fsm_time_mean
+      - node_put_fsm_time_median
+      - node_put_fsm_time_95
+      - node_put_fsm_time_99
+      - node_put_fsm_time_100
+      - object_counter_merge_time_mean
+      - object_counter_merge_time_median
+      - object_counter_merge_time_95
+      - object_counter_merge_time_99
+      - object_counter_merge_time_100
+      - object_set_merge_time_mean
+      - object_set_merge_time_median
+      - object_set_merge_time_95
+      - object_set_merge_time_99
+      - object_set_merge_time_100
+      - object_map_merge_time_mean
+      - object_map_merge_time_median
+      - object_map_merge_time_95
+      - object_map_merge_time_99
+      - object_map_merge_time_100
+      - search_query_latency_median
+      - search_query_latency_min
+      - search_query_latency_95
+      - search_query_latency_99
+      - search_query_latency_999
+      - search_query_latency_max
+      - search_index_latency_median
+      - search_index_latency_min
+      - search_index_latency_95
+      - search_index_latency_99
+      - search_index_latency_999
+      - search_index_latency_max
+      - consistent_get_time_mean
+      - consistent_get_time_median
+      - consistent_get_time_95
+      - consistent_get_time_99
+      - consistent_get_time_100
+      - consistent_put_time_mean
+      - consistent_put_time_median
+      - consistent_put_time_95
+      - consistent_put_time_99
+      - consistent_put_time_100
     charts:
       - id: kv_latency_get
         context: kv.latency.get
@@ -125,23 +119,23 @@ groups:
         units: ms
         priority: 70005
         dimensions:
-          - selector: stats_node_get_fsm_time_mean
+          - selector: node_get_fsm_time_mean
             name: mean
             options:
               divisor: 1000
-          - selector: stats_node_get_fsm_time_median
+          - selector: node_get_fsm_time_median
             name: median
             options:
               divisor: 1000
-          - selector: stats_node_get_fsm_time_95
+          - selector: node_get_fsm_time_95
             name: "95"
             options:
               divisor: 1000
-          - selector: stats_node_get_fsm_time_99
+          - selector: node_get_fsm_time_99
             name: "99"
             options:
               divisor: 1000
-          - selector: stats_node_get_fsm_time_100
+          - selector: node_get_fsm_time_100
             name: "100"
             options:
               divisor: 1000
@@ -151,23 +145,23 @@ groups:
         units: ms
         priority: 70006
         dimensions:
-          - selector: stats_node_put_fsm_time_mean
+          - selector: node_put_fsm_time_mean
             name: mean
             options:
               divisor: 1000
-          - selector: stats_node_put_fsm_time_median
+          - selector: node_put_fsm_time_median
             name: median
             options:
               divisor: 1000
-          - selector: stats_node_put_fsm_time_95
+          - selector: node_put_fsm_time_95
             name: "95"
             options:
               divisor: 1000
-          - selector: stats_node_put_fsm_time_99
+          - selector: node_put_fsm_time_99
             name: "99"
             options:
               divisor: 1000
-          - selector: stats_node_put_fsm_time_100
+          - selector: node_put_fsm_time_100
             name: "100"
             options:
               divisor: 1000
@@ -177,23 +171,23 @@ groups:
         units: ms
         priority: 70007
         dimensions:
-          - selector: stats_object_counter_merge_time_mean
+          - selector: object_counter_merge_time_mean
             name: mean
             options:
               divisor: 1000
-          - selector: stats_object_counter_merge_time_median
+          - selector: object_counter_merge_time_median
             name: median
             options:
               divisor: 1000
-          - selector: stats_object_counter_merge_time_95
+          - selector: object_counter_merge_time_95
             name: "95"
             options:
               divisor: 1000
-          - selector: stats_object_counter_merge_time_99
+          - selector: object_counter_merge_time_99
             name: "99"
             options:
               divisor: 1000
-          - selector: stats_object_counter_merge_time_100
+          - selector: object_counter_merge_time_100
             name: "100"
             options:
               divisor: 1000
@@ -203,23 +197,23 @@ groups:
         units: ms
         priority: 70008
         dimensions:
-          - selector: stats_object_set_merge_time_mean
+          - selector: object_set_merge_time_mean
             name: mean
             options:
               divisor: 1000
-          - selector: stats_object_set_merge_time_median
+          - selector: object_set_merge_time_median
             name: median
             options:
               divisor: 1000
-          - selector: stats_object_set_merge_time_95
+          - selector: object_set_merge_time_95
             name: "95"
             options:
               divisor: 1000
-          - selector: stats_object_set_merge_time_99
+          - selector: object_set_merge_time_99
             name: "99"
             options:
               divisor: 1000
-          - selector: stats_object_set_merge_time_100
+          - selector: object_set_merge_time_100
             name: "100"
             options:
               divisor: 1000
@@ -229,23 +223,23 @@ groups:
         units: ms
         priority: 70009
         dimensions:
-          - selector: stats_object_map_merge_time_mean
+          - selector: object_map_merge_time_mean
             name: mean
             options:
               divisor: 1000
-          - selector: stats_object_map_merge_time_median
+          - selector: object_map_merge_time_median
             name: median
             options:
               divisor: 1000
-          - selector: stats_object_map_merge_time_95
+          - selector: object_map_merge_time_95
             name: "95"
             options:
               divisor: 1000
-          - selector: stats_object_map_merge_time_99
+          - selector: object_map_merge_time_99
             name: "99"
             options:
               divisor: 1000
-          - selector: stats_object_map_merge_time_100
+          - selector: object_map_merge_time_100
             name: "100"
             options:
               divisor: 1000
@@ -255,27 +249,27 @@ groups:
         units: ms
         priority: 70010
         dimensions:
-          - selector: stats_search_query_latency_median
+          - selector: search_query_latency_median
             name: median
             options:
               divisor: 1000
-          - selector: stats_search_query_latency_min
+          - selector: search_query_latency_min
             name: min
             options:
               divisor: 1000
-          - selector: stats_search_query_latency_95
+          - selector: search_query_latency_95
             name: "95"
             options:
               divisor: 1000
-          - selector: stats_search_query_latency_99
+          - selector: search_query_latency_99
             name: "99"
             options:
               divisor: 1000
-          - selector: stats_search_query_latency_999
+          - selector: search_query_latency_999
             name: "999"
             options:
               divisor: 1000
-          - selector: stats_search_query_latency_max
+          - selector: search_query_latency_max
             name: max
             options:
               divisor: 1000
@@ -285,27 +279,27 @@ groups:
         units: ms
         priority: 70011
         dimensions:
-          - selector: stats_search_index_latency_median
+          - selector: search_index_latency_median
             name: median
             options:
               divisor: 1000
-          - selector: stats_search_index_latency_min
+          - selector: search_index_latency_min
             name: min
             options:
               divisor: 1000
-          - selector: stats_search_index_latency_95
+          - selector: search_index_latency_95
             name: "95"
             options:
               divisor: 1000
-          - selector: stats_search_index_latency_99
+          - selector: search_index_latency_99
             name: "99"
             options:
               divisor: 1000
-          - selector: stats_search_index_latency_999
+          - selector: search_index_latency_999
             name: "999"
             options:
               divisor: 1000
-          - selector: stats_search_index_latency_max
+          - selector: search_index_latency_max
             name: max
             options:
               divisor: 1000
@@ -315,23 +309,23 @@ groups:
         units: ms
         priority: 70012
         dimensions:
-          - selector: stats_consistent_get_time_mean
+          - selector: consistent_get_time_mean
             name: mean
             options:
               divisor: 1000
-          - selector: stats_consistent_get_time_median
+          - selector: consistent_get_time_median
             name: median
             options:
               divisor: 1000
-          - selector: stats_consistent_get_time_95
+          - selector: consistent_get_time_95
             name: "95"
             options:
               divisor: 1000
-          - selector: stats_consistent_get_time_99
+          - selector: consistent_get_time_99
             name: "99"
             options:
               divisor: 1000
-          - selector: stats_consistent_get_time_100
+          - selector: consistent_get_time_100
             name: "100"
             options:
               divisor: 1000
@@ -341,32 +335,32 @@ groups:
         units: ms
         priority: 70013
         dimensions:
-          - selector: stats_consistent_put_time_mean
+          - selector: consistent_put_time_mean
             name: mean
             options:
               divisor: 1000
-          - selector: stats_consistent_put_time_median
+          - selector: consistent_put_time_median
             name: median
             options:
               divisor: 1000
-          - selector: stats_consistent_put_time_95
+          - selector: consistent_put_time_95
             name: "95"
             options:
               divisor: 1000
-          - selector: stats_consistent_put_time_99
+          - selector: consistent_put_time_99
             name: "99"
             options:
               divisor: 1000
-          - selector: stats_consistent_put_time_100
+          - selector: consistent_put_time_100
             name: "100"
             options:
               divisor: 1000
 
   - family: vm
     metrics:
-      - stats_sys_process_count
-      - stats_memory_processes
-      - stats_memory_processes_used
+      - sys_process_count
+      - memory_processes
+      - memory_processes_used
     charts:
       - id: vm_processes_count
         context: vm.processes.count
@@ -374,7 +368,7 @@ groups:
         units: processes
         priority: 70014
         dimensions:
-          - selector: stats_sys_process_count
+          - selector: sys_process_count
             name: processes
       - id: vm_processes
         context: vm.processes.memory
@@ -382,39 +376,39 @@ groups:
         units: bytes
         priority: 70015
         dimensions:
-          - selector: stats_memory_processes
+          - selector: memory_processes
             name: allocated
-          - selector: stats_memory_processes_used
+          - selector: memory_processes_used
             name: used
 
   - family: load
     metrics:
-      - stats_node_get_fsm_siblings_mean
-      - stats_node_get_fsm_siblings_median
-      - stats_node_get_fsm_siblings_95
-      - stats_node_get_fsm_siblings_99
-      - stats_node_get_fsm_siblings_100
-      - stats_node_get_fsm_objsize_mean
-      - stats_node_get_fsm_objsize_median
-      - stats_node_get_fsm_objsize_95
-      - stats_node_get_fsm_objsize_99
-      - stats_node_get_fsm_objsize_100
-      - stats_riak_search_vnodeq_mean
-      - stats_riak_search_vnodeq_median
-      - stats_riak_search_vnodeq_95
-      - stats_riak_search_vnodeq_99
-      - stats_riak_search_vnodeq_100
-      - stats_search_index_fail_count
-      - stats_search_index_bad_entry_count
-      - stats_search_index_extract_fail_count
-      - stats_pbc_active
-      - stats_read_repairs
-      - stats_node_get_fsm_active
-      - stats_node_put_fsm_active
-      - stats_index_fsm_active
-      - stats_list_fsm_active
-      - stats_node_get_fsm_rejected
-      - stats_node_put_fsm_rejected
+      - node_get_fsm_siblings_mean
+      - node_get_fsm_siblings_median
+      - node_get_fsm_siblings_95
+      - node_get_fsm_siblings_99
+      - node_get_fsm_siblings_100
+      - node_get_fsm_objsize_mean
+      - node_get_fsm_objsize_median
+      - node_get_fsm_objsize_95
+      - node_get_fsm_objsize_99
+      - node_get_fsm_objsize_100
+      - riak_search_vnodeq_mean
+      - riak_search_vnodeq_median
+      - riak_search_vnodeq_95
+      - riak_search_vnodeq_99
+      - riak_search_vnodeq_100
+      - search_index_fail_count
+      - search_index_bad_entry_count
+      - search_index_extract_fail_count
+      - pbc_active
+      - read_repairs
+      - node_get_fsm_active
+      - node_put_fsm_active
+      - index_fsm_active
+      - list_fsm_active
+      - node_get_fsm_rejected
+      - node_put_fsm_rejected
     charts:
       - id: kv_siblings_encountered_get
         context: kv.siblings_encountered.get
@@ -422,15 +416,15 @@ groups:
         units: siblings
         priority: 70016
         dimensions:
-          - selector: stats_node_get_fsm_siblings_mean
+          - selector: node_get_fsm_siblings_mean
             name: mean
-          - selector: stats_node_get_fsm_siblings_median
+          - selector: node_get_fsm_siblings_median
             name: median
-          - selector: stats_node_get_fsm_siblings_95
+          - selector: node_get_fsm_siblings_95
             name: "95"
-          - selector: stats_node_get_fsm_siblings_99
+          - selector: node_get_fsm_siblings_99
             name: "99"
-          - selector: stats_node_get_fsm_siblings_100
+          - selector: node_get_fsm_siblings_100
             name: "100"
       - id: kv_objsize_get
         context: kv.objsize.get
@@ -438,15 +432,15 @@ groups:
         units: bytes
         priority: 70017
         dimensions:
-          - selector: stats_node_get_fsm_objsize_mean
+          - selector: node_get_fsm_objsize_mean
             name: mean
-          - selector: stats_node_get_fsm_objsize_median
+          - selector: node_get_fsm_objsize_median
             name: median
-          - selector: stats_node_get_fsm_objsize_95
+          - selector: node_get_fsm_objsize_95
             name: "95"
-          - selector: stats_node_get_fsm_objsize_99
+          - selector: node_get_fsm_objsize_99
             name: "99"
-          - selector: stats_node_get_fsm_objsize_100
+          - selector: node_get_fsm_objsize_100
             name: "100"
       - id: search_vnodeq_size
         context: search.vnodeq_size
@@ -454,15 +448,15 @@ groups:
         units: messages
         priority: 70018
         dimensions:
-          - selector: stats_riak_search_vnodeq_mean
+          - selector: riak_search_vnodeq_mean
             name: mean
-          - selector: stats_riak_search_vnodeq_median
+          - selector: riak_search_vnodeq_median
             name: median
-          - selector: stats_riak_search_vnodeq_95
+          - selector: riak_search_vnodeq_95
             name: "95"
-          - selector: stats_riak_search_vnodeq_99
+          - selector: riak_search_vnodeq_99
             name: "99"
-          - selector: stats_riak_search_vnodeq_100
+          - selector: riak_search_vnodeq_100
             name: "100"
       - id: search_index_errors
         context: search.index.errors
@@ -470,11 +464,11 @@ groups:
         units: errors
         priority: 70019
         dimensions:
-          - selector: stats_search_index_fail_count
+          - selector: search_index_fail_count
             name: index_fail
-          - selector: stats_search_index_bad_entry_count
+          - selector: search_index_bad_entry_count
             name: bad_entry
-          - selector: stats_search_index_extract_fail_count
+          - selector: search_index_extract_fail_count
             name: extract_fail
       - id: core_pbc
         context: core.protobuf_connections
@@ -482,7 +476,7 @@ groups:
         units: connections
         priority: 70020
         dimensions:
-          - selector: stats_pbc_active
+          - selector: pbc_active
             name: active
       - id: core_repairs
         context: core.repairs
@@ -490,7 +484,7 @@ groups:
         units: repairs
         priority: 70021
         dimensions:
-          - selector: stats_read_repairs
+          - selector: read_repairs
             name: read
       - id: core_fsm_active
         context: core.fsm_active
@@ -498,13 +492,13 @@ groups:
         units: fsms
         priority: 70022
         dimensions:
-          - selector: stats_node_get_fsm_active
+          - selector: node_get_fsm_active
             name: get
-          - selector: stats_node_put_fsm_active
+          - selector: node_put_fsm_active
             name: put
-          - selector: stats_index_fsm_active
+          - selector: index_fsm_active
             name: secondary_index
-          - selector: stats_list_fsm_active
+          - selector: list_fsm_active
             name: list_keys
       - id: core_fsm_rejected
         context: core.fsm_rejected
@@ -512,7 +506,7 @@ groups:
         units: fsms
         priority: 70023
         dimensions:
-          - selector: stats_node_get_fsm_rejected
+          - selector: node_get_fsm_rejected
             name: get
-          - selector: stats_node_put_fsm_rejected
+          - selector: node_put_fsm_rejected
             name: put

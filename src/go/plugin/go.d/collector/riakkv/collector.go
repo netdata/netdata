@@ -5,7 +5,6 @@ package riakkv
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -22,20 +21,22 @@ var chartTemplateYAML string
 
 func init() {
 	collectorapi.Register("riakkv", collectorapi.Creator{
-		CreateV2: func() collectorapi.CollectorV2 { return New() },
-		// Riak refreshes /stats once a second. Poll every two seconds to avoid jitter.
+		JobConfigSchema: configSchema,
 		Defaults: collectorapi.Defaults{
+			// Riak caches its statistics for one second, so polling every second can read the same values twice.
 			UpdateEvery: 2,
 		},
-		JobConfigSchema: configSchema,
-		Config:          func() any { return &Config{} },
+		CreateV2: func() collectorapi.CollectorV2 { return New() },
+		Config:   func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: defaultConfig(),
-		store:  metrix.NewCollectorStore(),
+		Config:  defaultConfig(),
+		store:   store,
+		metrics: newStatsMetrics(store),
 	}
 }
 
@@ -44,18 +45,16 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics collectorMetrics
+	metrics statsMetrics
 
 	httpClient *http.Client
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if c.URL == "" {
-		return errors.New("config: url not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 
 	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
@@ -64,32 +63,31 @@ func (c *Collector) Init(ctx context.Context) error {
 	}
 	c.httpClient = httpClient
 
-	c.Debugf("using URL %s", c.RedactedURL())
-	c.Debugf("using timeout: %s", c.Timeout)
-
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.getStats(ctx)
+	_, err := c.collectStats(ctx)
 	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	stats, err := c.getStats(ctx)
+	stats, err := c.collectStats(ctx)
 	if err != nil {
 		return err
 	}
-	c.metrics.observe(stats)
+	for name, value := range stats {
+		c.metrics[name](value)
+	}
 	return nil
 }
-
-func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
-
-func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
 func (c *Collector) Cleanup(context.Context) {
 	if c.httpClient != nil {
 		c.httpClient.CloseIdleConnections()
 	}
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }

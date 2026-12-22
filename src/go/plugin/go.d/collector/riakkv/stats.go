@@ -2,111 +2,119 @@
 
 package riakkv
 
-// Each supported /stats field is an optional integer. A nil pointer distinguishes a gap from a measured zero.
-type riakStats struct {
-	NodeGetsTotal *int64 `json:"node_gets_total"`
-	NodePutsTotal *int64 `json:"node_puts_total"`
+// The charted statistics, by their names in the /stats response
+// (https://docs.riak.com/riak/kv/latest/using/reference/statistics-monitoring/).
+// Which ones Riak returns depends on its version and on features such as Search.
 
-	VnodeCounterUpdateTotal *int64 `json:"vnode_counter_update_total"`
-	VnodeSetUpdateTotal     *int64 `json:"vnode_set_update_total"`
-	VnodeMapUpdateTotal     *int64 `json:"vnode_map_update_total"`
+// counterStats grow from the start of Riak. The charts show their rates.
+var counterStats = []string{
+	"node_gets_total",
+	"node_puts_total",
 
-	SearchQueryThroughputCount *int64 `json:"search_query_throughput_count"`
-	SearchIndexThroughputCount *int64 `json:"search_index_throughput_count"`
+	"vnode_counter_update_total",
+	"vnode_set_update_total",
+	"vnode_map_update_total",
 
-	ConsistentGetsTotal *int64 `json:"consistent_gets_total"`
-	ConsistentPutsTotal *int64 `json:"consistent_puts_total"`
+	"search_query_throughput_count",
+	"search_index_throughput_count",
 
-	NodeGetFsmTimeMean   *int64 `json:"node_get_fsm_time_mean"`
-	NodeGetFsmTimeMedian *int64 `json:"node_get_fsm_time_median"`
-	NodeGetFsmTime95     *int64 `json:"node_get_fsm_time_95"`
-	NodeGetFsmTime99     *int64 `json:"node_get_fsm_time_99"`
-	NodeGetFsmTime100    *int64 `json:"node_get_fsm_time_100"`
+	"consistent_gets_total",
+	"consistent_puts_total",
+}
 
-	NodePutFsmTimeMean   *int64 `json:"node_put_fsm_time_mean"`
-	NodePutFsmTimeMedian *int64 `json:"node_put_fsm_time_median"`
-	NodePutFsmTime95     *int64 `json:"node_put_fsm_time_95"`
-	NodePutFsmTime99     *int64 `json:"node_put_fsm_time_99"`
-	NodePutFsmTime100    *int64 `json:"node_put_fsm_time_100"`
+// gaugeStats are shown as they are: current values, values of the last minute, and the numbers of Search errors since
+// the start of Riak.
+var gaugeStats = []string{
+	"node_get_fsm_time_mean",
+	"node_get_fsm_time_median",
+	"node_get_fsm_time_95",
+	"node_get_fsm_time_99",
+	"node_get_fsm_time_100",
 
-	ObjectCounterMergeTimeMean   *int64 `json:"object_counter_merge_time_mean"`
-	ObjectCounterMergeTimeMedian *int64 `json:"object_counter_merge_time_median"`
-	ObjectCounterMergeTime95     *int64 `json:"object_counter_merge_time_95"`
-	ObjectCounterMergeTime99     *int64 `json:"object_counter_merge_time_99"`
-	ObjectCounterMergeTime100    *int64 `json:"object_counter_merge_time_100"`
+	"node_put_fsm_time_mean",
+	"node_put_fsm_time_median",
+	"node_put_fsm_time_95",
+	"node_put_fsm_time_99",
+	"node_put_fsm_time_100",
 
-	ObjectSetMergeTimeMean   *int64 `json:"object_set_merge_time_mean"`
-	ObjectSetMergeTimeMedian *int64 `json:"object_set_merge_time_median"`
-	ObjectSetMergeTime95     *int64 `json:"object_set_merge_time_95"`
-	ObjectSetMergeTime99     *int64 `json:"object_set_merge_time_99"`
-	ObjectSetMergeTime100    *int64 `json:"object_set_merge_time_100"`
+	"object_counter_merge_time_mean",
+	"object_counter_merge_time_median",
+	"object_counter_merge_time_95",
+	"object_counter_merge_time_99",
+	"object_counter_merge_time_100",
 
-	ObjectMapMergeTimeMean   *int64 `json:"object_map_merge_time_mean"`
-	ObjectMapMergeTimeMedian *int64 `json:"object_map_merge_time_median"`
-	ObjectMapMergeTime95     *int64 `json:"object_map_merge_time_95"`
-	ObjectMapMergeTime99     *int64 `json:"object_map_merge_time_99"`
-	ObjectMapMergeTime100    *int64 `json:"object_map_merge_time_100"`
+	"object_set_merge_time_mean",
+	"object_set_merge_time_median",
+	"object_set_merge_time_95",
+	"object_set_merge_time_99",
+	"object_set_merge_time_100",
 
-	SearchQueryLatencyMin    *int64 `json:"search_query_latency_min"`
-	SearchQueryLatencyMedian *int64 `json:"search_query_latency_median"`
-	SearchQueryLatency95     *int64 `json:"search_query_latency_95"`
-	SearchQueryLatency99     *int64 `json:"search_query_latency_99"`
-	SearchQueryLatency999    *int64 `json:"search_query_latency_999"`
-	SearchQueryLatencyMax    *int64 `json:"search_query_latency_max"`
+	"object_map_merge_time_mean",
+	"object_map_merge_time_median",
+	"object_map_merge_time_95",
+	"object_map_merge_time_99",
+	"object_map_merge_time_100",
 
-	SearchIndexLatencyMin    *int64 `json:"search_index_latency_min"`
-	SearchIndexLatencyMedian *int64 `json:"search_index_latency_median"`
-	SearchIndexLatency95     *int64 `json:"search_index_latency_95"`
-	SearchIndexLatency99     *int64 `json:"search_index_latency_99"`
-	SearchIndexLatency999    *int64 `json:"search_index_latency_999"`
-	SearchIndexLatencyMax    *int64 `json:"search_index_latency_max"`
+	"search_query_latency_min",
+	"search_query_latency_median",
+	"search_query_latency_95",
+	"search_query_latency_99",
+	"search_query_latency_999",
+	"search_query_latency_max",
 
-	ConsistentGetTimeMean   *int64 `json:"consistent_get_time_mean"`
-	ConsistentGetTimeMedian *int64 `json:"consistent_get_time_median"`
-	ConsistentGetTime95     *int64 `json:"consistent_get_time_95"`
-	ConsistentGetTime99     *int64 `json:"consistent_get_time_99"`
-	ConsistentGetTime100    *int64 `json:"consistent_get_time_100"`
+	"search_index_latency_min",
+	"search_index_latency_median",
+	"search_index_latency_95",
+	"search_index_latency_99",
+	"search_index_latency_999",
+	"search_index_latency_max",
 
-	ConsistentPutTimeMean   *int64 `json:"consistent_put_time_mean"`
-	ConsistentPutTimeMedian *int64 `json:"consistent_put_time_median"`
-	ConsistentPutTime95     *int64 `json:"consistent_put_time_95"`
-	ConsistentPutTime99     *int64 `json:"consistent_put_time_99"`
-	ConsistentPutTime100    *int64 `json:"consistent_put_time_100"`
+	"consistent_get_time_mean",
+	"consistent_get_time_median",
+	"consistent_get_time_95",
+	"consistent_get_time_99",
+	"consistent_get_time_100",
 
-	SysProcessCount     *int64 `json:"sys_process_count"`
-	MemoryProcesses     *int64 `json:"memory_processes"`
-	MemoryProcessesUsed *int64 `json:"memory_processes_used"`
+	"consistent_put_time_mean",
+	"consistent_put_time_median",
+	"consistent_put_time_95",
+	"consistent_put_time_99",
+	"consistent_put_time_100",
 
-	NodeGetFsmSiblingsMean   *int64 `json:"node_get_fsm_siblings_mean"`
-	NodeGetFsmSiblingsMedian *int64 `json:"node_get_fsm_siblings_median"`
-	NodeGetFsmSiblings99     *int64 `json:"node_get_fsm_siblings_99"`
-	NodeGetFsmSiblings95     *int64 `json:"node_get_fsm_siblings_95"`
-	NodeGetFsmSiblings100    *int64 `json:"node_get_fsm_siblings_100"`
+	"sys_process_count",
+	"memory_processes",
+	"memory_processes_used",
 
-	NodeGetFsmObjsizeMean   *int64 `json:"node_get_fsm_objsize_mean"`
-	NodeGetFsmObjsizeMedian *int64 `json:"node_get_fsm_objsize_median"`
-	NodeGetFsmObjsize95     *int64 `json:"node_get_fsm_objsize_95"`
-	NodeGetFsmObjsize99     *int64 `json:"node_get_fsm_objsize_99"`
-	NodeGetFsmObjsize100    *int64 `json:"node_get_fsm_objsize_100"`
+	"node_get_fsm_siblings_mean",
+	"node_get_fsm_siblings_median",
+	"node_get_fsm_siblings_95",
+	"node_get_fsm_siblings_99",
+	"node_get_fsm_siblings_100",
 
-	RiakSearchVnodeqMean   *int64 `json:"riak_search_vnodeq_mean"`
-	RiakSearchVnodeqMedian *int64 `json:"riak_search_vnodeq_median"`
-	RiakSearchVnodeq95     *int64 `json:"riak_search_vnodeq_95"`
-	RiakSearchVnodeq99     *int64 `json:"riak_search_vnodeq_99"`
-	RiakSearchVnodeq100    *int64 `json:"riak_search_vnodeq_100"`
+	"node_get_fsm_objsize_mean",
+	"node_get_fsm_objsize_median",
+	"node_get_fsm_objsize_95",
+	"node_get_fsm_objsize_99",
+	"node_get_fsm_objsize_100",
 
-	SearchIndexFailCount *int64 `json:"search_index_fail_count"`
-	PbcActive            *int64 `json:"pbc_active"`
-	ReadRepairs          *int64 `json:"read_repairs"`
+	"riak_search_vnodeq_mean",
+	"riak_search_vnodeq_median",
+	"riak_search_vnodeq_95",
+	"riak_search_vnodeq_99",
+	"riak_search_vnodeq_100",
 
-	NodeGetFsmActive *int64 `json:"node_get_fsm_active"`
-	NodePutFsmActive *int64 `json:"node_put_fsm_active"`
-	IndexFsmActive   *int64 `json:"index_fsm_active"`
-	ListFsmActive    *int64 `json:"list_fsm_active"`
+	"search_index_fail_count",
+	"search_index_bad_entry_count",
+	"search_index_extract_fail_count",
 
-	NodeGetFsmRejected *int64 `json:"node_get_fsm_rejected"`
-	NodePutFsmRejected *int64 `json:"node_put_fsm_rejected"`
+	"pbc_active",
+	"read_repairs",
 
-	SearchIndexBadEntryCount    *int64 `json:"search_index_bad_entry_count"`
-	SearchIndexExtractFailCount *int64 `json:"search_index_extract_fail_count"`
+	"node_get_fsm_active",
+	"node_put_fsm_active",
+	"index_fsm_active",
+	"list_fsm_active",
+
+	"node_get_fsm_rejected",
+	"node_put_fsm_rejected",
 }
