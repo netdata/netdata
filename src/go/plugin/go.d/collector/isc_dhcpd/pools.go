@@ -30,9 +30,6 @@ func newPools(configs []PoolConfig, metrics collectorMetrics) ([]ipPool, error) 
 		if err != nil {
 			return nil, fmt.Errorf("pool %q: networks: %w", cfg.Name, err)
 		}
-		if len(ranges) == 0 {
-			continue
-		}
 
 		if strings.ContainsFunc(cfg.Name, isUnsupportedSpace) {
 			return nil, fmt.Errorf("pool %q: name contains a tab or a line break", cfg.Name)

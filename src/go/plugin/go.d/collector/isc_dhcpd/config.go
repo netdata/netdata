@@ -7,6 +7,7 @@ package isc_dhcpd
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 type (
@@ -33,7 +34,7 @@ func (c *Collector) validateConfig() error {
 		if cfg.Name == "" {
 			return fmt.Errorf("pool %d: name is not set", i+1)
 		}
-		if cfg.Networks == "" {
+		if strings.TrimSpace(cfg.Networks) == "" {
 			return fmt.Errorf("pool %q: networks is not set", cfg.Name)
 		}
 	}

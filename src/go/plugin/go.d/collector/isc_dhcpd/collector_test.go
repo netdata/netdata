@@ -72,6 +72,11 @@ func TestCollector_Init(t *testing.T) {
 			pools:      []PoolConfig{{Name: "lan"}},
 			wantErr:    true,
 		},
+		"pool with blank networks": {
+			leasesPath: "dhcpd.leases",
+			pools:      []PoolConfig{{Name: "lan", Networks: " "}},
+			wantErr:    true,
+		},
 		"pool with invalid networks": {
 			leasesPath: "dhcpd.leases",
 			pools:      []PoolConfig{{Name: "lan", Networks: "192.0.2./24"}},
