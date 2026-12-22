@@ -306,23 +306,28 @@ struct FoldRun<'a> {
 }
 
 impl FoldRun<'_> {
+    /// The position of a range function's argument. Go puts a synthetic matrix selector without a
+    /// position in place of a subquery (`evalSubquery`), so its annotations point at 1:1.
+    fn argument_span(&self, argument: NodeId) -> crate::frontend::Span {
+        let node = &self.compiled.expression.arena[argument];
+        if argument == self.plan.fold || matches!(node.expression, Expr::Subquery { .. }) {
+            crate::frontend::Span::default()
+        } else {
+            node.span
+        }
+    }
+
     fn window_notes(
         &mut self,
         kinds: &[Option<AnnotationKind>],
         metric: &[u8],
     ) -> Result<(), ExecutionError> {
+        let span = self.argument_span(self.plan.argument);
         for kind in kinds.iter().copied().flatten() {
             self.notes.add(
                 kind,
                 metric,
-                if self.plan.argument == self.plan.fold
-                    && kind == AnnotationKind::PossibleNonCounter
-                {
-                    // Go checks the synthetic matrix selector produced by evalSubquery.
-                    Default::default()
-                } else {
-                    self.compiled.expression.arena[self.plan.argument].span
-                },
+                span,
                 &self.compiled.expression.source,
                 self.control,
                 self.account,
@@ -383,7 +388,7 @@ impl FoldRun<'_> {
             self.control,
             self.account,
         )?;
-        let span = expression.arena[id].span;
+        let span = self.argument_span(id);
         if result.invalid_quantile {
             self.notes.add_invalid_quantile(
                 quantile.expect("ranked quantile parameter"),

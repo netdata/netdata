@@ -371,3 +371,23 @@ def subquery_matrix_cases():
         ('scaled', '(size / 0 * 2)[2s:1s]'),
         ('nested', '(last_over_time((size / 0)[2s:1s]))[2s:1s]'),
     ], ('instant',))
+
+
+def subquery_annotation_cases():
+    """The annotations of a function over a subquery point at the start of the query, wherever the call stands: Go
+    evaluates the subquery into a matrix selector that has no position."""
+    calls = [(function, f'{function}(blend[4s:1s])') for function in (
+        'sum_over_time', 'avg_over_time', 'max_over_time', 'stddev_over_time', 'rate', 'irate', 'idelta', 'deriv')]
+    calls += [
+        ('delta', 'delta(size[4s:1s])'),
+        ('predict', 'predict_linear(blend[4s:1s], 1)'),
+        ('parenthesized', 'sum_over_time((blend[4s:1s]))'),
+        ('fixed', 'sum_over_time(blend[4s:1s] @ 8)'),
+        ('nested', 'last_over_time(sum_over_time(blend[4s:1s])[2s:1s])'),
+        # The first argument is the parameter, which has a position.
+        ('quantile', 'quantile_over_time(2, blend[4s:1s])'),
+        ('stored', 'sum_over_time(blend[4s])'),
+    ]
+    return _subquery_cases('subquery-annotation', [(f'{shape}-{parent}', template.format(call))
+                                                   for shape, call in calls for parent, template in (
+        ('or', 'float or {}'), ('sum', 'sum({})'))], ('instant', 'range'))

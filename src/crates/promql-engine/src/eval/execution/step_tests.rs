@@ -243,3 +243,34 @@ fn the_matrix_of_a_subquery_keeps_every_histogram_field() {
         });
     }
 }
+
+#[test]
+fn an_annotation_of_a_function_over_a_subquery_points_at_the_start_of_the_query() {
+    let mixed = |position| {
+        format!(
+            "PromQL warning: encountered a mix of histograms and floats for metric name \"blend\" ({position})"
+        )
+    };
+    let ignored = |position| {
+        format!(
+            "PromQL info: ignored histograms in a range containing both floats and histograms for metric name \"blend\" ({position})"
+        )
+    };
+    for (source, expected) in [
+        ("sum(sum_over_time(blend[5s:1s]))", vec![mixed("1:1")]),
+        ("abs(rate(blend[5s:1s]))", vec![mixed("1:1")]),
+        ("m or max_over_time(blend[5s:1s])", vec![ignored("1:1")]),
+        ("m or predict_linear(blend[5s:1s], 1)", vec![ignored("1:1")]),
+        // Go takes the position of the first argument, here the parameter.
+        (
+            "m or quantile_over_time(0.5, blend[5s:1s])",
+            vec![ignored("1:25")],
+        ),
+        // A stored range has its own position.
+        ("m or sum_over_time(blend[5s])", vec![mixed("1:20")]),
+    ] {
+        evaluate(source, INSTANT, |result, _| {
+            assert_eq!(notes(result), expected, "{source}");
+        });
+    }
+}

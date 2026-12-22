@@ -207,7 +207,7 @@ ROWS = [
         "fold_endpoint_key_cases": (("endpoint_cases", "endpoint_key_cases", "endpoint_key_performance_cases"), 1069),
         "fold_geometry_cases": (("aggregated_extended_cases", "geometry_cases", "geometry_performance_cases",
                                 "aggregated_extended_at_cases", "fixed_prediction_cases", "reset_hint_cases",
-                                "subquery_matrix_cases"), 955),
+                                "subquery_matrix_cases", "subquery_annotation_cases"), 1075),
         "fold_group_label_cases": (("fold_group_label_cases",), 584),
         "fold_join_cases": (("cases", "performance_cases"), 2266),
         "fold_position_cases": (("functional_cases", "performance_cases"), 160),

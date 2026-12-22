@@ -439,6 +439,11 @@ of the repository.
   step, and the answer has the texts of all steps (`ScalarNotes`, `operators/maps.rs`). Pinned by
   `a_scalar_operation_keeps_the_last_incompatible_element_of_each_step` and the `scalar_trim` cases
   `scalar-trim-rejected:*`.
+- **Position under a subquery.** An annotation about the range of a function points at the start of the query when
+  the range is a subquery (`FoldRun::argument_span`, `eval/execution/operators/mod.rs`): pinned Go evaluates the
+  subquery into a matrix selector that has no position (`evalSubquery`, `promql/engine.go`). Pinned by
+  `an_annotation_of_a_function_over_a_subquery_points_at_the_start_of_the_query` and the `fold_geometry` cases
+  `geometry-subquery-annotation-*`.
 
 ## Query statistics
 
