@@ -250,6 +250,18 @@ func requireNoExpiredRows(t *testing.T, dir string) {
 	}
 }
 
+// requireEvictedRows checks the count since the last call. Only the unique owner realtime mode counts evictions.
+func requireEvictedRows(t *testing.T, sink *sdkSink, tc retentionTestCase, want int) {
+	t.Helper()
+	if !tc.uniqueOwnerRealtime {
+		return
+	}
+	inventory, err := sink.inspectRetention()
+	require.NoError(t, err)
+	require.EqualValues(t, want, inventory.EvictedRows)
+	require.False(t, inventory.ContinuityLost)
+}
+
 // A Function query keeps the files it reads mapped, and Windows can refuse to delete a mapped file. The worker stops the
 // stream at the first error. Every write mode has its own deletion path.
 func TestRetentionRemovesFilesMappedByReaders(t *testing.T) {
@@ -265,12 +277,7 @@ func TestRetentionRemovesFilesMappedByReaders(t *testing.T) {
 		require.NoError(t, sink.sweepRetention())
 		require.Contains(t, streamMessages(t, dir), "current row")
 		requireNoExpiredRows(t, dir)
-		if tc.uniqueOwnerRealtime {
-			inventory, err := sink.inspectRetention()
-			require.NoError(t, err)
-			require.EqualValues(t, 4, inventory.EvictedRows)
-			require.False(t, inventory.ContinuityLost)
-		}
+		requireEvictedRows(t, sink, tc, 4)
 
 		readers.open(t, sink.log.ActivePath())
 		require.NoError(t, sink.close())
@@ -299,6 +306,7 @@ func TestOpenRemovesFilesMappedByReaders(t *testing.T) {
 		}
 		sink = tc.open(t, dir, tc.policy)
 		requireNoExpiredRows(t, dir)
+		requireEvictedRows(t, sink, tc, 4)
 		writeObservedTestRow(t, sink, time.Now(), "current row")
 		require.Contains(t, streamMessages(t, dir), "current row")
 		require.NoError(t, sink.close())
@@ -366,9 +374,8 @@ func TestFilesInUseBoundTheSizeOverLimit(t *testing.T) {
 			assert.LessOrEqual(t, len(all)-len(stream), len(readers.readers))
 
 			readers.close(t)
-			require.NoError(t, sink.sweepRetention())
-			requireOnlyStreamFiles(t, dir)
 			require.NoError(t, sink.close())
+			requireOnlyStreamFiles(t, dir)
 		})
 	}
 }

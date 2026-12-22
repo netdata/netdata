@@ -154,6 +154,7 @@ func openSDKSink(
 		logCfg.RotationPolicy = logCfg.RotationPolicy.WithMaxDuration(time.Duration(sink.observedAge.rotation) * time.Microsecond)
 	}
 	log, err := sdkjournal.NewLog(dir, logCfg)
+	// With machine retention, the sequence numbers start again if this removes the newest file of the chain.
 	for sink.inUse.resolve(err) == refusalSetAside {
 		log, err = sdkjournal.NewLog(dir, logCfg)
 	}
