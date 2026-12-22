@@ -9,6 +9,7 @@ use crate::testing::{
     test_storage::{FixtureProvider, counter},
 };
 
+const INSTANT: QueryRequest = QueryRequest::Instant { time_ms: 10_000 };
 const RANGE: QueryRequest = QueryRequest::Range {
     start_ms: 8000,
     end_ms: 10_000,
@@ -106,6 +107,56 @@ fn a_map_over_a_fixed_window_reads_its_fixed_parameter_once() {
                 "{source}"
             );
             assert_eq!(samples, 9, "{source}");
+        });
+    }
+}
+
+fn notes(result: &CollectedResult) -> Vec<String> {
+    let mut notes: Vec<_> = result
+        .annotations
+        .iter()
+        .map(|note| String::from_utf8(note.message.to_vec()).unwrap())
+        .collect();
+    notes.sort_unstable();
+    notes
+}
+
+fn incompatible(right: &str, position: &str) -> String {
+    format!(
+        "PromQL info: incompatible sample types encountered for binary operator \"</\": float </ {right} ({position})"
+    )
+}
+
+#[test]
+fn a_scalar_operation_keeps_the_last_incompatible_element_of_each_step() {
+    let both = |position| {
+        vec![
+            incompatible("float", position),
+            incompatible("histogram", position),
+        ]
+    };
+    for (source, request, expected) in [
+        // The type of the element changes from step to step.
+        ("1 </ blend", RANGE, both("1:1")),
+        ("1 </ last_over_time(blend[1s])", RANGE, both("1:1")),
+        ("max_over_time((1 </ blend)[3s:1s])", INSTANT, both("1:16")),
+        // `blend` is the last of two series.
+        ("1 </ (m or on(__name__) blend)", RANGE, both("1:1")),
+        // One step has one annotation. At 10 s `blend` is a histogram. In the last query `m` comes after it.
+        (
+            "1 </ blend",
+            INSTANT,
+            vec![incompatible("histogram", "1:1")],
+        ),
+        (
+            "1 </ {__name__=~\"blend|m\"}",
+            RANGE,
+            vec![incompatible("float", "1:1")],
+        ),
+    ] {
+        evaluate(source, request, |result, _| {
+            assert!(result.series.is_empty(), "{source}");
+            assert_eq!(notes(result), expected, "{source} {request:?}");
         });
     }
 }

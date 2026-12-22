@@ -154,7 +154,7 @@ ROWS = [
         statistics_exempt="every case is an error answer (histograms with malformed spans), and an error "
                           "answer is not compared", cases=96),
     Row("output_label", "output_label_cases", ("cases",), **SCRIPTED, construction_errors=False, cases=200),
-    Row("scalar_trim", "scalar_trim_cases", ("cases",), **SCRIPTED, cases=32),
+    Row("scalar_trim", "scalar_trim_cases", ("cases", "rejected_element_cases"), **SCRIPTED, cases=80),
     Row("info", "info_cases", ("cases", "fixed_window_cases"), **SCRIPTED | {"ordered": False, "exact_numeric": False},
         validator=checked_answers("info_cases"), cases=255),
     Row("histogram_call", "histogram_call_cases", ("cases", "provider_fault_cases", "fixed_window_cases"),

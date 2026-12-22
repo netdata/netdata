@@ -17,9 +17,41 @@ struct MapFailure {
     error: ExecutionError,
 }
 
+/// The annotations of a scalar operation. Go keeps the last incompatible element of each step,
+/// and merges the steps. The two kinds differ in the type of the vector's element.
+struct ScalarNotes {
+    node: NodeId,
+    time_ms: i64,
+    last: AnnotationKind,
+    earlier: [Option<AnnotationKind>; 2],
+}
+
+impl ScalarNotes {
+    fn add(&mut self, time_ms: i64, kind: AnnotationKind) {
+        debug_assert!(self.time_ms <= time_ms, "a map sees its steps in order");
+        if self.time_ms != time_ms {
+            self.settle();
+            self.time_ms = time_ms;
+        }
+        self.last = kind;
+    }
+
+    fn settle(&mut self) {
+        let AnnotationKind::IncompatibleBinaryTypes {
+            left_histogram,
+            right_histogram,
+            ..
+        } = self.last
+        else {
+            unreachable!("a scalar operation rejects only incompatible types")
+        };
+        // The scalar side is always a float.
+        self.earlier[usize::from(left_histogram || right_histogram)] = Some(self.last);
+    }
+}
+
 enum MapNotes {
-    Scalar(NodeId, Diagnostic),
-    SingletonTrim(NodeId, [Option<AnnotationKind>; 2]),
+    Scalar(ScalarNotes),
     Histogram {
         notes: AnnotationBuilder,
         metric: Option<(usize, AccountedVec<u8>)>,
@@ -188,42 +220,6 @@ impl<'a> MapEffects<'a> {
         }
     }
 
-    /// Go keeps the last incompatible operand per tick, then merges the distinct messages.
-    pub(super) fn prepare_moving_trim(
-        &mut self,
-        members: usize,
-        mut single_kind: bool,
-    ) -> Result<bool, Interrupted> {
-        for (depth, map) in self.maps.iter().rev().copied().enumerate() {
-            if map.needs_tick_diagnostics() {
-                if members == 1 && !single_kind {
-                    let Map::Scalar { node, .. } = map else {
-                        unreachable!()
-                    };
-                    let slot = self.notes_at(depth)?;
-                    if !matches!(slot, Some(MapNotes::SingletonTrim(n, _)) if *n == node) {
-                        *slot = Some(MapNotes::SingletonTrim(node, [None; 2]));
-                    }
-                }
-                // A left scalar trim drops all points. Outer trims have no operands.
-                return Ok(members <= 1 || single_kind);
-            }
-            single_kind |= match map {
-                Map::Function(_) | Map::FunctionParameters { .. } | Map::Histogram { .. } => true,
-                Map::Scalar {
-                    operator,
-                    scalar_left,
-                    ..
-                } => !matches!(
-                    (operator, scalar_left),
-                    (TokenKind::MUL, _) | (TokenKind::DIV, false)
-                ),
-                Map::Labels(_) | Map::Negate => false,
-            };
-        }
-        Ok(true)
-    }
-
     pub(super) fn finish(self, notes: &mut AnnotationBuilder) -> Result<(), ExecutionError> {
         let Self {
             maps,
@@ -286,28 +282,24 @@ impl<'a> MapEffects<'a> {
                     ScalarParameter::Tick(_) | ScalarParameter::Vector(_) => {}
                 }
             }
-            let scalar = match children.next().flatten() {
-                Some(MapNotes::Scalar(node, Diagnostic::Annotation(kind))) => {
-                    Some((node, [Some(kind), None]))
+            match children.next().flatten() {
+                Some(MapNotes::Scalar(mut scalar)) => {
+                    scalar.settle();
+                    for kind in scalar.earlier.into_iter().flatten() {
+                        notes.add(
+                            kind,
+                            b"",
+                            query.expression.arena[scalar.node].span,
+                            &query.expression.source,
+                            control,
+                            account,
+                        )?;
+                    }
                 }
-                Some(MapNotes::SingletonTrim(node, kinds)) => Some((node, kinds)),
                 Some(MapNotes::Histogram { notes: child, .. }) => {
                     notes.merge(child, &query.expression.source, Some(control), account)?;
-                    None
                 }
-                Some(MapNotes::Scalar(_, Diagnostic::Silent)) | None => None,
-            };
-            if let Some((node, kinds)) = scalar {
-                for kind in kinds.into_iter().flatten() {
-                    notes.add(
-                        kind,
-                        b"",
-                        query.expression.arena[node].span,
-                        &query.expression.source,
-                        control,
-                        account,
-                    )?;
-                }
+                None => {}
             }
         }
         Ok(())
@@ -910,21 +902,22 @@ impl Map {
                     account,
                 )?;
                 if let Some(diagnostic) = pair.diagnostic {
-                    // The last incompatible vector element wins at this binary node.
-                    let slot = effects.notes_at(depth)?;
-                    if let Some(MapNotes::SingletonTrim(_, kinds)) = slot {
-                        let Diagnostic::Annotation(
-                            kind @ AnnotationKind::IncompatibleBinaryTypes {
-                                right_histogram, ..
-                            },
-                        ) = diagnostic
-                        else {
-                            unreachable!("scalar-left trim rejects both operand kinds")
-                        };
-                        kinds[usize::from(right_histogram)] = Some(kind);
-                    } else {
-                        *slot = Some(MapNotes::Scalar(node, diagnostic));
-                    }
+                    let Diagnostic::Annotation(kind) = diagnostic else {
+                        unreachable!("only two histograms fail silently")
+                    };
+                    let MapNotes::Scalar(notes) =
+                        effects.notes_at(depth)?.get_or_insert_with(|| {
+                            MapNotes::Scalar(ScalarNotes {
+                                node,
+                                time_ms: request_time_ms,
+                                last: kind,
+                                earlier: [None; 2],
+                            })
+                        })
+                    else {
+                        unreachable!("one map per expression depth")
+                    };
+                    notes.add(request_time_ms, kind);
                 }
                 Ok(pair
                     .value

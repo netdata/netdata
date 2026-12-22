@@ -567,11 +567,6 @@ where
         if let Some(error) = expansion_failure {
             run.range_error(0, i64::MIN, error)?;
         }
-        if plan.aggregate.is_none()
-            && matches!(plan.operator, Operator::Window(_) | Operator::Numeric(_))
-        {
-            run.map_effects.prepare_moving_trim(roster.len(), false)?;
-        }
         if let Some(selection) = selection_labels.as_mut()
             && run.range_failure.is_none()
             && !blocked_before_input
@@ -983,27 +978,13 @@ where
                 for node in nodes.iter() {
                     let effect = match &node.operation {
                         Operation::Map(MapOperator::Value(map)) => {
-                            let mut effect = MapEffects::new_graph_request(
+                            let effect = MapEffects::new_graph_request(
                                 std::slice::from_ref(map),
                                 compiled,
                                 *map_grid,
                                 control,
                                 account,
                             );
-                            let members = Graph::cardinality(nodes, &states, node.children[0]);
-                            let ordered_window = selection_labels.as_ref().is_some_and(|labels| {
-                                labels.selector_clock.is_none() && labels.depth(node.ast).is_some()
-                            });
-                            if !node.fixed
-                                && members == 1
-                                && (ordered_window
-                                    || matches!(
-                                        nodes[node.children[0]].operation,
-                                        Operation::Selector(_)
-                                    ))
-                            {
-                                effect.prepare_moving_trim(members, false)?;
-                            }
                             Some(effect)
                         }
                         Operation::Map(_) => Some(MapEffects::new_request(

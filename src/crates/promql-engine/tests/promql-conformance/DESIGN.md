@@ -422,6 +422,16 @@ of the repository.
   `metadata_discovery_streams_selector_union_without_cursor_calls_and_retains_body_credit` and the other tests of
   `c_abi/tests/discovery.rs`.
 
+## Annotations
+
+- **Texts.** An answer keeps one annotation for each text, the one added last, as pinned Go does (`Annotations.Add`
+  and `Merge`, `util/annotations/annotations.go`). Where a text comes from several parts of a query, class `N5`
+  applies.
+- **Incompatible elements.** An operation between a scalar and a vector names the last incompatible element of each
+  step, and the answer has the texts of all steps (`ScalarNotes`, `operators/maps.rs`). Pinned by
+  `a_scalar_operation_keeps_the_last_incompatible_element_of_each_step` and the `scalar_trim` cases
+  `scalar-trim-rejected:*`.
+
 ## Query statistics
 
 | Field | Meaning | Compared with Prometheus |
