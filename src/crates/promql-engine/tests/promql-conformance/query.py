@@ -207,6 +207,8 @@ def checked_candidate_packets(responses, groups, subject="query"):
 def qualify_outputs(entries, outputs, *, reference_checked=False):
     """Compare candidate outputs with the reference results of `entries`, case by case.
 
+    An output that holds no valid result fails its case: one that says the helper program "stopped", and a result
+    that checked_results refuses (two points in a row of a vector, for example).
     reference_checked: the caller has run checked_results on every entry's result.
     """
     if any(type(entry.get("exact_numeric")) is not bool for entry in entries):
@@ -214,24 +216,32 @@ def qualify_outputs(entries, outputs, *, reference_checked=False):
     expected = {entry["request"]["id"]: entry for entry in entries}
     if len(expected) != len(entries):
         raise ValueError("duplicate required expression identity")
-    actual, opened = {}, {}
+    actual, opened, broken = {}, {}, {}
     for row in outputs:
         ident = row.get("id")
-        if ident not in expected or ident in actual or ident in opened:
+        if ident not in expected or ident in actual or ident in opened or ident in broken:
             raise ValueError("unknown or duplicate candidate expression identity")
         if "unsupported" in row:
             if set(row) != {"id", "unsupported", "observations"}:
                 raise ValueError("malformed unsupported expression outcome")
             opened[ident] = byte_base64(row["unsupported"])
+        elif "stopped" in row:
+            if set(row) != {"id", "stopped"}:
+                raise ValueError("malformed stopped expression outcome")
+            broken[ident] = ["stopped"]
         else:
             if set(row) not in [{"id", "result"}, {"id", "result", "observations"}]:
                 raise ValueError("malformed candidate expression outcome")
             result = result_base64(row["result"])
             if result["id"] != ident:
                 raise ValueError("candidate result identity differs")
-            checked_results({"schema_version": 1, "results": [result]})
-            actual[ident] = result
-    if set(actual) | set(opened) != set(expected):
+            try:
+                checked_results({"schema_version": 1, "results": [result]})
+            except ValueError as error:
+                broken[ident] = [f"malformed result: {error}"]
+            else:
+                actual[ident] = result
+    if set(actual) | set(opened) | set(broken) != set(expected):
         raise ValueError("incomplete candidate expression roster")
     completed = [entry for entry in entries if entry["request"]["id"] in actual]
     if completed:
@@ -246,15 +256,16 @@ def qualify_outputs(entries, outputs, *, reference_checked=False):
     else:
         comparison = {"semantic_failures": {}, "bitwise_differences": [], "unexpected_results": [],
                       "semantic_pass": True, "bitwise_pass": True}
-    failures = comparison["semantic_failures"]
+    passed = len(actual) - len(comparison["semantic_failures"])
+    failures = comparison["semantic_failures"] | broken
     dispositions = [{"id": ident, "status": "open" if ident in opened else "fail" if ident in failures else "pass"}
                     for ident in expected]
-    return {"required": len(expected), "completed": len(actual), "passed": len(actual) - len(failures),
+    return {"required": len(expected), "completed": len(actual), "passed": passed,
             "failed": len(failures), "open": opened, "dispositions": dispositions,
             "semantic_failures": failures, "bitwise_differences": comparison["bitwise_differences"],
             "completed_semantic_pass": comparison["semantic_pass"],
-            "semantic_pass": comparison["semantic_pass"] and not opened,
-            "bitwise_pass": comparison["bitwise_pass"] and not opened}, actual
+            "semantic_pass": comparison["semantic_pass"] and not opened and not broken,
+            "bitwise_pass": comparison["bitwise_pass"] and not opened and not broken}, actual
 
 
 def numeric_contracts(entries, oracle, task):

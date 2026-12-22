@@ -8,8 +8,8 @@ apart from class R (cases whose verdict changes with Prometheus's answer from ru
 The "classes" object of that file describes every class of difference it records. The test driver
 (`test_conformance.py`) calls `capture` and `replay` in its own process.
 
-A failing id is a case whose answer differs, a case the helper answers "unsupported", and, for a row with
-`strict_bits`, a case with a paired binary64 difference.
+A failing id is a case whose answer differs, a case the helper answers "unsupported", a case on which the helper
+program stops, and, for a row with `strict_bits`, a case with a paired binary64 difference.
 
 Each replay also compares the engine's sample statistics with Prometheus's for the cases whose answer is a success
 that passes (statistics_verdict): the total queryable samples must be equal, apart from the ids recorded in the
@@ -43,6 +43,8 @@ STATISTICS = case_capture.STATISTICS
 JUDGED = "total_queryable_samples"
 # How often, at most, a differing id is asked again before it counts as a real change (see recheck).
 RECHECKS = 24
+# How many cases of a list may stop the helper program at one page size; more mean that the helper itself is broken.
+STOPS = 100
 
 
 @dataclass(frozen=True)
@@ -478,18 +480,41 @@ def helper_packets(rows, page_size, encoded=None):
     return groups, packets
 
 
-def run_helper(binary, rows, page_size, task, encoded=None):
-    groups, packets = helper_packets(rows, page_size, encoded)
-    with (task / "requests.jsonl").open("x") as stream:
+def _one_helper(binary, packets, task, suffix):
+    """Send `packets` to one helper program; return its answers, its exit status and its error output."""
+    requests, candidate, errors = (task / name for name in (
+        f"requests{suffix}.jsonl", f"candidate{suffix}.jsonl", f"candidate{suffix}.stderr"))
+    with requests.open("x") as stream:
         for packet in packets:
             stream.write(json.dumps(packet) + "\n")
-    with ((task / "requests.jsonl").open("rb") as stdin, (task / "candidate.jsonl").open("wb") as stdout,
-          (task / "candidate.stderr").open("wb") as stderr):
+    with requests.open("rb") as stdin, candidate.open("wb") as stdout, errors.open("wb") as stderr:
         done = subprocess.run([str(binary)], stdin=stdin, stdout=stdout, stderr=stderr, timeout=1800, check=False)
-    if done.returncode:
-        raise RuntimeError(f"the query helper exited {done.returncode}; evidence: {task}")
-    with (task / "candidate.jsonl").open("rb") as stream:
-        responses = [json.loads(line) for line in stream]
+    with candidate.open("rb") as stream:
+        return [json.loads(line) for line in stream], done.returncode, errors.read_text(errors="replace").strip()
+
+
+def run_helper(binary, rows, page_size, task, encoded=None):
+    """The helper's answers in the order of `rows`.
+
+    The helper program ends when the engine panics or returns an error that is no answer of PromQL. The case it was
+    asked then gets the answer {"id", "stopped": what the helper said}, which fails, and a new helper goes on.
+    """
+    groups, packets = helper_packets(rows, page_size, encoded)
+    responses, stops = [], 0
+    while len(responses) < len(packets):
+        rest, again = packets[len(responses):], []
+        if stops and rest[0].get("op") != "dataset":
+            # The new helper needs the dataset of the case it goes on with.
+            again = [next(packet for packet in reversed(packets[:len(responses)]) if packet.get("op") == "dataset")]
+        answers, status, said = _one_helper(binary, again + rest, task, f"-{stops}" if stops else "")
+        responses += answers[len(again):]
+        failed = (again + rest)[len(answers)] if status and len(answers) < len(again + rest) else None
+        if failed is not None and "id" in failed and stops < STOPS:
+            stops += 1
+            responses.append({"id": failed["id"], "stopped": said})
+        elif status or len(responses) != len(packets):
+            raise RuntimeError(f"the query helper exited {status} after {len(responses)} of {len(packets)} answers: "
+                               f"{said[-400:]}; evidence: {task}")
     by_id = {outcome["id"]: outcome for outcome in checked_candidate_ids(responses, groups, "case list")}
     return [by_id[case["request"]["id"]] for case in rows]
 
@@ -835,7 +860,7 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
                                                      indent=1) + "\n")
         if not (changed or varying or keep):
             # The helper's input and output of a clean replay are large and tell nothing more than report.json.
-            for name in ("requests.jsonl", "candidate.jsonl"):
-                (page / name).unlink(missing_ok=True)
+            for path in (*page.glob("requests*.jsonl"), *page.glob("candidate*.jsonl")):
+                path.unlink()
         summaries.append(summary)
     return summaries

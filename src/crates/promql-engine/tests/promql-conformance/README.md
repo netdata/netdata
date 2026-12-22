@@ -276,6 +276,10 @@ A case list is a set of query cases with their data. Its module makes the cases:
 - `construction_errors`: with `False`, a case that Prometheus cannot parse or prepare stops the capture with an
   error, so that a list of valid queries does not gain an invalid one without notice.
 
+The query helper ends when the engine panics or stops with an internal error. Then the case that it was asked fails
+("stopped"), and a new helper program answers the other cases. When a list stops the helper more than 100 times at
+one page size, the test fails with an error.
+
 Some cases inject storage faults, to test how the engine handles a failing storage callback. The oracle injects
 the same faults into Prometheus.
 
@@ -571,7 +575,7 @@ Example: a case list fails at page size 17.
 2. Run that command. The message now also names the evidence directory, for example
    `.../run-ttvgbquz/list-frame-replay-w49diadx/case-list-replay-_fa11ccb/page17`. It holds the requests sent to
    the query helper (`requests.jsonl`), its answers (`candidate.jsonl`), its error output (`candidate.stderr`) and
-   `report.json`.
+   `report.json`. Each new helper program after a stop has its own three files, with a number in the name.
 3. In `report.json`, read these fields:
    - `new_failures`: the failing ids that `known_differences.json` does not list; `now_passing`: the listed ids that
      pass now;

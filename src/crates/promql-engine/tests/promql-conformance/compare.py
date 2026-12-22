@@ -372,7 +372,10 @@ def engine_statistics(outcome):
     A query ran when its answer is a success, "unsupported" or an execution error, or when the answer has
     observations (a construction error found while the query ran). Its answer must hold the statistics. A parse
     error and a range query of a type that cannot run stop before the query runs: their answers have no observations.
+    A query that stopped the helper program has none either.
     """
+    if "stopped" in outcome:
+        return None
     result = outcome.get("result") or {}
     ran = ("observations" in outcome or "unsupported" in outcome or result.get("kind") != "error"
            or (result.get("error") or {}).get("phase") == "execution")

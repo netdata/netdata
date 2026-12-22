@@ -5,6 +5,7 @@ import dataclasses
 import json
 import shutil
 import struct
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -81,6 +82,55 @@ class HelperPacketTests(unittest.TestCase):
                          [("dataset-0", ["a", "c"]), ("dataset-1", ["b", "d"])])
         self.assertEqual([packet.get("id", packet.get("op")) for packet in packets],
                          ["dataset", "a", "c", "dataset", "b", "d"])
+
+
+# A helper program that answers every packet, but dies on the request "bad" and on a dataset with the id it is given.
+DYING_HELPER = """#!{python}
+import json, sys
+for line in sys.stdin:
+    packet = json.loads(line)
+    key = "dataset_id" if packet.get("op") == "dataset" else "id"
+    if packet[key] in ("bad", {dies_on!r}):
+        sys.exit("thread panicked at x.rs:1:2:\\nbound")
+    print(json.dumps({{key: packet[key]}}), flush=True)
+"""
+
+
+class RunHelperTests(unittest.TestCase):
+    def run_helper(self, idents, dies_on=None):
+        task = directory(tempfile.mkdtemp(prefix="dying-helper-", dir=scratch_root()))
+        self.addCleanup(shutil.rmtree, task, True)
+        program = task / "helper"
+        program.write_text(DYING_HELPER.format(python=sys.executable, dies_on=dies_on))
+        program.chmod(0o755)
+        rows = [{"request": request(ident), "dataset": {"schema_version": 1, "series": [number]}, "faults": {}}
+                for number, group in enumerate(idents) for ident in group]
+        with patch("case_lists.dataset_hex", side_effect=lambda dataset: dataset):
+            return case_lists.run_helper(program, rows, 17, task)
+
+    def test_a_case_that_stops_the_helper_fails_alone(self):
+        stopped = {"id": "bad", "stopped": "thread panicked at x.rs:1:2:\nbound"}
+        for idents in ([["a", "bad", "b"], ["c"]], [["bad", "a"]], [["a"], ["b", "bad"]], [["a", "bad"], ["b"]]):
+            with self.subTest(idents=idents):
+                self.assertEqual(self.run_helper(idents),
+                                 [stopped if ident == "bad" else {"id": ident} for group in idents for ident in group])
+
+    def test_a_helper_that_dies_on_a_dataset_or_too_often_is_an_error(self):
+        with self.assertRaisesRegex(RuntimeError, "exited 1 after 2 of 4 answers.*panicked"):
+            self.run_helper([["a"], ["b"]], dies_on="dataset-1")
+        with patch.object(case_lists, "STOPS", 0), self.assertRaisesRegex(RuntimeError, "exited 1 after 1 of 2"):
+            self.run_helper([["bad"]])
+
+    def test_a_stopped_or_malformed_answer_fails_its_case(self):
+        row = case_lists.Row("test", "test_module", (), exact_numeric=True, cases=None)
+        stored = {ident: answer(ident, 1) for ident in ("a", "b", "c")}
+        judge = case_lists.Judge(row, [{"request": request(ident), "dataset": DATASET, "faults": {}}
+                                       for ident in stored], stored, oracle=None, task=None)
+        malformed = helper("b", 1)
+        malformed["result"]["rows"][0]["points"] = []
+        failing, report = judge.failing(stored, {"a": {"id": "a", "stopped": "x"}, "b": malformed, "c": helper("c", 1)})
+        self.assertEqual(failing, {"a", "b"})
+        self.assertEqual((report["passed"], report["failed"], report["semantic_pass"]), (1, 2, False))
 
 
 class KnownDifferenceTests(unittest.TestCase):
