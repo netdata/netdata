@@ -43,24 +43,13 @@ impl Selector {
 }
 
 impl CompiledMatcher for Selector {
-    fn matches_in(&self, value: &[u8], accounting: Option<&QueryAccounting>) -> bool {
-        self.program
-            .matches(value, Work::new(accounting, None))
-            .expect("inert selector match")
-    }
-    fn matches_checked(
+    fn matches(
         &self,
         value: &[u8],
         accounting: Option<&QueryAccounting>,
-        control: &Control,
+        control: Option<&Control>,
     ) -> Result<bool, Interrupted> {
-        self.program.matches(
-            value,
-            Work {
-                account: accounting,
-                control: Some(control),
-            },
-        )
+        self.program.matches(value, Work::new(accounting, control))
     }
 }
 
@@ -87,8 +76,8 @@ mod tests {
         assert_eq!(account.snapshot(), before);
         drop(account);
         drop(matcher);
-        assert!(shared.matches_in(b"value17", None));
-        assert!(!shared.matches_in(b"other", None));
+        assert_eq!(shared.matches(b"value17", None, None), Ok(true));
+        assert_eq!(shared.matches(b"other", None, None), Ok(false));
     }
 
     #[test]
@@ -148,7 +137,7 @@ mod tests {
                     &malformed
                 };
                 assert_eq!(
-                    matcher.matches_checked(subject, Some(account), &control),
+                    matcher.matches(subject, Some(account), Some(&control)),
                     Ok(expected),
                     "{pattern:?} {subject:?}"
                 );
@@ -160,13 +149,13 @@ mod tests {
                 ..Control::default()
             };
             assert_eq!(
-                matcher.matches_checked(b"", Some(&ascii), &expired),
+                matcher.matches(b"", Some(&ascii), Some(&expired)),
                 Err(Interrupted::Deadline)
             );
             let cancelled = Control::default();
             cancelled.cancellation.cancel();
             assert_eq!(
-                matcher.matches_checked(b"", Some(&ascii), &cancelled),
+                matcher.matches(b"", Some(&ascii), Some(&cancelled)),
                 Err(Interrupted::Cancelled)
             );
             assert_eq!(compiled.snapshot(), retained);
@@ -206,8 +195,8 @@ mod tests {
                     barrier.wait();
                     let matched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         (0..32).all(|_| {
-                            matcher.matches_in(b"a\xffbc", Some(&account))
-                                && !matcher.matches_in(b"a\xff9c", Some(&account))
+                            matcher.matches(b"a\xffbc", Some(&account), None) == Ok(true)
+                                && matcher.matches(b"a\xff9c", Some(&account), None) == Ok(false)
                         })
                     }));
                     barrier.wait();

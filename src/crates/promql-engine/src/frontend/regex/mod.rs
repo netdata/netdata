@@ -758,6 +758,7 @@ mod tests {
         let mut groups = b"(?:".repeat(1500);
         groups.push(b'a');
         groups.extend(std::iter::repeat_n(b')', 1500));
-        assert!(Selector::compile(&groups).unwrap().matches_in(b"a", None));
+        let selector = Selector::compile(&groups).unwrap();
+        assert_eq!(selector.matches(b"a", None, None), Ok(true));
     }
 }

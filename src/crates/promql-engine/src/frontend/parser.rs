@@ -102,25 +102,11 @@ where
         account: accounting,
         control,
     };
-    let mut output = parse_syntax_in(input, options, compile, work)?;
+    let mut output = parse_mode_in(input, options, compile, work, false)?;
     if let Some(root) = output.root {
         super::validate::validate_in(input, &mut output.arena, root, &mut output.errors, work)?;
     }
     Ok(output)
-}
-
-/// Regex compilation happens at grammar reductions, before ordered type validation.
-fn parse_syntax_in<C, E>(
-    input: &[u8],
-    options: ParserOptions,
-    compile: C,
-    work: Work<'_>,
-) -> Result<ParseOutput, Interrupted>
-where
-    C: FnMut(&[u8]) -> Result<Result<Arc<dyn CompiledMatcher>, E>, Interrupted>,
-    E: Into<Vec<u8>>,
-{
-    parse_mode_in(input, options, compile, work, false)
 }
 
 /// Discovery accepts selector syntax before the API's separate empty-matcher guard.
@@ -139,6 +125,7 @@ where
     parse_mode_in(input, options, compile, work, true)
 }
 
+/// Regex compilation happens at grammar reductions, before ordered type validation.
 fn parse_mode_in<C, E>(
     input: &[u8],
     options: ParserOptions,

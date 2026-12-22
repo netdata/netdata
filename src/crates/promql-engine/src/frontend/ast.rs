@@ -58,18 +58,12 @@ pub struct Matcher {
 }
 
 pub trait CompiledMatcher: std::fmt::Debug + Send + Sync {
-    fn matches_in(&self, value: &[u8], accounting: Option<&QueryAccounting>) -> bool;
-    fn matches_checked(
+    fn matches(
         &self,
         value: &[u8],
         accounting: Option<&QueryAccounting>,
-        control: &crate::storage::Control,
-    ) -> Result<bool, crate::storage::Interrupted> {
-        control.check()?;
-        let result = self.matches_in(value, accounting);
-        control.check()?;
-        Ok(result)
-    }
+        control: Option<&crate::storage::Control>,
+    ) -> Result<bool, crate::storage::Interrupted>;
 }
 
 impl Matcher {
@@ -89,10 +83,7 @@ impl Matcher {
             MatchType::NotEqual => Ok(!work.equal(&self.value, value)?),
             MatchType::Regex | MatchType::NotRegex => {
                 let compiled = self.compiled.as_ref().expect("validated regexp matcher");
-                let result = match control {
-                    Some(control) => compiled.matches_checked(value, accounting, control)?,
-                    None => compiled.matches_in(value, accounting),
-                };
+                let result = compiled.matches(value, accounting, control)?;
                 Ok(if self.kind == MatchType::NotRegex {
                     !result
                 } else {
@@ -367,21 +358,28 @@ pub struct ParsedExpression {
 }
 
 #[cfg(test)]
-mod checked_matcher_tests {
+mod matcher_tests {
     use super::*;
     use crate::storage::{Cancellation, Control, Interrupted};
     #[derive(Debug)]
-    struct Legacy(Cancellation);
-    impl CompiledMatcher for Legacy {
-        fn matches_in(&self, _value: &[u8], _account: Option<&QueryAccounting>) -> bool {
+    struct CancelsItself(Cancellation);
+    impl CompiledMatcher for CancelsItself {
+        fn matches(
+            &self,
+            _: &[u8],
+            _: Option<&QueryAccounting>,
+            control: Option<&Control>,
+        ) -> Result<bool, Interrupted> {
             self.0.cancel();
-            false
+            control.expect("the caller's control").check()?;
+            Ok(false)
         }
     }
     #[test]
     fn not_regex_interruption_is_not_negated_into_a_match() {
         let control = Control::default();
-        let compiled: Arc<dyn CompiledMatcher> = Arc::new(Legacy(control.cancellation.clone()));
+        let compiled: Arc<dyn CompiledMatcher> =
+            Arc::new(CancelsItself(control.cancellation.clone()));
         let matcher = Matcher {
             kind: MatchType::NotRegex,
             name: b"x".to_vec(),
