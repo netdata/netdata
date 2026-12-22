@@ -25,6 +25,8 @@ ONE_AFTER_THE_OTHER = floats('m{a="x"} 1@9', 'n{a="x"} 2@10')
 ONE_TYPE_AFTER_THE_OTHER = [*floats('m{__type__="gauge",a="x"} 1@9', 'm{__type__="counter",a="x"} 2@10'),
                             Series("h", {"__type__": "gauge", "a": "x"}, [histogram(9000, {0: 1})]),
                             Series("h", {"__type__": "counter", "a": "x"}, [histogram(10000, {0: 2})])]
+FLOAT_AND_HISTOGRAM_TYPES = [*floats('h{__type__="gauge",a="x"} 1@8 1@9'),
+                             Series("h", {"__type__": "counter", "a": "x"}, [histogram(9000, {0: 1})])]
 TWO_NAMES = floats('m{a="x"} 1@9 1@10', 'n{a="x"} 2@9 2@10')
 SAME_AFTER_NAME = floats('m{a="x"} 1@10', 'm{a="y"} 1@10', 'n{a="x"} 1@10')
 FIRST_SERIES_LATE = floats('m{a="x"} 1@10', 'm{a="y"} 1@8')
@@ -130,6 +132,7 @@ STANDARD = [
      ONE_TYPE_AFTER_THE_OTHER, RANGE | {"lookback_ms": 500}),
     ("filter-above-a-label-function-that-joins-windows", 'label_replace(last_over_time(m[1s]), "a", "z", "", "") > 0',
      FIRST_SERIES_LATE, RANGE),
+    ("float-and-histogram-row-joined-by-two-negations", "sum(-(-h))", FLOAT_AND_HISTOGRAM_TYPES, RANGE),
 ]
 # The same for the profile upstream-tests.
 UPSTREAM = [

@@ -5052,7 +5052,22 @@ impl<'q> Graph<'q> {
         // Several steps make this an error of the map itself, so it needs its input's classes.
         let checks_copies =
             nodes[input].copies && !nodes[index].copies && label_operation.is_none();
+        // Without delayed removal each negation joins the rows of its input again (engine.go 2536).
+        // One that removes no further label finds the same equal rows, and its consumer needs them.
+        let joins_again = !defer_cleanup
+            && matches!(
+                nodes[index].operation,
+                Operation::Map(MapOperator::Value(Map::Negate))
+            )
+            && matches!(
+                nodes[input].operation,
+                Operation::Map(MapOperator::Value(Map::Negate | Map::Labels(_)))
+            )
+            && matches!(&inputs[input], RuntimeState::Map(child)
+                if child.labels.as_ref().and_then(MapLabels::collision_classes)
+                    .is_some_and(|classes| classes.has_collisions() || classes.growth.is_some()));
         if !checks_copies
+            && !joins_again
             && (matches!(nodes[index].operation, Operation::Map(MapOperator::Sort(_)))
                 || (label_operation.is_none()
                     && !drops_written_name
