@@ -202,7 +202,9 @@ void dictionary_print_still_allocated_stacktraces(void);
 //       failure. Callers that can race a dictionary_destroy() must check it. They do not tell refusal
 //       from invalid input (bad or over-long name, over-long value): both return NULL. On a view, if the
 //       name is already bound to a different master item, the existing binding is kept (an error is
-//       logged) and that item is returned, so check the returned item when the binding matters.
+//       logged) and that item is returned, so a non-NULL result does not prove the requested binding. The
+//       API cannot confirm it either: the view item is a separate object, and distinct master items can
+//       have equal or NULL values.
 //   dictionary_set() / dictionary_set_advanced() / dictionary_view_set() / dictionary_view_set_advanced() -
 //       return the item's value, so NULL is AMBIGUOUS: failure, or success with a NULL value (e.g. a
 //       copied value set with value_len == 0). Use the *_and_acquire_item*() form to tell them apart.

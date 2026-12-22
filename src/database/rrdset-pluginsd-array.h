@@ -15,9 +15,10 @@
 // happen under st->pluginsd.spinlock; RRDDIM_ACQUIRED references are released after unlocking.
 //
 // - Lifecycle, not locking, keeps the collector and cleanup apart: cleanup MUST run only after the chart's
-//   collector has stopped (on receiver teardown, rrdhost_pluginsd_receive_chart_slots_free() clears
-//   collector_tid once the receiver has been stopped). A collector registers by storing collector_tid without
-//   the spinlock, so the collector_tid checks below are a safety net, not a guarantee.
+//   collector has stopped. A collector registers by storing collector_tid without the spinlock, so the
+//   collector_tid checks below are a safety net, not a guarantee. Host teardown does not enforce the rule:
+//   stream_receiver_signal_to_stop_and_wait() gives up after about 2 seconds, and
+//   rrdhost_pluginsd_receive_chart_slots_free() then clears collector_tid and cleans up regardless.
 // - The active collector (st->pluginsd.collector_tid == its tid) reads the array and writes its entries
 //   without the spinlock or a reference. Unslot and cleanup called from other threads check collector_tid
 //   under the spinlock and skip while a different thread is registered as the collector.
