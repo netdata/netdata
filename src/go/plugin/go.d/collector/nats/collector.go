@@ -8,10 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sync"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -19,110 +18,86 @@ import (
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("nats", collectorapi.Creator{
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		JobConfigSchema: configSchema,
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			HTTPConfig: web.HTTPConfig{
-				RequestConfig: web.RequestConfig{
-					URL: "http://127.0.0.1:8222",
-				},
-				ClientConfig: web.ClientConfig{
-					Timeout: confopt.Duration(time.Second),
-				},
-			},
-			HealthzCheck: "default",
-		},
-		charts:           &collectorapi.Charts{},
-		cache:            newCache(),
-		onceAddSrvCharts: &sync.Once{},
+		Config:    defaultConfig(),
+		store:     store,
+		metrics:   newMetrics(store),
+		inventory: newInventory(),
 	}
-}
-
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	HealthzCheck       string `yaml:"healthz_check,omitempty"       json:"healthz_check"`
-	web.HTTPConfig     `       yaml:",inline"                       json:""`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
-
 	httpClient *http.Client
-
-	cache *cache
-
-	srvMeta struct {
-		id          string
-		name        string
-		clusterName string
-	}
-	onceAddSrvCharts *sync.Once
+	store      metrix.CollectorStore
+	metrics    metrics
+	inventory  inventory
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
 	if c.URL == "" {
 		return errors.New("URL required but not set")
 	}
-
-	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
+	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("init HTTP client: %v", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
-	c.httpClient = httpClient
-
-	c.Debugf("using URL %s", c.RedactedURL())
-	c.Debugf("using timeout: %s", c.Timeout)
-
+	c.httpClient = client
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect(ctx)
+	res, err := c.poll(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-
-	}
+	// A partial first collection must retain the entities discovered by the probe.
+	c.updateEntities(res, probe)
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
+func (c *Collector) Collect(ctx context.Context) error {
+	res, err := c.poll(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if res == nil {
+		return err
+	}
 
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
+	mode := complete
 	if err != nil {
-		c.Error(err)
+		mode = partial
+		c.Limit("nats:partial", 1, time.Hour).Warningf("incomplete NATS poll: %v", err)
 	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
+	c.writeServer(res)
+	c.updateEntities(res, mode)
+	return nil
 }
 
-func (c *Collector) Cleanup(ctx context.Context) {
+func (c *Collector) Cleanup(context.Context) {
 	if c.httpClient != nil {
 		c.httpClient.CloseIdleConnections()
 	}
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }

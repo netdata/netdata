@@ -2,11 +2,7 @@
 
 package nats
 
-import (
-	"time"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
-)
+import "github.com/netdata/netdata/go/plugins/pkg/web"
 
 // https://docs.nats.io/learn/monitoring/monitoring-endpoints
 
@@ -33,7 +29,7 @@ var (
 	urlQueryAccstatz             = web.URLQuery("unused", "1")
 )
 
-// //https://github.com/nats-io/nats-server/blob/v2.10.24/server/server.go#L2851
+// https://github.com/nats-io/nats-server/blob/v2.10.24/server/server.go#L2851
 var httpEndpoints = []string{
 	"/",
 	"/varz",
@@ -57,30 +53,24 @@ type healthzResponse struct {
 }
 
 // https://github.com/nats-io/nats-server/blob/v2.10.24/server/monitor.go#L1164
+type serverMeta struct {
+	ID      string `json:"server_id"`
+	Name    string `json:"server_name"`
+	Cluster struct {
+		Name string `json:"name"`
+	} `json:"cluster"`
+}
+
 type varzResponse struct {
-	ID               string            `json:"server_id"`
-	Name             string            `json:"server_name"`
-	Version          string            `json:"version"`
-	Proto            int               `json:"proto"`
-	Host             string            `json:"host"`
-	Port             int               `json:"port"`
-	IP               string            `json:"ip,omitempty"`
-	MaxConn          int               `json:"max_connections"`
-	MaxSubs          int               `json:"max_subscriptions,omitempty"`
 	Uptime           string            `json:"uptime"`
 	Mem              int64             `json:"mem"`
 	CPU              float64           `json:"cpu"`
 	Connections      int               `json:"connections"`
 	TotalConnections uint64            `json:"total_connections"`
-	Routes           int               `json:"routes"`
-	Remotes          int               `json:"remotes"`
-	Leafs            int               `json:"leafnodes"`
 	InMsgs           int64             `json:"in_msgs"`
 	OutMsgs          int64             `json:"out_msgs"`
 	InBytes          int64             `json:"in_bytes"`
 	OutBytes         int64             `json:"out_bytes"`
-	SlowConsumers    int64             `json:"slow_consumers"`
-	Subscriptions    uint32            `json:"subscriptions"`
 	HTTPReqStats     map[string]uint64 `json:"http_req_stats"`
 }
 
@@ -131,8 +121,7 @@ type (
 		InboundGateways  map[string][]*remoteGatewayInfo `json:"inbound_gateways"`
 	}
 	remoteGatewayInfo struct {
-		IsConfigured bool           `json:"configured"`
-		Connection   connectionInfo `json:"connection"`
+		Connection connectionInfo `json:"connection"`
 	}
 	connectionInfo struct {
 		Cid      uint64 `json:"cid"`
@@ -165,40 +154,17 @@ type (
 )
 
 // https://github.com/nats-io/nats-server/blob/v2.10.24/server/monitor.go#L2801
-type (
-	jszResponse struct {
-		Disabled       bool   `json:"disabled"`
-		Streams        int    `json:"streams"`
-		Consumers      int    `json:"consumers"`
-		Messages       uint64 `json:"messages"`
-		Bytes          uint64 `json:"bytes"`
-		Memory         uint64 `json:"memory"`
-		Store          uint64 `json:"storage"`
-		ReservedMemory uint64 `json:"reserved_memory"`
-		ReservedStore  uint64 `json:"reserved_storage"`
-		Accounts       int    `json:"accounts"`
-		HAAssets       int    `json:"ha_assets"`
-		Api            struct {
-			Total    uint64 `json:"total"`
-			Errors   uint64 `json:"errors"`
-			Inflight uint64 `json:"inflight"`
-		} `json:"api"`
-		Meta *jszMetaClusterInfo `json:"meta_cluster"`
-	}
-	jszMetaClusterInfo struct {
-		Name     string         `json:"name"`
-		Leader   string         `json:"leader"`
-		Peer     string         `json:"peer"`
-		Replicas []*jszPeerInfo `json:"replicas"`
-		Size     int            `json:"cluster_size"`
-		Pending  int            `json:"pending"`
-	}
-	jszPeerInfo struct {
-		Name    string        `json:"name"`
-		Current bool          `json:"current"`
-		Offline bool          `json:"offline"`
-		Active  time.Duration `json:"active"`
-		Lag     uint64        `json:"lag"`
-		Peer    string        `json:"peer"`
-	}
-)
+type jszResponse struct {
+	Disabled  bool   `json:"disabled"`
+	Streams   int    `json:"streams"`
+	Consumers int    `json:"consumers"`
+	Messages  uint64 `json:"messages"`
+	Bytes     uint64 `json:"bytes"`
+	Memory    uint64 `json:"memory"`
+	Store     uint64 `json:"storage"`
+	Api       struct {
+		Total    uint64 `json:"total"`
+		Errors   uint64 `json:"errors"`
+		Inflight uint64 `json:"inflight"`
+	} `json:"api"`
+}

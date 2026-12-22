@@ -34,7 +34,9 @@ modules:
             - localhost that are listening on port 8222
             - within Docker containers
         limits:
-          description: ""
+          description: |
+            Names that differ only by a dot and an underscore, such as `app.one` and `app_one`, can share a chart.
+            Netdata adds their readings together. Use distinct names to monitor them separately.
         performance_impact:
           description: ""
       additional_permissions:
@@ -289,6 +291,13 @@ modules:
               chart_type: line
               dimensions:
                 - name: uptime
+            - name: nats.jetstream_status
+              description: JetStream Status
+              unit: status
+              chart_type: line
+              dimensions:
+                - name: enabled
+                - name: disabled
             - name: nats.jetstream_streams
               description: JetStream Streams
               unit: streams
@@ -303,7 +312,7 @@ modules:
                 - name: used
             - name: nats.jetstream_streams_storage_messages
               description: JetStream Messages
-              unit: messaged
+              unit: messages
               chart_type: line
               dimensions:
                 - name: stored
@@ -429,7 +438,7 @@ modules:
             - name: route_id
               description: "A unique identifier for a route within the NATS cluster."
             - name: remote_id
-              description: "he unique identifier of the remote server connected via the route."
+              description: "The unique identifier of the remote server connected via the route."
           metrics:
             - name: nats.route_traffic
               description: Route Traffic

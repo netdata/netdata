@@ -1,0 +1,572 @@
+version: v1
+context_namespace: nats
+
+# Keep the server chart IDs and priorities. Cumulative fields use incremental
+# charts so a failed endpoint can supply gaps in the same measure set.
+groups:
+  - metrics:
+      - server_in_bytes
+      - server_out_bytes
+      - server_in_msgs
+      - server_out_msgs
+      - server_connections
+      - server_total_connections
+      - health_status
+      - server_cpu
+      - server_mem
+      - server_uptime
+    charts:
+      - id: server_traffic
+        context: server_traffic
+        family: traffic
+        title: Server Traffic
+        units: bytes/s
+        type: area
+        algorithm: incremental
+        dimensions:
+          - selector: server_in_bytes
+            name: received
+          - selector: server_out_bytes
+            name: sent
+            options:
+              multiplier: -1
+      - id: server_messages
+        context: server_messages
+        family: traffic
+        title: Server Messages
+        units: messages/s
+        priority: 70001
+        algorithm: incremental
+        dimensions:
+          - selector: server_in_msgs
+            name: received
+          - selector: server_out_msgs
+            name: sent
+            options:
+              multiplier: -1
+      - id: server_connections
+        context: server_connections
+        family: connections
+        title: Server Active Connections
+        units: connections
+        priority: 70002
+        dimensions:
+          - selector: server_connections
+            name: active
+      - id: server_connections_rate
+        context: server_connections_rate
+        family: connections
+        title: Server Connections
+        units: connections/s
+        priority: 70003
+        algorithm: incremental
+        dimensions:
+          - selector: server_total_connections
+            name: connections
+      - id: server_health_probe_status
+        context: server_health_probe_status
+        family: health
+        title: Server Health Probe Status
+        units: status
+        priority: 70005
+        dimensions:
+          - selector: health_status{health_status="ok"}
+            name: ok
+          - selector: health_status{health_status="error"}
+            name: error
+      - id: server_cpu_usage
+        context: server_cpu_usage
+        family: rusage
+        title: Server CPU Usage
+        units: percent
+        type: area
+        priority: 70006
+        dimensions:
+          - selector: server_cpu
+            name: used
+      - id: server_mem_usage
+        context: server_mem_usage
+        family: rusage
+        title: Server Memory Usage
+        units: bytes
+        type: area
+        priority: 70007
+        dimensions:
+          - selector: server_mem
+            name: used
+      - id: server_uptime
+        context: server_uptime
+        family: uptime
+        title: Server Uptime
+        units: seconds
+        priority: 70008
+        dimensions:
+          - selector: server_uptime
+            name: uptime
+
+  - metrics:
+      - http_requests
+    chart_defaults:
+      instances:
+        by_labels: [http_endpoint]
+    charts:
+      - context: http_endpoint_requests
+        family: http requests
+        title: HTTP Endpoint Requests
+        units: requests/s
+        priority: 70004
+        algorithm: incremental
+        dimensions:
+          - selector: http_requests
+            name: requests
+
+  - metrics:
+      - jetstream_enabled
+      - jetstream_disabled
+      - jetstream_streams
+      - jetstream_consumers
+      - jetstream_bytes
+      - jetstream_messages
+      - jetstream_api_total
+      - jetstream_api_errors
+      - jetstream_api_inflight
+      - jetstream_memory
+      - jetstream_storage
+    charts:
+      - id: jetstream_status
+        context: jetstream_status
+        family: jstream streams
+        title: JetStream Status
+        units: status
+        priority: 70009
+        dimensions:
+          - selector: jetstream_enabled
+            name: enabled
+          - selector: jetstream_disabled
+            name: disabled
+      - id: jetstream_streams
+        context: jetstream_streams
+        family: jstream streams
+        title: JetStream Streams
+        units: streams
+        priority: 70010
+        dimensions:
+          - selector: jetstream_streams
+            name: active
+      - id: jetstream_consumers
+        context: jetstream_consumers
+        family: jstream consumers
+        title: JetStream Consumers
+        units: consumers
+        priority: 70011
+        dimensions:
+          - selector: jetstream_consumers
+            name: active
+      - id: jetstream_streams_storage_bytes
+        context: jetstream_streams_storage_bytes
+        family: jstream streams
+        title: JetStream Bytes
+        units: bytes
+        type: area
+        priority: 70012
+        dimensions:
+          - selector: jetstream_bytes
+            name: used
+      - id: jetstream_streams_storage_messages
+        context: jetstream_streams_storage_messages
+        family: jstream streams
+        title: JetStream Messages
+        units: messages
+        priority: 70013
+        dimensions:
+          - selector: jetstream_messages
+            name: stored
+      - id: jetstream_api_requests
+        context: jetstream_api_requests
+        family: jstream api
+        title: JetStream API Requests
+        units: requests/s
+        priority: 70014
+        algorithm: incremental
+        dimensions:
+          - selector: jetstream_api_total
+            name: requests
+      - id: jetstream_api_errors
+        context: jetstream_api_errors
+        family: jstream api
+        title: JetStream API Errors
+        units: errors/s
+        priority: 70015
+        algorithm: incremental
+        dimensions:
+          - selector: jetstream_api_errors
+            name: errors
+      - id: jetstream_api_inflight
+        context: jetstream_api_inflight
+        family: jstream api
+        title: JetStream API Inflight
+        units: requests
+        priority: 70016
+        dimensions:
+          - selector: jetstream_api_inflight
+            name: inflight
+      - id: jetstream_memory_used
+        context: jetstream_memory_used
+        family: jstream rusage
+        title: JetStream Used Memory
+        units: bytes
+        type: area
+        priority: 70017
+        dimensions:
+          - selector: jetstream_memory
+            name: used
+      - id: jetstream_storage_used
+        context: jetstream_storage_used
+        family: jstream rusage
+        title: JetStream Used Storage
+        units: bytes
+        priority: 70018
+        dimensions:
+          - selector: jetstream_storage
+            name: used
+
+  - metrics:
+      - account_received_bytes
+      - account_sent_bytes
+      - account_received_msgs
+      - account_sent_msgs
+      - account_connections
+      - account_total_connections
+      - account_subscriptions
+      - account_slow_consumers
+      - account_leaf_nodes
+    chart_defaults:
+      instances:
+        by_labels: [account]
+    charts:
+      - context: account_traffic
+        family: acc traffic
+        title: Account Traffic
+        units: bytes/s
+        type: area
+        priority: 70019
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: account_received_bytes
+            name: received
+          - selector: account_sent_bytes
+            name: sent
+            options:
+              multiplier: -1
+      - context: account_messages
+        family: acc traffic
+        title: Account Messages
+        units: messages/s
+        priority: 70020
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: account_received_msgs
+            name: received
+          - selector: account_sent_msgs
+            name: sent
+            options:
+              multiplier: -1
+      - context: account_connections
+        family: acc connections
+        title: Account Active Connections
+        units: connections
+        priority: 70021
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: account_connections
+            name: active
+      # Avoid colliding with the active connections chart of an account named rate_<name>.
+      - id: nats_account_new_connections
+        context: account_connections_rate
+        family: acc connections
+        title: Account Connections
+        units: connections/s
+        priority: 70022
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: account_total_connections
+            name: connections
+      - context: account_subscriptions
+        family: acc subscriptions
+        title: Account Active Subscriptions
+        units: subscriptions
+        priority: 70023
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: account_subscriptions
+            name: active
+      - context: account_slow_consumers
+        family: acc consumers
+        title: Account Slow Consumers
+        units: consumers/s
+        priority: 70024
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: account_slow_consumers
+            name: slow
+      - context: account_leaf_nodes
+        family: acc leaf nodes
+        title: Account Leaf Nodes
+        units: servers
+        priority: 70025
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: account_leaf_nodes
+            name: leafnode
+
+  - metrics:
+      - route_in_bytes
+      - route_out_bytes
+      - route_in_msgs
+      - route_out_msgs
+      - route_subscriptions
+    chart_defaults:
+      instances:
+        by_labels: [route_id]
+    charts:
+      - context: route_traffic
+        family: route traffic
+        title: Route Traffic
+        units: bytes/s
+        type: area
+        priority: 70026
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: route_in_bytes
+            name: in
+          - selector: route_out_bytes
+            name: out
+            options:
+              multiplier: -1
+      - context: route_messages
+        family: route traffic
+        title: Route Messages
+        units: messages/s
+        priority: 70027
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: route_in_msgs
+            name: in
+          - selector: route_out_msgs
+            name: out
+            options:
+              multiplier: -1
+      - context: route_subscriptions
+        family: route subscriptions
+        title: Route Active Subscriptions
+        units: subscriptions
+        priority: 70028
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: route_subscriptions
+            name: active
+
+  - metrics:
+      - inbound_in_bytes
+      - inbound_out_bytes
+      - inbound_in_msgs
+      - inbound_out_msgs
+      - inbound_subscriptions
+      - inbound_uptime
+    chart_defaults:
+      instances:
+        by_labels: [remote_gateway, cid]
+    charts:
+      - context: inbound_gateway_conn_traffic
+        family: gw traffic
+        title: Inbound Gateway Traffic
+        units: bytes/s
+        type: area
+        priority: 70029
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: inbound_in_bytes
+            name: in
+          - selector: inbound_out_bytes
+            name: out
+            options:
+              multiplier: -1
+      - context: inbound_gateway_conn_messages
+        family: gw traffic
+        title: Inbound Gateway Messages
+        units: messages/s
+        priority: 70030
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: inbound_in_msgs
+            name: in
+          - selector: inbound_out_msgs
+            name: out
+            options:
+              multiplier: -1
+      - context: inbound_gateway_conn_subscriptions
+        family: gw subscriptions
+        title: Inbound Gateway Active Subscriptions
+        units: subscriptions
+        priority: 70031
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: inbound_subscriptions
+            name: active
+      - context: inbound_gateway_conn_uptime
+        family: gw uptime
+        title: Inbound Gateway Connection Uptime
+        units: seconds
+        priority: 70032
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: inbound_uptime
+            name: uptime
+
+  - metrics:
+      - outbound_in_bytes
+      - outbound_out_bytes
+      - outbound_in_msgs
+      - outbound_out_msgs
+      - outbound_subscriptions
+      - outbound_uptime
+    chart_defaults:
+      instances:
+        by_labels: [remote_gateway, cid]
+    charts:
+      - context: outbound_gateway_conn_traffic
+        family: gw traffic
+        title: Outbound Gateway Traffic
+        units: bytes/s
+        type: area
+        priority: 70029
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: outbound_in_bytes
+            name: in
+          - selector: outbound_out_bytes
+            name: out
+            options:
+              multiplier: -1
+      - context: outbound_gateway_conn_messages
+        family: gw traffic
+        title: Outbound Gateway Messages
+        units: messages/s
+        priority: 70030
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: outbound_in_msgs
+            name: in
+          - selector: outbound_out_msgs
+            name: out
+            options:
+              multiplier: -1
+      - context: outbound_gateway_conn_subscriptions
+        family: gw subscriptions
+        title: Outbound Gateway Active Subscriptions
+        units: subscriptions
+        priority: 70031
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: outbound_subscriptions
+            name: active
+      - context: outbound_gateway_conn_uptime
+        family: gw uptime
+        title: Outbound Gateway Connection Uptime
+        units: seconds
+        priority: 70032
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: outbound_uptime
+            name: uptime
+
+  - metrics:
+      - leaf_in_bytes
+      - leaf_out_bytes
+      - leaf_in_msgs
+      - leaf_out_msgs
+      - leaf_subscriptions
+      - leaf_rtt
+    chart_defaults:
+      instances:
+        by_labels: [remote_name, account, ip, port]
+    charts:
+      - context: leaf_node_conn_traffic
+        family: leaf traffic
+        title: Leaf Node Connection Traffic
+        units: bytes/s
+        type: area
+        priority: 70033
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: leaf_in_bytes
+            name: in
+          - selector: leaf_out_bytes
+            name: out
+            options:
+              multiplier: -1
+      - context: leaf_node_conn_messages
+        family: leaf traffic
+        title: Leaf Node Connection Messages
+        units: messages/s
+        priority: 70034
+        algorithm: incremental
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: leaf_in_msgs
+            name: in
+          - selector: leaf_out_msgs
+            name: out
+            options:
+              multiplier: -1
+      - context: leaf_node_conn_subscriptions
+        family: leaf subscriptions
+        title: Leaf Node Connection Active Subscriptions
+        units: subscriptions
+        priority: 70035
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: leaf_subscriptions
+            name: active
+      - context: leaf_node_conn_rtt
+        family: leaf rtt
+        title: Leaf Node Connection RTT
+        units: microseconds
+        priority: 70036
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: leaf_rtt
+            name: rtt
