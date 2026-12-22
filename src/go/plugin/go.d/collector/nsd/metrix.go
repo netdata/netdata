@@ -19,7 +19,7 @@ var (
 		"NID", "L32", "L64", "LP", "EUI48", "EUI64", "TYPE252", "TYPE255",
 	}
 	// Since 4.1.7, NSD rejects every opcode other than QUERY and NOTIFY before it counts it.
-	queryOpcodes = []string{"QUERY", "IQUERY", "STATUS", "NOTIFY", "UPDATE", "OTHER"}
+	queryOpcodes = []string{"QUERY", "NOTIFY"}
 	// NSD counts every class above CS as CH.
 	queryClasses = []string{"IN", "CS", "CH"}
 	// NSD counts BADVERS as NOERROR.

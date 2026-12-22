@@ -72,11 +72,7 @@ groups:
       - query_type_TYPE252
       - query_type_TYPE255
       - query_opcode_QUERY
-      - query_opcode_IQUERY
-      - query_opcode_STATUS
       - query_opcode_NOTIFY
-      - query_opcode_UPDATE
-      - query_opcode_OTHER
       - query_class_IN
       - query_class_CS
       - query_class_CH
@@ -235,16 +231,8 @@ groups:
         dimensions:
           - selector: query_opcode_QUERY
             name: QUERY
-          - selector: query_opcode_IQUERY
-            name: IQUERY
-          - selector: query_opcode_STATUS
-            name: STATUS
           - selector: query_opcode_NOTIFY
             name: NOTIFY
-          - selector: query_opcode_UPDATE
-            name: UPDATE
-          - selector: query_opcode_OTHER
-            name: OTHER
       - id: queries_by_class
         context: queries_by_class
         title: Queries Class

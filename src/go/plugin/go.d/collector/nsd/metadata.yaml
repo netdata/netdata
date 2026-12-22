@@ -54,7 +54,7 @@ modules:
             - Netdata collects only from the server that `nsd-control` reaches with its default configuration file. A second NSD server on the same host cannot be monitored.
             - The chart of queries by type has no dimension for some types, such as `IXFR`, `HIP`, and all types numbered above 255, for example `CAA` and `URI`, which NSD does not report. All other query charts include these queries.
             - NSD counts the queries of every class other than `IN` and `CS` as `CH`, and `BADVERS` answers as `NOERROR`.
-            - Since NSD 4.1.7, the `IQUERY`, `STATUS`, `UPDATE`, and `OTHER` dimensions are always `0`. NSD rejects these queries without counting their opcode. They are in the total and by protocol, and usually as `NOTIMP` answers.
+            - NSD rejects queries with an opcode other than `QUERY` and `NOTIFY`, such as dynamic updates, and does not count them by type, opcode, or class. They are in the total and by protocol, and usually as `NOTIMP` answers.
             - Since NSD 4.8.0, the `disk` dimension of the database size is always `0`, because NSD no longer has a database file.
             - `nsd-control stats`, without `_noreset`, resets the counters. If another tool runs it, the rates are too low, usually `0`, for that collection interval.
         performance_impact:
@@ -255,11 +255,7 @@ modules:
               chart_type: stacked
               dimensions:
                 - name: "QUERY"
-                - name: "IQUERY"
-                - name: "STATUS"
                 - name: "NOTIFY"
-                - name: "UPDATE"
-                - name: "OTHER"
             - name: nsd.queries_by_class
               description: Queries Class
               unit: "queries/s"
