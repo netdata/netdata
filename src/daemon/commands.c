@@ -936,6 +936,7 @@ static void pipe_read_cb(uv_stream_t *client, ssize_t nread, const uv_buf_t *buf
         netdata_log_error("%s: %s", __func__, uv_strerror(nread));
     }
 
+    bool command_complete = false;
     if (nread < 0) { /* stop stream due to EOF or error */
         (void)uv_read_stop((uv_stream_t *)client);
     } else if (nread) {
@@ -945,9 +946,20 @@ static void pipe_read_cb(uv_stream_t *client, ssize_t nread, const uv_buf_t *buf
         memcpy(cmd_ctx->command_string + cmd_ctx->command_string_size, buf->base, to_copy);
         cmd_ctx->command_string_size += to_copy;
         cmd_ctx->command_string[cmd_ctx->command_string_size] = '\0';
+
+#if defined(OS_WINDOWS)
+        // Named pipes cannot be half-closed, so the client never sends EOF: it ends the
+        // command with a NUL byte and keeps the pipe open to read the reply.
+        command_complete = memchr(buf->base, '\0', (size_t)nread) != NULL;
+#endif
     }
     if (buf && buf->len) {
         freez(buf->base);
+    }
+
+    if (command_complete) {
+        (void)uv_read_stop((uv_stream_t *)client);
+        parse_commands(cmd_ctx);
     }
 
     if (nread < 0 && UV_EOF != nread) {
