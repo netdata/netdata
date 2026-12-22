@@ -1994,10 +1994,11 @@ where
             && (matches!(
                 self.nodes[self.root].name_policy,
                 NamePolicy::LastProductive | NamePolicy::Drop
-            ) || self
-                .states
-                .get(row_source)
-                .is_some_and(RuntimeState::has_deferred_collisions)
+            ) || self.merges_labels()
+                || self
+                    .states
+                    .get(row_source)
+                    .is_some_and(RuntimeState::has_deferred_collisions)
                 || matches!(
                     self.nodes[row_source].operation,
                     Operation::Binary

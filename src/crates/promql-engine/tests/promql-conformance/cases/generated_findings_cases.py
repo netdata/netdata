@@ -99,6 +99,8 @@ STANDARD = [
      'last_over_time((label_join(abs(m), "__name__", "-", "a") and n)[1s:])', TWO_NAMES, INSTANT),
     ("type-written-below-a-set-operation-in-a-subquery",
      'last_over_time((label_replace(abs(m), "__type__", "gauge", "", "") and on (a) n)[1s:])', TWO_NAMES, INSTANT),
+    ("label-function-joins-the-rows-of-new-groups-below-topk",
+     'topk(5, label_replace(count_values("x", m), "x", "", "", ""))', COUNT, RANGE | {"delayed_name_removal": True}),
 ]
 # The same for the profile upstream-tests.
 UPSTREAM = [
