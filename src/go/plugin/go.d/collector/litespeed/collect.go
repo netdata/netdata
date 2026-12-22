@@ -5,117 +5,86 @@
 package litespeed
 
 import (
-	"bufio"
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 )
 
-const precision = 100
-
-func (c *Collector) collect() (map[string]int64, error) {
+func (c *Collector) collect(ctx context.Context) (reportTotals, error) {
+	if err := ctx.Err(); err != nil {
+		return reportTotals{}, err
+	}
 	if c.checkDir {
-		_, err := os.Stat(c.ReportsDir)
-		if err != nil {
-			return nil, err
+		if _, err := os.Stat(c.ReportsDir); err != nil {
+			return reportTotals{}, err
 		}
 		c.checkDir = false
 	}
+
 	reports, err := filepath.Glob(filepath.Join(c.ReportsDir, ".rtreport*"))
 	if err != nil {
-		return nil, err
+		return reportTotals{}, fmt.Errorf("find LiteSpeed reports: %w", err)
 	}
-
+	if len(reports) == 0 {
+		return reportTotals{}, fmt.Errorf("no reports found in %q", c.ReportsDir)
+	}
 	c.Debugf("found %d reports: %v", len(reports), reports)
 
-	if len(reports) == 0 {
-		return nil, errors.New("no reports found")
-	}
-
-	mx := make(map[string]int64)
-
+	totals := newReportTotals()
 	for _, report := range reports {
-		if err := c.collectReport(mx, report); err != nil {
-			return nil, err
+		if err := c.collectReport(&totals, report); err != nil {
+			return reportTotals{}, fmt.Errorf("collect report %q: %w", report, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return reportTotals{}, err
 		}
 	}
-
-	return mx, nil
+	return totals, nil
 }
 
-func (c *Collector) collectReport(mx map[string]int64, filename string) error {
+func (c *Collector) collectReport(totals *reportTotals, filename string) error {
 	bs, err := os.ReadFile(filename)
 	if err != nil {
 		return err
 	}
 
-	sc := bufio.NewScanner(bytes.NewReader(bs))
-
 	var valid bool
-
-	for sc.Scan() {
-		line := sc.Text()
-
+	for line := range bytes.Lines(bs) {
 		switch {
+		case bytes.HasPrefix(line, []byte("BPS_IN:")),
+			bytes.HasPrefix(line, []byte("PLAINCONN:")),
+			bytes.HasPrefix(line, []byte("MAXCONN:")):
+		case bytes.HasPrefix(line, []byte("REQ_RATE []:")):
+			line = bytes.TrimPrefix(line, []byte("REQ_RATE []:"))
 		default:
 			continue
-		case strings.HasPrefix(line, "BPS_IN:"):
-		case strings.HasPrefix(line, "PLAINCONN:"):
-		case strings.HasPrefix(line, "MAXCONN:"):
-		case strings.HasPrefix(line, "REQ_RATE []:"):
-			line = strings.TrimPrefix(line, "REQ_RATE []:")
 		}
 
-		parts := strings.SplitSeq(line, ",")
-
-		for part := range parts {
+		for part := range strings.SplitSeq(string(line), ",") {
 			before, after, ok := strings.Cut(part, ":")
 			if !ok {
 				c.Debug("Skipping metric: missing colon separator")
 				continue
 			}
 
-			metric, sVal := strings.TrimSpace(before), strings.TrimSpace(after)
-
-			val, err := strconv.ParseFloat(sVal, 64)
-			if err != nil {
+			val, err := strconv.ParseFloat(strings.TrimSpace(after), 64)
+			if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
 				c.Debug("Skipping metric: invalid value")
 				continue
 			}
-
-			key := strings.ToLower(metric)
-
-			switch metric {
-			default:
-				continue
-			case "REQ_PER_SEC",
-				"PUB_CACHE_HITS_PER_SEC",
-				"PRIVATE_CACHE_HITS_PER_SEC",
-				"STATIC_HITS_PER_SEC":
-				mx[key] += int64(val * precision)
-			case "BPS_IN",
-				"BPS_OUT",
-				"SSL_BPS_IN",
-				"SSL_BPS_OUT":
-				mx[key] += int64(val) * 8
-			case "REQ_PROCESSING",
-				"PLAINCONN",
-				"AVAILCONN",
-				"SSLCONN",
-				"AVAILSSL":
-				mx[key] += int64(val)
+			if totals.add(strings.TrimSpace(before), val) {
+				valid = true
 			}
-			valid = true
-
 		}
 	}
-
 	if !valid {
 		return errors.New("unexpected file: not a litespeed report")
 	}
-
 	return nil
 }

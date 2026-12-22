@@ -21,8 +21,10 @@ modules:
         - server
     overview:
       data_collection:
-        metrics_description: "Examine Litespeed metrics for insights into web server operations. Analyze request rates, response times, and error rates for efficient web service delivery."
-        method_description: "The collector uses the statistics under /tmp/lshttpd to gather the metrics."
+        metrics_description: "Monitor LiteSpeed Web Server request rates, active requests, throughput, connections, and cache hits."
+        method_description: |
+          Every 10 seconds by default, Netdata reads the `.rtreport*` files in the reports directory.
+          It sums the server-wide statistics from all workers and skips per-virtual-host statistics.
       supported_platforms:
         include: [Linux, BSD]
         exclude: []
@@ -31,7 +33,7 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: "If no configuration is present, the collector will attempt to read files under /tmp/lshttpd/."
+          description: "The stock job looks for worker reports in `/tmp/lshttpd/`."
         limits:
           description: ""
         performance_impact:
@@ -44,13 +46,13 @@ modules:
           name: go.d/litespeed.conf
         options:
           description: |
-            The following options can be defined globally: update_every, autodetection_retry.
+            You can set `update_every` and `autodetection_retry` globally.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, measured in seconds.
               default_value: 10
               required: false
             - name: autodetection_retry
@@ -58,7 +60,10 @@ modules:
               default_value: 0
               required: false
             - name: reports_dir
-              description: Directory containing Litespeed's real-time statistics files.
+              description: Directory containing Litespeed's real-time statistics files (`.rtreport`)
+              detailed_description: |
+                The stock job and the configuration form use `/tmp/lshttpd/`. A custom file-based job
+                that omits `reports_dir` reads from `/opt/litespeed`.
               default_value: "/tmp/lshttpd/"
               required: false
         examples:
@@ -66,12 +71,12 @@ modules:
             enabled: false
             title: "Config"
           list:
-            - name: Set the path to statistics
-              description: Change the path for the litespeed stats files
+            - name: Read local worker reports
+              description: Set `reports_dir` to the directory where LiteSpeed writes its reports.
               config: |
-                local:
-                 name: 'local'
-                 path: '/tmp/lshttpd'
+                jobs:
+                  - name: local
+                    reports_dir: /tmp/lshttpd/
     troubleshooting:
       problems:
         list: []
@@ -83,7 +88,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: "These metrics refer to the entire monitored application."
+          description: "Each instance combines the worker reports in one directory."
           labels: []
           metrics:
             - name: litespeed.requests
@@ -93,53 +98,53 @@ modules:
               dimensions:
                 - name: requests
             - name: litespeed.requests_processing
-              description: Requests In Processing
+              description: Processing requests
               unit: "requests"
               chart_type: line
               dimensions:
                 - name: processing
             - name: litespeed.net_throughput
-              description: Network Throughput HTTP
+              description: HTTP throughput
               unit: "kilobits/s"
               chart_type: area
               dimensions:
                 - name: in
                 - name: out
             - name: litespeed.net_ssl_throughput
-              description: Network Throughput HTTPS
+              description: HTTPs throughput
               unit: "kilobits/s"
               chart_type: area
               dimensions:
                 - name: in
                 - name: out
             - name: litespeed.connections
-              description: Connections HTTP
-              unit: "conns"
+              description: HTTP connections
+              unit: "connections"
               chart_type: stacked
               dimensions:
                 - name: free
                 - name: used
             - name: litespeed.ssl_connections
-              description: Connections HTTPS
-              unit: "conns"
+              description: HTTPs connections
+              unit: "connections"
               chart_type: stacked
               dimensions:
                 - name: free
                 - name: used
             - name: litespeed.public_cache
-              description: Public Cache Hits
+              description: Public cache hits
               unit: "hits/s"
               chart_type: line
               dimensions:
                 - name: hits
             - name: litespeed.private_cache
-              description: Private Cache Hits
+              description: Private cache hits
               unit: "hits/s"
               chart_type: line
               dimensions:
                 - name: hits
             - name: litespeed.static
-              description: Static Hits
+              description: Static hits
               unit: "hits/s"
               chart_type: line
               dimensions:
