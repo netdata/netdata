@@ -736,6 +736,14 @@ static inline void discovery_update_filenames_cgroup_v2(struct cgroup *cg) {
 
             snprintfz(filename, FILENAME_MAX, "%s%s/memory.max", cgroup_unified_base, cg->id);
             cg->filename_memory_limit = strdupz(filename);
+
+            // Service charts use updated_msw_usage_in_bytes as their creation gate.
+            if (!is_cgroup_systemd_service(cg)) {
+                // Unlike v1 memsw, this optional counter contains swap only.
+                snprintfz(filename, FILENAME_MAX, "%s%s/memory.swap.current", cgroup_unified_base, cg->id);
+                if (stat(filename, &buf) == 0)
+                    cg->memory.filename_msw_usage_in_bytes = strdupz(filename);
+            }
         }
     }
 
