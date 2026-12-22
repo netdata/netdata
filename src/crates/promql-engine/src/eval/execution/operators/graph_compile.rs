@@ -85,7 +85,13 @@ pub(super) fn compile_operands<'q>(
                     .expression
                     .arena
                     .unparenthesized(ast, control, account)?;
-                fragment = Some(if vector_vector_binary(query, ast) {
+                fragment = Some(if let Some(grid) = grid.filter(|grid| grid.is_empty()) {
+                    // Go returns an empty matrix before it looks at the expression
+                    // (engine.go:2116): nothing below may be refused, opened or reported.
+                    Fragment::Ready(graph::Graph::empty(
+                        ast, grid, query, prepared, control, account,
+                    )?)
+                } else if vector_vector_binary(query, ast) {
                     Fragment::Binary {
                         ast,
                         grid,

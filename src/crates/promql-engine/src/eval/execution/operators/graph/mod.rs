@@ -836,6 +836,8 @@ enum Operation {
     Scalar(scalar::OperandPlan),
     ToScalar,
     ToVector,
+    /// The operand of a clock without a step. It is never evaluated.
+    Empty,
 }
 
 impl Operation {
@@ -876,6 +878,7 @@ pub(super) enum GraphInput {
     /// roots repeat (the binary state then keeps its output).
     Binary(BinarySpec, bool, bool),
     Subquery(SubquerySpec),
+    Empty,
 }
 
 pub(in crate::eval::execution) struct Graph<'q> {
@@ -927,6 +930,7 @@ where
     Scalar(scalar::OperandPlan),
     Conversion(ConversionState),
     Histogram(HistogramState),
+    Empty,
 }
 
 #[derive(Clone, Copy)]
@@ -1001,7 +1005,7 @@ where
             Self::Binary(state) => state.output(),
             Self::Subquery(state) => state.output(),
             Self::ComputedWindow(state) => state.output(),
-            Self::AggregateSelector(_) | Self::Scalar(_) => {
+            Self::AggregateSelector(_) | Self::Scalar(_) | Self::Empty => {
                 unreachable!("node has no separate vector output")
             }
         }
@@ -1028,7 +1032,7 @@ where
             Self::Binary(state) => state.output_mut(),
             Self::Subquery(state) => state.output_mut(),
             Self::ComputedWindow(state) => state.output_mut(),
-            Self::AggregateSelector(_) | Self::Scalar(_) => {
+            Self::AggregateSelector(_) | Self::Scalar(_) | Self::Empty => {
                 unreachable!("node has no separate vector output")
             }
         }
@@ -1069,7 +1073,7 @@ where
             Self::Subquery(state) => state.take_output(),
             Self::ComputedWindow(state) => state.take_output(),
             Self::Absence(state) => state.output.take().expect("produced absence vector"),
-            Self::AggregateSelector(_) | Self::Scalar(_) => {
+            Self::AggregateSelector(_) | Self::Scalar(_) | Self::Empty => {
                 unreachable!("node has no separate vector output")
             }
             Self::Conversion(state) => state.output.take().expect("produced conversion vector"),
@@ -1094,7 +1098,7 @@ where
             Self::Subquery(state) => state.restore_output(output),
             Self::ComputedWindow(state) => state.restore_output(output),
             Self::Absence(state) => state.output = Some(output),
-            Self::AggregateSelector(_) | Self::Scalar(_) => {
+            Self::AggregateSelector(_) | Self::Scalar(_) | Self::Empty => {
                 unreachable!("node has no separate vector output")
             }
             Self::Conversion(state) => state.output = Some(output),
@@ -2407,7 +2411,8 @@ impl<'q> Graph<'q> {
                 | Operation::Absence(_)
                 | Operation::Scalar(_)
                 | Operation::ToScalar
-                | Operation::ToVector => Keep,
+                | Operation::ToVector
+                | Operation::Empty => Keep,
             };
         }
         if let Some(labels) = &mut self.selection_labels
@@ -3010,13 +3015,14 @@ impl<'q> Graph<'q> {
         input: GraphInput,
     ) -> Result<Self, ExecutionError> {
         let storage_input = matches!(input, GraphInput::Storage);
+        let empty_leaf = matches!(input, GraphInput::Empty);
         let (number_leaf, binary_leaf, subquery_leaf, binary_fixed, binary_repeats) = match input {
             GraphInput::Number(number) => (Some(number), None, None, false, false),
             GraphInput::Binary(binary, fixed, repeats) => {
                 (None, Some(binary), None, fixed, repeats)
             }
             GraphInput::Subquery(subquery) => (None, None, Some(subquery), false, false),
-            GraphInput::Storage => (None, None, None, false, false),
+            GraphInput::Storage | GraphInput::Empty => (None, None, None, false, false),
         };
         let window_maps = plan.aggregate.is_none()
             && matches!(
@@ -3219,6 +3225,8 @@ impl<'q> Graph<'q> {
             && query.expression.arena[selector].value_type == ValueType::Vector;
         let leaf = if let Some(number) = number_leaf {
             Operation::Scalar(number)
+        } else if empty_leaf {
+            Operation::Empty
         } else if binary_leaf.is_some() {
             Operation::Binary
         } else if subquery_leaf.is_some() {
@@ -3428,7 +3436,8 @@ impl<'q> Graph<'q> {
                 | Operation::Absence(_)
                 | Operation::Scalar(_)
                 | Operation::ToScalar
-                | Operation::ToVector => false,
+                | Operation::ToVector
+                | Operation::Empty => false,
             };
         }
         if delayed {
@@ -3469,6 +3478,29 @@ impl<'q> Graph<'q> {
             }),
             selection_labels,
         })
+    }
+
+    /// The operand of a subquery whose grid holds no step.
+    pub(super) fn empty(
+        ast: NodeId,
+        grid: Grid,
+        query: &'q CompiledQuery,
+        prepared: &Prepared<'_>,
+        control: &Control,
+        account: &'q QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        Self::raw(
+            Plan::computed_clock(ast, ast, grid, account),
+            AccountedVec::new(account, MemoryKind::Workspace),
+            grid,
+            query.options.delayed_name_removal,
+            query,
+            prepared,
+            control,
+            ast,
+            account,
+            GraphInput::Empty,
+        )
     }
 
     pub(super) fn bare_subquery(
@@ -4184,6 +4216,7 @@ impl<'q> Graph<'q> {
             RuntimeState::Absence(_) => 1,
             RuntimeState::Scalar(_) => unreachable!("scalar has no vector cardinality"),
             RuntimeState::Conversion(_) => 1,
+            RuntimeState::Empty => 0,
             RuntimeState::Histogram(state) => state.cache.borrow().binding_count(),
             RuntimeState::Map(state) => {
                 debug_assert!(
@@ -4863,7 +4896,8 @@ impl<'q> Graph<'q> {
             | RuntimeState::Info(_)
             | RuntimeState::Absence(_)
             | RuntimeState::Scalar(_)
-            | RuntimeState::Conversion(_) => {}
+            | RuntimeState::Conversion(_)
+            | RuntimeState::Empty => {}
         }
         *bound = count;
         Ok(())

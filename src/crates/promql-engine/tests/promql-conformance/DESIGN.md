@@ -57,6 +57,14 @@ of the repository.
      there (`operators/group.rs`).
    - A subquery runs on its own grid and hands its completed ticks to the outer operator through computed-series
      readers (`operators/subquery.rs`).
+   - A subquery grid can hold no step (`m[2s:7s]` at most times). Prometheus then returns an empty matrix before it
+     looks at the expression
+     ([engine.go:2116](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L2116)).
+     `compile_operands` (`operators/graph_compile.rs`) puts an empty leaf in place of the expression, so nothing
+     below it is planned, expanded, evaluated or refused, and it adds no annotation, error or sample count. The
+     provider still sees the selections of the whole query, as Prometheus's querier does.
+     - Pinned by `a_subquery_without_a_step_evaluates_and_refuses_nothing_below_it` and the case list
+       `subquery_matrix`.
 5. **Read.** Each use of a series has its own reader (`eval/series/`; see
    [The series reader](#the-series-reader)). A stored series reads one point at a time from a provider cursor
    (`eval/series/cursor/`); a computed series keeps its completed values in an accounted ring

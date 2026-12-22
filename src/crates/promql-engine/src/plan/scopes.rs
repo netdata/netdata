@@ -28,8 +28,12 @@ impl Grid {
     }
 
     // The aligned first tick of a valid subquery may lie after its end.
+    pub(crate) fn is_empty(self) -> bool {
+        self.start_ms > self.end_ms
+    }
+
     pub(crate) fn last_or_end(self) -> i64 {
-        if self.start_ms > self.end_ms {
+        if self.is_empty() {
             self.end_ms
         } else {
             self.end_ms - self.end_ms.wrapping_sub(self.start_ms) % self.interval_ms

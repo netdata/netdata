@@ -959,6 +959,7 @@ where
                         Operation::ToScalar | Operation::ToVector => {
                             RuntimeState::Conversion(ConversionState::new(account))
                         }
+                        Operation::Empty => RuntimeState::Empty,
                     };
                     states.push(state);
                     if matches!(node.operation, Operation::Map(_)) {

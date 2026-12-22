@@ -4121,6 +4121,84 @@ fn an_empty_aligned_subquery_opens_its_input_without_reading_a_point() {
 }
 
 #[test]
+fn a_subquery_without_a_step_evaluates_and_refuses_nothing_below_it() {
+    // At 3s and 4s the windows (2s,3s] and (3s,4s] hold no multiple of five seconds. Go returns
+    // an empty matrix before it looks at the expression (engine.go:2116), so an input that
+    // cannot be opened, would warn, fail or be refused shows nothing. Expected answers:
+    // Prometheus v0.315.0 through the conformance oracle.
+    let control = Control::default();
+    let engine = Engine::default();
+    let options = EngineOptions {
+        parser: crate::frontend::ast::ParserOptions {
+            experimental_functions: true,
+            extended_range_selectors: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let one = 1f64.to_bits();
+    for page in [1, 17, 1024] {
+        for input in [
+            "counter_total",
+            "counter_total @ start()",
+            "counter_total smoothed",
+            "timestamp(counter_total)",
+            "last_over_time(counter_total[1s])",
+            "last_over_time(counter_total[1s] @ 5)",
+            "last_over_time(counter_total[1s] anchored)",
+            "rate(counter_total[1s] smoothed)",
+            "sort(counter_total)",
+            "quantile(2, counter_total)",
+            "sum by (instance) (counter_total)",
+            "(-counter_total)",
+            "(counter_total + counter_total)",
+            r#"label_replace(counter_total, "a", "$1", "instance", "(")"#,
+            r#"label_replace(counter_total, "instance", "same", "", "")"#,
+            "double_exponential_smoothing(counter_total[3s], 5, 7)",
+            "max_over_time(counter_total[2s:1s])",
+            "last_over_time(last_over_time(counter_total[1s])[1s:5s])",
+        ] {
+            for (call, reports_absence) in [
+                (format!("last_over_time({input}[1s:5s])"), false),
+                (format!("sum(count_over_time({input}[1s:5s]))"), false),
+                (
+                    format!("quantile_over_time(scalar(vector(0.5)), {input}[1s:5s])"),
+                    false,
+                ),
+                (
+                    format!("last_over_time(max_over_time({input}[1s:5s])[2s:1s])"),
+                    false,
+                ),
+                (format!("absent_over_time({input}[1s:5s])"), true),
+            ] {
+                let query = engine.compile(call.as_bytes(), options, &control).unwrap();
+                for (request, points) in [
+                    (QueryRequest::Instant { time_ms: 3000 }, &[(3000, one)][..]),
+                    (range(3000, 4000, 1000), &[(3000, one), (4000, one)]),
+                ] {
+                    let mut provider = FixtureProvider::new(4, page, 2);
+                    for series in &mut provider.series {
+                        series.source.fail_open = true;
+                    }
+                    let (answer, cost) = collect(&query, &provider, request);
+                    let rows: Vec<_> = answer.series.iter().map(floats).collect();
+                    let expected: Vec<_> = reports_absence
+                        .then(|| points.to_vec())
+                        .into_iter()
+                        .collect();
+                    assert_eq!(rows, expected, "{call}/{page}");
+                    assert!(answer.annotations.is_empty(), "{call}/{page}");
+                    assert_eq!(cost.statistics.samples.total_queryable_samples, 0);
+                    assert_eq!(cost.samples_fetched, 0, "{call}/{page}");
+                    drop(answer);
+                    cost.assert_memory_released();
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn computed_windows_keep_fixed_and_offset_membership_on_the_prepared_grid() {
     let control = Control::default();
     let engine = Engine::default();
