@@ -10,7 +10,6 @@ use crate::{
     },
     functions::aggregate::FirstPresent,
     model::annotations::{AnnotationBuilder, AnnotationKind},
-    model::label_hash,
     model::label_sets,
     model::result::OwnedValue,
     plan::descriptors::{Descriptor, group_hash},
@@ -624,12 +623,7 @@ impl<'a> Step<'a> {
                             Pending::Empty => unreachable!(),
                         };
                         if self.plan.operator == TokenKind::LIMIT_RATIO {
-                            let hash = label_hash::full(
-                                &self.plan.inputs[candidate].labels,
-                                control,
-                                account,
-                            )?;
-                            let offset = sample_offset(hash);
+                            let offset = sample_offset(self.plan.inputs[candidate].hash);
                             let ratio = self.parameter.clamp(-1.0, 1.0);
                             if !ratio_contains(ratio, offset) {
                                 self.input += 1;

@@ -852,6 +852,7 @@ fn the_work_of_a_ranking_step_does_not_depend_on_the_labels() {
     for expression in [
         "count(topk by (job) (2, counter_total))",
         "count(bottomk by (job) (2, counter_total))",
+        "count(limit_ratio by (job) (0.9, counter_total))",
         "quantile by (job) (0.5, counter_total)",
     ] {
         let work_of_steps = |extra_labels: usize| {
@@ -865,8 +866,10 @@ fn the_work_of_a_ranking_step_does_not_depend_on_the_labels() {
                 }
                 let engine = Engine::default();
                 let control = Control::default();
+                let mut settings = options(false);
+                settings.parser.experimental_functions = true;
                 let query = engine
-                    .compile(expression.as_bytes(), options(false), &control)
+                    .compile(expression.as_bytes(), settings, &control)
                     .unwrap();
                 let request = QueryRequest::Range {
                     start_ms: 1_000,
