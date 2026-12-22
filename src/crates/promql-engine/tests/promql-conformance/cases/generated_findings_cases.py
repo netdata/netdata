@@ -22,6 +22,9 @@ def floats(*lines):
 
 COUNT = floats('m{a="x"} 1@1 2@2 3@3 4@4 5@5 6@6 7@7 8@8 9@9 10@10')
 ONE_AFTER_THE_OTHER = floats('m{a="x"} 1@9', 'n{a="x"} 2@10')
+ONE_TYPE_AFTER_THE_OTHER = [*floats('m{__type__="gauge",a="x"} 1@9', 'm{__type__="counter",a="x"} 2@10'),
+                            Series("h", {"__type__": "gauge", "a": "x"}, [histogram(9000, {0: 1})]),
+                            Series("h", {"__type__": "counter", "a": "x"}, [histogram(10000, {0: 2})])]
 TWO_NAMES = floats('m{a="x"} 1@9 1@10', 'n{a="x"} 2@9 2@10')
 SAME_AFTER_NAME = floats('m{a="x"} 1@10', 'm{a="y"} 1@10', 'n{a="x"} 1@10')
 FIRST_SERIES_LATE = floats('m{a="x"} 1@10', 'm{a="y"} 1@8')
@@ -121,6 +124,10 @@ STANDARD = [
     ("name-of-a-joined-float-row-above-a-comparison",
      'label_join(label_join(h, "x", "-", "a") or histogram_count(h), "x", "-", "a") > 0', MIXED,
      INSTANT | {"delayed_name_removal": True}),
+    ("type-written-above-a-product-and-filtered", 'label_replace(m * 1, "__type__", "z", "", "") > 0',
+     ONE_TYPE_AFTER_THE_OTHER, RANGE | {"lookback_ms": 500}),
+    ("type-written-below-histogram-count", 'histogram_count(label_replace(h, "__type__", "z", "", ""))',
+     ONE_TYPE_AFTER_THE_OTHER, RANGE | {"lookback_ms": 500}),
 ]
 # The same for the profile upstream-tests.
 UPSTREAM = [

@@ -1739,20 +1739,12 @@ where
         {
             id
         } else {
-            let drop_reserved = match &self.states[self.root] {
-                RuntimeState::Map(_)
-                    if !self.run.compiled.options.delayed_name_removal
-                        && matches!(
-                            self.nodes[self.root].operation,
-                            Operation::Map(MapOperator::Value(Map::Labels(_)))
-                        ) =>
-                {
-                    false
-                }
-                RuntimeState::Histogram(_) => self.run.compiled.options.delayed_name_removal,
-                RuntimeState::Binary(state) => state.drop_name(ordinal),
-                _ => sample.drop_name,
-            };
+            let drop_reserved = self.run.compiled.options.delayed_name_removal
+                && match &self.states[self.root] {
+                    RuntimeState::Histogram(_) => true,
+                    RuntimeState::Binary(state) => state.drop_name(ordinal),
+                    _ => sample.drop_name,
+                };
             self.final_key(runs, publication, ordinal, drop_reserved)?
         };
         let key = &publication.keys[id];
