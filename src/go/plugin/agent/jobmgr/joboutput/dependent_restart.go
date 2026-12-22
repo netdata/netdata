@@ -105,7 +105,7 @@ func (dcjc *DynCfgJobController) prepareDependentStop(
 	if err != nil {
 		return nil, err
 	}
-	delta, err := dcjc.candidates.prepareAdoptExact(config, true, dyncfg.StatusAccepted, true, candidateRetryPolicy{}, dcjc.scheduler.retries.now())
+	delta, err := dcjc.candidates.prepareDependentStop(config, dcjc.scheduler.retries.now())
 	if err != nil {
 		return nil, err
 	}

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package ha composes the high availability plugin: the per-group module, the
-// process-level status and operator Functions, and the collection ownership service,
-// over the process registries that New creates.
+// Package ha composes the high availability plugin: the per-group module and the process-level status and operator
+// Functions, over the status registry and the collection ownership service that New creates.
 package ha
 
 import (
@@ -22,8 +21,7 @@ import (
 
 // Dependencies are the process inputs of the plugin.
 type Dependencies struct {
-	// StateDir is the Agent's persistent state directory; the plugin keeps its
-	// files in its own subdirectory.
+	// StateDir is the Agent's persistent state directory; the plugin keeps its files in its own subdirectory.
 	StateDir string
 	// MemberID is this Agent's unique ID (its machine GUID).
 	MemberID string
@@ -43,11 +41,19 @@ type Components struct {
 	Collectors collectorapi.Registry
 	Functions  []funcapi.ProcessFunctionProvider
 	Services   []composition.ProcessService
+
+	// DynCfgSection places the groups in their own Dynamic Configuration
+	// section, /collectors/ha/HighAvailability: they are not collectors.
+	DynCfgSection string
+
+	// DisableVnodes leaves out the plugin's virtual nodes: groups report into
+	// none, so the dashboard shows no ha entry under Virtual nodes.
+	DisableVnodes bool
 }
 
-// New builds the plugin's components over one status registry shared by every
-// group job and the Functions, the listener and hand-off registries shared by
-// every group job, and one ownership service that every group job registers with.
+// New builds the plugin's components over one status registry shared by every group job and the Functions, and one
+// ownership service that every group job registers with. The group module keeps the state its jobs share in the
+// process itself.
 func New(deps Dependencies) Components {
 	registry := status.NewRegistry()
 	ownership := ownersvc.New(ownersvc.Endpoint{
@@ -55,30 +61,33 @@ func New(deps Dependencies) Components {
 		AuthToken: deps.AuthToken,
 		Err:       deps.AuthTokenErr,
 	}, logger.New().With(slog.String("component", "collection ownership")))
+	const groupModule = "group"
 	collectors := collectorapi.Registry{}
-	collectors.Register("group", group.Creator(group.Dependencies{
+	collectors.Register(groupModule, group.Creator(group.Dependencies{
 		Registry: registry,
 		StateDir: filepath.Join(deps.StateDir, "ha"),
-		Member: status.Member{
+		Member: status.Identity{
 			ID:   deps.MemberID,
 			Name: deps.MemberName,
 		},
-		Listeners: group.NewListeners(),
-		Handoffs:  group.NewHandoffs(),
 		Ownership: ownership,
 	}))
 	return Components{
-		Collectors: collectors,
+		Collectors:    collectors,
+		DynCfgSection: "HighAvailability",
+		DisableVnodes: true,
 		Functions: []funcapi.ProcessFunctionProvider{
 			{
-				ID:         "ha",
-				Functions:  statusfunc.Declarations,
-				NewHandler: func() funcapi.MethodHandler { return statusfunc.New(registry) },
+				ID:               "ha",
+				RunningJobModule: groupModule,
+				Functions:        statusfunc.Declarations,
+				NewHandler:       func() funcapi.MethodHandler { return statusfunc.New(registry) },
 			},
 			{
-				ID:         "ha-control",
-				Functions:  controlfunc.Declarations,
-				NewHandler: func() funcapi.MethodHandler { return controlfunc.New(registry) },
+				ID:               "ha-control",
+				RunningJobModule: groupModule,
+				Functions:        controlfunc.Declarations,
+				NewHandler:       func() funcapi.MethodHandler { return controlfunc.New(registry) },
 			},
 		},
 		Services: []composition.ProcessService{ownership},

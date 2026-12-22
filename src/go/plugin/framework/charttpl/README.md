@@ -521,7 +521,13 @@ use an explicit `70000` when a child subtree or chart must reset to engine-defau
 - non-empty: promote only the listed non-identity labels when their values intersect;
 - `[]`: promote no non-identity labels, leaving only instance identity labels on the chart.
 
-An inherited explicit empty list remains explicit; it does not fall back to automatic intersection.
+An inherited `[]` also disables promotion. No policy promotes a label that flattening adds to identify a family member
+(`le`, `quantile`, `measure_field`, or a StateSet's state key). A chart of one MeasureSet field needs no override.
+See [Chart Label Intersection](../chartengine/README.md#chart-label-intersection).
+
+A member label can appear on the chart through instance identity, either in `instances.by_labels` or as a present,
+nonblank `instances.optional_by_labels` value. Adding an identity key changes chart IDs and can split one chart into
+multiple instances. Use it only when separate instances are intended.
 
 **Example: Azure Monitor — all charts share the same instance identity**
 
@@ -566,7 +572,7 @@ charts:
     family: <optional family leaf>
     context: <chart context>
     units: <units string>
-    algorithm: <absolute|incremental>
+    algorithm: <absolute|incremental|percentage-of-absolute-row|percentage-of-incremental-row>
     aggregation: <sum|min|max|avg>
     type: <line|area|stacked|heatmap>
     priority: <int>
@@ -593,7 +599,7 @@ charts:
 | `family`          | string        | no       |                        | Optional chart-level family leaf, appended to the group family.              |
 | `context`         | string        | **yes**  |                        | Chart context leaf. Combined with context namespaces.                        |
 | `units`           | string        | **yes**  |                        | Chart units (e.g., `queries/s`, `bytes`, `percentage`).                      |
-| `algorithm`       | string        | no       | runtime metric kind    | `absolute` or `incremental`. If omitted, resolved per dimension from the matched series kind. |
+| `algorithm`       | string        | no       | runtime metric kind    | Overrides the algorithm for the whole chart. See the supported values below. |
 | `aggregation`     | string        | no       | `sum`                  | Reducer applied to every dimension in the chart.                             |
 | `type`            | string        | no       | `line`                 | `line`, `area`, `stacked`, or `heatmap`. Histogram bucket charts are forced to `heatmap`. |
 | `priority`        | int           | no       | from `chart_defaults`, otherwise `70000` | Chart ordering priority. Zero is unset/inherit; use `70000` to reset an inherited priority. |
@@ -613,6 +619,18 @@ it does not recreate the chart or its dimensions.
 > Omit `algorithm` for the normal case. The engine uses `incremental` for a matched runtime counter and `absolute` for a
 > gauge or any other kind, regardless of the metric name. Set it explicitly only when every dimension in the chart must
 > intentionally override its runtime kind.
+
+The Agent interprets the values after the chart engine aggregates each dimension.
+
+| Algorithm | Value to send | Agent calculation |
+|---|---|---|
+| `absolute` | Current value | Scaled value |
+| `incremental` | Cumulative counter | Rate per second |
+| `percentage-of-absolute-row` | Current value | Percentage of the total across updated dimensions |
+| `percentage-of-incremental-row` | Cumulative counter | Percentage of the total increase across updated dimensions |
+
+For either percentage algorithm, send the raw parts of a single total and set the chart units to `percent`.
+The Agent handles counter resets and returns zero for a zero denominator. Missing dimensions remain gaps.
 
 Histogram `_bucket` dimensions receive non-overlapping range bucket totals from
 `metrix.ReadFlatten()`. The `le` label remains the bucket upper bound, but the
@@ -1273,7 +1291,7 @@ All rules below produce semantic validation errors unless noted:
 | A chart directly under a transparent root must provide a nonblank `chart.family`         | semantic                        |
 | `group.metrics[]` entries must not be empty; no duplicates within same group            | semantic                        |
 | `chart.title`, `chart.context`, `chart.units` must be non-empty                         | semantic                        |
-| `chart.algorithm` must be `absolute` or `incremental` (when specified)                  | semantic                        |
+| `chart.algorithm` must be one of the four [chart algorithms](#5-charts) when specified                  | semantic                        |
 | `chart.aggregation` must be `sum`, `min`, `max`, or `avg` (when specified)               | semantic                        |
 | `chart.type` must be `line`, `area`, `stacked`, or `heatmap` (when specified)           | semantic                        |
 | `dimension.selector` must include explicit metric name (prefix before `{`)              | semantic                        |

@@ -15,18 +15,18 @@ import (
 func BenchmarkEvaluateAtTheUnitLimit(b *testing.B) {
 	const units = 10000
 	ids := make([]string, units)
-	held := make([]HeldUnit, units)
+	held := make([]AdvertisedUnit, units)
 	for i := range units {
 		ids[i] = fmt.Sprintf("target:%032x", i)
-		held[i] = HeldUnit{ID: ids[i], Collecting: i%2 == 0}
+		held[i] = AdvertisedUnit{ID: ids[i], Collecting: i%2 == 0}
 	}
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	core, err := New(Config{Self: "c", HoldDown: 10 * time.Second}, 0, now)
 	require.NoError(b, err)
 	core.SetUnits(ids)
 	peers := []Member{
-		{ID: "a", State: StateActive, Epoch: 2, Units: held},
-		{ID: "b", State: StateStandby, Epoch: 1, Units: held},
+		{ID: "a", Role: RoleActive, Epoch: 2, Units: held},
+		{ID: "b", Role: RoleStandby, Epoch: 1, Units: held},
 	}
 	for b.Loop() {
 		now = now.Add(time.Second)

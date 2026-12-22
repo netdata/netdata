@@ -20,10 +20,11 @@ func TestMSSQLFunctions_SharedServerInfo(t *testing.T) {
 		catalog    string
 		permission string
 	}{
-		"SQL Server 2017": {"14.0.3540.1", 3, "server", "VIEW SERVER STATE"},
-		"SQL Server 2022": {"16.0.4265.3", 3, "server", "VIEW SERVER PERFORMANCE STATE"},
-		"Azure Database":  {"12.0.2000.8", 5, "database", "VIEW DATABASE PERFORMANCE STATE"},
-		"Azure MI":        {"16.0.4265.3", 8, "server", "VIEW SERVER PERFORMANCE STATE"},
+		"SQL Server 2017":                {"14.0.3540.1", 3, "server", "VIEW SERVER STATE"},
+		"SQL Server 2022":                {"16.0.4265.3", 3, "server", "VIEW SERVER PERFORMANCE STATE"},
+		"Azure Database":                 {"12.0.2000.8", 5, "database", "VIEW DATABASE PERFORMANCE STATE"},
+		"Azure MI with major version 12": {"12.0.2000.8", 8, "server", "VIEW SERVER STATE"},
+		"Azure MI":                       {"16.0.4265.3", 8, "server", "VIEW SERVER PERFORMANCE STATE"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, loadedByMetrics := range []bool{false, true} {
@@ -38,7 +39,11 @@ func TestMSSQLFunctions_SharedServerInfo(t *testing.T) {
 				}, c.Logger, c.Functions)
 				if loadedByMetrics {
 					// The router must observe properties populated after its construction.
-					c.setServerProperties(tc.version, tc.edition)
+					c.serverInfo.Store(&serverInfo{
+						version:       tc.version,
+						majorVersion:  parseMajorVersion(tc.version),
+						engineEdition: tc.edition,
+					})
 				} else {
 					mock.ExpectQuery("ProductVersion.*EngineEdition").
 						WillReturnRows(sqlmock.NewRows([]string{"version", "engine_edition"}).AddRow(tc.version, tc.edition))
@@ -51,10 +56,10 @@ func TestMSSQLFunctions_SharedServerInfo(t *testing.T) {
 					assert.Equal(t, 403, response.Status, response.Message)
 					assert.Contains(t, response.Message, tc.permission)
 				}
-				version, _, edition, loaded := c.serverProperties()
-				assert.True(t, loaded)
-				assert.Equal(t, tc.version, version)
-				assert.Equal(t, tc.edition, edition)
+				assert.Equal(t, tc.version, c.currentServerInfo().version)
+				assert.Equal(t, tc.edition, c.currentServerInfo().engineEdition)
+				info := functionDeps{collector: c}.ServerInfo()
+				assert.Equal(t, tc.edition == 8, info.AzureSQLManagedInstance)
 				assert.Nil(t, c.db, "Functions must not open a metrics pool")
 				require.NoError(t, mock.ExpectationsWereMet())
 			}

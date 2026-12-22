@@ -134,3 +134,62 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 		assert.ElementsMatch(t, []string{role + ".lower_readings", role + ".upper_readings"}, scanned)
 	})
 }
+
+// Statements outlive changes to their database's connection policy. The statistics view in the listing
+// database keeps serving them even when the planning login can no longer connect to their database.
+func TestQueryPlanDatabaseAccessPostgreSQL(t *testing.T) {
+	cluster := openQueryPlanTestCluster(t, testDSNEnv)
+	ctx := t.Context()
+	name := "qp_access_" + strings.ToLower(rand.Text())
+	password := rand.Text()
+	cluster.createLogin(t, name, password)
+	target := cluster.createDatabase(t, name)
+	dsn := testRoleDSN(t, cluster.dsn, "", name, password)
+	work := openTestDB(t, dsn, name)
+	_, err := work.ExecContext(ctx, "SELECT count(*) FROM pg_catalog.pg_class WHERE relpages > 10")
+	require.NoError(t, err)
+	require.NoError(t, work.Close())
+
+	c := newTestCollector(t, dsn)
+	require.NoError(t, c.Check(ctx))
+	router := c.funcRouter.(funcapi.RawMethodHandler)
+	info := func() funcapi.ParamOption {
+		t.Helper()
+		resp := router.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Info: true})
+		require.Equal(t, 200, resp.Status, resp.Message)
+		for _, opt := range queryPlanStatementOptions(t, resp) {
+			if strings.Contains(opt.Name, " · "+name+" · "+name) && strings.Contains(opt.Name, "pg_class") {
+				return opt
+			}
+		}
+		t.Fatal("missing statement from the target database")
+		return funcapi.ParamOption{}
+	}
+	opt := info()
+	require.False(t, opt.Disabled)
+	request := funcapi.RawMethodRequest{Method: "query-plan", Args: []string{"statement:" + opt.ID, "plan:generic"}}
+	require.Equal(t, 200, router.HandleRaw(ctx, request).Status)
+
+	exec := func(query string) {
+		t.Helper()
+		_, err := cluster.admin.ExecContext(ctx, query)
+		require.NoError(t, err)
+	}
+	checkBlocked := func() {
+		t.Helper()
+		blocked := info()
+		assert.Equal(t, opt.ID, blocked.ID)
+		assert.True(t, blocked.Disabled)
+		assert.Contains(t, blocked.Name, "cannot connect")
+		resp := router.HandleRaw(ctx, request)
+		assert.Equal(t, 400, resp.Status, resp.Message)
+		assert.Contains(t, resp.Message, "cannot connect")
+	}
+	exec("REVOKE CONNECT ON DATABASE " + target + " FROM PUBLIC")
+	checkBlocked()
+	exec("GRANT CONNECT ON DATABASE " + target + " TO PUBLIC")
+	exec("ALTER DATABASE " + target + " ALLOW_CONNECTIONS false")
+	checkBlocked()
+	exec("ALTER DATABASE " + target + " ALLOW_CONNECTIONS true")
+	assert.Equal(t, 200, router.HandleRaw(ctx, request).Status)
+}

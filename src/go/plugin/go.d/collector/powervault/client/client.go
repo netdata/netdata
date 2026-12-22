@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strings"
 	"sync"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
@@ -18,6 +19,11 @@ import (
 
 // New creates a new PowerVault MCI REST API client.
 func New(ctx context.Context, client web.ClientConfig, request web.RequestConfig, digest string) (*Client, error) {
+	baseURL, err := web.ParseURL(request.URL)
+	if err != nil {
+		return nil, fmt.Errorf("parse 'url': %w", err)
+	}
+
 	httpClient, err := web.NewHTTPClient(ctx, client)
 	if err != nil {
 		return nil, err
@@ -25,6 +31,7 @@ func New(ctx context.Context, client web.ClientConfig, request web.RequestConfig
 
 	return &Client{
 		request:    request,
+		baseURL:    baseURL,
 		httpClient: httpClient,
 		digest:     digest,
 	}, nil
@@ -33,6 +40,7 @@ func New(ctx context.Context, client web.ClientConfig, request web.RequestConfig
 // Client represents a Dell PowerVault MCI API client.
 type Client struct {
 	request    web.RequestConfig
+	baseURL    *url.URL // parsed request.URL
 	httpClient *http.Client
 	digest     string // "sha256" or "md5"
 
@@ -61,7 +69,8 @@ func (c *Client) login(ctx context.Context) (string, error) {
 	resp, err := c.doOK(ctx, req)
 	defer web.CloseBody(resp)
 	if err != nil {
-		return "", fmt.Errorf("login failed: %v", err)
+		// The error names the request path, which ends with the hash. The hash is enough to log in.
+		return "", fmt.Errorf("login failed: %s", strings.ReplaceAll(err.Error(), hash, "xxxxx"))
 	}
 
 	var result struct {
@@ -250,7 +259,7 @@ func (c *Client) authHash() string {
 
 func (c *Client) newRequest(urlPath string) web.RequestConfig {
 	req := c.request.Copy()
-	u, _ := url.Parse(req.URL)
+	u := *c.baseURL
 	u.Path = path.Join(u.Path, urlPath)
 	req.URL = u.String()
 	// Clear basic auth — MCI API uses hash-based auth, not HTTP Basic.
@@ -279,7 +288,7 @@ func (c *Client) newSessionRequest(urlPath string) web.RequestConfig {
 func (c *Client) doOK(ctx context.Context, req web.RequestConfig) (*http.Response, error) {
 	httpReq, err := web.NewHTTPRequest(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("error creating request to %s: %v", req.URL, err)
+		return nil, fmt.Errorf("error creating request: %v", err)
 	}
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -288,7 +297,7 @@ func (c *Client) doOK(ctx context.Context, req web.RequestConfig) (*http.Respons
 	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
 		web.CloseBody(resp)
 		// Return resp (body closed) so callers can inspect StatusCode.
-		return resp, fmt.Errorf("%s: HTTP %d", req.URL, resp.StatusCode)
+		return resp, fmt.Errorf("%s: HTTP %d", req.RedactedURL(), resp.StatusCode)
 	}
 	return resp, nil
 }

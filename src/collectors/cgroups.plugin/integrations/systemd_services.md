@@ -24,6 +24,11 @@ Module: /sys/fs/cgroup
 
 Monitor systemd service resource utilization — CPU, memory, and disk I/O — via Linux cgroups.
 
+On cgroup v2, each monitored service with a readable `some` total in `io.pressure` also gets one I/O stall
+time chart. Compare services by `service_name` to see how long at least one task in each service waited
+for I/O, in milliseconds per second.
+
+
 
 
 This collector is only supported on the following platforms:
@@ -37,12 +42,21 @@ This collector supports collecting metrics from multiple instances of this integ
 
 #### Auto-Detection
 
-This integration doesn't support auto-detection.
+Netdata discovers service cgroups under `/system.slice` by default. I/O stall time follows the same
+service filters and collection interval as disk I/O.
+
+
+#### Limits
+
+I/O stall time starts with the first two valid readings. A service that starts and stops between
+discovery scans can be missed. The chart cannot identify the stalled task or device.
 
 
 #### Performance Impact
 
-The default configuration for this integration is not expected to impose a significant performance impact on the system.
+I/O pressure adds one time series per eligible service, including idle services. The Agent checks
+the identity of the open pressure file once per valid sample without reading it again.
+
 
 ## Setup
 
@@ -112,6 +126,7 @@ Metrics:
 | systemd.service.disk.throttle.iops | Systemd Services Throttle Disk Read/Write Operations | read, write | operations/s |
 | systemd.service.disk.queued_iops | Systemd Services Queued Disk Read/Write Operations | read, write | operations/s |
 | systemd.service.disk.merged_iops | Systemd Services Merged Disk Read/Write Operations | read, write | operations/s |
+| systemd.service.io_some_pressure_stall_time | Systemd service I/O stall time | time | milliseconds/s |
 | systemd.service.pids.current | Systemd Services Number of Processes | pids | pids |
 | systemd.service.cachestat_ratio | Hit ratio | ratio | % |
 | systemd.service.cachestat_dirties | Number of dirty pages | dirty | page/s |

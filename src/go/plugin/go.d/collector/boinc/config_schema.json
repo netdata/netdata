@@ -4,60 +4,169 @@
     "title": "BOINC collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 1
-      },
-      "autodetection_retry": {
-        "title": "Detection retry",
-        "description": "Recheck interval in seconds. Zero means no recheck will be scheduled.",
-        "type": "integer",
-        "minimum": 0,
-        "default": 60
-      },
       "address": {
         "title": "Address",
-        "description": "The IP address and port where the BOINC client listens for connections.",
+        "description": "Address of the GUI RPC port of the BOINC client, as `host:port`, or the path of its Unix socket.",
         "type": "string",
         "default": "127.0.0.1:31416"
       },
       "timeout": {
         "title": "Timeout",
-        "description": "Timeout for establishing a connection and communication (reading and writing) in seconds.",
+        "description": "Connection and read/write timeout, in seconds.",
         "type": "number",
         "minimum": 0.5,
         "default": 1
       },
       "password": {
         "title": "Password",
-        "description": "The GUI RPC password for authentication.",
+        "description": "GUI RPC password of the BOINC client. Netdata uses it only when the client asks for it, which it does for connections from other hosts.",
         "type": "string"
       },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 1
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
+      },
+      "ha": {
+        "title": "High availability",
+        "description": "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "description": "Collect this job from one Agent of the group at a time. Every Agent of the group needs the same job.",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Unit name",
+            "description": "Optional. Jobs with the same unit name move between Agents together. Set the same name on every Agent. Leave empty to identify the job automatically.",
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9._-]+$"
+          },
+          "group": {
+            "title": "Group",
+            "description": "Optional. The high availability group to use when this Agent runs more than one.",
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "type": "object"
+            },
+            "then": {
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        ]
       }
     },
     "required": [
       "address"
+    ],
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "vnode": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "vnode"
+          ]
+        },
+        "then": {
+          "properties": {
+            "ha": {
+              "type": "null"
+            }
+          }
+        }
+      }
     ]
   },
   "uiSchema": {
-    "autodetection_retry": {
-      "ui:help": "This option determines how frequently (in seconds) Netdata will retry data collection jobs that failed initially, with the value of 60 meaning it retries to start data collection jobs every 60 seconds, while setting it to 0 disables this retry mechanism entirely."
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "address",
+            "timeout"
+          ]
+        },
+        {
+          "title": "Auth",
+          "fields": [
+            "password"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
+          ]
+        }
+      ]
     },
-    "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+    "address": {
+      "ui:help": "The BOINC client listens on TCP port 31416 of `127.0.0.1` only, unless it allows GUI RPC from other hosts with `--allow_remote_gui_rpc` or a list of hosts in `remote_hosts.cfg`. To monitor it from another host or in a container, allow Netdata as the integration page shows.\n\nA client started with `--gui_rpc_unix_domain` listens on the Unix socket `boinc_socket` in its data directory instead, for example `/var/lib/boinc-client/boinc_socket`. The `netdata` user needs write permission on the socket."
     },
     "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
+      "ui:help": "Accepts decimals, for example `1.5`."
     },
     "password": {
-      "ui:widget": "password"
+      "ui:widget": "password",
+      "ui:placeholder": "${env:BOINC_GUI_RPC_PASSWORD}",
+      "ui:help": "The password is the content of `gui_rpc_auth.cfg` in the data directory of the client, or the `BOINC_GUI_RPC_PASSWORD` of the `boinc/client` Docker image. A client whose `gui_rpc_auth.cfg` is empty, as the Debian package installs it, asks for no password.\n\nA connection through a Docker port mapping comes from the Docker network, not from the host of the client, so a client in a container asks for the password even when Netdata connects to `127.0.0.1`, unless the container uses the host network."
+    },
+    "vnode": {
+      "ui:placeholder": "boinc-client",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
+    },
+    "ha": {
+      "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
+      "ui:order": [
+        "enabled",
+        "name",
+        "group"
+      ],
+      "group": {
+        "ui:placeholder": "dc1"
+      }
     }
   }
 }

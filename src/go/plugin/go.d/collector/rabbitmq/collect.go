@@ -4,111 +4,106 @@ package rabbitmq
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	if c.queryClusterMeta {
-		id, name, err := c.getClusterMeta(ctx)
+// pollResult holds the responses of one poll. The list of an endpoint that failed or was not read is nil.
+type pollResult struct {
+	overview apiOverview
+	nodes    []apiNode
+	vhosts   []apiVhost
+	queues   []apiQueue
+}
+
+// clusterMeta holds the cluster labels that every chart carries. The ID is read on the first poll, and the labels are
+// built from it and the cluster name of the first overview.
+type clusterMeta struct {
+	id       string
+	labels   []metrix.Label  // cluster_id and cluster_name; nil until the first overview
+	labelSet metrix.LabelSet // the same labels, for the cluster-wide charts
+}
+
+// poll reads the enabled endpoints in order and stops at the first failure. Without the overview, or on the first
+// poll without the cluster ID, it returns no result. A later failure returns the responses read before it, together
+// with the error.
+func (c *Collector) poll(ctx context.Context) (*pollResult, error) {
+	if c.cluster == nil {
+		id, err := c.fetchClusterID(ctx)
 		if err != nil {
 			return nil, err
 		}
-		c.queryClusterMeta = false
-		c.clusterId = id
-		c.clusterName = name
+		c.cluster = &clusterMeta{
+			id: id,
+		}
 	}
 
-	c.cache.resetSeen()
-
-	mx := make(map[string]int64)
-
-	if err := c.collectOverview(ctx, mx); err != nil {
+	var res pollResult
+	var err error
+	if res.overview, err = fetchJSON[apiOverview](ctx, c, urlPathOverview); err != nil {
 		return nil, err
 	}
-	if err := c.collectNodes(ctx, mx); err != nil {
-		return mx, err
+	if c.cluster.labels == nil {
+		c.setClusterLabels(res.overview.ClusterName)
 	}
-	if err := c.collectVhosts(ctx, mx); err != nil {
-		return mx, err
+	if res.nodes, err = fetchJSON[[]apiNode](ctx, c, urlPathNodes); err != nil {
+		return &res, err
+	}
+	if res.vhosts, err = fetchJSON[[]apiVhost](ctx, c, urlPathVhosts); err != nil {
+		return &res, err
 	}
 	if c.CollectQueues {
-		if err := c.collectQueues(ctx, mx); err != nil {
-			return mx, err
+		if res.queues, err = fetchJSON[[]apiQueue](ctx, c, urlPathQueues); err != nil {
+			return &res, err
 		}
 	}
-
-	c.updateCharts()
-
-	return mx, nil
+	return &res, ctx.Err()
 }
 
-func (c *Collector) getClusterMeta(ctx context.Context) (id string, name string, err error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathAPIWhoami)
+// fetchClusterID checks the user and reads the cluster ID. Only a user with the administrator tag can read it; for
+// other users the ID is empty. A RabbitMQ without the ID parameter answers 404, and the ID becomes "unknown".
+func (c *Collector) fetchClusterID(ctx context.Context) (string, error) {
+	user, err := fetchJSON[apiWhoami](ctx, c, urlPathWhoami)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to create whoami request: %w", err)
+		return "", err
 	}
-
-	var user apiWhoamiResp
-	if err := c.webClient().RequestJSON(req, &user); err != nil {
-		return "", "", fmt.Errorf("failed to send whoami request: %w", err)
-	}
-
 	if user.Name == "" {
-		return "", "", fmt.Errorf("unexpected response: whoami: user name n is empty")
+		return "", errors.New("not the RabbitMQ management API: '/api/whoami' returned no user name")
+	}
+	if !isAdministrator(user.Tags) {
+		c.Warningf("user '%s' has no 'administrator' tag: the cluster_id label stays empty", user.Name)
+		return "", nil
 	}
 
-	// In RabbitMQ < 3.8.3 the `tags` field may be returned as a single string
-	// (e.g. "administrator,management") instead of an array. We intentionally
-	// treat it as one tag and do not split on commas here.
-	if !slices.ContainsFunc(user.Tags, func(s string) bool {
-		return strings.Contains(s, "administrator")
-	}) {
-		c.Warningf("user %s lacks 'administrator' tag: cluster ID and name cannot be collected.", user.Name)
-		return "", "", nil
+	param, err := fetchJSON[apiGlobalParameter](ctx, c, urlPathClusterID)
+	switch {
+	case web.IsStatusCode(err, http.StatusNotFound):
+		return "unknown", nil
+	case err != nil:
+		return "", err
+	default:
+		return strings.TrimPrefix(param.Value, "rabbitmq-cluster-id-"), nil
 	}
-
-	req, err = web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathAPIDefinitions)
-	if err != nil {
-		return "", "", fmt.Errorf("failed to create definitions request: %w", err)
-	}
-
-	var resp apiDefinitionsResp
-
-	if err := c.webClient().RequestJSON(req, &resp); err != nil {
-		return "", "", err
-	}
-
-	id = "unknown"
-	name = "unset"
-
-	for _, v := range resp.GlobalParams {
-		switch v.Name {
-		case "cluster_name":
-			name, _ = v.Value.(string)
-		case "internal_cluster_id":
-			id, _ = v.Value.(string)
-			id = strings.TrimPrefix(id, "rabbitmq-cluster-id-")
-		}
-	}
-
-	return id, name, nil
 }
 
-func (c *Collector) webClient() *web.Client {
-	return web.DoHTTP(c.httpClient).OnNokCode(func(resp *http.Response) (bool, error) {
-		var msg struct {
-			Error  string `json:"error"`
-			Reason string `json:"reason"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&msg); err == nil && msg.Error != "" {
-			return false, fmt.Errorf("err '%s', reason '%s'", msg.Error, msg.Reason)
-		}
-		return false, nil
-	})
+// setClusterLabels builds the cluster labels. The name is the one RabbitMQ reports in the overview: the name set with
+// "rabbitmqctl set_cluster_name", or else a default built from the answering node's name and host name, which differs
+// between nodes.
+func (c *Collector) setClusterLabels(name string) {
+	c.cluster.labels = []metrix.Label{
+		{Key: "cluster_id", Value: c.cluster.id},
+		{Key: "cluster_name", Value: name},
+	}
+	c.cluster.labelSet = c.metrics.meter.LabelSet(c.cluster.labels...)
+}
+
+// isAdministrator reports whether the tags include administrator. Tags of RabbitMQ before 3.8.3 arrive as one
+// comma-separated string, hence the substring match.
+func isAdministrator(tags []string) bool {
+	return slices.ContainsFunc(tags, func(tag string) bool { return strings.Contains(tag, "administrator") })
 }

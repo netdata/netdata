@@ -14,7 +14,7 @@ struct simple_pattern {
     struct simple_pattern *next;
 };
 
-static struct simple_pattern *parse_pattern(char *str, SIMPLE_PREFIX_MODE default_mode, size_t count) {
+static struct simple_pattern *parse_pattern(char *str, SIMPLE_PREFIX_MODE default_mode, bool case_sensitive, size_t count) {
     if(unlikely(count >= 1000))
         return NULL;
 
@@ -34,7 +34,7 @@ static struct simple_pattern *parse_pattern(char *str, SIMPLE_PREFIX_MODE defaul
     // do we have an asterisk in the middle?
     if(*c == '*' && c[1] != '\0') {
         // yes, we have
-        child = parse_pattern(c, default_mode, count + 1);
+        child = parse_pattern(c, default_mode, case_sensitive, count + 1);
         c[1] = '\0';
     }
 
@@ -68,6 +68,7 @@ static struct simple_pattern *parse_pattern(char *str, SIMPLE_PREFIX_MODE defaul
         m->mode = SIMPLE_PATTERN_SUBSTRING;
     }
 
+    m->case_sensitive = case_sensitive;
     m->child = child;
 
     return m;
@@ -143,9 +144,8 @@ SIMPLE_PATTERN *simple_pattern_create(const char *list, const char *separators, 
             continue;
 
         // fprintf(stderr, "FOUND PATTERN: '%s'\n", buf);
-        struct simple_pattern *m = parse_pattern(buf, default_mode, 0);
+        struct simple_pattern *m = parse_pattern(buf, default_mode, case_sensitive, 0);
         m->negative = negative;
-        m->case_sensitive = case_sensitive;
 
         if(default_mode == SIMPLE_PATTERN_SUBSTRING) {
             m->mode = SIMPLE_PATTERN_SUBSTRING;
@@ -459,4 +459,65 @@ bool simple_pattern_contains_wildcards(const char *str, const char *separators) 
     }
 
     return false;
+}
+
+static int simple_pattern_unittest_case(const char *pattern, SIMPLE_PREFIX_MODE mode, bool case_sensitive,
+                                        const char *str, SIMPLE_PATTERN_RESULT expected, const char *expected_wildcarded) {
+    char wildcarded[100] = "";
+    SIMPLE_PATTERN *p = simple_pattern_create(pattern, NULL, mode, case_sensitive);
+    SIMPLE_PATTERN_RESULT ret = simple_pattern_matches_extract(p, str, wildcarded, sizeof(wildcarded));
+    simple_pattern_free(p);
+
+    if(ret != expected || (expected_wildcarded && strcmp(wildcarded, expected_wildcarded) != 0)) {
+        fprintf(stderr, "SIMPLE_PATTERN: FAILED: pattern '%s' (%s) vs '%s': got result %d, wildcarded '%s', "
+                        "expected result %d, wildcarded '%s'\n",
+                pattern, case_sensitive ? "case sensitive" : "case insensitive", str, ret, wildcarded,
+                expected, expected_wildcarded ? expected_wildcarded : "(not checked)");
+        return 1;
+    }
+
+    return 0;
+}
+
+int simple_pattern_unittest(void) {
+    int errors = 0;
+    const SIMPLE_PATTERN_RESULT YES = SP_MATCHED_POSITIVE, NO = SP_NOT_MATCHED, NEG = SP_MATCHED_NEGATIVE;
+    const SIMPLE_PREFIX_MODE EXACT = SIMPLE_PATTERN_EXACT, SUBSTRING = SIMPLE_PATTERN_SUBSTRING;
+
+    // a segment after an inner '*'
+    errors += simple_pattern_unittest_case("abc*DEF", EXACT, true, "abcDEF", YES, NULL);
+    errors += simple_pattern_unittest_case("abc*DEF", EXACT, true, "abcdef", NO, NULL);
+    errors += simple_pattern_unittest_case("abc*DEF", EXACT, true, "ABCDEF", NO, NULL);
+    errors += simple_pattern_unittest_case("abc*DEF", EXACT, false, "abcDEF", YES, NULL);
+    errors += simple_pattern_unittest_case("abc*DEF", EXACT, false, "abcdef", YES, NULL);
+    errors += simple_pattern_unittest_case("abc*DEF", EXACT, false, "ABCDEF", YES, NULL);
+
+    // single segment
+    errors += simple_pattern_unittest_case("*DEF", EXACT, true, "xDEF", YES, NULL);
+    errors += simple_pattern_unittest_case("*DEF", EXACT, true, "xdef", NO, NULL);
+    errors += simple_pattern_unittest_case("*DEF", EXACT, false, "xdef", YES, NULL);
+    errors += simple_pattern_unittest_case("abc*", EXACT, true, "abcx", YES, NULL);
+    errors += simple_pattern_unittest_case("abc*", EXACT, true, "ABCx", NO, NULL);
+    errors += simple_pattern_unittest_case("abc*", EXACT, false, "ABCx", YES, NULL);
+
+    // middle and last segments
+    errors += simple_pattern_unittest_case("a*b*C", EXACT, true, "abC", YES, NULL);
+    errors += simple_pattern_unittest_case("a*b*C", EXACT, true, "aBC", NO, NULL);
+    errors += simple_pattern_unittest_case("a*b*C", EXACT, true, "abc", NO, NULL);
+    errors += simple_pattern_unittest_case("a*b*C", EXACT, false, "ABc", YES, NULL);
+    errors += simple_pattern_unittest_case("a*b*C", EXACT, true, "aBxbC", YES, "Bx");
+    errors += simple_pattern_unittest_case("a*b*C", EXACT, false, "aBxbC", YES, "xb");
+
+    // negative patterns
+    errors += simple_pattern_unittest_case("!abc*DEF *", EXACT, true, "abcDEF", NEG, NULL);
+    errors += simple_pattern_unittest_case("!abc*DEF *", EXACT, true, "abcdef", YES, NULL);
+    errors += simple_pattern_unittest_case("!abc*DEF *", EXACT, false, "abcdef", NEG, NULL);
+
+    // substring default mode
+    errors += simple_pattern_unittest_case("abc*DEF", SUBSTRING, true, "xxabcYYDEFzz", YES, NULL);
+    errors += simple_pattern_unittest_case("abc*DEF", SUBSTRING, true, "xxabcYYdefzz", NO, NULL);
+    errors += simple_pattern_unittest_case("abc*DEF", SUBSTRING, false, "xxabcYYdefzz", YES, NULL);
+
+    fprintf(stderr, "SIMPLE_PATTERN: %d errors\n", errors);
+    return errors;
 }

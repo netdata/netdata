@@ -68,7 +68,7 @@ func (f *httpFetcher) fetch(ctx context.Context, w io.Writer) error {
 	defer web.CloseBody(resp)
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("server '%s' returned HTTP status code %d (%s)", req.URL, resp.StatusCode, resp.Status)
+		return fmt.Errorf("server '%s' returned HTTP status code %d (%s)", req.URL.Redacted(), resp.StatusCode, resp.Status)
 	}
 
 	if !strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {

@@ -3,26 +3,30 @@
 package dockerhub
 
 import (
-	"context"
-	"errors"
-
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-func (c *Collector) validateConfig() error {
-	if c.URL == "" {
-		return errors.New("url not set")
-	}
-	if len(c.Repositories) == 0 {
-		return errors.New("repositories not set")
-	}
-	return nil
+type repositoryTarget struct {
+	name    string
+	url     string
+	metrics repositoryMetrics
 }
 
-func (c *Collector) initApiClient(ctx context.Context) (*apiClient, error) {
-	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
+func (c *Collector) initTargets() error {
+	base, err := web.ParseURL(c.URL)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return newAPIClient(client, c.RequestConfig), nil
+
+	// A job's repository list is fixed. Bind each endpoint and its labels once.
+	meter := c.store.Write().SnapshotMeter("")
+	c.targets = make([]repositoryTarget, len(c.Repositories))
+	for i, name := range c.Repositories {
+		c.targets[i] = repositoryTarget{
+			name:    name,
+			url:     base.JoinPath(name).String(),
+			metrics: newRepositoryMetrics(meter, name),
+		}
+	}
+	return nil
 }

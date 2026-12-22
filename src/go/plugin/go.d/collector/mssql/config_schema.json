@@ -25,8 +25,8 @@
         "default": "sqlserver://localhost:1433"
       },
       "cloud_auth": {
-        "title": "Cloud auth",
-        "description": "Optional cloud authentication settings for Azure SQL Managed Instance.",
+        "title": "Cloud authentication",
+        "description": "Sign in to Azure SQL Managed Instance with a Microsoft Entra ID token instead of the credentials in `dsn`.",
         "type": "object",
         "properties": {
           "provider": {
@@ -56,8 +56,8 @@
                     "const": "azure_ad"
                   },
                   "azure_ad": {
-                    "title": "Azure AD",
-                    "description": "Microsoft Entra (Azure AD) settings used when provider is `azure_ad`.",
+                    "title": "Microsoft Entra ID",
+                    "description": "The Microsoft Entra ID (formerly Azure AD) identity Netdata signs in with.",
                     "type": "object",
                     "properties": {
                       "mode": {
@@ -81,8 +81,8 @@
                                 "const": "service_principal"
                               },
                               "mode_service_principal": {
-                                "title": "Service Principal",
-                                "description": "Service principal settings used when mode is `service_principal`.",
+                                "title": "Service principal",
+                                "description": "Credentials of the app registration Netdata signs in as.",
                                 "type": "object",
                                 "properties": {
                                   "tenant_id": {
@@ -96,7 +96,7 @@
                                     "type": "string"
                                   },
                                   "client_secret": {
-                                    "title": "Client Secret",
+                                    "title": "Client secret",
                                     "description": "Client secret of the service principal. Required in `service_principal` mode.",
                                     "type": "string"
                                   }
@@ -118,8 +118,8 @@
                                 "const": "managed_identity"
                               },
                               "mode_managed_identity": {
-                                "title": "Managed Identity",
-                                "description": "Managed identity settings used when mode is `managed_identity`.",
+                                "title": "Managed identity",
+                                "description": "Which identity of the Azure resource running Netdata to use.",
                                 "type": "object",
                                 "properties": {
                                   "client_id": {
@@ -160,6 +160,47 @@
         "type": "string",
         "default": ""
       },
+      "ha": {
+        "title": "High availability",
+        "description": "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "description": "Collect this job from one Agent of the group at a time. Every Agent of the group needs the same job.",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Unit name",
+            "description": "Optional. Jobs with the same unit name move between Agents together. Set the same name on every Agent. Leave empty to identify the job automatically.",
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9._-]+$"
+          },
+          "group": {
+            "title": "Group",
+            "description": "Optional. The high availability group to use when this Agent runs more than one.",
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "type": "object"
+            },
+            "then": {
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        ]
+      },
       "timeout": {
         "title": "Timeout",
         "description": "Query timeout, in seconds.",
@@ -168,104 +209,152 @@
         "default": 5
       },
       "collect_disabled_jobs": {
-        "title": "Collect disabled SQL Agent job executions",
+        "title": "Collect executions of disabled jobs",
         "description": "Also create execution charts for disabled SQL Server Agent jobs. The enabled/disabled status chart always covers every job.",
         "type": "boolean",
         "default": false
       },
       "functions": {
         "title": "Functions",
-        "description": "Configuration for Netdata functions exposed by this collector.",
+        "description": "Diagnostic queries that run when someone opens a Function in the dashboard, not on every collection.",
         "type": "object",
         "properties": {
           "top_queries": {
-            "title": "Top Queries",
-            "description": "Configuration for top-queries. Uses Query Store across enabled user databases and falls back to the plan cache (sys.dm_exec_query_stats) when Query Store is unavailable or disabled.",
+            "title": "Top queries",
+            "description": "Lists the most expensive query patterns from Query Store, or from the plan cache when Query Store cannot be read.",
             "type": "object",
             "properties": {
               "disabled": {
                 "title": "Disabled",
-                "description": "Disable the top-queries Function.",
+                "description": "Turns off the `top-queries` Function.",
                 "type": "boolean",
                 "default": false
               },
               "timeout": {
                 "title": "Timeout",
-                "description": "Query timeout for top-queries requests, in seconds, independent of the metrics `timeout`. Zero uses the built-in 30 seconds.",
+                "description": "Query timeout for `top-queries` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.",
                 "type": "number",
                 "minimum": 0,
                 "default": 30
               },
               "limit": {
                 "title": "Limit",
-                "description": "Maximum number of query patterns top-queries returns. Zero uses the built-in 500.",
+                "description": "Maximum number of query patterns `top-queries` returns. Zero uses the built-in 500.",
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 5000,
                 "default": 500
               },
               "time_window_days": {
-                "title": "Time Window (Days)",
-                "description": "Days of query statistics top-queries covers. Zero uses the built-in 7 days; -1 covers all retained history.",
+                "title": "Time window",
+                "description": "How many days of query statistics `top-queries` covers. Zero uses the built-in 7 days; -1 covers all retained history.",
                 "type": "integer",
                 "minimum": -1,
                 "default": 7
               }
             }
           },
-          "deadlock_info": {
-            "title": "Deadlock Info",
-            "description": "Configuration for the deadlock-info function.",
+          "query_history": {
+            "title": "Query history",
+            "description": "Lists the queries that Query Store recorded in the timeframe selected in the dashboard.",
             "type": "object",
             "properties": {
               "disabled": {
                 "title": "Disabled",
-                "description": "Disable the deadlock-info Function.",
+                "description": "Turns off the `query-history` Function.",
                 "type": "boolean",
                 "default": false
               },
               "timeout": {
                 "title": "Timeout",
-                "description": "Query timeout for deadlock-info requests, in seconds, independent of the metrics `timeout`. Zero uses the built-in 30 seconds.",
+                "description": "Query timeout for `query-history` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.",
+                "type": "number",
+                "minimum": 0,
+                "default": 30
+              },
+              "limit": {
+                "title": "Limit",
+                "description": "Maximum number of queries `query-history` returns. Zero uses the built-in 500.",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5000,
+                "default": 500
+              }
+            }
+          },
+          "running_queries": {
+            "title": "Running queries",
+            "description": "Lists what runs on the server now, and which session blocks which.",
+            "type": "object",
+            "properties": {
+              "disabled": {
+                "title": "Disabled",
+                "description": "Turns off the `running-queries` Function.",
+                "type": "boolean",
+                "default": false
+              },
+              "timeout": {
+                "title": "Timeout",
+                "description": "Query timeout for `running-queries` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.",
+                "type": "number",
+                "minimum": 0,
+                "default": 30
+              }
+            }
+          },
+          "deadlock_info": {
+            "title": "Deadlock info",
+            "description": "Shows the most recent deadlock and the sessions that took part in it.",
+            "type": "object",
+            "properties": {
+              "disabled": {
+                "title": "Disabled",
+                "description": "Turns off the `deadlock-info` Function.",
+                "type": "boolean",
+                "default": false
+              },
+              "timeout": {
+                "title": "Timeout",
+                "description": "Query timeout for `deadlock-info` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.",
                 "type": "number",
                 "minimum": 0,
                 "default": 30
               },
               "use_ring_buffer": {
-                "title": "Use Ring Buffer",
-                "description": "Read deadlock reports from the ring_buffer target of the built-in `system_health` session instead of its event_file target.",
+                "title": "Use ring buffer",
+                "description": "Read deadlocks from the in-memory `ring_buffer` target of the built-in `system_health` session instead of its event files.",
                 "type": "boolean",
                 "default": false
               }
             }
           },
           "error_info": {
-            "title": "Error Info",
-            "description": "Configuration for the error-info function.",
+            "title": "Error info",
+            "description": "Lists recent SQL errors captured by an Extended Events session.",
             "type": "object",
             "properties": {
               "disabled": {
                 "title": "Disabled",
-                "description": "Disable the error-info Function.",
+                "description": "Turns off the `error-info` Function.",
                 "type": "boolean",
                 "default": false
               },
               "timeout": {
                 "title": "Timeout",
-                "description": "Query timeout for error-info requests, in seconds, independent of the metrics `timeout`. Zero uses the built-in 30 seconds.",
+                "description": "Query timeout for `error-info` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.",
                 "type": "number",
                 "minimum": 0,
                 "default": 30
               },
               "session_name": {
-                "title": "Session Name",
+                "title": "Session name",
                 "description": "Name of the server-scoped Extended Events session that captures `error_reported` events.",
                 "type": "string",
                 "default": "netdata_errors"
               },
               "use_ring_buffer": {
-                "title": "Use Ring Buffer",
-                "description": "Read error events from the session's ring_buffer target instead of its event_file target.",
+                "title": "Use ring buffer",
+                "description": "Read errors from the in-memory `ring_buffer` target of the session instead of its event files.",
                 "type": "boolean",
                 "default": false
               }
@@ -280,19 +369,51 @@
     "additionalProperties": false,
     "patternProperties": {
       "^name$": {}
-    }
+    },
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "vnode": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "vnode"
+          ]
+        },
+        "then": {
+          "properties": {
+            "ha": {
+              "type": "null"
+            }
+          }
+        }
+      }
+    ]
   },
   "uiSchema": {
     "dsn": {
-      "ui:placeholder": "sqlserver://user:password@localhost:1433",
       "ui:widget": "password",
-      "ui:help": "URL form: `sqlserver://user:password@host:1433`; `sqlserver://host:1433` for Windows Authentication (Windows only); `sqlserver://user:password@host/INSTANCENAME` for a named instance (needs the SQL Server Browser service); `sqlserver://my-instance.dns-zone.database.windows.net:1433?database=master` for an Azure SQL Managed Instance private endpoint. Append `?encrypt=true` for an encrypted connection to a trusted certificate. Percent-encode reserved characters in the password (`@` as `%40`). Azure SQL Database is not supported by this collector."
+      "ui:help": "- SQL login: `sqlserver://user:password@host:1433`\n- Windows Authentication, on Windows only: `sqlserver://host:1433`\n- Named instance, found through the SQL Server Browser service: `sqlserver://user:password@host/INSTANCENAME`\n- Azure SQL Managed Instance, private endpoint: `sqlserver://my-instance.dns-zone.database.windows.net:1433?database=master`\n\nAdd `?encrypt=true` to encrypt the connection and verify the server certificate.\n\nThe password can come from a secret, such as `${env:MSSQL_PASSWORD}`. Percent-encode reserved characters in a literal password (`@` as `%40`).\n\nAzure SQL Database is not supported."
+    },
+    "timeout": {
+      "ui:help": "Applies to each query separately. Decimals are accepted: `0.5` is 500 ms."
     },
     "vnode": {
       "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
-    "timeout": {
-      "ui:help": "Accepts decimals for sub-second granularity (e.g., 0.5 for 500ms)."
+    "ha": {
+      "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
+      "ui:order": [
+        "enabled",
+        "name",
+        "group"
+      ],
+      "group": {
+        "ui:placeholder": "dc1"
+      }
     },
     "cloud_auth": {
       "provider": {
@@ -300,7 +421,7 @@
         "ui:options": {
           "inline": true
         },
-        "ui:help": "`azure_ad` needs a login created `FROM EXTERNAL PROVIDER` for the service principal or managed identity on Azure SQL Managed Instance; the DSN then carries no username and password."
+        "ui:help": "With `azure_ad`, leave the username and password out of `dsn`, and create a login `FROM EXTERNAL PROVIDER` on the managed instance for the service principal or managed identity."
       },
       "azure_ad": {
         "mode": {
@@ -308,7 +429,7 @@
           "ui:options": {
             "inline": true
           },
-          "ui:help": "Choose how Netdata gets Azure credentials.\n\n- `service_principal`: Use an Azure app / service principal. Requires `tenant_id`, `client_id`, and `client_secret` in `mode_service_principal`.\n- `managed_identity`: Use the managed identity attached to the Azure resource running Netdata. Set `mode_managed_identity.client_id` only for a user-assigned identity.\n- `default`: Use the Azure SDK `DefaultAzureCredential` chain. This automatically tries available Azure credential sources, such as environment-based credentials, managed identity, and local developer credentials.\n\nUse `service_principal` for explicit app credentials. Use `managed_identity` when Netdata runs on an Azure resource with an attached identity. Use `default` when you want Azure SDK auto-discovery or local development convenience."
+          "ui:help": "Choose `managed_identity` when Netdata runs on an Azure resource with an identity attached, and `service_principal` everywhere else.\n\n`default` tries environment credentials, a managed identity and local developer sign-ins in turn, which suits development more than production."
         },
         "mode_service_principal": {
           "client_secret": {
@@ -317,35 +438,51 @@
         }
       }
     },
+    "collect_disabled_jobs": {
+      "ui:help": "Adds the same four execution charts (last status, duration, age, current run time) for each disabled job. The stock last-execution alerts still fire only for enabled jobs."
+    },
     "functions": {
       "top_queries": {
         "disabled": {
-          "ui:help": "WARNING: query text may contain unmasked PII (customer names, emails, IDs). Query text and runtime views require version-specific server and per-database performance-state permissions."
-        },
-        "time_window_days": {
-          "ui:help": "With Query Store the window selects the runtime statistics intervals to aggregate; on the plan-cache fallback it keeps only plans executed within the window. Shorter windows are cheaper on busy servers."
+          "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
         },
         "limit": {
-          "ui:help": "The same limit caps the rows error-info returns."
+          "ui:help": "The same limit caps the rows `error-info` returns."
+        },
+        "time_window_days": {
+          "ui:help": "Query Store adds up the statistics recorded in the window. The plan cache keeps no history, so there the window selects the plans that last ran within it.\n\nA shorter window makes the query cheaper on a busy server."
+        }
+      },
+      "query_history": {
+        "disabled": {
+          "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
+        },
+        "limit": {
+          "ui:help": "When more queries ran in the selected timeframe, the Function returns those that rank highest by the selected sort column."
+        }
+      },
+      "running_queries": {
+        "disabled": {
+          "ui:help": "The Function returns raw query text, which can contain personal or business data, and the login and host name of each session. Turn it off where people who can open the dashboard must not see them."
         }
       },
       "deadlock_info": {
         "disabled": {
-          "ui:help": "WARNING: Query text may contain unmasked sensitive literals. Requires VIEW SERVER PERFORMANCE STATE on SQL Server 2022+, or VIEW SERVER STATE on older versions. Unavailable on Azure SQL Database."
+          "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
         },
         "use_ring_buffer": {
-          "ui:help": "The ring buffer is volatile (lost on restart or failover), small, and costlier to parse than the event files. SQL Server and Azure SQL Managed Instance only: Azure SQL Database has no system_health session, so deadlock-info is unavailable there regardless."
+          "ui:help": "The ring buffer is small and is emptied by a restart or failover, so older deadlocks disappear sooner than from the event files. Reading it also costs the server more CPU."
         }
       },
       "error_info": {
         "disabled": {
-          "ui:help": "WARNING: Error messages and query text may contain unmasked sensitive literals. Requires VIEW SERVER PERFORMANCE STATE on SQL Server 2022+, VIEW SERVER STATE on older versions."
+          "ui:help": "The Function returns raw query text, which can contain personal or business data. Turn it off where people who can open the dashboard must not see it."
         },
         "session_name": {
-          "ui:help": "Create the session as an administrator, capturing sqlserver.error_reported with the sql_text and query_hash actions, with an event_file target (default) or a ring_buffer target. When it is missing, SQL Server and Managed Instance fall back to system_health with reduced coverage. On Managed Instance, event_file requires an Azure Blob Storage URL and storage access configured for the Database Engine."
+          "ui:help": "Netdata does not create the session: an administrator does, with the `sql_text` and `query_hash` actions. The statements are on the integration page.\n\nWhen the session cannot be read, the Function falls back to the built-in `system_health` session, which records only some errors."
         },
         "use_ring_buffer": {
-          "ui:help": "Use it where event files cannot be stored, such as Managed Instance without configured Blob Storage. The session must be running; events are lost on restart or failover, capacity is limited, and XML parsing costs more CPU than reading event files."
+          "ui:help": "Use it where event files cannot be stored, such as a managed instance without Azure Blob Storage. The session must be running. Its events are lost on restart or failover, and reading them costs the server more CPU."
         }
       }
     },
@@ -359,13 +496,8 @@
             "autodetection_retry",
             "dsn",
             "timeout",
-            "vnode"
-          ]
-        },
-        {
-          "title": "SQL Agent",
-          "fields": [
-            "collect_disabled_jobs"
+            "vnode",
+            "ha"
           ]
         },
         {
@@ -375,15 +507,18 @@
           ]
         },
         {
+          "title": "SQL Agent",
+          "fields": [
+            "collect_disabled_jobs"
+          ]
+        },
+        {
           "title": "Functions",
           "fields": [
             "functions"
           ]
         }
       ]
-    },
-    "collect_disabled_jobs": {
-      "ui:help": "Adds the same four execution charts (last status, duration, age, current run time) for each disabled job. The stock last-execution alerts still fire only for enabled jobs."
     }
   }
 }

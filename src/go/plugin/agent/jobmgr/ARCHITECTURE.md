@@ -446,6 +446,11 @@ A **job identity** is a module plus a job name. Its controller admits one config
 installed runtime may collect for it. Stock/user files, discovery and DynCfg commands supply configurations; the
 controller owns activation and recovery.
 
+The controller announces collector templates and jobs to the Agent as `<plugin>:collector:<module>[:<job>]` under the
+DynCfg path `/collectors/<plugin>/Jobs`, which the Dynamic Configuration UI shows as Collectors. A plugin whose jobs
+are not collectors names another last part with `composition.Config.DynCfgSection` (`ha.plugin`: `HighAvailability`);
+the IDs stay the same (`joboutput/dyncfg_jobs.go`).
+
 ### The config validation boundary
 
 External configuration is untrusted batch input. Production producers validate successfully decoded entries against
@@ -949,9 +954,11 @@ collects.
   that does not collect parks its accepted activation on it; every way back to collecting is the activation wake
   from the gate's `OnChange`.
 - **Standby is published, never stored.** The graph keeps `accepted`; status publication shows `standby` while the
-  committed activation waits for ownership. Any new activation clears the wait. A command's preflight only suspends
-  it, and a rejected change resumes it. A frame that restates the job while the wait is committed shows `standby`:
-  the rejected change, and any command answered before the wait resumes.
+  committed activation waits for ownership. Any new activation clears the wait, except the one a Store change starts
+  for a waiting job: it is retained, decides nothing before it resumes and then asks the gate again. A command's
+  preflight only suspends the parked activation, and a rejected change resumes it. A frame that restates the job while
+  the record waits shows `standby`: the rejected change, and any command answered before the resumed activation, or the
+  one a Store change started, commits an outcome.
 - **The deciding read is lane-serialized.** The candidate stage reads the decision after construction, before Init
   and Check, as a hint that keeps standby jobs off their targets. The read that decides installation is made while
   preparing the installing transaction, on the job's lane. A loss after that read makes the gate submit an ownership
@@ -983,6 +990,13 @@ collects.
     registers a unit again, so a commit prepared before the deadline cannot extend it. The record keeps the dormant
     claim until its next commit, which finds no registration and derives the claim as if there had been none: no
     claim, unless that commit resolves the job as shared.
+  - A build is in flight from the commit that dispatches it until the commit of its outcome: while the record
+    prepares or starts it, and while a waiting record's work is not the one its wait parked (the record keeps that
+    work's token). A woken wait resumes through a commit that gives the work a new attempt, and a Store change gives
+    a waiting job a new activation, so a stale claim stays held with its node while either builds, whatever commits
+    in between. The build's outcome decides the claim. A build that parks again without resolving the new sharing
+    parks its own work, so the next commit with no work turns the stale claim dormant; a wait to rebuild a busy, stale
+    or superseded activation keeps it only in its own commit (`rebuilding`).
   - Expiry takes no lane, although a dormant claim can have a build in flight: a changed configuration retrying, or a
     carried claim whose configuration builds in the new run. Expiry before the build's deciding read makes the read
     find no registration, so the build waits in standby and its commit registers the unit again. Expiry after that
@@ -998,10 +1012,11 @@ collects.
   the claim: the same configuration holds it again, so an unchanged job keeps its unit; a job the reload drops is
   released at its own deadline, which a later reload does not extend. The Agent replays saved configurations without
   an end marker, so a fixed bound decides.
-- **Uncoordinated decisions collect.** With no provider, a unit past the no-answer grace, an invalid unit or an
-  unknown group collects. The consumer logs each unit's change to one of the last two answers, and the start of
-  collection after the no-answer grace, naming the unit and its job; the gate warns when a job registers on a unit
-  that already has one, with the reason for a unit the consumer cannot send.
+- **Uncoordinated decisions collect.** Before its first decision, a unit collects after 60 s without a reply
+  since registration or the last `PENDING`. An outage leaves established decisions in place. An invalid unit or
+  an unknown group collects immediately. The consumer logs each change to either answer and the start of collection
+  after the grace period, naming the unit and its job. The gate warns when a job registers on a unit that already
+  has one, with the reason for a unit the consumer cannot send.
 - **No I/O under the gate's locks.** The consumer's change callback takes only the change bookkeeping lock, the
   worker that submits ownership checks writes no warnings, and the registration warning is written after the gate
   mutex is released, so a stalled log sink cannot hold back the gate's loss checks. The consumer writes its own
@@ -1415,6 +1430,9 @@ reports a metric it wears a badge, so the dashboard files it under that identity
   resolved snapshot is attached to the job so its runtime emits under that virtual host.
 - A vnode cannot be removed while a job references it (`409`), and only runtime (DynCfg-sourced) vnodes are removable
   (`405`).
+- A plugin without vnodes (`composition.Config.DisableVnodes`) builds no vnode binding or route: no vnode template,
+  entries, commands or identity acquisition. The empty vnode authority still answers lookups, and the job factory
+  (`FactoryConfig.NoVnodes`) rejects a job that names a vnode as an invalid configuration instead of waiting for it.
 
 ## Jobs With Dependencies
 
@@ -1635,7 +1653,16 @@ establish readiness while its detach is pending. The controller reconciles publi
 Failed or busy polls of live jobs keep their previous capability. Ticks during an active pass skip
 that owner. A contained callback can delay its pass until the attempt deadline, even if the physical callback
 continues running afterward. Temporary callback quarantine controls dispatch and clears when the retained
-callbacks finish. Agent and process Functions retain their existing first-publication policy.
+callbacks finish. Agent and process Functions use `Available` to delay first publication.
+
+A process provider can require a running job of one module with `RunningJobModule`. The factory then stages
+that module's jobs for publication and detach even when the collector declares no Functions. This leaves
+`function_only` eligibility unchanged. On membership changes and availability updates, the
+controller checks running jobs once for all dependent providers and reconciles their routes in one catalog
+transition. A runtime can exit before its queued failure detaches the job. During that interval, dispatch
+checks liveness again before both info and data requests. Each provider keeps its own handler bundle and
+public name reservations throughout. Individual names still use separate wire frames.
+See [process Function providers](../../../pkg/funcapi/README.md#process-function-providers).
 
 Availability callback, contained-attempt, and asynchronous reconciliation failures emit separate fixed diagnostic
 categories through the process observer. Events contain the run generation, sanitized bundle identity, and a safe

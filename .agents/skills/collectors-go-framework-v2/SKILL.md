@@ -108,9 +108,9 @@ shape. Older V2 collectors can supply local patterns, but check for stale style 
   keep `FunctionAvailable(functionID)` cheap and non-blocking.
   `funcapi.FunctionConfig.Available` applies to `AgentFunctions` and process providers, not
   job-backed `SharedFunctions` or `InstanceFunctions`.
-- When Function data belongs to the process independently of collector selection, use
-  `src/go/pkg/funcapi/README.md#process-function-providers` for registration, ownership and availability.
-  Intentionally module-bound `Creator.AgentFunctions` remains valid; it still requires an enabled module.
+- For process-owned Functions, including aggregates that require running jobs (`RunningJobModule`), use
+  `src/go/pkg/funcapi/README.md#process-function-providers`. Module-bound `Creator.AgentFunctions` requires
+  an enabled module.
 - `collectorapi.Creator.InstancePolicy` defaults to
   `InstancePolicyPerJob`. Use `InstancePolicySingle` only for collectors that
   are intentionally one canonical job per agent. Single-instance configs MUST
@@ -141,12 +141,10 @@ shape. Older V2 collectors can supply local patterns, but check for stale style 
   chartengine maps `metrix` counters to `incremental` dimensions and gauges or
   other kinds to `absolute`, including dynamically built `charttpl.Chart`
   values. Metric names and suffixes do not determine the algorithm.
-- A chart MAY set `algorithm` to intentionally override runtime kind for every
-  dimension in that chart. This is also REQUIRED when differently typed series
-  are deliberately aggregated into the same rendered dimension; otherwise,
-  contributors to one rendered dimension MUST have the same runtime kind.
-  Chartengine does not diagnose violations at runtime, so real-path collector
-  tests MUST enforce this authoring rule.
+- A chart MAY override every dimension's algorithm. For row percentages, use the explicit algorithm and send
+  raw values as described in `src/go/plugin/framework/charttpl/README.md#5-charts`.
+- Contributors to one rendered dimension MUST have the same runtime kind unless the chart sets an explicit
+  algorithm. Real-path collector tests MUST enforce this rule because chartengine does not diagnose violations.
 - Mixed counter and gauge dimensions MAY share one authored chart when they
   render as distinct dimensions; each omitted algorithm is resolved from that
   dimension's matched series kind.
@@ -226,6 +224,10 @@ shape. Older V2 collectors can supply local patterns, but check for stale style 
 
 - Temporary V1-to-V2 parity bridges MAY be used during development, but the
   finished collector MUST NOT keep a runtime V1 map-to-`metrix` bridge.
+- The V1 parity golden and its comparison test MUST be removed before the
+  migration merges; `charts.yaml` is the source of truth afterwards, and
+  intended differences are recorded in the compatibility manifest and PR
+  (`src/go/plugin/go.d/docs/migrate-v1-to-v2.md#parity-during-development`).
 - For migrations, first create a compatibility manifest covering chart IDs,
   contexts, dimension IDs/names, labels, config keys, DynCfg schema keys,
   stock config, alerts, docs, and lifecycle behavior.

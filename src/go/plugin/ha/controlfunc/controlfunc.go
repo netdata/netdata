@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package controlfunc serves the high availability operator Functions: a takeover that makes this Agent's member the
-// active member of one running group, and a forced standby that holds the member out of the group until it is
-// resumed.
+// Package controlfunc serves the high availability operator Functions, each applied to one running group: ha-takeover
+// makes this Agent's member the active member, ha-standby holds the member in forced standby, and ha-resume ends the
+// forced standby.
 package controlfunc
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
@@ -21,6 +23,21 @@ const (
 	methodStandby  = "standby"
 	methodResume   = "resume"
 	paramGroup     = "group"
+	// noGroup is the group selector's default choice: it names no group, so opening a Function in the dashboard
+	// changes nothing. Job names never contain ':', so no group has this ID, and the ID of a group's choice is the
+	// group name, ':' and its token.
+	noGroup = ":none"
+	// choiceWindow is how long a listed choice stays valid at least: a choice is accepted in the window it was listed
+	// in and the next one, so a selection restored later from a saved dashboard address changes nothing.
+	choiceWindow = time.Minute
+	staleChoice  = "not applied: this choice is out of date (this Agent's role in the group changed since the group " +
+		"was listed, the plugin restarted, or the list is over a minute old); choose the group again to apply it"
+	// appliedEntry, unknownEntry and staleEntry name a request's choice in the group list once it is no longer the
+	// group's current choice, after the group's name, so the dashboard shows the choice it keeps selected by a name and
+	// not by its ID.
+	appliedEntry = " (applied)"
+	unknownEntry = " (outcome unknown)"
+	staleEntry   = " (out of date)"
 	// adminAccess is HTTP_ACCESS_MAP_OLD_ADMIN from src/libnetdata/user-auth/http-access.h: member access plus viewing
 	// and editing Agent configuration. Only callers holding every bit may change a member's role.
 	adminAccess uint64 = 0x7b
@@ -28,16 +45,23 @@ const (
 
 // Public names of the Functions, next to the status Function.
 const (
-	TakeoverFunctionName = "ha-takeover"
-	StandbyFunctionName  = "ha-standby"
-	ResumeFunctionName   = "ha-resume"
+	takeoverFunctionName = "ha-takeover"
+	standbyFunctionName  = "ha-standby"
+	resumeFunctionName   = "ha-resume"
 )
 
 const (
-	accessAndListing = " Requires permission to edit the Agent's configuration. Without a group it changes nothing " +
-		"and lists the running groups."
-	renewal = " Collection plugins learn the new answer at their next renewal, within 5 s by default; ha-status " +
-		"shows the effect."
+	accessAndListing = " Requires permission to edit the Agent's configuration. The default choice, None, changes " +
+		"nothing and lists the running groups. A group chosen in the list applies the request once: re-sent as the " +
+		"page refreshes, the same choice changes nothing more and answers what it did. A choice is good for a " +
+		"minute or two, while this Agent's role in the group stays as listed; choose the group again to repeat the " +
+		"request."
+	renewal = " Collection plugins check ownership at each renewal, every 5 s by default. If a unit's last " +
+		"lease expires, the plugin may need another renewal to get the decision."
+	plannedHandover = " For a planned handover, run ha-resume on the new member if it is in forced standby. " +
+		"In the Units view of ha-status, wait for Candidates to list it for each unit you want to move. " +
+		"Run ha-takeover on the new member. Before stopping the old member, verify that Owner shows the new " +
+		"member for each unit and that each job produces fresh samples there."
 )
 
 // method is one operator Function.
@@ -50,40 +74,41 @@ type method struct {
 var methods = []method{
 	{
 		id:           methodTakeover,
-		functionName: TakeoverFunctionName,
+		functionName: takeoverFunctionName,
 		name:         "High Availability Takeover",
-		help: "Makes this Agent the active member of a high availability group: pass group:<name>. The member " +
+		help: "Makes this Agent the active member of the chosen high availability group (group:<name>). The member " +
 			"takes over with a takeover epoch above every epoch it has seen, and the previous active member steps " +
-			"down when it sees it; both collect until then. It also ends a forced standby on this member." +
-			renewal + accessAndListing,
+			"down when it sees the change. The takeover also ends a forced standby on this member." +
+			plannedHandover + renewal + accessAndListing,
 		action:   status.ActionTakeover,
 		canceled: "High availability takeover request canceled",
 	},
 	{
 		id:           methodStandby,
-		functionName: StandbyFunctionName,
+		functionName: standbyFunctionName,
 		name:         "High Availability Forced Standby",
-		help: "Holds this Agent's member of a high availability group in forced standby: pass group:<name>. The " +
-			"member gives up the active role and every unit it collects, and takes no part in the election until " +
-			"ha-resume or ha-takeover; the hold survives restarts. Peers take over after their hold-down, so for a " +
-			"planned handover run ha-takeover on the target member first." + renewal + accessAndListing,
-		action:   status.ActionStandby,
+		help: "Holds this Agent's member of the chosen high availability group in forced standby (group:<name>). The " +
+			"member gives up the active role and all units the group coordinates. Jobs running without coordination " +
+			"can still collect. The member takes no part in elections until ha-resume or ha-takeover, even across " +
+			"restarts." + plannedHandover + renewal + accessAndListing,
+		action:   status.ActionHold,
 		canceled: "High availability forced standby request canceled",
 	},
 	{
 		id:           methodResume,
-		functionName: ResumeFunctionName,
+		functionName: resumeFunctionName,
 		name:         "High Availability Resume",
-		help: "Ends a forced standby: pass group:<name>. The member becomes standby when it sees an active member; " +
-			"otherwise it waits the hold-down from now and takes part in the election, which it can win by its " +
-			"takeover epoch. It never takes the active role at once: use ha-takeover for that. A group removed " +
-			"while held keeps its hold and starts held when it is added again." + renewal + accessAndListing,
+		help: "Ends a forced standby in the chosen high availability group (group:<name>). The member becomes " +
+			"standby when it sees an active member; otherwise it waits the hold-down from now and takes part in the " +
+			"election, which it can win by its takeover epoch. It never takes the active role at once: use " +
+			"ha-takeover for that. A group removed while held keeps its hold and starts held when it is added " +
+			"again." + renewal + accessAndListing,
 		action:   status.ActionResume,
 		canceled: "High availability resume request canceled",
 	},
 }
 
-func lookup(id string) (method, bool) {
+func methodByID(id string) (method, bool) {
 	i := slices.IndexFunc(methods, func(m method) bool { return m.id == id })
 	if i < 0 {
 		return method{}, false
@@ -108,7 +133,7 @@ func Declarations() []funcapi.FunctionConfig {
 			Help:           m.help,
 			ResponseType:   "table",
 			RawRequest:     true,
-			AcceptedParams: []string{paramGroup},
+			RequiredParams: []funcapi.ParamConfig{groupParam(nil)},
 		})
 	}
 	return decls
@@ -116,12 +141,24 @@ func Declarations() []funcapi.FunctionConfig {
 
 func New(deps Deps) funcapi.MethodHandler {
 	return &handler{
-		deps: deps,
+		deps:     deps,
+		key:      rand.Text(),
+		now:      time.Now,
+		outcomes: make(map[outcomeKey]outcomes),
 	}
 }
 
 type handler struct {
 	deps Deps
+	// key signs the choices this process lists, so a choice listed before a restart never matches.
+	key string
+	now func() time.Time
+
+	mu sync.Mutex
+	// outcomes holds what the last chosen requests of each Function and group did, so a re-sent request answers it
+	// once its choice is no longer current. They are lost on a restart, after which the re-sent request is answered
+	// as out of date.
+	outcomes map[outcomeKey]outcomes
 }
 
 func (*handler) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) { return nil, nil }
@@ -132,10 +169,10 @@ func (*handler) Handle(_ context.Context, method string, _ funcapi.ResolvedParam
 }
 
 // HandleRaw applies the request to the named group only for a data request with admin access that names a running
-// group, and answers once the group applied it. Info, a request without a group and every refused request change
-// nothing.
+// group, and answers once the group applied it. Info, a request without a group or with the None choice, and every
+// refused request change nothing.
 func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
-	m, ok := lookup(req.Method)
+	m, ok := methodByID(req.Method)
 	if !ok {
 		return funcapi.NotFoundResponse(req.Method)
 	}
@@ -143,7 +180,7 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 		return funcapi.ErrorResponse(499, "%s", m.canceled)
 	}
 	if req.Info {
-		return h.table(m, "", status.ControlResult{})
+		return h.table(m, namedRow{})
 	}
 	if !permitted(req.Permissions) {
 		return funcapi.ErrorResponse(403, "permission to edit the Agent's configuration is required")
@@ -152,24 +189,76 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 	if err != nil {
 		return funcapi.ErrorResponse(400, "invalid payload: %v", err)
 	}
-	if name, ok := unsupportedParam(params); ok {
+	in := sources(req)
+	if name, ok := in.unsupported(params); ok {
 		return funcapi.ErrorResponse(400, "unsupported argument %q", name)
 	}
-	if !slices.Contains(params.Names(), paramGroup) {
-		return h.table(m, "", status.ControlResult{})
+	if !params.Has(paramGroup) {
+		return h.table(m, namedRow{})
 	}
-	group, err := params.Text(paramGroup)
+	value, err := params.Text(paramGroup)
 	if err != nil {
 		return funcapi.ErrorResponse(400, "%v", err)
 	}
-	group = strings.TrimSpace(group)
-	if group == "" {
+	value = strings.TrimSpace(value)
+	switch value {
+	case "":
 		return funcapi.ErrorResponse(400, "group is empty")
+	case noGroup:
+		return h.table(m, namedRow{})
+	}
+	group, resp := h.targetGroup(m, in, value)
+	if resp != nil {
+		return resp
 	}
 	res, err := h.deps.Control(ctx, group, m.action)
+	if in.chosen() {
+		switch {
+		case err == nil && res.Changed:
+			h.record(m, group, outcome{id: value, applied: true, result: res.Result, at: h.now()})
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			h.record(m, group, outcome{id: value, at: h.now()})
+		}
+	}
+	if err != nil {
+		return controlError(m, group, err)
+	}
+	named := namedRow{
+		group:  group,
+		role:   res.Role,
+		epoch:  res.Epoch,
+		result: res.Result,
+	}
+	if in.chosen() {
+		named.choice = h.listed(m, group, value)
+	}
+	return h.table(m, named)
+}
+
+// targetGroup returns the group a request names. A dashboard choice names it with its token, which must still be
+// current; otherwise it returns the response to send instead.
+func (h *handler) targetGroup(m method, in requestSources, value string) (string, *funcapi.FunctionResponse) {
+	if !in.chosen() {
+		return value, nil
+	}
+	group, _, ok := strings.Cut(value, ":")
+	if !ok {
+		return "", funcapi.ErrorResponse(400, "the group selection takes a choice of the group list; name a group "+
+			"directly with group:<name>")
+	}
+	g, running := findGroup(h.deps.Groups(), group)
+	if !running {
+		return "", funcapi.ErrorResponse(404, "group %q is not running on this Agent", group)
+	}
+	if !h.validChoice(m, g, value) {
+		return "", h.table(m, h.notCurrent(m, g, value))
+	}
+	return group, nil
+}
+
+// controlError maps a failed control request to its response.
+func controlError(m method, group string, err error) *funcapi.FunctionResponse {
 	switch {
-	case err == nil:
-		return h.table(m, group, res)
 	case errors.Is(err, status.ErrNotRunning):
 		return funcapi.ErrorResponse(404, "group %q is not running on this Agent", group)
 	case errors.Is(err, status.ErrStopped):
@@ -181,99 +270,5 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 			"check ha-status", group)
 	default:
 		return funcapi.ErrorResponse(500, "group %q: %v", group, err)
-	}
-}
-
-// transportFields are the Cloud UI table's request fields that carry no input.
-var transportFields = []string{"selections", "timeout", "last", "_auxiliary"}
-
-// unsupportedParam returns the first input that is neither the group nor a field of the Cloud UI table's request, so a
-// misspelled argument is refused instead of changing nothing.
-func unsupportedParam(params funcapi.RawParams) (string, bool) {
-	for _, name := range params.Names() {
-		if name == paramGroup || slices.Contains(transportFields, name) {
-			continue
-		}
-		if value, err := params.Text(name); name == funcapi.ParamQuery && err == nil && strings.TrimSpace(value) == "" {
-			continue
-		}
-		return name, true
-	}
-	return "", false
-}
-
-func permitted(permissions string) bool {
-	mask, err := strconv.ParseUint(permissions, 0, 64)
-	return err == nil && mask&adminAccess == adminAccess
-}
-
-// table lists the running groups with the local member's role. The named group's row shows its state once the request
-// was applied and the result; the other rows show their current state.
-func (h *handler) table(m method, named string, res status.ControlResult) *funcapi.FunctionResponse {
-	rows := [][]any{}
-	for _, g := range h.deps.Groups() {
-		if g.Name == named {
-			continue
-		}
-		var role string
-		var epoch any
-		for _, member := range g.Members {
-			if member.Local {
-				role, epoch = string(member.Role), member.Epoch
-			}
-		}
-		rows = append(rows, []any{g.Name, role, epoch, ""})
-	}
-	if named != "" {
-		rows = append(rows, []any{named, string(res.Role), res.Epoch, res.Result})
-	}
-	slices.SortFunc(rows, func(a, b []any) int { return strings.Compare(a[0].(string), b[0].(string)) })
-	cols := funcapi.Columns(columns(), func(c funcapi.ColumnMeta) funcapi.ColumnMeta { return c })
-	return &funcapi.FunctionResponse{
-		Status:            200,
-		Help:              m.help,
-		Columns:           cols.BuildColumns(),
-		Data:              rows,
-		DefaultSortColumn: "Group",
-	}
-}
-
-func columns() []funcapi.ColumnMeta {
-	return []funcapi.ColumnMeta{
-		{
-			Name:      "Group",
-			Tooltip:   "High availability group, named after its job",
-			Type:      funcapi.FieldTypeString,
-			Visible:   true,
-			Sortable:  true,
-			UniqueKey: true,
-			Filter:    funcapi.FieldFilterMultiselect,
-		},
-		{
-			Name: "Role",
-			Tooltip: "Role of this Agent's member: active, pending, standby or forced_standby; for the group the " +
-				"request named, once the request was applied",
-			Type:     funcapi.FieldTypeString,
-			Visible:  true,
-			Sortable: true,
-			Filter:   funcapi.FieldFilterMultiselect,
-		},
-		{
-			Name:      "Takeover Epoch",
-			Tooltip:   "Epoch of this Agent's latest takeover in the group",
-			Type:      funcapi.FieldTypeInteger,
-			Visible:   true,
-			Sortable:  true,
-			Transform: funcapi.FieldTransformNumber,
-			Filter:    funcapi.FieldFilterRange,
-		},
-		{
-			Name:     "Result",
-			Tooltip:  "What the request did to the group it named",
-			Type:     funcapi.FieldTypeString,
-			Visible:  true,
-			Sortable: true,
-			Filter:   funcapi.FieldFilterMultiselect,
-		},
 	}
 }

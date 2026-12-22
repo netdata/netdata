@@ -3,39 +3,19 @@
 package oracledb
 
 import (
-	"errors"
-	"net/url"
-	"strings"
+	"database/sql"
+	"fmt"
+	"time"
 
-	goora "github.com/sijms/go-ora/v2"
+	_ "github.com/sijms/go-ora/v2" // registers the "oracle" driver that openDB opens
 )
 
-func (c *Collector) validateDSN() (string, error) {
-	if c.DSN == "" {
-		return "", errors.New("dsn required but not set")
-	}
-	if _, err := goora.ParseConfig(c.DSN); err != nil {
-		return "", err
-	}
-
-	u, err := url.Parse(c.DSN)
+// openDB creates the job's connection pool. It does not connect: the first ping or query does.
+func openDB(dsn string) (*sql.DB, error) {
+	db, err := sql.Open("oracle", dsn)
 	if err != nil {
-		return "", err
+		return nil, fmt.Errorf("open Oracle connection pool: %w", err)
 	}
-
-	if u.User == nil {
-		return u.String(), nil
-	}
-
-	var user, pass string
-	if user = u.User.Username(); user != "" {
-		user = strings.Repeat("x", len(user))
-	}
-	if pass, _ = u.User.Password(); pass != "" {
-		pass = strings.Repeat("x", len(pass))
-	}
-
-	u.User = url.UserPassword(user, pass)
-
-	return u.String(), nil
+	db.SetConnMaxLifetime(10 * time.Minute)
+	return db, nil
 }

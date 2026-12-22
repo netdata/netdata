@@ -6,6 +6,8 @@
   "timeout": 123.123,
   "not_follow_redirects": true,
   "proxy_url": "ok",
+  "proxy_username": "ok",
+  "proxy_password": "ok",
   "tls_ca": "ok",
   "tls_cert": "ok",
   "tls_key": "ok",

@@ -311,7 +311,11 @@ typedef struct rrdinstance {
 
     RRDSET *rrdset;                     // pointer to RRDSET when collected, or NULL - use the atomic accessors
 
-    RRDLABELS *rrdlabels;               // linked to RRDSET->chart_labels or own version
+    RRDLABELS *rrdlabels;               // the instance's own labels, used while no chart is linked to it
+
+    // under the spinlock: changes every time DEMAND_LABELS is set again on an existing instance (a new uuid), so
+    // that a load of the own labels started before cannot publish what it read (load_instance_labels_on_demand())
+    uint32_t labels_generation;
 
     struct rrdcontext *rc;
     DICTIONARY *rrdmetrics;
@@ -327,10 +331,13 @@ typedef struct rrdinstance {
     // id takes the instance over (the conflict callbacks) while the old chart may still exist and be destroyed
     // later, on another thread, so its teardown must check under this lock that it still owns what it tears
     // down. It also serializes the metadata the conflict callbacks swap (the instance's name, title, units, family,
-    // chart_type, priority, update_every, and the name of each of its metrics) against their readers: the context
-    // worker's merge, the *_dup() and *_name_get() helpers that take references, and the walks that only match a
-    // name while holding this lock.
-    // Nothing else is locked while holding it, except the labels lock in rrdlabels_flush().
+    // chart_type, priority, update_every, uuid, and the name of each of its metrics) against their readers: the
+    // context worker's merge, the *_dup() and *_name_get() helpers that take references, the walks that only match a
+    // name while holding this lock, the loader of the own labels (load_instance_labels_on_demand()) and the readers
+    // of the uuid (rrdinstance_uuid_copy()). The algorithm
+    // of a metric is written under it together with the owner check; its readers use the atomic accessor.
+    // Only leaf locks are taken while holding it: the labels locks (rrdlabels_flush(), rrdlabels_replace(),
+    // rrdlabels_migrate_to_these()) and the uuidmap partition lock.
     SPINLOCK spinlock;
 } RRDINSTANCE;
 
@@ -340,6 +347,16 @@ static ALWAYS_INLINE RRDSET *rrdinstance_rrdset_atomic_load(RRDINSTANCE *ri) {
 
 static ALWAYS_INLINE void rrdinstance_rrdset_atomic_store(RRDINSTANCE *ri, RRDSET *st) {
     __atomic_store_n(&ri->rrdset, st, __ATOMIC_RELEASE);
+}
+
+// copy the uuid of an instance; rrdinstance_conflict_callback() swaps it under the instance spinlock and the
+// object that got the old one frees it afterwards: under the lock the id is the instance's own, which it holds a
+// reference on, so the copy finds it
+static inline bool rrdinstance_uuid_copy(RRDINSTANCE *ri, nd_uuid_t out) {
+    spinlock_lock(&ri->spinlock);
+    bool found = uuidmap_uuid(ri->uuid, out);
+    spinlock_unlock(&ri->spinlock);
+    return found;
 }
 
 RRDSET_ACQUIRED *rrdinstance_rrdset_acquire(RRDINSTANCE_ACQUIRED *ria);
@@ -550,6 +567,11 @@ static ALWAYS_INLINE void rrdcontext_release(RRDCONTEXT_ACQUIRED *rca) {
 // ----------------------------------------------------------------------------
 // Forward definitions
 bool load_instance_labels_on_demand(RRDINSTANCE *ri, bool (*poll)(void *), void *control);
+
+// call with the instance spinlock held: the instance is archived and its own labels have to be read from SQLite
+static inline bool rrdinstance_needs_own_labels(RRDINSTANCE *ri) {
+    return !rrdinstance_rrdset_atomic_load(ri) && rrd_flag_check_all(ri, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS);
+}
 
 void rrdcontext_recalculate_context_retention(RRDCONTEXT *rc, RRD_FLAGS reason, bool worker_jobs);
 void rrdcontext_recalculate_host_retention(RRDHOST *host, RRD_FLAGS reason, bool worker_jobs);

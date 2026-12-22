@@ -31,8 +31,8 @@ This alert triggers a warning state when the ratio of timeouts is between 10-40%
    - If required, update the rules or create new allow rules for the required ports and IP addresses.
 
 5. Check the Netdata configuration
-   - Review the Netdata configuration file `/etc/netdata/netdata.conf` to ensure the `portcheck` plugin settings are correctly configured for monitoring the TCP endpoint.
-   - If necessary, update and restart the Netdata Agent.
+   - Review the job in `go.d/portcheck.conf`, or in the Netdata UI if you created it there: `host` and `ports` must match the endpoint.
+   - If the endpoint is reachable but slow to accept connections, raise the `timeout` of the job.
 
 ### Useful resources
 

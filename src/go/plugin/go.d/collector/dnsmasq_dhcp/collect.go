@@ -5,164 +5,167 @@
 package dnsmasq_dhcp
 
 import (
-	"bufio"
-	"io"
+	"context"
+	"fmt"
 	"math"
 	"math/big"
 	"net/netip"
-	"os"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/iprange"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	now := time.Now()
-	var updated bool
+const (
+	// configRereadInterval is how often the Dnsmasq configuration is read again to find changed ranges and static
+	// hosts.
+	configRereadInterval = time.Minute
+	// leaseFileSettleTime is how long the lease file must stay unmodified before its count is kept for reuse. It
+	// covers the coarsest file modification times, 2 seconds on FAT.
+	leaseFileSettleTime = 2 * time.Second
+)
 
-	if now.Sub(c.parseConfigTime) > c.parseConfigEvery {
-		c.parseConfigTime = now
+// dhcpRange is a dynamic address range of the Dnsmasq configuration with its allocation count.
+type dhcpRange struct {
+	addresses   iprange.Range
+	allocated   int64   // leased or static addresses in the range, each counted once, in the first range that contains it
+	utilization float64 // allocated as a whole percentage of the range size
+	gauges      rangeGauges
+}
 
-		dhcpRanges, dhcpHosts := c.parseDnsmasqDHCPConfiguration()
-		c.dhcpRanges, c.dhcpHosts = dhcpRanges, dhcpHosts
-		updated = c.updateCharts()
+// check reads the files as collect does, so that the first collection finds the ranges and counts ready. A missing
+// lease file fails here rather than in Init, so that autodetection_retry retries it.
+func (c *Collector) check(ctx context.Context) error {
+	return c.refresh(ctx)
+}
 
-		c.collectV4V6Stats()
+func (c *Collector) collect(ctx context.Context) error {
+	if err := c.refresh(ctx); err != nil {
+		return err
 	}
 
-	f, err := os.Open(c.LeasesPath)
+	c.writeMetrics()
+
+	return nil
+}
+
+// refresh brings the ranges, static hosts and allocation counts up to date. The lease file is read again when its
+// modification time, its size or the configuration changes, and on every refresh while it has changed recently.
+func (c *Collector) refresh(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	now := time.Now()
+	f, fi, err := openRegularFile(c.LeasesPath)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("read lease file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
-	if !updated {
-		fi, err := f.Stat()
-		if err != nil {
-			return nil, err
-		}
+	c.rereadConfigWhenDue(now)
 
-		if c.leasesModTime.Equal(fi.ModTime()) {
-			c.Debug("lease database file modification time has not changed, old data is returned")
-			return c.mx, nil
-		}
-
-		c.Debug("leases db file modification time has changed, reading it")
-		c.leasesModTime = fi.ModTime()
+	if c.countedModTime.Equal(fi.ModTime()) && c.countedSize == fi.Size() {
+		return ctx.Err()
 	}
 
-	leases := findLeases(f)
-	c.collectRangesStats(leases)
+	leases, err := readLeases(ctx, f)
+	if err != nil {
+		return fmt.Errorf("read lease file: %w", err)
+	}
+	c.countAllocations(leases)
 
-	return c.mx, nil
+	// Dnsmasq rewrites the lease file in place: it truncates the file, then writes it again. A read that overlaps a
+	// rewrite counts other content than the file ends up with, and the rewritten file can keep the modification time
+	// and size seen before the read, because file modification times are coarse. The count is kept for reuse only
+	// when the file has not changed for leaseFileSettleTime, so that any later write gives it a later modification
+	// time.
+	c.countedModTime, c.countedSize = time.Time{}, 0
+	if now.Sub(fi.ModTime()) > leaseFileSettleTime {
+		c.countedModTime, c.countedSize = fi.ModTime(), fi.Size()
+	}
+
+	return ctx.Err()
 }
 
-func (c *Collector) collectV4V6Stats() {
-	c.mx["ipv4_dhcp_ranges"], c.mx["ipv6_dhcp_ranges"] = 0, 0
-	for _, r := range c.dhcpRanges {
-		if r.Family() == iprange.V6Family {
-			c.mx["ipv6_dhcp_ranges"]++
-		} else {
-			c.mx["ipv4_dhcp_ranges"]++
-		}
+func (c *Collector) rereadConfigWhenDue(now time.Time) {
+	if now.Sub(c.configReadAt) <= configRereadInterval {
+		return
 	}
-
-	c.mx["ipv4_dhcp_hosts"], c.mx["ipv6_dhcp_hosts"] = 0, 0
-	for _, ip := range c.dhcpHosts {
-		if ip.Is6() {
-			c.mx["ipv6_dhcp_hosts"]++
-		} else {
-			c.mx["ipv4_dhcp_hosts"]++
-		}
-	}
+	c.applyDHCPConfig(c.readDHCPConfig())
+	c.configReadAt = now
 }
 
-func (c *Collector) collectRangesStats(leases []netip.Addr) {
-	for _, r := range c.dhcpRanges {
-		c.mx["dhcp_range_"+r.String()+"_allocated_leases"] = 0
-		c.mx["dhcp_range_"+r.String()+"_utilization"] = 0
+// applyDHCPConfig keeps the ranges and their gauges while they stay the same. Any change of ranges or static hosts
+// can move an address to another range, so it also makes the next refresh count again.
+func (c *Collector) applyDHCPConfig(ranges []iprange.Range, hosts []netip.Addr) {
+	sameRanges := slices.EqualFunc(c.ranges, ranges, func(current dhcpRange, next iprange.Range) bool {
+		return current.addresses.Start() == next.Start() && current.addresses.End() == next.End()
+	})
+	if sameRanges && slices.Equal(c.hosts, hosts) {
+		return
 	}
 
-	for _, addr := range leases {
-		for _, r := range c.dhcpRanges {
-			if r.Contains(addr) {
-				c.mx["dhcp_range_"+r.String()+"_allocated_leases"]++
-				break
+	c.countedModTime = time.Time{}
+
+	if !sameRanges {
+		c.ranges = make([]dhcpRange, len(ranges))
+		c.ipv6Ranges = 0
+		for i, r := range ranges {
+			c.ranges[i] = dhcpRange{
+				addresses: r,
+				gauges:    c.metrics.newRangeGauges(r),
+			}
+			if r.Family() == iprange.V6Family {
+				c.ipv6Ranges++
 			}
 		}
 	}
 
-	for _, addr := range c.dhcpHosts {
-		for _, r := range c.dhcpRanges {
-			if r.Contains(addr) {
-				c.mx["dhcp_range_"+r.String()+"_allocated_leases"]++
-				break
+	c.hosts = hosts
+	c.ipv6Hosts = 0
+	for _, addr := range hosts {
+		if addr.Is6() {
+			c.ipv6Hosts++
+		}
+	}
+}
+
+// countAllocations counts every address once, whether it has a lease, a static host (dhcp-host) or both: Dnsmasq
+// also writes a lease line for a static host that is online.
+func (c *Collector) countAllocations(leases []netip.Addr) {
+	for i := range c.ranges {
+		c.ranges[i].allocated = 0
+	}
+
+	counted := make(map[netip.Addr]bool, len(leases)+len(c.hosts))
+	for _, addrs := range [][]netip.Addr{leases, c.hosts} {
+		for _, addr := range addrs {
+			if counted[addr] {
+				continue
+			}
+			counted[addr] = true
+
+			if i := c.firstRangeContaining(addr); i >= 0 {
+				c.ranges[i].allocated++
 			}
 		}
 	}
 
-	for _, r := range c.dhcpRanges {
-		name := "dhcp_range_" + r.String() + "_allocated_leases"
-		numOfIps, ok := c.mx[name]
-		if !ok {
-			c.mx[name] = 0
-		}
-		c.mx["dhcp_range_"+r.String()+"_utilization"] = int64(math.Round(calcPercent(numOfIps, r.Size())))
+	for i := range c.ranges {
+		r := &c.ranges[i]
+		r.utilization = math.Round(percentOf(r.allocated, r.addresses.Size()))
 	}
 }
 
-func (c *Collector) updateCharts() bool {
-	var updated bool
-	seen := make(map[string]bool)
-	for _, r := range c.dhcpRanges {
-		seen[r.String()] = true
-		if !c.cacheDHCPRanges[r.String()] {
-			c.cacheDHCPRanges[r.String()] = true
-			c.addDHCPRangeCharts(r.String())
-			updated = true
-		}
-	}
-
-	for v := range c.cacheDHCPRanges {
-		if !seen[v] {
-			delete(c.cacheDHCPRanges, v)
-			c.removeDHCPRangeCharts(v)
-			updated = true
-		}
-	}
-	return updated
+func (c *Collector) firstRangeContaining(addr netip.Addr) int {
+	return slices.IndexFunc(c.ranges, func(r dhcpRange) bool { return r.addresses.Contains(addr) })
 }
 
-func findLeases(r io.Reader) []netip.Addr {
-	/*
-		1560300536 08:00:27:61:3c:ee 2.2.2.3 debian8 *
-		duid 00:01:00:01:24:90:cf:5b:08:00:27:61:2e:2c
-		1560300414 660684014 1234::20b * 00:01:00:01:24:90:cf:a3:08:00:27:61:3c:ee
-	*/
-	var addrs []netip.Addr
-	s := bufio.NewScanner(r)
-
-	for s.Scan() {
-		parts := strings.Fields(s.Text())
-		if len(parts) != 5 {
-			continue
-		}
-
-		addr, err := netip.ParseAddr(parts[2])
-		if err != nil {
-			continue
-		}
-		addrs = append(addrs, addr)
-	}
-
-	return addrs
-}
-
-func calcPercent(ips int64, hosts *big.Int) float64 {
-	h := hosts.Int64()
-	if ips == 0 || h == 0 || !hosts.IsInt64() {
+// percentOf returns zero for a size that does not fit in int64, as V1 did.
+func percentOf(allocated int64, size *big.Int) float64 {
+	if allocated == 0 || !size.IsInt64() || size.Int64() == 0 {
 		return 0
 	}
-	return float64(ips) * 100 / float64(h)
+	return float64(allocated) * 100 / float64(size.Int64())
 }

@@ -412,20 +412,13 @@ func TestCollector_RemovesOnlyChartsOfGoneDevicesAndPeers(t *testing.T) {
 	collr := newTestCollector(t)
 	m := collr.client.(*mockClient)
 
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(collr.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, collr)
 
 	created := make(map[string]map[string]string)
 	removed := make(map[string]bool)
 	cycle := func() {
 		t.Helper()
-		_, err := collecttest.CollectScalarSeries(collr)
-		require.NoError(t, err)
-
-		attempt, err := engine.PreparePlan(collr.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-		require.NoError(t, err)
-		for _, action := range attempt.Plan().Actions {
+		for _, action := range collecttest.CollectPlan(t, collr, engine).Actions {
 			switch action := action.(type) {
 			case chartengine.CreateChartAction:
 				created[action.ChartID] = action.Labels
@@ -433,7 +426,6 @@ func TestCollector_RemovesOnlyChartsOfGoneDevicesAndPeers(t *testing.T) {
 				removed[action.ChartID] = true
 			}
 		}
-		require.NoError(t, attempt.Commit())
 	}
 
 	goneKey := preparePeer("102", 0, 0).PublicKey.String()

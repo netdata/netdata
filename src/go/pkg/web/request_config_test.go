@@ -3,7 +3,6 @@
 package web
 
 import (
-	"encoding/base64"
 	"io"
 	"net/http"
 	"os"
@@ -33,10 +32,8 @@ func TestRequest_Copy(t *testing.T) {
 				Headers: map[string]string{
 					"X-Api-Key": "secret",
 				},
-				Username:      "username",
-				Password:      "test-password",
-				ProxyUsername: "proxy_username",
-				ProxyPassword: "proxy_password",
+				Username: "username",
+				Password: "test-password",
 			},
 			change: func(req *RequestConfig) {
 				req.Headers["header_key"] = "header_value"
@@ -116,13 +113,11 @@ func TestNewHTTPRequest(t *testing.T) {
 		},
 		"full config": {
 			req: RequestConfig{
-				URL:           "http://127.0.0.1:19999/api/v1/info",
-				Method:        "POST",
-				Body:          "test body content",
-				Username:      "user",
-				Password:      "pass",
-				ProxyUsername: "proxy_user",
-				ProxyPassword: "proxy_pass",
+				URL:      "http://127.0.0.1:19999/api/v1/info",
+				Method:   "POST",
+				Body:     "test body content",
+				Username: "user",
+				Password: "pass",
 				Headers: map[string]string{
 					"X-Custom-Header": "custom-value",
 					"Content-Type":    "application/json",
@@ -142,14 +137,6 @@ func TestNewHTTPRequest(t *testing.T) {
 				assert.True(t, ok)
 				assert.Equal(t, cfg.Username, user)
 				assert.Equal(t, cfg.Password, pass)
-
-				// Check proxy auth
-				proxyAuth := req.Header.Get("Proxy-Authorization")
-				assert.NotEmpty(t, proxyAuth)
-				proxyUser, proxyPass, ok := parseBasicAuth(proxyAuth)
-				assert.True(t, ok)
-				assert.Equal(t, cfg.ProxyUsername, proxyUser)
-				assert.Equal(t, cfg.ProxyPassword, proxyPass)
 
 				// Check headers
 				for k, v := range cfg.Headers {
@@ -215,16 +202,6 @@ func TestNewHTTPRequest(t *testing.T) {
 			validate: func(t *testing.T, req *http.Request, cfg RequestConfig) {
 				assert.Equal(t, "custom-host.com", req.Host)
 				assert.Empty(t, req.Header.Get("Host"))
-			},
-		},
-		"proxy auth without username": {
-			req: RequestConfig{
-				URL:           "http://example.com",
-				ProxyPassword: "proxy_pass",
-			},
-			validate: func(t *testing.T, req *http.Request, cfg RequestConfig) {
-				// Proxy auth should not be set if username is missing
-				assert.Empty(t, req.Header.Get("Proxy-Authorization"))
 			},
 		},
 		"invalid URL": {
@@ -508,24 +485,4 @@ func TestURLQuery(t *testing.T) {
 			assert.Equal(t, test.want, got)
 		})
 	}
-}
-
-func parseBasicAuth(auth string) (username, password string, ok bool) {
-	const prefix = "Basic "
-	if len(auth) < len(prefix) || !strings.EqualFold(auth[:len(prefix)], prefix) {
-		return "", "", false
-	}
-
-	decoded, err := base64.StdEncoding.DecodeString(auth[len(prefix):])
-	if err != nil {
-		return "", "", false
-	}
-
-	decodedStr := string(decoded)
-	before, after, ok0 := strings.Cut(decodedStr, ":")
-	if !ok0 {
-		return "", "", false
-	}
-
-	return before, after, true
 }

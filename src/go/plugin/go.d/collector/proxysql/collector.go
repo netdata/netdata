@@ -6,156 +6,100 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
-	"errors"
+	"fmt"
 	"sync"
-	"time"
 
-	_ "github.com/go-sql-driver/mysql"
-
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/proxysql/proxysqlfunc"
 )
 
-//go:embed "config_schema.json"
+//go:embed config_schema.json
 var configSchema string
+
+//go:embed charts.yaml
+var chartTemplateYAML string
 
 func init() {
 	collectorapi.Register("proxysql", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
-		SharedFunctions: proxysqlMethods,
-		MethodHandler:   proxysqlFunctionHandler,
+		SharedFunctions: proxysqlfunc.Methods,
+		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+			c, ok := job.Collector().(*Collector)
+			if !ok {
+				return nil
+			}
+			return c.handler
+		},
 	})
 }
 
 func New() *Collector {
-	c := &Collector{
-		Config: Config{
-			DSN:     "stats:stats@tcp(127.0.0.1:6032)/",
-			Timeout: confopt.Duration(time.Second),
-			Functions: FunctionsConfig{
-				TopQueries: TopQueriesConfig{
-					Limit: 500,
-				},
-			},
-		},
-
-		charts: baseCharts.Copy(),
-		once:   &sync.Once{},
-		cache: &cache{
-			commands:   make(map[string]*commandCache),
-			users:      make(map[string]*userCache),
-			backends:   make(map[string]*backendCache),
-			hostgroups: make(map[string]*hostgroupCache),
-		},
+	store := metrix.NewCollectorStore()
+	return &Collector{
+		Config:  defaultConfig(),
+		store:   store,
+		metrics: newMetrics(store),
 	}
-
-	c.funcRouter = newFuncRouter(c)
-
-	return c
-}
-
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty" json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	DSN                string           `yaml:"dsn" json:"dsn"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Functions          FunctionsConfig  `yaml:"functions,omitempty" json:"functions"`
-}
-
-type FunctionsConfig struct {
-	TopQueries TopQueriesConfig `yaml:"top_queries,omitempty" json:"top_queries"`
-}
-
-type TopQueriesConfig struct {
-	Disabled bool             `yaml:"disabled" json:"disabled"`
-	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit    int              `yaml:"limit,omitempty" json:"limit"`
-}
-
-func (c Config) topQueriesTimeout() time.Duration {
-	if c.Functions.TopQueries.Timeout == 0 {
-		return c.Timeout.Duration()
-	}
-	return c.Functions.TopQueries.Timeout.Duration()
-}
-
-func (c Config) topQueriesLimit() int {
-	if c.Functions.TopQueries.Limit <= 0 {
-		return 500
-	}
-	return c.Functions.TopQueries.Limit
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	store   metrix.CollectorStore
+	metrics *metrics
+	handler funcapi.MethodHandler
 
-	db *sql.DB
-
-	once  *sync.Once
-	cache *cache
-
-	funcRouter *funcRouter // function router for method handlers
-
-	queryDigestCols   map[string]bool
-	queryDigestColsMu sync.RWMutex
+	// dbMu guards db against the Top Queries Function, which reads it from another goroutine.
+	dbMu           sync.Mutex
+	db             *sql.DB
+	versionChecked bool
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(context.Context) error {
-	if c.DSN == "" {
-		return errors.New("dsn not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
-
-	c.Debugf("using DSN [%s]", c.DSN)
-
+	c.handler = proxysqlfunc.New(funcDeps{c}, proxysqlfunc.Config{
+		Disabled: c.Functions.TopQueries.Disabled,
+		Timeout:  c.topQueriesTimeout(),
+		Limit:    c.topQueriesLimit(),
+	})
 	return nil
 }
 
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
-	if err != nil {
-		return err
-	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-	return nil
+// Check reads the same tables as Collect and discards the rows: the metric store takes writes only inside a
+// collection cycle.
+func (c *Collector) Check(ctx context.Context) error {
+	return c.collect(ctx, false)
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.collect(ctx, true)
 }
 
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
-	if err != nil {
-		c.Error(err)
-	}
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
-}
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
 func (c *Collector) Cleanup(ctx context.Context) {
-	if c.funcRouter != nil {
-		c.funcRouter.Cleanup(ctx)
+	if c.handler != nil {
+		c.handler.Cleanup(ctx)
 	}
-	if c.db == nil {
-		return
-	}
-	if err := c.db.Close(); err != nil {
-		c.Errorf("cleanup: error on closing the ProxySQL instance [%s]: %v", c.DSN, err)
-	}
+	c.dbMu.Lock()
+	db := c.db
 	c.db = nil
+	c.dbMu.Unlock()
+	c.versionChecked = false
+	if db != nil {
+		if err := db.Close(); err != nil {
+			c.Warningf("cleanup: close the ProxySQL connection: %v", err)
+		}
+	}
 }

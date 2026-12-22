@@ -5,46 +5,49 @@
 package supervisord
 
 import (
-	"context"
-	"io"
 	"net"
-	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-func TestUnixRPC(t *testing.T) {
+func TestRPCClient_UnixSocket(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "rpc.sock")
 	listener, err := net.Listen("unix", socket)
 	require.NoError(t, err)
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(
-			w,
-			`<?xml version="1.0"?><methodResponse><params><param><value><array><data></data></array></value></param></params></methodResponse>`,
-		)
-	}))
-	require.NoError(t, server.Listener.Close())
-	server.Listener = listener
-	server.Start()
-	defer server.Close()
-	u := &url.URL{
+	var requests []rpcRequest
+	srv := httptest.NewUnstartedServer(rpcHandler(&requests, 0, string(dataGetAllProcessInfo)))
+	require.NoError(t, srv.Listener.Close())
+	srv.Listener = listener
+	srv.Start()
+	t.Cleanup(srv.Close)
+	socketURL := &url.URL{
 		Scheme: "unix",
 		Path:   socket,
 	}
-	client, err := newSupervisorRPCClient(context.Background(), u, web.ClientConfig{})
+
+	// A proxy does not apply to a socket on this host.
+	client, err := newRPCClient(t.Context(), socketURL, web.ClientConfig{
+		ProxyURL:      "http://proxy.test:3128",
+		ProxyUsername: "job",
+		ProxyPassword: "secret",
+	})
 	require.NoError(t, err)
-	defer client.closeIdleConnections()
-	info, err := client.getAllProcessInfo()
+	t.Cleanup(client.closeIdleConnections)
+	processes, err := client.getAllProcessInfo(t.Context())
+
 	require.NoError(t, err)
-	assert.Empty(t, info)
-	_, err = newSupervisorRPCClient(context.Background(), u, web.ClientConfig{
+	assert.Len(t, processes, 6)
+	assert.Equal(t, []rpcRequest{getAllProcessInfoRequest("/RPC2", "")}, requests)
+
+	_, err = newRPCClient(t.Context(), socketURL, web.ClientConfig{
 		ForceHTTP2: true,
 	})
-	assert.ErrorContains(t, err, "unexpected HTTPConfig client transport")
+	assert.EqualError(t, err, "'force_http2' is not supported with a Unix socket")
 }

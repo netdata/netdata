@@ -48,6 +48,20 @@ func TestPrometheus404(t *testing.T) {
 	assert.Nil(t, res)
 }
 
+func TestPrometheus_UnexpectedStatusHidesURLPassword(t *testing.T) {
+	ts := httptest.NewServer(http.NotFoundHandler())
+	defer ts.Close()
+
+	prom := New(http.DefaultClient, web.RequestConfig{
+		URL: strings.Replace(ts.URL, "http://", "http://jdoe:x9k4@", 1),
+	})
+	_, err := prom.ScrapeSeries(t.Context())
+
+	require.ErrorContains(t, err, "returned HTTP status code 404")
+	assert.Contains(t, err.Error(), strings.TrimPrefix(ts.URL, "http://"))
+	assert.NotContains(t, err.Error(), "x9k4")
+}
+
 func TestPrometheusPlain(t *testing.T) {
 	tsMux := http.NewServeMux()
 	tsMux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {

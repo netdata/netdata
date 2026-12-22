@@ -4,7 +4,7 @@ package funcapi
 
 // ValueOptions defines how the UI should format values in this column.
 type ValueOptions struct {
-	// Transform controls value formatting (number, duration, datetime, text, xml).
+	// Transform controls value formatting (number, duration, datetime, text, xml, sql).
 	Transform FieldTransform
 	// DecimalPoints sets numeric precision when using number formatting.
 	DecimalPoints int
@@ -47,7 +47,7 @@ type Column struct {
 	Visible bool
 	// ValueOptions controls value formatting (transform, decimals, defaults).
 	ValueOptions ValueOptions
-	// Max sets the upper bound for bar-with-integer visuals.
+	// Max is the value that fills a bar; nil lets the UI use the highest returned value.
 	Max *float64
 	// PointerTo includes a pointer target identifier in the UI response.
 	PointerTo string

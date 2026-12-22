@@ -29,7 +29,7 @@ type ownershipResolution struct {
 	epoch ownershipEpoch
 	// rebuilding marks the wait of a busy, stale or superseded activation,
 	// which builds again when the wait ends: that build resolves the claim,
-	// so a stale one is kept until then.
+	// so the wait's commit keeps a stale one. A later commit does not see it.
 	rebuilding bool
 }
 
@@ -119,7 +119,9 @@ func claimant(r *candidateRecord) (confgroup.Config, bool) {
 // dormant, holds no node, and a node-only claim ends there instead. A commit
 // that resolves nothing and leaves no build to resolve it keeps a held claim
 // only while its vnode is shared as it was built: a stale claim is dormant
-// until a build resolves the new one.
+// until a build resolves the new one. A build is in flight while the record
+// prepares or starts it, or waits with work its wait did not park
+// (buildInFlight): a resumed wait, or one a dependency change rebuilds.
 func nextClaim(prior *OwnershipClaim, d *candidateDelta, stale bool) *OwnershipClaim {
 	res := d.resolution
 	if prior == nil && (!res.known || !res.shared && res.node == nil) {
@@ -146,7 +148,7 @@ func nextClaim(prior *OwnershipClaim, d *candidateDelta, stale bool) *OwnershipC
 	if prior == nil {
 		return nil
 	}
-	inFlight := r.Active != nil && (r.Phase == candidatePreparing || r.Phase == candidateStarting)
+	inFlight := r.buildInFlight()
 	switch {
 	case r.Enablement == candidatePassive:
 		return dormantClaim(prior)

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
@@ -40,18 +39,19 @@ func (t mssqlFunctionTimeout) contextError(ctx context.Context, err error) *func
 }
 
 // runFunction bounds a Function request by its own timeout and resolves the SQL engine
-// edition before collect runs edition-specific SQL.
+// edition through db, the pool of the Function, before collect runs edition-specific SQL.
 func (r *router) runFunction(
 	ctx context.Context,
+	db Queryer,
 	timeout mssqlFunctionTimeout,
 	collect func(context.Context) *funcapi.FunctionResponse,
 ) *funcapi.FunctionResponse {
-	if r.deps.DB() == nil {
+	if db == nil {
 		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, timeout.value)
 	defer cancel()
-	if err := r.deps.EnsureServerInfo(queryCtx); err != nil {
+	if err := r.deps.EnsureServerInfo(queryCtx, db); err != nil {
 		if response := timeout.contextError(queryCtx, err); response != nil {
 			return response
 		}
@@ -60,7 +60,8 @@ func (r *router) runFunction(
 	return collect(queryCtx)
 }
 
-func (r *router) xeReadPermission() string {
+// serverStatePermission is the grant that server-wide views and Extended Events targets need.
+func (r *router) serverStatePermission() string {
 	if r.deps.ServerInfo().AzureSQLDatabase {
 		return "VIEW DATABASE PERFORMANCE STATE"
 	}
@@ -76,14 +77,7 @@ type router struct {
 	cfg  FunctionsConfig
 	log  *logger.Logger
 
-	// top-queries source discovery caches (per-instance to handle different SQL Server versions).
-	// Each probe has its own lock so they cannot block each other on the database round trip.
-	queryStoreColsMu      sync.RWMutex
-	queryStoreCols        map[string]bool
-	queryStoreSupportedMu sync.RWMutex
-	queryStoreSupported   *bool // nil until the capability probe has run
-	planCacheColsMu       sync.RWMutex
-	planCacheCols         map[string]bool
+	queryStore *queryStore
 
 	handlers map[string]funcapi.MethodHandler
 }
@@ -94,19 +88,22 @@ func NewRouter(deps Deps, log *logger.Logger, cfg FunctionsConfig) funcapi.Metho
 
 func newRouter(deps Deps, log *logger.Logger, cfg FunctionsConfig) *router {
 	r := &router{
-		deps:     deps,
-		log:      log,
-		cfg:      cfg,
-		handlers: make(map[string]funcapi.MethodHandler),
+		deps:       deps,
+		log:        log,
+		cfg:        cfg,
+		queryStore: newQueryStore(deps),
+		handlers:   make(map[string]funcapi.MethodHandler),
 	}
 	r.handlers[topQueriesMethodID] = newFuncTopQueries(r)
+	r.handlers[queryHistoryMethodID] = newFuncQueryHistory(r)
+	r.handlers[runningQueriesMethodID] = newFuncRunningQueries(r)
 	r.handlers[deadlockInfoMethodID] = newFuncDeadlockInfo(r)
 	r.handlers[errorInfoMethodID] = newFuncErrorInfo(r)
 	return r
 }
 
 // Compile-time interface check.
-var _ funcapi.MethodHandler = (*router)(nil)
+var _ funcapi.RawMethodHandler = (*router)(nil)
 
 func (r *router) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
 	if h, ok := r.handlers[method]; ok {
@@ -122,6 +119,14 @@ func (r *router) Handle(ctx context.Context, method string, params funcapi.Resol
 	return funcapi.NotFoundResponse(method)
 }
 
+// HandleRaw serves the methods that declare RawRequest.
+func (r *router) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	if h, ok := r.handlers[req.Method].(funcapi.RawMethodHandler); ok {
+		return h.HandleRaw(ctx, req)
+	}
+	return funcapi.NotFoundResponse(req.Method)
+}
+
 func (r *router) Cleanup(ctx context.Context) {
 	for _, h := range r.handlers {
 		h.Cleanup(ctx)
@@ -131,6 +136,8 @@ func (r *router) Cleanup(ctx context.Context) {
 func Methods() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{
 		topQueriesFunctionConfig(),
+		queryHistoryFunctionConfig(),
+		runningQueriesFunctionConfig(),
 		deadlockInfoFunctionConfig(),
 		errorInfoFunctionConfig(),
 	}

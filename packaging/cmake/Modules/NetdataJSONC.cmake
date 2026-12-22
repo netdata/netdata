@@ -36,7 +36,7 @@ function(netdata_bundle_jsonc)
         set(BUILD_APPS OFF)
 
         set(repo https://github.com/json-c/json-c)
-        set(tag b4c371fa0cbc4dcbaccc359ce9e957a22988fb34) # json-c-0.17-20230812
+        set(tag 41a55cfcedb54d9c1874f2f0eb07b504091d7e37) # json-c-0.18-20240915
 
         if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
                 FetchContent_Declare(json-c

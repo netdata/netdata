@@ -19,7 +19,7 @@ run the installation procedures in linked operator docs. Action boundaries remai
 | Docker entrypoint, host setup or image replacement | `packaging/docker/run.sh`, `packaging/docker/README.md#update-your-netdata-docker-container`, `packaging/installer/DEM-RUNTIME.md#docker-host-preparation` |
 | Agent Docker base or builder image | `packaging/docker/Dockerfile` selects the stages and `.github/workflows/docker.yml` owns Agent builds and smoke checks. For the input images, use the [helper-images maintainer instructions](https://github.com/netdata/helper-images/blob/master/AGENTS.md). |
 | Shared service, IPC or log rotation | `system/systemd/`, `system/logrotate/`, `system/install-service.sh.in`, `docs/netdata-agent/start-stop-restart.md#unix` |
-| Windows MSI contents or service | `packaging/windows/package-windows.sh` (installs every CMake component into `/opt/netdata`), `packaging/windows/netdata.wxs.in` (harvests that tree; the service runs as LocalSystem), `windows-build` and `windows-test` in `.github/workflows/build.yml` |
+| Windows MSI contents or service | `packaging/windows/package-windows.sh` (installs every CMake component into `/opt/netdata`), `packaging/windows/netdata.wxs.in` (harvests that tree; the service runs as LocalSystem; firewall rules through the WiX Firewall extension, which `install-dependencies.ps1`, `msi-extension.bat`, `wix-installer.sh` and `package.ps1` load together with Util and UI), `windows-build` and `windows-test` in `.github/workflows/build.yml` |
 | DEB/RPM dependencies or package hooks | `.agents/skills/packaging-native-packages/SKILL.md`; this skill covers their shared installer/service callers |
 | Static build, ELF checks or makeself artifact production | `.agents/skills/packaging-static-installer/SKILL.md`; this skill covers installation/update callers |
 | Release identity, signing or public transport | `.agents/skills/packaging-component-releases/SKILL.md`; this skill covers installed lifecycle |
@@ -70,7 +70,11 @@ run the installation procedures in linked operator docs. Action boundaries remai
 - Windows MSI: a PR that touches build files uploads an unsigned `windows-x86_64-installer` artifact from
   `windows-build`. Read its File table, or install it on a disposable Windows host with
   `msiexec /qn /i netdata-x64.msi NDDRVINST=0`, then check the service account, the installed tree and the
-  `Netdata/Collectors` event channel. No CI job runs Go tests on Windows.
+  `Netdata/Collectors` event channel; for a firewall rule, `Get-NetFirewallRule` with its application filter after
+  install, upgrade and uninstall. In CI, `windows-test` installs that MSI, checks the Agent's linking and the
+  `ha.plugin.exe` rule (`.github/scripts/windows-ha-firewall-check.ps1`), then uninstalls it and checks the rule is
+  gone; it does not test an upgrade or a second Windows version. Selected Go packages run on Windows in
+  `Go Windows tests (src/go)` (`src/go/AGENTS.md`).
 - For plugin shutdown/drain checks, reproduce the deployment's signal delivery. `systemctl stop` can signal the
   whole control group and hide a defect in Agent-owned child cleanup; Docker normally signals the main process.
   Prove queued data was absent before stopping and persisted before the next periodic flush, then verify it after

@@ -406,9 +406,8 @@ MCP_RETURN_CODE mcp_unified_list_tool_execute(MCP_CLIENT *mcpc, const MCP_LIST_T
     if (config->params.has_metrics) {
         if (config->params.metrics_as_array) {
             // Parse metrics as an array
-            metrics_buffer = mcp_params_parse_array_to_pattern(
-                params, "metrics", config->params.metrics_required, false, MCP_TOOL_LIST_METRICS, mcpc->error);
-            if (buffer_strlen(mcpc->error) > 0) {
+            if (!mcp_params_parse_array_to_pattern(
+                params, "metrics", config->params.metrics_required, false, MCP_TOOL_LIST_METRICS, mcpc->error, &metrics_buffer)) {
                 return MCP_RC_BAD_REQUEST;
             }
             metrics_pattern = buffer_tostring(metrics_buffer);
@@ -428,9 +427,8 @@ MCP_RETURN_CODE mcp_unified_list_tool_execute(MCP_CLIENT *mcpc, const MCP_LIST_T
     if (config->params.has_nodes) {
         if (config->params.nodes_as_array) {
             // Parse nodes as array
-            nodes_buffer = mcp_params_parse_array_to_pattern(
-                params, "nodes", config->params.nodes_required, false, MCP_TOOL_LIST_NODES, mcpc->error);
-            if (buffer_strlen(mcpc->error) > 0) {
+            if (!mcp_params_parse_array_to_pattern(
+                params, "nodes", config->params.nodes_required, false, MCP_TOOL_LIST_NODES, mcpc->error, &nodes_buffer)) {
                 return MCP_RC_BAD_REQUEST;
             }
             nodes_pattern = buffer_tostring(nodes_buffer);
@@ -518,24 +516,5 @@ MCP_RETURN_CODE mcp_unified_list_tool_execute(MCP_CLIENT *mcpc, const MCP_LIST_T
         return MCP_RC_ERROR;
     }
 
-    // Initialize success response
-    mcp_init_success_result(mcpc, id);
-    {
-        // Start building a content array for the result
-        buffer_json_member_add_array(mcpc->result, "content");
-        {
-            // Return text content for LLM compatibility
-            buffer_json_add_array_item_object(mcpc->result);
-            {
-                buffer_json_member_add_string(mcpc->result, "type", "text");
-                buffer_json_member_add_string(mcpc->result, "text", buffer_tostring(t));
-            }
-            buffer_json_object_close(mcpc->result); // Close text content
-        }
-        buffer_json_array_close(mcpc->result);  // Close content array
-    }
-    buffer_json_object_close(mcpc->result); // Close result object
-    buffer_json_finalize(mcpc->result); // Finalize the JSON
-
-    return MCP_RC_OK;
+    return mcp_tool_text_result(mcpc, id, t);
 }

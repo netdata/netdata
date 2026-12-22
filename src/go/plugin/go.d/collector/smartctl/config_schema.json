@@ -4,63 +4,15 @@
     "title": "Smartctl collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Interval for updating Netdata charts, measured in seconds. Collector might use cached data if less than **Devices poll interval**.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 10
-      },
-      "timeout": {
-        "title": "Timeout",
-        "description": "Timeout for executing the `smartctl` binary, specified in seconds.",
-        "type": "number",
-        "minimum": 0.5,
-        "default": 5
-      },
-      "scan_every": {
-        "title": "Scan interval",
-        "description": "Interval for discovering new devices using `smartctl --scan`, measured in seconds. Set to 0 to scan devices only once on startup.",
-        "type": "number",
-        "minimum": 1,
-        "default": 900
-      },
-      "poll_devices_every": {
-        "title": "Devices poll interval",
-        "description": "Interval for gathering data for every device, measured in seconds. Data is cached for this interval.",
-        "type": "number",
-        "minimum": 1,
-        "default": 300
-      },
-      "no_check_power_mode": {
-        "title": "No check power mode",
-        "description": "ATA only. Skip data collection when the device is in a low-power mode. Prevents unnecessary disk spin-up.",
-        "type": "string",
-        "enum": [
-          "standby",
-          "never",
-          "sleep",
-          "idle"
-        ],
-        "default": "standby"
-      },
       "device_selector": {
         "title": "Device selector",
-        "description": "Specifies a [pattern](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) to match the 'info name' of devices as reported by `smartctl --scan --json`. Only devices whose 'info name' matches this pattern will be collected.",
+        "description": "[Simple pattern](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) matched against the device names `smartctl --scan` reports, such as `/dev/sda [SAT]`. Only matching scanned devices are monitored; extra devices are not filtered.",
         "type": "string",
-        "minimum": 1,
         "default": "*"
-      },
-      "concurrent_scans": {
-        "title": "Concurrent scans",
-        "description": "Number of devices to scan concurrently. Set to 0 for sequential scanning (default), or a positive number for concurrent scanning.",
-        "type": "integer",
-        "minimum": 0,
-        "default": 0
       },
       "extra_devices": {
         "title": "Extra devices",
-        "description": "Allows manual specification of devices not automatically detected by `smartctl --scan`. Each device entry must include both a name and a type.",
+        "description": "Devices that `smartctl --scan` does not find, such as disks behind a RAID controller or a USB bridge. Each entry needs a device name and a type.",
         "type": [
           "array",
           "null"
@@ -78,17 +30,64 @@
           ],
           "properties": {
             "name": {
-              "title": "Name",
+              "title": "Device name",
               "description": "Device path, for example `/dev/sdc`.",
               "type": "string"
             },
             "type": {
-              "title": "Type",
-              "description": "Device type passed to smartctl as `-d`, for example `sat` or `jmb39x-q,3`.",
+              "title": "Device type",
+              "description": "Device type as passed to `smartctl --device`, for example `sat` or `jmb39x-q,3`.",
               "type": "string"
             }
           }
         }
+      },
+      "scan_every": {
+        "title": "Scan interval",
+        "description": "How often to look for added or removed devices with `smartctl --scan`, in seconds. Zero scans only at startup and when a device disappears.",
+        "type": "number",
+        "minimum": 0,
+        "default": 900
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds. Between device polls, the charts repeat the last reading.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      },
+      "poll_devices_every": {
+        "title": "Device poll interval",
+        "description": "How often to read the SMART data of every device, in seconds.",
+        "type": "number",
+        "minimum": 1,
+        "default": 300
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "Command execution timeout, in seconds. Applies to each `smartctl` run.",
+        "type": "number",
+        "minimum": 0.5,
+        "default": 5
+      },
+      "concurrent_scans": {
+        "title": "Concurrent device polls",
+        "description": "How many devices to poll at the same time. Zero polls them one after another.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
+      "no_check_power_mode": {
+        "title": "Skip devices in low-power mode",
+        "description": "The low-power states in which a poll skips a device, so the poll does not spin it up.",
+        "type": "string",
+        "enum": [
+          "never",
+          "sleep",
+          "standby",
+          "idle"
+        ],
+        "default": "standby"
       }
     }
   },
@@ -97,49 +96,54 @@
     "ui:options": {
       "tabs": [
         {
-          "title": "Base",
-          "fields": [
-            "update_every",
-            "timeout",
-            "scan_every",
-            "poll_devices_every",
-            "no_check_power_mode",
-            "concurrent_scans"
-          ]
-        },
-        {
           "title": "Devices",
           "fields": [
             "device_selector",
-            "extra_devices"
+            "extra_devices",
+            "scan_every"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "poll_devices_every",
+            "timeout",
+            "concurrent_scans",
+            "no_check_power_mode"
           ]
         }
       ]
     },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
-    },
-    "no_check_power_mode": {
-      "ui:help": "`never` - check the device always; `sleep` - check the device unless it is in SLEEP mode; `standby` - check the device unless it is in SLEEP or STANDBY mode; `idle` - check the device unless it is in SLEEP, STANDBY or IDLE mode.",
-      "ui:widget": "radio",
-      "ui:options": {
-        "inline": true
-      }
-    },
     "device_selector": {
-      "ui:help": "Leave blank or use `*` to collect data for all devices."
-    },
-    "concurrent_scans": {
-      "ui:help": "Improves performance when monitoring many devices. Set to the number of devices to scan simultaneously, or 0 to disable concurrent scanning."
+      "ui:help": "Leave empty or use `*` to monitor every scanned device. Patterns are separated by spaces and the first match wins; prefix a pattern with `!` to exclude, for example `!/dev/sdb* *`."
     },
     "extra_devices": {
+      "ui:listFlavour": "list",
+      "ui:help": "The device selector does not apply to extra devices. List only disks the scan misses; a disk listed twice is monitored once.",
       "items": {
         "name": {
-          "ui:placeholder": "/dev/sda"
+          "ui:placeholder": "/dev/sdc"
         },
         "type": {
           "ui:placeholder": "jmb39x-q,3"
         }
+      }
+    },
+    "poll_devices_every": {
+      "ui:help": "Each poll runs `smartctl` once per device. A shorter interval gives fresher readings for more `smartctl` runs."
+    },
+    "timeout": {
+      "ui:help": "Accepts decimals, for example `1.5`."
+    },
+    "concurrent_scans": {
+      "ui:help": "Parallel polls shorten each poll on hosts with many disks. Each one runs its own `smartctl` process."
+    },
+    "no_check_power_mode": {
+      "ui:help": "- `never`: poll every device, even if that spins it up.\n- `sleep`: skip devices in SLEEP mode.\n- `standby`: skip devices in SLEEP or STANDBY mode.\n- `idle`: skip devices in SLEEP, STANDBY or IDLE mode.\n\nA skipped device leaves a gap in its charts until a poll finds it awake. With `never`, device discovery also opens every device (`smartctl --scan-open`) to identify its type.",
+      "ui:widget": "radio",
+      "ui:options": {
+        "inline": true
       }
     }
   }

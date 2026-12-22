@@ -1,0 +1,704 @@
+version: v1
+context_namespace: proxysql
+
+# Keep global charts through gaps. Retire a missing entity on the first successful poll without it.
+groups:
+  - family: connections
+    metrics:
+      - client_connections_connected
+      - client_connections_non_idle
+      - client_connections_hostgroup_locked
+      - client_connections_created
+      - client_connections_aborted
+      - server_connections_connected
+      - server_connections_created
+      - server_connections_aborted
+      - server_connections_delayed
+    charts:
+      - context: client_connections_count
+        title: Client connections
+        units: connections
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: client_connections_connected
+            name: connected
+          - selector: client_connections_non_idle
+            name: non_idle
+          - selector: client_connections_hostgroup_locked
+            name: hostgroup_locked
+      - context: client_connections_rate
+        title: Client connections rate
+        units: connections/s
+        priority: 70001
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: client_connections_created
+            name: created
+          - selector: client_connections_aborted
+            name: aborted
+      - context: server_connections_count
+        title: Server connections
+        units: connections
+        priority: 70002
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: server_connections_connected
+            name: connected
+      - context: server_connections_rate
+        title: Server connections rate
+        units: connections/s
+        priority: 70003
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: server_connections_created
+            name: created
+          - selector: server_connections_aborted
+            name: aborted
+          - selector: server_connections_delayed
+            name: delayed
+
+  - family: traffic
+    metrics:
+      - queries_backends_bytes_recv
+      - queries_backends_bytes_sent
+      - queries_frontends_bytes_recv
+      - queries_frontends_bytes_sent
+    charts:
+      - context: backends_traffic
+        title: Backends traffic
+        units: B/s
+        priority: 70004
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: queries_backends_bytes_recv
+            name: recv
+          - selector: queries_backends_bytes_sent
+            name: sent
+      - context: clients_traffic
+        title: Clients traffic
+        units: B/s
+        priority: 70005
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: queries_frontends_bytes_recv
+            name: recv
+          - selector: queries_frontends_bytes_sent
+            name: sent
+
+  - family: transactions
+    metrics:
+      - active_transactions
+    charts:
+      - context: active_transactions_count
+        title: Client connections that are currently processing a transaction
+        units: transactions
+        priority: 70006
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: active_transactions
+            name: active
+
+  - family: queries
+    metrics:
+      - questions
+      - slow_queries
+      - com_autocommit
+      - com_autocommit_filtered
+      - com_commit
+      - com_commit_filtered
+      - com_rollback
+      - com_rollback_filtered
+      - com_backend_change_user
+      - com_backend_init_db
+      - com_backend_set_names
+      - com_frontend_init_db
+      - com_frontend_set_names
+      - com_frontend_use_db
+    charts:
+      - context: questions_rate
+        title: Client requests / statements executed
+        units: questions/s
+        priority: 70007
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: questions
+            name: questions
+      - context: slow_queries_rate
+        title: Slow queries
+        units: queries/s
+        priority: 70008
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: slow_queries
+            name: slow
+      - context: queries_rate
+        title: Queries rate
+        units: queries/s
+        type: stacked
+        priority: 70009
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: com_autocommit
+            name: autocommit
+          - selector: com_autocommit_filtered
+            name: autocommit_filtered
+          - selector: com_commit
+            name: commit
+          - selector: com_commit_filtered
+            name: commit_filtered
+          - selector: com_rollback
+            name: rollback
+          - selector: com_rollback_filtered
+            name: rollback_filtered
+          - selector: com_backend_change_user
+            name: backend_change_user
+          - selector: com_backend_init_db
+            name: backend_init_db
+          - selector: com_backend_set_names
+            name: backend_set_names
+          - selector: com_frontend_init_db
+            name: frontend_init_db
+          - selector: com_frontend_set_names
+            name: frontend_set_names
+          - selector: com_frontend_use_db
+            name: frontend_use_db
+
+  - family: statements
+    metrics:
+      - stmt_server_active_total
+      - stmt_server_active_unique
+      - com_backend_stmt_prepare
+      - com_backend_stmt_execute
+      - com_backend_stmt_close
+      - stmt_client_active_total
+      - stmt_client_active_unique
+      - com_frontend_stmt_prepare
+      - com_frontend_stmt_execute
+      - com_frontend_stmt_close
+      - stmt_cached
+    charts:
+      - context: backend_statements_count
+        title: Statements available across all backend connections
+        units: statements
+        priority: 70010
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: stmt_server_active_total
+            name: total
+          - selector: stmt_server_active_unique
+            name: unique
+      - context: backend_statements_rate
+        title: Statements executed against the backends
+        units: statements/s
+        type: stacked
+        priority: 70011
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: com_backend_stmt_prepare
+            name: prepare
+          - selector: com_backend_stmt_execute
+            name: execute
+          - selector: com_backend_stmt_close
+            name: close
+      - context: client_statements_count
+        title: Statements that are in use by clients
+        units: statements
+        priority: 70012
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: stmt_client_active_total
+            name: total
+          - selector: stmt_client_active_unique
+            name: unique
+      - context: client_statements_rate
+        title: Statements executed by clients
+        units: statements/s
+        type: stacked
+        priority: 70013
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: com_frontend_stmt_prepare
+            name: prepare
+          - selector: com_frontend_stmt_execute
+            name: execute
+          - selector: com_frontend_stmt_close
+            name: close
+      - context: cached_statements_count
+        title: Global prepared statements
+        units: statements
+        priority: 70014
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: stmt_cached
+            name: cached
+
+  - family: query cache
+    metrics:
+      - query_cache_entries
+      - query_cache_bytes_in
+      - query_cache_bytes_out
+      - query_cache_count_get
+      - query_cache_count_set
+      - query_cache_count_get_ok
+      - query_cache_memory_bytes
+    charts:
+      - context: query_cache_entries_count
+        title: Query Cache entries
+        units: entries
+        priority: 70015
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: query_cache_entries
+            name: entries
+      - context: query_cache_io
+        title: Query Cache I/O
+        units: B/s
+        priority: 70016
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: query_cache_bytes_in
+            name: in
+          - selector: query_cache_bytes_out
+            name: out
+      - context: query_cache_requests_rate
+        title: Query Cache requests
+        units: requests/s
+        priority: 70017
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: query_cache_count_get
+            name: read
+          - selector: query_cache_count_set
+            name: write
+          - selector: query_cache_count_get_ok
+            name: read_success
+      - context: query_cache_memory_used
+        title: Query Cache memory used
+        units: B
+        priority: 70018
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: query_cache_memory_bytes
+            name: used
+
+  - family: monitor
+    metrics:
+      - mysql_monitor_workers
+      - mysql_monitor_workers_aux
+      - mysql_monitor_workers_started
+      - mysql_monitor_connect_check_ok
+      - mysql_monitor_connect_check_err
+      - mysql_monitor_ping_check_ok
+      - mysql_monitor_ping_check_err
+      - mysql_monitor_read_only_check_ok
+      - mysql_monitor_read_only_check_err
+      - mysql_monitor_replication_lag_check_ok
+      - mysql_monitor_replication_lag_check_err
+    charts:
+      - context: mysql_monitor_workers_count
+        title: MySQL monitor workers
+        units: threads
+        priority: 70019
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: mysql_monitor_workers
+            name: workers
+          - selector: mysql_monitor_workers_aux
+            name: auxiliary
+      - context: mysql_monitor_workers_rate
+        title: MySQL monitor workers rate
+        units: workers/s
+        priority: 70020
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: mysql_monitor_workers_started
+            name: started
+      - context: mysql_monitor_connect_checks_rate
+        title: MySQL monitor connect checks
+        units: checks/s
+        priority: 70021
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: mysql_monitor_connect_check_ok
+            name: succeed
+          - selector: mysql_monitor_connect_check_err
+            name: failed
+      - context: mysql_monitor_ping_checks_rate
+        title: MySQL monitor ping checks
+        units: checks/s
+        priority: 70022
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: mysql_monitor_ping_check_ok
+            name: succeed
+          - selector: mysql_monitor_ping_check_err
+            name: failed
+      - context: mysql_monitor_read_only_checks_rate
+        title: MySQL monitor read only checks
+        units: checks/s
+        priority: 70023
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: mysql_monitor_read_only_check_ok
+            name: succeed
+          - selector: mysql_monitor_read_only_check_err
+            name: failed
+      - context: mysql_monitor_replication_lag_checks_rate
+        title: MySQL monitor replication lag checks
+        units: checks/s
+        priority: 70024
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: mysql_monitor_replication_lag_check_ok
+            name: succeed
+          - selector: mysql_monitor_replication_lag_check_err
+            name: failed
+
+  - family: memory
+    metrics:
+      - jemalloc_active
+      - jemalloc_allocated
+      - jemalloc_mapped
+      - jemalloc_metadata
+      - jemalloc_resident
+      - jemalloc_retained
+      - auth_memory
+      - sqlite3_memory_bytes
+      - query_digest_memory
+      - mysql_query_rules_memory
+      - mysql_firewall_users_table
+      - mysql_firewall_users_config
+      - mysql_firewall_rules_table
+      - mysql_firewall_rules_config
+      - stack_memory_mysql_threads
+      - stack_memory_admin_threads
+      - stack_memory_cluster_threads
+    charts:
+      - context: jemalloc_memory_used
+        title: Jemalloc used memory
+        units: bytes
+        type: stacked
+        priority: 70025
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: jemalloc_active
+            name: active
+          - selector: jemalloc_allocated
+            name: allocated
+          - selector: jemalloc_mapped
+            name: mapped
+          - selector: jemalloc_metadata
+            name: metadata
+          - selector: jemalloc_resident
+            name: resident
+          - selector: jemalloc_retained
+            name: retained
+      - context: memory_used
+        title: Memory used
+        units: bytes
+        type: stacked
+        priority: 70026
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: auth_memory
+            name: auth
+          - selector: sqlite3_memory_bytes
+            name: sqlite3
+          - selector: query_digest_memory
+            name: query_digest
+          - selector: mysql_query_rules_memory
+            name: query_rules
+          - selector: mysql_firewall_users_table
+            name: firewall_users_table
+          - selector: mysql_firewall_users_config
+            name: firewall_users_config
+          - selector: mysql_firewall_rules_table
+            name: firewall_rules_table
+          - selector: mysql_firewall_rules_config
+            name: firewall_rules_config
+          - selector: stack_memory_mysql_threads
+            name: mysql_threads
+          - selector: stack_memory_admin_threads
+            name: admin_threads
+          - selector: stack_memory_cluster_threads
+            name: cluster_threads
+
+  - family: uptime
+    metrics:
+      - proxysql_uptime
+    charts:
+      - context: uptime
+        title: Uptime
+        units: seconds
+        priority: 70039
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: proxysql_uptime
+            name: uptime
+
+  - chart_defaults:
+      instances:
+        by_labels: [command]
+    groups:
+      - family: command exec
+        metrics:
+          - mysql_command_total_cnt
+        charts:
+          - context: mysql_command_execution_rate
+            title: MySQL command execution
+            units: commands/s
+            priority: 70027
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: mysql_command_total_cnt
+                name: commands
+
+      - family: command exec time
+        metrics:
+          - mysql_command_total_time_us
+        charts:
+          - context: mysql_command_execution_time
+            title: MySQL command execution time
+            units: microseconds
+            priority: 70028
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: mysql_command_total_time_us
+                name: time
+
+      - family: command exec duration
+        metrics:
+          - mysql_command_cnt_100us
+          - mysql_command_cnt_500us
+          - mysql_command_cnt_1ms
+          - mysql_command_cnt_5ms
+          - mysql_command_cnt_10ms
+          - mysql_command_cnt_50ms
+          - mysql_command_cnt_100ms
+          - mysql_command_cnt_500ms
+          - mysql_command_cnt_1s
+          - mysql_command_cnt_5s
+          - mysql_command_cnt_10s
+          - mysql_command_cnt_infs
+        charts:
+          - context: mysql_command_execution_duration
+            title: MySQL command execution duration histogram
+            units: commands/s
+            type: stacked
+            priority: 70029
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: mysql_command_cnt_100us
+                name: 100us
+              - selector: mysql_command_cnt_500us
+                name: 500us
+              - selector: mysql_command_cnt_1ms
+                name: 1ms
+              - selector: mysql_command_cnt_5ms
+                name: 5ms
+              - selector: mysql_command_cnt_10ms
+                name: 10ms
+              - selector: mysql_command_cnt_50ms
+                name: 50ms
+              - selector: mysql_command_cnt_100ms
+                name: 100ms
+              - selector: mysql_command_cnt_500ms
+                name: 500ms
+              - selector: mysql_command_cnt_1s
+                name: 1s
+              - selector: mysql_command_cnt_5s
+                name: 5s
+              - selector: mysql_command_cnt_10s
+                name: 10s
+              - selector: mysql_command_cnt_infs
+                name: +Inf
+
+  - chart_defaults:
+      instances:
+        by_labels: [user]
+    groups:
+      - family: user conns
+        metrics:
+          - mysql_user_frontend_connections_utilization
+          - mysql_user_frontend_connections
+        charts:
+          - context: mysql_user_connections_utilization
+            title: MySQL user connections utilization
+            units: percentage
+            priority: 70030
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: mysql_user_frontend_connections_utilization
+                name: used
+          - context: mysql_user_connections_count
+            title: MySQL user connections used
+            units: connections
+            priority: 70031
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: mysql_user_frontend_connections
+                name: used
+
+  - chart_defaults:
+      instances:
+        by_labels: [hostgroup]
+    groups:
+      - family: hostgroup backends
+        metrics:
+          - hostgroup_backends_online
+          - hostgroup_backends_shunned
+          - hostgroup_backends_offline_soft
+          - hostgroup_backends_offline_hard
+        charts:
+          - context: hostgroup_backends_status
+            title: Hostgroup backends count in each status
+            units: backends
+            priority: 70032
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: hostgroup_backends_online
+                name: online
+              - selector: hostgroup_backends_shunned
+                name: shunned
+              - selector: hostgroup_backends_offline_soft
+                name: offline_soft
+              - selector: hostgroup_backends_offline_hard
+                name: offline_hard
+
+  - chart_defaults:
+      instances:
+        by_labels: [hostgroup, host, port]
+    groups:
+      - family: backend status
+        metrics:
+          - backend_status
+        charts:
+          - context: backend_status
+            title: Backend status
+            units: status
+            priority: 70033
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: backend_status{backend_status="online"}
+                name: online
+              - selector: backend_status{backend_status="shunned"}
+                name: shunned
+              - selector: backend_status{backend_status="offline_soft"}
+                name: offline_soft
+              - selector: backend_status{backend_status="offline_hard"}
+                name: offline_hard
+
+      - family: backend conns usage
+        metrics:
+          - backend_connections_free
+          - backend_connections_used
+        charts:
+          - context: backend_connections_usage
+            title: Backend connections usage
+            units: connections
+            type: stacked
+            priority: 70034
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: backend_connections_free
+                name: free
+              - selector: backend_connections_used
+                name: used
+
+      - family: backend conns established
+        metrics:
+          - backend_connections_ok
+          - backend_connections_err
+        charts:
+          - context: backend_connections_rate
+            title: Backend connections established
+            units: connections/s
+            priority: 70035
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: backend_connections_ok
+                name: succeed
+              - selector: backend_connections_err
+                name: failed
+
+      - family: backend queries
+        metrics:
+          - backend_queries
+        charts:
+          - context: backend_queries_rate
+            title: Backend queries
+            units: queries/s
+            priority: 70036
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: backend_queries
+                name: queries
+
+      - family: backend traffic
+        metrics:
+          - backend_bytes_recv
+          - backend_bytes_sent
+        charts:
+          - context: backend_traffic
+            title: Backend traffic
+            units: B/s
+            priority: 70037
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: backend_bytes_recv
+                name: recv
+              - selector: backend_bytes_sent
+                name: sent
+
+      - family: backend latency
+        metrics:
+          - backend_latency_us
+        charts:
+          - context: backend_latency
+            title: Backend latency
+            units: microseconds
+            priority: 70038
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: backend_latency_us
+                name: latency

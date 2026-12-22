@@ -1,28 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//go:build !windows
+//go:build linux || freebsd || openbsd || netbsd || dragonfly
 
 package nvidia_smi
 
 import (
 	"context"
-	"os"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/streamexec/streamexectest"
-)
 
-// TestMain doubles as the fake nvidia-smi; see streamexectest.
-func TestMain(m *testing.M) {
-	streamexectest.RunIfFake()
-	os.Exit(m.Run())
-}
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
 
 // newLoopCollector returns a loop-mode collector whose nvidia-smi is the test binary, started through a pass-through
 // nd-run. Init is skipped: it requires a root-owned binary.
@@ -32,47 +24,28 @@ func newLoopCollector(t *testing.T, updateEvery int, timeout time.Duration) (*Co
 	collr := New()
 	collr.UpdateEvery = updateEvery
 	collr.Timeout = confopt.Duration(timeout)
-	exec, err := newNvidiaSmiLoopExec(fake.Binary, collr.Config, nil)
+	smi, err := newLoopExec(fake.Binary, collr.Config, nil)
 	require.NoError(t, err)
-	collr.exec = exec
+	collr.smi = smi
 	t.Cleanup(func() { collr.Cleanup(context.Background()) })
 	return collr, fake
 }
 
-// goCheck runs Check in the background, since it waits for the first sample.
-func goCheck(collr *Collector) <-chan error {
-	done := make(chan error, 1)
-	go func() { done <- collr.Check(context.Background()) }()
-	return done
+func collects(collr *Collector) bool {
+	_, err := collectReadings(collr)
+	return err == nil
 }
 
-func waitCheck(t *testing.T, done <-chan error) error {
+// assertCollects checks that collr collects the readings of the given nvidia-smi output.
+func assertCollects(t *testing.T, collr *Collector, data []byte) {
 	t.Helper()
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(5 * time.Second):
-		t.Fatal("Check did not return")
-		return nil
-	}
-}
-
-// sendSample makes the fake print data as nvidia-smi's loop does: every line terminated, including the last.
-func sendSample(t *testing.T, conn *streamexectest.Conn, data []byte) {
-	t.Helper()
-	conn.Raw(t, strings.TrimSuffix(string(data), "\n")+"\n")
-}
-
-// collectFromMock returns what a collector reading data through the mock exec collects.
-func collectFromMock(t *testing.T, data []byte) map[string]int64 {
-	t.Helper()
-	collr := New()
-	collr.exec = &mockNvidiaSmi{
-		gpuInfo: data,
-	}
-	mx := collr.Collect(context.Background())
-	require.NotEmpty(t, mx)
-	return mx
+	want, err := collectReadings(newTestCollector(&fakeSMI{
+		data: data,
+	}))
+	require.NoError(t, err)
+	got, err := collectReadings(collr)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }
 
 func TestLoopModeCollects(t *testing.T) {
@@ -82,8 +55,8 @@ func TestLoopModeCollects(t *testing.T) {
 	assert.Equal(t, []string{"-q", "-x", "-l", "5"}, conn.Args)
 
 	sendSample(t, conn, dataXMLRTX3060) // the XML header and doctype precede the sample document
-	require.NoError(t, waitCheck(t, done))
-	assert.Equal(t, collectFromMock(t, dataXMLRTX3060), collr.Collect(context.Background()))
+	require.NoError(t, waitResult(t, done))
+	assertCollects(t, collr, dataXMLRTX3060)
 
 	collr.Cleanup(context.Background())
 	conn.RequireExited(t) // nvidia-smi is gone once Cleanup returns
@@ -117,7 +90,7 @@ func TestLoopModeCheckFailures(t *testing.T) {
 			done := goCheck(collr)
 			tc.act(t, fake.Accept(t))
 
-			require.EqualError(t, waitCheck(t, done), tc.wantErr)
+			require.EqualError(t, waitResult(t, done), tc.wantErr)
 			elapsed := time.Since(began)
 			assert.GreaterOrEqual(t, elapsed, tc.minWait)
 			assert.Less(t, elapsed, tc.maxWait, "a failure waits for nothing else")
@@ -133,19 +106,17 @@ func TestLoopModeLateSampleIsAGapAndRestarts(t *testing.T) {
 	conn := fake.Accept(t)
 	assert.Equal(t, []string{"-q", "-x", "-l", "1"}, conn.Args)
 	sendSample(t, conn, dataXMLRTX3060)
-	require.NoError(t, waitCheck(t, done))
-	require.NotEmpty(t, collr.Collect(context.Background()))
+	require.NoError(t, waitResult(t, done))
+	assertCollects(t, collr, dataXMLRTX3060)
 
 	// nvidia-smi keeps running but sends nothing more: the sample is not republished, and nvidia-smi is replaced.
-	require.Eventually(t, func() bool { return collr.Collect(context.Background()) == nil }, 3*time.Second,
-		20*time.Millisecond)
+	require.Eventually(t, func() bool { return !collects(collr) }, 3*time.Second, 20*time.Millisecond)
 	replacement := fake.Accept(t)
 	conn.RequireExited(t)
 
 	sendSample(t, replacement, dataXMLTeslaP100)
-	require.Eventually(t, func() bool { return collr.Collect(context.Background()) != nil }, 3*time.Second,
-		20*time.Millisecond)
-	assert.Equal(t, collectFromMock(t, dataXMLTeslaP100), collr.Collect(context.Background()))
+	require.Eventually(t, func() bool { return collects(collr) }, 3*time.Second, 20*time.Millisecond)
+	assertCollects(t, collr, dataXMLTeslaP100)
 }
 
 func TestLoopModeSlowSampleStaysCurrent(t *testing.T) {
@@ -155,12 +126,12 @@ func TestLoopModeSlowSampleStaysCurrent(t *testing.T) {
 	done := goCheck(collr)
 	conn := fake.Accept(t)
 	sendSample(t, conn, dataXMLRTX3060)
-	require.NoError(t, waitCheck(t, done))
+	require.NoError(t, waitResult(t, done))
 
 	for range 2 {
 		deadline := time.Now().Add(1500 * time.Millisecond)
 		for time.Now().Before(deadline) {
-			require.NotNil(t, collr.Collect(context.Background()), "a slow but timely sample left a gap")
+			require.True(t, collects(collr), "a slow but timely sample left a gap")
 			time.Sleep(50 * time.Millisecond)
 		}
 		sendSample(t, conn, dataXMLRTX3060)
@@ -190,8 +161,8 @@ func TestLoopTiming(t *testing.T) {
 	}
 }
 
-func TestLogDecoder(t *testing.T) {
-	dec := &logDecoder{}
+func TestSampleDecoder(t *testing.T) {
+	dec := &sampleDecoder{}
 	var got []string
 	for _, line := range []string{
 		`<?xml version="1.0" ?>`,

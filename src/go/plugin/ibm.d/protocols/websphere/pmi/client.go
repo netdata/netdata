@@ -75,7 +75,7 @@ func normalizeConfig(cfg Config) (Config, string, error) {
 		return cfg, "", errors.New("pmi protocol: url is required")
 	}
 
-	parsedURL, err := url.Parse(trimmedURL)
+	parsedURL, err := web.ParseURL(trimmedURL)
 	if err != nil {
 		return cfg, "", fmt.Errorf("pmi protocol: invalid url: %w", err)
 	}

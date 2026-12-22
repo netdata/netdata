@@ -25,9 +25,15 @@ import "github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 // Implementations MUST NOT do I/O, read files or resolve anything, and MUST
 // NOT include credentials in the input. Return the zero value when the
 // configuration does not identify the target; the job name is used then.
-// Return decode's error as is. Once shipped, the input is a compatibility
-// contract: changing it changes the identifier, and Agents on different
-// versions stop agreeing.
+// Return decode's error as is. A collector that names one endpoint, a URL or
+// a "host:port" address, declares it with ownershipunit.URLTarget or
+// ownershipunit.AddressTarget, which return ownershipunit.ErrLocalTarget for
+// a target local to each Agent. One that reads a URL or DSN itself finds its
+// delimiters outside secret references with the ownershipunit helpers
+// (ParseURL, ParseQuery, IndexAnyOutsideReferences, SplitOutsideReferences),
+// so that a reference keeps the target. Once shipped, the input is a
+// compatibility contract: changing it changes the identifier, and Agents on
+// different versions stop agreeing.
 type TargetIdentifier interface {
 	TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error)
 }

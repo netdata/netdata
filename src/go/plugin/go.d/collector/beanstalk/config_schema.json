@@ -4,62 +4,168 @@
     "title": "Beanstalk collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 1
-      },
-      "autodetection_retry": {
-        "title": "Detection retry",
-        "description": "Recheck interval in seconds. Zero means no recheck will be scheduled.",
-        "type": "integer",
-        "minimum": 0,
-        "default": 60
-      },
       "address": {
         "title": "Address",
-        "description": "The IP address and port where the Beanstalk service listens for connections.",
+        "description": "Address of the beanstalkd server, as `host:port`.",
         "type": "string",
         "default": "127.0.0.1:11300"
       },
       "timeout": {
         "title": "Timeout",
-        "description": "Timeout for establishing a connection and communication (reading and writing) in seconds.",
+        "description": "Connection and read/write timeout, in seconds.",
         "type": "number",
         "minimum": 0.5,
         "default": 1
       },
       "tube_selector": {
         "title": "Tube selector",
-        "description": "Specifies a [pattern](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) for which Beanstalk tubes Netdata will collect statistics. Only tubes whose names match the provided pattern will be included.",
+        "description": "Tubes to collect, as [simple patterns](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) of tube names. Leave empty to collect all tubes.",
         "type": "string",
-        "minimum": 1,
         "default": "*"
       },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 1
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
+      },
+      "ha": {
+        "title": "High availability",
+        "description": "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "description": "Collect this job from one Agent of the group at a time. Every Agent of the group needs the same job.",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Unit name",
+            "description": "Optional. Jobs with the same unit name move between Agents together. Set the same name on every Agent. Leave empty to identify the job automatically.",
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9._-]+$"
+          },
+          "group": {
+            "title": "Group",
+            "description": "Optional. The high availability group to use when this Agent runs more than one.",
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "type": "object"
+            },
+            "then": {
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        ]
       }
     },
     "required": [
       "address"
+    ],
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "vnode": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "vnode"
+          ]
+        },
+        "then": {
+          "properties": {
+            "ha": {
+              "type": "null"
+            }
+          }
+        }
+      }
     ]
   },
   "uiSchema": {
-    "autodetection_retry": {
-      "ui:help": "This option determines how frequently (in seconds) Netdata will retry data collection jobs that failed initially, with the value of 60 meaning it retries to start data collection jobs every 60 seconds, while setting it to 0 disables this retry mechanism entirely."
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "address",
+            "timeout"
+          ]
+        },
+        {
+          "title": "Tubes",
+          "fields": [
+            "tube_selector"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
+          ]
+        }
+      ]
     },
-    "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+    "address": {
+      "ui:help": "beanstalkd listens on TCP port 11300. The Debian and Ubuntu packages make it accept connections only from the same host. To monitor it from another host, change its listen address as the integration page shows."
     },
     "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
+      "ui:help": "Applies to connecting and to each command. Netdata sends one command for the server and one for each selected tube, so a slow server with many tubes can make one collection take several timeouts. Accepts decimals, for example `1.5`."
     },
     "tube_selector": {
-      "ui:help": "Leave blank or use `*` to collect data for all tubes."
+      "ui:help": "Separate patterns with spaces. A pattern that starts with `!` excludes the tubes it matches, and the first pattern that matches a tube decides. A tube that matches no pattern is not collected, so end the list with `*` to keep the others. For example, `!test_* *` collects every tube except those whose names start with `test_`.\n\nEach selected tube gets its own charts and one more command on every collection."
+    },
+    "vnode": {
+      "ui:placeholder": "queue-server",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
+    },
+    "ha": {
+      "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
+      "ui:order": [
+        "enabled",
+        "name",
+        "group"
+      ],
+      "group": {
+        "ui:placeholder": "dc1"
+      }
     }
   }
 }

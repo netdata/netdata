@@ -1483,11 +1483,7 @@ static void freeimi_function_sensors(const char *transaction, char *function __m
 
     BUFFER *wb = buffer_create(4096, NULL);
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_NEWLINE_ON_ARRAY_ITEMS);
-    buffer_json_member_add_uint64(wb, "status", HTTP_RESP_OK);
-    buffer_json_member_add_string(wb, "type", "table");
-    buffer_json_member_add_time_t(wb, "update_every", update_every);
-    buffer_json_member_add_boolean(wb, "has_history", false);
-    buffer_json_member_add_string(wb, "help", "View IPMI sensor readings and its state");
+    buffer_rrdf_table_begin(wb, NULL, update_every, "View IPMI sensor readings and its state");
 
     char *function_copy = strdupz(function);
     char *words[1024];
@@ -1632,12 +1628,7 @@ static void freeimi_function_sensors(const char *transaction, char *function __m
     buffer_json_array_close(wb);
 
 close_and_send:
-    buffer_json_member_add_time_t(wb, "expires", now_s + update_every);
-    buffer_json_finalize(wb);
-
-    wb->response_code = HTTP_RESP_OK;
-    wb->content_type = CT_APPLICATION_JSON;
-    wb->expires = now_s + update_every;
+    buffer_json_finalize_function_result_ok(wb, now_s + update_every);
 
     // the response spans several stdio calls; chart lines between them would become part of it
     netdata_mutex_lock(&stdout_mutex);

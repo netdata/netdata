@@ -22,7 +22,7 @@ This alert indicates that too many connections are failing to a specific TCP end
    Check the network connectivity between the Netdata Agent and the monitored endpoint. Ensure there are no intermittent network failures or high latency affecting the communication between the two.
 
 5. Examine the alert configuration
-   Validate the alert configuration in the `netdata.conf` file to confirm that the alert thresholds and monitored percentage of failed connections are set appropriately.
+   Validate the alert configuration in the `health.d/portcheck.conf` file to confirm that the alert thresholds are set appropriately for the endpoint.
 
 6. Check resource utilization
    High resource utilization might affect the availability of the monitored endpoint. Check if the system hosting the service has enough resources available (CPU, memory, and storage) to serve incoming requests.

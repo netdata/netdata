@@ -55,6 +55,7 @@ typedef enum __attribute__((packed)) {
     RRDF_FIELD_TRANSFORM_DATETIME_MS,  // UNIX epoch timestamp in ms
     RRDF_FIELD_TRANSFORM_DATETIME_USEC,  // UNIX epoch timestamp in usec
     RRDF_FIELD_TRANSFORM_XML,   // format the field with an XML prettifier
+    RRDF_FIELD_TRANSFORM_SQL,   // SQL text, the UI may highlight it
 } RRDF_FIELD_TRANSFORM;
 
 ENUM_STR_DEFINE_FUNCTIONS_EXTERN(RRDF_FIELD_TRANSFORM)
@@ -96,5 +97,17 @@ void buffer_rrdf_table_add_field(BUFFER *wb, size_t field_id, const char *key, c
                                 const char *units, NETDATA_DOUBLE max, RRDF_FIELD_SORT sort, const char *pointer_to,
                                 RRDF_FIELD_SUMMARY summary, RRDF_FIELD_FILTER filter, RRDF_FIELD_OPTIONS options,
                                 const char *default_value);
+
+// Function table response envelope. Callers initialize the JSON buffer themselves.
+// begin: [hostname,] status 200, type "table", update_every, has_history false, help.
+// hostname NULL omits the member.
+void buffer_rrdf_table_begin(BUFFER *wb, const char *hostname, time_t update_every, const char *help);
+
+// Append "expires" as the last member and finalize the JSON.
+void buffer_json_finalize_with_expiry(BUFFER *wb, time_t expires);
+
+// As above, then stamp a successful JSON result for pluginsd_function_result_to_stdout().
+// External plugins only: in-daemon Functions return their status and must not set wb->expires.
+void buffer_json_finalize_function_result_ok(BUFFER *wb, time_t expires);
 
 #endif /* NETDATA_FUNCTIONS_FIELDS_H */

@@ -51,9 +51,11 @@ and `CONFIG`. A declared function counts even though no metric has been collecte
     It is disabled only after more than 10 consecutive runs without useful output, so a plugin that produces useful output on every run before failing is restarted forever.
 -   A plugin that exits with zero after it has produced useful output since Netdata started is restarted after `update_every` seconds, always.
     One that exits with zero and has never produced useful output is restarted after `10 * update_every` seconds, and disabled after more than 10 such runs.
--   A plugin killed by a signal other than `SIGTERM` or `SIGPIPE` is disabled.
--   When Netdata ends the connection itself because it could not create or take ownership of a virtual node the plugin defined, the plugin is restarted after `update_every` seconds, unless it was killed by a signal other than `SIGTERM` or `SIGPIPE`, and a run without useful output does not add to the consecutive-run count.
--   When Netdata ends the connection because it cannot parse the plugin's output (an unknown keyword, a malformed or rejected command, a command sent in the wrong context, or a function response larger than Netdata accepts), it treats the run as an exit with a non-zero value, whatever the actual exit status: the plugin is disabled if it has not produced useful output since Netdata started, and otherwise restarted after `10 * update_every` seconds, following the same consecutive-run rule. A plugin killed by a signal other than `SIGTERM` or `SIGPIPE` is still disabled.
+-   A plugin killed with `SIGKILL` from outside Netdata (for example by the kernel's out-of-memory killer, or with `kill -9`) is treated as an exit with a non-zero value, following the first two rules.
+    The plugin failure log distinguishes `SIGKILL` from a normal exit with code 137. Virtual-node retries and parsing errors follow the rules below and skip this diagnostic.
+-   A plugin killed by any other signal except `SIGTERM` or `SIGPIPE` (for example `SIGSEGV` or `SIGABRT`) is disabled. So is a plugin killed with `SIGKILL` after Netdata sent it `SIGTERM`: when a plugin does not exit within 3 seconds after its connection ends, Netdata sends `SIGTERM`, and `SIGKILL` 2 seconds later.
+-   When Netdata ends the connection itself because it could not create or take ownership of a virtual node the plugin defined, the plugin is restarted after `update_every` seconds, unless it was disabled by the signal rule above, and a run without useful output does not add to the consecutive-run count.
+-   When Netdata ends the connection because it cannot parse the plugin's output (an unknown keyword, a malformed or rejected command, a command sent in the wrong context, or a function response larger than Netdata accepts), it treats the run as an exit with a non-zero value, whatever the actual exit status: the plugin is disabled if it has not produced useful output since Netdata started, and otherwise restarted after `10 * update_every` seconds, following the same consecutive-run rule. A plugin disabled by the signal rule above stays disabled.
 -   A plugin that sends `DISABLE` is disabled until Netdata restarts.
 
 So a plugin that cannot start (for example, its listening port is already in use) should finish every fallible startup step before it declares functions or sends data, and exit with a non-zero value if any of them fails.
@@ -395,10 +397,11 @@ the template is:
 
 -   `update_every`
 
-    overwrite the update frequency set by the server,
-    if empty, missing or `0`, the plugin's update frequency will be used.
-    It must be between 1 and 2147483647. A new chart with any other value uses the `[db]` section's `update every`
-    instead; an invalid change to an existing chart is ignored. A database tier whose update frequency would exceed
+    overwrite the update frequency set by the server.
+    If `update_every` is empty, missing, or parses as `0`, the plugin's update frequency is used. A value with no
+    leading number, such as `foo`, parses as `0`; a leading decimal integer is used even when other characters follow
+    it, so `5foo` is `5`. Any other value outside 1 to 2147483647 (negative, or too large) makes a new chart use the
+    `[db]` section's `update every` instead, and is ignored for an existing chart. A database tier whose update frequency would exceed
     2147483647 seconds does not store new samples of the chart; a tier's update frequency is `update_every` times the
     product of the `dbengine tier N update every iterations` of every tier up to it.
 

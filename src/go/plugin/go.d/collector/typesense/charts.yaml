@@ -1,0 +1,82 @@
+version: v1
+context_namespace: typesense
+
+# Keep the existing chart IDs and priorities, including requests_by_type.
+groups:
+  - family: health
+    metrics:
+      - health_status
+    charts:
+      - id: health_status
+        context: health_status
+        title: Health Status
+        units: status
+        dimensions:
+          - selector: health_status
+
+  - family: requests
+    metrics:
+      - stats_total_requests_per_second
+      - stats_search_requests_per_second
+      - stats_write_requests_per_second
+      - stats_import_requests_per_second
+      - stats_delete_requests_per_second
+      - stats_overloaded_requests_per_second
+      - stats_search_latency_ms
+      - stats_write_latency_ms
+      - stats_import_latency_ms
+      - stats_delete_latency_ms
+    charts:
+      - id: total_requests
+        context: total_requests
+        title: Total Requests
+        units: requests/s
+        priority: 70001
+        dimensions:
+          - selector: stats_total_requests_per_second
+            name: requests
+            options: {divisor: 1000}
+
+      - id: requests_by_type
+        context: requests_by_operation
+        title: Requests by Operation
+        units: requests/s
+        priority: 70002
+        dimensions:
+          - selector: stats_search_requests_per_second
+            name: search
+            options: {divisor: 1000}
+          - selector: stats_write_requests_per_second
+            name: write
+            options: {divisor: 1000}
+          - selector: stats_import_requests_per_second
+            name: import
+            options: {divisor: 1000}
+          - selector: stats_delete_requests_per_second
+            name: delete
+            options: {divisor: 1000}
+
+      - id: latency_by_operation
+        context: latency_by_operation
+        title: Latency by Operation
+        units: milliseconds
+        priority: 70003
+        dimensions:
+          - selector: stats_search_latency_ms
+            name: search
+          - selector: stats_write_latency_ms
+            name: write
+          - selector: stats_import_latency_ms
+            name: import
+          - selector: stats_delete_latency_ms
+            name: delete
+
+      - id: overloaded_requests
+        context: overloaded_requests
+        title: Overloaded Requests
+        units: requests/s
+        priority: 70004
+        dimensions:
+          - selector: stats_overloaded_requests_per_second
+            name: overloaded
+            options: {divisor: 1000}

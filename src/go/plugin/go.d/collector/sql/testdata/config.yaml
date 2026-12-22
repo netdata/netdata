@@ -1,3 +1,4 @@
+vnode: "ok"
 update_every: 123
 autodetection_retry: 123
 
@@ -40,3 +41,21 @@ metrics:
               equals: "equals"
               in: ["in"]
               match: "match"
+
+function_only: true
+functions:
+  - id: "id"
+    name: "name"
+    description: "description"
+    query: "query"
+    timeout: 5
+    limit: 10
+    default_sort: "column"
+    default_sort_desc: false
+    columns:
+      column:
+        type: "duration"
+        units: "units"
+        tooltip: "tooltip"
+        visible: false
+        sortable: false

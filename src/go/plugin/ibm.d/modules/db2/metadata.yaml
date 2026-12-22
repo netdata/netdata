@@ -76,6 +76,12 @@ modules:
               description: Connection endpoint.
               default_value: "dummy://localhost"
               required: false
+            - name: ha
+              description: 'Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.'
+              default_value: ""
+              required: false
+              detailed_description: |
+                A job is identified by the host, port and database in `dsn`. A DSN without `HOSTNAME` or `PORT`, such as one that names a catalogued database alias, is identified by the job name.
         examples:
           folding:
             enabled: true

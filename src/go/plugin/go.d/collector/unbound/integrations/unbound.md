@@ -82,7 +82,7 @@ If TLS is enabled, in addition:
 - `control-key-file` should be readable by `netdata` user
 - `control-cert-file` should be readable by `netdata` user
 
-For auto-detection parameters from `unbound.conf`:
+For auto-detection parameters from `unbound.conf` (used only when `address` is on this host):
 
 - `unbound.conf` should be readable by `netdata` user
 - if you have several configuration files (include feature) all of them should be readable by `netdata` user
@@ -102,17 +102,43 @@ The following options can be defined globally: update_every, autodetection_retry
 
 | Group | Option | Description | Default | Required |
 |:------|:-----|:------------|:--------|:---------:|
-| **Collection** | update_every | Data collection frequency. | 5 | no |
+| **Collection** | update_every | Data collection interval, in seconds. | 5 | no |
 |  | autodetection_retry | Recheck interval in seconds. Zero means no recheck will be scheduled. | 0 | no |
-| **Target** | address | Server address in IP:PORT format. | 127.0.0.1:8953 | yes |
-|  | timeout | Connection/read/write/SSL handshake timeout. | 1 | no |
-|  | conf_path | Absolute path to the Unbound configuration file. Used to adjust behavior based on the `remote-control` section. | /etc/unbound/unbound.conf | no |
-| **Customization** | cumulative_stats | Statistics collection mode. Should match the `statistics-cumulative` parameter in the Unbound configuration file. | no | no |
-| **TLS** | use_tls | Whether to use TLS or not. | yes | no |
-|  | tls_skip_verify | Server certificate chain and hostname validation policy. Controls whether the client performs this check. | yes | no |
-|  | tls_ca | Certificate authority that the client uses when verifying server certificates. |  | no |
-|  | tls_cert | Client TLS certificate. | /etc/unbound/unbound_control.pem | no |
-|  | tls_key | Client TLS key. | /etc/unbound/unbound_control.key | no |
+| **Target** | address | Address of the Unbound remote control interface, as `IP:PORT`, `HOST:PORT` or the path of a Unix socket. | 127.0.0.1:8953 | yes |
+|  | timeout | Connection, read/write and TLS handshake timeout, in seconds. | 1 | no |
+|  | conf_path | Path to the Unbound configuration file on this host. When `address` is local (a Unix socket, `localhost`, a `:PORT` address with no host, a loopback or unspecified IP, or an IP of one of this host's network interfaces), the values the file sets for `address`, `use_tls`, `tls_cert`, `tls_key` and `cumulative_stats` replace the job's and a `control-enable` value of `no` stops the job; for any other address, including a hostname, the file is ignored. | /etc/unbound/unbound.conf | no |
+| **Customization** | cumulative_stats | Whether Unbound statistics are cumulative, read without resetting them. Should match `statistics-cumulative` in the Unbound configuration file. | no | no |
+| **TLS** | use_tls | Whether to use TLS for the remote control connection. Ignored for a Unix socket. | yes | no |
+|  | tls_skip_verify | Skip verification of the server certificate chain and hostname. | yes | no |
+|  | tls_ca | Path to the certificate authority file used to verify the server certificate. |  | no |
+|  | tls_cert | Path to the client TLS certificate, the `control-cert-file` of the Unbound configuration. | /etc/unbound/unbound_control.pem | no |
+|  | tls_key | Path to the client TLS key, the `control-key-file` of the Unbound configuration. | /etc/unbound/unbound_control.key | no |
+| **Virtual Node** | vnode | Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes). |  | no |
+|  | [ha](#option-virtual-node-ha) | Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group. |  | no |
+
+<a id="option-virtual-node-ha"></a>
+##### ha
+
+`ha` shares this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and
+another takes over when that Agent stops. Configure the same job on every Agent of the group. See
+[High Availability Data Collection](https://github.com/netdata/netdata/blob/master/src/collectors/HIGH-AVAILABILITY.md#share-jobs).
+
+| Key | Meaning |
+|:----|:--------|
+| `enabled` | `yes` shares the job; `no` keeps it on this Agent. |
+| `name` | Optional. Jobs with the same `name` move between Agents together. Set it the same on every Agent. |
+| `group` | Optional. The group to use when this Agent runs more than one. |
+
+The Agents treat jobs as the same when they have the same identity. A job whose `vnode` option names a virtual node is
+shared with that node: set `ha` on the virtual node instead. A job that creates its own node sets `ha` itself.
+`name` sets the identity yourself. Otherwise:
+A job is identified by the host and port of `address`.
+
+
+A target on the Agent's own host (`localhost`, a loopback address or a Unix socket) is a different service on every
+Agent, so do not share such a job. A collector that recognizes such a target refuses to share the job unless `name` is
+set: set `name` only when that address reaches the same service on every Agent. For most collectors, a value that
+names no target, such as a secret reference, leaves the job identified by its name.
 
 
 </details>
@@ -187,7 +213,8 @@ jobs:
 
 > **Note**: When you define multiple jobs, their names must be unique.
 
-Local and remote instances.
+Local and remote instances. `conf_path` is read only for the local job; the remote job uses its own
+TLS and `cumulative_stats` settings, the defaults unless set.
 
 
 <details open><summary>Config</summary>

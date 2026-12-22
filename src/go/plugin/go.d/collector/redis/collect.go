@@ -4,79 +4,78 @@ package redis
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"regexp"
-	"slices"
-	"strings"
+	"time"
 )
 
-const precision = 1000 // float values multiplier and dimensions divisor
-
-// supportedServers are the server apps extractServerVersion can report that the collector accepts.
-var supportedServers = []string{"redis", "kvrocks", "garnet"}
-
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	info, err := c.rdb.Info(ctx, "all").Result()
+func (c *Collector) collect(ctx context.Context) error {
+	reply, err := c.queryInfo(ctx)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	now := time.Now()
+
+	replies := []string{reply}
+	if c.server == serverGarnet {
+		keyspace, commandstats := c.queryGarnetSections(ctx)
+		replies = append(replies, keyspace, commandstats)
+	}
+	latencies := c.measurePings(ctx)
+
+	// A canceled collection is incomplete, so it must not publish gaps.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	info := parseInfo(c.server, replies...)
+	c.noteFeatures(info)
+	c.writeMetrics(info, latencies, now)
+
+	return nil
+}
+
+// queryInfo returns the INFO ALL reply. The first reply identifies the server.
+func (c *Collector) queryInfo(ctx context.Context) (string, error) {
+	reply, err := c.rdb.Info(ctx, "all").Result()
+	if err != nil {
+		return "", fmt.Errorf("INFO all: %w", err)
 	}
 
 	if c.server == "" {
-		server, version, err := extractServerVersion(info)
+		server, version, err := identifyServer(reply)
 		if err != nil {
-			return nil, fmt.Errorf("can not extract server app and version: %v", err)
+			return "", fmt.Errorf("identify the server: %w", err)
 		}
 		c.server = server
-		c.Debugf(`server="%s",version="%s"`, server, version)
+		c.Debugf("server '%s', version '%s'", server, version)
 	}
-
-	if !slices.Contains(supportedServers, c.server) {
-		return nil, fmt.Errorf("unsupported server app, want one of: %s, got=%s",
-			strings.Join(supportedServers, ", "), c.server)
-	}
-
-	if c.server == "garnet" {
-		info = c.appendGarnetInfoSections(ctx, info)
-	}
-
-	mx := make(map[string]int64)
-	c.collectInfo(mx, info)
-	c.collectPingLatency(ctx, mx)
-
-	return mx, nil
+	return reply, nil
 }
 
-// ownVersionFields are emitted by servers that also report a redis_version compatibility value. Each
-// identifies its server and that server's own version wherever it appears in the INFO response.
-var ownVersionFields = []string{"garnet_version", "kvrocks_version"}
-
-// redis_version:6.0.9
-var reVersion = regexp.MustCompile(`([a-z]+)_version:(\d+\.\d+\.\d+)`)
-
-// extractServerVersion identifies the server app and its version from the INFO response. The first
-// *_version property decides (Valkey, Dragonfly and KeyDB emit redis_version first and are served as
-// redis), unless the response carries one of ownVersionFields.
-func extractServerVersion(info string) (server, version string, err error) {
-	var versionLine string
-	for line := range strings.Lines(info) {
-		line = strings.TrimSpace(line)
-		if field, _, _ := strings.Cut(line, ":"); slices.Contains(ownVersionFields, field) {
-			versionLine = line
+// measurePings returns the round-trip times of the PINGs that were answered.
+func (c *Collector) measurePings(ctx context.Context) []time.Duration {
+	var latencies []time.Duration
+	for range c.PingSamples {
+		if ctx.Err() != nil {
 			break
 		}
-		if versionLine == "" && strings.Contains(line, "_version") {
-			versionLine = line
+		start := time.Now()
+		if err := c.rdb.Ping(ctx).Err(); err != nil {
+			c.Debugf("PING: %v", err)
+			continue
 		}
+		latencies = append(latencies, time.Since(start))
 	}
-	if versionLine == "" {
-		return "", "", errors.New("no version property")
-	}
+	return latencies
+}
 
-	match := reVersion.FindStringSubmatch(versionLine)
-	if match == nil {
-		return "", "", fmt.Errorf("can not parse version property '%s'", versionLine)
+// noteFeatures records that the server uses append-only files or is a replica. Servers without them can still report
+// their fields, and those values mean nothing.
+func (c *Collector) noteFeatures(info *serverInfo) {
+	if info.fields["aof_enabled"] == "1" {
+		c.usedAOF = true
 	}
-
-	return match[1], match[2], nil
+	if _, ok := info.number("master_last_io_seconds_ago"); ok {
+		c.wasReplica = true
+	}
 }

@@ -91,6 +91,9 @@ func TestOwnershipNodeVnodeReshareRebuildsClaimWithoutNode(t *testing.T) {
 	code, _ = h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, `{"name":"old"}`))
 	require.Equal(t, 202, code)
 	h.waitGraph(dyncfg.StatusFailed)
+	// The graph can show failure while the claim carried across reload is
+	// still dormant. The job publishes the failure after reconciling the claim.
+	h.waitPublished(dyncfg.StatusFailed)
 	h.waitRegisteredNode(gateJobID, "manual:old", nodeGUIDA)
 	claim, _ := h.generation.dyncfg.OwnershipClaim(gateJobID)
 	require.True(t, claim.HoldsUnit() && !claim.HoldsNode() && !claim.Dormant, "claim %+v", claim)
@@ -253,4 +256,69 @@ func otherJobConfig() confgroup.Config {
 		"update_every": 1,
 		"ha":           map[string]any{"name": "other"},
 	}.SetSource("a").SetSourceType(confgroup.TypeUser).SetProvider("test")
+}
+
+// A standby job whose vnode is reshared builds again, and its stale claim stays
+// held with the node until that build resolves the new one: a commit that
+// starts no work meanwhile, such as an inventory that adds a lower-priority
+// candidate, does not turn it dormant. This holds for a parked ownership wait
+// the reshare wakes, and for the wait a secret store change keeps while it
+// rebuilds the job.
+func TestOwnershipNodeReshareKeepsClaimWhileWaitBuilds(t *testing.T) {
+	tests := map[string]struct {
+		storeChange bool
+	}{
+		"woken ownership wait":      {},
+		"wait kept by store change": {storeChange: true},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			h := newGateHarnessWithStore(t)
+			code, _ := h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, `{"name":"old"}`))
+			require.Equal(t, 202, code)
+			preferred := storeVnodeCandidate("a")
+			h.observeInventory(1, true, preferred)
+			h.waitRegisteredNode(gateJobID, "manual:old", nodeGUIDA)
+			h.waitPublished(dyncfg.StatusStandby)
+
+			entered, release := h.probe.holdCreate()
+			t.Cleanup(release)
+			if test.storeChange {
+				update := h.submit([]string{"go.d:secretstore:vault:main", "update"}, `{"value":"new"}`)
+				gateReached(t, entered)
+				h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+update+" ")
+			}
+			code, _ = h.vnodeCommand("db", dyncfg.CommandUpdate, vnodePayload(nodeGUIDA, `{"name":"new"}`))
+			require.Equal(t, 202, code)
+			if !test.storeChange {
+				gateReached(t, entered)
+			}
+
+			h.observeInventory(2, true, preferred, storeVnodeCandidate("b"))
+			claim, _ := h.generation.dyncfg.OwnershipClaim(gateJobID)
+			require.NotNil(t, claim)
+			assert.False(t, claim.Dormant, "the claim turned dormant while its build runs")
+			assert.True(t, claim.HoldsNode(), "the claim released its node while its build runs")
+
+			release()
+			h.waitRegisteredNode(gateJobID, "manual:new", nodeGUIDA)
+			h.claimsAgree()
+		})
+	}
+}
+
+// storeVnodeCandidate is a discovered candidate of the job on vnode db whose
+// option reads the vault store.
+func storeVnodeCandidate(source string) joboutput.DiscoveredJobCandidate {
+	return joboutput.DiscoveredJobCandidate{
+		Config: confgroup.Config{
+			"module":       "test",
+			"name":         "job",
+			"update_every": 1,
+			"vnode":        "db",
+			"option_str":   "${store:vault:main:key}",
+		}.SetSource(source).SetSourceType(confgroup.TypeUser).SetProvider("test"),
+		Source:      source,
+		Incarnation: 1,
+	}
 }

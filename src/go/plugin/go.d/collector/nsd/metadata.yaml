@@ -6,62 +6,106 @@ modules:
       module_name: nsd
       monitored_instance:
         name: NSD
-        link: "https://nsd.docs.nlnetlabs.nl/en/latest"
-        icon_filename: 'nsd.svg'
+        link: https://nsd.docs.nlnetlabs.nl/en/latest
+        icon_filename: nsd.svg
         categories:
           - data-collection.networking
       keywords:
         - nsd
+        - nsd-control
+        - name server daemon
+        - nlnet labs
         - dns
+        - authoritative dns
+        - dns server
       related_resources:
         integrations:
-          list: [ ]
+          list: []
       info_provided_to_referring_integrations:
         description: ""
     overview:
       data_collection:
-        metrics_description: >
-          This collector monitors NSD statistics like queries, zones, protocols, query types and more.
-          It relies on the [`nsd-control`](https://nsd.docs.nlnetlabs.nl/en/latest/manpages/nsd-control.html) CLI tool but avoids directly executing the binary.
-          Instead, it utilizes `ndsudo`, a Netdata helper specifically designed to run privileged commands securely within the Netdata environment.
-          This approach eliminates the need to use `sudo`, improving security and potentially simplifying permission management.
-          
-          Executed commands:
-          
-          - `nsd-control stats_noreset`
-        method_description: ""
+        metrics_description: |
+          Monitor an NSD authoritative DNS server: query traffic, answers, errors, zones, and memory use.
+
+          - **Queries**: all received queries, and the queries by type, opcode, class, and transport protocol.
+          - **Answers**: answers by response code.
+          - **Errors and drops**: queries that NSD failed to receive, answers that it failed to send, and queries that it dropped without an answer.
+          - **Zones**: primary (`master`) and secondary (`slave`) zones, the AXFR and IXFR zone transfers served to other servers, and the memory used for transfers.
+          - **Server**: the size of the zone database in memory, and the uptime.
+        method_description: |
+          At every collection, the collector runs [`nsd-control stats_noreset`](https://nsd.docs.nlnetlabs.nl/en/latest/manpages/nsd-control.html), which prints all NSD counters without resetting them.
+
+          Netdata runs the command as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed. The collector only reads counters. It never changes NSD or its zones.
       supported_platforms:
-        include: [ Linux, BSD, macOS ]
-        exclude: [ ]
+        include: [Linux, BSD, macOS]
+        exclude: []
       multi_instance: false
       additional_permissions:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration has one job, `nsd`, that collects from the NSD server on the host. It starts if NSD is running with remote control enabled.
+
+            If NSD starts after Netdata, for example when the host boots, the job does not start. Set `autodetection_retry` to have Netdata try again on its own, or restart Netdata once NSD is running.
         limits:
-          description: ""
+          description: |
+            - Netdata collects only from the server that `nsd-control` reaches with its default configuration file. A second NSD server on the same host cannot be monitored.
+            - The chart of queries by type has no dimension for some types, such as `IXFR`, `HIP`, and all types numbered above 255, for example `CAA` and `URI`, which NSD does not report. All other query charts include these queries.
+            - NSD counts the queries of every class other than `IN` and `CS` as `CH`, and `BADVERS` answers as `NOERROR`.
+            - NSD rejects queries with an opcode other than `QUERY` and `NOTIFY`, such as dynamic updates, and does not count them by type, opcode, or class. They are in the total and by protocol, and usually as `NOTIMP` answers.
+            - Since NSD 4.8.0, the `disk` dimension of the database size is always `0`, because NSD no longer has a database file.
+            - `nsd-control stats`, without `_noreset`, resets the counters. If another tool runs it, the rates are too low, usually `0`, for that collection interval.
         performance_impact:
           description: ""
     setup:
       prerequisites:
-        list: [ ]
+        list:
+          - title: Enable remote control in NSD
+            description: |
+              The collector needs the remote control interface of NSD, which `nsd-control` connects to. NSD has it disabled by default, but some packages, such as the Debian one, enable it. To check, run this command on the Netdata host:
+
+              ```bash
+              sudo nsd-control stats_noreset
+              ```
+
+              If it prints counters such as `num.queries=0`, nothing else is needed. Otherwise:
+
+              1. Create the keys that `nsd-control` uses to connect. This keeps the private keys that already exist. Skip this step if `control-interface` in `nsd.conf` is the path of a Unix socket, which needs no keys.
+
+                 ```bash
+                 sudo nsd-control-setup
+                 ```
+
+              2. Enable remote control in `nsd.conf`:
+
+                 ```text
+                 remote-control:
+                     control-enable: yes
+                 ```
+
+              3. Restart NSD, for example with `sudo systemctl restart nsd`, and run the first command again.
       configuration:
         file:
           name: go.d/nsd.conf
         options:
           description: |
-            The following options can be defined globally: update_every.
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
             - name: timeout
-              description: nsd-control binary execution timeout.
+              description: Command execution timeout, in seconds.
               default_value: 2
               required: false
         examples:
@@ -69,35 +113,78 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: Custom update_every
-              description: Allows you to override the default data collection interval.
+            - name: Basic
+              description: The stock configuration. One job collects from the NSD server on the host.
               config: |
                 jobs:
                   - name: nsd
-                    update_every: 5  # Collect logical volume statistics every 5 seconds
+            - name: NSD that starts after Netdata
+              description: Retries every 60 seconds until NSD is running.
+              config: |
+                jobs:
+                  - name: nsd
+                    autodetection_retry: 60
     troubleshooting:
-      problems:
-        list: [ ]
+      errors:
+        list:
+          - error: No NSD charts appear, although NSD is running
+            cause: The job started before NSD was running. By default, it does not try again, and the stock `nsd` job does not log the reason.
+            fix: |
+              Restart Netdata. To avoid this in the future, set `autodetection_retry`, for example to `60`. If there are still no charts, run the collector in debug mode (see Diagnostics) and find the message it prints on this page.
+          - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: exit status 4 (stderr: nsd-control : not available in PATH.)"
+            cause: "`nsd-control` is not installed, or is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`, and on macOS also in `/opt/homebrew/bin` and `/opt/homebrew/sbin`. If Netdata runs in a container, `nsd-control` is missing in the container."
+            fix: Run Netdata on the host that runs NSD, and install the NSD package there, which includes `nsd-control`. Then restart Netdata.
+          - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: exit status 1 (stderr: error: connect (`address`@`port`): Connection refused)"
+            cause: "NSD is not running, or its remote control is disabled. When it is disabled in `nsd.conf`, the message also has `warning: control-enable is 'no' in the config file.`"
+            fix: Start NSD, for example with `sudo systemctl start nsd`. If it is running, enable remote control as described in Prerequisites.
+          - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: exit status 1 (stderr: error: connect (`path`): No such file or directory)"
+            when: "`control-interface` in `nsd.conf` is the path of a Unix socket."
+            cause: NSD is not running, or its remote control is disabled, so the socket does not exist.
+            fix: Start NSD, for example with `sudo systemctl start nsd`. If it is running, enable remote control as described in Prerequisites.
+          - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: exit status 1 (stderr: error: Error setting up SSL_CTX client cert `path`: `reason`)"
+            cause: "`nsd-control` cannot read the keys that it uses to connect to NSD, usually because they were never created."
+            fix: Create them with `sudo nsd-control-setup`, then restart NSD.
+          - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: exit status 1 (stderr: )"
+            cause: NSD refused the command. The usual reason is an NSD built without statistics (`--disable-bind8-stats`).
+            fix: Run `sudo nsd-control stats_noreset` to see the reason. If it prints `error no stats enabled at compile time`, install an NSD package built with statistics, which is the default.
+          - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: exit status 1 (stderr: `message`)"
+            when: The message is not one of the above.
+            cause: "`nsd-control` failed for the reason in the message, for example a syntax error in `nsd.conf`."
+            fix: Run `sudo nsd-control stats_noreset`, and fix what it reports until it prints counters.
+          - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
+            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+          - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: context deadline exceeded (stderr: )"
+            cause: NSD did not answer within `timeout`, because the server is busy or does not respond.
+            fix: Run `time sudo nsd-control stats_noreset` to see how long it takes, and set `timeout` to a higher value. If the command does not finish, check the NSD log and restart NSD.
+          - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: a previous run that timed out has not exited (stderr: )"
+            when: The previous error appears first.
+            cause: An earlier `nsd-control` timed out and still waits for NSD. It runs as root, so Netdata cannot stop it, and does not run it again until it exits.
+            fix: Fix the cause of the previous error. `nsd-control` exits once NSD answers or restarts. If the message repeats after that, find the command with `pgrep -a nsd-control` and stop it with `sudo kill` and its process ID.
+          - error: no known statistics in the nsd-control output
+            cause: "`nsd-control` ran, but its output has none of the counters that Netdata charts."
+            fix: Run `sudo nsd-control stats_noreset` and check that it prints lines such as `num.queries=0`. If it does, report the output in a Netdata issue.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
-      availability: [ ]
+      description: |
+        A server counter that NSD does not report leaves a gap in its chart, not a zero. A query type, opcode, class, or response code that NSD does not report is `0`, because NSD leaves out many of them until it counts the first one.
+      availability: []
       scopes:
         - name: global
-          description: These metrics refer to the the entire monitored application.
-          labels: [ ]
+          description: The NSD server that the job collects from.
+          labels: []
           metrics:
             - name: nsd.queries
               description: Queries
-              unit: 'queries/s'
+              unit: "queries/s"
               chart_type: line
               dimensions:
                 - name: queries
             - name: nsd.queries_by_type
               description: Queries Type
-              unit: 'queries/s'
+              unit: "queries/s"
               chart_type: stacked
               dimensions:
                 - name: "A"
@@ -160,38 +247,26 @@ modules:
                 - name: "LP"
                 - name: "EUI48"
                 - name: "EUI64"
-                - name: "URI"
-                - name: "CAA"
-                - name: "AVC"
-                - name: "DLV"
-                - name: "IXFR"
                 - name: "AXFR"
-                - name: "MAILB"
-                - name: "MAILA"
                 - name: "ANY"
             - name: nsd.queries_by_opcode
               description: Queries Opcode
-              unit: 'queries/s'
+              unit: "queries/s"
               chart_type: stacked
               dimensions:
                 - name: "QUERY"
-                - name: "IQUERY"
-                - name: "STATUS"
                 - name: "NOTIFY"
-                - name: "UPDATE"
-                - name: "OTHER"
             - name: nsd.queries_by_class
               description: Queries Class
-              unit: 'queries/s'
+              unit: "queries/s"
               chart_type: stacked
               dimensions:
                 - name: "IN"
                 - name: "CS"
                 - name: "CH"
-                - name: "HS"
             - name: nsd.queries_by_protocol
               description: Queries Protocol
-              unit: 'queries/s'
+              unit: "queries/s"
               chart_type: stacked
               dimensions:
                 - name: "udp"
@@ -202,7 +277,7 @@ modules:
                 - name: "tls6"
             - name: nsd.answers_by_rcode
               description: Answers Rcode
-              unit: 'answers/s'
+              unit: "answers/s"
               chart_type: stacked
               dimensions:
                 - name: "NOERROR"
@@ -221,50 +296,49 @@ modules:
                 - name: "RCODE13"
                 - name: "RCODE14"
                 - name: "RCODE15"
-                - name: "BADVERS"
             - name: nsd.errors
               description: Errors
-              unit: 'errors/s'
+              unit: "errors/s"
               chart_type: line
               dimensions:
                 - name: "query"
                 - name: "answer"
             - name: nsd.drops
               description: Drops
-              unit: 'drops/s'
+              unit: "drops/s"
               chart_type: line
               dimensions:
                 - name: "query"
             - name: nsd.zones
               description: Zones
-              unit: 'zones'
+              unit: "zones"
               chart_type: line
               dimensions:
                 - name: "master"
                 - name: "slave"
             - name: nsd.zone_transfers_requests
               description: Zone Transfers
-              unit: 'requests/s'
+              unit: "requests/s"
               chart_type: line
               dimensions:
                 - name: "AXFR"
                 - name: "IXFR"
             - name: nsd.zone_transfer_memory
               description: Zone Transfer Memory
-              unit: 'bytes'
+              unit: "bytes"
               chart_type: line
               dimensions:
                 - name: "used"
             - name: nsd.database_size
               description: Database Size
-              unit: 'bytes'
+              unit: "bytes"
               chart_type: line
               dimensions:
                 - name: "disk"
                 - name: "mem"
             - name: nsd.uptime
               description: Uptime
-              unit: 'seconds'
+              unit: "seconds"
               chart_type: line
               dimensions:
                 - name: "uptime"

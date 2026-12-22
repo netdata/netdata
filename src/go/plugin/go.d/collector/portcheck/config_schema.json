@@ -1,38 +1,17 @@
 {
   "jsonSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "title": "Portcheck collector configuration.",
-    "description": "Collector for monitoring TCP service availability and response time.",
+    "title": "TCP/UDP Endpoints collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 5
-      },
-      "timeout": {
-        "title": "Timeout",
-        "description": "Timeout for establishing a connection, including domain name resolution, in seconds.",
-        "type": "number",
-        "minimum": 0.5,
-        "default": 2
-      },
       "host": {
-        "title": "Network host",
-        "description": "The IP address or domain name of the network host.",
-        "type": "string",
-        "default": "127.0.0.1"
-      },
-      "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Host",
+        "description": "IPv4 address, IPv6 address, or host name to check.",
         "type": "string"
       },
       "ports": {
         "title": "TCP ports",
-        "description": "A list of ports to monitor for TCP service availability and response time.",
+        "description": "TCP ports to check. Set at least one TCP or UDP port.",
         "type": [
           "array",
           "null"
@@ -40,13 +19,14 @@
         "items": {
           "title": "Port",
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "maximum": 65535
         },
         "uniqueItems": true
       },
       "udp_ports": {
         "title": "UDP ports",
-        "description": "A list of ports to monitor for UDP service availability.",
+        "description": "UDP ports to check. Set at least one TCP or UDP port.",
         "type": [
           "array",
           "null"
@@ -54,54 +34,161 @@
         "items": {
           "title": "Port",
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "maximum": 65535
         },
         "uniqueItems": true
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "How long to wait for a port to respond, in seconds.",
+        "type": "number",
+        "minimum": 0.5,
+        "default": 2
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 5
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
+      "vnode": {
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "type": "string"
+      },
+      "ha": {
+        "title": "High availability",
+        "description": "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "description": "Collect this job from one Agent of the group at a time. Every Agent of the group needs the same job.",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Unit name",
+            "description": "Optional. Jobs with the same unit name move between Agents together. Set the same name on every Agent. Leave empty to identify the job automatically.",
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9._-]+$"
+          },
+          "group": {
+            "title": "Group",
+            "description": "Optional. The high availability group to use when this Agent runs more than one.",
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "type": "object"
+            },
+            "then": {
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        ]
       }
     },
     "required": [
       "host"
-    ]
-  },
-  "uiSchema": {
-    "ui:flavour": "tabs",
-    "ui:options": {
-      "tabs": [
-        {
-          "title": "Base",
-          "fields": [
-            "update_every",
-            "timeout",
-            "host",
+    ],
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "vnode": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
             "vnode"
           ]
         },
-        {
-          "title": "TCP",
-          "fields": [
-            "ports"
-          ]
-        },
-        {
-          "title": "UDP",
-          "fields": [
-            "udp_ports"
-          ]
+        "then": {
+          "properties": {
+            "ha": {
+              "type": "null"
+            }
+          }
         }
-      ]
-    },
-    "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
-    },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
+      }
+    ]
+  },
+  "uiSchema": {
+    "host": {
+      "ui:placeholder": "192.0.2.10"
     },
     "ports": {
       "ui:listFlavour": "list"
     },
     "udp_ports": {
-      "ui:help": "The collector sends 0-byte UDP packets to each port on the target system. If an ICMP Destination Unreachable message is received, the port is considered closed. Otherwise, it is assumed to be open or filtered (if no response is received within the timeout). This approach is similar to the behavior of the `close`/`open/filtered` states reported by `nmap`. However, note that the `open/filtered` state is a best-effort determination, as the collector does not actually exchange data with the application on the target system.",
-      "ui:listFlavour": "list"
+      "ui:listFlavour": "list",
+      "ui:help": "A check sends one empty packet to the port and waits for an ICMP Destination Unreachable message:\n\n- `closed`: the message came back. The port is closed, or a firewall rejects the packets.\n- `open/filtered`: no message came back. The port is open, a firewall drops the packets, or the host is down."
+    },
+    "timeout": {
+      "ui:help": "Accepts decimals, for example `1.5`. Keep it shorter than the data collection interval, so that a check finishes before the next one is due."
+    },
+    "vnode": {
+      "ui:placeholder": "web-server",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
+    },
+    "ha": {
+      "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
+      "ui:order": [
+        "enabled",
+        "name",
+        "group"
+      ],
+      "group": {
+        "ui:placeholder": "dc1"
+      }
+    },
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "host",
+            "ports",
+            "udp_ports",
+            "timeout"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
+          ]
+        }
+      ]
     }
   }
 }

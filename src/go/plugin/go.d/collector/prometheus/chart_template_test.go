@@ -14,6 +14,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/prometheus/promprofiles"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -204,9 +205,7 @@ http_request_duration_seconds_count 4
 	assert.Equal(t, metrix.BucketPoint{UpperBound: 0.5, CumulativeCount: 3}, rawHistogram.Buckets[1])
 	assert.Equal(t, metrix.BucketPoint{UpperBound: 1, CumulativeCount: 4}, rawHistogram.Buckets[2])
 
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(collector.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, collector)
 
 	attempt, err := engine.PreparePlan(collector.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
 	require.NoError(t, err)
@@ -243,9 +242,7 @@ template:
 	reader := collector.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
 	assert.InDelta(t, 1, value(t, reader, "other_final", nil), 1e-9)
 
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(collector.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, collector)
 	attempt, err := engine.PreparePlan(reader)
 	require.NoError(t, err)
 	defer attempt.Abort()
@@ -320,9 +317,7 @@ litellm_api_key_last_used_timestamp_seconds{team="team-a",api_key="key-2"} 200
 	})
 	assert.True(t, ok, "the second full-label source series must remain in metrix")
 
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(collector.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, collector)
 
 	attempt, err := engine.PreparePlan(reader)
 	require.NoError(t, err)
@@ -368,18 +363,7 @@ app_latency_seconds_count 4
 	require.NoError(t, collector.Init(context.Background()))
 	require.NoError(t, collector.Check(context.Background()))
 
-	cc, ok := metrix.AsCycleManagedStore(collector.MetricStore())
-	require.True(t, ok)
-	cc.CycleController().BeginCycle()
-	require.NoError(t, collector.Collect(context.Background()))
-	require.NoError(t, cc.CycleController().CommitCycleSuccess())
-
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(collector.ChartTemplateYAML()), 1))
-	attempt, err := engine.PreparePlan(collector.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	defer attempt.Abort()
+	plan := collecttest.CollectPlan(t, collector, collecttest.NewChartEngine(t, collector))
 
 	type chart struct {
 		Title     string
@@ -388,7 +372,7 @@ app_latency_seconds_count 4
 	}
 	contexts := make(map[string]string)
 	got := make(map[string]chart)
-	for _, action := range attempt.Plan().Actions {
+	for _, action := range plan.Actions {
 		switch action := action.(type) {
 		case chartengine.CreateChartAction:
 			contexts[action.ChartID] = action.Meta.Context

@@ -207,7 +207,7 @@ func TestCollector_DurationHeatmaps(t *testing.T) {
 				c.resetMetrics()
 				runCollectionQuery(t, c, opXactQueryRunningTime, c.collectXactQueryRunningTime)
 				publishCycle(t, c)
-				charts := normalizeManifestCycle(renderer.plan(t, c))
+				charts := measuredCharts(renderer.plan(t, c))
 				for ctx, want := range map[string]map[string]float64{
 					"postgres.transactions_duration": tc.xact,
 					"postgres.queries_duration":      tc.query,

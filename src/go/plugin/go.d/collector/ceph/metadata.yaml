@@ -60,7 +60,7 @@ modules:
             errors, quorum symptoms, and other RCA; the other Functions supply bounded policy and inventory gaps.
           Release contracts cover Pacific 16, Quincy 17, Reef 18, Squid 19, and Tentacle 20.
       supported_platforms:
-        include: [Linux]
+        include: []
         exclude: []
       multi_instance: true
       additional_permissions:
@@ -250,6 +250,13 @@ modules:
               default_value: ""
               required: false
               group: Base
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Base
+              detailed_description: |
+                A job is identified by the host and port of `url`.
         examples:
           folding:
             title: Config examples

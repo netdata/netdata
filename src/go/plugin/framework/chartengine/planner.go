@@ -73,18 +73,30 @@ type dimensionAlgorithm uint8
 const (
 	dimensionAlgorithmAbsolute dimensionAlgorithm = iota
 	dimensionAlgorithmIncremental
+	dimensionAlgorithmPercentOfAbsolute
+	dimensionAlgorithmPercentOfIncremental
 )
 
 func compactDimensionAlgorithm(algorithm program.Algorithm) dimensionAlgorithm {
-	if algorithm == program.AlgorithmIncremental {
+	switch algorithm {
+	case program.AlgorithmIncremental:
 		return dimensionAlgorithmIncremental
+	case program.AlgorithmPercentOfAbsolute:
+		return dimensionAlgorithmPercentOfAbsolute
+	case program.AlgorithmPercentOfIncremental:
+		return dimensionAlgorithmPercentOfIncremental
 	}
 	return dimensionAlgorithmAbsolute
 }
 
 func (a dimensionAlgorithm) programAlgorithm() program.Algorithm {
-	if a == dimensionAlgorithmIncremental {
+	switch a {
+	case dimensionAlgorithmIncremental:
 		return program.AlgorithmIncremental
+	case dimensionAlgorithmPercentOfAbsolute:
+		return program.AlgorithmPercentOfAbsolute
+	case dimensionAlgorithmPercentOfIncremental:
+		return program.AlgorithmPercentOfIncremental
 	}
 	return program.AlgorithmAbsolute
 }
@@ -635,7 +647,7 @@ func (ctx *planBuildContext) visitPlanSeries(
 		routes = nil
 		// Release obsolete discovery even if autogen rebuilding is rejected.
 		if ctx.routeCacheEnabled {
-			ctx.cache.Store(identity, ctx.prog.Revision(), ctx.scan.buildSeq, nil)
+			ctx.cache.Store(identity, meta.FlattenRole, ctx.prog.Revision(), ctx.scan.buildSeq, nil)
 		}
 	}
 	if len(routes) == 0 {
@@ -647,7 +659,7 @@ func (ctx *planBuildContext) visitPlanSeries(
 		if ok {
 			routes = autoRoutes
 			if ctx.routeCacheEnabled {
-				ctx.cache.Store(identity, ctx.prog.Revision(), ctx.scan.buildSeq, routes)
+				ctx.cache.Store(identity, meta.FlattenRole, ctx.prog.Revision(), ctx.scan.buildSeq, routes)
 			}
 			if !ctx.scan.replayLabels {
 				ctx.seriesAutogenMatched++
@@ -695,26 +707,20 @@ func (ctx *planBuildContext) visitPlanSeries(
 				continue
 			}
 			if chart.deferredLabels {
-				if chart.labelTracker.observeMembership(identity, route.DimensionKeyLabel) {
+				if chart.labelTracker.observeMembership(identity.ID, meta.FlattenRole) {
 					policy := labelPolicyForTemplate(ctx.index, chart.templateID, route.Autogen)
 					if policy == nil {
 						ctx.scan.err = fmt.Errorf("chartengine: missing label policy for chart template %q", chart.templateID)
 						return
 					}
-					if err := chart.labelTracker.observeDuringScan(policy, labels, route.DimensionKeyLabel); err != nil {
-						ctx.scan.err = err
-						return
-					}
+					chart.labelTracker.observeDuringScan(policy, labels, flattenMemberLabel(name, meta))
 				}
 				continue
 			}
 			if !chart.labelTracker.needsReplay() {
 				continue
 			}
-			if err := chart.labelTracker.observeReplay(labels, route.DimensionKeyLabel); err != nil {
-				ctx.scan.err = err
-				return
-			}
+			chart.labelTracker.observeReplay(labels, flattenMemberLabel(name, meta))
 			continue
 		}
 		route = finalizeRouteAlgorithm(route, meta.Kind)
@@ -959,14 +965,12 @@ func (ctx *planBuildContext) accumulateRoute(
 			// First-observed dimension options win conflicting routes in one build.
 			entry.aggregate(value)
 		}
-		if !cs.deferredLabels && cs.labelTracker.observeMembership(identity, route.DimensionKeyLabel) {
+		if !cs.deferredLabels && cs.labelTracker.observeMembership(identity.ID, seriesMeta.FlattenRole) {
 			policy := labelPolicyForTemplate(index, route.ChartTemplateID, route.Autogen)
 			if policy == nil {
 				return fmt.Errorf("chartengine: route references unknown chart template %q", route.ChartTemplateID)
 			}
-			if err := cs.labelTracker.observeDuringScan(policy, labels, route.DimensionKeyLabel); err != nil {
-				return err
-			}
+			cs.labelTracker.observeDuringScan(policy, labels, flattenMemberLabel(metricName, seriesMeta))
 		}
 	}
 

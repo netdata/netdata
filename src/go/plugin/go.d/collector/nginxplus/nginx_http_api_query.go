@@ -56,7 +56,7 @@ func (c *Collector) queryAPIVersion(ctx context.Context) (int64, error) {
 	}
 
 	if len(versions) == 0 {
-		return 0, fmt.Errorf("'%s' returned no data", req.URL)
+		return 0, fmt.Errorf("'%s' returned no data", req.URL.Redacted())
 	}
 
 	return versions[len(versions)-1], nil
@@ -378,7 +378,7 @@ var (
 )
 
 func (c *Collector) doHTTP(req *http.Request, dst any) error {
-	c.Debugf("executing %s '%s'", req.Method, req.URL)
+	c.Debugf("executing %s '%s'", req.Method, req.URL.Redacted())
 
 	cl := web.DoHTTP(c.httpClient).OnNokCode(func(resp *http.Response) (bool, error) {
 		if resp.StatusCode == http.StatusNotFound {

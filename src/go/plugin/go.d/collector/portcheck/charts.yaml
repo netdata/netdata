@@ -1,0 +1,62 @@
+version: v1
+context_namespace: portcheck
+groups:
+  - chart_defaults:
+      instances:
+        by_labels: [port]
+    groups:
+      - family: status
+        metrics:
+          - tcp_status
+          - udp_port_open_filtered
+          - udp_port_closed
+        charts:
+          - context: status
+            title: TCP Check Status
+            units: boolean
+            dimensions:
+              - selector: tcp_status{tcp_status="success"}
+                name: success
+              - selector: tcp_status{tcp_status="failed"}
+                name: failed
+              - selector: tcp_status{tcp_status="timeout"}
+                name: timeout
+          - context: udp_port_status
+            title: UDP Port Check Status
+            units: status
+            priority: 70003
+            dimensions:
+              - selector: udp_port_open_filtered
+                name: open/filtered
+              - selector: udp_port_closed
+                name: closed
+      - family: status duration
+        metrics:
+          - tcp_status_duration
+          - udp_port_status_duration
+        charts:
+          - context: state_duration
+            title: Current State Duration
+            units: seconds
+            priority: 70001
+            dimensions:
+              - selector: tcp_status_duration
+                name: time
+          - context: udp_port_status_duration
+            title: UDP Port Current Status Duration
+            units: seconds
+            priority: 70004
+            dimensions:
+              - selector: udp_port_status_duration
+                name: time
+      - family: latency
+        metrics:
+          - tcp_latency
+        charts:
+          - context: latency
+            title: TCP Connection Latency
+            units: ms
+            priority: 70002
+            dimensions:
+              - selector: tcp_latency
+                name: time

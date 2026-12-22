@@ -1368,18 +1368,32 @@ void update_io_some_pressure_chart(struct cgroup *cg) {
 }
 
 void update_io_some_pressure_stall_time_chart(struct cgroup *cg) {
-    if (is_cgroup_systemd_service(cg))
-        return;
-
     struct pressure *res = &cg->io_pressure;
     struct pressure_charts *pcs = &res->some;
     RRDSET *chart = pcs->total_time.st;
+    bool service = is_cgroup_systemd_service(cg);
 
-    if (unlikely(!pcs->total_time.st)) {
-        char *title = "I/O some pressure stall time";
-        char *context =
-            k8s_is_kubepod(cg) ? "k8s.cgroup.io_some_pressure_stall_time" : "cgroup.io_some_pressure_stall_time";
-        int prio = NETDATA_CHART_PRIO_CGROUPS_CONTAINERS + 2420;
+    if (unlikely(!res->updated || !pcs->available)) {
+        if (chart)
+            chart->restart_rates = true;
+        return;
+    }
+
+    bool first = !chart;
+    if (unlikely(first)) {
+        const char *title, *context, *units;
+        int prio;
+        if (service) {
+            title = "Systemd service I/O stall time";
+            context = "systemd.service.io_some_pressure_stall_time";
+            units = "milliseconds/s";
+            prio = NETDATA_CHART_PRIO_CGROUPS_SYSTEMD + 65;
+        } else {
+            title = "I/O some pressure stall time";
+            context = k8s_is_kubepod(cg) ? "k8s.cgroup.io_some_pressure_stall_time" : "cgroup.io_some_pressure_stall_time";
+            units = "ms";
+            prio = NETDATA_CHART_PRIO_CGROUPS_CONTAINERS + 2420;
+        }
 
         char buff[RRD_ID_LENGTH_MAX + 1];
         chart = pcs->total_time.st = rrdset_create_localhost(
@@ -1389,9 +1403,9 @@ void update_io_some_pressure_stall_time_chart(struct cgroup *cg) {
             "disk",
             context,
             title,
-            "ms",
+            units,
             PLUGIN_CGROUPS_NAME,
-            is_cgroup_systemd_service(cg) ? PLUGIN_CGROUPS_MODULE_SYSTEMD_NAME : PLUGIN_CGROUPS_MODULE_CGROUPS_NAME,
+            service ? PLUGIN_CGROUPS_MODULE_SYSTEMD_NAME : PLUGIN_CGROUPS_MODULE_CGROUPS_NAME,
             prio,
             cgroup_update_every,
             RRDSET_TYPE_LINE);
@@ -1399,7 +1413,12 @@ void update_io_some_pressure_stall_time_chart(struct cgroup *cg) {
         pcs->total_time.rdtotal = rrddim_add(chart, "time", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
     }
 
-    rrddim_set_by_pointer(chart, pcs->total_time.rdtotal, (collected_number)(pcs->total_time.value_total));
+    collected_number total = (collected_number)pcs->total_time.value_total;
+    collected_number previous = rrddim_set_by_pointer(chart, pcs->total_time.rdtotal, total);
+    // Both the chart and the service path can outlive the counter.
+    if (service && unlikely(first || cg->service_io_source.replaced || total < previous))
+        chart->restart_rates = true;
+
     rrdset_done(chart);
 }
 

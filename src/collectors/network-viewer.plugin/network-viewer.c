@@ -704,11 +704,7 @@ static BUFFER *network_viewer_result(char *function) {
         NULL,
         sizeof(NV_PID_STARTTIME_CACHE_ENTRY));
 
-    buffer_json_member_add_uint64(wb, "status", HTTP_RESP_OK);
-    buffer_json_member_add_string(wb, "type", "table");
-    buffer_json_member_add_time_t(wb, "update_every", NETWORK_VIEWER_RESPONSE_UPDATE_EVERY);
-    buffer_json_member_add_boolean(wb, "has_history", false);
-    buffer_json_member_add_string(wb, "help", NETWORK_CONNECTIONS_VIEWER_HELP);
+    buffer_rrdf_table_begin(wb, NULL, NETWORK_VIEWER_RESPONSE_UPDATE_EVERY, NETWORK_CONNECTIONS_VIEWER_HELP);
 
 #ifdef ENABLE_DETAILED_VIEW
     buffer_json_member_add_array(wb, "accepted_params");
@@ -1198,7 +1194,7 @@ close_and_send:
         dictionary_destroy(st.container_field_snapshot);
     if(st.pid_starttime_cache)
         dictionary_destroy(st.pid_starttime_cache);
-    network_viewer_finalize_response_buffer(wb, now_s, NETWORK_VIEWER_RESPONSE_UPDATE_EVERY);
+    buffer_json_finalize_function_result_ok(wb, now_s + NETWORK_VIEWER_RESPONSE_UPDATE_EVERY);
     return wb;
 }
 
@@ -1276,11 +1272,7 @@ static BUFFER *network_viewer_dns_result(void)
     time_t now_s = now_realtime_sec();
     BUFFER *wb = nv_response_preamble();
 
-    buffer_json_member_add_uint64(wb, "status", HTTP_RESP_OK);
-    buffer_json_member_add_string(wb, "type", "table");
-    buffer_json_member_add_time_t(wb, "update_every", NV_DNS_UPDATE_EVERY);
-    buffer_json_member_add_boolean(wb, "has_history", false);
-    buffer_json_member_add_string(wb, "help", NETWORK_DNS_QUERIES_FUNCTION_HELP);
+    buffer_rrdf_table_begin(wb, NULL, NV_DNS_UPDATE_EVERY, NETWORK_DNS_QUERIES_FUNCTION_HELP);
 
     buffer_json_member_add_array(wb, "data");
     {
@@ -1462,7 +1454,7 @@ static BUFFER *network_viewer_dns_result(void)
     }
     buffer_json_object_close(wb); // group_by
 
-    network_viewer_finalize_response_buffer(wb, now_s, NV_DNS_UPDATE_EVERY);
+    buffer_json_finalize_function_result_ok(wb, now_s + NV_DNS_UPDATE_EVERY);
     freez(dns);
     return wb;
 }
@@ -1638,11 +1630,7 @@ static BUFFER *network_protocols_result(void) {
     BUFFER *wb = buffer_create(0, NULL);
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
 
-    buffer_json_member_add_uint64(wb, "status", HTTP_RESP_OK);
-    buffer_json_member_add_string(wb, "type", "table");
-    buffer_json_member_add_time_t(wb, "update_every", NETWORK_VIEWER_RESPONSE_UPDATE_EVERY);
-    buffer_json_member_add_boolean(wb, "has_history", false);
-    buffer_json_member_add_string(wb, "help", NETWORK_PROTOCOLS_FUNCTION_HELP);
+    buffer_rrdf_table_begin(wb, NULL, NETWORK_VIEWER_RESPONSE_UPDATE_EVERY, NETWORK_PROTOCOLS_FUNCTION_HELP);
 
     buffer_json_member_add_array(wb, "data");
     {
@@ -1761,7 +1749,7 @@ static BUFFER *network_protocols_result(void) {
     }
     buffer_json_object_close(wb); // group_by
 
-    network_viewer_finalize_response_buffer(wb, now_s, NETWORK_VIEWER_RESPONSE_UPDATE_EVERY);
+    buffer_json_finalize_function_result_ok(wb, now_s + NETWORK_VIEWER_RESPONSE_UPDATE_EVERY);
     return wb;
 }
 

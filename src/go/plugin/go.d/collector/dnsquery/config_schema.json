@@ -4,22 +4,30 @@
     "title": "DNS query collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+      "servers": {
+        "title": "Servers",
+        "description": "DNS servers to query, as IP addresses or host names. Leave empty to query the nameservers in `/etc/resolv.conf`.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "title": "Server",
+          "type": "string"
+        },
+        "uniqueItems": true
+      },
+      "port": {
+        "title": "Port",
+        "description": "Port of the DNS servers: usually 53, or 853 for DNS over TLS.",
         "type": "integer",
         "minimum": 1,
-        "default": 5
-      },
-      "timeout": {
-        "title": "Timeout",
-        "description": "Timeout for DNS queries, in seconds.",
-        "type": "number",
-        "default": 2
+        "maximum": 65535,
+        "default": 53
       },
       "network": {
         "title": "Protocol",
-        "description": "Network protocol for DNS queries.",
+        "description": "Transport of the queries: `udp`, `tcp`, or `tcp-tls` for DNS over TLS.",
         "type": "string",
         "enum": [
           "udp",
@@ -28,20 +36,36 @@
         ],
         "default": "udp"
       },
-      "port": {
-        "title": "Port",
-        "description": "Port number for DNS servers.",
-        "type": "integer",
-        "default": 53
+      "timeout": {
+        "title": "Timeout",
+        "description": "Connection and read/write timeout, in seconds.",
+        "type": "number",
+        "minimum": 0.5,
+        "default": 2
       },
-      "record_types": {
-        "title": "Record types",
-        "description": "Types of DNS records to query for each server.",
+      "domains": {
+        "title": "Domains",
+        "description": "Domain names to query. Every collection queries one of them, picked at random.",
         "type": [
           "array",
           "null"
         ],
         "items": {
+          "title": "Domain",
+          "type": "string"
+        },
+        "minItems": 1,
+        "uniqueItems": true
+      },
+      "record_types": {
+        "title": "Record types",
+        "description": "DNS record types to query from every server, one query per type.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "title": "Record type",
           "type": "string",
           "enum": [
             "A",
@@ -63,70 +87,158 @@
         ],
         "uniqueItems": true
       },
-      "servers": {
-        "title": "Servers",
-        "description": "List of DNS servers to query. If empty, the collector will automatically use DNS servers from `/etc/resolv.conf`.",
-        "type": [
-          "array",
-          "null"
-        ],
-        "items": {
-          "title": "DNS server",
-          "description": "IP address or hostname of the DNS server.",
-          "type": "string"
-        },
-        "default": [
-          "8.8.8.8"
-        ],
-        "uniqueItems": true
-      },
-      "domains": {
-        "title": "Domains",
-        "description": "List of domains or subdomains to query. A random domain will be selected from this list at each iteration.",
-        "type": [
-          "array",
-          "null"
-        ],
-        "items": {
-          "title": "Domain",
-          "type": "string"
-        },
-        "default": [
-          "google.com",
-          "github.com"
-        ],
-        "uniqueItems": true,
-        "minItems": 1
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 5
       },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
+      },
+      "ha": {
+        "title": "High availability",
+        "description": "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "description": "Collect this job from one Agent of the group at a time. Every Agent of the group needs the same job.",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Unit name",
+            "description": "Optional. Jobs with the same unit name move between Agents together. Set the same name on every Agent. Leave empty to identify the job automatically.",
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9._-]+$"
+          },
+          "group": {
+            "title": "Group",
+            "description": "Optional. The high availability group to use when this Agent runs more than one.",
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "type": "object"
+            },
+            "then": {
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        ]
       }
     },
     "required": [
-      "domains",
-      "network"
+      "domains"
+    ],
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "vnode": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "vnode"
+          ]
+        },
+        "then": {
+          "properties": {
+            "ha": {
+              "type": "null"
+            }
+          }
+        }
+      }
     ]
   },
   "uiSchema": {
-    "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Servers",
+          "fields": [
+            "servers",
+            "port",
+            "network",
+            "timeout"
+          ]
+        },
+        {
+          "title": "Queries",
+          "fields": [
+            "domains",
+            "record_types"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
+          ]
+        }
+      ]
     },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
+    "servers": {
+      "ui:listFlavour": "list",
+      "ui:help": "When `/etc/resolv.conf` lists only `127.0.0.53`, the local systemd-resolved stub, the job queries the upstream servers of systemd-resolved, from `/run/systemd/resolve/resolv.conf`.\n\nA host name is looked up before every query; a failed lookup counts as a network error.",
+      "items": {
+        "ui:placeholder": "8.8.8.8"
+      }
     },
     "network": {
       "ui:widget": "radio",
       "ui:options": {
         "inline": true
-      }
+      },
+      "ui:help": "With `tcp-tls`, also set `port`, usually to 853. The certificate of each server must be valid for its IP address or host name as written in `servers`, and signed by an authority that the Netdata host trusts."
     },
-    "servers": {
-      "ui:listFlavour": "list"
+    "timeout": {
+      "ui:help": "Applies separately to connecting and to waiting for the answer. A query without an answer in time counts as a network error. Accepts decimals, for example `1.5`."
     },
     "domains": {
-      "ui:listFlavour": "list"
+      "ui:listFlavour": "list",
+      "items": {
+        "ui:placeholder": "example.com"
+      }
+    },
+    "vnode": {
+      "ui:placeholder": "dns-servers",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
+    },
+    "ha": {
+      "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
+      "ui:order": [
+        "enabled",
+        "name",
+        "group"
+      ],
+      "group": {
+        "ui:placeholder": "dc1"
+      }
     }
   }
 }

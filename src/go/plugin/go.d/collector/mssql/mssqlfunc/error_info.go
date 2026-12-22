@@ -122,6 +122,7 @@ var errorInfoColumns = []errorInfoColumn{
 			Sortable:  false,
 			FullWidth: true,
 			Visible:   true,
+			Transform: funcapi.FieldTransformSQL,
 		},
 		Value: func(r *mssqlErrorRow) any { return r.Query },
 	},
@@ -182,7 +183,7 @@ func (f *funcErrorInfo) MethodParams(ctx context.Context, method string) ([]func
 
 func (f *funcErrorInfo) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
 	r := f.router
-	return r.runFunction(ctx, r.cfg.errorInfoTimeout(), f.collectData)
+	return r.runFunction(ctx, r.deps.DB(), r.cfg.errorInfoTimeout(), f.collectData)
 }
 
 func (f *funcErrorInfo) Cleanup(ctx context.Context) {}
@@ -199,7 +200,7 @@ func (f *funcErrorInfo) collectData(ctx context.Context) *funcapi.FunctionRespon
 		if response := f.router.cfg.errorInfoTimeout().contextError(ctx, err); response != nil {
 			return response
 		}
-		if isDeadlockPermissionError(err) {
+		if isPermissionError(err) {
 			return &funcapi.FunctionResponse{
 				Status:  403,
 				Message: f.router.errorInfoPermissionMessage(),
@@ -249,15 +250,15 @@ func errorInfoHelp(source string) string {
 }
 
 func (r *router) errorInfoPermissionMessage() string {
-	permission := r.xeReadPermission()
+	permission := r.serverStatePermission()
 	if r.deps.ServerInfo().AzureSQLDatabase && r.cfg.ErrorInfo.UseRingBuffer {
 		permission = "VIEW DATABASE STATE"
 	}
 	return fmt.Sprintf("error-info requires %s permission. Grant with: GRANT %s TO [netdata_user];", permission, permission)
 }
 
-func mssqlErrorAttributionColumns() []topQueriesColumn {
-	return []topQueriesColumn{
+func mssqlErrorAttributionColumns() []queryColumn {
+	return []queryColumn{
 		{
 			ColumnMeta: funcapi.ColumnMeta{
 				Name:      "errorAttribution",
@@ -310,8 +311,8 @@ func mssqlErrorAttributionColumns() []topQueriesColumn {
 	}
 }
 
-func mssqlPlanAttributionColumns() []topQueriesColumn {
-	return []topQueriesColumn{
+func mssqlPlanAttributionColumns() []queryColumn {
+	return []queryColumn{
 		{
 			ColumnMeta: funcapi.ColumnMeta{
 				Name:      "hashMatch",
@@ -431,7 +432,7 @@ func classifyMSSQLErrorAttrError(err error) string {
 	if err == nil {
 		return mssqlErrorAttrNotEnabled
 	}
-	if isDeadlockPermissionError(err) {
+	if isPermissionError(err) {
 		return mssqlErrorAttrNotEnabled
 	}
 	msg := strings.ToLower(err.Error())
@@ -446,7 +447,7 @@ func classifyMSSQLErrorAttrError(err error) string {
 	return mssqlErrorAttrNotEnabled
 }
 
-func (r *router) collectMSSQLPlanOps(ctx context.Context, data [][]any, cols []topQueriesColumn) map[string]map[string]mssqlPlanOps {
+func (r *router) collectMSSQLPlanOps(ctx context.Context, data [][]any, cols []queryColumn) map[string]map[string]mssqlPlanOps {
 	dbIdx := -1
 	hashIdx := -1
 	for i, col := range cols {
@@ -605,7 +606,7 @@ func (r *router) fetchMSSQLErrorRowsFromSystemHealth(ctx context.Context, limit 
 func shouldFallbackErrorInfo(err error) bool {
 	return !errors.Is(err, context.Canceled) &&
 		!errors.Is(err, context.DeadlineExceeded) &&
-		!isDeadlockPermissionError(err)
+		!isPermissionError(err)
 }
 
 func (r *router) fetchMSSQLErrorRowsFromTarget(ctx context.Context, target mssqlXEventReadTarget, sessionName string, limit int, source string) (string, string, []mssqlErrorRow, error) {

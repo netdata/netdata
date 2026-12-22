@@ -1,0 +1,797 @@
+version: v1
+context_namespace: elasticsearch
+
+# Keep the original chart priorities and algorithms. A failed endpoint supplies gaps,
+# so only members missing from a nonempty inventory expire after one cycle.
+groups:
+  - chart_defaults:
+      instances:
+        by_labels: [node_id, cluster_name]
+      label_promotion: [node_name, host]
+    groups:
+      - family: indices indexing
+        metrics:
+          - node_indices_indexing_index_total
+          - node_indices_indexing_index_current
+          - node_indices_indexing_index_time_in_millis
+        charts:
+          - id: elasticsearch_node_indices_indexing_ops
+            context: node_indices_indexing
+            title: Indexing Operations
+            units: operations/s
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_indexing_index_total
+                name: index
+          - context: node_indices_indexing_current
+            title: Indexing Operations Current
+            units: operations
+            priority: 70001
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_indexing_index_current
+                name: index
+          - context: node_indices_indexing_time
+            title: Time Spent On Indexing Operations
+            units: milliseconds
+            priority: 70002
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_indexing_index_time_in_millis
+                name: index
+
+      - family: indices search
+        metrics:
+          - node_indices_search_query_total
+          - node_indices_search_fetch_total
+          - node_indices_search_query_current
+          - node_indices_search_fetch_current
+          - node_indices_search_query_time_in_millis
+          - node_indices_search_fetch_time_in_millis
+        charts:
+          - id: elasticsearch_node_indices_search_ops
+            context: node_indices_search
+            title: Search Operations
+            units: operations/s
+            type: stacked
+            priority: 70003
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_search_query_total
+                name: queries
+              - selector: node_indices_search_fetch_total
+                name: fetches
+          - context: node_indices_search_current
+            title: Search Operations Current
+            units: operations
+            type: stacked
+            priority: 70004
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_search_query_current
+                name: queries
+              - selector: node_indices_search_fetch_current
+                name: fetches
+          - context: node_indices_search_time
+            title: Time Spent On Search Operations
+            units: milliseconds
+            type: stacked
+            priority: 70005
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_search_query_time_in_millis
+                name: query
+              - selector: node_indices_search_fetch_time_in_millis
+                name: fetch
+
+      - family: indices refresh
+        metrics:
+          - node_indices_refresh_total
+          - node_indices_refresh_total_time_in_millis
+        charts:
+          - id: elasticsearch_node_indices_refresh_ops
+            context: node_indices_refresh
+            title: Refresh Operations
+            units: operations/s
+            priority: 70006
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_refresh_total
+                name: refresh
+          - context: node_indices_refresh_time
+            title: Time Spent On Refresh Operations
+            units: milliseconds
+            priority: 70007
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_refresh_total_time_in_millis
+                name: refresh
+
+      - family: indices flush
+        metrics:
+          - node_indices_flush_total
+          - node_indices_flush_total_time_in_millis
+        charts:
+          - id: elasticsearch_node_indices_flush_ops
+            context: node_indices_flush
+            title: Flush Operations
+            units: operations/s
+            priority: 70008
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_flush_total
+                name: flush
+          - context: node_indices_flush_time
+            title: Time Spent On Flush Operations
+            units: milliseconds
+            priority: 70009
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_flush_total_time_in_millis
+                name: flush
+
+      - family: indices fielddata
+        metrics:
+          - node_indices_fielddata_memory_size_in_bytes
+          - node_indices_fielddata_evictions
+        charts:
+          - context: node_indices_fielddata_memory_usage
+            title: Fielddata Cache Memory Usage
+            units: bytes
+            type: area
+            priority: 70010
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_fielddata_memory_size_in_bytes
+                name: used
+          - context: node_indices_fielddata_evictions
+            title: Fielddata Evictions
+            units: operations/s
+            priority: 70011
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_fielddata_evictions
+                name: evictions
+
+      - family: indices segments
+        metrics:
+          - node_indices_segments_count
+          - node_indices_segments_memory_in_bytes
+          - node_indices_segments_terms_memory_in_bytes
+          - node_indices_segments_stored_fields_memory_in_bytes
+          - node_indices_segments_term_vectors_memory_in_bytes
+          - node_indices_segments_norms_memory_in_bytes
+          - node_indices_segments_points_memory_in_bytes
+          - node_indices_segments_doc_values_memory_in_bytes
+          - node_indices_segments_index_writer_memory_in_bytes
+          - node_indices_segments_version_map_memory_in_bytes
+          - node_indices_segments_fixed_bit_set_memory_in_bytes
+        charts:
+          - context: node_indices_segments_count
+            title: Segments Count
+            units: segments
+            priority: 70012
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_segments_count
+                name: segments
+          - context: node_indices_segments_memory_usage_total
+            title: Segments Memory Usage Total
+            units: bytes
+            priority: 70013
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_segments_memory_in_bytes
+                name: used
+          - id: elasticsearch_node_indices_segments_memory_by_type
+            context: node_indices_segments_memory_usage
+            title: Segments Memory Usage
+            units: bytes
+            type: stacked
+            priority: 70014
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_segments_terms_memory_in_bytes
+                name: terms
+              - selector: node_indices_segments_stored_fields_memory_in_bytes
+                name: stored_fields
+              - selector: node_indices_segments_term_vectors_memory_in_bytes
+                name: term_vectors
+              - selector: node_indices_segments_norms_memory_in_bytes
+                name: norms
+              - selector: node_indices_segments_points_memory_in_bytes
+                name: points
+              - selector: node_indices_segments_doc_values_memory_in_bytes
+                name: doc_values
+              - selector: node_indices_segments_index_writer_memory_in_bytes
+                name: index_writer
+              - selector: node_indices_segments_version_map_memory_in_bytes
+                name: version_map
+              - selector: node_indices_segments_fixed_bit_set_memory_in_bytes
+                name: fixed_bit_set
+
+      - family: indices translog
+        metrics:
+          - node_indices_translog_operations
+          - node_indices_translog_uncommitted_operations
+          - node_indices_translog_size_in_bytes
+          - node_indices_translog_uncommitted_size_in_bytes
+        charts:
+          - context: node_indices_translog_operations
+            title: Translog Operations
+            units: operations
+            type: area
+            priority: 70015
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_translog_operations
+                name: total
+              - selector: node_indices_translog_uncommitted_operations
+                name: uncommitted
+          - context: node_indices_translog_size
+            title: Translog Size
+            units: bytes
+            type: area
+            priority: 70016
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_indices_translog_size_in_bytes
+                name: total
+              - selector: node_indices_translog_uncommitted_size_in_bytes
+                name: uncommitted
+
+      - family: process
+        metrics:
+          - node_process_open_file_descriptors
+        charts:
+          - context: node_file_descriptors
+            title: Process File Descriptors
+            units: fd
+            priority: 70017
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_process_open_file_descriptors
+                name: open
+
+      - family: jvm
+        metrics:
+          - node_jvm_mem_heap_used_percent
+          - node_jvm_mem_heap_committed_in_bytes
+          - node_jvm_mem_heap_used_in_bytes
+          - node_jvm_buffer_pools_direct_count
+          - node_jvm_buffer_pools_mapped_count
+          - node_jvm_buffer_pools_direct_total_capacity_in_bytes
+          - node_jvm_buffer_pools_direct_used_in_bytes
+          - node_jvm_buffer_pools_mapped_total_capacity_in_bytes
+          - node_jvm_buffer_pools_mapped_used_in_bytes
+          - node_jvm_gc_collectors_young_collection_count
+          - node_jvm_gc_collectors_old_collection_count
+          - node_jvm_gc_collectors_young_collection_time_in_millis
+          - node_jvm_gc_collectors_old_collection_time_in_millis
+        charts:
+          - id: elasticsearch_node_jvm_heap_percent
+            context: node_jvm_heap
+            title: JVM Heap Percentage Currently in Use
+            units: percentage
+            type: area
+            priority: 70018
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_jvm_mem_heap_used_percent
+                name: inuse
+          - context: node_jvm_heap_bytes
+            title: JVM Heap Commit And Usage
+            units: bytes
+            type: area
+            priority: 70019
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_jvm_mem_heap_committed_in_bytes
+                name: committed
+              - selector: node_jvm_mem_heap_used_in_bytes
+                name: used
+          - context: node_jvm_buffer_pools_count
+            title: JVM Buffer Pools Count
+            units: pools
+            priority: 70020
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_jvm_buffer_pools_direct_count
+                name: direct
+              - selector: node_jvm_buffer_pools_mapped_count
+                name: mapped
+          - context: node_jvm_buffer_pool_direct_memory
+            title: JVM Buffer Pool Direct Memory
+            units: bytes
+            type: area
+            priority: 70021
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_jvm_buffer_pools_direct_total_capacity_in_bytes
+                name: total
+              - selector: node_jvm_buffer_pools_direct_used_in_bytes
+                name: used
+          - context: node_jvm_buffer_pool_mapped_memory
+            title: JVM Buffer Pool Mapped Memory
+            units: bytes
+            type: area
+            priority: 70022
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_jvm_buffer_pools_mapped_total_capacity_in_bytes
+                name: total
+              - selector: node_jvm_buffer_pools_mapped_used_in_bytes
+                name: used
+          - context: node_jvm_gc_count
+            title: JVM Garbage Collections
+            units: gc/s
+            type: stacked
+            priority: 70023
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_jvm_gc_collectors_young_collection_count
+                name: young
+              - selector: node_jvm_gc_collectors_old_collection_count
+                name: old
+          - context: node_jvm_gc_time
+            title: JVM Time Spent On Garbage Collections
+            units: milliseconds
+            type: stacked
+            priority: 70024
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_jvm_gc_collectors_young_collection_time_in_millis
+                name: young
+              - selector: node_jvm_gc_collectors_old_collection_time_in_millis
+                name: old
+
+      - family: thread pool
+        metrics:
+          - node_thread_pool_generic_queue
+          - node_thread_pool_search_queue
+          - node_thread_pool_search_throttled_queue
+          - node_thread_pool_get_queue
+          - node_thread_pool_analyze_queue
+          - node_thread_pool_write_queue
+          - node_thread_pool_snapshot_queue
+          - node_thread_pool_warmer_queue
+          - node_thread_pool_refresh_queue
+          - node_thread_pool_listener_queue
+          - node_thread_pool_fetch_shard_started_queue
+          - node_thread_pool_fetch_shard_store_queue
+          - node_thread_pool_flush_queue
+          - node_thread_pool_force_merge_queue
+          - node_thread_pool_management_queue
+          - node_thread_pool_generic_rejected
+          - node_thread_pool_search_rejected
+          - node_thread_pool_search_throttled_rejected
+          - node_thread_pool_get_rejected
+          - node_thread_pool_analyze_rejected
+          - node_thread_pool_write_rejected
+          - node_thread_pool_snapshot_rejected
+          - node_thread_pool_warmer_rejected
+          - node_thread_pool_refresh_rejected
+          - node_thread_pool_listener_rejected
+          - node_thread_pool_fetch_shard_started_rejected
+          - node_thread_pool_fetch_shard_store_rejected
+          - node_thread_pool_flush_rejected
+          - node_thread_pool_force_merge_rejected
+          - node_thread_pool_management_rejected
+        charts:
+          - context: node_thread_pool_queued
+            title: Thread Pool Queued Threads Count
+            units: threads
+            type: stacked
+            priority: 70025
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_thread_pool_generic_queue
+                name: generic
+              - selector: node_thread_pool_search_queue
+                name: search
+              - selector: node_thread_pool_search_throttled_queue
+                name: search_throttled
+              - selector: node_thread_pool_get_queue
+                name: get
+              - selector: node_thread_pool_analyze_queue
+                name: analyze
+              - selector: node_thread_pool_write_queue
+                name: write
+              - selector: node_thread_pool_snapshot_queue
+                name: snapshot
+              - selector: node_thread_pool_warmer_queue
+                name: warmer
+              - selector: node_thread_pool_refresh_queue
+                name: refresh
+              - selector: node_thread_pool_listener_queue
+                name: listener
+              - selector: node_thread_pool_fetch_shard_started_queue
+                name: fetch_shard_started
+              - selector: node_thread_pool_fetch_shard_store_queue
+                name: fetch_shard_store
+              - selector: node_thread_pool_flush_queue
+                name: flush
+              - selector: node_thread_pool_force_merge_queue
+                name: force_merge
+              - selector: node_thread_pool_management_queue
+                name: management
+          - context: node_thread_pool_rejected
+            title: Thread Pool Rejected Threads Count
+            units: threads
+            type: stacked
+            priority: 70026
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_thread_pool_generic_rejected
+                name: generic
+              - selector: node_thread_pool_search_rejected
+                name: search
+              - selector: node_thread_pool_search_throttled_rejected
+                name: search_throttled
+              - selector: node_thread_pool_get_rejected
+                name: get
+              - selector: node_thread_pool_analyze_rejected
+                name: analyze
+              - selector: node_thread_pool_write_rejected
+                name: write
+              - selector: node_thread_pool_snapshot_rejected
+                name: snapshot
+              - selector: node_thread_pool_warmer_rejected
+                name: warmer
+              - selector: node_thread_pool_refresh_rejected
+                name: refresh
+              - selector: node_thread_pool_listener_rejected
+                name: listener
+              - selector: node_thread_pool_fetch_shard_started_rejected
+                name: fetch_shard_started
+              - selector: node_thread_pool_fetch_shard_store_rejected
+                name: fetch_shard_store
+              - selector: node_thread_pool_flush_rejected
+                name: flush
+              - selector: node_thread_pool_force_merge_rejected
+                name: force_merge
+              - selector: node_thread_pool_management_rejected
+                name: management
+
+      - family: transport
+        metrics:
+          - node_transport_rx_count
+          - node_transport_tx_count
+          - node_transport_rx_size_in_bytes
+          - node_transport_tx_size_in_bytes
+        charts:
+          - context: node_cluster_communication_packets
+            title: Node Cluster Communication
+            units: pps
+            priority: 70027
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_transport_rx_count
+                name: received
+              - selector: node_transport_tx_count
+                name: sent
+                options:
+                  multiplier: -1
+          - context: node_cluster_communication_traffic
+            title: Cluster Communication Bandwidth
+            units: bytes/s
+            priority: 70028
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_transport_rx_size_in_bytes
+                name: received
+              - selector: node_transport_tx_size_in_bytes
+                name: sent
+                options:
+                  multiplier: -1
+
+      - family: http
+        metrics:
+          - node_http_current_open
+        charts:
+          - context: node_http_connections
+            title: HTTP Connections
+            units: connections
+            priority: 70029
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_http_current_open
+                name: open
+
+      - family: circuit breakers
+        metrics:
+          - node_breakers_request_tripped
+          - node_breakers_fielddata_tripped
+          - node_breakers_in_flight_requests_tripped
+          - node_breakers_model_inference_tripped
+          - node_breakers_accounting_tripped
+          - node_breakers_parent_tripped
+        charts:
+          - context: node_breakers_trips
+            title: Circuit Breaker Trips Count
+            units: trips/s
+            type: stacked
+            priority: 70030
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: node_breakers_request_tripped
+                name: requests
+              - selector: node_breakers_fielddata_tripped
+                name: fielddata
+              - selector: node_breakers_in_flight_requests_tripped
+                name: in_flight_requests
+              - selector: node_breakers_model_inference_tripped
+                name: model_inference
+              - selector: node_breakers_accounting_tripped
+                name: accounting
+              - selector: node_breakers_parent_tripped
+                name: parent
+
+  - chart_defaults:
+      instances:
+        by_labels: [cluster_name]
+      label_promotion: []
+    groups:
+      - family: cluster health
+        metrics:
+          - cluster_health_status_green
+          - cluster_health_status_red
+          - cluster_health_status_yellow
+          - cluster_health_number_of_nodes
+          - cluster_health_number_of_data_nodes
+          - cluster_health_active_primary_shards
+          - cluster_health_active_shards
+          - cluster_health_relocating_shards
+          - cluster_health_initializing_shards
+          - cluster_health_unassigned_shards
+          - cluster_health_delayed_unassigned_shards
+          - cluster_health_number_of_pending_tasks
+          - cluster_health_number_of_in_flight_fetch
+        charts:
+          - context: cluster_health_status
+            title: Cluster Status
+            units: status
+            priority: 70031
+            dimensions:
+              - selector: cluster_health_status_green
+                name: green
+              - selector: cluster_health_status_red
+                name: red
+              - selector: cluster_health_status_yellow
+                name: yellow
+          - context: cluster_number_of_nodes
+            title: Cluster Nodes Count
+            units: nodes
+            priority: 70032
+            dimensions:
+              - selector: cluster_health_number_of_nodes
+                name: nodes
+              - selector: cluster_health_number_of_data_nodes
+                name: data_nodes
+          - context: cluster_shards_count
+            title: Cluster Shards Count
+            units: shards
+            priority: 70033
+            dimensions:
+              - selector: cluster_health_active_primary_shards
+                name: active_primary
+              - selector: cluster_health_active_shards
+                name: active
+              - selector: cluster_health_relocating_shards
+                name: relocating
+              - selector: cluster_health_initializing_shards
+                name: initializing
+              - selector: cluster_health_unassigned_shards
+                name: unassigned
+              - selector: cluster_health_delayed_unassigned_shards
+                name: delayed_unassigned
+          - context: cluster_pending_tasks
+            title: Cluster Pending Tasks
+            units: tasks
+            priority: 70034
+            dimensions:
+              - selector: cluster_health_number_of_pending_tasks
+                name: pending
+          - context: cluster_number_of_in_flight_fetch
+            title: Cluster Unfinished Fetches
+            units: fetches
+            priority: 70035
+            dimensions:
+              - selector: cluster_health_number_of_in_flight_fetch
+                name: in_flight_fetch
+
+      - family: cluster stats
+        metrics:
+          - cluster_stats_indices_count
+          - cluster_stats_indices_shards_total
+          - cluster_stats_indices_shards_primaries
+          - cluster_stats_indices_shards_replication
+          - cluster_stats_indices_docs_count
+          - cluster_stats_indices_store_size_in_bytes
+          - cluster_stats_indices_query_cache_hit_count
+          - cluster_stats_indices_query_cache_miss_count
+          - cluster_stats_nodes_count_coordinating_only
+          - cluster_stats_nodes_count_data
+          - cluster_stats_nodes_count_data_cold
+          - cluster_stats_nodes_count_data_content
+          - cluster_stats_nodes_count_data_frozen
+          - cluster_stats_nodes_count_data_hot
+          - cluster_stats_nodes_count_data_warm
+          - cluster_stats_nodes_count_ingest
+          - cluster_stats_nodes_count_master
+          - cluster_stats_nodes_count_ml
+          - cluster_stats_nodes_count_remote_cluster_client
+          - cluster_stats_nodes_count_voting_only
+        charts:
+          - context: cluster_indices_count
+            title: Cluster Indices Count
+            units: indices
+            priority: 70036
+            dimensions:
+              - selector: cluster_stats_indices_count
+                name: indices
+          - context: cluster_indices_shards_count
+            title: Cluster Indices Shards Count
+            units: shards
+            priority: 70037
+            dimensions:
+              - selector: cluster_stats_indices_shards_total
+                name: total
+              - selector: cluster_stats_indices_shards_primaries
+                name: primaries
+              - selector: cluster_stats_indices_shards_replication
+                name: replication
+          - context: cluster_indices_docs_count
+            title: Cluster Indices Docs Count
+            units: docs
+            priority: 70038
+            dimensions:
+              - selector: cluster_stats_indices_docs_count
+                name: docs
+          - context: cluster_indices_store_size
+            title: Cluster Indices Store Size
+            units: bytes
+            priority: 70039
+            dimensions:
+              - selector: cluster_stats_indices_store_size_in_bytes
+                name: size
+          - context: cluster_indices_query_cache
+            title: Cluster Indices Query Cache
+            units: events/s
+            type: stacked
+            priority: 70040
+            algorithm: incremental
+            dimensions:
+              - selector: cluster_stats_indices_query_cache_hit_count
+                name: hit
+              - selector: cluster_stats_indices_query_cache_miss_count
+                name: miss
+          - context: cluster_nodes_by_role_count
+            title: Cluster Nodes By Role Count
+            units: nodes
+            priority: 70041
+            dimensions:
+              - selector: cluster_stats_nodes_count_coordinating_only
+                name: coordinating_only
+              - selector: cluster_stats_nodes_count_data
+                name: data
+              - selector: cluster_stats_nodes_count_data_cold
+                name: data_cold
+              - selector: cluster_stats_nodes_count_data_content
+                name: data_content
+              - selector: cluster_stats_nodes_count_data_frozen
+                name: data_frozen
+              - selector: cluster_stats_nodes_count_data_hot
+                name: data_hot
+              - selector: cluster_stats_nodes_count_data_warm
+                name: data_warm
+              - selector: cluster_stats_nodes_count_ingest
+                name: ingest
+              - selector: cluster_stats_nodes_count_master
+                name: master
+              - selector: cluster_stats_nodes_count_ml
+                name: ml
+              - selector: cluster_stats_nodes_count_remote_cluster_client
+                name: remote_cluster_client
+              - selector: cluster_stats_nodes_count_voting_only
+                name: voting_only
+
+  - chart_defaults:
+      instances:
+        by_labels: [index, cluster_name]
+      label_promotion: []
+    groups:
+      - family: index stats
+        metrics:
+          - index_health_green
+          - index_health_red
+          - index_health_yellow
+          - index_shards_count
+          - index_docs_count
+          - index_store_size_in_bytes
+        charts:
+          - context: node_index_health
+            title: Index Health
+            units: status
+            priority: 70042
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: index_health_green
+                name: green
+              - selector: index_health_red
+                name: red
+              - selector: index_health_yellow
+                name: yellow
+          - context: node_index_shards_count
+            title: Index Shards Count
+            units: shards
+            priority: 70043
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: index_shards_count
+                name: shards
+          - context: node_index_docs_count
+            title: Index Docs Count
+            units: docs
+            priority: 70044
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: index_docs_count
+                name: docs
+          - context: node_index_store_size
+            title: Index Store Size
+            units: bytes
+            priority: 70045
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: index_store_size_in_bytes
+                name: store_size

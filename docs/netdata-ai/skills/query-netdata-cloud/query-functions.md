@@ -263,6 +263,18 @@ when active: `<collector>:top-queries`, `<collector>:running-queries`,
 `<collector>:deadlock-info`, `<collector>:error-info` -- e.g.
 `postgres:top-queries`, `mysql:top-queries`, `mssql:deadlock-info`.
 The listing endpoint reports them when the collector is enabled.
+`mssql:query-history` lists the queries that finished between `after`
+and `before`, the last hour when both are absent, from SQL Server Query
+Store. Its counts and times can be totals of whole Query Store intervals,
+1 hour by default, not only of the requested range.
+A query that finished both before and after the range in one interval is
+listed too, because Query Store does not tell whether it also did in between.
+`mssql:running-queries` lists the running requests, and the idle sessions
+that block others or hold an open transaction. `Blocked By` names every
+session a row waits for, `Parent` holds the `Row ID` of the first one, and
+`Blocked Sessions` counts the sessions nested below the row. A session that
+waits for several others counts only below the first, so use `Blocked By`
+to find every blocker.
 `postgres:query-plan` returns a plan of one statement: one the server
 recorded, or the estimated generic plan. Its `info` response lists
 candidates for the `statement` parameter, leaves out statements that can
@@ -273,6 +285,14 @@ statement returns HTTP 400, read the response message for the reason.
 Each data row is one plan node, in plan order: `Node` holds its label
 without indentation, `Parent` the `Order` of the node it feeds, and
 `Depth` its level, so rebuild the plan tree from those columns.
+
+The four HA Functions appear while at least one group runs on the node.
+`ha-status` lists running groups in `view:members` (default) or `view:units`. `ha-takeover`,
+`ha-standby` and `ha-resume` change the node's member of the group
+named by `group:<name>`. A call without it lists the running groups
+and changes nothing. They need admin access (permission to edit the
+node's configuration) and answer 403 to other callers
+(`src/go/plugin/ha/ARCHITECTURE.md`, "An operator intervenes").
 
 ---
 

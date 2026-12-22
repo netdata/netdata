@@ -268,6 +268,44 @@ bool web_client_interrupt_callback(void *data) {
     return ret;
 }
 
+bool web_api_query_next_param(char **query, char **name, char **value) {
+    while(*query) {
+        char *v = strsep_skip_consecutive_separators(query, "&");
+        if(!v || !*v) continue;
+
+        char *n = strsep_skip_consecutive_separators(&v, "=");
+        if(!n || !*n || !v || !*v) continue;
+
+        *name = n;
+        *value = v;
+        return true;
+    }
+
+    return false;
+}
+
+size_t web_api_query_tier(size_t tier, RRDR_OPTIONS *options) {
+    if(tier < nd_profile.storage_tiers) {
+        *options |= RRDR_OPTION_SELECTED_TIER;
+        return tier;
+    }
+
+    return 0;
+}
+
+size_t web_api_query_cardinality_limit(const char *cardinality_limit_str, const char *limit_str) {
+    if(cardinality_limit_str && *cardinality_limit_str)
+        return str2ul(cardinality_limit_str);
+
+    if(limit_str && *limit_str) {
+        size_t limit = str2ul(limit_str);
+        if(limit)
+            return (limit < SIZE_MAX) ? limit + 1 : limit;
+    }
+
+    return 0;
+}
+
 void nd_web_api_init(void) {
     contexts_alert_statuses_init();
     rrdr_options_init();

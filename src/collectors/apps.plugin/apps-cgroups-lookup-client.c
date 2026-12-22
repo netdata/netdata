@@ -5,6 +5,7 @@
 #ifdef OS_LINUX
 
 #include "libnetdata/netipc/netipc_netdata.h"
+#include "collectors/collectors-ipc/ipc-latency-histogram.h"
 
 #define APPS_CGROUPS_LOOKUP_SERVICE_NAME "cgroups-lookup"
 #define APPS_CGROUPS_LOOKUP_BATCH_MAX 256U
@@ -48,14 +49,7 @@ static uint64_t cgroups_lookup_cache_evictions = 0;
 static uint64_t cgroups_lookup_peer_connect_attempts = 0;
 static uint64_t cgroups_lookup_peer_disconnects = 0;
 static uint64_t cgroups_lookup_queue_depth = 0;
-static uint64_t cgroups_lookup_duration_le_1ms = 0;
-static uint64_t cgroups_lookup_duration_le_5ms = 0;
-static uint64_t cgroups_lookup_duration_le_10ms = 0;
-static uint64_t cgroups_lookup_duration_le_50ms = 0;
-static uint64_t cgroups_lookup_duration_le_100ms = 0;
-static uint64_t cgroups_lookup_duration_le_500ms = 0;
-static uint64_t cgroups_lookup_duration_le_1000ms = 0;
-static uint64_t cgroups_lookup_duration_gt_1000ms = 0;
+static IPC_LATENCY_HISTOGRAM cgroups_lookup_duration = { 0 };
 
 static void cgroups_lookup_counter_inc(uint64_t *counter)
 {
@@ -65,28 +59,6 @@ static void cgroups_lookup_counter_inc(uint64_t *counter)
 static uint64_t cgroups_lookup_counter_get(uint64_t *counter)
 {
     return __atomic_load_n(counter, __ATOMIC_RELAXED);
-}
-
-static void cgroups_lookup_duration_observe(usec_t duration_ut)
-{
-    uint64_t duration_ms = duration_ut / USEC_PER_MS;
-
-    if (duration_ms <= 1)
-        cgroups_lookup_counter_inc(&cgroups_lookup_duration_le_1ms);
-    else if (duration_ms <= 5)
-        cgroups_lookup_counter_inc(&cgroups_lookup_duration_le_5ms);
-    else if (duration_ms <= 10)
-        cgroups_lookup_counter_inc(&cgroups_lookup_duration_le_10ms);
-    else if (duration_ms <= 50)
-        cgroups_lookup_counter_inc(&cgroups_lookup_duration_le_50ms);
-    else if (duration_ms <= 100)
-        cgroups_lookup_counter_inc(&cgroups_lookup_duration_le_100ms);
-    else if (duration_ms <= 500)
-        cgroups_lookup_counter_inc(&cgroups_lookup_duration_le_500ms);
-    else if (duration_ms <= 1000)
-        cgroups_lookup_counter_inc(&cgroups_lookup_duration_le_1000ms);
-    else
-        cgroups_lookup_counter_inc(&cgroups_lookup_duration_gt_1000ms);
 }
 
 bool apps_cgroups_lookup_is_host_root_path(const char *path)
@@ -519,7 +491,7 @@ static void cgroups_lookup_worker(void *arg __maybe_unused)
         cgroups_lookup_counter_inc(&cgroups_lookup_requests_sent);
         usec_t started_ut = now_monotonic_usec();
         nipc_error_t err = nipc_client_call_cgroups_lookup(&cgroups_lookup_client_ctx, views, count, &response);
-        cgroups_lookup_duration_observe(now_monotonic_usec() - started_ut);
+        ipc_latency_histogram_observe(&cgroups_lookup_duration, now_monotonic_usec() - started_ut);
 
         if (err == NIPC_ERR_ABORTED) {
             // shutdown aborted the in-flight call; exit quietly through the stop check
@@ -726,19 +698,20 @@ void apps_cgroups_lookup_send_charts_to_netdata(usec_t dt)
                 "DIMENSION cache_evictions '' incremental 1 1\n"
                 "CHART netdata.collector_ipc_cgroups_lookup_client_peer '' 'Apps Plugin CGROUPS_LOOKUP Client Peer' 'events/s' apps.plugin netdata.collector.ipc.cgroups_lookup.client.peer line 140022 %d\n"
                 "DIMENSION peer_connect_attempts '' incremental 1 1\n"
-                "DIMENSION peer_disconnects '' incremental 1 1\n"
-                "CHART netdata.collector_ipc_cgroups_lookup_client_duration '' 'Apps Plugin CGROUPS_LOOKUP Client Request Duration' 'requests/s' apps.plugin netdata.collector.ipc.cgroups_lookup.client.request_duration_ms stacked 140023 %d\n"
-                "DIMENSION le_1ms '' incremental 1 1\n"
-                "DIMENSION le_5ms '' incremental 1 1\n"
-                "DIMENSION le_10ms '' incremental 1 1\n"
-                "DIMENSION le_50ms '' incremental 1 1\n"
-                "DIMENSION le_100ms '' incremental 1 1\n"
-                "DIMENSION le_500ms '' incremental 1 1\n"
-                "DIMENSION le_1000ms '' incremental 1 1\n"
-                "DIMENSION gt_1000ms '' incremental 1 1\n"
+                "DIMENSION peer_disconnects '' incremental 1 1\n",
+                update_every, update_every, update_every);
+        ipc_latency_histogram_chart_definition(
+            "netdata.collector_ipc_cgroups_lookup_client_duration",
+            "Apps Plugin CGROUPS_LOOKUP Client Request Duration",
+            "requests/s",
+            "apps.plugin",
+            "netdata.collector.ipc.cgroups_lookup.client.request_duration_ms",
+            140023,
+            update_every);
+        fprintf(stdout,
                 "CHART netdata.collector_ipc_cgroups_lookup_client_queue '' 'Apps Plugin CGROUPS_LOOKUP Client Queue Depth' 'paths' apps.plugin netdata.collector.ipc.cgroups_lookup.client.queue_depth line 140024 %d\n"
                 "DIMENSION queue_depth '' absolute 1 1\n",
-                update_every, update_every, update_every, update_every, update_every);
+                update_every);
     }
 
     fprintf(stdout,
@@ -757,19 +730,6 @@ void apps_cgroups_lookup_send_charts_to_netdata(usec_t dt)
             "BEGIN netdata.collector_ipc_cgroups_lookup_client_peer %" PRIu64 "\n"
             "SET peer_connect_attempts = %" PRIu64 "\n"
             "SET peer_disconnects = %" PRIu64 "\n"
-            "END\n"
-            "BEGIN netdata.collector_ipc_cgroups_lookup_client_duration %" PRIu64 "\n"
-            "SET le_1ms = %" PRIu64 "\n"
-            "SET le_5ms = %" PRIu64 "\n"
-            "SET le_10ms = %" PRIu64 "\n"
-            "SET le_50ms = %" PRIu64 "\n"
-            "SET le_100ms = %" PRIu64 "\n"
-            "SET le_500ms = %" PRIu64 "\n"
-            "SET le_1000ms = %" PRIu64 "\n"
-            "SET gt_1000ms = %" PRIu64 "\n"
-            "END\n"
-            "BEGIN netdata.collector_ipc_cgroups_lookup_client_queue %" PRIu64 "\n"
-            "SET queue_depth = %" PRIu64 "\n"
             "END\n",
             dt,
             cgroups_lookup_counter_get(&cgroups_lookup_requests_sent),
@@ -783,16 +743,12 @@ void apps_cgroups_lookup_send_charts_to_netdata(usec_t dt)
             cgroups_lookup_counter_get(&cgroups_lookup_cache_evictions),
             dt,
             cgroups_lookup_counter_get(&cgroups_lookup_peer_connect_attempts),
-            cgroups_lookup_counter_get(&cgroups_lookup_peer_disconnects),
-            dt,
-            cgroups_lookup_counter_get(&cgroups_lookup_duration_le_1ms),
-            cgroups_lookup_counter_get(&cgroups_lookup_duration_le_5ms),
-            cgroups_lookup_counter_get(&cgroups_lookup_duration_le_10ms),
-            cgroups_lookup_counter_get(&cgroups_lookup_duration_le_50ms),
-            cgroups_lookup_counter_get(&cgroups_lookup_duration_le_100ms),
-            cgroups_lookup_counter_get(&cgroups_lookup_duration_le_500ms),
-            cgroups_lookup_counter_get(&cgroups_lookup_duration_le_1000ms),
-            cgroups_lookup_counter_get(&cgroups_lookup_duration_gt_1000ms),
+            cgroups_lookup_counter_get(&cgroups_lookup_peer_disconnects));
+    ipc_latency_histogram_chart_values("netdata.collector_ipc_cgroups_lookup_client_duration", dt, &cgroups_lookup_duration);
+    fprintf(stdout,
+            "BEGIN netdata.collector_ipc_cgroups_lookup_client_queue %" PRIu64 "\n"
+            "SET queue_depth = %" PRIu64 "\n"
+            "END\n",
             dt,
             cgroups_lookup_counter_get(&cgroups_lookup_queue_depth));
 }

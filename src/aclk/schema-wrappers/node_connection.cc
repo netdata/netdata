@@ -24,25 +24,9 @@ char *generate_node_instance_connection(size_t *len, const node_instance_connect
     struct timeval tv;
     gettimeofday(&tv, NULL);
 
-    google::protobuf::Timestamp *timestamp = msg.mutable_updated_at();
-    timestamp->set_seconds(tv.tv_sec);
-    timestamp->set_nanos(tv.tv_usec * 1000);
+    set_google_timestamp_from_timeval(tv, msg.mutable_updated_at());
 
-    if (data->capabilities) {
-        const struct capability *capa = data->capabilities;
-        while (capa->name) {
-            aclk_lib::v1::Capability *proto_capa = msg.add_capabilities();
-            capability_set(proto_capa, capa);
-            capa++;
-        }
-    }
+    capabilities_set(msg.mutable_capabilities(), data->capabilities);
 
-    *len = PROTO_COMPAT_MSG_SIZE(msg);
-    char *bin = (char*)mallocz(*len);
-    if (!msg.SerializeToArray(bin, *len)) {
-        freez(bin);
-        return NULL;
-    }
-
-    return bin;
+    return proto_message_to_bin(msg, len);
 }

@@ -3,58 +3,31 @@
 package oracledb
 
 import (
+	"context"
 	"fmt"
-	"strconv"
 )
 
+// queryWaitClass reads the cumulative time waited per wait class, in centiseconds. It covers the job's container: the
+// whole instance in the CDB root or a non-CDB database, the PDB itself in a PDB. charts.yaml turns it into the average
+// number of sessions waiting.
 const queryWaitClass = `
 SELECT
-    n.wait_class AS wait_class,
-    round(m.time_waited / m.intsize_csec, 3) AS wait_time
+    wait_class,
+    time_waited
 FROM
-    v$waitclassmetric m,
-    v$system_wait_class n
+    v$system_wait_class
 WHERE
-    m.wait_class_id = n.wait_class_id
-    AND n.wait_class != 'Idle'
+    wait_class != 'Idle'
 `
 
-func (c *Collector) collectWaitClass(mx map[string]int64) error {
-	q := queryWaitClass
-	c.Debugf("executing query: %s", q)
-
-	seen := make(map[string]bool)
-	var wclass, wtime string
-
-	err := c.doQuery(q, func(column, value string, lineEnd bool) error {
-		switch column {
-		case "WAIT_CLASS":
-			wclass = value
-		case "WAIT_TIME":
-			wtime = value
+func (c *Collector) collectWaitClass(ctx context.Context, s *snapshot) error {
+	return c.forEachRow(ctx, queryWaitClass, func(r row) error {
+		class := r["WAIT_CLASS"]
+		value, err := r.number("TIME_WAITED")
+		if err != nil {
+			return fmt.Errorf("wait class %q: %w", class, err)
 		}
-		if lineEnd {
-			seen[wclass] = true
-
-			v, err := strconv.ParseFloat(wtime, 64)
-			if err != nil {
-				return fmt.Errorf("could not parse class '%s' value '%s': %w", wclass, wtime, err)
-			}
-			mx["wait_class_"+wclass+"_wait_time"] = int64(v * precision)
-		}
-
+		s.waitClasses[class] = value
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-
-	for name := range seen {
-		if !c.seenWaitClasses[name] {
-			c.seenWaitClasses[name] = true
-			c.addWaitClassCharts(name)
-		}
-	}
-
-	return nil
 }

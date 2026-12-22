@@ -56,6 +56,7 @@ var errorInfoColumns = []errorInfoColumn{
 			Visible:   true,
 			Sticky:    true,
 			FullWidth: true,
+			Transform: funcapi.FieldTransformSQL,
 		},
 		Value: func(r *mysqlErrorRow) any { return r.Query },
 	},

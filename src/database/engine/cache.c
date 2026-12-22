@@ -2846,8 +2846,8 @@ void pgc_open_cache_to_journal_v2(
             pi->extent_index = ei->index;
             pi->custom_data = (cache->config.additional_bytes_per_page) ? page->custom_data : NULL;
 
-            // journal_extent_list.pages is read back as stats->extents_pages
-            // (rrdengineapi.c), so it must count only the pages we indexed.
+            // count only the pages we indexed: an extent left at 0 is dropped
+            // from the journal below, and the count is written to journal_extent_list.pages.
             ei->number_of_pages++;
 
             if(page->start_time_s < mi->first_time_s)

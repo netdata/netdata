@@ -5,6 +5,7 @@ package squid
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"strconv"
@@ -41,10 +42,21 @@ func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
 	return mx, nil
 }
 
+// authenticatesToSquid reports whether the proxy credentials are for the monitored Squid. Squid is a proxy itself, so an
+// access rule that requires proxy authentication covers its manager pages too. With a proxy URL, the credentials are for
+// the proxy in front of Squid.
+func (c *Collector) authenticatesToSquid() bool {
+	return c.ProxyURL == "" && c.ProxyUsername != "" && c.ProxyPassword != ""
+}
+
 func (c *Collector) collectCounters(ctx context.Context, mx map[string]int64) error {
 	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathServerStats)
 	if err != nil {
 		return fmt.Errorf("failed to create '%s' request: %w", urlPathServerStats, err)
+	}
+	if c.authenticatesToSquid() && req.Header.Get("Proxy-Authorization") == "" {
+		credentials := base64.StdEncoding.EncodeToString([]byte(c.ProxyUsername + ":" + c.ProxyPassword))
+		req.Header.Set("Proxy-Authorization", "Basic "+credentials)
 	}
 
 	return web.DoHTTP(c.httpClient).Request(req, func(body io.Reader) error {
@@ -72,7 +84,7 @@ func (c *Collector) collectCounters(ctx context.Context, mx map[string]int64) er
 		}
 
 		if len(mx) == 0 {
-			return fmt.Errorf("unexpected response from '%s': no metrics found", req.URL)
+			return fmt.Errorf("unexpected response from '%s': no metrics found", req.URL.Redacted())
 		}
 		return nil
 	})

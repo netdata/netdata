@@ -6,14 +6,17 @@ modules:
       module_name: phpfpm
       monitored_instance:
         name: PHP-FPM
-        description: "Monitor PHP-FPM connections, requests, process activity, request duration, CPU, and memory usage."
         link: https://php-fpm.org/
         icon_filename: php.svg
         categories:
           - data-collection.web-servers-and-proxies
       keywords:
+        - php-fpm
         - phpfpm
         - php
+        - fpm
+        - fastcgi
+        - fastcgi process manager
       related_resources:
         integrations:
           list: []
@@ -22,27 +25,148 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors PHP-FPM instances.
-        method_description: ""
+          Monitor the processes, requests, and resource use of PHP-FPM pools.
+
+          You see how many processes of a pool are busy or idle, how many requests it receives, and how long these requests take and how much CPU and memory they use. You also see when the pool runs out of processes, and when it has slow requests.
+        method_description: |
+          Every time Netdata collects data, it requests the [status page](https://www.php.net/manual/en/fpm.status.php) of a PHP-FPM pool once. It can reach the page in three ways:
+
+          | Option | How Netdata connects |
+          |---|---|
+          | `url` | Through the web server in front of PHP-FPM, such as NGINX or Apache, with HTTP or HTTPS. |
+          | `address` | Directly to the pool over TCP, with the FastCGI protocol. |
+          | `socket` | Directly to the pool over its Unix socket, with the FastCGI protocol. |
+
+          Netdata only reads the page and changes nothing in PHP-FPM.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | Write access of the `netdata` user to the Unix socket of the pool | You set `socket`. See Prerequisites. |
+          | Read access of the `netdata` user to the files in `bearer_token_file`, `tls_ca`, `tls_cert`, and `tls_key` | You set these options. |
       default_behavior:
         auto_detection:
           description: ""
         limits:
-          description: ""
+          description: |
+            - A job monitors one pool. If PHP-FPM has several pools, add a job for each one.
+            - While all processes of a pool are busy, the pool does not answer Netdata either, and the charts have gaps. To avoid this, set `pm.status_listen` in the pool configuration, see Prerequisites.
         performance_impact:
-          description: ""
+          description: |
+            Each collection is one small request to PHP-FPM. The pool counts it like any other request, so a pool without traffic still shows at least one active process and one request per collection. With `pm.status_listen`, the requests of Netdata do not appear in the charts.
     setup:
       prerequisites:
         list:
-          - title: Enable status page
+          - title: Enable the status page of the pool
             description: |
-              Uncomment the `pm.status_path = /status` variable in the `php-fpm` config file.
+              PHP-FPM has a status page for each pool, but it is off by default.
+
+              1. Open the configuration file of the pool:
+
+                 | Installation | Default pool |
+                 |---|---|
+                 | Debian and Ubuntu | `/etc/php/8.4/fpm/pool.d/www.conf`, with your PHP version |
+                 | Fedora and Red Hat Enterprise Linux | `/etc/php-fpm.d/www.conf` |
+                 | Official Docker image | `/usr/local/etc/php-fpm.d/www.conf` |
+
+              2. Set the path of the status page. With PHP 8.0 or later, also give the page its own address, so that PHP-FPM can answer Netdata while all processes of the pool are busy:
+
+                 ```ini
+                 pm.status_path = /status
+                 pm.status_listen = 127.0.0.1:9001
+                 ```
+
+                 - Each pool needs its own address in `pm.status_listen`.
+                 - If PHP-FPM runs in a container, set `pm.status_listen = 9001`, and publish the port only on the local address of the host, for example with `-p 127.0.0.1:9001:9001`.
+                 - Before PHP 8.0, leave out `pm.status_listen`. In the steps below and in the job, use the value of `listen` instead.
+
+              3. On Fedora and Red Hat Enterprise Linux, SELinux does not let PHP-FPM listen on port 9001, and PHP-FPM then does not start. Allow the port before you restart PHP-FPM. The command `semanage` is in the package `policycoreutils-python-utils`:
+
+                 ```bash
+                 sudo semanage port -m -t http_port_t -p tcp 9001
+                 ```
+
+              4. Restart PHP-FPM, for example on Debian:
+
+                 ```bash
+                 sudo systemctl restart php8.4-fpm
+                 ```
+
+              If Netdata runs on the same host, add a job with `address: 127.0.0.1:9001`. You can skip the other steps.
+
+              :::caution
+
+              FastCGI has no login: everyone who can connect to the port can run PHP scripts as the user of the pool, not only read the status page. Do not open the port to other hosts. If Netdata runs on another host, publish the status page through a web server. If untrusted users have accounts on the PHP-FPM host, set `pm.status_listen` to the path of a Unix socket, such as `/run/php/status.sock`.
+
+              :::
+          - title: Give Netdata access to the Unix socket
+            description: |
+              Do this step only if you use `socket`. PHP-FPM usually allows only the user of the web server to connect.
+
+              1. In the configuration file of the pool, allow both users. When `listen.acl_users` is set, PHP-FPM ignores `listen.owner` and `listen.group`, so the list must include the user of the web server, for example `www-data` on Debian:
+
+                 ```ini
+                 listen.acl_users = www-data,netdata
+                 ```
+
+              2. Restart PHP-FPM. A reload does not change the permissions of an existing socket.
+          - title: Publish the status page through a web server
+            description: |
+              Do this step only if you use `url`, for example because Netdata runs on another host. These examples add the page on its own port, 8008, so your sites are not affected.
+
+              1. Add the page to the web server. Replace `127.0.0.1:9001` if the pool uses another address.
+
+                 NGINX, in the file `/etc/nginx/conf.d/php_status.conf`:
+
+                 ```nginx
+                 server {
+                     listen 127.0.0.1:8008;
+
+                     location = /status {
+                         include fastcgi_params;
+                         fastcgi_param SCRIPT_FILENAME $fastcgi_script_name;
+                         fastcgi_pass 127.0.0.1:9001;
+                         access_log off;
+                         allow 127.0.0.1;
+                         deny all;
+                     }
+                 }
+                 ```
+
+                 Apache, with the module `proxy_fcgi`, in the file `/etc/httpd/conf.d/php_status.conf`, or `/etc/apache2/sites-enabled/php_status.conf` on Debian and Ubuntu:
+
+                 ```apacheconf
+                 Listen 127.0.0.1:8008
+
+                 <VirtualHost 127.0.0.1:8008>
+                     ProxyPass "/status" "fcgi://127.0.0.1:9001/status"
+                     <Location "/status">
+                         Require local
+                     </Location>
+                 </VirtualHost>
+                 ```
+
+                 The page accepts only requests from the same host, because it can show the URLs that your visitors request. If Netdata runs on another host, listen on an address that it can reach, and allow only the Netdata host: `allow 192.0.2.10;` in NGINX, `Require ip 192.0.2.10` in Apache.
+
+              2. On Fedora and Red Hat Enterprise Linux, SELinux does not let the web server connect to PHP-FPM over TCP. Allow it:
+
+                 ```bash
+                 sudo setsebool -P httpd_can_network_relay on
+                 ```
+
+              3. Reload the web server.
+
+              4. Request the page from the Netdata host. The answer must start with `{"pool":`.
+
+                 ```bash
+                 curl 'http://127.0.0.1:8008/status?json'
+                 ```
+
+              Then add a job with the address of the page in `url`, followed by `?full&json`.
       configuration:
         file:
           name: go.d/phpfpm.conf
@@ -53,174 +177,352 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: PHP-FPM URL.
-              default_value: http://127.0.0.1/server-status?auto
-              required: true
+              description: URL of the PHP-FPM status page on your web server. An address or a socket takes priority over it.
+              default_value: http://127.0.0.1/status?full&json
+              required: false
               group: Target
+              detailed_description: |
+                Keep `?full&json` at the end of the URL:
+
+                - `full` adds the processes of the pool. Without it, the request duration, CPU, and memory charts stay empty.
+                - `json` selects the JSON format. Without it, Netdata reads the text format, which has the same data.
             - name: address
-              description: PHP-FPM TCP listening address in IP:PORT format. Preferred over `url` if set.
+              description: TCP address of the PHP-FPM pool, as `host:port`. It takes priority over the URL.
               default_value: ""
               required: false
               group: Target
+              detailed_description: |
+                Set it to the value of `pm.status_listen` in the pool configuration, or to the value of `listen` if the pool has no `pm.status_listen`. If the value is only a port, such as `9000`, add the host: `127.0.0.1:9000`.
             - name: socket
-              description: PHP-FPM Unix socket. Preferred over both `url` and `address` if set.
+              description: Path to the Unix socket of the PHP-FPM pool. It takes priority over the URL and the address.
               default_value: ""
               required: false
               group: Target
+              detailed_description: |
+                Set it to the value of `pm.status_listen` in the pool configuration, or to the value of `listen` if the pool has no `pm.status_listen`. The `netdata` user needs write access to the socket, see Prerequisites.
             - name: fcgi_path
-              description: URI path to the [FPM status page](https://www.php.net/manual/en/fpm.status.php).
+              description: Path of the status page, as set in `pm.status_path`. Used only with an address or a socket.
               default_value: /status
               required: false
               group: Target
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: Connection and request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
+              detailed_description: |
+                Without `pm.status_listen`, a request waits while all processes of the pool are busy. A longer timeout then only delays the failure: set `pm.status_listen` instead, see Prerequisites.
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Set `username` and `password` when the web server asks for a login on the status page. They have no effect with `address` or `socket`, because PHP-FPM itself has no logins.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
+              description: Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example for a web server that picks the site by the `Host` header:
+
+                ```yaml
+                headers:
+                  Host: www.example.com
+                ```
+
+                See [secrets](/src/collectors/SECRETS.md) for the ways to refer to a secret.
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if Netdata can start before PHP-FPM or the web server. Without retries, a job that fails to start stays failed until you restart it.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
               group: Virtual Node
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                A job is identified by `address`, else by the host and port of `url`.
         examples:
           folding:
             title: Config
             enabled: true
           list:
-            - name: HTTP
-              description: Collecting data from a local instance over HTTP.
+            - name: Basic
+              description: PHP-FPM on the same host, with `pm.status_listen = 127.0.0.1:9001` in the pool configuration.
+              folding:
+                enabled: false
               config: |
                 jobs:
                   - name: local
-                    url: http://localhost/status?full&json
+                    address: 127.0.0.1:9001
             - name: Unix socket
-              description: Collecting data from a local instance over Unix socket.
+              description: A pool that listens on a Unix socket. The `netdata` user needs write access to it.
               config: |
                 jobs:
                   - name: local
-                    socket: '/tmp/php-fpm.sock'
-            - name: TCP socket
-              description: Collecting data from a local instance over TCP socket.
+                    socket: /run/php/php8.4-fpm.sock
+            - name: Web server
+              description: The status page through NGINX or Apache.
               config: |
                 jobs:
                   - name: local
-                    address: 127.0.0.1:9000
+                    url: http://127.0.0.1:8008/status?full&json
+            - name: Web server with a login
+              description: A web server that asks for a user name and password. The password comes from the environment of the Netdata service.
+              config: |
+                jobs:
+                  - name: local
+                    url: https://www.example.com/status?full&json
+                    username: netdata
+                    password: ${env:PHPFPM_STATUS_PASSWORD}
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
 
-                Collecting metrics from local and remote instances.
+                Two pools on the same host, and one on another host.
               config: |
                 jobs:
-                    - name: local
-                      url: http://localhost/status?full&json
+                  - name: www
+                    address: 127.0.0.1:9001
 
-                    - name: remote
-                      url: http://203.0.113.10/status?full&json
+                  - name: api
+                    address: 127.0.0.1:9002
+
+                  - name: remote
+                    url: http://192.0.2.1:8008/status?full&json
     troubleshooting:
+      errors:
+        list:
+          - error: "connect to PHP-FPM: dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at `address`: PHP-FPM is down, it listens on another address, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              List the TCP addresses of PHP-FPM on its host, and set the right one in `address`:
+
+              ```bash
+              sudo ss -ltnp | grep php-fpm
+              ```
+
+              If PHP-FPM does not start after you set `pm.status_listen`, and its log contains `Permission denied`, SELinux blocks the port, see Prerequisites. If PHP-FPM runs but the list is empty, it uses only Unix sockets. Set `pm.status_listen` in the pool configuration (see Prerequisites), or use `socket`.
+          - error: "connect to PHP-FPM: dial unix `socket`: connect: no such file or directory"
+            cause: |
+              No socket exists at the path in `socket`: PHP-FPM is down, or it creates the socket at another path. The path often contains the PHP version, so it can change with an upgrade. If Netdata runs in a container, it sees the socket only when you mount its directory.
+            fix: |
+              List the Unix sockets of PHP-FPM, and set the right one in `socket`:
+
+              ```bash
+              sudo ss -lxnp | grep php-fpm
+              ```
+          - error: "connect to PHP-FPM: dial unix `socket`: connect: permission denied"
+            cause: |
+              The `netdata` user has no write access to the socket.
+            fix: |
+              Follow "Give Netdata access to the Unix socket" in Prerequisites.
+          - error: "FastCGI request to '`address`': read tcp `local address`->`address`: i/o timeout"
+            cause: |
+              PHP-FPM did not answer within `timeout`. Usually all processes of the pool are busy, so the request waits. With `socket`, the message contains `read unix` instead of `read tcp`.
+            fix: |
+              Set `pm.status_listen` in the pool configuration, and use its value in the job, see Prerequisites. If the job already uses it, increase `timeout`.
+          - error: "FastCGI request to '`address`': unexpected EOF"
+            cause: |
+              PHP-FPM closed the connection, because the address of the Netdata host is not in `listen.allowed_clients`. The message can also end with `connection reset by peer`. The PHP-FPM log contains `Connection disallowed`.
+            fix: |
+              Add the address of the Netdata host to `listen.allowed_clients` in the pool configuration, and restart PHP-FPM.
+          - error: "PHP-FPM at '`address`' returned '404 Not Found' for '`fcgi_path`'"
+            cause: |
+              The pool has no status page at this path: `pm.status_path` is not set, or it differs from `fcgi_path`.
+            fix: |
+              Set `pm.status_path` in the pool configuration, restart PHP-FPM, and use the same value in `fcgi_path`.
+          - error: "FastCGI request to '`address`': fcgi: invalid header version"
+            cause: |
+              The server at `address` is not PHP-FPM, for example a web server.
+            fix: |
+              Set `address` to the value of `pm.status_listen` or `listen` in the pool configuration. For the address of a web server, use `url`.
+          - error: "connect to PHP-FPM: dial tcp: address `address`: missing port in address"
+            cause: |
+              The value of `address` has no port.
+            fix: |
+              Write `address` as the host and the port, for example `127.0.0.1:9001`.
+          - error: "GET '`url`' returned HTTP status code: 404"
+            cause: |
+              - The web server has no page at this address.
+              - `pm.status_path` is not set in the pool configuration, or it differs from the path in `url`.
+              - NGINX does not send `SCRIPT_FILENAME` to PHP-FPM. The file `fastcgi_params` does not contain it.
+            fix: |
+              Follow "Enable the status page of the pool" and "Publish the status page through a web server" in Prerequisites.
+          - error: "GET '`url`' returned HTTP status code: 403"
+            cause: |
+              The web server does not allow the Netdata host to read the page. With the code 401, it asks for a login instead.
+            fix: |
+              Add the address of the Netdata host to the access rule of the status page, for example `allow` in NGINX or `Require ip` in Apache. For the code 401, set `username` and `password`.
+          - error: "GET '`url`' returned HTTP status code: 502"
+            cause: |
+              The web server cannot connect to PHP-FPM. The code can also be 503 or 504.
+            fix: |
+              Check that PHP-FPM runs, and that the web server uses the value of `pm.status_listen` or `listen` of the pool. The error log of the web server contains the reason. With `Permission denied` on Fedora or Red Hat Enterprise Linux, SELinux blocks the connection, see Prerequisites.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              The page did not load within `timeout`. The message can also contain `net/http: request canceled`. If it appears from time to time, all processes of the pool were busy. If it always appears, the address is wrong, or a firewall drops the requests.
+            fix: |
+              For a busy pool, set `pm.status_listen` in the pool configuration, and let the web server use it for the status page, see Prerequisites. Otherwise check the address and the firewall.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp `address`: connect: connection refused"
+            cause: |
+              No web server listens at the address and port in `url`. If Netdata runs in a container with its own network, `127.0.0.1` is the container itself.
+            fix: |
+              Set `url` to the address of the web server. To connect to PHP-FPM without a web server, use `address` or `socket`.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": EOF"
+            cause: |
+              The port in `url` belongs to PHP-FPM, which does not speak HTTP.
+            fix: |
+              Remove `url`, and set `address` to the same host and port.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host. With `address`, the message starts with `connect to PHP-FPM`.
+            fix: |
+              Correct the host name, or use the IP address.
+          - error: "error on parsing response from '`url`': `invalid character '<' looking for beginning of value`"
+            cause: |
+              The web server answered with an HTML page, for example a page of your application or a login page, because it does not forward this path to the status page.
+            fix: |
+              Open the address with `curl` on the Netdata host to see the page. Then follow "Publish the status page through a web server" in Prerequisites.
+          - error: "error on parsing response from '`url`': not a PHP-FPM status page in text format"
+            cause: |
+              The answer is an HTML page, or the query of `url` selects a format that Netdata does not read, such as `html`, `xml`, or `openmetrics`.
+            fix: |
+              End `url` with `?full&json`.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              The web server uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the server certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of yours.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              The value of `url` starts with `https://`, but the web server uses plain HTTP on this port.
+            fix: |
+              Start `url` with `http://`, or use the HTTPS port of the web server.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost/status`.
+            fix: |
+              Start `url` with `http://`, for example `http://localhost/status?full&json`.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:80/status`, or its port is not a number. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Write `url` as `http://`, the host, the port, and the path, for example `http://127.0.0.1:80/status?full&json`.
+          - error: "config validation: no 'url', 'address' or 'socket' set"
+            cause: |
+              The job has an empty `url`, and no `address` or `socket`.
+            fix: |
+              Set one of the three options.
+          - error: "create status request: bearer token file: open \"`path`\": `reason`"
+            cause: |
+              The file in `bearer_token_file` does not exist on the Netdata host or in the Netdata container, or the `netdata` user cannot read it.
+            fix: |
+              Create the file, correct the path, or give the `netdata` user read access. Then restart Netdata. If the file appears only after Netdata starts, set `autodetection_retry`.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed, and it uses a secret reference such as `${env:PHPFPM_STATUS_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+          - error: "The request duration, CPU, and memory charts are empty"
+            cause: |
+              The page does not list the processes of the pool, because `url` has no `full` in its query.
+            fix: |
+              End `url` with `?full&json`.
       problems:
         list: []
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        - The `connections` chart counts processes. An `active` process handles a request, and an `idle` one waits for a request. `max active` is the highest number of active processes since PHP-FPM started.
+        - The `performance` chart shows totals since PHP-FPM started: how many times the pool reached the limit in `pm.max_children`, and how many requests took longer than `request_slowlog_timeout`. If this setting is off, the number of slow requests stays 0.
+        - The request duration, CPU, and memory charts summarize the last request of each idle process. A process that has not handled a request yet counts as 0. While no process is idle, these charts have gaps.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The PHP-FPM pool that the job monitors.
           labels: []
           metrics:
             - name: phpfpm.connections
@@ -229,7 +531,7 @@ modules:
               chart_type: line
               dimensions:
                 - name: active
-                - name: max_active
+                - name: max active
                 - name: idle
             - name: phpfpm.requests
               description: Requests
@@ -242,8 +544,8 @@ modules:
               unit: status
               chart_type: line
               dimensions:
-                - name: max_children_reached
-                - name: slow_requests
+                - name: max children reached
+                - name: slow requests
             - name: phpfpm.request_duration
               description: Requests Duration Among All Idle Processes
               unit: milliseconds

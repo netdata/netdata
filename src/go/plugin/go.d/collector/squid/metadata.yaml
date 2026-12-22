@@ -123,6 +123,8 @@ modules:
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                With `proxy_url`, Netdata sends the username and password to that proxy. Without it, Netdata sends them to Squid: set them when Squid requires proxy authentication for its manager pages.
             - name: proxy_password
               description: Password for proxy Basic HTTP authentication.
               default_value: ""
@@ -160,6 +162,13 @@ modules:
               default_value: ""
               required: false
               group: Virtual Node
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                A job is identified by the host and port of `url`.
         examples:
           folding:
             enabled: true

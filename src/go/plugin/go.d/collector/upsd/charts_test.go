@@ -3,12 +3,8 @@
 package upsd
 
 import (
-	"fmt"
-	"os"
-	"strings"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
@@ -16,55 +12,48 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The fixture was captured from the V1 collector's charts and values for parityUnit.
-func TestCollector_V1ChartParity(t *testing.T) {
+// Every chart of a UPS carries exactly the device labels the UPS reports, and a UPS that reports every reading has a
+// value in every dimension the template declares.
+func TestCollector_FullUnitCharts(t *testing.T) {
+	unit := fullUnit()
 	collr := newTestCollector(t, &mockUpsdConn{
-		units: []upsUnit{parityUnit()},
+		units: []upsUnit{unit},
 	})
 
-	plan := collectPlan(t, collr, newChartEngine(t, collr))
-	collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
+	plan := collecttest.CollectPlan(t, collr, collecttest.NewChartEngine(t, collr))
+	templates, err := collecttest.ChartTemplateCharts(collr.ChartTemplateYAML())
+	require.NoError(t, err)
 
 	wantLabels := map[string]string{
-		"ups_name":            "lab.ups",
-		"battery_type":        "PbAc",
-		"device_model":        "Model A",
-		"device_serial":       "unit-1",
-		"device_manufacturer": "Example",
-		"device_type":         "ups",
+		"ups_name":            unit.name,
+		"battery_type":        unit.vars[varBatteryType],
+		"device_model":        unit.vars[varDeviceModel],
+		"device_serial":       unit.vars[varDeviceSerial],
+		"device_manufacturer": unit.vars[varDeviceMfr],
+		"device_type":         unit.vars[varDeviceType],
 	}
-	charts := make(map[string]chartengine.CreateChartAction)
-	dims := make(map[[2]string]chartengine.CreateDimensionAction)
-	rows := make(map[string][]string)
+	contexts := make(map[string]string)   // by chart ID
+	measured := make(map[string][]string) // dimensions with a value, by context
 	for _, action := range plan.Actions {
 		switch a := action.(type) {
 		case chartengine.CreateChartAction:
-			assert.Equal(t, wantLabels, a.Labels)
-			charts[a.ChartID] = a
-		case chartengine.CreateDimensionAction:
-			dims[[2]string{a.ChartID, a.Name}] = a
+			contexts[a.ChartID] = a.Meta.Context
+			assert.Equal(t, wantLabels, a.Labels, a.ChartID)
 		case chartengine.UpdateChartAction:
-			chart := charts[a.ChartID].Meta
 			for _, v := range a.Values {
-				require.False(t, v.IsEmpty, "%s/%s", chart.Context, v.Name)
-				d := dims[[2]string{a.ChartID, v.Name}]
-				rows[chart.Context] = append(rows[chart.Context], fmt.Sprintf(
-					"%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%d\t%d\t%t\t%t\t%d",
-					chart.Context, chart.Family, chart.Title, chart.Type, chart.Units, chart.Priority, v.Name,
-					d.Algorithm, d.Multiplier, d.Divisor, d.Hidden, d.Float, v.Int64))
+				if !v.IsEmpty {
+					measured[contexts[a.ChartID]] = append(measured[contexts[a.ChartID]], v.Name)
+				}
 			}
 		}
 	}
-
-	golden, err := os.ReadFile("testdata/v1-charts.tsv")
-	require.NoError(t, err)
-	_, records, _ := strings.Cut(strings.TrimSpace(string(golden)), "\n") // drop the header
-	want := make(map[string][]string)
-	for line := range strings.SplitSeq(records, "\n") {
-		ctx, _, _ := strings.Cut(line, "\t")
-		want[ctx] = append(want[ctx], line)
+	require.NotEmpty(t, templates)
+	for context, chart := range templates {
+		want, static, err := collecttest.ChartDimensionNames(chart, nil)
+		require.NoError(t, err)
+		require.True(t, static, context)
+		assert.ElementsMatch(t, want, measured[context], context)
 	}
-	assert.Equal(t, want, rows)
 }
 
 // One planner across late readings, long gaps, failed polls and inventory changes, as the job runtime keeps it.
@@ -81,9 +70,9 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 		units: []upsUnit{unit, other},
 	}
 	collr := newTestCollector(t, conn)
-	engine := newChartEngine(t, collr)
+	engine := collecttest.NewChartEngine(t, collr)
 
-	first := collectPlan(t, collr, engine)
+	first := collecttest.CollectPlan(t, collr, engine)
 	require.Empty(t, createdChartID(first, "a", "upsd.ups_load"))
 	// Battery charge and runtime are charted for every UPS, as gaps until it reports them.
 	for context, dimension := range map[string]string{
@@ -103,7 +92,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	// A reading that appears later gets its chart then.
 	unit.vars[varUpsLoad] = "22.5"
 	unit.vars[varUpsRealPowerNominal] = "400"
-	late := collectPlan(t, collr, engine)
+	late := collecttest.CollectPlan(t, collr, engine)
 	load := createdChartID(late, "a", "upsd.ups_load")
 	power := createdChartID(late, "a", "upsd.ups_load_usage")
 	require.NotEmpty(t, load)
@@ -122,7 +111,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	// A reading that disappears leaves gaps for longer than the chart expiry.
 	delete(unit.vars, varUpsLoad)
 	for range 12 {
-		plan := collectPlan(t, collr, engine)
+		plan := collecttest.CollectPlan(t, collr, engine)
 		assertChartValue(t, plan, load, chartengine.UpdateDimensionValue{
 			Name:    "load",
 			IsEmpty: true,
@@ -143,7 +132,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 
 	// The next usable poll retires the UPS that left the list.
 	unit.vars[varUpsLoad] = "0"
-	recovery := collectPlan(t, collr, engine)
+	recovery := collecttest.CollectPlan(t, collr, engine)
 	assertChartValue(t, recovery, load, chartengine.UpdateDimensionValue{
 		Name: "load",
 	})
@@ -152,13 +141,13 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 
 	// An empty list retires every UPS.
 	conn.units = []upsUnit{}
-	empty := collectPlan(t, collr, engine)
+	empty := collecttest.CollectPlan(t, collr, engine)
 	assert.Contains(t, removedChartIDs(empty), load)
 	assert.Contains(t, removedChartIDs(empty), power)
 
 	// A UPS that comes back starts from what it reports now.
 	conn.units = []upsUnit{{name: "a", vars: map[string]string{varUpsStatus: "OB"}}}
-	reappeared := collectPlan(t, collr, engine)
+	reappeared := collecttest.CollectPlan(t, collr, engine)
 	assert.NotEmpty(t, createdChartID(reappeared, "a", "upsd.ups_status"))
 	assert.Empty(t, createdChartID(reappeared, "a", "upsd.ups_load"))
 }
@@ -168,7 +157,7 @@ func TestCollector_ChartIDsDoNotCollideAcrossUPSNames(t *testing.T) {
 	names := []string{"x", "usage_x", "nominal_x"}
 	var units []upsUnit
 	for _, name := range names {
-		unit := parityUnit()
+		unit := fullUnit()
 		unit.name = name
 		units = append(units, unit)
 	}
@@ -176,7 +165,7 @@ func TestCollector_ChartIDsDoNotCollideAcrossUPSNames(t *testing.T) {
 		units: units,
 	})
 
-	plan := collectPlan(t, collr, newChartEngine(t, collr))
+	plan := collecttest.CollectPlan(t, collr, collecttest.NewChartEngine(t, collr))
 
 	got := make(map[string][]string)
 	for _, action := range plan.Actions {
@@ -206,7 +195,7 @@ func TestCollector_CheckKeepsChartsForFirstCollection(t *testing.T) {
 	delete(unit.vars, varUpsLoad)
 	delete(unit.vars, varDeviceModel)
 	unit.vars[varUpsStatus] = "OL"
-	plan := collectPlan(t, collr, newChartEngine(t, collr))
+	plan := collecttest.CollectPlan(t, collr, collecttest.NewChartEngine(t, collr))
 
 	load := createdChartID(plan, "lab", "upsd.ups_load")
 	require.NotEmpty(t, load, "the load seen during Check has a chart")
@@ -219,25 +208,6 @@ func TestCollector_CheckKeepsChartsForFirstCollection(t *testing.T) {
 		Name:    "load",
 		IsEmpty: true,
 	})
-}
-
-func newChartEngine(t *testing.T, collr *Collector) *chartengine.Engine {
-	t.Helper()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(collr.ChartTemplateYAML()), 1))
-	return engine
-}
-
-// collectPlan runs one successful cycle and commits the engine's plan for it.
-func collectPlan(t *testing.T, collr *Collector, engine *chartengine.Engine) chartengine.Plan {
-	t.Helper()
-	require.NoError(t, collectCycle(t, collr))
-	attempt, err := engine.PreparePlan(collr.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-	require.NoError(t, err)
-	plan := attempt.Plan()
-	require.NoError(t, attempt.Commit())
-	return plan
 }
 
 // createdChartID returns the ID of the chart the plan creates for the UPS and context, or "".
@@ -272,8 +242,8 @@ func assertChartValue(t *testing.T, plan chartengine.Plan, chartID string, want 
 	t.Errorf("no update for chart %s", chartID)
 }
 
-// parityUnit reports every reading the charts show, with values that exercise truncation to hundredths.
-func parityUnit() upsUnit {
+// fullUnit reports every reading the charts show and every device label, with readings that need exact hundredths.
+func fullUnit() upsUnit {
 	return upsUnit{
 		name: "lab.ups",
 		vars: map[string]string{

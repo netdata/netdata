@@ -984,7 +984,25 @@ modules:
       <<: *overview
       data_collection:
         <<: *data_collection
-        metrics_description: "Monitor systemd service resource utilization — CPU, memory, and disk I/O — via Linux cgroups."
+        metrics_description: |
+          Monitor systemd service resource utilization — CPU, memory, and disk I/O — via Linux cgroups.
+
+          On cgroup v2, each monitored service with a readable `some` total in `io.pressure` also gets one I/O stall
+          time chart. Compare services by `service_name` to see how long at least one task in each service waited
+          for I/O, in milliseconds per second.
+      default_behavior:
+        auto_detection:
+          description: |
+            Netdata discovers service cgroups under `/system.slice` by default. I/O stall time follows the same
+            service filters and collection interval as disk I/O.
+        limits:
+          description: |
+            I/O stall time starts with the first two valid readings. A service that starts and stops between
+            discovery scans can be missed. The chart cannot identify the stalled task or device.
+        performance_impact:
+          description: |
+            I/O pressure adds one time series per eligible service, including idle services. The Agent checks
+            the identity of the open pressure file once per valid sample without reading it again.
     metrics:
       folding:
         title: Metrics
@@ -1090,6 +1108,12 @@ modules:
               dimensions:
                 - name: read
                 - name: write
+            - name: systemd.service.io_some_pressure_stall_time
+              description: Systemd service I/O stall time
+              unit: milliseconds/s
+              chart_type: line
+              dimensions:
+                - name: time
             - name: systemd.service.pids.current
               description: Systemd Services Number of Processes
               unit: pids

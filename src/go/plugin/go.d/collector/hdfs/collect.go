@@ -7,203 +7,82 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
-
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"time"
 )
 
-const (
-	dataNodeType = "DataNode"
-	nameNodeType = "NameNode"
-)
-
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
+// detectRole reads the node role from one JMX response and requires at least one usable bean group in it.
+func (c *Collector) detectRole(ctx context.Context) (nodeRole, error) {
+	beans, err := c.fetchJMX(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP request: %v", err)
-	}
-
-	var raw rawJMX
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &raw); err != nil {
-		return nil, err
-	}
-
-	if raw.isEmpty() {
-		return nil, errors.New("empty response")
-	}
-
-	mx := c.collectRawJMX(raw)
-
-	return stm.ToMap(mx), nil
-}
-
-func (c *Collector) determineNodeType(ctx context.Context) (string, error) {
-	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
-	if err != nil {
-		return "", fmt.Errorf("failed to create HTTP request: %v", err)
-	}
-
-	var raw rawJMX
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &raw); err != nil {
 		return "", err
 	}
-
-	if raw.isEmpty() {
-		return "", errors.New("empty response")
+	role, err := beans.role()
+	if err != nil {
+		return "", err
 	}
-
-	jvm := raw.findJvm()
-	if jvm == nil {
-		return "", errors.New("couldn't find jvm in response")
+	if _, err := c.decodeSample(beans, role); err != nil {
+		return "", err
 	}
-
-	v, ok := jvm["tag.ProcessName"]
-	if !ok {
-		return "", errors.New("couldn't find process name in JvmMetrics")
-	}
-
-	t := strings.Trim(string(v), "\"")
-	if t == nameNodeType || t == dataNodeType {
-		return t, nil
-	}
-	return "", errors.New("unknown node type")
+	return role, nil
 }
 
-func (c *Collector) collectRawJMX(raw rawJMX) *metrics {
-	var mx metrics
-	switch c.nodeType {
-	default:
-		panic(fmt.Sprintf("unsupported node type : '%s'", c.nodeType))
-	case nameNodeType:
-		c.collectNameNode(&mx, raw)
-	case dataNodeType:
-		c.collectDataNode(&mx, raw)
+func (c *Collector) collect(ctx context.Context) error {
+	beans, err := c.fetchJMX(ctx)
+	if err != nil {
+		return err
 	}
-	return &mx
+	sample, err := c.decodeSample(beans, c.role)
+	if err != nil {
+		return err
+	}
+	return c.metrics.write(sample)
 }
 
-func (c *Collector) collectNameNode(mx *metrics, raw rawJMX) {
-	if err := c.collectJVM(mx, raw); err != nil {
-		c.Debugf("error on collecting jvm : %v", err)
+// role reads the node role from the JvmMetrics bean. Only that bean carries a meaningful tag.ProcessName.
+func (b jmxBeans) role() (nodeRole, error) {
+	if b.jvm == nil {
+		return "", errors.New("the JMX response has no JvmMetrics bean")
 	}
-
-	if err := c.collectRPCActivity(mx, raw); err != nil {
-		c.Debugf("error on collecting rpc activity : %v", err)
+	var jvm struct {
+		ProcessName string `json:"tag.ProcessName"`
 	}
-
-	if err := c.collectFSNameSystem(mx, raw); err != nil {
-		c.Debugf("error on collecting fs name system : %v", err)
+	if err := json.Unmarshal(b.jvm, &jvm); err != nil || jvm.ProcessName == "" {
+		return "", errors.New("the JvmMetrics bean has no process name (tag.ProcessName)")
 	}
+	role := nodeRole(jvm.ProcessName)
+	if role != roleNameNode && role != roleDataNode {
+		return "", fmt.Errorf("the JMX endpoint belongs to a '%s' process, not a NameNode or DataNode", role)
+	}
+	return role, nil
 }
 
-func (c *Collector) collectDataNode(mx *metrics, raw rawJMX) {
-	if err := c.collectJVM(mx, raw); err != nil {
-		c.Debugf("error on collecting jvm : %v", err)
+// decodeSample decodes the bean groups of the role. A malformed bean is skipped with a warning; the sample fails
+// only when no group is usable.
+func (c *Collector) decodeSample(beans jmxBeans, role nodeRole) (jmxSample, error) {
+	var s jmxSample
+	s.jvm = decodeBean[jvmBean](c, "JvmMetrics", beans.jvm)
+	s.rpcActivity = decodeBean[rpcActivityBean](c, "RpcActivity", beans.rpcActivity)
+	switch role {
+	case roleNameNode:
+		s.fsNamesystem = decodeBean[fsNamesystemBean](c, "FSNamesystem", beans.fsNamesystem)
+	case roleDataNode:
+		s.fsDatasetState = decodeBean[fsDatasetStateBean](c, "FSDatasetState", beans.fsDatasetState)
+		s.dataNodeActivity = decodeBean[dataNodeActivityBean](c, "DataNodeActivity", beans.dataNodeActivity)
 	}
-
-	if err := c.collectRPCActivity(mx, raw); err != nil {
-		c.Debugf("error on collecting rpc activity : %v", err)
+	if s == (jmxSample{}) {
+		return jmxSample{}, fmt.Errorf("the JMX response has no usable %s metrics", role)
 	}
-
-	if err := c.collectFSDatasetState(mx, raw); err != nil {
-		c.Debugf("error on collecting fs dataset state : %v", err)
-	}
-
-	if err := c.collectDataNodeActivity(mx, raw); err != nil {
-		c.Debugf("error on collecting datanode activity state : %v", err)
-	}
+	return s, nil
 }
 
-func (c *Collector) collectJVM(mx *metrics, raw rawJMX) error {
-	v := raw.findJvm()
-	if v == nil {
+func decodeBean[T any](c *Collector, name string, data json.RawMessage) *T {
+	if data == nil {
 		return nil
 	}
-
-	var jvm jvmMetrics
-	err := writeJSONTo(&jvm, v)
-	if err != nil {
-		return err
-	}
-
-	mx.Jvm = &jvm
-	return nil
-}
-
-func (c *Collector) collectRPCActivity(mx *metrics, raw rawJMX) error {
-	v := raw.findRPCActivity()
-	if v == nil {
+	var bean T
+	if err := json.Unmarshal(data, &bean); err != nil {
+		c.Limit("hdfs:decode:"+name, 1, time.Hour).Warningf("skipping malformed %s bean: %v", name, err)
 		return nil
 	}
-
-	var rpc rpcActivityMetrics
-	err := writeJSONTo(&rpc, v)
-	if err != nil {
-		return err
-	}
-
-	mx.Rpc = &rpc
-	return nil
-}
-
-func (c *Collector) collectFSNameSystem(mx *metrics, raw rawJMX) error {
-	v := raw.findFSNameSystem()
-	if v == nil {
-		return nil
-	}
-
-	var fs fsNameSystemMetrics
-	err := writeJSONTo(&fs, v)
-	if err != nil {
-		return err
-	}
-
-	fs.CapacityUsed = fs.CapacityDfsUsed + fs.CapacityUsedNonDFS
-
-	mx.FSNameSystem = &fs
-	return nil
-}
-
-func (c *Collector) collectFSDatasetState(mx *metrics, raw rawJMX) error {
-	v := raw.findFSDatasetState()
-	if v == nil {
-		return nil
-	}
-
-	var fs fsDatasetStateMetrics
-	err := writeJSONTo(&fs, v)
-	if err != nil {
-		return err
-	}
-
-	fs.CapacityUsed = fs.Capacity - fs.Remaining
-	fs.CapacityUsedNonDFS = fs.CapacityUsed - fs.DfsUsed
-
-	mx.FSDatasetState = &fs
-	return nil
-}
-
-func (c *Collector) collectDataNodeActivity(mx *metrics, raw rawJMX) error {
-	v := raw.findDataNodeActivity()
-	if v == nil {
-		return nil
-	}
-
-	var dna dataNodeActivityMetrics
-	err := writeJSONTo(&dna, v)
-	if err != nil {
-		return err
-	}
-
-	mx.DataNodeActivity = &dna
-	return nil
-}
-
-func writeJSONTo(dst, src any) error {
-	b, err := json.Marshal(src)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(b, dst)
+	return &bean
 }

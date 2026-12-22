@@ -4,102 +4,95 @@
     "title": "PHP-FPM collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 1
+      "url": {
+        "title": "URL",
+        "description": "URL of the PHP-FPM status page on your web server. An address or a socket takes priority over it.",
+        "type": "string",
+        "format": "uri",
+        "default": "http://127.0.0.1/status?full&json"
       },
-      "autodetection_retry": {
-        "title": "Detection retry",
-        "description": "Recheck interval in seconds. Zero means no recheck will be scheduled.",
-        "type": "integer",
-        "minimum": 0,
-        "default": 60
+      "address": {
+        "title": "Address",
+        "description": "TCP address of the PHP-FPM pool, as `host:port`. It takes priority over the URL.",
+        "type": "string"
+      },
+      "socket": {
+        "title": "Socket",
+        "description": "Path to the Unix socket of the PHP-FPM pool. It takes priority over the URL and the address.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "fcgi_path": {
+        "title": "Status path",
+        "description": "Path of the status page, as set in `pm.status_path`. Used only with an address or a socket.",
+        "type": "string",
+        "pattern": "^/",
+        "default": "/status"
       },
       "timeout": {
         "title": "Timeout",
-        "description": "The timeout in seconds for requests.",
+        "description": "Connection and request timeout, in seconds.",
         "type": "number",
         "minimum": 0.5,
         "default": 1
       },
-      "url": {
-        "title": "URL",
-        "description": "The URL of the PHP-FPM [status page](https://www.php.net/manual/en/fpm.status.php).",
-        "type": "string",
-        "default": "http://127.0.0.1/status?full&json",
-        "format": "uri"
-      },
-      "address": {
-        "title": "Address",
-        "description": "The PHP-FPM daemon's TCP listening address. This will be preferred over the **URL** if set.",
-        "type": "string",
-        "default": ""
-      },
-      "socket": {
-        "title": "Socket",
-        "description": "The PHP-FPM daemon's Unix socket. This will be preferred over both the **URL** and **Address** if set.",
-        "type": "string",
-        "default": "",
-        "pattern": "^$|^/"
-      },
-      "fcgi_path": {
-        "title": "FCGI status path",
-        "description": "The URI to view the [FPM status page](https://www.php.net/manual/en/fpm.status.php).",
-        "type": "string",
-        "default": "/status",
-        "pattern": "^$|^/"
-      },
-      "not_follow_redirects": {
-        "title": "Not follow redirects",
-        "description": "If set, the client will not follow HTTP redirects automatically.",
-        "type": "boolean"
-      },
-      "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
-        "type": "string"
-      },
       "username": {
         "title": "Username",
-        "description": "The username for basic authentication.",
+        "description": "Username for HTTP basic authentication.",
         "type": "string"
       },
       "password": {
         "title": "Password",
-        "description": "The password for basic authentication.",
+        "description": "Password for HTTP basic authentication.",
         "type": "string"
       },
       "bearer_token_file": {
-        "title": "Bearer Token File",
-        "description": "Path to a file containing a bearer token for HTTP authentication.",
+        "title": "Bearer token file",
+        "description": "Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.",
         "type": "string"
       },
-      "force_http2": {
-        "title": "Force HTTP2",
-        "description": "If set, forces the use of HTTP/2 protocol for all requests, even over plain TCP (h2c).",
-        "type": "boolean"
+      "tls_skip_verify": {
+        "title": "Skip TLS verification",
+        "description": "Skip verification of the server certificate chain and hostname.",
+        "type": "boolean",
+        "default": false
+      },
+      "tls_ca": {
+        "title": "TLS CA",
+        "description": "Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "tls_cert": {
+        "title": "TLS client certificate",
+        "description": "Path to a client certificate file for mutual TLS. Requires a client key.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "tls_key": {
+        "title": "TLS client key",
+        "description": "Path to the client key file for mutual TLS. Requires a client certificate.",
+        "type": "string",
+        "pattern": "^$|^/"
       },
       "proxy_url": {
         "title": "Proxy URL",
-        "description": "The URL of the proxy server.",
+        "description": "HTTP proxy URL. Leave empty to use the proxy environment variables.",
         "type": "string"
       },
       "proxy_username": {
         "title": "Proxy username",
-        "description": "The username for proxy authentication.",
+        "description": "Username for proxy authentication.",
         "type": "string"
       },
       "proxy_password": {
         "title": "Proxy password",
-        "description": "The password for proxy authentication.",
+        "description": "Password for proxy authentication.",
         "type": "string"
       },
       "headers": {
         "title": "Headers",
-        "description": "Additional HTTP headers to include in the request.",
+        "description": "HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.",
         "type": [
           "object",
           "null"
@@ -108,28 +101,11 @@
           "type": "string"
         }
       },
-      "tls_skip_verify": {
-        "title": "Skip TLS verification",
-        "description": "If set, TLS certificate verification will be skipped.",
-        "type": "boolean"
-      },
-      "tls_ca": {
-        "title": "TLS CA",
-        "description": "The path to the CA certificate file for TLS verification.",
-        "type": "string",
-        "pattern": "^$|^/"
-      },
-      "tls_cert": {
-        "title": "TLS certificate",
-        "description": "The path to the client certificate file for TLS authentication.",
-        "type": "string",
-        "pattern": "^$|^/"
-      },
-      "tls_key": {
-        "title": "TLS key",
-        "description": "The path to the client key file for TLS authentication.",
-        "type": "string",
-        "pattern": "^$|^/"
+      "not_follow_redirects": {
+        "title": "Reject redirects",
+        "description": "Treat a redirect as an error instead of following it.",
+        "type": "boolean",
+        "default": false
       },
       "body": {
         "title": "Body",
@@ -138,21 +114,128 @@
       "method": {
         "title": "Method",
         "type": "string"
+      },
+      "force_http2": {
+        "title": "Force HTTP2",
+        "description": "If set, forces the use of HTTP/2 protocol for all requests, even over plain TCP (h2c).",
+        "type": "boolean"
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 1
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
+      "vnode": {
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "type": "string"
+      },
+      "ha": {
+        "title": "High availability",
+        "description": "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "description": "Collect this job from one Agent of the group at a time. Every Agent of the group needs the same job.",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Unit name",
+            "description": "Optional. Jobs with the same unit name move between Agents together. Set the same name on every Agent. Leave empty to identify the job automatically.",
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9._-]+$"
+          },
+          "group": {
+            "title": "Group",
+            "description": "Optional. The high availability group to use when this Agent runs more than one.",
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "type": "object"
+            },
+            "then": {
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        ]
       }
-    }
+    },
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "vnode": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "vnode"
+          ]
+        },
+        "then": {
+          "properties": {
+            "ha": {
+              "type": "null"
+            }
+          }
+        }
+      }
+    ]
   },
   "uiSchema": {
-    "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+    "url": {
+      "ui:help": "Keep `?full&json` at the end: `full` adds the processes, which the request duration, CPU, and memory charts need, and `json` selects the JSON format. Without `json`, Netdata reads the text format."
     },
     "address": {
-      "ui:placeholder": "127.0.0.1:9000"
+      "ui:placeholder": "127.0.0.1:9000",
+      "ui:help": "Netdata connects to PHP-FPM directly, without a web server. Enter the value of `listen` in the pool configuration, or of `pm.status_listen` if the pool has one."
     },
     "socket": {
-      "ui:placeholder": "/tmp/php-fpm.sock"
+      "ui:placeholder": "/run/php/php-fpm.sock",
+      "ui:help": "Netdata connects to PHP-FPM directly, without a web server. Enter the value of `listen` in the pool configuration, or of `pm.status_listen` if the pool has one. The `netdata` user needs write access to the socket."
     },
-    "fcgi_path": {
-      "ui:widget": "hidden"
+    "timeout": {
+      "ui:help": "Accepts decimals, for example `1.5`."
+    },
+    "username": {
+      "ui:help": "Needed when the web server asks for a login on the status page. PHP-FPM itself has no logins."
+    },
+    "password": {
+      "ui:widget": "password"
+    },
+    "bearer_token_file": {
+      "ui:placeholder": "/run/secrets/php-fpm-token"
+    },
+    "proxy_url": {
+      "ui:placeholder": "http://proxy.example.com:3128"
+    },
+    "proxy_username": {
+      "ui:help": "The user name and password replace any credentials in the proxy URL and in the proxy environment variables."
+    },
+    "proxy_password": {
+      "ui:widget": "password"
     },
     "body": {
       "ui:widget": "hidden"
@@ -160,46 +243,43 @@
     "method": {
       "ui:widget": "hidden"
     },
-    "bearer_token_file": {
-      "ui:help": "The token is sent in the Authorization header as `Bearer <token>`. **Takes priority over basic authentication**.",
-      "ui:widget": "hidden"
-    },
     "force_http2": {
       "ui:widget": "hidden"
     },
-    "autodetection_retry": {
-      "ui:help": "This option determines how frequently (in seconds) Netdata will retry data collection jobs that failed initially, with the value of 60 meaning it retries to start data collection jobs every 60 seconds, while setting it to 0 disables this retry mechanism entirely."
+    "vnode": {
+      "ui:placeholder": "php-server",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
-    },
-    "password": {
-      "ui:widget": "password"
-    },
-    "proxy_password": {
-      "ui:widget": "password"
+    "ha": {
+      "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
+      "ui:order": [
+        "enabled",
+        "name",
+        "group"
+      ],
+      "group": {
+        "ui:placeholder": "dc1"
+      }
     },
     "ui:flavour": "tabs",
     "ui:options": {
       "tabs": [
         {
-          "title": "Base",
+          "title": "Target",
           "fields": [
-            "update_every",
-            "autodetection_retry",
-            "timeout",
             "url",
             "address",
             "socket",
-            "not_follow_redirects",
-            "vnode"
+            "fcgi_path",
+            "timeout"
           ]
         },
         {
           "title": "Auth",
           "fields": [
             "username",
-            "password"
+            "password",
+            "bearer_token_file"
           ]
         },
         {
@@ -220,9 +300,24 @@
           ]
         },
         {
-          "title": "Headers",
+          "title": "Request",
           "fields": [
-            "headers"
+            "headers",
+            "not_follow_redirects"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
           ]
         }
       ]

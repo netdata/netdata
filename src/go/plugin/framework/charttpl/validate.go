@@ -15,7 +15,9 @@ import (
 )
 
 var (
-	validAlgorithms   = []string{"absolute", "incremental"}
+	validAlgorithms = []string{
+		"absolute", "incremental", "percentage-of-absolute-row", "percentage-of-incremental-row",
+	}
 	validChartTypes   = []string{"line", "area", "stacked", "heatmap"}
 	validAggregations = []Aggregation{AggregationSum, AggregationMin, AggregationMax, AggregationAvg}
 )

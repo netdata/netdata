@@ -446,11 +446,12 @@ Tests SHOULD be table-driven with `map[string]struct{}` when cases share setup a
 Recommended test coverage:
 
 - config JSON/YAML serialization with `collecttest.TestConfigurationSerialize`;
+- `config_schema.json` defaults against the constructor with `collecttest.AssertConfigSchemaDefaults`;
 - config validation, including required credentials and unsafe URLs;
 - `Init`, cheap `Check`, `Collect`, `Cleanup`, `MetricStore`;
 - hard failure, partial failure, context cancellation, and recovery behavior;
 - chart-template schema validation with `collecttest.AssertChartTemplateSchema` and chart-template compile validation
-  through the chartengine path used by nearby V2 collectors;
+  with `collecttest.NewChartEngine`, or `chartengine.NewTemplateSet` for a native set;
 - post-collect chart coverage with `collecttest.AssertChartCoverage`;
 - artifact drift checks between `metadata.yaml`, `charts.yaml` and `health.d` with the `collecttest` checks named in
   `.agents/skills/collectors-go-framework-v2/chart-template.md#tests`; never restate template contexts or dimensions;
@@ -467,8 +468,8 @@ outside the default unit-test path.
 ### Benchmarking V2 publication
 
 Use `collecttest.BenchmarkPublication` with a repeatable fixture to measure the cost of publishing a collector's
-metrics. See [Prometheus](../collector/prometheus/publication_bench_test.go) for a generated workload and
-[Cato Networks](../collector/cato_networks/publication_bench_test.go) for multiple host scopes. Keep the number
+metrics. See [Prometheus](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/publication_bench_test.go) for a generated workload and
+[Cato Networks](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/cato_networks/publication_bench_test.go) for multiple host scopes. Keep the number
 of chart updates stable across warmup cycles.
 
 The helper excludes `Collect` and builds owned plans. For changes to metric writes or JobV2's synchronous emission,
@@ -495,6 +496,11 @@ installed Agent: run from a terminal, the plugin ignores `NETDATA_USER_CONFIG_DI
 falls back to the installed Agent's configuration directories, so without `-c` it loads that Agent's configuration and
 runs its jobs of the module. `-c` replaces only the user directory: a file it lacks (`go.d.conf`,
 `go.d/<name>.conf`) is still read from the installed Agent's stock directory.
+
+Keep at least one standard stream attached to a terminal so go.d automatically enables discovered jobs.
+With all three streams redirected, the plugin expects the Agent to enable jobs and can exit when stdin closes.
+If GNU `timeout` suspends the plugin while it reads the terminal, build the binary first and run
+`timeout --foreground 15s ./go.d.plugin -m <name> -d -c ./plugin/go.d/config` from `src/go`.
 
 When the collector uses concurrency or Functions, also run:
 

@@ -118,6 +118,31 @@ The following options can be defined globally: update_every, autodetection_retry
 |  | functions.running_queries.timeout | Query timeout (seconds). Uses collector timeout if not set. |  | no |
 |  | functions.running_queries.limit | Maximum number of queries to return. | 500 | no |
 | **Virtual Node** | vnode | Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes). |  | no |
+|  | [ha](#option-virtual-node-ha) | Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group. |  | no |
+
+<a id="option-virtual-node-ha"></a>
+##### ha
+
+`ha` shares this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and
+another takes over when that Agent stops. Configure the same job on every Agent of the group. See
+[High Availability Data Collection](https://github.com/netdata/netdata/blob/master/src/collectors/HIGH-AVAILABILITY.md#share-jobs).
+
+| Key | Meaning |
+|:----|:--------|
+| `enabled` | `yes` shares the job; `no` keeps it on this Agent. |
+| `name` | Optional. Jobs with the same `name` move between Agents together. Set it the same on every Agent. |
+| `group` | Optional. The group to use when this Agent runs more than one. |
+
+The Agents treat jobs as the same when they have the same identity. A job whose `vnode` option names a virtual node is
+shared with that node: set `ha` on the virtual node instead. A job that creates its own node sets `ha` itself.
+`name` sets the identity yourself. Otherwise:
+A job is identified by the host and port of `url`.
+
+
+A target on the Agent's own host (`localhost`, a loopback address or a Unix socket) is a different service on every
+Agent, so do not share such a job. A collector that recognizes such a target refuses to share the job unless `name` is
+set: set `name` only when that address reaches the same service on every Agent. For most collectors, a value that
+names no target, such as a secret reference, leaves the job identified by its name.
 
 
 </details>
@@ -559,7 +584,7 @@ Query text is truncated at 4096 characters for display purposes.
 |:-------|:------------|
 | Name | `Yugabytedb:top-queries` |
 | Require Cloud | yes |
-| Performance | Queries the `pg_stat_statements` view via YSQL connection:<br/>• Default limit of 500 rows balances completeness with performance<br/>• Use `sql_timeout` to prevent long-running queries |
+| Performance | Queries the `pg_stat_statements` view via YSQL connection:<br/>• Default limit of 500 rows balances completeness with performance<br/>• Use `functions.top_queries.timeout` to limit how long the query can run |
 | Security | Query text may contain unmasked literal values including potentially sensitive data:<br/>• Personal information in WHERE clauses or INSERT values<br/>• Business data embedded in queries<br/>• Access should be restricted to authorized personnel only |
 | Availability | Available when:<br/>• The collector has successfully connected to YSQL<br/>• The `pg_stat_statements` extension is installed<br/>• Returns HTTP 503 if the SQL connection cannot be established or extension is not installed<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out |
 
@@ -633,7 +658,7 @@ Query text is truncated at 4096 characters for display purposes.
 |:-------|:------------|
 | Name | `Yugabytedb:running-queries` |
 | Require Cloud | yes |
-| Performance | Queries the `pg_stat_activity` view via YSQL connection:<br/>• Returns only non-idle connections to reduce result size<br/>• Default limit of 500 rows balances completeness with performance<br/>• Use `sql_timeout` to prevent long-running queries |
+| Performance | Queries the `pg_stat_activity` view via YSQL connection:<br/>• Returns only non-idle connections to reduce result size<br/>• Default limit of 500 rows balances completeness with performance<br/>• Use `functions.running_queries.timeout` to limit how long the query can run |
 | Security | Query text may contain unmasked literal values including potentially sensitive data:<br/>• Personal information in WHERE clauses or INSERT values<br/>• Business data embedded in queries<br/>• Access should be restricted to authorized personnel only |
 | Availability | Available when:<br/>• The collector has successfully connected to YSQL<br/>• Returns HTTP 503 if the SQL connection cannot be established<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out |
 

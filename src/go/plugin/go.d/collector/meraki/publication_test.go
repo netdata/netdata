@@ -6,13 +6,17 @@ import (
 	"bytes"
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	metrixselector "github.com/netdata/netdata/go/plugins/pkg/metrix/selector"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/hostoutput"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -89,26 +93,32 @@ func TestManagedDevicePublicationAndRetirement(t *testing.T) {
 		}, 4*time.Second, 120*time.Millisecond)
 		return strings.TrimPrefix(out.String(), before)
 	}
+	assigned := contextOf(t, metricDeviceAssigned)
+	availability := contextOf(t, metricDeviceAvailabilityStatus)
+	begun := func(tick string) map[string]bool {
+		contexts, _ := wireCharts(out.String())
+		return begunContexts(tick, contexts)
+	}
 	wire := tick()
 	device := readDevices(c)["S1"]
 	guid := device.Scope.GUID
 	require.NotEmpty(t, guid)
 	assert.Contains(t, wire, "HOST_DEFINE '"+guid+"' 'Access Point'")
-	assert.Contains(t, wire, "BEGIN 'meraki_fixture.meraki_device_assigned'")
-	assert.NotContains(t, wire, "BEGIN 'meraki_fixture.meraki_device_availability'")
+	assert.True(t, begun(wire)[assigned])
+	assert.False(t, begun(wire)[availability])
 	require.Equal(t, 1, publisher.OwnerCount(guid))
 
 	f.set("/organizations/org/devices/availabilities", fixtureResponse{
 		body: `[{"serial":"S1","status":"online"}]`,
 	})
 	wire = tick()
-	assert.Contains(t, wire, "BEGIN 'meraki_fixture.meraki_device_availability'")
+	assert.True(t, begun(wire)[availability])
 	assert.Equal(t, wantStatus("online"), readDevices(c)["S1"].Values)
 	f.set("/organizations/org/devices/availabilities", fixtureResponse{
 		body: `[]`,
 	})
 	wire = tick()
-	assert.NotContains(t, wire, "BEGIN 'meraki_fixture.meraki_device_availability'")
+	assert.False(t, begun(wire)[availability])
 	require.Equal(t, 1, publisher.OwnerCount(guid))
 
 	f.set("/organizations/org/devices", fixtureResponse{
@@ -124,7 +134,7 @@ func TestManagedDevicePublicationAndRetirement(t *testing.T) {
 	})
 	for range 3 {
 		wire = tick()
-		assert.NotContains(t, wire, "BEGIN 'meraki_fixture.meraki_device_assigned'")
+		assert.False(t, begun(wire)[assigned])
 		require.Equal(t, 1, publisher.OwnerCount(guid), "failures must not advance scope retirement")
 	}
 	f.set("/organizations/org/devices", fixtureResponse{
@@ -141,37 +151,107 @@ func TestManagedTrafficPlacementAndFloatValues(t *testing.T) {
 	_, c, _ := newTrafficFixture(t)
 	out := &lockedBuffer{}
 	job := startManagedJob(t, c, out, hostoutput.New())
+	uplinkTraffic := contextOf(t, metricApplianceUplinkTrafficSent)
 	require.Eventually(t, func() bool {
-		if strings.Contains(out.String(), "meraki.appliance_uplink_traffic") {
+		if _, hosts := wireCharts(out.String()); hosts[uplinkTraffic] != nil {
 			return true
 		}
 		job.Tick(0)
 		return false
 	}, 5*time.Second, 120*time.Millisecond)
 
-	// Map each traffic context to the HOST its chart was defined under.
+	// Switch port charts belong to the switch's node; uplink traffic to the job's node.
 	wire := out.String()
-	hostLine := regexp.MustCompile(`^HOST '([^']*)'`)
-	chartLine := regexp.MustCompile(`^CHART .* '(meraki\.(switch_port|appliance_uplink)[a-z_]*)' `)
-	host := ""
-	hosts := make(map[string]string)
-	for _, line := range strings.Split(wire, "\n") {
-		if m := hostLine.FindStringSubmatch(line); m != nil {
-			host = m[1]
-		}
-		if m := chartLine.FindStringSubmatch(line); m != nil {
-			hosts[m[1]] = host
-		}
-	}
 	guid := readDevices(c)["S1"].Scope.GUID
 	require.NotEmpty(t, guid)
-	assert.Equal(t, map[string]string{
-		"meraki.switch_port_traffic":              guid,
-		"meraki.switch_port_traffic_interval_age": guid,
-		"meraki.switch_port_packets":              guid,
-		"meraki.appliance_uplink_traffic":         "",
-	}, hosts)
+	assert.Equal(t, map[string]map[string]bool{
+		contextOf(t, metricSwitchPortTrafficSent):        {guid: true},
+		contextOf(t, metricSwitchPortTrafficIntervalAge): {guid: true},
+		contextOf(t, metricSwitchPortPacketsSent):        {guid: true},
+		uplinkTraffic: {"": true},
+	}, placementOf(t, wire,
+		metricSwitchPortTrafficSent,
+		metricSwitchPortTrafficIntervalAge,
+		metricSwitchPortPacketsSent,
+		metricApplianceUplinkTrafficSent,
+	))
 	for _, value := range []string{"10.5", "20.25", "2.5", "3.25"} {
 		assert.Regexp(t, regexp.MustCompile(`(?m)^SET '[^']+' = `+regexp.QuoteMeta(value)+`$`), wire)
 	}
+}
+
+var (
+	wireHostLine  = regexp.MustCompile(`^HOST '([^']*)'$`)
+	wireChartLine = regexp.MustCompile(`^CHART '([^']*)' '[^']*' '[^']*' '[^']*' '[^']*' '([^']*)' `)
+	wireBeginLine = regexp.MustCompile(`^BEGIN '([^']*)'`)
+)
+
+// wireCharts reads the chart definitions in wire: the context of each chart ID and, per context, the hosts its charts
+// are defined under.
+func wireCharts(wire string) (contexts map[string]string, hosts map[string]map[string]bool) {
+	contexts = make(map[string]string)
+	hosts = make(map[string]map[string]bool)
+	host := ""
+	for _, line := range strings.Split(wire, "\n") {
+		if m := wireHostLine.FindStringSubmatch(line); m != nil {
+			host = m[1]
+		}
+		if m := wireChartLine.FindStringSubmatch(line); m != nil {
+			contexts[m[1]] = m[2]
+			if hosts[m[2]] == nil {
+				hosts[m[2]] = make(map[string]bool)
+			}
+			hosts[m[2]][host] = true
+		}
+	}
+	return contexts, hosts
+}
+
+// begunContexts returns the contexts of the charts that tick sends values for.
+func begunContexts(tick string, contexts map[string]string) map[string]bool {
+	begun := make(map[string]bool)
+	for _, line := range strings.Split(tick, "\n") {
+		if m := wireBeginLine.FindStringSubmatch(line); m != nil {
+			begun[contexts[m[1]]] = true
+		}
+	}
+	return begun
+}
+
+// placementOf returns, for the chart of each metric that wire defines, the hosts it is defined under.
+func placementOf(t *testing.T, wire string, metrics ...string) map[string]map[string]bool {
+	t.Helper()
+	_, hosts := wireCharts(wire)
+	placement := make(map[string]map[string]bool)
+	for _, metric := range metrics {
+		chartContext := contextOf(t, metric)
+		if defined, ok := hosts[chartContext]; ok {
+			placement[chartContext] = defined
+		}
+	}
+	return placement
+}
+
+// contextOf returns the context of the chart whose dimension selects metric in the live template.
+func contextOf(t *testing.T, metric string) string {
+	t.Helper()
+	charts, err := collecttest.ChartTemplateCharts(chartTemplateYAML)
+	require.NoError(t, err)
+	var found []string
+	for chartContext, chart := range charts {
+		if slices.ContainsFunc(chart.Dimensions, func(dim charttpl.Dimension) bool {
+			return selectsMetric(t, dim.Selector, metric)
+		}) {
+			found = append(found, chartContext)
+		}
+	}
+	require.Len(t, found, 1, "charts selecting %s", metric)
+	return found[0]
+}
+
+func selectsMetric(t *testing.T, selector, metric string) bool {
+	t.Helper()
+	compiled, err := metrixselector.ParseCompiled(selector)
+	require.NoErrorf(t, err, "selector %q", selector)
+	return slices.Contains(compiled.Meta().MetricNames, metric)
 }

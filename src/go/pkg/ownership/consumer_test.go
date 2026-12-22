@@ -40,7 +40,12 @@ func newTestEndpoint(t *testing.T, provider *MemoryProvider) *testEndpoint {
 
 func (e *testEndpoint) start() {
 	e.t.Helper()
-	e.server = NewServer(e.runDir, testToken, e.provider, mutedLogger())
+	e.startWith(e.provider)
+}
+
+func (e *testEndpoint) startWith(provider Provider) {
+	e.t.Helper()
+	e.server = NewServer(e.runDir, testToken, provider, mutedLogger())
 	e.done = make(chan error, 1)
 	server := e.server
 	go func() { e.done <- server.Run() }()
@@ -283,6 +288,194 @@ func TestConsumerWithoutProvider(t *testing.T) {
 	assert.Equal(t, Decision{Collect: false, Answer: StatusStandby}, decision(t, c, "j1"))
 }
 
+func TestConsumerPendingThenSilence(t *testing.T) {
+	e := newTestEndpoint(t, NewMemoryProvider())
+	e.start()
+	clock := newFakeClock()
+	c, changes := newTestConsumer(t, e, clock)
+	ctx := context.Background()
+	for id, status := range map[string]Status{"new": StatusPending, "active": StatusOwned, "idle": StatusStandby} {
+		e.provider.SetVerdict("dc1", "manual:"+id, status)
+		c.Set(id, testUnit("manual:"+id))
+	}
+	c.cycle(ctx)
+	e.provider.SetPending(true)
+	// A live election can last much longer than the grace.
+	for range 3 {
+		clock.Advance(NoAnswerGrace)
+		c.cycle(ctx)
+		require.Equal(t, Decision{Answer: StatusPending}, decision(t, c, "new"))
+	}
+	changes.take()
+	e.stop()
+	clock.Advance(NoAnswerGrace - time.Second)
+	c.cycle(ctx)
+	assert.Equal(t, time.Second, c.nextWait(clock.Now()))
+	assert.Empty(t, changes.take())
+	clock.Advance(time.Second)
+	c.cycle(ctx)
+	assert.Equal(t, Decision{Collect: true, Answer: StatusPending}, decision(t, c, "new"))
+	assert.Equal(t, Decision{Collect: true, Answer: StatusPending}, decision(t, c, "active"))
+	assert.Equal(t, Decision{Answer: StatusPending}, decision(t, c, "idle"))
+	assert.Equal(t, []string{"new collect=true pending"}, changes.take())
+	clock.Advance(NoAnswerGrace)
+	c.cycle(ctx)
+	assert.Empty(t, changes.take())
+
+	e.provider.SetPending(false)
+	e.provider.SetVerdict("dc1", "manual:new", StatusStandby)
+	e.start()
+	c.cycle(ctx)
+	assert.Equal(t, Decision{Answer: StatusStandby}, decision(t, c, "new"))
+}
+
+func TestConsumerReplyAfterSilenceDeadline(t *testing.T) {
+	e := newTestEndpoint(t, NewMemoryProvider())
+	clock := newFakeClock()
+	e.provider.SetPending(true)
+	e.startWith(providerFunc(func(req *Request) (Reply, bool) {
+		if e.provider.Calls() == 1 {
+			// The retry starts before the deadline but returns after it.
+			clock.Advance(2 * time.Second)
+		}
+		return e.provider.HandleOwnership(req)
+	}))
+	c, changes := newTestConsumer(t, e, clock)
+	ctx := context.Background()
+	c.Set("job", testUnit("manual:a"))
+	c.cycle(ctx)
+	require.Equal(t, Decision{Answer: StatusPending}, decision(t, c, "job"))
+	changes.take()
+	clock.Advance(NoAnswerGrace - time.Second)
+	c.cycle(ctx)
+	require.Equal(t, Decision{Collect: true, Answer: StatusPending}, decision(t, c, "job"))
+	assert.Equal(t, []string{"job collect=true pending"}, changes.take())
+	clock.Advance(DefaultRenew)
+	c.cycle(ctx)
+	assert.Empty(t, changes.take())
+	e.provider.SetPending(false)
+	e.provider.SetVerdict("dc1", "manual:a", StatusStandby)
+	c.cycle(ctx)
+	assert.Equal(t, Decision{Answer: StatusStandby}, decision(t, c, "job"))
+}
+
+func TestConsumerLatePendingNotifiesBeforeNextBatch(t *testing.T) {
+	e := newTestEndpoint(t, NewMemoryProvider())
+	clock := newFakeClock()
+	c, changes := newTestConsumer(t, e, clock)
+	e.provider.SetPending(true)
+	beforeNext := make(chan []string, 1)
+	e.startWith(providerFunc(func(req *Request) (Reply, bool) {
+		switch e.provider.Calls() {
+		case 0:
+			clock.Advance(2 * time.Second) // The first reply crosses the deadline.
+		case 1:
+			beforeNext <- changes.take()
+		}
+		return e.provider.HandleOwnership(req)
+	}))
+	const units = 1000
+	for i := range units {
+		id := fmt.Sprintf("manual:%04d", i)
+		c.Set(id, testUnit(id))
+	}
+	clock.Advance(NoAnswerGrace - time.Second)
+	c.cycle(context.Background())
+	require.Greater(t, e.provider.Calls(), 1)
+	first := <-beforeNext
+	require.NotEmpty(t, first)
+	for _, change := range first {
+		require.True(t, strings.HasSuffix(change, " collect=true pending"), "first batch reported %s", change)
+	}
+	assert.Equal(t, units, len(first)+len(changes.take()), "one notification per job")
+}
+
+func TestConsumerPendingRecheck(t *testing.T) {
+	e := newTestEndpoint(t, NewMemoryProvider())
+	e.provider.SetPending(true)
+	e.start()
+	clock := newFakeClock()
+	c, _ := newTestConsumer(t, e, clock)
+	ctx := context.Background()
+	// More than one request, but only one early cycle.
+	for i := range 1000 {
+		id := fmt.Sprintf("manual:%04d", i)
+		c.Set(id, testUnit(id))
+	}
+	c.cycle(ctx)
+	require.Greater(t, e.provider.Calls(), 1)
+	require.Equal(t, MinRenew, c.nextWait(clock.Now()))
+	clock.Advance(MinRenew / 2)
+	c.Set("extra", testUnit("manual:extra"))
+	c.cycle(ctx)
+	assert.Equal(t, MinRenew/2, c.nextWait(clock.Now()), "a new job cannot postpone the recheck")
+	clock.Advance(MinRenew / 2)
+	c.cycle(ctx)
+	assert.Equal(t, DefaultRenew, c.nextWait(clock.Now()), "repeated pending uses the usual cadence")
+	e.provider.SetPending(false)
+	clock.Advance(DefaultRenew)
+	c.cycle(ctx)
+	require.Equal(t, Decision{Collect: true, Answer: StatusOwned}, decision(t, c, "extra"))
+	e.provider.SetPending(true)
+	clock.Advance(DefaultRenew)
+	c.cycle(ctx)
+	assert.Equal(t, MinRenew, c.nextWait(clock.Now()), "a restarted coordinator can need a new decision")
+	e.stop()
+	c.cycle(ctx)
+	assert.Equal(t, DefaultRenew, c.nextWait(clock.Now()), "do not accelerate retries during an outage")
+}
+
+func TestConsumerPartialRenewalRefreshesOnlyAnsweredUnits(t *testing.T) {
+	e := newTestEndpoint(t, NewMemoryProvider())
+	e.provider.SetPending(true)
+	e.startWith(providerFunc(func(req *Request) (Reply, bool) {
+		reply, ok := e.provider.HandleOwnership(req)
+		e.provider.SetFail(true) // Only the first batch gets a reply.
+		return reply, ok
+	}))
+	clock := newFakeClock()
+	c, _ := newTestConsumer(t, e, clock)
+	for i := range 1000 {
+		id := fmt.Sprintf("manual:%04d", i)
+		c.Set(id, testUnit(id))
+	}
+	clock.Advance(NoAnswerGrace - time.Second)
+	c.cycle(context.Background())
+	require.True(t, c.outage)
+	require.Greater(t, e.provider.Calls(), 1)
+	clock.Advance(time.Second)
+	c.cycle(context.Background())
+	var pending, collecting int
+	for i := range 1000 {
+		switch d := decision(t, c, fmt.Sprintf("manual:%04d", i)); d {
+		case Decision{Answer: StatusPending}:
+			pending++
+		case Decision{Answer: StatusNone, Collect: true}:
+			collecting++
+		default:
+			t.Fatalf("unexpected decision %+v", d)
+		}
+	}
+	assert.Positive(t, pending)
+	assert.Positive(t, collecting)
+}
+
+func TestConsumerIgnoresAnswerForRemovedUnit(t *testing.T) {
+	e := newTestEndpoint(t, NewMemoryProvider())
+	c, _ := newTestConsumer(t, e, newFakeClock())
+	unit := testUnit("manual:a")
+	c.Set("old", unit)
+	e.startWith(providerFunc(func(req *Request) (Reply, bool) {
+		// The same ID reappears after the last holder leaves, with the old call in flight.
+		c.Remove("old")
+		c.Set("new", unit)
+		return e.provider.HandleOwnership(req)
+	}))
+	c.cycle(context.Background())
+	require.False(t, c.outage)
+	assert.Equal(t, Decision{Answer: StatusNone}, decision(t, c, "new"))
+}
+
 func TestConsumerKeepsStateWhileUnreachable(t *testing.T) {
 	e := newTestEndpoint(t, NewMemoryProvider())
 	e.provider.SetVerdict("dc1", "manual:b", StatusStandby)
@@ -490,21 +683,11 @@ type providerFunc func(*Request) (Reply, bool)
 func (f providerFunc) HandleOwnership(req *Request) (Reply, bool) { return f(req) }
 
 func TestConsumerTreatsContractViolationsAsUnreachable(t *testing.T) {
-	runDir := shortTempDir(t)
-	server := NewServer(runDir, testToken, providerFunc(func(req *Request) (Reply, bool) {
+	e := newTestEndpoint(t, nil)
+	e.startWith(providerFunc(func(req *Request) (Reply, bool) {
 		return Reply{ProviderInstance: 1, Lease: DefaultLease, Renew: DefaultRenew}, true // no statuses
-	}), mutedLogger())
-	done := make(chan error, 1)
-	go func() { done <- server.Run() }()
-	t.Cleanup(func() {
-		server.Stop()
-		require.NoError(t, <-done)
-	})
-	<-server.Listening()
-
-	c, err := NewConsumer(ConsumerConfig{RunDir: runDir, AuthToken: testToken, Name: "go.d", Log: mutedLogger()})
-	require.NoError(t, err)
-	t.Cleanup(c.closeClient)
+	}))
+	c, _ := newTestConsumer(t, e, newFakeClock())
 	c.Set("j1", testUnit("manual:a"))
 	c.cycle(context.Background())
 	assert.True(t, c.outage)
@@ -588,33 +771,68 @@ func TestConsumerMoveResetsCollecting(t *testing.T) {
 	assert.False(t, leases[0].Collecting)
 }
 
-// A unit's jobs can write different nodes. The unit reports one of its jobs,
-// the last one set: when that job leaves the unit, the renewal reports a
-// remaining job, with its label and node; when another job leaves, it keeps
-// reporting the same job. The unit keeps its answer and collecting state.
-func TestConsumerRenewsRemainingJobNode(t *testing.T) {
+// A unit reports the job with the smallest key, whatever order its jobs were
+// added in, and the first node a job knows in key order: a job that does not
+// know its node yet does not hide another job's node. When jobs leave or move,
+// the unit keeps its answer and collecting state.
+func TestConsumerReportsSmallestKeyJob(t *testing.T) {
 	jobUnit := func(job string, node byte) Unit {
 		return Unit{ID: "manual:database", Group: "dc1", Module: "mysql", Job: job, NodeID: [16]byte{node}}
 	}
+	withNode := func(u Unit, node byte) Unit {
+		u.NodeID = [16]byte{node}
+		return u
+	}
 	tests := map[string]struct {
-		leave func(c *Consumer)
-		left  string
-		want  Unit
+		add    []Unit // jobs in the order they are added; the key is the job name
+		change func(c *Consumer)
+		left   string // the job the change takes from the unit, if any
+		want   Unit
 	}{
+		"jobs added in key order": {
+			add:  []Unit{jobUnit("a", 1), jobUnit("b", 2)},
+			want: jobUnit("a", 1),
+		},
+		"jobs added in reverse key order": {
+			add:  []Unit{jobUnit("b", 2), jobUnit("a", 1)},
+			want: jobUnit("a", 1),
+		},
+		"the reported job is set again": {
+			add:    []Unit{jobUnit("a", 1), jobUnit("b", 2)},
+			change: func(c *Consumer) { c.Set("b", jobUnit("b", 2)) },
+			want:   jobUnit("a", 1),
+		},
 		"the reported job is removed": {
-			leave: func(c *Consumer) { c.Remove("b") },
-			left:  "b",
-			want:  jobUnit("a", 1),
+			add:    []Unit{jobUnit("c", 3), jobUnit("a", 1), jobUnit("b", 2)},
+			change: func(c *Consumer) { c.Remove("a") },
+			left:   "a",
+			want:   jobUnit("b", 2),
 		},
 		"the reported job moves to another unit": {
-			leave: func(c *Consumer) { c.Set("b", testUnit("manual:other")) },
-			left:  "b",
-			want:  jobUnit("a", 1),
+			add:    []Unit{jobUnit("c", 3), jobUnit("a", 1), jobUnit("b", 2)},
+			change: func(c *Consumer) { c.Set("a", testUnit("manual:other")) },
+			left:   "a",
+			want:   jobUnit("b", 2),
 		},
 		"another job is removed": {
-			leave: func(c *Consumer) { c.Remove("c") },
-			left:  "c",
-			want:  jobUnit("b", 2),
+			add:    []Unit{jobUnit("c", 3), jobUnit("a", 1), jobUnit("b", 2)},
+			change: func(c *Consumer) { c.Remove("c") },
+			left:   "c",
+			want:   jobUnit("a", 1),
+		},
+		"the reported job does not know its node": {
+			add:  []Unit{jobUnit("b", 2), jobUnit("a", 0)},
+			want: withNode(jobUnit("a", 0), 2),
+		},
+		"a job that does not know its node joins": {
+			add:    []Unit{jobUnit("b", 2)},
+			change: func(c *Consumer) { c.Set("a", jobUnit("a", 0)) },
+			want:   withNode(jobUnit("a", 0), 2),
+		},
+		"the reported job learns its node": {
+			add:    []Unit{jobUnit("b", 2), jobUnit("a", 0)},
+			change: func(c *Consumer) { c.Set("a", jobUnit("a", 1)) },
+			want:   jobUnit("a", 1),
 		},
 	}
 	for name, test := range tests {
@@ -625,17 +843,21 @@ func TestConsumerRenewsRemainingJobNode(t *testing.T) {
 			e.provider.SetClock(clock.Now)
 			c, changes := newTestConsumer(t, e, clock)
 
-			c.Set("c", jobUnit("c", 3))
-			c.Set("a", jobUnit("a", 1))
-			c.Set("b", jobUnit("b", 2))
-			c.SetCollecting("a", true)
+			for _, u := range test.add {
+				c.Set(u.Job, u)
+				c.SetCollecting(u.Job, true)
+			}
 			c.cycle(context.Background())
 			changes.take()
 
-			test.leave(c)
-			c.cycle(context.Background())
+			if test.change != nil {
+				test.change(c)
+				c.cycle(context.Background())
+			}
 
-			remaining := slices.DeleteFunc(changes.take(), func(change string) bool { return strings.HasPrefix(change, test.left+" ") })
+			remaining := slices.DeleteFunc(changes.take(), func(change string) bool {
+				return test.left != "" && strings.HasPrefix(change, test.left+" ")
+			})
 			assert.Empty(t, remaining, "the remaining jobs' answer changed")
 			var got []Lease
 			for _, lease := range e.provider.Leases() {
@@ -651,7 +873,11 @@ func TestConsumerRenewsRemainingJobNode(t *testing.T) {
 				Collecting:   true,
 				Expires:      clock.Now().Add(DefaultLease),
 			}}, got)
-			assert.Equal(t, Decision{Collect: true, Answer: StatusOwned}, decision(t, c, "a"))
+			for _, u := range test.add {
+				if u.Job != test.left {
+					assert.Equal(t, Decision{Collect: true, Answer: StatusOwned}, decision(t, c, u.Job))
+				}
+			}
 		})
 	}
 }

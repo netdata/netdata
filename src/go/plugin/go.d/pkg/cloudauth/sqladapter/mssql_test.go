@@ -134,3 +134,14 @@ func TestBuildMSSQLAzureADDSN(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildMSSQLAzureADDSN_ErrorDoesNotShowPassword(t *testing.T) {
+	cfg := cloudauth.Config{
+		Provider: cloudauth.ProviderAzureAD,
+		AzureAD:  &cloudauth.AzureADAuthConfig{Mode: cloudauth.AzureADAuthModeDefault},
+	}
+
+	_, err := BuildMSSQLAzureADDSN("sqlserver://netdata:sentinel%sentinel@localhost:1433", cfg)
+
+	assert.EqualError(t, err, errInvalidURL.Error())
+}

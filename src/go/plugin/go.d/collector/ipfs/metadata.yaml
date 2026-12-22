@@ -17,42 +17,107 @@ modules:
         description: ""
       keywords:
         - ipfs
-        - filesystem
+        - interplanetary file system
+        - kubo
+        - go-ipfs
+        - peer-to-peer
+        - content addressing
     overview:
       data_collection:
-        metrics_description: "This collector monitors IPFS daemon health and network activity."
+        metrics_description: |
+          Monitor the bandwidth, peer connections, repository size, and pinned objects of an IPFS node that runs Kubo.
+
+          You see how much data the node receives and sends, and how many peer connections it has open. You can also turn on the size of its repository, how much of the storage limit the repository uses, and its number of objects and pinned objects. Netdata has a stock alert for a repository that comes close to its storage limit.
         method_description: |
-          It uses [RPC API](https://docs.ipfs.tech/reference/kubo/rpc/) to collect metrics.
+          Every time Netdata collects data, it sends HTTP `POST` requests to the [RPC API](https://docs.ipfs.tech/reference/kubo/rpc/) of Kubo, usually on port 5001:
 
-          Used endpoints:
+          | Endpoint | Data | Requested |
+          |---|---|---|
+          | [`/api/v0/stats/bw`](https://docs.ipfs.tech/reference/kubo/rpc/#api-v0-stats-bw) | Bandwidth | Always |
+          | [`/api/v0/swarm/peers`](https://docs.ipfs.tech/reference/kubo/rpc/#api-v0-swarm-peers) | Open peer connections | Always |
+          | [`/api/v0/stats/repo`](https://docs.ipfs.tech/reference/kubo/rpc/#api-v0-stats-repo) | Repository size, storage limit, and number of objects | With `repoapi: yes` |
+          | [`/api/v0/pin/ls`](https://docs.ipfs.tech/reference/kubo/rpc/#api-v0-pin-ls) | Pinned objects | With `pinapi: yes` |
 
-          - [/api/v0/stats/bw](https://docs.ipfs.tech/reference/kubo/rpc/#api-v0-stats-bw)
-          - [/api/v0/swarm/peers](https://docs.ipfs.tech/reference/kubo/rpc/#api-v0-swarm-peers)
-          - [/api/v0/stats/repo](https://docs.ipfs.tech/reference/kubo/rpc/#api-v0-stats-repo)
-          - [/api/v0/pin/ls](https://docs.ipfs.tech/reference/kubo/rpc/#api-v0-pin-ls)
+          Netdata only reads these values and changes nothing in IPFS. The number of peers is the number of open connections, as `ipfs swarm peers` lists them: a peer that is connected over two addresses counts twice.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | An entry for Netdata in `API.Authorizations` of the Kubo configuration, with the paths `/api/v0/stats`, `/api/v0/swarm/peers`, and, for `pinapi`, `/api/v0/pin/ls` | Kubo restricts its RPC API with `API.Authorizations`. See Prerequisites. |
+          | Read access of the `netdata` user to the files in `bearer_token_file`, `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
           description: |
-            By default, it detects IPFS instances running on localhost that are listening on port 5001.
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
+
+            - The `net_listeners` discoverer matches a process named `ipfs` that listens on port 5001, and creates a job named `local` with the discovered address. The rule is in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers of the `ipfs/kubo` image that expose port 5001, and creates a job named `docker_` followed by the container name. The rule is in `go.d/sd/docker.conf`.
+
+            These jobs send no credentials and collect only the bandwidth and the peer connections. To change that, add a job with the same name, such as `local`, to `go.d/ipfs.conf`; it replaces the discovered job.
         limits:
-          description: ""
+          description: |
+            - Every enabled request must succeed. If one fails or exceeds `timeout`, none of the charts of the job get data for that collection.
+            - With `pinapi: yes`, Netdata reads at most 64 MiB of the list of pinned objects, which is about 700,000 objects. A node with more pinned objects makes the job fail.
         performance_impact:
           description: |
-            Calls to the following endpoints are disabled by default due to IPFS bugs:
+            By default, IPFS answers two small requests every second. The answer with the peer connections grows with their number.
 
-            - /api/v0/stats/repo ([#7528](https://github.com/ipfs/go-ipfs/issues/7528)).
-            - /api/v0/pin/ls ([#3874](https://github.com/ipfs/go-ipfs/issues/3874)).
+            The two optional requests can cost much more, so they are off by default:
 
-            **Disabled by default** due to potential high CPU usage. Consider enabling only if necessary.
+            - `repoapi: yes`: IPFS counts every object in its repository for each request. This can use a lot of CPU on a large repository ([ipfs/kubo#7528](https://github.com/ipfs/kubo/issues/7528)).
+            - `pinapi: yes`: IPFS lists every pinned object for each request, including the objects under each pinned one. The request takes longer the more objects are pinned ([ipfs/kubo#3874](https://github.com/ipfs/kubo/issues/3874)).
+
+            If you turn them on, raise `update_every`, for example to 60 seconds.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Give Netdata access to a restricted or remote RPC API
+            description: |
+              Skip this step if Netdata runs on the same host as IPFS and the RPC API has no `API.Authorizations`: the defaults of Kubo work.
+
+              The RPC API gives full control of the node. It listens only on `127.0.0.1` by default, and on all addresses of the container in the `ipfs/kubo` Docker image. Before you open it to another host, restrict it:
+
+              1. Add a user for Netdata that can read only the statistics. Run this on the IPFS node, as the user that runs IPFS:
+
+                 ```bash
+                 ipfs config --json API.Authorizations.netdata '{"AuthSecret":"basic:netdata:YOUR_PASSWORD","AllowedPaths":["/api/v0/stats","/api/v0/swarm/peers","/api/v0/pin/ls"]}'
+                 ```
+
+                 To use a bearer token instead of a password, set `AuthSecret` to `bearer:YOUR_TOKEN`.
+
+                 :::caution
+
+                 With the first entry in `API.Authorizations`, Kubo rejects every RPC request (`/api/v0/...`) without credentials, also from the `ipfs` command and the web interface on the same host. Add an entry for each of them. The `ipfs` command takes its credentials in `--api-auth`. The health check of the `ipfs/kubo` Docker image uses this command without credentials, so Docker reports the container as unhealthy.
+
+                 :::
+
+              2. If Netdata runs on another host, make the RPC API listen on an address that Netdata can reach. This command keeps the local address:
+
+                 ```bash
+                 ipfs config --json Addresses.API '["/ip4/127.0.0.1/tcp/5001","/ip4/192.0.2.1/tcp/5001"]'
+                 ```
+
+                 If IPFS runs in Docker, do not change `Addresses.API`: IPFS does not start with an address that its container does not have. Publish the port on an address of the Docker host instead, for example with `-p 192.0.2.1:5001:5001`.
+
+                 :::caution
+
+                 `API.Authorizations` protects only the `/api/v0/...` paths. The other paths on the same port, such as `/debug/`, still answer everyone with profiling data and metrics of the node. Kubo also serves plain HTTP, so the password crosses the network unencrypted. Allow only the Netdata host to connect to the port in your firewall, or put a reverse proxy in front that adds TLS and forwards only the four paths that Netdata requests.
+
+                 :::
+
+              3. Restart IPFS.
+
+              4. Request the statistics from the Netdata host. The answer must be a JSON document with `TotalIn` and `TotalOut`.
+
+                 ```bash
+                 curl -X POST -u netdata:YOUR_PASSWORD 'http://192.0.2.1:5001/api/v0/stats/bw'
+                 ```
+
+              Then set `username` and `password`, or `bearer_token_file`, in the job.
       configuration:
         file:
           name: go.d/ipfs.conf
@@ -63,136 +128,184 @@ modules:
             title: "Config options"
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the IPFS (Kubo) RPC API.
               default_value: http://127.0.0.1:5001
               required: true
               group: Target
+              detailed_description: |
+                To find the address, run `ipfs config Addresses.API` on the IPFS node. The value `/ip4/127.0.0.1/tcp/5001` is `http://127.0.0.1:5001` in this option. If a reverse proxy serves the RPC API under a path, end the URL with the part before `/api/v0`, for example `https://ipfs.example.com/rpc`.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
+              detailed_description: |
+                The timeout applies to each request. With `repoapi` or `pinapi`, IPFS can need more than a second to answer. Measure it with `curl`, and set a higher value:
 
-            - name: repoapi
-              description: Collect repository statistics from the [/api/v0/stats/repo](https://docs.ipfs.tech/reference/kubo/rpc/#api-v0-repo-stat) endpoint.
-              default_value: no
-              required: false
-              group: Metrics Selection
-            - name: pinapi
-              description: Collect pinned objects list from the [/api/v0/pin/ls](https://docs.ipfs.tech/reference/kubo/rpc/#api-v0-pin-ls) endpoint.
-              default_value: no
-              required: false
-              group: Metrics Selection
+                ```bash
+                curl -X POST -s -o /dev/null -w '%{time_total}\n' 'http://127.0.0.1:5001/api/v0/stats/repo'
+                ```
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Set `username` and `password` when `API.Authorizations` in the Kubo configuration has a `basic:` secret for Netdata. The secret has the form `basic:USERNAME:PASSWORD`.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
+              description: Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Set it when `API.Authorizations` in the Kubo configuration has a `bearer:` secret for Netdata. The file contains only the token, without `bearer:`.
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example for a reverse proxy that expects its own header:
+
+                ```yaml
+                headers:
+                  X-API-Key: ${env:IPFS_PROXY_KEY}
+                ```
+
+                See [secrets](/src/collectors/SECRETS.md) for the other ways to refer to a secret.
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: repoapi
+              description: Collect the size of the IPFS repository, its use of the storage limit, and its number of objects. IPFS counts every object for each request, which can use a lot of CPU on a large repository.
+              default_value: no
+              required: false
+              group: Metrics
+              detailed_description: |
+                The `ipfs_datastore_usage` alert needs this option.
+
+                The storage limit is `Datastore.StorageMax` in the Kubo configuration, 10 GB by default. Kubo does not enforce it: it only decides when garbage collection starts, if you run IPFS with `--enable-gc`. The use can therefore exceed 100%. It stays at 0% when `Datastore.StorageMax` is empty, because the repository then has no limit.
+            - name: pinapi
+              description: Collect the number of pinned objects. IPFS lists every pinned object for each request, which takes longer the more objects are pinned.
+              default_value: no
+              required: false
+              group: Metrics
+              detailed_description: |
+                The `pinned` dimension counts every pinned object: those pinned directly, those pinned recursively, and those pinned only because a recursively pinned object contains them. The `recursive_pins` dimension counts only the recursively pinned ones, which is what `ipfs pin add` creates by default.
+
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if Netdata can start before IPFS accepts connections. Without retries, a job that fails to start stays failed until you restart it.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
               group: Virtual Node
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                A job is identified by the host and port of `url`.
         examples:
           folding:
             enabled: true
             title: "Config"
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: IPFS on the same host, with the bandwidth and the peer connections.
               folding:
                 enabled: false
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:5001
+            - name: Repository and pinned objects
+              description: Adds the repository and pinned objects charts. The longer interval and timeout suit a large repository.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:5001
+                    repoapi: yes
+                    pinapi: yes
+                    update_every: 60
+                    timeout: 10
+            - name: Username and password
+              description: For an RPC API with a `basic:` secret in `API.Authorizations`. The password comes from the environment of the Netdata service.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:5001
+                    username: netdata
+                    password: ${env:IPFS_PASSWORD}
+            - name: Bearer token
+              description: For an RPC API with a `bearer:` secret in `API.Authorizations`. The `netdata` user must be able to read the file.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:5001
+                    bearer_token_file: /run/secrets/ipfs-token
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
@@ -205,18 +318,163 @@ modules:
 
                   - name: remote
                     url: http://192.0.2.1:5001
+                    username: netdata
+                    password: ${env:IPFS_REMOTE_PASSWORD}
     troubleshooting:
+      errors:
+        list:
+          - error: "error on HTTP request to '`url`/api/v0/stats/bw': Post \"`url`/api/v0/stats/bw\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`: IPFS is down, its RPC API listens on another address or port, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the address of the RPC API on the IPFS node, and set it in `url`:
+
+              ```bash
+              ipfs config Addresses.API
+              ```
+
+              If the RPC API listens only on `127.0.0.1` and Netdata runs elsewhere, follow Prerequisites. If IPFS starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`/api/v0/stats/bw': Post \"`url`/api/v0/stats/bw\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              IPFS did not answer within `timeout`. The message can also contain `net/http: request canceled`, or start with `error on parsing response`. The path in it names the slow request:
+
+              - `/api/v0/stats/repo` or `/api/v0/pin/ls`: the repository or the number of pinned objects is large.
+              - `/api/v0/stats/bw`: usually the address is wrong, or a firewall drops the requests.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -X POST -s -o /dev/null -w '%{time_total}\n' 'http://127.0.0.1:5001/api/v0/stats/repo'
+              ```
+
+              If it succeeds but slowly, increase `timeout` and `update_every`, or turn off `repoapi` or `pinapi`. If it never finishes, check the address and the firewall.
+          - error: "error on HTTP request to '`url`/api/v0/stats/bw': Post \"`url`/api/v0/stats/bw\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Correct the host name, or use the IP address of the IPFS node.
+          - error: "POST '`url`/api/v0/stats/bw' returned HTTP status code: 403"
+            cause: |
+              Kubo restricts its RPC API with `API.Authorizations`, and the request has no credentials, has wrong ones, or asks for a path that `AllowedPaths` does not list. The job that service discovery creates sends no credentials. A job with a `bearer_token_file` under `/var/run/secrets/` also sends none if the file does not exist and Netdata runs outside Kubernetes.
+            fix: |
+              Follow Prerequisites to add an entry for Netdata, and set its credentials in the job. If the path in the message is `/api/v0/stats/repo` or `/api/v0/pin/ls`, add that path to `AllowedPaths` of the entry, and restart IPFS.
+          - error: "POST '`url`/api/v0/stats/bw' returned HTTP status code: 404"
+            cause: |
+              The server at `url` has no RPC API at this path: `url` points at the gateway of IPFS, usually port 8080, or at another web server, or it has a path such as `/api/v0`, which Netdata adds itself.
+            fix: |
+              Set `url` to the address of the RPC API without a path, for example `http://127.0.0.1:5001`.
+          - error: "POST '`url`/api/v0/stats/bw' returned HTTP status code: 405"
+            cause: |
+              Kubo accepts only `POST` requests, and it received another one:
+
+              - A reverse proxy redirected the request, for example from `http://` to `https://`. Most redirects turn a `POST` request into a `GET` request.
+              - The job sets `method`. In this case the message starts with that method, such as `GET`.
+            fix: |
+              Set `url` to the address that the reverse proxy redirects to, for example with `https://`. Remove `method` from the job.
+          - error: "POST '`url`/api/v0/stats/bw' returned HTTP status code: 500"
+            cause: |
+              The bandwidth metrics of Kubo are off: `Swarm.DisableBandwidthMetrics` is `true` in its configuration. Netdata needs them.
+            fix: |
+              Turn them on, and restart IPFS:
+
+              ```bash
+              ipfs config --json Swarm.DisableBandwidthMetrics false
+              ```
+
+              For the reason of another failure, send the request with `curl`. The answer of Kubo contains it:
+
+              ```bash
+              curl -X POST 'http://127.0.0.1:5001/api/v0/stats/bw'
+              ```
+          - error: "POST '`url`/api/v0/stats/bw' returned HTTP status code: 400"
+            cause: |
+              IPFS runs in offline mode (`ipfs daemon --offline`), so it has no bandwidth and no peers to report. Netdata cannot monitor such a node, even with `repoapi: yes`.
+            fix: |
+              Start IPFS without `--offline`, or remove the job.
+          - error: "error on parsing response from '`url`/api/v0/stats/bw': `invalid character '<' looking for beginning of value`"
+            cause: |
+              Another web server answered with an HTML page: `url` points at a server other than IPFS, or a proxy between them returned its own page, such as a login page.
+            fix: |
+              Set `url` to the address of the RPC API, for example `http://127.0.0.1:5001`.
+          - error: "unexpected response: the bandwidth statistics have no RateIn or RateOut"
+            cause: |
+              The server at `url` answered with JSON that is not the bandwidth statistics of Kubo, so `url` probably points at another service.
+            fix: |
+              Set `url` to the address of the RPC API, for example `http://127.0.0.1:5001`.
+          - error: "error on HTTP request to '`url`/api/v0/stats/bw': Post \"`url`/api/v0/stats/bw\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but the RPC API of Kubo serves plain HTTP.
+            fix: |
+              Start `url` with `http://`, unless a reverse proxy adds TLS. In that case, set `url` to the address of the proxy.
+          - error: "error on HTTP request to '`url`/api/v0/stats/bw': Post \"`url`/api/v0/stats/bw\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              The reverse proxy in front of IPFS uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the proxy certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of the proxy.
+          - error: "error on parsing response from '`url`/api/v0/pin/ls': HTTP response body exceeds the 64 MiB limit"
+            cause: |
+              The node has more pinned objects than Netdata can read, about 700,000. No option changes this limit.
+            fix: |
+              Set `pinapi: no`. The other charts then work again.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:5001`, or its port is not a number. The value of `Addresses.API` in the Kubo configuration, such as `/ip4/127.0.0.1/tcp/5001`, is not a URL either. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Write `url` as `http://`, the host, and the port: `http://127.0.0.1:5001`.
+          - error: "error on HTTP request to '`url`': Post \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:5001`.
+            fix: |
+              Start `url` with `http://`: `http://localhost:5001`.
+          - error: "bearer token file: open \"`path`\": `reason`"
+            cause: |
+              The file in `bearer_token_file` does not exist on the Netdata host or in the Netdata container, or the `netdata` user cannot read it.
+            fix: |
+              Create the file, correct the path, or give the `netdata` user read access. Then restart Netdata. If the file appears only after Netdata starts, set `autodetection_retry`.
+          - error: "bearer token file is empty"
+            cause: |
+              The file in `bearer_token_file` has no token in it.
+            fix: |
+              Write the token to the file, without `bearer:`. Then restart Netdata.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:IPFS_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              A made-up password makes the copy fail with HTTP 403, which is expected. If the copy fails only with HTTP 403, Netdata reaches IPFS: run the `curl` command from Prerequisites with the real password to see what Kubo answers.
+          - error: "The datastore utilization stays at 0%"
+            cause: |
+              The repository uses less than 1% of its storage limit, because the chart shows whole percents, or it has no limit. Without a limit, the `ipfs_datastore_usage` alert cannot trigger. The `ipfs.repo_size` chart shows the size in both cases.
+            fix: |
+              Check the limit on the IPFS node:
+
+              ```bash
+              ipfs config Datastore.StorageMax
+              ```
+
+              If the answer is empty, set a limit, and restart IPFS:
+
+              ```bash
+              ipfs config Datastore.StorageMax 100GB
+              ```
       problems:
         list: []
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        `repoapi: yes` adds the datastore and repository charts, and `pinapi: yes` adds the pinned objects chart. Both are off by default.
       availability: []
       scopes:
         - name: global
-          description: "These metrics refer to the entire monitored application."
+          description: The IPFS node that the job monitors.
           labels: []
           metrics:
             - name: ipfs.bandwidth

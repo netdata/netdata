@@ -1,0 +1,88 @@
+HOST ''
+
+CHART 'sql_probe.pgx_metric_load-utotal_db-dchanges' '' 'Change mix' 'percent' 'Totals' 'sql.pgx_db.changes' 'line' '70000' '1' '' 'go.d' 'sql'
+CLABEL 'database' 'default' '1'
+CLABEL 'driver' 'pgx' '1'
+CLABEL 'region' 'east' '1'
+CLABEL '_collect_job' 'probe' '1'
+CLABEL_COMMIT
+DIMENSION 'reads' 'reads' 'percentage-of-incremental-row' '1' '1' 'type=int'
+DIMENSION 'writes' 'writes' 'percentage-of-incremental-row' '1' '1' 'type=int'
+CHART 'sql_probe.pgx_metric_load-utotal_db-drequests' '' 'Traffic mix' 'percent' 'Totals' 'sql.pgx_db.requests' 'line' '70000' '1' '' 'go.d' 'sql'
+CLABEL 'database' 'default' '1'
+CLABEL 'driver' 'pgx' '1'
+CLABEL 'region' 'east' '1'
+CLABEL '_collect_job' 'probe' '1'
+CLABEL_COMMIT
+DIMENSION 'reads' 'reads' 'percentage-of-absolute-row' '1' '1' 'type=int'
+DIMENSION 'writes' 'writes' 'percentage-of-absolute-row' '1' '1' 'type=int'
+CHART 'sql_probe.pgx_metric_load_db-drequests_Sales_DB' '' 'Traffic' 'events/s' 'SQL' 'sql.pgx_db.requests' 'stacked' '70000' '1' '' 'go.d' 'sql'
+CLABEL 'database' 'Sales DB' '1'
+CLABEL 'driver' 'pgx' '1'
+CLABEL 'region' 'east' '1'
+CLABEL '_collect_job' 'probe' '1'
+CLABEL_COMMIT
+DIMENSION 'reads' 'reads' 'incremental' '1' '1' 'type=int'
+DIMENSION 'writes' 'writes' 'incremental' '1' '1' 'type=int'
+CHART 'sql_probe.pgx_metric_load_db-dstate_Sales_DB' '' 'State' 'status' 'SQL' 'sql.pgx_db.state' 'line' '70000' '1' '' 'go.d' 'sql'
+CLABEL 'database' 'Sales DB' '1'
+CLABEL 'driver' 'pgx' '1'
+CLABEL 'region' 'east' '1'
+CLABEL '_collect_job' 'probe' '1'
+CLABEL_COMMIT
+DIMENSION 'active' 'active' 'absolute' '1' '1' 'type=int'
+DIMENSION 'idle' 'idle' 'absolute' '1' '1' 'type=int'
+DIMENSION 'unknown' 'unknown' 'absolute' '1' '1' 'type=int'
+CHART 'sql_probe.pgx_metric_states_states' '' 'States' 'sessions' 'SQL' 'sql.pgx_states' 'area' '70000' '1' '' 'go.d' 'sql'
+CLABEL 'database' 'default' '1'
+CLABEL 'driver' 'pgx' '1'
+CLABEL 'region' 'east' '1'
+CLABEL '_collect_job' 'probe' '1'
+CLABEL_COMMIT
+DIMENSION 'open' 'open' 'absolute' '1' '1' 'type=int'
+DIMENSION 'closed' 'closed' 'absolute' '1' '1' 'type=int'
+CHART 'sql_probe.pgx_query_time_shared' '' 'SQL query execution time' 'ms' 'Query/Timings' 'sql.pgx_query_time' 'line' '70001' '1' '' 'go.d' 'sql'
+CLABEL 'driver' 'pgx' '1'
+CLABEL 'query_id' 'shared' '1'
+CLABEL '_collect_job' 'probe' '1'
+CLABEL_COMMIT
+DIMENSION 'duration' 'duration' 'absolute' '1' '1' 'type=int'
+CHART 'sql_probe.pgx_query_time_states' '' 'SQL query execution time' 'ms' 'Query/Timings' 'sql.pgx_query_time' 'line' '70001' '1' '' 'go.d' 'sql'
+CLABEL 'driver' 'pgx' '1'
+CLABEL 'query_id' 'states' '1'
+CLABEL '_collect_job' 'probe' '1'
+CLABEL_COMMIT
+DIMENSION 'duration' 'duration' 'absolute' '1' '1' 'type=int'
+BEGIN 'sql_probe.pgx_metric_load-utotal_db-dchanges'
+SET 'reads' = 5
+SET 'writes' = 1
+END 1700000000 0 1
+
+BEGIN 'sql_probe.pgx_metric_load-utotal_db-drequests'
+SET 'reads' = 5
+SET 'writes' = 1
+END 1700000000 0 1
+
+BEGIN 'sql_probe.pgx_metric_load_db-drequests_Sales_DB'
+SET 'reads' = 5
+SET 'writes' = 1
+END 1700000000 0 1
+
+BEGIN 'sql_probe.pgx_metric_load_db-dstate_Sales_DB'
+SET 'active' = 1
+SET 'idle' = 1
+SET 'unknown' = <gap>
+END 1700000000 0 1
+
+BEGIN 'sql_probe.pgx_metric_states_states'
+SET 'open' = 7
+SET 'closed' = 0
+END 1700000000 0 1
+
+BEGIN 'sql_probe.pgx_query_time_shared'
+SET 'duration' = <ms>
+END 1700000000 0 1
+
+BEGIN 'sql_probe.pgx_query_time_states'
+SET 'duration' = <ms>
+END 1700000000 0 1

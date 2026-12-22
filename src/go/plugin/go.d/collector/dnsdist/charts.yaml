@@ -1,0 +1,214 @@
+version: v1
+context_namespace: dnsdist
+
+# Keep the existing chart IDs and default priorities for chart history and ordering.
+groups:
+  - family: queries
+    metrics:
+      - queries_total
+      - rdqueries_total
+      - empty_queries_total
+      - rule_drop_total
+      - dyn_blocked_total
+      - no_policy_total
+      - noncompliant_queries_total
+      - responses_total
+    charts:
+      - id: queries
+        context: queries
+        title: Client queries received
+        units: queries/s
+        dimensions:
+          - selector: queries_total
+            name: all
+          - selector: rdqueries_total
+            name: recursive
+          - selector: empty_queries_total
+            name: empty
+      - id: queries_dropped
+        context: queries_dropped
+        title: Client queries dropped
+        units: queries/s
+        priority: 70001
+        dimensions:
+          - selector: rule_drop_total
+            name: rule drop
+          - selector: dyn_blocked_total
+            name: dynamic blocked
+          - selector: no_policy_total
+            name: no policy
+          - selector: noncompliant_queries_total
+            name: non queries
+      # Since DNSdist 1.8.0, `responses` counts responses sent to clients; before, responses received from backends.
+      # The ID and context keep their earlier name.
+      - id: backend_responses
+        context: backend_responses
+        title: Responses sent to clients
+        units: responses/s
+        priority: 70004
+        dimensions:
+          - selector: responses_total
+            name: responses
+
+  - family: packets
+    metrics:
+      - acl_drops_total
+    charts:
+      - id: packets_dropped
+        context: packets_dropped
+        title: Packets dropped
+        units: packets/s
+        priority: 70002
+        dimensions:
+          - selector: acl_drops_total
+            name: acl
+
+  - family: answers
+    metrics:
+      - self_answered_total
+      - rule_nxdomain_total
+      - rule_refused_total
+      - trunc_failures_total
+    charts:
+      - id: answers
+        context: answers
+        title: Answers statistics
+        units: answers/s
+        priority: 70003
+        dimensions:
+          - selector: self_answered_total
+            name: self answered
+          - selector: rule_nxdomain_total
+            name: nxdomain
+            options:
+              multiplier: -1
+          - selector: rule_refused_total
+            name: refused
+            options:
+              multiplier: -1
+          - selector: trunc_failures_total
+            name: trunc failures
+            options:
+              multiplier: -1
+
+  - family: backends
+    metrics:
+      - downstream_send_errors_total
+      - downstream_timeouts_total
+      - servfail_responses_total
+      - noncompliant_responses_total
+    charts:
+      - id: backend_commerrors
+        context: backend_commerrors
+        title: Backend communication errors
+        units: errors/s
+        priority: 70005
+        dimensions:
+          - selector: downstream_send_errors_total
+            name: send errors
+      - id: backend_errors
+        context: backend_errors
+        title: Backend error responses
+        units: responses/s
+        priority: 70006
+        dimensions:
+          - selector: downstream_timeouts_total
+            name: timeouts
+          - selector: servfail_responses_total
+            name: servfail
+          - selector: noncompliant_responses_total
+            name: non compliant
+
+  - family: cache
+    metrics:
+      - cache_hits_total
+      - cache_misses_total
+    charts:
+      - id: cache
+        context: cache
+        title: Cache performance
+        units: answers/s
+        priority: 70007
+        dimensions:
+          - selector: cache_hits_total
+            name: hits
+          - selector: cache_misses_total
+            name: misses
+            options:
+              multiplier: -1
+
+  - family: server
+    metrics:
+      - cpu_sys_msec_total
+      - cpu_user_msec_total
+      - real_memory_usage_bytes
+    charts:
+      - id: servercpu
+        context: servercpu
+        title: DNSdist server CPU utilization
+        units: ms/s
+        type: stacked
+        priority: 70008
+        dimensions:
+          - selector: cpu_sys_msec_total
+            name: system state
+          - selector: cpu_user_msec_total
+            name: user state
+      - id: servermem
+        context: servermem
+        title: DNSdist server memory utilization
+        units: MiB
+        type: area
+        priority: 70009
+        dimensions:
+          - selector: real_memory_usage_bytes
+            name: memory usage
+            options:
+              divisor: 1048576
+
+  - family: latency
+    metrics:
+      - latency_0_1ms_total
+      - latency_1_10ms_total
+      - latency_10_50ms_total
+      - latency_50_100ms_total
+      - latency_100_1000ms_total
+      - latency_slow_total
+      - latency_avg100_us
+      - latency_avg1000_us
+      - latency_avg10000_us
+      - latency_avg1000000_us
+    charts:
+      - id: query_latency
+        context: query_latency
+        title: Query latency
+        units: queries/s
+        type: stacked
+        priority: 70010
+        dimensions:
+          - selector: latency_0_1ms_total
+            name: 1ms
+          - selector: latency_1_10ms_total
+            name: 10ms
+          - selector: latency_10_50ms_total
+            name: 50ms
+          - selector: latency_50_100ms_total
+            name: 100ms
+          - selector: latency_100_1000ms_total
+            name: 1sec
+          - selector: latency_slow_total
+            name: slow
+      - id: query_latency_avg
+        context: query_latency_avg
+        title: Average latency for the last N queries
+        units: microseconds
+        priority: 70011
+        dimensions:
+          - selector: latency_avg100_us
+            name: "100"
+          - selector: latency_avg1000_us
+            name: 1k
+          - selector: latency_avg10000_us
+            name: 10k
+          - selector: latency_avg1000000_us
+            name: 1000k

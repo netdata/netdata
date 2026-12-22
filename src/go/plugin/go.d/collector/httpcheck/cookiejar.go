@@ -5,6 +5,7 @@ package httpcheck
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,10 +18,36 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
-// TODO: implement proper cookie auth support
-// relevant forum topic: https://community.netdata.cloud/t/howto-http-endpoint-collector-with-cookie-and-user-pass/3981/5?u=ilyam8
+// TODO: support logging in with a username and password to get the cookie:
+// https://community.netdata.cloud/t/howto-http-endpoint-collector-with-cookie-and-user-pass/3981
 
-// cookie file format: https://everything.curl.dev/http/cookies/fileformat.html
+// refreshCookies loads the cookie file when its modification time changes.
+func (c *Collector) refreshCookies(ctx context.Context) error {
+	if c.CookieFile == "" {
+		return nil
+	}
+
+	modTime, err := c.statCookieFile(ctx, c.CookieFile)
+	if err != nil {
+		return err
+	}
+	if c.cookieFileModTime.Equal(modTime) {
+		return nil
+	}
+
+	c.Debugf("reading cookie file '%s'", c.CookieFile)
+	jar, err := loadCookieJar(ctx, c.CookieFile, c.openCookieFile)
+	if err != nil {
+		return err
+	}
+	c.httpClient.Jar = jar
+	c.cookieFileModTime = modTime
+
+	return nil
+}
+
+// loadCookieJar reads a Netscape cookie file: https://everything.curl.dev/http/cookies/fileformat.html.
+// Its errors name the line, never its content.
 func loadCookieJar(
 	ctx context.Context,
 	path string,
@@ -32,68 +59,76 @@ func loadCookieJar(
 	}
 	defer func() { _ = file.Close() }()
 
-	jar, err := cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List})
+	jar, err := cookiejar.New(&cookiejar.Options{
+		PublicSuffixList: publicsuffix.List,
+	})
 	if err != nil {
 		return nil, err
 	}
 
 	sc := bufio.NewScanner(file)
-
-	lineNumber := 0
-	for sc.Scan() {
-		lineNumber++
+	for lineNumber := 1; sc.Scan(); lineNumber++ {
 		line, httpOnly := strings.CutPrefix(strings.TrimSpace(sc.Text()), "#HttpOnly_")
-
-		if strings.HasPrefix(line, "#") || line == "" {
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 
-		parts := strings.Fields(line)
-		if len(parts) != 6 && len(parts) != 7 {
-			return nil, fmt.Errorf("cookie line %d: got %d fields, want 6 or 7", lineNumber, len(parts))
-		}
-
-		for i, v := range parts {
-			parts[i] = strings.TrimSpace(v)
-		}
-
-		cookie := &http.Cookie{
-			Domain:   parts[0],
-			Path:     parts[2],
-			Name:     parts[5],
-			HttpOnly: httpOnly,
-		}
-		cookie.Secure, err = strconv.ParseBool(parts[3])
+		origin, cookie, err := parseCookie(line)
 		if err != nil {
-			return nil, fmt.Errorf("cookie line %d: invalid secure flag", lineNumber)
+			return nil, fmt.Errorf("line %d: %w", lineNumber, err)
 		}
-		expires, err := strconv.ParseInt(parts[4], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("cookie line %d: invalid expiry", lineNumber)
-		}
-		if expires > 0 {
-			cookie.Expires = time.Unix(expires, 0)
-		}
-		if len(parts) == 7 {
-			cookie.Value = parts[6]
-		}
-
-		scheme := "http"
-		if cookie.Secure {
-			scheme = "https"
-		}
-		cookieURL := &url.URL{
-			Scheme: scheme,
-			Host:   cookie.Domain,
-		}
-
-		cookies := jar.Cookies(cookieURL)
-		cookies = append(cookies, cookie)
-		jar.SetCookies(cookieURL, cookies)
+		cookie.HttpOnly = httpOnly
+		jar.SetCookies(origin, []*http.Cookie{cookie})
 	}
-
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("read cookie file: %w", err)
+		return nil, err
 	}
+
 	return jar, nil
+}
+
+// parseCookie reads the fields domain, subdomain flag, path, secure flag, expiry, name and an
+// optional value. It also returns the URL that the cookie belongs to.
+func parseCookie(line string) (*url.URL, *http.Cookie, error) {
+	fields := strings.Fields(line)
+	if len(fields) != 6 && len(fields) != 7 {
+		return nil, nil, fmt.Errorf("got %d fields, want 6 or 7", len(fields))
+	}
+
+	subdomains, err := strconv.ParseBool(fields[1])
+	if err != nil {
+		return nil, nil, errors.New("invalid subdomain flag")
+	}
+	secure, err := strconv.ParseBool(fields[3])
+	if err != nil {
+		return nil, nil, errors.New("invalid secure flag")
+	}
+	expires, err := strconv.ParseInt(fields[4], 10, 64)
+	if err != nil {
+		return nil, nil, errors.New("invalid expiry")
+	}
+
+	origin := &url.URL{
+		Scheme: "http",
+		Host:   strings.TrimPrefix(fields[0], "."), // the flag decides about subdomains, not the dot
+	}
+	cookie := &http.Cookie{
+		Path:   fields[2],
+		Secure: secure,
+		Name:   fields[5],
+	}
+	if secure {
+		origin.Scheme = "https"
+	}
+	if subdomains {
+		// The jar sends a cookie without a domain only to the exact host.
+		cookie.Domain = origin.Host
+	}
+	if expires > 0 {
+		cookie.Expires = time.Unix(expires, 0)
+	}
+	if len(fields) == 7 {
+		cookie.Value = fields[6]
+	}
+	return origin, cookie, nil
 }

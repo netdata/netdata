@@ -6,7 +6,7 @@ modules:
       module_name: nginx
       monitored_instance:
         name: NGINX
-        link: https://www.nginx.com/
+        link: https://nginx.org/
         categories:
           - data-collection.web-servers-and-proxies
         icon_filename: nginx.svg
@@ -28,33 +28,42 @@ modules:
         description: ""
       keywords:
         - nginx
-        - web
+        - stub_status
+        - ngx_http_stub_status_module
+        - web server
         - webserver
-        - http
-        - proxy
+        - http server
+        - reverse proxy
+        - tengine
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors the activity and performance of NGINX servers, and collects metrics such as the number of connections, their status, and client requests.
+          Monitor the client connections and requests of NGINX web servers.
+
+          You see how many connections are open and what NGINX does with them, how many new connections it accepts and drops, and how many requests it receives. It also works with Tengine, which has a similar status page.
+
+          The values cover the whole NGINX server, with all its sites. For response codes, traffic, and response times, also monitor the access log with the [web server log collector](/src/go/plugin/go.d/collector/weblog/integrations/web_server_log_files.md). For NGINX Plus, use the [NGINX Plus collector](/src/go/plugin/go.d/collector/nginxplus/integrations/nginx_plus.md), which shows much more.
         method_description: |
-          It sends HTTP requests to the NGINX location [stub-status](https://nginx.org/en/docs/http/ngx_http_stub_status_module.html), which is a built-in location that provides metrics about the NGINX server.
+          Every time Netdata collects data, it requests the status page of NGINX, usually `/stub_status`. The page comes from the NGINX module [ngx_http_stub_status_module](https://nginx.org/en/docs/http/ngx_http_stub_status_module.html), and you must enable it once. Netdata only reads the page and changes nothing in NGINX.
+
+          It can authenticate with a user name and password, a bearer token, or a TLS client certificate.
       default_behavior:
         auto_detection:
           description: |
-            By default, it detects NGINX instances running on localhost that are listening on port 80.
-            On startup, it tries to collect metrics from:
-            
-            - http://127.0.0.1/basic_status
-            - http://localhost/stub_status
-            - http://127.0.0.1/stub_status
-            - http://127.0.0.1/nginx_status
-            - http://127.0.0.1/status
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
+
+            - The `net_listeners` discoverer matches processes whose command name is `nginx` and that listen on port 80 or 8080, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers that use the official `nginx` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+
+            These jobs look for the status page at `/stub_status`, `/basic_status`, `/nginx_status`, and `/status`, over plain HTTP and without credentials. Add a job yourself if your status page has another path or port, uses HTTPS, or requires a login.
         limits:
           description: ""
         performance_impact:
-          description: ""
+          description: |
+            NGINX answers one small request every second by default. To reduce the number of requests, raise `update_every`.
       additional_permissions:
-        description: ""
+        description: |
+          The `netdata` user needs read access to the files you set in `bearer_token_file`, `tls_ca`, `tls_cert`, and `tls_key`.
       multi_instance: true
       supported_platforms:
         include: []
@@ -62,47 +71,44 @@ modules:
     setup:
       prerequisites:
         list:
-          - title: Enable status support
+          - title: Enable the NGINX status page
             description: |
-              Configure [ngx_http_stub_status_module](https://nginx.org/en/docs/http/ngx_http_stub_status_module.html).
+              Netdata reads its data from the status page, which NGINX does not have by default. These steps add the page on its own port, 8080, so your sites are not affected.
 
-              1. Add a status location
-
-                 Create a small server/location that only listens on localhost and exposes `/stub_status`:
-
-                 **For local monitoring (default):**
+              1. Create the file `/etc/nginx/conf.d/stub_status.conf`. If NGINX or another program already uses port 8080, choose another port.
 
                  ```nginx
-                   # /etc/nginx/conf.d/stub_status.conf
-                   server {
-                       listen 127.0.0.1:80;
-                       server_name localhost 127.0.0.1;
+                 server {
+                     listen 127.0.0.1:8080;
 
-                       location = /stub_status {
-                           stub_status;        # exposes NGINX counters
-                           access_log off;     # keep logs clean
-                           allow 127.0.0.1;    # only local access
-                           deny all;
-                       }
-                   }
+                     location = /stub_status {
+                         stub_status;
+                         access_log off;
+                         allow 127.0.0.1;
+                         deny all;
+                     }
+                 }
                  ```
 
-                  **For remote monitoring:**
-                  - Change `listen` to bind to an accessible interface (e.g., `listen 80;`)
-                  - Replace `allow 127.0.0.1;` with your Netdata collector's IP address
-                  - Keep `deny all;` to block other IPs
+                 The page accepts only requests from the same host. If Netdata runs on another host, or NGINX runs in a container, change the `listen` line to `listen 8080;`, and in `allow` enter the address that the requests of Netdata come from.
 
-              2. Reload NGINX and restart Netdata
+              2. Check the configuration and reload NGINX. The reload does not interrupt requests in progress:
 
                  ```bash
-                 nginx -t
-                 # if OK:
-                 systemctl reload nginx    # or: nginx -s reload
-
-                 systemctl restart netdata
+                 sudo nginx -t && sudo nginx -s reload
                  ```
 
-                 After restart, Netdata will auto-detect the endpoint and begin collecting NGINX metrics.
+                 With the error `unknown directive "stub_status"`, your NGINX does not include the module. Install NGINX from a package, or build it with the option `--with-http_stub_status_module`.
+
+              3. Request the page from the Netdata host. It must start with `Active connections:`.
+
+                 ```bash
+                 curl http://127.0.0.1:8080/stub_status
+                 ```
+
+                 If it does not, search the NGINX error log for `bind()`. The message `Address already in use` means that another program uses the port, and NGINX still runs with its previous configuration.
+
+              4. Restart Netdata. It finds the page by itself on port 80 or 8080 of the same host. In all other cases, add a job with the address of the page in `url`.
       configuration:
         file:
           name: go.d/nginx.conf
@@ -113,159 +119,353 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the NGINX status page, which the directive `stub_status` enables.
               default_value: http://127.0.0.1/stub_status
               required: true
               group: Target
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
+            - name: headers
+              description: HTTP headers to add to the request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
+              default_value: ""
+              required: false
+              group: Request
+              detailed_description: |
+                A map of header names and values. `Host` replaces the host name that the request asks for. Use it when only one of your sites has the status page:
+
+                ```yaml
+                headers:
+                  Host: status.example.com
+                ```
+
+                See [secrets](/src/collectors/SECRETS.md) for the other ways to refer to a secret.
+            - name: not_follow_redirects
+              description: Treat a redirect as an error instead of following it.
+              default_value: no
+              required: false
+              group: Request
+            - name: force_http2
+              description: Use HTTP/2 for every request, over plain TCP (h2c) when the URL starts with `http://`. NGINX must have HTTP/2 enabled.
+              default_value: no
+              required: false
+              group: Request
+              detailed_description: |
+                By default, requests use HTTP/1.1. To accept HTTP/2, NGINX 1.25.1 or later needs the line [`http2 on`](https://nginx.org/en/docs/http/ngx_http_v2_module.html), and earlier versions need the `http2` parameter in the `listen` line. If `url` starts with `http://`, put `http2 on` in the default server block of the port, because NGINX ignores it in the other ones.
+
+                HTTP/2 requests always go directly to NGINX, even if you set `proxy_url` or the proxy environment variables.
+
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
+              description: Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Netdata sends the content of the file in the `Authorization` header. It reads the file before every request, so it uses a new token without a restart.
+
+                Outside Kubernetes, a missing file under `/var/run/secrets/` is not an error: Netdata sends the request without a token.
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: GET
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
               required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
               required: false
-              group: Request
-            - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
-              default_value: ""
-              required: false
-              group: Request
-            - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
+              group: Collection
+              detailed_description: |
+                Set it if NGINX can start later than Netdata. Without retries, a job that cannot read the status page when Netdata starts stays off until you restart Netdata.
 
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                A job is identified by the host and port of `url`.
         examples:
           folding:
             title: Config
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
-              folding:
-                enabled: false
+              description: NGINX on the same host, with the status page from Prerequisites.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1/stub_status
+                    url: http://127.0.0.1:8080/stub_status
             - name: HTTP authentication
-              description: Basic HTTP authentication.
+              description: Basic HTTP authentication. The password comes from the environment of the Netdata service.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8080/stub_status
+                    username: netdata
+                    password: ${env:NGINX_STATUS_PASSWORD}
+            - name: Status page of one site
+              description: For an NGINX that serves several sites and has the status page only on one of them.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1/stub_status
-                    username: username
-                    password: password
+                    headers:
+                      Host: status.example.com
+            - name: HTTPS with a private CA
+              description: For a certificate that your own certificate authority signed.
+              config: |
+                jobs:
+                  - name: internal
+                    url: https://nginx.example.com/stub_status
+                    tls_ca: /etc/ssl/certs/internal-ca.pem
             - name: HTTPS with self-signed certificate
-              description: NGINX with enabled HTTPS and self-signed certificate.
+              description: |
+                Do not validate server certificate chain and hostname.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1/stub_status
+                    url: https://127.0.0.1/stub_status
                     tls_skip_verify: yes
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
-                
+
                 Collecting metrics from local and remote instances.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1/stub_status
-                
+                    url: http://127.0.0.1:8080/stub_status
+
                   - name: remote
-                    url: http://192.0.2.1/stub_status
+                    url: http://192.0.2.1:8080/stub_status
     troubleshooting:
+      errors:
+        list:
+          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`. NGINX is down or uses another port. If Netdata runs in a container, `127.0.0.1` is the container itself, not the host.
+            fix: |
+              Find the port of NGINX on its host, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep nginx
+              ```
+
+              If NGINX starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": net/http: request canceled (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              NGINX did not answer within `timeout`. The message can also be `context deadline exceeded`.
+
+              If the message contains `while waiting for connection` or `i/o timeout`, Netdata could not even connect. The address is wrong, or a firewall drops the requests.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -w '%{time_total}\n' http://127.0.0.1:8080/stub_status
+              ```
+
+              If it succeeds but is slow, increase `timeout`. If it never finishes, check the address and the firewall.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": EOF"
+            cause: |
+              NGINX closed the connection without an answer. The server block that received the request probably has the line `return 444`. It is often used to reject requests that do not name one of your sites.
+            fix: |
+              Follow the steps under Prerequisites. The status page then has its own port, where the rules of your sites do not apply. Set `url` to the new address, and then restart Netdata.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The Netdata host cannot resolve the host name in `url`.
+            fix: |
+              Correct the host name, or use the IP address of NGINX. If several sites share this address, also set the `Host` header in `headers`.
+          - error: "error on HTTP request to '`url`': Get \"`other-url`\": tls: failed to verify certificate: `reason`"
+            when: |
+              `url` starts with `http://`, and the second address in the message starts with `https://`.
+            cause: |
+              A site redirects all requests to HTTPS, so the request does not reach the status page. With `not_follow_redirects: yes`, the message ends with `redirect` instead.
+            fix: |
+              Follow the steps under Prerequisites. The status page then has its own port, where the rules of your sites do not apply. Set `url` to the new address, and then restart Netdata.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              NGINX uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the NGINX certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of NGINX.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            cause: |
+              `url` contains an IP address, but the certificate of NGINX is valid only for host names. With a host name that the certificate does not include, the message is ``certificate is valid for `name`, not `host` ``.
+            fix: |
+              Use a host name from the certificate in `url`, such as `https://www.example.com/stub_status`. The Netdata host must be able to resolve it.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but NGINX uses plain HTTP on this port.
+            fix: |
+              Start `url` with `http://`, or use the HTTPS port of NGINX.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": http2: failed reading the frame payload: `reason`"
+            cause: |
+              The option `force_http2` is set, but NGINX does not accept HTTP/2 at this address. With an `https://` address, the message is `remote error: tls: no application protocol`.
+            fix: |
+              Remove `force_http2` from the job. NGINX accepts HTTP/1.1 at the same address. If you need HTTP/2, see the option `force_http2` for how to enable it in NGINX.
+          - error: "GET '`url`' returned HTTP status code: 400"
+            cause: |
+              `url` starts with `http://`, but NGINX uses HTTPS on this port.
+            fix: |
+              Start `url` with `https://`, or use the HTTP port of NGINX.
+          - error: "GET '`url`' returned HTTP status code: 401"
+            cause: |
+              The status page requires a login, and the job has no credentials or wrong ones.
+            fix: |
+              Set `username` and `password`, or `bearer_token_file` if the page expects a token. Then restart Netdata.
+          - error: "GET '`url`' returned HTTP status code: 403"
+            cause: |
+              NGINX does not allow requests for the status page from the address of Netdata. `allow 127.0.0.1` accepts only requests from the same host, so it also rejects Netdata when NGINX runs in a container.
+            fix: |
+              Add a line with the address that the requests come from, above `deny all`, and reload NGINX. The NGINX error log shows this address next to the message `access forbidden by rule`.
+
+              ```nginx
+              location = /stub_status {
+                  stub_status;
+                  access_log off;
+                  allow 127.0.0.1;
+                  allow 192.0.2.10;
+                  deny all;
+              }
+              ```
+
+              Then restart Netdata.
+          - error: "GET '`url`' returned HTTP status code: 404"
+            cause: |
+              The status page is not enabled, has another path, or belongs to another site of the same NGINX. A job that Netdata creates automatically tries four paths, so the log can have this message for each of them.
+            fix: |
+              Search the NGINX configuration for the page:
+
+              ```bash
+              sudo nginx -T | grep -B 5 stub_status
+              ```
+
+              - If nothing is found, follow the steps under Prerequisites.
+              - If the page has another path, set it in `url`.
+              - If only one of your sites has the page, set the `Host` header to the name of that site in `headers`.
+
+              Then restart Netdata.
+          - error: "error on parsing response from '`url`': no NGINX status in the response: check that 'url' is the stub_status page"
+            cause: |
+              NGINX answered, but with a page of one of your sites. Single-page applications do this: they return their start page for every path that does not exist.
+            fix: |
+              If you already have a status page, correct its address in `url`. Otherwise, follow the steps under Prerequisites. The status page then has its own port, where the rules of your sites do not apply.
+
+              Check the address with `curl`. The answer must start with `Active connections:`.
+
+              ```bash
+              curl http://127.0.0.1:8080/stub_status
+              ```
+
+              Then set `url` to this address, and restart Netdata.
+          - error: "the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8080/stub_status`, its port is not a number, or the user name or password in it contains a special character such as `/` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `127.0.0.1/stub_status`. If it contains a user name and password, the message is `the URL must start with 'http://' or 'https://'`.
+            fix: |
+              Start `url` with `http://` or `https://`: `http://127.0.0.1/stub_status`.
+          - error: "bearer token file: open \"`path`\": `reason`"
+            cause: |
+              The file in `bearer_token_file` does not exist on the Netdata host or in the Netdata container, or the `netdata` user cannot read it.
+            fix: |
+              Create the file, correct the path, or give the `netdata` user read access. Then restart Netdata. If the file appears only after Netdata starts, set `autodetection_retry`.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed, and it uses a secret reference such as `${env:NGINX_STATUS_PASSWORD}`. Netdata hides the details of every error of such a job, because they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). If the status page requires a login, the status code 401 is normal for the copy. Remove the copy when you have the reason.
+          - error: "Requests for `/stub_status` fill the access log of NGINX"
+            cause: |
+              NGINX logs the request that Netdata sends every time it collects data.
+            fix: |
+              Add the line `access_log off;` to the `location` block of the status page, and reload NGINX.
       problems:
         list: []
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        An open connection is in one of these states:
+
+        - `reading`: NGINX reads the header of a request.
+        - `writing`: NGINX processes a request or sends the response.
+        - `idle`: the client keeps the connection open for its next request.
+
+        NGINX usually handles every connection that it accepts. If `handled` is lower than `accepted`, it drops connections because it reached a limit, such as [worker_connections](https://nginx.org/en/docs/ngx_core_module.html#worker_connections).
+
+        The requests of Netdata are part of the values. Without other clients, NGINX shows one active connection in the state `writing`, and one request each time Netdata collects data.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The NGINX server that a job monitors.
           labels: []
           metrics:
             - name: nginx.connections

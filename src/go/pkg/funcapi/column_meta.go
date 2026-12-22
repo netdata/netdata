@@ -32,6 +32,9 @@ type ColumnMeta struct {
 	Summary       FieldSummary
 	Filter        FieldFilter
 	Visualization FieldVisual
+	// Max is the value that fills a bar, for columns with a fixed scale such as percentages.
+	// Nil lets the UI use the highest returned value.
+	Max *float64
 
 	// Special Flags
 	UniqueKey    bool

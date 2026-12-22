@@ -1,6 +1,7 @@
 {
   "vnode": "test-vnode",
   "update_every": 15,
+  "autodetection_retry": 15,
   "dsn": "sqlserver://localhost:1433",
   "timeout": 5,
   "collect_disabled_jobs": true,
@@ -13,6 +14,15 @@
       "timeout": 0,
       "limit": 500,
       "time_window_days": 7
+    },
+    "query_history": {
+      "disabled": true,
+      "timeout": 20,
+      "limit": 1000
+    },
+    "running_queries": {
+      "disabled": true,
+      "timeout": 25
     },
     "deadlock_info": {
       "disabled": false,

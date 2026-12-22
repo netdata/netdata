@@ -88,55 +88,6 @@ void rrdeng_metric_retention_delete_by_id(STORAGE_INSTANCE *si, UUIDMAP_ID id);
 extern STORAGE_METRICS_GROUP *rrdeng_metrics_group_get(STORAGE_INSTANCE *si, uint64_t seed);
 extern void rrdeng_metrics_group_release(STORAGE_INSTANCE *si, STORAGE_METRICS_GROUP *smg);
 
-typedef struct rrdengine_size_statistics {
-    size_t default_granularity_secs;
-
-    size_t sizeof_datafile;
-    size_t sizeof_page_in_cache;
-    size_t sizeof_point_data;
-    size_t sizeof_page_data;
-
-    size_t pages_per_extent;
-
-    size_t datafiles;
-    size_t extents;
-    size_t extents_pages;
-    size_t points;
-    size_t metrics;
-    size_t metrics_pages;
-
-    size_t extents_compressed_bytes;
-    size_t pages_uncompressed_bytes;
-    time_t pages_duration_secs;
-
-    struct {
-        size_t pages;
-        size_t pages_uncompressed_bytes;
-        time_t pages_duration_secs;
-        size_t points;
-    } page_types[256];
-
-    size_t single_point_pages;
-
-    time_t first_time_s;
-    time_t last_time_s;
-
-    size_t currently_collected_metrics;
-    size_t estimated_concurrently_collected_metrics;
-
-    size_t disk_space;
-    size_t max_disk_space;
-
-    time_t database_retention_secs;
-    double average_compression_savings;
-    double average_point_duration_secs;
-    double average_metric_retention_secs;
-
-    double ephemeral_metrics_per_day_percent;
-
-    double average_page_size_bytes;
-} RRDENG_SIZE_STATS;
-
 struct time_and_count {
     size_t count;
     usec_t usec;
@@ -254,7 +205,6 @@ struct rrdeng_buffer_sizes {
 struct rrdeng_buffer_sizes rrdeng_pulse_memory_sizes(void);
 struct rrdeng_cache_efficiency_stats rrdeng_get_cache_efficiency_stats(void);
 
-RRDENG_SIZE_STATS rrdeng_size_statistics(struct rrdengine_instance *ctx);
 size_t rrdeng_collectors_running(struct rrdengine_instance *ctx);
 
 #endif /* NETDATA_RRDENGINEAPI_H */

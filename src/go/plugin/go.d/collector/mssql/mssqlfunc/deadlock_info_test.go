@@ -463,7 +463,7 @@ func TestFetchMSSQLErrorRows_PreservesSystemHealthResolverErrors(t *testing.T) {
 				Number:  297,
 				Message: "VIEW SERVER STATE permission was denied",
 			},
-			check: func(t *testing.T, err error) { assert.True(t, isDeadlockPermissionError(err)) },
+			check: func(t *testing.T, err error) { assert.True(t, isPermissionError(err)) },
 		},
 	}
 
@@ -654,7 +654,7 @@ func TestDeadlockPermissionErrorDetection(t *testing.T) {
 		Number:  297,
 		Message: "VIEW SERVER STATE permission was denied",
 	}
-	assert.True(t, isDeadlockPermissionError(err))
+	assert.True(t, isPermissionError(err))
 }
 
 func TestCollectDeadlockInfo_PermissionDenied(t *testing.T) {

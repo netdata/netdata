@@ -29,10 +29,10 @@ var modelUnits = []string{"u0", "u1", "u2", "u3", "u4", "u5"}
 
 // TestModel drives groups of two to four members through random schedules of crashes, restarts, pauses, stalls
 // (a member that stays visible but stops deciding), one-way and two-way link cuts, unit list changes, handovers, and
-// forced standby holds and releases. Every round checks the harness invariants (see cluster). Once every member runs
+// forced standby holds and resumes. Every round checks the harness invariants (see cluster). Once every member runs
 // and every link is up, the views converge and the test checks that exactly one member is active unless every member
 // is held, every unit a member that is not held has gets exactly one owner that all members agree on, and that nothing
-// moves while nothing changes. Then every held member is released: no unit moves to it. Last, the first-ranked member
+// moves while nothing changes. Then every held member is resumed: no unit moves to it. Last, the first-ranked member
 // that is not active crashes and restarts: the units it did not collect keep their owners, and the units it collected
 // stay where they moved.
 func TestModel(t *testing.T) {
@@ -98,7 +98,7 @@ func TestModel(t *testing.T) {
 				}
 			}
 
-			if err := checkReleaseKeepsOwners(c); err != nil {
+			if err := checkResumeKeepsOwners(c); err != nil {
 				t.Fatalf("seed %d: %v\nschedule:\n%s", seed, err, trace)
 			}
 			if err := checkNoFailback(c); err != nil {
@@ -165,8 +165,8 @@ func runModelSchedule(t *testing.T, seed uint64) (*cluster, string) {
 			}
 		case 3:
 			if n, ok := pick(func(n *node) bool { return n.paused && !n.crashed }); ok {
-				resume(n.id)(c)
-				event = "resume " + n.id
+				unpause(n.id)(c)
+				event = "unpause " + n.id
 			}
 		case 4:
 			a, b := pair()
@@ -207,8 +207,8 @@ func runModelSchedule(t *testing.T, seed uint64) (*cluster, string) {
 			}
 		case 12:
 			if n, ok := pick(func(n *node) bool { return !n.crashed && n.held }); ok {
-				release(n.id)(c)
-				event = "release " + n.id
+				resume(n.id)(c)
+				event = "resume " + n.id
 			}
 		}
 		d := time.Duration(rng.IntN(16)) * testTick
@@ -247,7 +247,7 @@ func checkConverged(c *cluster) error {
 	var actives []string
 	allHeld := true
 	for _, id := range ids {
-		if c.nodes[id].last.Self.State == StateActive {
+		if c.nodes[id].last.Self.Role == RoleActive {
 			actives = append(actives, id)
 		}
 		allHeld = allHeld && c.nodes[id].held
@@ -268,10 +268,10 @@ func checkConverged(c *cluster) error {
 	candidates := make(map[string][]string)
 	for _, id := range ids {
 		n := c.nodes[id]
-		if n.last.Active != active || n.last.Split() {
+		if split := len(n.last.ActiveMembers) > 1; firstActive(n.last) != active || split {
 			errs = append(
 				errs,
-				fmt.Errorf("%s sees active %q (split %v), want %q", id, n.last.Active, n.last.Split(), active),
+				fmt.Errorf("%s sees active %q (split %v), want %q", id, firstActive(n.last), split, active),
 			)
 		}
 		for _, u := range n.units {
@@ -353,7 +353,7 @@ func countLackedUnits(c *cluster) int {
 	for _, id := range c.ids() {
 		d := c.nodes[id].last
 		for _, u := range d.Units {
-			if d.Owns(u.ID) && d.Self.State != StateActive {
+			if d.Owns(u.ID) && d.Self.Role != RoleActive {
 				n++
 			}
 		}
@@ -361,17 +361,17 @@ func countLackedUnits(c *cluster) int {
 	return n
 }
 
-// checkReleaseKeepsOwners releases every held member and lets the group settle. A released member claims nothing, so
-// every unit that has an owner keeps it; a unit that only held members had gets an owner once they are released.
-func checkReleaseKeepsOwners(c *cluster) error {
-	var released []string
+// checkResumeKeepsOwners resumes every held member and lets the group settle. A resumed member claims nothing, so
+// every unit that has an owner keeps it; a unit that only held members had gets an owner once they are resumed.
+func checkResumeKeepsOwners(c *cluster) error {
+	var resumed []string
 	for _, id := range c.ids() {
 		if c.nodes[id].held {
-			release(id)(c)
-			released = append(released, id)
+			resume(id)(c)
+			resumed = append(resumed, id)
 		}
 	}
-	if len(released) == 0 {
+	if len(resumed) == 0 {
 		return nil
 	}
 	owners := make(map[string]string)
@@ -383,13 +383,13 @@ func checkReleaseKeepsOwners(c *cluster) error {
 
 	c.run(modelSettle)
 	if err := checkConverged(c); err != nil {
-		return fmt.Errorf("not converged after releasing %v: %w", released, err)
+		return fmt.Errorf("not converged after resuming %v: %w", resumed, err)
 	}
 	var errs []error
-	for _, u := range c.nodes[released[0]].last.Units {
+	for _, u := range c.nodes[resumed[0]].last.Units {
 		if prev := owners[u.ID]; prev != "" && prev != u.Owner {
-			errs = append(errs, fmt.Errorf("unit %s moved from %s to %s when %v were released", u.ID, prev, u.Owner,
-				released))
+			errs = append(errs, fmt.Errorf("unit %s moved from %s to %s when %v were resumed", u.ID, prev, u.Owner,
+				resumed))
 		}
 	}
 	return errors.Join(errs...)
@@ -402,7 +402,7 @@ func checkNoFailback(c *cluster) error {
 	var returning *node
 	for _, id := range c.ids() {
 		n := c.nodes[id]
-		if n.last.Self.State == StateActive {
+		if n.last.Self.Role == RoleActive {
 			continue
 		}
 		if returning == nil || compareRank(n.last.Self, returning.last.Self) < 0 {

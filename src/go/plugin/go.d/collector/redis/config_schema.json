@@ -6,7 +6,7 @@
     "properties": {
       "address": {
         "title": "Address",
-        "description": "Redis server address as a URL: `redis://` or `rediss://` (TLS) for TCP, `unix://` for a Unix socket.",
+        "description": "Server address as a URL: `redis://` for TCP, `rediss://` for TCP with TLS, or `unix://` for a Unix socket.",
         "type": "string",
         "default": "redis://@localhost:6379"
       },
@@ -19,7 +19,7 @@
       },
       "username": {
         "title": "Username",
-        "description": "Username for authentication. A username in the address takes precedence.",
+        "description": "Username for authentication. Leave empty when the server has only a password. A username in the address takes precedence.",
         "type": "string"
       },
       "password": {
@@ -64,7 +64,7 @@
       },
       "ping_samples": {
         "title": "Ping samples",
-        "description": "Number of PING commands sent each data collection interval to measure latency.",
+        "description": "Number of `PING` commands sent in every data collection to measure latency.",
         "type": "integer",
         "minimum": 1,
         "default": 5
@@ -76,24 +76,24 @@
         "properties": {
           "top_queries": {
             "title": "Top Queries",
-            "description": "Settings of the Top Queries function, which lists the slowest recent commands from the Redis slow log.",
+            "description": "Settings of the Top Queries Function, which lists the slowest recent commands from the slow log of the server.",
             "type": "object",
             "properties": {
               "disabled": {
                 "title": "Disabled",
-                "description": "Disable the Top Queries function.",
+                "description": "Disable the Top Queries Function.",
                 "type": "boolean",
                 "default": false
               },
               "timeout": {
                 "title": "Timeout",
-                "description": "Query timeout, in seconds. Zero uses the collector timeout.",
+                "description": "Timeout of a Top Queries request, in seconds. Zero uses the job's `timeout`.",
                 "type": "number",
                 "minimum": 0
               },
               "limit": {
                 "title": "Limit",
-                "description": "Maximum number of slow log entries to return. Zero uses the default (500).",
+                "description": "Maximum number of slow commands to return. Zero uses the default (500).",
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 5000,
@@ -107,26 +107,106 @@
         "title": "Virtual node",
         "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
+      },
+      "ha": {
+        "title": "High availability",
+        "description": "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "description": "Collect this job from one Agent of the group at a time. Every Agent of the group needs the same job.",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Unit name",
+            "description": "Optional. Jobs with the same unit name move between Agents together. Set the same name on every Agent. Leave empty to identify the job automatically.",
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9._-]+$"
+          },
+          "group": {
+            "title": "Group",
+            "description": "Optional. The high availability group to use when this Agent runs more than one.",
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "type": "object"
+            },
+            "then": {
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        ]
       }
     },
     "required": [
       "address"
+    ],
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "vnode": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "vnode"
+          ]
+        },
+        "then": {
+          "properties": {
+            "ha": {
+              "type": "null"
+            }
+          }
+        }
+      }
     ]
   },
   "uiSchema": {
     "address": {
-      "ui:help": "TCP connection: `redis://user:password@host:port/db`. TLS: `rediss://user:password@host:port/db`. Unix socket: `unix://user:password@/path/to/redis.sock?db=0`.\n\nSetting any TLS option also enables TLS for a `redis://` address.",
+      "ui:help": "- TCP: `redis://127.0.0.1:6379`\n- TCP with TLS: `rediss://redis.example.com:6379`\n- Unix socket: `unix:///var/run/redis/redis.sock`\n\nSet the credentials on the Auth tab, or put them in the address: `redis://netdata:${env+urienc:REDIS_PASSWORD}@127.0.0.1:6379`. `+urienc` encodes special characters. In a password that you type into the address, encode them yourself: `p@ss` becomes `p%40ss`.\n\nAny option on the TLS tab also turns on TLS for a `redis://` address.",
       "ui:widget": "password"
     },
     "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
+      "ui:help": "Accepts decimals, for example `1.5`."
     },
     "password": {
-      "ui:widget": "password"
+      "ui:widget": "password",
+      "ui:placeholder": "${env:REDIS_PASSWORD}"
+    },
+    "functions": {
+      "top_queries": {
+        "ui:help": "Command arguments in the results can contain keys and values, including personal data."
+      }
     },
     "vnode": {
-      "ui:placeholder": "<example-vnode-name>",
+      "ui:placeholder": "redis-server",
       "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
+    },
+    "ha": {
+      "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
+      "ui:order": [
+        "enabled",
+        "name",
+        "group"
+      ],
+      "group": {
+        "ui:placeholder": "dc1"
+      }
     },
     "ui:flavour": "tabs",
     "ui:options": {
@@ -171,15 +251,11 @@
         {
           "title": "Virtual Node",
           "fields": [
-            "vnode"
+            "vnode",
+            "ha"
           ]
         }
       ]
-    },
-    "functions": {
-      "top_queries": {
-        "ui:help": "Command arguments in the results may contain unmasked literals, including personal data."
-      }
     }
   }
 }

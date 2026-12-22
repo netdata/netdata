@@ -956,9 +956,13 @@ void pgd_copy_to_extent(PGD *pg, uint8_t *dst, uint32_t dst_size)
     internal_fatal(!(pg->states & PGD_STATE_SCHEDULED_FOR_FLUSHING),
                    "Copying to extent a page that is not scheduled for flushing");
     uint32_t header = rrdeng_page_header_size(pg->type);
-    uint32_t expected = pgd_payload_size(pg) + header;
-    internal_fatal(expected != dst_size, "Wrong disk footprint size requested (need %u, available %u)",
-                   expected, dst_size);
+
+    // a gorilla chain may still grow while it is copied, when a collector appends at shutdown: its
+    // buffer count is not read here, gorilla_writer_serialize() ends the copy at the last buffer that fits
+    internal_fatal(rrdeng_page_type_base(pg->type) != RRDENG_PAGE_TYPE_GORILLA_32BIT &&
+                       pgd_payload_size(pg) + header != dst_size,
+                   "Wrong disk footprint size requested (need %u, available %u)",
+                   pgd_payload_size(pg) + header, dst_size);
 
     if(header) {
         memcpy(dst, &pg->counter_anchor, header);
@@ -974,14 +978,11 @@ void pgd_copy_to_extent(PGD *pg, uint8_t *dst, uint32_t dst_size)
             internal_fatal(!pg->gorilla.writer,
                            "pgd_copy_to_extent() not implemented for NULL gorilla writers");
 
-            internal_fatal(pg->gorilla.num_buffers == 0,
-                           "pgd_copy_to_extent() gorilla writer does not have any buffers");
-
             bool ok = gorilla_writer_serialize(pg->gorilla.writer, dst, dst_size);
             UNUSED(ok);
             internal_fatal(!ok,
-                           "pgd_copy_to_extent() tried to serialize pg=%p, gw=%p (with dst_size=%u bytes, num_buffers=%u)",
-                           pg, pg->gorilla.writer, dst_size, pg->gorilla.num_buffers);
+                           "pgd_copy_to_extent() tried to serialize pg=%p, gw=%p (with dst_size=%u bytes)",
+                           pg, pg->gorilla.writer, dst_size);
             break;
         }
 

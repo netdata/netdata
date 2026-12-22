@@ -254,7 +254,9 @@
           "type": "string",
           "enum": [
             "absolute",
-            "incremental"
+            "incremental",
+            "percentage-of-absolute-row",
+            "percentage-of-incremental-row"
           ]
         },
         "aggregation": {

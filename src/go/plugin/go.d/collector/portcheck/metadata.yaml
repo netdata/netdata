@@ -10,7 +10,15 @@ modules:
         icon_filename: globe.svg
         categories:
           - data-collection.synthetic-testing
-      keywords: []
+      keywords:
+        - tcp
+        - udp
+        - port
+        - port check
+        - open port
+        - service availability
+        - reachability
+        - connection latency
       related_resources:
         integrations:
           list: []
@@ -19,43 +27,46 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Collector for monitoring service availability and response time. It can be used to check if specific ports are open or reachable on a target system.
+          Monitor whether TCP and UDP ports on a host are reachable, and how long TCP connections take.
 
-          It supports both TCP and UDP protocols over IPv4 and IPv6 networks.
+          Every port has a status and the time since that status last changed:
 
-          | Protocol | Check Description                                                                                                           |
-          |----------|-----------------------------------------------------------------------------------------------------------------------------|
-          | TCP      | Attempts to establish a TCP connection to the specified ports on the target system.                                         |
-          | UDP      | Sends a 0-byte UDP packet to the specified ports on the target system and analyzes ICMP responses to determine port status. |
+          | Protocol | Status | Meaning |
+          |:---|:---|:---|
+          | TCP | `success` | The port accepted the connection. |
+          | TCP | `timeout` | Nothing answered within `timeout`. The host is usually down, or a firewall drops the packets. |
+          | TCP | `failed` | The connection failed for another reason, such as a closed port or a host name that cannot be resolved. |
+          | UDP | `closed` | An ICMP Destination Unreachable message came back. The port is closed, or a firewall rejects the packets. |
+          | UDP | `open/filtered` | No such message came back. The port is open, a firewall drops the packets, or the host is down. |
 
-          Possible TCP statuses:
+          :::info
 
-          | TCP Status | Description                                                 |
-          |------------|-------------------------------------------------------------|
-          | success    | Connection established successfully.                        |
-          | timeout    | Connection timed out after waiting for configured duration. |
-          | failed     | An error occurred during the connection attempt.            |
+          A UDP port of a host that is down looks the same as an open one. To notice that the host is down, check one of its TCP ports too, or use the Ping integration.
 
-          Possible UDP statuses:
+          :::
+        method_description: |
+          Netdata checks all ports of a job at the same time, from the host where the Agent runs:
 
-          | UDP Status    | Description                                                                                                                                                           |
-          |---------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-          | open/filtered | No response received within the configured timeout. This status indicates the port is either open or filtered, but the exact state cannot be determined definitively. |
-          | closed        | Received an ICMP Destination Unreachable message, indicating the port is closed.                                                                                      |
-        method_description: ""
+          - **TCP**: it opens a connection to the port and closes it without sending data.
+          - **UDP**: it sends one empty packet to the port and waits for an ICMP message. It does not read replies of the service.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          TCP checks need no special permission.
+
+          UDP checks read ICMP messages, which needs the `CAP_NET_RAW` capability on Linux, or the `setuid` bit on other Unix systems, on `go.d.plugin`. Netdata installation sets it.
       default_behavior:
         auto_detection:
           description: ""
         limits:
-          description: ""
+          description: |
+            A Linux host limits how many ICMP messages it sends. When more than five of the UDP ports you check on it are closed at the same time, some of them can show `open/filtered` instead of `closed`.
         performance_impact:
-          description: ""
+          description: |
+            Every data collection makes one connection to each TCP port and sends one packet to each UDP port. Some services log connections that close without sending data.
     setup:
       prerequisites:
         list: []
@@ -69,119 +80,166 @@ modules:
             title: Config options
             enabled: true
           list:
+            - name: host
+              description: IPv4 address, IPv6 address, or host name to check.
+              default_value: ""
+              required: true
+              group: Target
+              detailed_description: |
+                A host name is resolved for every check. When it has several addresses, a TCP check tries all of them, and a UDP check uses one of them, IPv4 if there is one.
+            - name: ports
+              description: TCP ports to check. Set at least one TCP or UDP port.
+              default_value: ""
+              required: false
+              group: Target
+            - name: udp_ports
+              description: UDP ports to check. Set at least one TCP or UDP port.
+              default_value: ""
+              required: false
+              group: Target
+            - name: timeout
+              description: How long to wait for a port to respond, in seconds.
+              default_value: 2
+              required: false
+              group: Target
+              detailed_description: |
+                - **TCP**: the time to resolve the host name and connect.
+                - **UDP**: a check waits for an ICMP message for 70% of this time. An open port sends none, so its check always waits that long.
+
+                Keep it shorter than `update_every`, so that a check finishes before the next one is due.
             - name: update_every
-              description: Data collection frequency (seconds).
+              description: Data collection interval, in seconds.
               default_value: 5
               required: false
               group: Collection
             - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
               required: false
               group: Collection
-
-            - name: host
-              description: Remote host address (IPv4, IPv6, or DNS name).
-              default_value: ""
-              required: true
-              group: Target
-            - name: ports
-              description: List of TCP ports to check (numeric format).
-              default_value: "[]"
-              required: false
-              group: Target
-            - name: udp_ports
-              description: List of UDP ports to check (numeric format).
-              default_value: "[]"
-              required: false
-              group: Target
-            - name: timeout
-              description: Port check timeout (seconds).
-              default_value: 2
-              required: false
-              group: Target
-
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
               group: Virtual Node
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                A job is identified by `host`; the ports it checks are what it collects.
         examples:
           folding:
             title: Config
             enabled: true
           list:
-            - name: Check TCP ports (IPv4)
-              description: An example configuration.
+            - name: TCP ports
+              description: Check SSH and HTTPS on one host.
               config: |
                 jobs:
-                  - name: local
-                    host: 127.0.0.1
+                  - name: web_server
+                    host: 192.0.2.10
                     ports:
                       - 22
-                      - 23
-            - name: Check TCP ports (IPv6)
-              description: An example configuration.
+                      - 443
+            - name: TCP and UDP ports
+              description: Check both ports of a DNS server.
               config: |
                 jobs:
-                  - name: local
-                    host: "[2001:DB8::1]"
+                  - name: dns_server
+                    host: dns.example.com
                     ports:
-                      - 80
-                      - 8080
-            - name: Check UDP ports (IPv4)
-              description: An example configuration.
+                      - 53
+                    udp_ports:
+                      - 53
+            - name: IPv6 address
+              description: Put the address in quotes.
               config: |
                 jobs:
-                  - name: local
-                    host: 127.0.0.1
-                    udp_ports:
-                      - 3120
-                      - 3121
-            - name: Check UDP ports (IPv6)
-              description: An example configuration.
-              config: |
-                jobs:
-                  - name: local
-                    host: [::1]
-                    udp_ports:
-                      - 3120
-                      - 3121
+                  - name: web_server_ipv6
+                    host: "2001:db8::10"
+                    ports:
+                      - 443
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-                
-                Multiple instances.
+              description: One job per host. Job names must be unique.
               config: |
                 jobs:
-                  - name: server1
-                    host: 127.0.0.1
+                  - name: web_server1
+                    host: 192.0.2.10
                     ports:
-                      - 22
-                      - 23
-                
-                  - name: server2
-                    host: 203.0.113.10
+                      - 443
+
+                  - name: web_server2
+                    host: 192.0.2.11
                     ports:
-                      - 22
-                      - 23
+                      - 443
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: missing required parameter: 'host' must be specified"
+            cause: The job has no `host`.
+            fix: Set `host` to the IP address or name of the host to check.
+          - error: "config validation: missing required parameters: at least one of 'ports' (TCP) or 'udp_ports' (UDP) must be specified"
+            cause: The job has no ports to check.
+            fix: List at least one port in `ports` or `udp_ports`.
+          - error: "disabling UDP checks for '`host`': failed to listen for ICMP packets: listen ip4:icmp : socket: operation not permitted"
+            when: "The job has `udp_ports`. IPv6 hosts show `listen ip6:ipv6-icmp` instead."
+            cause: "`go.d.plugin` lacks the permission to read ICMP messages: the `CAP_NET_RAW` capability on Linux, or the `setuid` bit on other Unix systems. Netdata installation sets it, but an upgrade or a manual copy of the plugin can lose it. TCP checks of the job continue."
+            fix: |
+              Restore what Netdata installation sets, using your installation prefix, then restart the Netdata Agent: UDP checks stay off until the job restarts.
+
+              On Linux, check the plugin's capabilities, then set the installation's full set: `setcap` replaces every capability the file has, and other collectors need the rest.
+
+              ```bash
+              getcap /usr/libexec/netdata/plugins.d/go.d.plugin
+              sudo setcap "cap_dac_read_search+epi cap_net_admin+epi cap_net_raw=eip cap_net_bind_service=eip" /usr/libexec/netdata/plugins.d/go.d.plugin
+              ```
+
+              On other Unix systems, the plugin must be owned by `root` for the `setuid` bit to apply:
+
+              ```bash
+              sudo chown root:netdata /usr/libexec/netdata/plugins.d/go.d.plugin
+              sudo chmod 4750 /usr/libexec/netdata/plugins.d/go.d.plugin
+              ```
+          - error: "UDP port check failed for '`host:port`': failed to resolve UDP address: lookup `host` on `dns-server`: no such host"
+            cause: The Agent host cannot resolve the name in `host`. Until it can, the UDP charts of the job have gaps, and its TCP ports show `failed`.
+            fix: Correct the name in `host`, use an IP address, or fix the resolver of the Agent host.
+          - error: "no UDP port could be checked: `reason`"
+            when: The job has only `udp_ports`.
+            cause: The check of every UDP port failed, for the reason at the end of the message. When this happens as the job starts, the job does not start.
+            fix: Fix the reason, which is one of the two errors above in most cases. To let the job start by itself once the reason is gone, set `autodetection_retry`.
+          - error: A TCP port shows `failed` or `timeout` although the service is up
+            cause: The Agent host cannot connect to the port, even if other hosts can. Netdata does not log why a TCP check failed.
+            fix: |
+              Connect to the port from the Agent host, or from inside the container when Netdata runs in one, to see the reason:
+
+              ```bash
+              nc -vz -w 2 192.0.2.10 443
+              ```
+
+              If the connection works but is slow, raise `timeout`.
+          - error: A UDP port shows `open/filtered` although the service is down
+            cause: "No ICMP message came back: the host is down, a firewall drops the packet or the message, or the host limits how many it sends (see Limits)."
+            fix: Allow ICMP Destination Unreachable messages from the host to the Agent host, and keep the number of UDP ports you check on one Linux host at five or fewer.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        Charts have gaps, not zeros, when there is nothing to measure:
+
+        - TCP connection latency, while connections to the port fail.
+        - All charts of a UDP port, when its check cannot run, for example because the host name does not resolve.
       availability: []
       scopes:
         - name: TCP endpoint
-          description: These metrics refer to the TCP endpoint.
+          description: One instance per port in `ports`.
           labels:
             - name: host
-              description: The hostname or IP address of the target system, as specified in the configuration.
+              description: The host as written in `host`.
             - name: port
-              description: The TCP port being monitored, as defined in the 'ports' configuration parameter.
+              description: The TCP port number.
           metrics:
             - name: portcheck.status
               description: TCP Check Status
@@ -204,12 +262,12 @@ modules:
               dimensions:
                 - name: time
         - name: UDP endpoint
-          description: These metrics refer to the UDP endpoint.
+          description: One instance per port in `udp_ports`.
           labels:
             - name: host
-              description: The hostname or IP address of the target system, as specified in the configuration.
+              description: The host as written in `host`.
             - name: port
-              description: The UDP port being monitored, as defined in the 'udp_ports' configuration parameter.
+              description: The UDP port number.
           metrics:
             - name: portcheck.udp_port_status
               description: UDP Port Check Status

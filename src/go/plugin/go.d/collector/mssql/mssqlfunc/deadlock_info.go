@@ -117,6 +117,7 @@ var deadlockColumns = []deadlockColumn{
 			FullWidth: true,
 			Wrap:      true,
 			Visible:   true,
+			Transform: funcapi.FieldTransformSQL,
 		},
 		Value: func(r *deadlockRowData) any { return r.queryText },
 	},
@@ -268,7 +269,7 @@ func (f *funcDeadlockInfo) MethodParams(ctx context.Context, method string) ([]f
 
 func (f *funcDeadlockInfo) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
 	r := f.router
-	return r.runFunction(ctx, r.cfg.deadlockInfoTimeout(), f.collectData)
+	return r.runFunction(ctx, r.deps.DB(), r.cfg.deadlockInfoTimeout(), f.collectData)
 }
 
 func (f *funcDeadlockInfo) Cleanup(ctx context.Context) {}
@@ -287,7 +288,7 @@ func (f *funcDeadlockInfo) collectData(ctx context.Context) *funcapi.FunctionRes
 		if response := timeout.contextError(ctx, err); response != nil {
 			return f.buildResponse(response.Status, response.Message, nil)
 		}
-		if isDeadlockPermissionError(err) {
+		if isPermissionError(err) {
 			return f.buildResponse(403, f.router.deadlockPermissionMessage(), nil)
 		}
 		f.router.log.Warningf("deadlock-info: query failed: %v", err)
@@ -298,7 +299,7 @@ func (f *funcDeadlockInfo) collectData(ctx context.Context) *funcapi.FunctionRes
 		return f.buildResponse(200, noDeadlockFoundMessage(source), nil)
 	}
 
-	dbNames, dbErr := f.queryDatabaseNames(ctx)
+	dbNames, dbErr := readDatabaseNames(ctx, f.router.deps.DB())
 	if dbErr != nil {
 		if response := timeout.contextError(ctx, dbErr); response != nil {
 			return f.buildResponse(response.Status, response.Message, nil)
@@ -413,7 +414,7 @@ func (f *funcDeadlockInfo) queryLatestDeadlock(ctx context.Context) (time.Time, 
 }
 
 func shouldFallbackDeadlockEventFile(err error) bool {
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || isDeadlockPermissionError(err) {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || isPermissionError(err) {
 		return false
 	}
 	if errors.Is(err, errDeadlockEventFileUnavailable) {
@@ -425,28 +426,6 @@ func shouldFallbackDeadlockEventFile(err error) bool {
 		return sqlErr.Number == 25717 || sqlErr.Number == 25718
 	}
 	return false
-}
-
-func (f *funcDeadlockInfo) queryDatabaseNames(ctx context.Context) (map[int]string, error) {
-	rows, err := f.router.deps.DB().QueryContext(ctx, queryDatabaseNamesByID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	names := make(map[int]string)
-	for rows.Next() {
-		var id int
-		var name string
-		if err := rows.Scan(&id, &name); err != nil {
-			return nil, err
-		}
-		names[id] = name
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return names, nil
 }
 
 type mssqlDeadlockTxn struct {
@@ -674,10 +653,10 @@ func buildDeadlockRows(parseRes mssqlDeadlockParseResult, deadlockID string, dbN
 			isVictim = "true"
 		}
 
-		queryText := strmutil.TruncateText(strings.TrimSpace(txn.queryText), topQueriesMaxTextLength)
+		queryText := strmutil.TruncateText(strings.TrimSpace(txn.queryText), maxQueryTextLength)
 		lockMode := formatLockMode(strings.TrimSpace(txn.lockMode))
 		lockStatus := strings.TrimSpace(txn.lockStatus)
-		waitResource := strmutil.TruncateText(strings.TrimSpace(txn.waitResource), topQueriesMaxTextLength)
+		waitResource := strmutil.TruncateText(strings.TrimSpace(txn.waitResource), maxQueryTextLength)
 
 		rows = append(rows, deadlockRowData{
 			rowID:        fmt.Sprintf("%s:%s", deadlockID, processID),
@@ -726,7 +705,7 @@ func generateDeadlockID(t time.Time) string {
 	return t.Format("20060102150405") + fmt.Sprintf("%06d", micros)
 }
 
-func isDeadlockPermissionError(err error) bool {
+func isPermissionError(err error) bool {
 	var sqlErr mssqlDriver.Error
 	if errors.As(err, &sqlErr) {
 		if sqlErr.Number == 297 || sqlErr.Number == 229 {
@@ -748,7 +727,7 @@ func isDeadlockPermissionError(err error) bool {
 }
 
 func (r *router) deadlockPermissionMessage() string {
-	permission := r.xeReadPermission()
+	permission := r.serverStatePermission()
 	return fmt.Sprintf("deadlock-info requires %s permission. Grant with: GRANT %s TO [netdata_user];", permission, permission)
 }
 

@@ -3,83 +3,73 @@
 package filecheck
 
 import (
-	"fmt"
+	"context"
+	"errors"
+	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) collectDirs(mx map[string]int64) {
-	now := time.Now()
-
-	if c.isTimeToDiscoverDirs(now) {
-		c.lastDiscDirsTime = now
-		c.curDirs = c.discoveryDirs()
-	}
-
-	var infos []*statInfo
-
-	for _, dir := range c.curDirs {
-		si := getStatInfo(dir)
-		infos = append(infos, si)
-
-		c.collectDir(mx, si, now)
-	}
-
-	c.updateDirCharts(infos)
-}
-
-func (c *Collector) collectDir(mx map[string]int64, si *statInfo, now time.Time) {
-	px := fmt.Sprintf("dir_%s_", si.path)
-
-	mx[px+"existence_status_exist"] = 0
-	mx[px+"existence_status_not_exist"] = 0
-	if !si.exists {
-		mx[px+"existence_status_not_exist"] = 1
-	} else {
-		mx[px+"existence_status_exist"] = 1
-	}
-
-	if si.fi == nil || !si.fi.IsDir() {
+func (c *Collector) collectDir(ctx context.Context, dir pathMetrics, now time.Time) {
+	fi := c.statPath(dir)
+	if fi == nil {
 		return
 	}
 
-	mx[px+"mtime_ago"] = int64(now.Sub(si.fi.ModTime()).Seconds())
-
-	if v, err := calcFilesInDir(si.path); err == nil {
-		mx[px+"files_count"] = v
-	}
-	if c.Dirs.CollectDirSize {
-		if v, err := calcDirSize(si.path); err == nil {
-			mx[px+"size_bytes"] = v
+	// A path listed without wildcards can be another kind of object: keep its charts, with gaps.
+	mtimeAgo, entries, size := math.NaN(), math.NaN(), math.NaN()
+	if fi.IsDir() {
+		mtimeAgo = modificationAge(now, fi)
+		if n, err := countDirEntries(dir.path); err == nil {
+			entries = float64(n)
+		} else {
+			c.Limit("filecheck:count:"+dir.path, 1, time.Hour).Warningf("count directory entries: %v", err)
+		}
+		if c.Dirs.CollectDirSize {
+			if n, err := dirTreeSize(ctx, dir.path); err == nil {
+				size = float64(n)
+			} else if ctx.Err() == nil {
+				c.Limit("filecheck:size:"+dir.path, 1, time.Hour).Warningf("calculate directory size: %v", err)
+			}
 		}
 	}
-}
 
-func (c *Collector) discoveryDirs() (dirs []string) {
-	return discoverFilesOrDirs(c.Dirs.Include, func(v string, fi os.FileInfo) bool {
-		return fi.IsDir() && !c.dirsFilter.MatchString(v)
+	values := []float64{mtimeAgo, entries, size}
+	if !c.Dirs.CollectDirSize {
+		values = values[:2]
+	}
+	dir.readings.ObservePoint(metrix.MeasureSetPoint{
+		Values: values,
 	})
 }
 
-func (c *Collector) isTimeToDiscoverDirs(now time.Time) bool {
-	return now.After(c.lastDiscDirsTime.Add(c.DiscoveryEvery.Duration()))
-}
-
-func calcFilesInDir(dirPath string) (int64, error) {
-	f, err := os.Open(dirPath)
+// countDirEntries returns the number of entries directly inside a directory, subdirectories included.
+func countDirEntries(path string) (int, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = f.Close() }()
 	names, err := f.Readdirnames(-1)
-	return int64(len(names)), err
+	return len(names), err
 }
 
-func calcDirSize(dirPath string) (int64, error) {
+// dirTreeSize returns the total size of everything under a directory except subdirectories themselves. Any directory
+// it cannot read fails the whole sum. An entry removed during the walk is left out of the sum.
+func dirTreeSize(ctx context.Context, root string) (int64, error) {
 	var size int64
-	err := filepath.Walk(dirPath, func(_ string, fi os.FileInfo, err error) error {
+	err := filepath.Walk(root, func(path string, fi os.FileInfo, err error) error {
 		if err != nil {
+			if path != root && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if !fi.IsDir() {

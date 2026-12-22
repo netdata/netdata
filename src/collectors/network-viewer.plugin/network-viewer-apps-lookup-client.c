@@ -3,6 +3,7 @@
 
 #include "network-viewer-apps-lookup-client.h"
 #include "libnetdata/netipc/netipc_netdata.h"
+#include "collectors/collectors-ipc/ipc-latency-histogram.h"
 
 #include <poll.h>
 #include <sys/eventfd.h>
@@ -78,22 +79,8 @@ static uint64_t apps_lookup_cache_evictions_lru = 0;
 static uint64_t apps_lookup_peer_connect_attempts = 0;
 static uint64_t apps_lookup_peer_disconnects = 0;
 static uint64_t apps_lookup_intake_depth = 0;
-static uint64_t apps_lookup_worker_duration_le_1ms = 0;
-static uint64_t apps_lookup_worker_duration_le_5ms = 0;
-static uint64_t apps_lookup_worker_duration_le_10ms = 0;
-static uint64_t apps_lookup_worker_duration_le_50ms = 0;
-static uint64_t apps_lookup_worker_duration_le_100ms = 0;
-static uint64_t apps_lookup_worker_duration_le_500ms = 0;
-static uint64_t apps_lookup_worker_duration_le_1000ms = 0;
-static uint64_t apps_lookup_worker_duration_gt_1000ms = 0;
-static uint64_t apps_lookup_handler_overhead_le_1ms = 0;
-static uint64_t apps_lookup_handler_overhead_le_5ms = 0;
-static uint64_t apps_lookup_handler_overhead_le_10ms = 0;
-static uint64_t apps_lookup_handler_overhead_le_50ms = 0;
-static uint64_t apps_lookup_handler_overhead_le_100ms = 0;
-static uint64_t apps_lookup_handler_overhead_le_500ms = 0;
-static uint64_t apps_lookup_handler_overhead_le_1000ms = 0;
-static uint64_t apps_lookup_handler_overhead_gt_1000ms = 0;
+static IPC_LATENCY_HISTOGRAM apps_lookup_worker_duration = { 0 };
+static IPC_LATENCY_HISTOGRAM apps_lookup_handler_overhead = { 0 };
 
 static void nv_apps_lookup_counter_inc(uint64_t *counter)
 {
@@ -103,60 +90,6 @@ static void nv_apps_lookup_counter_inc(uint64_t *counter)
 static uint64_t nv_apps_lookup_counter_get(uint64_t *counter)
 {
     return __atomic_load_n(counter, __ATOMIC_RELAXED);
-}
-
-static void nv_apps_lookup_duration_observe(usec_t duration_ut, uint64_t *buckets[8])
-{
-    uint64_t duration_ms = duration_ut / USEC_PER_MS;
-
-    if (duration_ms <= 1)
-        nv_apps_lookup_counter_inc(buckets[0]);
-    else if (duration_ms <= 5)
-        nv_apps_lookup_counter_inc(buckets[1]);
-    else if (duration_ms <= 10)
-        nv_apps_lookup_counter_inc(buckets[2]);
-    else if (duration_ms <= 50)
-        nv_apps_lookup_counter_inc(buckets[3]);
-    else if (duration_ms <= 100)
-        nv_apps_lookup_counter_inc(buckets[4]);
-    else if (duration_ms <= 500)
-        nv_apps_lookup_counter_inc(buckets[5]);
-    else if (duration_ms <= 1000)
-        nv_apps_lookup_counter_inc(buckets[6]);
-    else
-        nv_apps_lookup_counter_inc(buckets[7]);
-}
-
-static void nv_apps_lookup_worker_duration_observe(usec_t duration_ut)
-{
-    uint64_t *buckets[8] = {
-        &apps_lookup_worker_duration_le_1ms,
-        &apps_lookup_worker_duration_le_5ms,
-        &apps_lookup_worker_duration_le_10ms,
-        &apps_lookup_worker_duration_le_50ms,
-        &apps_lookup_worker_duration_le_100ms,
-        &apps_lookup_worker_duration_le_500ms,
-        &apps_lookup_worker_duration_le_1000ms,
-        &apps_lookup_worker_duration_gt_1000ms,
-    };
-
-    nv_apps_lookup_duration_observe(duration_ut, buckets);
-}
-
-static void nv_apps_lookup_handler_overhead_observe(usec_t duration_ut)
-{
-    uint64_t *buckets[8] = {
-        &apps_lookup_handler_overhead_le_1ms,
-        &apps_lookup_handler_overhead_le_5ms,
-        &apps_lookup_handler_overhead_le_10ms,
-        &apps_lookup_handler_overhead_le_50ms,
-        &apps_lookup_handler_overhead_le_100ms,
-        &apps_lookup_handler_overhead_le_500ms,
-        &apps_lookup_handler_overhead_le_1000ms,
-        &apps_lookup_handler_overhead_gt_1000ms,
-    };
-
-    nv_apps_lookup_duration_observe(duration_ut, buckets);
 }
 
 static void nv_apps_lookup_pid_key(uint32_t pid, char key[16])
@@ -648,7 +581,7 @@ static void nv_apps_lookup_worker_main(void *arg __maybe_unused)
         nv_apps_lookup_counter_inc(&apps_lookup_requests_sent);
         usec_t started_ut = now_monotonic_usec();
         nipc_error_t err = nipc_client_call_apps_lookup(&apps_lookup_client_ctx, pids, pid_count, &response);
-        nv_apps_lookup_worker_duration_observe(now_monotonic_usec() - started_ut);
+        ipc_latency_histogram_observe(&apps_lookup_worker_duration, now_monotonic_usec() - started_ut);
 
         if (err == NIPC_ERR_ABORTED) {
             // shutdown aborted the in-flight call; exit quietly through the stop check
@@ -805,7 +738,7 @@ void nv_apps_lookup_warm_pids(const uint32_t *pids, size_t pid_count)
     working_count = nv_apps_lookup_sort_unique_pids(working_pids, working_count);
     if (working_count == 0) {
         freez(working_pids);
-        nv_apps_lookup_handler_overhead_observe(now_monotonic_usec() - started_ut);
+        ipc_latency_histogram_observe(&apps_lookup_handler_overhead, now_monotonic_usec() - started_ut);
         return;
     }
 
@@ -828,7 +761,7 @@ void nv_apps_lookup_warm_pids(const uint32_t *pids, size_t pid_count)
     netdata_mutex_unlock(&apps_lookup_cache_mutex);
 
     if (lookup_count == 0) {
-        nv_apps_lookup_handler_overhead_observe(now_monotonic_usec() - started_ut);
+        ipc_latency_histogram_observe(&apps_lookup_handler_overhead, now_monotonic_usec() - started_ut);
         freez(working_pids);
         return;
     }
@@ -848,7 +781,7 @@ void nv_apps_lookup_warm_pids(const uint32_t *pids, size_t pid_count)
 
     nv_apps_lookup_signal_worker();
 
-    nv_apps_lookup_handler_overhead_observe(now_monotonic_usec() - started_ut);
+    ipc_latency_histogram_observe(&apps_lookup_handler_overhead, now_monotonic_usec() - started_ut);
     freez(working_pids);
 }
 
@@ -935,25 +868,24 @@ void nv_apps_lookup_send_charts_to_netdata(usec_t dt)
                 "DIMENSION cache_evictions_lru '' incremental 1 1\n"
                 "CHART netdata.collector_ipc_apps_lookup_client_peer '' 'Network Viewer APPS_LOOKUP Client Peer' 'events/s' network-viewer.plugin netdata.collector.ipc.apps_lookup.client.peer line 140042 1\n"
                 "DIMENSION peer_connect_attempts '' incremental 1 1\n"
-                "DIMENSION peer_disconnects '' incremental 1 1\n"
-                "CHART netdata.collector_ipc_apps_lookup_client_worker_duration '' 'Network Viewer APPS_LOOKUP Worker Request Duration' 'requests/s' network-viewer.plugin netdata.collector.ipc.apps_lookup.client.worker_request_duration_ms stacked 140043 1\n"
-                "DIMENSION le_1ms '' incremental 1 1\n"
-                "DIMENSION le_5ms '' incremental 1 1\n"
-                "DIMENSION le_10ms '' incremental 1 1\n"
-                "DIMENSION le_50ms '' incremental 1 1\n"
-                "DIMENSION le_100ms '' incremental 1 1\n"
-                "DIMENSION le_500ms '' incremental 1 1\n"
-                "DIMENSION le_1000ms '' incremental 1 1\n"
-                "DIMENSION gt_1000ms '' incremental 1 1\n"
-                "CHART netdata.collector_ipc_apps_lookup_client_handler_overhead '' 'Network Viewer APPS_LOOKUP Function Handler Overhead' 'calls/s' network-viewer.plugin netdata.collector.ipc.apps_lookup.client.function_handler_overhead_ms stacked 140044 1\n"
-                "DIMENSION le_1ms '' incremental 1 1\n"
-                "DIMENSION le_5ms '' incremental 1 1\n"
-                "DIMENSION le_10ms '' incremental 1 1\n"
-                "DIMENSION le_50ms '' incremental 1 1\n"
-                "DIMENSION le_100ms '' incremental 1 1\n"
-                "DIMENSION le_500ms '' incremental 1 1\n"
-                "DIMENSION le_1000ms '' incremental 1 1\n"
-                "DIMENSION gt_1000ms '' incremental 1 1\n"
+                "DIMENSION peer_disconnects '' incremental 1 1\n");
+        ipc_latency_histogram_chart_definition(
+            "netdata.collector_ipc_apps_lookup_client_worker_duration",
+            "Network Viewer APPS_LOOKUP Worker Request Duration",
+            "requests/s",
+            "network-viewer.plugin",
+            "netdata.collector.ipc.apps_lookup.client.worker_request_duration_ms",
+            140043,
+            1);
+        ipc_latency_histogram_chart_definition(
+            "netdata.collector_ipc_apps_lookup_client_handler_overhead",
+            "Network Viewer APPS_LOOKUP Function Handler Overhead",
+            "calls/s",
+            "network-viewer.plugin",
+            "netdata.collector.ipc.apps_lookup.client.function_handler_overhead_ms",
+            140044,
+            1);
+        fprintf(stdout,
                 "CHART netdata.collector_ipc_apps_lookup_client_intake '' 'Network Viewer APPS_LOOKUP Intake Depth' 'pids' network-viewer.plugin netdata.collector.ipc.apps_lookup.client.intake_depth line 140045 1\n"
                 "DIMENSION intake_depth '' absolute 1 1\n");
     }
@@ -974,29 +906,6 @@ void nv_apps_lookup_send_charts_to_netdata(usec_t dt)
             "BEGIN netdata.collector_ipc_apps_lookup_client_peer %" PRIu64 "\n"
             "SET peer_connect_attempts = %" PRIu64 "\n"
             "SET peer_disconnects = %" PRIu64 "\n"
-            "END\n"
-            "BEGIN netdata.collector_ipc_apps_lookup_client_worker_duration %" PRIu64 "\n"
-            "SET le_1ms = %" PRIu64 "\n"
-            "SET le_5ms = %" PRIu64 "\n"
-            "SET le_10ms = %" PRIu64 "\n"
-            "SET le_50ms = %" PRIu64 "\n"
-            "SET le_100ms = %" PRIu64 "\n"
-            "SET le_500ms = %" PRIu64 "\n"
-            "SET le_1000ms = %" PRIu64 "\n"
-            "SET gt_1000ms = %" PRIu64 "\n"
-            "END\n"
-            "BEGIN netdata.collector_ipc_apps_lookup_client_handler_overhead %" PRIu64 "\n"
-            "SET le_1ms = %" PRIu64 "\n"
-            "SET le_5ms = %" PRIu64 "\n"
-            "SET le_10ms = %" PRIu64 "\n"
-            "SET le_50ms = %" PRIu64 "\n"
-            "SET le_100ms = %" PRIu64 "\n"
-            "SET le_500ms = %" PRIu64 "\n"
-            "SET le_1000ms = %" PRIu64 "\n"
-            "SET gt_1000ms = %" PRIu64 "\n"
-            "END\n"
-            "BEGIN netdata.collector_ipc_apps_lookup_client_intake %" PRIu64 "\n"
-            "SET intake_depth = %" PRIu64 "\n"
             "END\n",
             dt,
             nv_apps_lookup_counter_get(&apps_lookup_requests_sent),
@@ -1010,25 +919,13 @@ void nv_apps_lookup_send_charts_to_netdata(usec_t dt)
             nv_apps_lookup_counter_get(&apps_lookup_cache_evictions_lru),
             dt,
             nv_apps_lookup_counter_get(&apps_lookup_peer_connect_attempts),
-            nv_apps_lookup_counter_get(&apps_lookup_peer_disconnects),
-            dt,
-            nv_apps_lookup_counter_get(&apps_lookup_worker_duration_le_1ms),
-            nv_apps_lookup_counter_get(&apps_lookup_worker_duration_le_5ms),
-            nv_apps_lookup_counter_get(&apps_lookup_worker_duration_le_10ms),
-            nv_apps_lookup_counter_get(&apps_lookup_worker_duration_le_50ms),
-            nv_apps_lookup_counter_get(&apps_lookup_worker_duration_le_100ms),
-            nv_apps_lookup_counter_get(&apps_lookup_worker_duration_le_500ms),
-            nv_apps_lookup_counter_get(&apps_lookup_worker_duration_le_1000ms),
-            nv_apps_lookup_counter_get(&apps_lookup_worker_duration_gt_1000ms),
-            dt,
-            nv_apps_lookup_counter_get(&apps_lookup_handler_overhead_le_1ms),
-            nv_apps_lookup_counter_get(&apps_lookup_handler_overhead_le_5ms),
-            nv_apps_lookup_counter_get(&apps_lookup_handler_overhead_le_10ms),
-            nv_apps_lookup_counter_get(&apps_lookup_handler_overhead_le_50ms),
-            nv_apps_lookup_counter_get(&apps_lookup_handler_overhead_le_100ms),
-            nv_apps_lookup_counter_get(&apps_lookup_handler_overhead_le_500ms),
-            nv_apps_lookup_counter_get(&apps_lookup_handler_overhead_le_1000ms),
-            nv_apps_lookup_counter_get(&apps_lookup_handler_overhead_gt_1000ms),
+            nv_apps_lookup_counter_get(&apps_lookup_peer_disconnects));
+    ipc_latency_histogram_chart_values("netdata.collector_ipc_apps_lookup_client_worker_duration", dt, &apps_lookup_worker_duration);
+    ipc_latency_histogram_chart_values("netdata.collector_ipc_apps_lookup_client_handler_overhead", dt, &apps_lookup_handler_overhead);
+    fprintf(stdout,
+            "BEGIN netdata.collector_ipc_apps_lookup_client_intake %" PRIu64 "\n"
+            "SET intake_depth = %" PRIu64 "\n"
+            "END\n",
             dt,
             nv_apps_lookup_counter_get(&apps_lookup_intake_depth));
 }

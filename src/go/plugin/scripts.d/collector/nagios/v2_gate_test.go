@@ -164,9 +164,7 @@ func TestV2Gate_G2_PerfdataRouting(t *testing.T) {
 func TestV2Gate_G3_ChartLifecycleChurn(t *testing.T) {
 	newHarness := func(t *testing.T) (*chartengine.Engine, metrix.CollectorStore, func(includeB bool) chartengine.Plan) {
 		t.Helper()
-		engine, err := chartengine.New()
-		require.NoError(t, err)
-		require.NoError(t, engine.LoadYAML([]byte(New().ChartTemplateYAML()), 1))
+		engine := collecttest.NewChartEngine(t, New())
 
 		store := metrix.NewCollectorStore()
 		emit := func(includeB bool) chartengine.Plan {
@@ -350,9 +348,7 @@ func TestV2Gate_G5_ScalingPrecisionEquivalence(t *testing.T) {
 // (perfdata.*). The chart ID intentionally drops the redundant nagios. prefix; the collector
 // identity is already in the chart type (the job full name).
 func TestV2Gate_AutogenPerfdataContextSingleNamespaced(t *testing.T) {
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(New().ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, New())
 
 	store := metrix.NewCollectorStore()
 	cc := gateCycleController(t, store)
@@ -390,9 +386,7 @@ func TestV2Gate_AutogenPerfdataContextSingleNamespaced(t *testing.T) {
 }
 
 func TestV2Gate_ExecutionCPUUsesGaugeAlgorithm(t *testing.T) {
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(New().ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, New())
 
 	store := metrix.NewCollectorStore()
 	cc := gateCycleController(t, store)

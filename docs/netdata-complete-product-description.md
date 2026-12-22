@@ -246,7 +246,7 @@ Netdata monitors the full infrastructure stack — operating systems, processes,
 
 **Functions** (live inspection, on demand)
 - System: `processes`, `containers-vms`, `systemd-services`, `systemd-list-units`, `mount-points`, `block-devices`, `network-interfaces`, `network-connections`, `network-protocols`, `dns-queries`, `topology:network-connections`
-- Hardware: `sensors`, `ipmi-sensors`, `redfish:sensors`, `redfish:hardware`, `redfish:logs`, `smbios-memory-inventory`
+- Hardware: `sensors`, `ipmi-sensors`, `redfish:sensors`, `redfish:hardware`, `redfish:logs`, `smbios-memory-inventory`, `smartctl:disks`, `smartctl:attributes`
 - Containers, storage, virtualization: `docker:container-ls`, `ceph:osds`, `ceph:pools`, `vsphere:readiness`, `topology:vsphere`
 - Network: `snmp:interfaces`, `snmp:bgp-peers`, `snmp:licenses`, `snmp:traps`, `flows:netflow`, `topology:snmp` (see Network Performance Monitoring)
 - Netdata itself: `netdata-streaming`, `topology:streaming`, `netdata-api-calls`, `netdata-metrics-cardinality`, `config`
@@ -729,7 +729,7 @@ Netdata monitors AWS, Azure and Google Cloud managed services: 31 AWS services (
 **Related cloud integrations**
 - Entra ID (Azure AD) authentication for SQL Server, PostgreSQL and the generic `sql` collector
 - [Secrets](/src/collectors/SECRETS.md) from AWS Secrets Manager and Azure Key Vault in collector configurations
-- Alert notifications through [AWS SNS](/integrations/cloud-notifications/integrations/amazon_sns.md); metrics export to [AWS Kinesis](/src/exporting/aws_kinesis/integrations/aws_kinesis.md)
+- Alert notifications through [AWS SNS](/integrations/cloud-notifications/integrations/amazon_sns.md)
 - Network flows [labelled with AWS and Azure published IP ranges](/docs/npm/network-flows/enrichment.md) (see Network Performance Monitoring)
 
 **Value**
@@ -1069,7 +1069,7 @@ We say Netdata supports 2,000+ integrations, counting collectors and network dev
 **Capabilities**
 
 **Exporting metrics**
-- Exporting engine connectors: Graphite, OpenTSDB, JSON (each also over HTTP), Prometheus remote write, AWS Kinesis, Google Cloud Pub/Sub, MongoDB
+- Exporting engine connectors: Graphite, OpenTSDB, JSON (each also over HTTP), Prometheus remote write, MongoDB
 - [Prometheus remote write](/src/exporting/prometheus/integrations/prometheus_remote_write.md) to 26 documented destinations, including Thanos, Cortex, VictoriaMetrics, Kafka, Elasticsearch and others
 - [Prometheus scraping](/src/exporting/prometheus/README.md) of any Agent or Parent (`/api/v1/allmetrics`)
 

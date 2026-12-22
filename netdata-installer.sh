@@ -233,23 +233,17 @@ USAGE: ${PROGRAM} [options]
   --disable-plugin-dem       Explicitly disable the DEM plugin.
   --enable-plugin-statsd     Enable the experimental Go StatsD plugin. Default: disabled.
   --disable-plugin-statsd    Explicitly disable the Go StatsD plugin.
-  --enable-plugin-ha         Enable the experimental high availability coordinator plugin. Default: disabled.
+  --enable-plugin-ha         Enable the experimental high availability coordinator plugin. Default: enabled on Linux.
   --disable-plugin-ha        Explicitly disable the high availability coordinator plugin.
   --enable-plugin-wmi        Enable the remote Windows WMI plugin. Default: enabled on Linux.
   --disable-plugin-wmi       Explicitly disable the remote Windows WMI plugin.
   --enable-plugin-ipmi       Enable the Go IPMI plugin (Linux). Default: enabled on Linux.
   --disable-plugin-ipmi      Explicitly disable the Go IPMI plugin.
-  --enable-exporting-kinesis Enable AWS Kinesis exporting connector. Default: enable it when libaws_cpp_sdk_kinesis
-                             and its dependencies are available.
-  --disable-exporting-kinesis Explicitly disable AWS Kinesis exporting connector.
   --enable-exporting-prometheus-remote-write Enable Prometheus remote write exporting connector. Default: enable it
                              when libprotobuf and libsnappy are available.
   --disable-exporting-prometheus-remote-write Explicitly disable Prometheus remote write exporting connector.
   --enable-exporting-mongodb Enable MongoDB exporting connector. Default: enable it when libmongoc is available.
   --disable-exporting-mongodb Explicitly disable MongoDB exporting connector.
-  --enable-exporting-pubsub  Enable Google Cloud PubSub exporting connector. Default: enable it when
-                             libgoogle_cloud_cpp_pubsub_protos and its dependencies are available.
-  --disable-exporting-pubsub Explicitly disable Google Cloud PubSub exporting connector.
   --enable-lto               Enable link-time optimization. Default: disabled.
   --disable-lto              Explicitly disable link-time optimization.
   --enable-ml                Enable anomaly detection with machine learning. Default: autodetect.
@@ -289,6 +283,7 @@ ENABLE_IBM=0
 ENABLE_SCRIPTS=1
 ENABLE_STATSD=0
 ENABLE_HA=0
+[ "$(uname -s)" = "Linux" ] && ENABLE_HA=1
 ENABLE_WMI=0
 [ "$(uname -s)" = "Linux" ] && ENABLE_WMI=1
 ENABLE_IPMI=0
@@ -366,21 +361,15 @@ while [ -n "${1}" ]; do
     "--disable-plugin-wmi") ENABLE_WMI=0 ;;
     "--enable-plugin-ipmi") ENABLE_IPMI=1 ;;
     "--disable-plugin-ipmi") ENABLE_IPMI=0 ;;
-    "--enable-exporting-kinesis" | "--enable-backend-kinesis")
-      # TODO: Needs CMake Support
-      ;;
-    "--disable-exporting-kinesis" | "--disable-backend-kinesis")
-      # TODO: Needs CMake Support
+    "--enable-exporting-kinesis" | "--enable-backend-kinesis" | "--disable-exporting-kinesis" | "--disable-backend-kinesis")
+      warning "The AWS Kinesis exporting connector has been removed. Ignoring ${1}."
       ;;
     "--enable-exporting-prometheus-remote-write" | "--enable-backend-prometheus-remote-write") EXPORTER_PROMETHEUS=1 ;;
     "--disable-exporting-prometheus-remote-write" | "--disable-backend-prometheus-remote-write") EXPORTER_PROMETHEUS=0 ;;
     "--enable-exporting-mongodb" | "--enable-backend-mongodb") EXPORTER_MONGODB=1 ;;
     "--disable-exporting-mongodb" | "--disable-backend-mongodb") EXPORTER_MONGODB=0 ;;
-    "--enable-exporting-pubsub")
-      # TODO: Needs CMake support
-      ;;
-    "--disable-exporting-pubsub")
-      # TODO: Needs CMake support
+    "--enable-exporting-pubsub" | "--disable-exporting-pubsub")
+      warning "The Google Cloud Pub/Sub exporting connector has been removed. Ignoring ${1}."
       ;;
     "--enable-ml") NETDATA_ENABLE_ML=1 ;;
     "--disable-ml") NETDATA_ENABLE_ML=0 ;;

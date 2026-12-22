@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -18,23 +17,31 @@ import (
 //
 // Metadata, gossiped by memberlist with every alive message (at most memberlist's 512 bytes):
 //
-//	version(1) state(1) epoch(8) unit count(4) unit digest(8) name(1+n)
+//	version(1) role(1) epoch(8) name(1+n)
 //
 // Unit list, sent by state exchange (memberlist push/pull and a reliable message on change):
 //
-//	version(1) kind(1) member ID(1+n) unit count(4) units: [ID(1+n) flags(1) node(16, with the node flag)]...
+//	version(1) kind(1) member ID(1+n) incarnation(8) sequence(8) unit count(4)
+//	units: [ID(1+n) flags(1) node(16, with the node flag)]...
 //
 // Leaving notice, sent best effort to the alive members right before a graceful leave:
 //
 //	version(1) kind(1) member ID(1+n)
 //
-// Units are sorted by ID with no repeats. A unit whose node is known (the node its jobs report into, as the local
-// consumers sent it) carries the node flag and the 16-byte node ID, which is never all zero. The digest is the FNV-1a 64-bit hash of the unit list from the unit count
-// on, so a receiver can tell whether the list it holds is the one the metadata announces.
+// Identity request and reply, sent only to verify an alternate join address:
+//
+//	version(1) kind(1) token(16) join address(1+n) sender member ID(1+n) sender advertised address(1+n)
+//
+// The incarnation is chosen at random by each runtime of a member and the sequence counts that runtime's lists from 1,
+// so a receiver can tell a member's newer list from an older one that arrives after it. Units are sorted by ID with
+// no repeats. A unit whose node is known (the node its jobs report into, as the local
+// consumers sent it) carries the node flag and the 16-byte node ID, which is never all zero.
 const (
-	formatVersion byte = 1
-	kindUnitList  byte = 1
-	kindLeaving   byte = 2
+	formatVersion       byte = 2
+	kindUnitList        byte = 1
+	kindLeaving         byte = 2
+	kindIdentityRequest byte = 3
+	kindIdentityReply   byte = 4
 
 	flagCollecting byte = 1
 	flagNode       byte = 2
@@ -43,9 +50,9 @@ const (
 
 	maxString = 255
 	// metaFixedSize is the metadata before the name.
-	metaFixedSize = 1 + 1 + 8 + 4 + 8
-	// MaxMetaSize is the largest metadata this codec produces: the fixed part and the longest name.
-	MaxMetaSize = metaFixedSize + 1 + maxString
+	metaFixedSize = 1 + 1 + 8
+	// maxMetaSize is the largest metadata this codec produces: the fixed part and the longest name.
+	maxMetaSize = metaFixedSize + 1 + maxString
 )
 
 // MaxUnits bounds a unit list at the design target of units per group. A member never holds more units than its
@@ -53,12 +60,10 @@ const (
 // to memberlist's 20 MB message limit. The units' source refuses a unit beyond it, so a member's list always encodes.
 const MaxUnits = 10000
 
-// Meta is what a member gossips about itself.
-type Meta struct {
-	State      decision.State
-	Epoch      uint64
-	UnitCount  uint32
-	UnitDigest uint64
+// meta is what a member gossips about itself.
+type meta struct {
+	Role  decision.Role
+	Epoch uint64
 	// Name is the member's host name, for display.
 	Name string
 }
@@ -66,77 +71,77 @@ type Meta struct {
 // NodeID is the node a unit's jobs report into.
 type NodeID [nodeIDSize]byte
 
-// UnitList is a member's unit list as it travels by state exchange.
-type UnitList struct {
+// unitList is a member's unit list as it travels by state exchange.
+type unitList struct {
 	Member string
-	Units  []decision.HeldUnit
+	// Incarnation identifies the runtime of the member that made the list; Sequence orders that runtime's lists.
+	Incarnation uint64
+	Sequence    uint64
+	Units       []decision.AdvertisedUnit
 	// Nodes maps a unit of Units to its node, for the units whose node is known; nil when none is. A zero node
 	// counts as unknown.
 	Nodes map[string]NodeID
 }
 
-// EncodeMeta encodes metadata. A name longer than 255 bytes is cut at a character boundary.
-func EncodeMeta(m Meta) ([]byte, error) {
-	if !validState(m.State) {
-		return nil, fmt.Errorf("invalid member state %d", m.State)
+// encodeMeta encodes metadata. A name longer than 255 bytes is cut at a character boundary.
+func encodeMeta(m meta) ([]byte, error) {
+	if !validRole(m.Role) {
+		return nil, fmt.Errorf("invalid member role %d", m.Role)
 	}
 	name := truncate(m.Name, maxString)
 	if err := checkText(name, true); err != nil {
 		return nil, fmt.Errorf("member name: %w", err)
 	}
 	b := make([]byte, 0, metaFixedSize+1+len(name))
-	b = append(b, formatVersion, byte(m.State))
+	b = append(b, formatVersion, byte(m.Role))
 	b = binary.BigEndian.AppendUint64(b, m.Epoch)
-	b = binary.BigEndian.AppendUint32(b, m.UnitCount)
-	b = binary.BigEndian.AppendUint64(b, m.UnitDigest)
 	b = appendString(b, name)
 	return b, nil
 }
 
-// DecodeMeta decodes metadata. It rejects another version, an unknown state, a malformed name and trailing bytes.
-func DecodeMeta(b []byte) (Meta, error) {
+// decodeMeta decodes metadata. It rejects another version, an unknown role, a malformed name and trailing bytes.
+func decodeMeta(b []byte) (meta, error) {
 	r := reader{b: b}
 	if v := r.byte(); r.err == nil && v != formatVersion {
-		return Meta{}, fmt.Errorf("unsupported metadata version %d", v)
+		return meta{}, fmt.Errorf("unsupported metadata version %d", v)
 	}
-	var m Meta
-	state := decision.State(r.byte())
+	var m meta
+	role := decision.Role(r.byte())
 	m.Epoch = r.uint64()
-	m.UnitCount = r.uint32()
-	m.UnitDigest = r.uint64()
 	m.Name = r.string()
 	if err := r.finish(); err != nil {
-		return Meta{}, fmt.Errorf("metadata: %w", err)
+		return meta{}, fmt.Errorf("metadata: %w", err)
 	}
-	if !validState(state) {
-		return Meta{}, fmt.Errorf("metadata: unknown member state %d", state)
+	if !validRole(role) {
+		return meta{}, fmt.Errorf("metadata: unknown member role %d", role)
 	}
-	m.State = state
+	m.Role = role
 	if err := checkText(m.Name, true); err != nil {
-		return Meta{}, fmt.Errorf("metadata: member name: %w", err)
+		return meta{}, fmt.Errorf("metadata: member name: %w", err)
 	}
 	return m, nil
 }
 
-// EncodeUnitList encodes a member's unit list and returns it with its count and digest for the metadata. Units
-// MUST be sorted by ID with no repeats, as decision.Decision.Self holds them.
-func EncodeUnitList(l UnitList) (data []byte, count uint32, digest uint64, err error) {
+// encodeUnitList encodes a member's unit list. Units MUST be sorted by ID with no repeats, as decision.Decision.Self
+// holds them.
+func encodeUnitList(l unitList) ([]byte, error) {
 	if err := checkID(l.Member); err != nil {
-		return nil, 0, 0, fmt.Errorf("member ID: %w", err)
+		return nil, fmt.Errorf("member ID: %w", err)
 	}
 	if len(l.Units) > MaxUnits {
-		return nil, 0, 0, fmt.Errorf("%d units, more than %d", len(l.Units), MaxUnits)
+		return nil, fmt.Errorf("%d units, more than %d", len(l.Units), MaxUnits)
 	}
 	b := []byte{formatVersion, kindUnitList}
 	b = appendString(b, l.Member)
-	start := len(b)
+	b = binary.BigEndian.AppendUint64(b, l.Incarnation)
+	b = binary.BigEndian.AppendUint64(b, l.Sequence)
 	b = binary.BigEndian.AppendUint32(b, uint32(len(l.Units)))
 	for i, u := range l.Units {
 		if err := CheckUnitID(u.ID); err != nil {
-			return nil, 0, 0, fmt.Errorf("unit %d: %w", i, err)
+			return nil, fmt.Errorf("unit %d: %w", i, err)
 		}
 		if i > 0 && strings.Compare(l.Units[i-1].ID, u.ID) >= 0 {
-			return nil, 0, 0, errors.New("units are not sorted without repeats")
+			return nil, errors.New("units are not sorted without repeats")
 		}
 		b = appendString(b, u.ID)
 		var flags byte
@@ -153,34 +158,35 @@ func EncodeUnitList(l UnitList) (data []byte, count uint32, digest uint64, err e
 			b = append(b, node[:]...)
 		}
 	}
-	return b, uint32(len(l.Units)), unitDigest(b[start:]), nil
+	return b, nil
 }
 
-// DecodeUnitList decodes a unit list and returns it with its digest. It rejects another version or kind, a
+// decodeUnitList decodes a unit list. It rejects another version or kind, a
 // malformed ID or unit, unknown flags, a zero node, units out of order or repeated, a count that does not match, and
 // trailing bytes, before any unit list is built.
-func DecodeUnitList(b []byte) (UnitList, uint64, error) {
+func decodeUnitList(b []byte) (unitList, error) {
 	r := reader{b: b}
 	if err := r.header(kindUnitList); err != nil {
-		return UnitList{}, 0, err
+		return unitList{}, err
 	}
 	member := r.string()
-	start := r.off
+	incarnation := r.uint64()
+	sequence := r.uint64()
 	count := r.uint32()
 	if r.err != nil {
-		return UnitList{}, 0, fmt.Errorf("unit list: %w", r.err)
+		return unitList{}, fmt.Errorf("unit list: %w", r.err)
 	}
 	if err := checkID(member); err != nil {
-		return UnitList{}, 0, fmt.Errorf("unit list: member ID: %w", err)
+		return unitList{}, fmt.Errorf("unit list: member ID: %w", err)
 	}
 	if count > MaxUnits {
-		return UnitList{}, 0, fmt.Errorf("unit list: %d units, more than %d", count, MaxUnits)
+		return unitList{}, fmt.Errorf("unit list: %d units, more than %d", count, MaxUnits)
 	}
 	// Every unit takes at least three bytes, so a count the message cannot hold is refused before allocating.
 	if uint64(count)*3 > uint64(len(b)-r.off) {
-		return UnitList{}, 0, errors.New("unit list: count exceeds the message")
+		return unitList{}, errors.New("unit list: count exceeds the message")
 	}
-	units := make([]decision.HeldUnit, 0, count)
+	units := make([]decision.AdvertisedUnit, 0, count)
 	var nodes map[string]NodeID
 	for i := range count {
 		id := r.string()
@@ -190,17 +196,17 @@ func DecodeUnitList(b []byte) (UnitList, uint64, error) {
 			copy(node[:], r.take(nodeIDSize))
 		}
 		if r.err != nil {
-			return UnitList{}, 0, fmt.Errorf("unit list: unit %d: %w", i, r.err)
+			return unitList{}, fmt.Errorf("unit list: unit %d: %w", i, r.err)
 		}
 		if err := CheckUnitID(id); err != nil {
-			return UnitList{}, 0, fmt.Errorf("unit list: unit %d: %w", i, err)
+			return unitList{}, fmt.Errorf("unit list: unit %d: %w", i, err)
 		}
 		if flags&^(flagCollecting|flagNode) != 0 {
-			return UnitList{}, 0, fmt.Errorf("unit list: unit %d: unknown flags %#x", i, flags)
+			return unitList{}, fmt.Errorf("unit list: unit %d: unknown flags %#x", i, flags)
 		}
 		if flags&flagNode != 0 {
 			if node == (NodeID{}) {
-				return UnitList{}, 0, fmt.Errorf("unit list: unit %d: zero node", i)
+				return unitList{}, fmt.Errorf("unit list: unit %d: zero node", i)
 			}
 			if nodes == nil {
 				nodes = make(map[string]NodeID)
@@ -208,33 +214,35 @@ func DecodeUnitList(b []byte) (UnitList, uint64, error) {
 			nodes[id] = node
 		}
 		if n := len(units); n > 0 && strings.Compare(units[n-1].ID, id) >= 0 {
-			return UnitList{}, 0, errors.New("unit list: units are not sorted without repeats")
+			return unitList{}, errors.New("unit list: units are not sorted without repeats")
 		}
-		units = append(units, decision.HeldUnit{
+		units = append(units, decision.AdvertisedUnit{
 			ID:         id,
 			Collecting: flags&flagCollecting != 0,
 		})
 	}
 	if err := r.finish(); err != nil {
-		return UnitList{}, 0, fmt.Errorf("unit list: %w", err)
+		return unitList{}, fmt.Errorf("unit list: %w", err)
 	}
-	return UnitList{
-		Member: member,
-		Units:  units,
-		Nodes:  nodes,
-	}, unitDigest(b[start:]), nil
+	return unitList{
+		Member:      member,
+		Incarnation: incarnation,
+		Sequence:    sequence,
+		Units:       units,
+		Nodes:       nodes,
+	}, nil
 }
 
-// EncodeLeaving encodes the notice that a member leaves the group.
-func EncodeLeaving(member string) ([]byte, error) {
+// encodeLeaving encodes the notice that a member leaves the group.
+func encodeLeaving(member string) ([]byte, error) {
 	if err := checkID(member); err != nil {
 		return nil, fmt.Errorf("member ID: %w", err)
 	}
 	return appendString([]byte{formatVersion, kindLeaving}, member), nil
 }
 
-// DecodeLeaving decodes a leaving notice and returns the member that leaves.
-func DecodeLeaving(b []byte) (string, error) {
+// decodeLeaving decodes a leaving notice and returns the member that leaves.
+func decodeLeaving(b []byte) (string, error) {
 	r := reader{b: b}
 	if err := r.header(kindLeaving); err != nil {
 		return "", err
@@ -249,6 +257,45 @@ func DecodeLeaving(b []byte) (string, error) {
 	return member, nil
 }
 
+// Both senders use their validated local ID and numeric advertised address.
+type identityMessage struct {
+	token   [16]byte
+	via     string
+	member  string
+	address string
+}
+
+func (msg identityMessage) encode(kind byte) []byte {
+	b := append([]byte{formatVersion, kind}, msg.token[:]...)
+	b = appendString(b, msg.via)
+	return appendString(appendString(b, msg.member), msg.address)
+}
+
+func decodeIdentity(b []byte, kind byte) (identityMessage, error) {
+	r := reader{b: b}
+	if err := r.header(kind); err != nil {
+		return identityMessage{}, err
+	}
+	var msg identityMessage
+	copy(msg.token[:], r.take(len(msg.token)))
+	msg.via = r.string()
+	msg.member = r.string()
+	msg.address = r.string()
+	if err := r.finish(); err != nil {
+		return identityMessage{}, err
+	}
+	if err := checkID(msg.member); err != nil {
+		return identityMessage{}, err
+	}
+	if _, _, err := splitIPPort(msg.via); err != nil {
+		return identityMessage{}, errors.New("invalid join address")
+	}
+	if _, _, err := splitIPPort(msg.address); err != nil {
+		return identityMessage{}, errors.New("invalid advertised address")
+	}
+	return msg, nil
+}
+
 // messageKind returns the kind of a message received outside state exchange.
 func messageKind(b []byte) byte {
 	if len(b) < 2 || b[0] != formatVersion {
@@ -257,20 +304,9 @@ func messageKind(b []byte) byte {
 	return b[1]
 }
 
-// CheckMemberID reports whether id can be a member ID on the wire: 1 to 255 bytes of printable UTF-8.
-func CheckMemberID(id string) error {
-	return checkID(id)
-}
-
-func unitDigest(b []byte) uint64 {
-	h := fnv.New64a()
-	_, _ = h.Write(b)
-	return h.Sum64()
-}
-
-func validState(s decision.State) bool {
+func validRole(s decision.Role) bool {
 	switch s {
-	case decision.StatePending, decision.StateStandby, decision.StateActive, decision.StateForcedStandby:
+	case decision.RolePending, decision.RoleStandby, decision.RoleActive, decision.RoleForcedStandby:
 		return true
 	default:
 		return false

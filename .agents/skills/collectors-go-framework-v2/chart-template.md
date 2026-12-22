@@ -41,6 +41,10 @@ a *leaf* is the innermost family that holds charts.
   underscores (`src/go/plugin/framework/chartengine/compiler.go`). An existing collector whose
   ids differ from the derived value keeps them; V1-to-V2 migrations follow
   `src/go/plugin/go.d/docs/migrate-v1-to-v2.md#chart-and-dimension-ids` instead.
+- **One chart per context.** The exception is a context whose instances are identified by different labels, such as
+  drives with and without a WWN: repeat the chart in the same group with other `instances` and nothing else changed,
+  and give each series the identity labels of only one of them. `collecttest.ChartTemplateCharts` rejects any other
+  repeat. Exemplar: `src/go/plugin/go.d/collector/megacli/charts.yaml`.
 - **What is a contract.** Contexts, chart ids, dimension names and instance labels are public. Metric names in the
   store and family paths are internal or display metadata and MAY be renamed when a V2 template is reworked; a
   migration follows the compatibility requirements and ID exception in its guide.
@@ -141,11 +145,13 @@ a *leaf* is the innermost family that holds charts.
   stamped by `src/go/plugin/framework/chartemit/`), `_collect_plugin` or `_collect_module`
   (added by the agent in `rrdset_update_permanent_labels`, `src/database/rrdset-index-id.c`). A label whose value
   always equals another label's value is dead.
-- **Identity is not promotion.** `instances.by_labels` labels are always on the chart; listing them in
-  `label_promotion` is noise. When the attached set is the wanted set, omit `label_promotion`; list labels only to
-  promote a strict subset, or `[]` to promote none. Promotion keeps a label only while every series routed to the
-  chart carries the same value for it (`./SKILL.md#chart-label-identity`), which matters when several readings share
-  one chart.
+- **Choose identity first.** Keep `instances.by_labels` and `instances.optional_by_labels` out of promotion lists.
+  Required and present, nonblank optional labels already appear on the chart. Each participating key affects chart
+  IDs and can split a chart into multiple instances (`./SKILL.md#chart-label-identity`).
+- **Promote shared metadata.** Omit `label_promotion` for all eligible labels common to every contributor, list a
+  strict subset to narrow it, or use `[]` for identity alone. Only identity can attach a flattened member label
+  (`measure_field`, `le`, `quantile`, or a StateSet's state key). A chart of one MeasureSet field needs no override
+  (`src/go/plugin/framework/chartengine/README.md#chart-label-intersection`).
 - **Document the set.** `metadata.yaml` documents the attached labels per scope
   (`.agents/skills/collectors-metadata-yaml/metrics.md`). Export the key lists from the collector and tie them to the
   code and the documentation with tests (`measurement.ResourceLabelKeys` and `TestMetadataDocumentsChartLabels` in
@@ -191,16 +197,24 @@ a *leaf* is the innermost family that holds charts.
   documented dimensions, built-ins, alert names, qualified references or, with `HealthAlertsCheck.ChartTemplate`, chart
   variables the template declares on the alert's chart. Page alert tables are derived, not checked
   (`.agents/skills/collectors-metadata-yaml/alerts-and-meta.md`, section 1).
-- **Never restate an artifact.** A test that names one of the template's own contexts, dimension lists or families, or
-  pins an alert's thresholds, lookup, cadence or recipients, restates what the artifact said when it was written and
-  MUST NOT exist; health.d owns alert policy. An independent oracle, such as a V1 parity manifest during a migration or
-  upstream alert rules with a recorded mapping, is not a restatement.
+- **Never restate an artifact.** A test that names one of the template's own contexts, dimension lists or families,
+  pins the number of charts or dimensions the template produces, or pins an alert's thresholds, lookup, cadence or
+  recipients, restates what the artifact said when it was written and MUST NOT exist; health.d owns alert policy.
+  Derive chart and dimension expectations from a plan of the live template and store instead. Upstream alert rules
+  with a recorded mapping are an independent oracle, not a restatement. A V1 parity golden is one only while a
+  migration is in development: it and its comparison test leave before the migration merges, and `charts.yaml` is the
+  source of truth afterwards (`src/go/plugin/go.d/docs/migrate-v1-to-v2.md#parity-during-development`). A collector
+  that builds its templates in Go has no such artifact: a regenerable snapshot of its chart output (`smartctl`
+  `TestCollector_ChartSnapshot`) is the reviewed record instead.
 - **V1 collectors.** `collecttest.V1ChartsByContext` presents V1 charts (a static list or the templates the collector
   instantiates) as the V1 renderer sends them, so the same metadata checks apply through
-  `collecttest.CheckMetadataMetricsMatchCharts` (the `elasticsearch` and `mssql` artifacts tests).
+  `collecttest.CheckMetadataMetricsMatchCharts`. See `src/go/plugin/go.d/collector/ethtool/artifacts_test.go`.
 - **Coverage.** `collecttest.AssertChartCoverage` (`src/go/plugin/go.d/pkg/collecttest/chart_coverage.go`) derives the
   expected charts, dimensions and chart variables from the live static or native provider and store, per host scope; do
   not add `RequiredContexts` that repeat it.
+- **Chart plans.** `collecttest.NewChartEngine` loads the collector's static template and `collecttest.CollectPlan` runs
+  one successful cycle and returns its committed plan (`src/go/plugin/go.d/pkg/collecttest/chartplan.go`). Use them
+  instead of a collector-local copy; pass the same engine to consecutive calls for lifecycle tests.
 - **Lifecycle.** Chart coverage creates a fresh planner per call. Expiry/recovery tests MUST reuse a planner across
   successful missing-data cycles beyond the configured expiry and metric-store retention, then verify retirement
   or retained gaps and recovery through plan actions or emitted protocol.

@@ -55,8 +55,6 @@ typedef enum exporting_connector_types {
     EXPORTING_CONNECTOR_TYPE_OPENTSDB,                // Send data to OpenTSDB using telnet API
     EXPORTING_CONNECTOR_TYPE_OPENTSDB_HTTP,           // Send data to OpenTSDB using HTTP API
     EXPORTING_CONNECTOR_TYPE_PROMETHEUS_REMOTE_WRITE, // Send data using Prometheus remote write protocol
-    EXPORTING_CONNECTOR_TYPE_KINESIS,                 // Send message to AWS Kinesis
-    EXPORTING_CONNECTOR_TYPE_PUBSUB,                  // Send message to Google Cloud Pub/Sub
     EXPORTING_CONNECTOR_TYPE_MONGODB,                 // Send data to MongoDB collection
     EXPORTING_CONNECTOR_TYPE_NUM                      // Number of exporting connector types
 } EXPORTING_CONNECTOR_TYPE;
@@ -131,18 +129,6 @@ struct simple_connector_data {
 
 struct prometheus_remote_write_specific_config {
     char *remote_write_path;
-};
-
-struct aws_kinesis_specific_config {
-    char *stream_name;
-    char *auth_key_id;
-    char *secure_key;
-};
-
-struct pubsub_specific_config {
-    char *credentials_file;
-    char *project_id;
-    char *topic_id;
 };
 
 struct mongodb_specific_config {
@@ -244,7 +230,6 @@ struct engine {
     size_t instance_num;
     time_t now;
 
-    int aws_sdk_initialized;
     int protocol_buffers_initialized;
     int mongoc_initialized;
 
@@ -265,7 +250,26 @@ struct engine *read_exporting_config();
 EXPORTING_CONNECTOR_TYPE exporting_select_type(const char *type);
 
 int init_connectors(struct engine *engine);
+const char *exporting_connector_name(EXPORTING_CONNECTOR_TYPE type);
 void simple_connector_init(struct instance *instance);
+
+// What differs between the simple connectors (Graphite, JSON, OpenTSDB, plaintext and HTTP);
+// simple_connector_instance_init() sets up everything else the same way for all of them.
+struct simple_connector_setup {
+    int default_port;
+    int (*start_batch_formatting)(struct instance *instance);
+    int (*start_host_formatting)(struct instance *instance, RRDHOST *host);
+    int (*start_chart_formatting)(struct instance *instance, RRDSET *st);
+    int (*metric_formatting_as_collected)(struct instance *instance, RRDDIM *rd);
+    int (*metric_formatting_stored)(struct instance *instance, RRDDIM *rd);
+    int (*end_batch_formatting)(struct instance *instance);
+    void (*prepare_header)(struct instance *instance);
+};
+
+int simple_connector_instance_init(struct instance *instance, const struct simple_connector_setup *setup);
+void simple_connector_http_prepare_header(struct instance *instance, const char *content_type);
+void exporting_hostname_to_buffer(
+    struct instance *instance, RRDHOST *host, BUFFER *wb, void (*format)(BUFFER *wb, const char *hostname));
 
 int mark_scheduled_instances(struct engine *engine);
 void prepare_buffers(struct engine *engine);
@@ -333,10 +337,6 @@ static inline void disable_instance(struct instance *instance)
 #include "exporting/opentsdb/opentsdb.h"
 #ifdef ENABLE_PROMETHEUS_REMOTE_WRITE
 #include "exporting/prometheus/remote_write/remote_write.h"
-#endif
-
-#if HAVE_KINESIS
-#include "exporting/aws_kinesis/aws_kinesis.h"
 #endif
 
 #endif /* NETDATA_EXPORTING_ENGINE_H */

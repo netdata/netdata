@@ -234,17 +234,6 @@ static struct web_api_command api_commands_v1[] = {
         .callback = api_v1_aclk,
         .allow_subpaths = 0
     },
-#ifdef ENABLE_DBENGINE
-    {
-        // deprecated - use /api/v2/info
-        .api = "dbengine_stats",
-        .hash = 0,
-        .acl = HTTP_ACL_NODES,
-        .access = HTTP_ACCESS_ANONYMOUS_DATA,
-        .callback = api_v1_dbengine_stats,
-        .allow_subpaths = 0
-    },
-#endif
     {
         .api = "ml_info",
         .hash = 0,

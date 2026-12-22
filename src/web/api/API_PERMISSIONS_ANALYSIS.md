@@ -2,13 +2,13 @@
 
 **Verified:** 2026-07-16
 **Purpose:** Document the route ACL and `HTTP_ACCESS` requirements for the 71
-API route registrations in a normal production DBEngine build with PromQL enabled.
+API route registrations in a normal production build with PromQL enabled.
 
-The count covers 26 v3, 16 v2, and 29 v1 route-table entries. The v1
-`dbengine_stats` entry is compiled only with `ENABLE_DBENGINE`; without it the
-inventory is 65 because the five PromQL entries are also disabled. With DBEngine enabled but PromQL disabled,
-the inventory is 66. The PromQL additions were checked against the native dispatcher on 2026-10-12. Root routes and the `/host/<id>/...` and `/node/<id>/...`
-aliases are dispatch paths, not additional API registrations.
+The count covers 26 v3, 16 v2, and 29 v1 route-table entries. Six of the v1
+entries are the PromQL routes, compiled only with `ENABLE_PROMQL`; without them
+the inventory is 65. The v1 count was checked against the route table on
+2026-12-22. Root routes and the `/host/<id>/...` and `/node/<id>/...` aliases are
+dispatch paths, not additional API registrations.
 
 ## Permission System Overview
 
@@ -159,7 +159,7 @@ These require `HTTP_ACL_ACLK` - **ONLY accessible via Netdata Cloud (ACLK)**:
 
 ## V1 APIs (29 total with PromQL enabled)
 
-The five Prometheus-shaped PromQL routes are maintained under `ENABLE_PROMQL`, independently of `ENABLE_API_V1`.
+The six Prometheus-shaped PromQL routes are maintained under `ENABLE_PROMQL`, independently of `ENABLE_API_V1`.
 The remaining legacy v1 routes retain their existing compatibility status.
 
 ### V1 anonymous-data APIs
@@ -171,6 +171,7 @@ The remaining legacy v1 routes retain their existing compatibility status.
 | `/api/v1/labels` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
 | `/api/v1/label/{name}/values` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
 | `/api/v1/series` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
+| `/api/v1/metadata` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
 | `/api/v1/data` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
 | `/api/v1/weights` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
 | `/api/v1/metric_correlations` | `HTTP_ACL_METRICS` | `ANONYMOUS_DATA` |
@@ -201,7 +202,6 @@ The remaining legacy v1 routes retain their existing compatibility status.
 |-----|-----|--------|
 | `/api/v1/info` | `HTTP_ACL_NODES` | `ANONYMOUS_DATA` |
 | `/api/v1/aclk` | `HTTP_ACL_NODES` | `ANONYMOUS_DATA` |
-| `/api/v1/dbengine_stats` | `HTTP_ACL_NODES` | `ANONYMOUS_DATA` |
 | `/api/v1/ml_info` | `HTTP_ACL_NODES` | `ANONYMOUS_DATA` |
 
 ### Special APIs
@@ -304,7 +304,7 @@ and does not use the direct-client IP allowlist path.
 
 ### Bearer protection
 
-Bearer protection affects all 55 routes requiring
+Bearer protection affects all 54 routes requiring
 `HTTP_ACCESS_ANONYMOUS_DATA`, including four of the nine `NOCHECK` routes. An
 unauthenticated direct request has no access bits while protection is
 enabled and fails those routes. A valid bearer token supplies its stored role

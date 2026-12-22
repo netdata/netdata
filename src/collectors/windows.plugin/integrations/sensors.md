@@ -119,6 +119,7 @@ Metrics grouped by *scope*.
 
 The scope defines the instance that the metric belongs to. An instance is uniquely identified by a set of labels.
 
+When none of a sensor's standard properties can be read on its first read, the collector falls back to the Windows custom value properties 1 to 24. These custom sensors are not listed in the table: each one gets its own context, `system.hw.sensor.custom1.input`, `system.hw.sensor.custom2.input`, and so on, numbered from 1 in the order their charts are created. The chart's `input0` dimension is the sensor's first readable custom value, and any additional readable custom values are `input1`, `input2`, and so on. The title defaults to "Custom Chart" and the unit to `nd`. A dedicated sensor section can change them and scale the values with `multiplier`, an integer factor (default 1; see the Specific Sensors example), but only when it sets `units`: a section without it is ignored.
 
 
 
@@ -158,5 +159,4 @@ Metrics:
 | system.hw.sensor.human_proximity.input | Human proximity | input | m |
 | system.hw.sensor.distance.input | Distance | inputX, inputY, inputZ | m |
 | system.hw.sensor.acceleration.input | Acceleration | inputX, inputY, inputZ | g |
-| system.hw.sensor.state.input | Current sensor state. | ready, not_available, no_data, initializing, access_denied, error | status |
-| system.hw.sensor.custom | Custom Chart | inputN | nd |
+| system.hw.sensor.state | Current sensor state. | ready, not_available, no_data, initializing, access_denied, error | status |

@@ -22,9 +22,7 @@ func TestTemperatureChartsSurviveUnavailableSensor(t *testing.T) {
 	c, fake := newCollectorWithFake(t)
 	startRun(t, c)
 	conn := fake.Accept(t)
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, c)
 
 	var gpuID string
 	for phase, tc := range []struct {

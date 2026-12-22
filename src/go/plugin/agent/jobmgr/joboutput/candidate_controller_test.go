@@ -1802,3 +1802,54 @@ func TestCandidateControllerRearmKeepsMaskedRetry(t *testing.T) {
 	stockEntry := c.snapshot("test_job").Entries[stockWork.Token.Candidate]
 	assert.Equal(t, int64(100), stockEntry.Due, "the masked stock retry moved")
 }
+
+// A wait parks the work it commits, a resume builds that work again, and the
+// build that waits again parks its own attempt: the record shows a build in
+// flight only between the resume and the next outcome.
+func TestCandidateWaitTracksItsBuild(t *testing.T) {
+	tests := map[string]candidateOutcome{
+		"dependency wait": {
+			Kind:   candidateWaiting,
+			Listed: true,
+		},
+		"admitted wait": {
+			Kind:         candidateWaiting,
+			Listed:       true,
+			AdmitWaiting: true,
+		},
+		"ownership wait": {
+			Kind:          candidateWaiting,
+			Listed:        true,
+			AdmitWaiting:  true,
+			OwnershipWait: true,
+		},
+		"accepted wait block": {
+			Kind:   candidateFrameworkBlocked,
+			Listed: true,
+			Block:  candidateBlockAcceptedWait,
+		},
+	}
+	for name, outcome := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newCandidateController(1)
+			proposal := candidateInventory(t, c, candidateTestInventory(1, true, candidateTestConfig("a", "a")), 0).Decision.Work
+			// An admitted wait makes the proposal the Active work.
+			candidateResult(t, c, proposal, candidateOutcome{Kind: candidateWaiting, Listed: true, AdmitWaiting: true}, 0)
+			work := c.snapshot("test_job").Active
+			require.NotNil(t, work)
+
+			for round := range 2 {
+				resumed, err := c.prepareResume("test_job", work.Token, 0)
+				applyCandidateDelta(t, resumed, err)
+				require.NotNil(t, resumed.Decision.Work)
+				assert.True(t, c.snapshot("test_job").buildInFlight(), "round %d: the resumed build", round)
+
+				work = resumed.Decision.Work
+				candidateResult(t, c, work, outcome, 0)
+				r := c.snapshot("test_job")
+				require.Equal(t, candidateWaitingPhase, r.Phase)
+				assert.False(t, r.buildInFlight(), "round %d: the wait parked its work", round)
+			}
+		})
+	}
+}

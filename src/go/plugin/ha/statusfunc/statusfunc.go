@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package statusfunc serves the high availability status Function: one row per
-// member, or per unit, of every running group on this Agent, as the local member
-// sees it.
+// Package statusfunc serves the high availability status Function: one row per member, or per unit, of every running
+// group on this Agent, as the local member sees it.
 package statusfunc
 
 import (
@@ -19,9 +18,8 @@ const (
 	paramView    = "view"
 	viewMembers  = "members"
 	viewUnits    = "units"
-	// FunctionName is the public name. It is flat, so the UI lists it with the
-	// host's other system Functions.
-	FunctionName = "ha-status"
+	// functionName is the public name. It is flat, so the UI lists it with the host's other system Functions.
+	functionName = "ha-status"
 )
 
 // Deps is the status the Function reads.
@@ -32,10 +30,10 @@ type Deps interface {
 func Declarations() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{{
 		ID:             methodStatus,
-		FunctionName:   FunctionName,
+		FunctionName:   functionName,
 		Name:           "High Availability",
 		UpdateEvery:    1,
-		Help:           "Members of the high availability groups configured on this Agent, with their membership, role and takeover epoch, or the groups' units with their owner and candidates",
+		Help:           "Members of the high availability groups configured on this Agent, with their membership, role and takeover epoch, or the groups' units with one of their local jobs, owner and candidates",
 		ResponseType:   "table",
 		RequiredParams: params(),
 	}}
@@ -45,7 +43,7 @@ func params() []funcapi.ParamConfig {
 	return []funcapi.ParamConfig{{
 		ID:        paramView,
 		Name:      "View",
-		Help:      "Members of each group, or the units any member of a group collects with its owner and candidates",
+		Help:      "Members of each group, or the units any member of a group has, with their owner and candidates",
 		Selection: funcapi.ParamSelect,
 		Options: []funcapi.ParamOption{
 			{ID: viewMembers, Name: "Members", Default: true},
@@ -95,15 +93,15 @@ func (h *handler) members() *funcapi.FunctionResponse {
 	rows := [][]any{}
 	for _, group := range groups {
 		for _, m := range group.Members {
-			rows = append(rows, row(group.Name, m, now))
+			rows = append(rows, memberRow(group.Name, m, now))
 		}
 	}
-	cols := funcapi.Columns(columns(), func(c funcapi.ColumnMeta) funcapi.ColumnMeta { return c })
+	cols := funcapi.Columns(memberColumns(), func(c funcapi.ColumnMeta) funcapi.ColumnMeta { return c })
 	return &funcapi.FunctionResponse{
 		Status: 200,
 		Help: "One row per member of every running group, as this Agent sees it: itself, every peer it knows and " +
-			"every configured peer that matches no member it knows (never reached, forgotten after it departed, or " +
-			"named by an address the member does not advertise). " +
+			"every configured peer it cannot match to a known member. A verified alternate address matches " +
+			"the member that answered there. " +
 			"A member is alive until it is declared failed. Two active members in one group are a split. A group " +
 			"that is not running is not listed.",
 		Columns:           cols.BuildColumns(),
@@ -112,7 +110,7 @@ func (h *handler) members() *funcapi.FunctionResponse {
 	}
 }
 
-func row(group string, m status.MemberState, now time.Time) []any {
+func memberRow(group string, m status.MemberRow, now time.Time) []any {
 	key := group + "/" + m.ID
 	var epoch, timeInRole, since any
 	if m.ID == "" {
@@ -156,17 +154,22 @@ func (h *handler) units() *funcapi.FunctionResponse {
 	return &funcapi.FunctionResponse{
 		Status: 200,
 		Help: "One row per unit that this Agent's member or a peer it sees has in every running group: a target " +
-			"that collection plugins coordinate through the group. The owner collects the unit; the candidates are " +
-			"the members whose plugins have it, except members in forced standby, so with one candidate no other " +
-			"member can take it over. A unit has no owner while no active member is visible, or when only members in " +
-			"forced standby have it; a member in forced standby lists its own units but its peers do not see them.",
+			"that collection plugins coordinate through the group. Owner shows which member should collect the " +
+			"unit. Its jobs may still be waiting for their next renewal. Candidates lists the members whose " +
+			"plugins have it, except members in forced standby, so with one candidate no other " +
+			"member can take it over. A unit has no owner while no active member is visible; for at most the failure " +
+			"timeout when the active member lacks it, no member collects it and a peer's unit list has not arrived; " +
+			"or when only members in forced standby have it. A member in forced standby lists its own units but its " +
+			"peers do not see them. " +
+			"Module and Job name one of the local jobs that hold the unit: of one plugin's jobs the job with the " +
+			"smallest key, of several plugins' the one that renewed it last. They are empty for a unit only peers have.",
 		Columns:           cols.BuildColumns(),
 		Data:              rows,
 		DefaultSortColumn: "Group",
 	}
 }
 
-func unitRow(group string, u status.UnitState) []any {
+func unitRow(group string, u status.UnitRow) []any {
 	names := make([]string, 0, len(u.Candidates))
 	ids := make([]string, 0, len(u.Candidates))
 	for _, m := range u.Candidates {
@@ -177,6 +180,8 @@ func unitRow(group string, u status.UnitState) []any {
 		group + "/" + u.ID,
 		group,
 		u.ID,
+		u.Module,
+		u.Job,
 		memberName(u.Owner),
 		u.Owner.ID,
 		strings.Join(names, ", "),
@@ -186,7 +191,7 @@ func unitRow(group string, u status.UnitState) []any {
 }
 
 // memberName is a member's host name, or its ID while the name is not known.
-func memberName(m status.Member) string {
+func memberName(m status.Identity) string {
 	if m.Name != "" {
 		return m.Name
 	}
@@ -203,7 +208,10 @@ func unitColumns() []funcapi.ColumnMeta {
 		},
 		textColumn("Group", "High availability group, named after its job", true),
 		textColumn("Unit", "Unit identifier the collection plugins report: one coordinated target", true),
-		textColumn("Owner", "Host name of the member that collects the unit; empty while no owner is decided", true),
+		textColumn("Module", "Module of the local job named in Job; empty for a unit only peers have", true),
+		textColumn("Job", "One of the local jobs that hold the unit: of one plugin's jobs the job with the smallest "+
+			"key, of several plugins' the one that renewed it last; empty for a unit only peers have", true),
+		textColumn("Owner", "Host name of the member assigned to collect the unit. Empty until an owner is chosen.", true),
 		textColumn("Owner ID", "Unique ID of the owner's Agent (its machine GUID)", false),
 		textColumn("Candidates", "Host names of the members whose plugins have the unit, except members in forced "+
 			"standby", true),
@@ -221,7 +229,7 @@ func unitColumns() []funcapi.ColumnMeta {
 	}
 }
 
-func columns() []funcapi.ColumnMeta {
+func memberColumns() []funcapi.ColumnMeta {
 	return []funcapi.ColumnMeta{
 		{
 			Name:      "Key",
@@ -230,14 +238,15 @@ func columns() []funcapi.ColumnMeta {
 			UniqueKey: true,
 		},
 		textColumn("Group", "High availability group, named after its job", true),
-		textColumn("Member", "Host name of the member's Agent", true),
+		textColumn("Member", "Host name of the member's Agent. For a configured peer that matches no known member, "+
+			"the name last seen at its entry since the group started, if any", true),
 		textColumn("Member ID", "Unique ID of the member's Agent (its machine GUID)", false),
-		textColumn("Address", "Peer address of the member, or the configured entry of a peer that matches no known "+
+		textColumn("Address", "Advertised address of the member, or the configured entry of a peer that matches no known "+
 			"member", true),
 		textColumn("Local", "yes for this Agent's own member", true),
 		textColumn("Membership", "alive, failed or left. A silent member stays alive until it is declared failed, "+
 			"at most the group's failure timeout after it went silent. A member that failed or left is listed for 30 "+
-			"seconds, and up to three failure timeouts longer; then a configured peer is listed by its address as "+
+			"seconds, and up to three failure timeouts longer; then a configured peer is listed by its entry as "+
 			"failed and any other member is no longer listed. A configured peer that matches no known member is "+
 			"failed", true),
 		textColumn("Role", "Role the member advertises: active, pending, standby or forced_standby (held out of "+

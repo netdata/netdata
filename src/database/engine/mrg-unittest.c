@@ -1655,8 +1655,7 @@ static int mrg_jv2_same_uuid_grouped_once_check(
                 // A page that never entered the index must not leave an extent
                 // behind: journalfile_v2_write_extent_list() emits one
                 // journal_extent_list per extent and the file is sized from this
-                // count, so an empty extent inflates the journal and
-                // stats->extents_pages.
+                // count, so an empty extent inflates the journal.
                 fprintf(stderr,
                         "ERROR: the indexer reported %zu extents (expected %zu)\n",
                         cap.extents, expected_extents);

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux || freebsd || openbsd || netbsd || dragonfly || windows
+
 package megacli
 
 import (
@@ -11,19 +13,14 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-func (c *Collector) initMegaCliExec() (megaCli, error) {
-	if runtime.GOOS == "windows" {
-		return c.initDirectMegaCliExec()
+func (c *Collector) initMegaCLI() (megaCLI, error) {
+	if runtime.GOOS != "windows" {
+		return &ndsudoMegaCLI{
+			Logger:  c.Logger,
+			timeout: c.Timeout.Duration(),
+		}, nil
 	}
-	return c.initNdsudoMegaCliExec()
-}
 
-func (c *Collector) initNdsudoMegaCliExec() (megaCli, error) {
-	megaExec := newNdsudoMegaCliExec(c.Timeout.Duration(), c.Logger)
-	return megaExec, nil
-}
-
-func (c *Collector) initDirectMegaCliExec() (megaCli, error) {
 	path, err := ndexec.FindBinary(
 		[]string{"megacli", "MegaCli", "MegaCli64", "megacli64"},
 		[]string{
@@ -33,10 +30,13 @@ func (c *Collector) initDirectMegaCliExec() (megaCli, error) {
 		},
 	)
 	if err != nil {
-		return nil, fmt.Errorf("megacli: %w", err)
+		return nil, fmt.Errorf("find the MegaCLI binary: %w", err)
 	}
+	c.Debugf("found MegaCLI at: %s", path)
 
-	c.Debugf("found megacli at: %s", path)
-
-	return newDirectMegaCliExec(path, c.Timeout.Duration(), c.Logger), nil
+	return &directMegaCLI{
+		Logger:     c.Logger,
+		binaryPath: path,
+		timeout:    c.Timeout.Duration(),
+	}, nil
 }

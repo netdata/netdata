@@ -1,0 +1,1 @@
+integrations/high_availability_group.md

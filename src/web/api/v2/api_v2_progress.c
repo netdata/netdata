@@ -5,22 +5,14 @@
 int api_v2_progress(RRDHOST *host __maybe_unused, struct web_client *w, char *url) {
     char *transaction = NULL;
 
-    while(url) {
-        char *value = strsep_skip_consecutive_separators(&url, "&");
-        if(!value || !*value) continue;
-
-        char *name = strsep_skip_consecutive_separators(&value, "=");
-        if(!name || !*name) continue;
-        if(!value || !*value) continue;
-
-        // name and value are now the parameters
-        // they are not null and not empty
-
+    char *name, *value;
+    while(web_api_query_next_param(&url, &name, &value)) {
         if(!strcmp(name, "transaction")) transaction = value;
     }
 
     nd_uuid_t tr = {0};
-    uuid_parse_flexi(transaction, tr);
+    if(uuid_parse_flexi(transaction, tr) != 0 || uuid_is_null(tr))
+        return web_api_v2_report_progress(NULL, w->response.data);
 
     nrpc_call_request_progress(&tr);
 

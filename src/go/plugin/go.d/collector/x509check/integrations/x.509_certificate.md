@@ -135,6 +135,7 @@ The following options can be defined globally: update_every, autodetection_retry
 | **Collection** | update_every | Data collection interval, in seconds. | 60 | no |
 |  | autodetection_retry | How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries. | 0 | no |
 | **Virtual Node** | vnode | Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes). |  | no |
+|  | [ha](#option-virtual-node-ha) | Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group. |  | no |
 
 <a id="option-target-source"></a>
 ##### source
@@ -192,6 +193,30 @@ revocation check status chart shows the outcome of every check:
 Only `request_failed`, `invalid_answer` and `issuer_not_found` count toward the stock alert on failing
 revocation checks: the others have no fix in the check, and the expiration alerts cover validity.
 
+
+<a id="option-virtual-node-ha"></a>
+##### ha
+
+`ha` shares this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and
+another takes over when that Agent stops. Configure the same job on every Agent of the group. See
+[High Availability Data Collection](https://github.com/netdata/netdata/blob/master/src/collectors/HIGH-AVAILABILITY.md#share-jobs).
+
+| Key | Meaning |
+|:----|:--------|
+| `enabled` | `yes` shares the job; `no` keeps it on this Agent. |
+| `name` | Optional. Jobs with the same `name` move between Agents together. Set it the same on every Agent. |
+| `group` | Optional. The group to use when this Agent runs more than one. |
+
+The Agents treat jobs as the same when they have the same identity. A job whose `vnode` option names a virtual node is
+shared with that node: set `ha` on the virtual node instead. A job that creates its own node sets `ha` itself.
+`name` sets the identity yourself. Otherwise:
+A job is identified by the host and port of `source`.
+
+
+A target on the Agent's own host (`localhost`, a loopback address or a Unix socket) is a different service on every
+Agent, so do not share such a job. A collector that recognizes such a target refuses to share the job unless `name` is
+set: set `name` only when that address reaches the same service on every Agent. For most collectors, a value that
+names no target, such as a secret reference, leaves the job identified by its name.
 
 
 </details>
@@ -502,7 +527,7 @@ Set `source` to the URL of the certificate, for example `https://example.com:443
 
 Set `timeout` to a positive number of seconds, or remove it to use the default.
 
-#### certificate provider init: unsupported scheme `scheme` in source `source`
+#### certificate provider init: unsupported scheme '`scheme`' in source '`source`'
 
 **Cause**
 
@@ -512,7 +537,7 @@ Set `timeout` to a positive number of seconds, or remove it to use the default.
 
 Use one of the schemes listed for the `source` option, for example `https://example.com:443`.
 
-#### certificate provider init: source parse: parse `source`: first path segment in URL cannot contain colon
+#### certificate provider init: source parse: parse "`source`": first path segment in URL cannot contain colon
 
 **Cause**
 
@@ -532,7 +557,7 @@ Add the scheme, for example `tcp://192.0.2.10:443`.
 
 Remove `tls_server_name` from the job, or point `source` at the server that presents the certificate.
 
-#### error on dial to `host`: dial tcp: address `host`: missing port in address
+#### error on dial to '`host`': dial tcp: address `host`: missing port in address
 
 **Cause**
 
@@ -542,11 +567,7 @@ A network `source` has no port; the collector does not assume one from the schem
 
 Add the port, for example `https://example.com:443` or `smtp://smtp.example.com:587`.
 
-#### error on dial to `host:port`: dial tcp: lookup `host`: no such host
-
-**When**
-
-The resolver address can appear after the host name, as in `lookup example.com on 127.0.0.53:53`.
+#### error on dial to '`host:port`': dial tcp: lookup `host` on `resolver`: no such host
 
 **Cause**
 
@@ -556,7 +577,7 @@ The host name in `source` does not resolve from the Agent host.
 
 Check the host name, and the DNS configuration of the Agent host.
 
-#### error on dial to `host:port`: dial tcp `address`: connect: connection refused
+#### error on dial to '`host:port`': dial tcp `address`: connect: connection refused
 
 **Cause**
 
@@ -566,7 +587,7 @@ Nothing listens on that port, or a firewall rejects the connection from the Agen
 
 Check the host and port in `source`, and that the Agent host can reach them.
 
-#### error on dial to `host:port`: dial tcp `address`: i/o timeout
+#### error on dial to '`host:port`': dial tcp `address`: i/o timeout
 
 **Cause**
 
@@ -576,7 +597,7 @@ The connection was not established within `timeout`, usually because a firewall 
 
 Check that the Agent host can reach the host and port in `source`. Otherwise raise `timeout`.
 
-#### error on SSL handshake with `host:port`: context deadline exceeded
+#### error on SSL handshake with '`host:port`': context deadline exceeded
 
 **Cause**
 
@@ -596,7 +617,7 @@ The server sent no SMTP greeting within `timeout`. A port that starts TLS on con
 
 For a port that starts TLS on connect, use `tcp://` instead of `smtp://`. Otherwise raise `timeout`.
 
-#### error on startTLS with `host:port`: `reply`
+#### error on startTLS with '`host:port`': `reply`
 
 **Cause**
 
@@ -676,7 +697,7 @@ The certificate names its host only in the Common Name and has no Subject Altern
 
 Reissue the certificate with Subject Alternative Names, or set `tls_skip_verify: yes`.
 
-#### error on reading `path`: open `path`: permission denied
+#### error on reading '`path`': open `path`: permission denied
 
 **Cause**
 
@@ -686,7 +707,7 @@ The collector cannot read the certificate file or one of its parent directories.
 
 Grant the `netdata` user read access to the file, for example `setfacl -m u:netdata:r /etc/ssl/certs/example.com.pem`.
 
-#### error on reading `path`: open `path`: no such file or directory
+#### error on reading '`path`': open `path`: no such file or directory
 
 **Cause**
 
@@ -696,7 +717,7 @@ The file does not exist at that path. A `file://` URL with two slashes before an
 
 Use three slashes before an absolute path, for example `file:///etc/ssl/certs/example.com.pem`.
 
-#### error on decoding `path`: PEM decode failed (not a valid PEM file)
+#### error on decoding '`path`': PEM decode failed (not a valid PEM file)
 
 **Cause**
 
@@ -706,7 +727,7 @@ The file is not in PEM format, for example a binary DER certificate.
 
 Convert it to PEM: `openssl x509 -inform der -in cert.der -out cert.pem`.
 
-#### error on parsing certificate `path`: invalid X.509 certificate
+#### error on parsing certificate '`path`': invalid X.509 certificate
 
 **Cause**
 
@@ -716,7 +737,7 @@ The first PEM block in the file is not a certificate, for example a private key.
 
 Point `source` at a file whose first PEM block is the certificate.
 
-#### create tls config: could not read certificate `path`: `reason`
+#### certificate provider init: create tls config: could not read certificate "`path`": `reason`
 
 **Cause**
 
@@ -726,7 +747,7 @@ The file set in `tls_ca` or `tls_cert` does not exist, or the `netdata` user can
 
 Check the path, and grant the `netdata` user read access to the file.
 
-#### create tls config: could not read key `path`: `reason`
+#### certificate provider init: create tls config: could not read key "`path`": `reason`
 
 **Cause**
 
@@ -736,7 +757,7 @@ The file set in `tls_key` does not exist, or the `netdata` user cannot read it.
 
 Check the path, and grant the `netdata` user read access to the file.
 
-#### create tls config: could not parse any PEM certificates `path`
+#### certificate provider init: create tls config: could not parse any PEM certificates "`path`"
 
 **Cause**
 
@@ -746,7 +767,7 @@ The file set in `tls_ca` contains no PEM certificate.
 
 Point `tls_ca` at a PEM file with the CA certificates.
 
-#### create tls config: could not parse keypair `cert`:`key`
+#### certificate provider init: create tls config: could not parse keypair `cert`:`key`
 
 **Cause**
 
@@ -756,7 +777,7 @@ The files set in `tls_cert` and `tls_key` are not a matching PEM certificate and
 
 Point `tls_cert` and `tls_key` at the certificate and the private key of the same pair.
 
-#### revocation status of `source` could not be determined: issuer certificate not found: `reason`
+#### revocation status of '`source`' could not be determined: issuer certificate not found: `reason`
 
 **When**
 
@@ -770,7 +791,7 @@ The certificate of the CA that issued the server certificate is unavailable: the
 
 Configure the server to send the CA certificate that issued its certificate, or set `tls_ca` to that CA certificate and remove `tls_skip_verify`. Otherwise check that the Agent host can reach the issuer URL listed in the certificate. A `file://` source does not use `tls_ca`: use a certificate that lists its issuer URL, or set `check_revocation_status` to `no` for the job.
 
-#### revocation status of `source` could not be determined: no usable OCSP answer: `reason`
+#### revocation status of '`source`' could not be determined: no usable OCSP answer: `reason`
 
 **When**
 
@@ -784,7 +805,7 @@ No OCSP responder listed in the certificate returned a usable answer: one about 
 
 Check that the Agent host can reach the OCSP URLs listed in the certificate and that its clock is correct. For an `outdated since` reason, the responder serves stale answers; report it to the CA.
 
-#### revocation status of `source` could not be determined: the certificate lists no HTTP or HTTPS CRL or OCSP URL
+#### revocation status of '`source`' could not be determined: the certificate lists no HTTP or HTTPS CRL or OCSP URL
 
 **When**
 
@@ -798,7 +819,7 @@ The server certificate lists no OCSP responder and no CRL that the collector use
 
 Set `check_revocation_status` to `no` for this job. For a certificate of your own CA, have the CA include an HTTP CRL distribution point or an OCSP URL in the certificates it issues.
 
-#### revocation status of `source` could not be determined: `reason`
+#### revocation status of '`source`' could not be determined: `reason`
 
 **When**
 

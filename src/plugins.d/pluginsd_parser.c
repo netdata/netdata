@@ -281,6 +281,16 @@ static void pluginsd_vnode_stale_check_cb(RRDHOST *host, void *data) {
         t->expired = host;
 }
 
+static void pluginsd_vnode_offline(RRDHOST *host, STREAM_HANDSHAKE reason) {
+    // Cancel pending retries as well as an established stream before allowing an incoming
+    // connection. Otherwise two former collectors can stream the offline vnode to each other.
+    stream_sender_signal_to_stop_and_wait(host, reason, false);
+
+    // rrdhost_status_ingest() derives the ingest type from a single snapshot of both flags.
+    rrdhost_flag_clear(host, RRDHOST_FLAG_VIRTUAL_HOST | RRDHOST_FLAG_COLLECTOR_ONLINE);
+    schedule_node_state_update(host, 1000);
+}
+
 // Expires the vnodes this plugin stopped feeding, and drops the ones that are gone.
 static void pluginsd_vnodes_stale_check(PARSER *parser) {
     time_t now = now_realtime_sec();
@@ -324,15 +334,8 @@ static void pluginsd_vnodes_stale_check(PARSER *parser) {
             min_check_interval = t.stale_after_seconds;
 
         if(t.expired) {
-            // one atomic clear: both bits describe the same transition (we stopped collecting
-            // this vnode), so a reader that snapshots host->flags once cannot observe one
-            // without the other - rrdhost_status_ingest() derives ingest.type from such a
-            // snapshot. This is about consistent status reporting only; writer exclusivity is
-            // enforced by the receiver lock, not by these bits.
-            rrdhost_flag_clear(t.expired, RRDHOST_FLAG_VIRTUAL_HOST | RRDHOST_FLAG_COLLECTOR_ONLINE);
+            pluginsd_vnode_offline(t.expired, STREAM_HANDSHAKE_SND_VNODE_IS_STALE);
             nd_log_daemon(NDLP_INFO, "VNODE: Marking node \"%s\" as STALE, last seen %u seconds ago", rrdhost_hostname(t.expired), t.seen_seconds_ago);
-            schedule_node_state_update(t.expired, 1000);
-            stream_sender_signal_to_stop_and_wait(t.expired, STREAM_HANDSHAKE_SND_VNODE_IS_STALE, false);
             rrdhost_pin_release(t.expired);
         }
     }
@@ -407,6 +410,9 @@ static bool pluginsd_host_claim_as_local_vnode(RRDHOST *host, const char *keywor
     rrdhost_flag_set(host, RRDHOST_FLAG_COLLECTOR_ONLINE);
     pulse_host_status(host, 0, 0); // this will detect the receiver status
     rrdcontext_host_child_connected(host);
+
+    // while we received this host, its origin may have been banned as a destination - we are its origin now
+    stream_parents_host_local_vnode_claimed(host);
 
     return true;
 }
@@ -674,6 +680,10 @@ static inline PARSER_RC pluginsd_chart(char **words, size_t num_words, PARSER *p
     if (unlikely(!units))
         units = "unknown";
 
+    // a BEGIN2 left without END2 must reach the parent before this definition: an obsolete definition sent
+    // first would be revived there by that BEGIN2
+    if(unlikely(parser->user.v2.stream_buffer.wb))
+        pluginsd_clear_scope_chart(parser, PLUGINSD_KEYWORD_CHART, NULL);
 
     RRDSET *st = NULL;
 
@@ -1167,9 +1177,6 @@ static ALWAYS_INLINE PARSER_RC pluginsd_begin_v2(char **words, size_t num_words,
 
         buffer_need_bytes(wb, 1024);
 
-        if(unlikely(parser->user.v2.stream_buffer.begin_v2_added))
-            buffer_fast_strcat(wb, PLUGINSD_KEYWORD_END_V2 "\n", sizeof(PLUGINSD_KEYWORD_END_V2) - 1 + 1);
-
         buffer_fast_strcat(wb, PLUGINSD_KEYWORD_BEGIN_V2, sizeof(PLUGINSD_KEYWORD_BEGIN_V2) - 1);
 
         if(with_slots) {
@@ -1433,38 +1440,8 @@ static ALWAYS_INLINE PARSER_RC pluginsd_end_v2(char **words __maybe_unused, size
     // ------------------------------------------------------------------------
     // cleanup RRDSET / RRDDIM
 
-    // Get the array - we're protected by collector_tid being set, so it won't be freed
-    PRD_ARRAY *prd_arr = prd_array_get_unsafe(&st->pluginsd.prd_array);
-
-    if(likely(st->pluginsd.dims_with_slots && prd_arr && prd_arr->size)) {
-        for(size_t i = 0; i < prd_arr->size ;i++) {
-            RRDDIM *rd = prd_arr->entries[i].rd;
-
-            if(!rd)
-                continue;
-
-            rd->collector.calculated_value = 0;
-            if(rrddim_is_float(rd)) {
-                rrddim_set_collected_float(rd, 0.0);
-            }
-            else
-                rrddim_set_collected_int(rd, 0);
-            rrddim_clear_updated(rd);
-        }
-    }
-    else {
-        RRDDIM *rd;
-        rrddim_foreach_read(rd, st){
-            rd->collector.calculated_value = 0;
-            if(rrddim_is_float(rd)) {
-                rrddim_set_collected_float(rd, 0.0);
-            }
-            else
-                rrddim_set_collected_int(rd, 0);
-            rrddim_clear_updated(rd);
-        }
-        rrddim_foreach_done(rd);
-    }
+    // we're protected by collector_tid being set, so the slot array won't be freed
+    pluginsd_reset_collected_dimensions(st, true);
 
     // ------------------------------------------------------------------------
     // reset state
@@ -1611,10 +1588,7 @@ static void pluginsd_vnode_teardown_cb(RRDHOST *host, void *data __maybe_unused)
         return;
 
     nd_log_daemon(NDLP_INFO, "PLUGINSD: Resetting virtual host status for %s", rrdhost_hostname(host));
-    // one atomic clear, for the same status-snapshot consistency reason as the stale
-    // detection in pluginsd_vnodes_stale_check()
-    rrdhost_flag_clear(host, RRDHOST_FLAG_VIRTUAL_HOST | RRDHOST_FLAG_COLLECTOR_ONLINE);
-    schedule_node_state_update(host, 1000);
+    pluginsd_vnode_offline(host, STREAM_HANDSHAKE_SND_VNODE_PLUGIN_EXIT);
 }
 
 inline size_t pluginsd_process(RRDHOST *host, struct plugind *cd, int fd_input, int fd_output, int trust_durations, bool *retry, bool *protocol_error)

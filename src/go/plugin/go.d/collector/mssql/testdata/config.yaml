@@ -1,5 +1,6 @@
 vnode: "test-vnode"
 update_every: 15
+autodetection_retry: 15
 dsn: "sqlserver://localhost:1433"
 timeout: 5
 collect_disabled_jobs: yes
@@ -10,6 +11,13 @@ functions:
     disabled: no
     limit: 500
     time_window_days: 7
+  query_history:
+    disabled: yes
+    timeout: 20
+    limit: 1000
+  running_queries:
+    disabled: yes
+    timeout: 25
   error_info:
     disabled: no
     session_name: "netdata_errors"

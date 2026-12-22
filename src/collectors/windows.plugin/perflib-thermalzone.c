@@ -15,7 +15,8 @@ static inline void initialize_thermal_zone_keys(struct thermal_zone *p)
     p->thermalZoneTemperature.key = "Temperature";
 }
 
-void dict_thermal_zone_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
+static void
+dict_thermal_zone_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
 {
     struct thermal_zone *p = value;
     initialize_thermal_zone_keys(p);
@@ -48,7 +49,13 @@ static bool do_thermal_zones(PERF_DATA_BLOCK *pDataBlock, int update_every)
 
         struct thermal_zone *p = dictionary_set(thermal_zones, windows_shared_buffer, NULL, sizeof(*p));
 
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->thermalZoneTemperature);
+        // A failed read must not chart its zero (0 K, -273 Celsius). An existing chart completes the sample with the
+        // dimension unset, so the missed point is stored as a gap instead of being interpolated on recovery.
+        if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->thermalZoneTemperature)) {
+            if (p->st)
+                rrdset_done(p->st);
+            continue;
+        }
 
         // https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/design-guide
         if (!p->st) {
@@ -64,7 +71,7 @@ static bool do_thermal_zones(PERF_DATA_BLOCK *pDataBlock, int update_every)
                 "Thermal zone temperature",
                 "Celsius",
                 PLUGIN_WINDOWS_NAME,
-                "ThermalZone",
+                "PerflibThermalZone",
                 NETDATA_CHART_PRIO_WINDOWS_THERMAL_ZONES,
                 update_every,
                 RRDSET_TYPE_LINE);

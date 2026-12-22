@@ -1,0 +1,850 @@
+plugin_name: go.d.plugin
+modules:
+  - meta:
+      id: collector-go.d.plugin-bind
+      plugin_name: go.d.plugin
+      module_name: bind
+      monitored_instance:
+        name: BIND 9
+        description: Monitor BIND 9 DNS traffic, response codes, zone transfers, resolver latency, DNSSEC validation, and cache efficiency by view.
+        link: https://www.isc.org/bind/
+        icon_filename: network-wired.svg
+        categories:
+          - data-collection.networking
+      keywords:
+        - BIND 9
+        - bind9
+        - ISC
+        - named
+        - dns
+        - dnssec
+        - resolver
+      related_resources:
+        integrations:
+          list: []
+      info_provided_to_referring_integrations:
+        description: ""
+    overview:
+      data_collection:
+        metrics_description: |
+          Monitor DNS traffic, errors, and resolver performance on BIND 9 name servers.
+
+          Check server uptime, query volume, invalid signatures, and how often BIND drops or refuses queries or rewrites answers. On authoritative servers, follow notifications, dynamic updates, and full or incremental zone transfer requests.
+
+          On recursive servers, check client limits, socket failures, and stale answers. Compare upstream response times, quota events, DNSSEC validation failures, and cache memory use across views. A view lets BIND answer different groups of clients with different DNS data.
+        method_description: |
+          Netdata reads the [BIND statistics channel](https://bind9.readthedocs.io/en/stable/reference.html#statistics-channels-block-definition-and-usage) over HTTP. Each poll requests `/json/v1/server` or `/xml/v3/server` once for the server and all its views.
+
+          To measure the response time a client experiences, use the [DNS query collector](/src/go/plugin/go.d/collector/dnsquery/README.md).
+      default_behavior:
+        auto_detection:
+          description: |
+            The stock configuration defines no jobs. The `net_listeners` discoverer creates a `local` job when a process named `named` or `bind` listens on port 8653. It uses HTTP and the JSON statistics channel at the discovered address.
+
+            The rule is in `go.d/sd/net_listeners.conf`. Add a job yourself for XML, a different port, or a remote server.
+        limits:
+          description: |
+            Server totals include all views. BIND reports active upstream queries, socket failures, mismatched replies, stale answers, prefetches, and zone maintenance for the whole server. There are no per-zone charts.
+
+            Older BIND releases may omit some counters. BIND 9.18.39 exposes the query abort counter but does not increment it. Use the per-view resolver quota events to check for limits.
+
+            Views that share a cache can show the same cache counters. Avoid summing those counters across views.
+        performance_impact:
+          description: |
+            BIND locks parts of the server while it gathers statistics. Increase `update_every` if polling every second affects query processing. Filtering views reduces the number of charts, but BIND still sends all views.
+      additional_permissions:
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | The address that Netdata connects from, in the `allow` list of `statistics-channels` | When it is not `127.0.0.1`: Netdata runs on another host or in a container with its own network, or BIND runs in a container. See Prerequisites. |
+          | Read access of the `netdata` user to the files in `bearer_token_file`, `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
+      multi_instance: true
+      supported_platforms:
+        include: []
+        exclude: []
+    setup:
+      prerequisites:
+        list:
+          - title: Enable the statistics channel
+            description: |
+              Netdata reads the statistics channel of BIND, which is off by default. If `named.conf` already has a `statistics-channels` block, use its address and port.
+
+              1. Add this block at the top level of `named.conf`. It serves the statistics only to clients on the same host. Keep the access restricted: the statistics reveal the names of your views and zones.
+
+                 ```text
+                 statistics-channels {
+                     inet 127.0.0.1 port 8653 allow { 127.0.0.1; };
+                 };
+                 ```
+
+                 If Netdata runs on another host or in a container with its own network, listen on an address that Netdata can reach, and add the address of Netdata to `allow`, for example `inet 192.0.2.1 port 8653 allow { 127.0.0.1; 192.0.2.10; };`.
+
+                 If BIND runs in a container, listen on `0.0.0.0` inside it. Requests that Netdata sends from the container host to a published port reach BIND from the network gateway, such as `172.17.0.1`, not from `127.0.0.1`: allow that address or the container network, for example `172.16.0.0/12`.
+
+              2. Check the configuration and reload BIND.
+
+                 ```bash
+                 sudo named-checkconf && sudo rndc reconfig
+                 ```
+
+              3. Request the statistics from the Netdata host. The answer must be a JSON document with `json-stats-version` and `opcodes`.
+
+                 ```bash
+                 curl -fsS http://127.0.0.1:8653/json/v1/server
+                 ```
+
+                 `Empty reply from server` means that `allow` does not include your address. `error: 404` means that BIND was built without JSON support: request `/xml/v3/server` instead, and use `/xml/v3` in the job.
+      configuration:
+        file:
+          name: go.d/bind.conf
+        options:
+          description: |
+            The following options can be defined globally: update_every, autodetection_retry.
+          folding:
+            title: Config options
+            enabled: true
+          list:
+            - name: url
+              description: URL of the BIND statistics channel, ending in `/json/v1` or `/xml/v3`.
+              default_value: http://127.0.0.1:8653/json/v1
+              required: true
+              group: Target
+              detailed_description: |
+                The address and port of the `statistics-channels` block in `named.conf`, followed by the format: `/json/v1` for JSON or `/xml/v3` for XML. Netdata adds `/server`. The statistics channel serves plain HTTP: start the URL with `https://` only for a reverse proxy that adds TLS.
+            - name: timeout
+              description: HTTP request timeout, in seconds.
+              default_value: 1
+              required: false
+              group: Target
+
+            - name: headers
+              description: HTTP headers to add to the request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
+              default_value: ""
+              required: false
+              group: Request
+              detailed_description: |
+                Use a map of header names and values. See [secrets](/src/collectors/SECRETS.md) for ways to pass credentials.
+            - name: not_follow_redirects
+              description: Treat a redirect as an error instead of following it.
+              default_value: no
+              required: false
+              group: Request
+            - name: force_http2
+              description: Use HTTP/2 for every request. Enable this only for an HTTP/2 reverse proxy in front of BIND.
+              default_value: no
+              required: false
+              group: Request
+              detailed_description: |
+                These requests bypass `proxy_url` and the proxy environment variables.
+
+            - name: username
+              description: Username for HTTP basic authentication.
+              default_value: ""
+              required: false
+              group: Auth
+            - name: password
+              description: Password for HTTP basic authentication.
+              default_value: ""
+              required: false
+              group: Auth
+            - name: bearer_token_file
+              description: Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.
+              default_value: ""
+              required: false
+              group: Auth
+
+            - name: tls_skip_verify
+              description: Skip verification of the server certificate chain and hostname.
+              default_value: no
+              required: false
+              group: TLS
+            - name: tls_ca
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
+              default_value: ""
+              required: false
+              group: TLS
+            - name: tls_cert
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
+              default_value: ""
+              required: false
+              group: TLS
+            - name: tls_key
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
+              default_value: ""
+              required: false
+              group: TLS
+
+            - name: proxy_url
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
+              default_value: ""
+              required: false
+              group: Proxy
+            - name: proxy_username
+              description: Username for proxy authentication.
+              default_value: ""
+              required: false
+              group: Proxy
+            - name: proxy_password
+              description: Password for proxy authentication.
+              default_value: ""
+              required: false
+              group: Proxy
+
+            - name: permit_view
+              description: Selects the views that get resolver and cache charts, as space-separated [simple patterns](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) of view names. Leave empty for server charts only.
+              default_value: "!_bind *"
+              required: false
+              group: Views
+              detailed_description: |
+                Match the view names from `named.conf`, not the `view` label, which escapes special characters. A server without `view` statements reports all its traffic under the `_default` view. The built-in `_bind` view answers `CHAOS` class queries, such as `version.bind`.
+
+                - `internal external` selects two views.
+                - `!guest* *` selects every view except those whose names start with `guest`.
+                - `*` selects every view, including `_bind`.
+                - `""` selects no views. The server charts still count the traffic of every view.
+
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+
+            - name: vnode
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              default_value: ""
+              required: false
+              group: Virtual Node
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                A job is identified by the host and port of `url`.
+        examples:
+          folding:
+            title: Config
+            enabled: true
+          list:
+            - name: Basic
+              description: BIND on the same host, with the statistics channel from Prerequisites.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8653/json/v1
+            - name: XML statistics
+              description: For BIND built without JSON support. The charts are the same as with JSON.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8653/xml/v3
+            - name: Selected views
+              description: Resolver and cache charts for two views only.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8653/json/v1
+                    permit_view: "internal external"
+            - name: Server charts only
+              description: No view charts, for example on an authoritative server that does no recursion.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8653/json/v1
+                    permit_view: ""
+            - name: Multi-instance
+              description: |
+                > **Note**: When you define multiple jobs, their names must be unique.
+
+                Collecting metrics from local and remote instances.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8653/json/v1
+
+                  - name: remote
+                    url: http://192.0.2.1:8653/json/v1
+    troubleshooting:
+      errors:
+        list:
+          - error: "read BIND server statistics: error on HTTP request to '`url`/server': Get \"`url`/server\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`: BIND is down, `named.conf` has no `statistics-channels` block or it listens on another address or port, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the address of the statistics channel. BIND logs `statistics channel listening on` with the address and port when it opens the channel. Port 53 answers DNS queries, not statistics requests.
+
+              ```bash
+              sudo ss -ltnp | grep named
+              ```
+
+              Set the address in `url`. If BIND starts later than Netdata, also set `autodetection_retry`.
+          - error: "read BIND server statistics: error on HTTP request to '`url`/server': Get \"`url`/server\": EOF"
+            cause: |
+              BIND closed the connection without an answer, because the `allow` list of the statistics channel does not include the address that the request comes from. This rejects:
+
+              - Netdata on another host, or in a container with its own network, when `allow` lists only `127.0.0.1`.
+              - Requests from the container host to a BIND container through a published port, unless `allow` includes the container network. Such requests come from the network gateway, such as `172.17.0.1`.
+
+              The same message appears when `url` starts with `https://`, because the statistics channel serves plain HTTP.
+            fix: |
+              BIND logs `rejected statistics connection from` with the address to allow. Add it, or the container network, to `allow` in the `statistics-channels` block, and reload BIND:
+
+              ```bash
+              sudo named-checkconf && sudo rndc reconfig
+              ```
+
+              If `url` starts with `https://` and no reverse proxy adds TLS, start it with `http://`.
+          - error: "read BIND server statistics: error on HTTP request to '`url`/server': Get \"`url`/server\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              BIND did not answer within `timeout`. The address is wrong, a firewall drops the requests, or `url` has the DNS port of BIND, such as 53, instead of the statistics channel port.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -w '%{time_total}\n' -fsS -o /dev/null http://127.0.0.1:8653/json/v1/server
+              ```
+
+              If it succeeds but slowly, increase `timeout`. If it never finishes, check the address, the port, and the firewall.
+          - error: "read BIND server statistics: error on HTTP request to '`url`/server': Get \"`url`/server\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Correct the host name, or use the IP address of the BIND server.
+          - error: "read BIND server statistics: error on HTTP request to '`url`/server': Get \"`url`/server\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              `url` starts with `https://`, and the reverse proxy in front of BIND uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the proxy certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of the proxy.
+          - error: "read BIND server statistics: error on HTTP request to '`url`/server': Get \"`url`/server\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            cause: |
+              `url` has an IP address, but the certificate of the reverse proxy lists only host names.
+            fix: |
+              Use a host name from the certificate in `url`, or add the IP address to the certificate.
+          - error: "read BIND server statistics: GET '`url`/server' returned HTTP status code: 404"
+            cause: |
+              The server at `url` has no statistics at this path:
+
+              - BIND was built without support for the format in `url`: `/json/v1` needs `json-c`, and `/xml/v3` needs `libxml2`.
+              - `url` has a path before `/json/v1` or `/xml/v3`, such as `/stats/json/v1`, or points at another web server.
+            fix: |
+              List the formats that BIND supports. A `json-c` line means JSON, and a `libxml2` line means XML.
+
+              ```bash
+              named -V | grep -E 'json-c|libxml2'
+              ```
+
+              Set `url` to the address of the statistics channel and a supported format, for example `http://127.0.0.1:8653/xml/v3`.
+          - error: "read BIND server statistics: GET '`url`/server' returned HTTP status code: 401"
+            cause: |
+              A reverse proxy in front of BIND requires credentials, and the job sends none or wrong ones. The BIND statistics channel itself never asks for credentials.
+            fix: |
+              Set the credentials that the proxy expects: `username` and `password`, `bearer_token_file`, or a header in `headers`.
+          - error: "read BIND server statistics: error on parsing response from '`url`/server': invalid character `'<'` looking for beginning of value"
+            cause: |
+              `url` ends in `/json/v1`, and another web server answered with an HTML page instead of the statistics: `url` points at a server other than BIND, or a proxy between them returned its own page, such as a login page.
+            fix: |
+              Run the `curl` command from Prerequisites with the address in `url`. If the answer is not a JSON document with `json-stats-version`, set `url` to the address of the statistics channel.
+          - error: "read BIND server statistics: error on parsing response from '`url`/server': expected element type `<statistics>` but have `<html>`"
+            cause: |
+              `url` ends in `/xml/v3`, and another web server answered with an HTML page instead of the statistics: `url` points at a server other than BIND, or a proxy between them returned its own page, such as a login page.
+            fix: |
+              Request `/xml/v3/server` with the `curl` command from Prerequisites and the address in `url`. If the answer is not an XML document with a `statistics` root element, set `url` to the address of the statistics channel.
+          - error: "read BIND server statistics: expected BIND JSON v1 statistics"
+            cause: |
+              The server at `url` answered with a JSON document that is not BIND statistics, or with a JSON statistics version other than `1.x`.
+            fix: |
+              Run the `curl` command from Prerequisites with the address in `url`. The answer must have `json-stats-version` `1.x`. If it does not, set `url` to the address of the BIND statistics channel.
+          - error: "read BIND server statistics: expected BIND XML v3 statistics"
+            cause: |
+              The server at `url` answered with an XML `statistics` document of a version other than `3.x`.
+            fix: |
+              Request `/xml/v3/server` with the `curl` command from Prerequisites and the address in `url`. The `version` attribute of the `statistics` root element must be `3.x`. If it is not, set `url` to the address of the BIND statistics channel.
+          - error: "config validation: the URL path must end in /json/v1 or /xml/v3"
+            cause: |
+              `url` ends somewhere else: at the channel address, such as `http://127.0.0.1:8653`, at the final `/server`, or at another format version, such as `/xml/v2`.
+            fix: |
+              Set `url` to the address and the format, for example `http://127.0.0.1:8653/json/v1`. Netdata adds `/server`.
+          - error: "config validation: the URL must start with 'http://' or 'https://' followed by the host"
+            cause: |
+              `url` is empty, has no scheme, such as `localhost:8653/json/v1`, or has another scheme, such as `ftp://`.
+            fix: |
+              Start `url` with `http://`, for example `http://localhost:8653/json/v1`.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8653/json/v1`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:8653/json/v1`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "config validation: the URL must not have a query or fragment"
+            cause: |
+              `url` contains `?` or `#`. The statistics channel takes no query parameters.
+            fix: |
+              Remove everything from `?` or `#` on, for example `http://127.0.0.1:8653/json/v1`.
+          - error: "config validation: permit_view: bad glob pattern"
+            cause: |
+              A pattern in `permit_view` has an unclosed or empty `[...]` class, or ends with a backslash.
+            fix: |
+              Close each `[` with `]`, and put at least one character between them. To match a `[` or a backslash that is part of a view name, write it as `\[` or `\\`.
+          - error: "create BIND statistics request: bearer token file: open \"`path`\": `reason`"
+            cause: |
+              The file in `bearer_token_file` does not exist on the Netdata host or in the Netdata container, or the `netdata` user cannot read it.
+            fix: |
+              Create the file, correct the path, or give the `netdata` user read access. Then restart Netdata. If the file appears only after Netdata starts, set `autodetection_retry`.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed, and it uses a secret reference such as `${env:BIND_PROXY_PASSWORD}`. Netdata hides the details of every error of such a job, because they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+          - error: "No resolver or cache charts for a view"
+            cause: |
+              `permit_view` does not select the view. The patterns match the view names that BIND reports, not the `view` label, which escapes special characters.
+            fix: |
+              Run the `curl` command from Prerequisites and find the view name under `views`. Set `permit_view` to that name, such as `_default`, or to `*` to select every view.
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        Query counts cover DNS queries. Requests and responses also include operations such as updates and notifications. Filter by transport or IP version where available. BIND reports those breakdowns independently.
+
+        `NOERROR` can mean a positive answer or an empty answer. `NXDOMAIN` means the requested name does not exist. Use the separate error chart to investigate server failures (`SERVFAIL`) and policy refusals (`REFUSED`).
+
+        The resolver time bands show how many queries per second fell into each range. For example, `10-100` covers at least 10 ms and less than 100 ms. Cache percentages use hits and misses during the collection interval.
+
+        A stale answer also counts as an attempt to serve stale data. Rejected notifications are included in received notifications. Compare these charts separately to avoid counting the same event twice.
+      availability: []
+      scopes:
+        - name: global
+          description: The BIND server monitored by this job, across all views.
+          labels: []
+          metrics:
+            - name: bind.queries
+              description: Incoming DNS Queries
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: queries
+            - name: bind.responses
+              description: DNS Responses Sent
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: responses
+            - name: bind.response_errors
+              description: DNS Error Responses by Code
+              unit: responses/s
+              chart_type: stacked
+              dimensions:
+                - name: SERVFAIL
+                - name: REFUSED
+                - name: FORMERR
+                - name: other
+            - name: bind.dropped_queries
+              description: Dropped Queries
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: dropped
+            - name: bind.duplicate_queries
+              description: Duplicate Queries
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: duplicates
+            - name: bind.uptime
+              description: Server Uptime
+              unit: seconds
+              chart_type: line
+              dimensions:
+                - name: uptime
+            - name: bind.query_types
+              description: Incoming Queries by Record Type
+              unit: queries/s
+              chart_type: stacked
+              dimensions:
+                - name: A
+                - name: AAAA
+                - name: CNAME
+                - name: PTR
+                - name: MX
+                - name: TXT
+                - name: NS
+                - name: SOA
+                - name: DS
+                - name: DNSKEY
+                - name: SRV
+                - name: HTTPS
+                - name: ANY
+                - name: other
+            - name: bind.query_rejections
+              description: Rejected Queries
+              unit: queries/s
+              chart_type: stacked
+              dimensions:
+                - name: authoritative
+                - name: recursive
+            - name: bind.unsupported_edns_versions
+              description: Requests with an Unsupported EDNS Version
+              unit: requests/s
+              chart_type: line
+              dimensions:
+                - name: requests
+            - name: bind.invalid_signatures
+              description: Requests with Invalid Signatures
+              unit: requests/s
+              chart_type: line
+              dimensions:
+                - name: requests
+            - name: bind.response_codes
+              description: NOERROR and NXDOMAIN Responses
+              unit: responses/s
+              chart_type: stacked
+              dimensions:
+                - name: NOERROR
+                - name: NXDOMAIN
+            - name: bind.answer_types
+              description: Query Answers by Result
+              unit: queries/s
+              chart_type: stacked
+              dimensions:
+                - name: positive
+                - name: no_data
+                - name: NXDOMAIN
+                - name: referrals
+            - name: bind.answer_authority
+              description: Answers by Authority
+              unit: queries/s
+              chart_type: stacked
+              dimensions:
+                - name: authoritative
+                - name: non_authoritative
+            - name: bind.truncated_responses
+              description: Truncated Responses
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: truncated
+            - name: bind.rate_limiting
+              description: Response Rate Limiting
+              unit: responses/s
+              chart_type: stacked
+              dimensions:
+                - name: dropped
+                - name: slipped
+            - name: bind.policy_rewrites
+              description: Response Policy Zone Rewrites
+              unit: rewrites/s
+              chart_type: line
+              dimensions:
+                - name: rewrites
+            - name: bind.recursive_queries
+              description: Queries Triggering Recursion
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: queries
+            - name: bind.recursive_clients
+              description: Clients Waiting for Recursion
+              unit: clients
+              chart_type: line
+              dimensions:
+                - name: clients
+            - name: bind.recursive_client_limit_drops
+              description: Queries Dropped at the Recursive Client Limit
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: dropped
+            - name: bind.resolver_socket_failures
+              description: Upstream Query Socket Open Failures
+              unit: failures/s
+              chart_type: line
+              dimensions:
+                - name: failures
+            - name: bind.resolver_query_aborts
+              description: Upstream Queries Aborted by Quotas
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: aborted
+            - name: bind.resolver_mismatches
+              description: Mismatched Upstream Responses
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: mismatched
+            - name: bind.cache_prefetches
+              description: Queries Triggering Cache Prefetches
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: queries
+            - name: bind.stale_answer_attempts
+              description: Attempts to Serve Stale Cache Data
+              unit: attempts/s
+              chart_type: line
+              dimensions:
+                - name: attempts
+            - name: bind.stale_answers
+              description: Stale Cache Answers Served
+              unit: answers/s
+              chart_type: line
+              dimensions:
+                - name: served
+            - name: bind.zone_requests
+              description: Incoming Zone Maintenance Requests
+              unit: requests/s
+              chart_type: stacked
+              dimensions:
+                - name: NOTIFY
+                - name: UPDATE
+            - name: bind.rejected_notifications
+              description: Rejected Zone Notifications
+              unit: notifications/s
+              chart_type: line
+              dimensions:
+                - name: rejected
+            - name: bind.dynamic_updates
+              description: Dynamic DNS Updates
+              unit: updates/s
+              chart_type: stacked
+              dimensions:
+                - name: completed
+                - name: failed
+                - name: rejected
+            - name: bind.outgoing_transfers
+              description: Outgoing Zone Transfers
+              unit: transfers/s
+              chart_type: stacked
+              dimensions:
+                - name: completed
+                - name: rejected
+            - name: bind.incoming_transfers
+              description: Incoming Zone Transfers
+              unit: transfers/s
+              chart_type: stacked
+              dimensions:
+                - name: completed
+                - name: failed
+        - name: transport
+          description: Client queries received by the server and upstream queries in progress, grouped by transport.
+          labels:
+            - name: transport
+              description: Transport protocol, either `UDP` or `TCP`.
+          metrics:
+            - name: bind.queries_by_transport
+              description: Queries by Transport
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: queries
+            - name: bind.resolver_active_queries
+              description: Active Upstream Queries by Transport
+              unit: queries
+              chart_type: line
+              dimensions:
+                - name: queries
+        - name: IP version
+          description: Client requests and outgoing zone transfer requests, grouped by IP version.
+          labels:
+            - name: ip_version
+              description: IP version, either `IPv4` or `IPv6`.
+          metrics:
+            - name: bind.requests_by_ip_version
+              description: Requests by IP Version
+              unit: requests/s
+              chart_type: line
+              dimensions:
+                - name: requests
+            - name: bind.zone_transfer_requests
+              description: Zone Transfer Requests Sent by IP Version
+              unit: requests/s
+              chart_type: stacked
+              dimensions:
+                - name: AXFR
+                - name: IXFR
+        - name: notification direction and IP version
+          description: Zone notifications sent or received by this server over each IP version.
+          labels:
+            - name: direction
+              description: Direction relative to this server, either `sent` or `received`.
+            - name: ip_version
+              description: IP version, either `IPv4` or `IPv6`.
+          metrics:
+            - name: bind.zone_notifications
+              description: Zone Notifications by Direction and IP Version
+              unit: notifications/s
+              chart_type: line
+              dimensions:
+                - name: notifications
+        - name: view
+          description: A BIND view selected by `permit_view` for which BIND provides resolver or cache statistics.
+          labels:
+            - name: view
+              description: View name, such as `_default`. Special characters use a colon and two hex digits, so `office.lan` appears as `office:2Elan`.
+          metrics:
+            - name: bind.resolver_fetches
+              description: Active Resolver Fetches
+              unit: fetches
+              chart_type: line
+              dimensions:
+                - name: fetches
+            - name: bind.resolver_record_types
+              description: Upstream Queries by Record Type
+              unit: queries/s
+              chart_type: stacked
+              dimensions:
+                - name: A
+                - name: AAAA
+                - name: CNAME
+                - name: PTR
+                - name: MX
+                - name: TXT
+                - name: NS
+                - name: SOA
+                - name: DS
+                - name: DNSKEY
+                - name: SRV
+                - name: HTTPS
+                - name: ANY
+                - name: other
+            - name: bind.resolver_rtt
+              description: Upstream Query Round-Trip Time in Milliseconds
+              unit: queries/s
+              chart_type: stacked
+              dimensions:
+                - name: 0-10
+                - name: 10-100
+                - name: 100-500
+                - name: 500-800
+                - name: 800-1600
+                - name: 1600+
+            - name: bind.resolver_timeouts
+              description: Upstream Query Timeouts
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: timeouts
+            - name: bind.resolver_retries
+              description: Upstream Query Retries
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: retries
+            - name: bind.resolver_quota_events
+              description: Resolver Quota Events
+              unit: events/s
+              chart_type: stacked
+              dimensions:
+                - name: zone
+                - name: server
+                - name: client
+            - name: bind.resolver_errors
+              description: Upstream Error Responses
+              unit: responses/s
+              chart_type: stacked
+              dimensions:
+                - name: SERVFAIL
+                - name: REFUSED
+                - name: FORMERR
+                - name: other
+            - name: bind.resolver_negative_responses
+              description: Upstream NXDOMAIN Responses
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: NXDOMAIN
+            - name: bind.resolver_truncated_responses
+              description: Truncated Upstream Responses
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: truncated
+            - name: bind.resolver_lame_delegations
+              description: Lame Delegations
+              unit: delegations/s
+              chart_type: line
+              dimensions:
+                - name: lame
+            - name: bind.resolver_edns_failures
+              description: Upstream EDNS Query Failures
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: failed
+            - name: bind.dnssec_validations
+              description: DNSSEC Validation Outcomes
+              unit: validations/s
+              chart_type: stacked
+              dimensions:
+                - name: positive
+                - name: negative
+                - name: failed
+            - name: bind.cache_lookups
+              description: Query Cache Lookups
+              unit: lookups/s
+              chart_type: stacked
+              dimensions:
+                - name: hits
+                - name: misses
+            - name: bind.cache_efficiency
+              description: Query Cache Hit and Miss Percentages
+              unit: percentage
+              chart_type: stacked
+              dimensions:
+                - name: hits
+                - name: misses
+            - name: bind.cache_nodes
+              description: Cache Nodes
+              unit: nodes
+              chart_type: line
+              dimensions:
+                - name: nodes
+            - name: bind.cache_memory
+              description: Cache Memory in Use
+              unit: bytes
+              chart_type: stacked
+              dimensions:
+                - name: tree
+                - name: heap
+            - name: bind.cache_deletions
+              description: Cache Record Deletions
+              unit: records/s
+              chart_type: stacked
+              dimensions:
+                - name: memory_pressure
+                - name: expired
+        - name: view and IP version
+          description: Upstream traffic for a selected BIND view, grouped by IP version.
+          labels:
+            - name: view
+              description: View name, such as `_default`. Special characters use a colon and two hex digits, so `office.lan` appears as `office:2Elan`.
+            - name: ip_version
+              description: IP version, either `IPv4` or `IPv6`.
+          metrics:
+            - name: bind.resolver_queries
+              description: Upstream Queries Sent by IP Version
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: queries
+            - name: bind.resolver_responses
+              description: Upstream Responses Received by IP Version
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: responses

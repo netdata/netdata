@@ -17,50 +17,46 @@ import (
 
 func TestMetaRoundTrip(t *testing.T) {
 	tests := map[string]struct {
-		meta Meta
-		want Meta
+		meta meta
+		want meta
 	}{
 		"pending without a name": {
-			meta: Meta{State: decision.StatePending},
-			want: Meta{State: decision.StatePending},
+			meta: meta{Role: decision.RolePending},
+			want: meta{Role: decision.RolePending},
 		},
-		"active with units": {
-			meta: Meta{
-				State:      decision.StateActive,
-				Epoch:      1<<63 + 5,
-				UnitCount:  10000,
-				UnitDigest: 0xdeadbeef,
-				Name:       "host-a",
+		"active with a high epoch": {
+			meta: meta{
+				Role:  decision.RoleActive,
+				Epoch: 1<<63 + 5,
+				Name:  "host-a",
 			},
-			want: Meta{
-				State:      decision.StateActive,
-				Epoch:      1<<63 + 5,
-				UnitCount:  10000,
-				UnitDigest: 0xdeadbeef,
-				Name:       "host-a",
+			want: meta{
+				Role:  decision.RoleActive,
+				Epoch: 1<<63 + 5,
+				Name:  "host-a",
 			},
 		},
 		"forced standby keeps its epoch and has no units": {
-			meta: Meta{State: decision.StateForcedStandby, Epoch: 7, Name: "host-b"},
-			want: Meta{State: decision.StateForcedStandby, Epoch: 7, Name: "host-b"},
+			meta: meta{Role: decision.RoleForcedStandby, Epoch: 7, Name: "host-b"},
+			want: meta{Role: decision.RoleForcedStandby, Epoch: 7, Name: "host-b"},
 		},
 		"a long name is cut at a character boundary": {
-			meta: Meta{
-				State: decision.StateStandby,
-				Name:  strings.Repeat("a", 254) + "é",
+			meta: meta{
+				Role: decision.RoleStandby,
+				Name: strings.Repeat("a", 254) + "é",
 			},
-			want: Meta{
-				State: decision.StateStandby,
-				Name:  strings.Repeat("a", 254),
+			want: meta{
+				Role: decision.RoleStandby,
+				Name: strings.Repeat("a", 254),
 			},
 		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			b, err := EncodeMeta(tc.meta)
+			b, err := encodeMeta(tc.meta)
 			require.NoError(t, err)
-			assert.LessOrEqual(t, len(b), MaxMetaSize)
-			got, err := DecodeMeta(b)
+			assert.LessOrEqual(t, len(b), maxMetaSize)
+			got, err := decodeMeta(b)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
@@ -68,20 +64,20 @@ func TestMetaRoundTrip(t *testing.T) {
 }
 
 func TestMaxMetaFitsMemberlist(t *testing.T) {
-	assert.LessOrEqual(t, MaxMetaSize, memberlist.MetaMaxSize)
+	assert.LessOrEqual(t, maxMetaSize, memberlist.MetaMaxSize)
 }
 
 func TestDecodeMetaRejects(t *testing.T) {
-	valid, err := EncodeMeta(Meta{
-		State: decision.StateActive,
+	valid, err := encodeMeta(meta{
+		Role:  decision.RoleActive,
 		Epoch: 2,
 		Name:  "host",
 	})
 	require.NoError(t, err)
 	tests := map[string][]byte{
 		"empty":             nil,
-		"another version":   replaceByte(valid, 0, 2),
-		"unknown state":     replaceByte(valid, 1, 9),
+		"another version":   replaceByte(valid, 0, formatVersion+1),
+		"unknown role":      replaceByte(valid, 1, 9),
 		"truncated":         valid[:len(valid)-1],
 		"trailing bytes":    append(clone(valid), 0),
 		"control in name":   replaceByte(valid, len(valid)-1, '\n'),
@@ -90,78 +86,59 @@ func TestDecodeMetaRejects(t *testing.T) {
 	}
 	for name, b := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, err := DecodeMeta(b)
+			_, err := decodeMeta(b)
 			assert.Error(t, err)
 		})
 	}
 }
 
 func TestEncodeMetaRejects(t *testing.T) {
-	tests := map[string]Meta{
-		"unknown state":   {State: 9},
-		"control in name": {State: decision.StatePending, Name: "a\x00b"},
+	tests := map[string]meta{
+		"unknown role":    {Role: 9},
+		"control in name": {Role: decision.RolePending, Name: "a\x00b"},
 	}
 	for name, m := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, err := EncodeMeta(m)
+			_, err := encodeMeta(m)
 			assert.Error(t, err)
 		})
 	}
 }
 
 func TestUnitListRoundTrip(t *testing.T) {
-	tests := map[string]UnitList{
-		"no units": {Member: "a", Units: []decision.HeldUnit{}},
-		"units": {Member: "a", Units: []decision.HeldUnit{
+	tests := map[string]unitList{
+		"no units": {Member: "a", Units: []decision.AdvertisedUnit{}},
+		"units": {Member: "a", Units: []decision.AdvertisedUnit{
 			{ID: "job:nginx_local", Collecting: true},
 			{ID: "job:redis"},
 			{ID: "unit with spaces and é", Collecting: true},
 		}},
 		"units with nodes": {
 			Member: "a",
-			Units:  []decision.HeldUnit{{ID: "node:x", Collecting: true}, {ID: "target:y"}, {ID: "z"}},
+			Units:  []decision.AdvertisedUnit{{ID: "node:x", Collecting: true}, {ID: "target:y"}, {ID: "z"}},
 			Nodes:  map[string]NodeID{"node:x": {1}, "target:y": {15: 0xff}},
 		},
 	}
 	for name, l := range tests {
 		t.Run(name, func(t *testing.T) {
-			b, count, digest, err := EncodeUnitList(l)
+			b, err := encodeUnitList(l)
 			require.NoError(t, err)
-			assert.Equal(t, uint32(len(l.Units)), count)
-			got, gotDigest, err := DecodeUnitList(b)
+			got, err := decodeUnitList(b)
 			require.NoError(t, err)
 			assert.Equal(t, l, got)
-			assert.Equal(t, digest, gotDigest)
 		})
 	}
 }
 
-func TestUnitListDigestFollowsUnits(t *testing.T) {
-	encode := func(member string, units ...decision.HeldUnit) uint64 {
-		_, _, digest, err := EncodeUnitList(UnitList{Member: member, Units: units})
-		require.NoError(t, err)
-		return digest
-	}
-	base := encode("a", decision.HeldUnit{ID: "u"})
-	assert.Equal(t, base, encode("b", decision.HeldUnit{ID: "u"}), "the digest does not depend on the member")
-	assert.NotEqual(t, base, encode("a", decision.HeldUnit{ID: "u", Collecting: true}))
-	assert.NotEqual(t, base, encode("a", decision.HeldUnit{ID: "v"}))
-	assert.NotEqual(t, base, encode("a"))
-
-	_, _, withNode, err := EncodeUnitList(UnitList{Member: "a", Units: []decision.HeldUnit{{ID: "u"}}, Nodes: map[string]NodeID{"u": {1}}})
-	require.NoError(t, err)
-	assert.NotEqual(t, base, withNode, "the digest follows the node")
-}
-
 // A zero node is an unknown node: it is not sent, and nodes of units outside the list are ignored.
 func TestUnitListOmitsUnknownNodes(t *testing.T) {
-	b, _, _, err := EncodeUnitList(UnitList{
+	b, err := encodeUnitList(unitList{
 		Member: "a",
-		Units:  []decision.HeldUnit{{ID: "u"}},
+		Units:  []decision.AdvertisedUnit{{ID: "u"}},
 		Nodes:  map[string]NodeID{"u": {}, "v": {1}},
 	})
 	require.NoError(t, err)
-	plain, _, _, err := EncodeUnitList(UnitList{Member: "a", Units: []decision.HeldUnit{{ID: "u"}}})
+	plain, err := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u"}}})
 	require.NoError(t, err)
 	assert.Equal(t, plain, b)
 }
@@ -170,56 +147,56 @@ func TestUnitListOmitsUnknownNodes(t *testing.T) {
 // memberlist's 20 MB limit for push/pull state and user messages.
 func TestLargestUnitList(t *testing.T) {
 	const units = MaxUnits
-	l := UnitList{Member: strings.Repeat("m", maxString), Nodes: make(map[string]NodeID)}
+	l := unitList{Member: strings.Repeat("m", maxString), Nodes: make(map[string]NodeID)}
 	for i := range units {
 		id := fmt.Sprintf("%05d", i)
 		id += strings.Repeat("u", maxString-len(id))
-		l.Units = append(l.Units, decision.HeldUnit{
+		l.Units = append(l.Units, decision.AdvertisedUnit{
 			ID:         id,
 			Collecting: i%2 == 0,
 		})
 		l.Nodes[id] = NodeID{0: 1, 15: byte(i)}
 	}
-	b, count, _, err := EncodeUnitList(l)
+	b, err := encodeUnitList(l)
 	require.NoError(t, err)
-	assert.Equal(t, uint32(units), count)
-	assert.Equal(t, 2+1+maxString+4+units*(1+maxString+1+nodeIDSize), len(b))
+	assert.Equal(t, 2+1+maxString+8+8+4+units*(1+maxString+1+nodeIDSize), len(b))
 	assert.Less(t, len(b), 3<<20)
-	got, _, err := DecodeUnitList(b)
+	got, err := decodeUnitList(b)
 	require.NoError(t, err)
 	assert.Equal(t, l, got)
 }
 
 func TestEncodeUnitListRejects(t *testing.T) {
-	tests := map[string]UnitList{
+	tests := map[string]unitList{
 		"empty member":       {Units: nil},
-		"empty unit":         {Member: "a", Units: []decision.HeldUnit{{ID: ""}}},
-		"long unit":          {Member: "a", Units: []decision.HeldUnit{{ID: strings.Repeat("u", maxString+1)}}},
-		"unsorted units":     {Member: "a", Units: []decision.HeldUnit{{ID: "b"}, {ID: "a"}}},
-		"repeated unit":      {Member: "a", Units: []decision.HeldUnit{{ID: "a"}, {ID: "a"}}},
-		"invalid UTF-8 unit": {Member: "a", Units: []decision.HeldUnit{{ID: "\xff"}}},
+		"empty unit":         {Member: "a", Units: []decision.AdvertisedUnit{{ID: ""}}},
+		"long unit":          {Member: "a", Units: []decision.AdvertisedUnit{{ID: strings.Repeat("u", maxString+1)}}},
+		"unsorted units":     {Member: "a", Units: []decision.AdvertisedUnit{{ID: "b"}, {ID: "a"}}},
+		"repeated unit":      {Member: "a", Units: []decision.AdvertisedUnit{{ID: "a"}, {ID: "a"}}},
+		"invalid UTF-8 unit": {Member: "a", Units: []decision.AdvertisedUnit{{ID: "\xff"}}},
 		"control in member":  {Member: "a\tb"},
 		"member over 255 B":  {Member: strings.Repeat("m", maxString+1)},
-		"over the unit limit": func() UnitList {
-			l := UnitList{Member: "a"}
+		"over the unit limit": func() unitList {
+			l := unitList{Member: "a"}
 			for i := range MaxUnits + 1 {
-				l.Units = append(l.Units, decision.HeldUnit{ID: fmt.Sprintf("%05d", i)})
+				l.Units = append(l.Units, decision.AdvertisedUnit{ID: fmt.Sprintf("%05d", i)})
 			}
 			return l
 		}(),
 	}
 	for name, l := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, _, _, err := EncodeUnitList(l)
+			_, err := encodeUnitList(l)
 			assert.Error(t, err)
 		})
 	}
 }
 
 func TestDecodeUnitListRejects(t *testing.T) {
-	valid, _, _, err := EncodeUnitList(UnitList{Member: "a", Units: []decision.HeldUnit{{ID: "u", Collecting: true}}})
+	valid, err := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u", Collecting: true}}})
 	require.NoError(t, err)
-	// Offsets in valid: version 0, kind 1, member 2-3, count 4-7, unit length 8, unit 9, flags 10.
+	// Offsets in valid: version 0, kind 1, member 2-3, incarnation 4-11, sequence 12-19, count 20-23, unit length 24,
+	// unit 25, flags 26.
 	// Each case names the guard that refuses it, so a case another guard happens to refuse does not hide a gap.
 	tests := map[string]struct {
 		msg     []byte
@@ -230,8 +207,8 @@ func TestDecodeUnitListRejects(t *testing.T) {
 			wantErr: "truncated",
 		},
 		"another version": {
-			msg:     replaceByte(valid, 0, 2),
-			wantErr: "unsupported message version 2",
+			msg:     replaceByte(valid, 0, formatVersion+1),
+			wantErr: fmt.Sprintf("unsupported message version %d", formatVersion+1),
 		},
 		"another kind": {
 			msg:     replaceByte(valid, 1, kindLeaving),
@@ -242,24 +219,24 @@ func TestDecodeUnitListRejects(t *testing.T) {
 			wantErr: "unit list: member ID: empty",
 		},
 		"unknown flags": {
-			msg:     replaceByte(valid, 10, 4),
+			msg:     replaceByte(valid, 26, 4),
 			wantErr: "unit list: unit 0: unknown flags 0x4",
 		},
 		"zero node": {
-			msg:     append(replaceByte(valid, 10, flagNode), make([]byte, nodeIDSize)...),
+			msg:     append(replaceByte(valid, 26, flagNode), make([]byte, nodeIDSize)...),
 			wantErr: "unit list: unit 0: zero node",
 		},
 		"truncated node": {
-			msg:     append(replaceByte(valid, 10, flagNode), 1, 2, 3),
+			msg:     append(replaceByte(valid, 26, flagNode), 1, 2, 3),
 			wantErr: "unit list: unit 0: truncated",
 		},
 		// A byte past the unit keeps the message large enough for the size guard.
 		"empty unit": {
-			msg:     append(clone(valid[:8]), 0, 0, 0),
+			msg:     append(clone(valid[:24]), 0, 0, 0),
 			wantErr: "unit list: unit 0: empty unit ID",
 		},
 		"truncated": {
-			msg:     append(clone(valid[:8]), 5, 'a', 'b'),
+			msg:     append(clone(valid[:24]), 5, 'a', 'b'),
 			wantErr: "unit list: unit 0: truncated",
 		},
 		"trailing bytes": {
@@ -268,17 +245,17 @@ func TestDecodeUnitListRejects(t *testing.T) {
 		},
 		// Within the unit limit, so only the message-size guard refuses it before allocating.
 		"count over the message": {
-			msg:     binary.BigEndian.AppendUint32(clone(valid[:4]), MaxUnits),
+			msg:     binary.BigEndian.AppendUint32(clone(valid[:20]), MaxUnits),
 			wantErr: "unit list: count exceeds the message",
 		},
 		"count under the units": {
-			msg:     append(binary.BigEndian.AppendUint32(clone(valid[:4]), 0), valid[8:]...),
+			msg:     append(binary.BigEndian.AppendUint32(clone(valid[:20]), 0), valid[24:]...),
 			wantErr: "unit list: trailing bytes",
 		},
 		// Valid units, sorted and unique: only the unit limit refuses them.
 		"count over the unit limit": {
 			msg: func() []byte {
-				b := binary.BigEndian.AppendUint32(clone(valid[:4]), MaxUnits+1)
+				b := binary.BigEndian.AppendUint32(clone(valid[:20]), MaxUnits+1)
 				for i := range MaxUnits + 1 {
 					b = append(append(b, 5), fmt.Sprintf("%05d", i)...)
 					b = append(b, 0)
@@ -289,7 +266,7 @@ func TestDecodeUnitListRejects(t *testing.T) {
 		},
 		"unsorted units": {
 			msg: func() []byte {
-				b := binary.BigEndian.AppendUint32(clone(valid[:4]), 2)
+				b := binary.BigEndian.AppendUint32(clone(valid[:20]), 2)
 				b = append(b, 1, 'b', 0, 1, 'a', 0)
 				return b
 			}(),
@@ -298,61 +275,91 @@ func TestDecodeUnitListRejects(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := DecodeUnitList(tc.msg)
+			_, err := decodeUnitList(tc.msg)
 			assert.ErrorContains(t, err, tc.wantErr)
 		})
 	}
 }
 
 func TestLeavingRoundTrip(t *testing.T) {
-	b, err := EncodeLeaving("a")
+	b, err := encodeLeaving("a")
 	require.NoError(t, err)
 	assert.Equal(t, kindLeaving, messageKind(b))
-	member, err := DecodeLeaving(b)
+	member, err := decodeLeaving(b)
 	require.NoError(t, err)
 	assert.Equal(t, "a", member)
 
-	_, err = EncodeLeaving("")
+	_, err = encodeLeaving("")
 	assert.Error(t, err)
-	_, err = DecodeLeaving(append(b, 0))
+	_, err = decodeLeaving(append(b, 0))
 	assert.Error(t, err)
-	_, err = DecodeLeaving([]byte{formatVersion, kindLeaving, 0})
+	_, err = decodeLeaving([]byte{formatVersion, kindLeaving, 0})
 	assert.Error(t, err)
 }
 
+func TestIdentityMessages(t *testing.T) {
+	msg := identityMessage{
+		member:  "a",
+		address: "[::1]:7950",
+		via:     "127.0.0.1:7951",
+		token:   [16]byte{1, 2, 3},
+	}
+	for _, kind := range []byte{kindIdentityRequest, kindIdentityReply} {
+		b := msg.encode(kind)
+		assert.Equal(t, kind, messageKind(b))
+		got, err := decodeIdentity(b, kind)
+		require.NoError(t, err)
+		assert.Equal(t, msg, got)
+	}
+
+	valid := msg.encode(kindIdentityReply)
+	for name, b := range map[string][]byte{
+		"wrong version":       replaceByte(valid, 0, formatVersion+1),
+		"wrong kind":          msg.encode(kindIdentityRequest),
+		"truncated token":     valid[:10],
+		"trailing bytes":      append(clone(valid), 0),
+		"empty ID":            (identityMessage{via: msg.via, address: msg.address}).encode(kindIdentityReply),
+		"non-numeric address": (identityMessage{member: "a", via: msg.via, address: "peer.test:7950"}).encode(kindIdentityReply),
+		"no join address":     (identityMessage{member: "a", address: msg.address}).encode(kindIdentityReply),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := decodeIdentity(b, kindIdentityReply)
+			assert.Error(t, err)
+		})
+	}
+}
+
 func FuzzDecodeMeta(f *testing.F) {
-	valid, _ := EncodeMeta(Meta{State: decision.StateActive, Epoch: 1, Name: "host"})
+	valid, _ := encodeMeta(meta{Role: decision.RoleActive, Epoch: 1, Name: "host"})
 	f.Add(valid)
 	f.Fuzz(func(t *testing.T, b []byte) {
-		m, err := DecodeMeta(b)
+		m, err := decodeMeta(b)
 		if err != nil {
 			return
 		}
-		again, err := EncodeMeta(m)
+		again, err := encodeMeta(m)
 		require.NoError(t, err)
 		assert.Equal(t, b, again)
 	})
 }
 
 func FuzzDecodeUnitList(f *testing.F) {
-	valid, _, _, _ := EncodeUnitList(UnitList{Member: "a", Units: []decision.HeldUnit{{ID: "u", Collecting: true}}})
+	valid, _ := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u", Collecting: true}}})
 	f.Add(valid)
-	withNode, _, _, _ := EncodeUnitList(UnitList{
+	withNode, _ := encodeUnitList(unitList{
 		Member: "a",
-		Units:  []decision.HeldUnit{{ID: "u"}, {ID: "v", Collecting: true}},
+		Units:  []decision.AdvertisedUnit{{ID: "u"}, {ID: "v", Collecting: true}},
 		Nodes:  map[string]NodeID{"v": {1}},
 	})
 	f.Add(withNode)
 	f.Fuzz(func(t *testing.T, b []byte) {
-		l, digest, err := DecodeUnitList(b)
+		l, err := decodeUnitList(b)
 		if err != nil {
 			return
 		}
-		again, count, againDigest, err := EncodeUnitList(l)
+		again, err := encodeUnitList(l)
 		require.NoError(t, err)
 		assert.Equal(t, b, again)
-		assert.Equal(t, uint32(len(l.Units)), count)
-		assert.Equal(t, digest, againDigest)
 	})
 }
 

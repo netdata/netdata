@@ -18,7 +18,7 @@ func TestIndexIdentityAmbiguousNames(t *testing.T) {
 		table, name string
 	}
 	sizeChart := func(table, index string) string {
-		return manifestChart{Context: "postgres.index_size", Labels: map[string]string{
+		return renderedChart{Context: "postgres.index_size", Labels: map[string]string{
 			"database": "db", "schema": "public", "table": table, "parent_table": "", "index": index,
 		}}.key()
 	}

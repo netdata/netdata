@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//go:build !windows
+//go:build linux
 
 package intelgpu
 
@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/streamexec/streamexectest"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestMain doubles as the fake intel_gpu_top; see streamexectest.
@@ -26,24 +26,24 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// newTopCollector returns an initialized collector whose ndsudo starts the test binary as intel_gpu_top. go.d.plugin
-// cannot signal it, as with the root intel_gpu_top that ndsudo runs.
-func newTopCollector(t *testing.T, updateEvery int, device string) (*Collector, *streamexectest.Fake) {
+// newProcessCollector returns an initialized collector whose ndsudo starts the test binary as intel_gpu_top.
+// go.d.plugin cannot signal it, as with the root intel_gpu_top that ndsudo runs.
+func newProcessCollector(t *testing.T, updateEvery int, device string) (*Collector, *streamexectest.Fake) {
 	t.Helper()
 	fake := streamexectest.NewFake(t)
 	t.Cleanup(ndexec.DenyNDSudoSignalsForTests())
-	collr := New()
-	collr.UpdateEvery = updateEvery
-	collr.Device = device
-	require.NoError(t, collr.Init(context.Background()))
-	t.Cleanup(func() { collr.Cleanup(context.Background()) })
-	return collr, fake
+	c := New()
+	c.UpdateEvery = updateEvery
+	c.Device = device
+	require.NoError(t, c.Init(context.Background()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c, fake
 }
 
 // goCheck runs Check in the background, since it waits for the first sample.
-func goCheck(collr *Collector) <-chan error {
+func goCheck(c *Collector) <-chan error {
 	done := make(chan error, 1)
-	go func() { done <- collr.Check(context.Background()) }()
+	go func() { done <- c.Check(context.Background()) }()
 	return done
 }
 
@@ -58,6 +58,16 @@ func waitCheck(t *testing.T, done <-chan error) error {
 	}
 }
 
+// sendFirstSamples makes the fake print the sample of its start, which covers almost no time, and then a complete one.
+func sendFirstSamples(t *testing.T, conn *streamexectest.Conn) {
+	t.Helper()
+	sendSample(t, conn, []byte(`{
+	"frequency": {"actual": 999999},
+	"engines": {"Startup": {"busy": 100}}
+}`))
+	sendSample(t, conn, dataSampleJSON)
+}
+
 // sendSample makes the fake print a sample as intel_gpu_top does once the next one starts: its object, with "," after
 // the closing brace.
 func sendSample(t *testing.T, conn *streamexectest.Conn, data []byte) {
@@ -65,19 +75,7 @@ func sendSample(t *testing.T, conn *streamexectest.Conn, data []byte) {
 	conn.Raw(t, strings.TrimRight(string(data), "\n")+",\n")
 }
 
-// collectFromMock returns what a collector reading data through the mock exec collects.
-func collectFromMock(t *testing.T, data []byte) map[string]int64 {
-	t.Helper()
-	collr := New()
-	collr.exec = &mockIntelGpuTop{
-		gpuSummaryJson: data,
-	}
-	mx := collr.Collect(context.Background())
-	require.NotEmpty(t, mx)
-	return mx
-}
-
-func TestTopArgs(t *testing.T) {
+func TestGPUTopProcess_Arguments(t *testing.T) {
 	for name, tc := range map[string]struct {
 		updateEvery int
 		device      string
@@ -89,8 +87,8 @@ func TestTopArgs(t *testing.T) {
 		"selected GPU":      {updateEvery: 1, device: "drm:/dev/dri/card0", wantArgs: []string{"igt-device-json", "--interval", "900", "--device", "drm:/dev/dri/card0"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			collr, fake := newTopCollector(t, tc.updateEvery, tc.device)
-			done := goCheck(collr)
+			c, fake := newProcessCollector(t, tc.updateEvery, tc.device)
+			done := goCheck(c)
 			conn := fake.Accept(t)
 			assert.Equal(t, tc.wantArgs, conn.Args)
 			conn.Exit(t, 0)
@@ -99,25 +97,25 @@ func TestTopArgs(t *testing.T) {
 	}
 }
 
-func TestTopCollects(t *testing.T) {
-	// The first sample may take the stall timeout (7.5s at this interval), which leaves room for a slow fake start.
-	collr, fake := newTopCollector(t, 3, "")
-	done := goCheck(collr)
+func TestGPUTopProcess_Collects(t *testing.T) {
+	// The first sample may take the stall timeout (8.5s at this interval), which leaves room for a slow fake start.
+	c, fake := newProcessCollector(t, 3, "")
+	done := goCheck(c)
 	conn := fake.Accept(t)
 	conn.Raw(t, "[\n\n") // intel_gpu_top opens its JSON array before the first sample
-	sendSample(t, conn, dataIntelTopGpuJSON)
+	sendFirstSamples(t, conn)
 	require.NoError(t, waitCheck(t, done))
-	assert.Equal(t, collectFromMock(t, dataIntelTopGpuJSON), collr.Collect(context.Background()))
+	assertSampleReadings(t, c)
 
 	// intel_gpu_top keeps writing, so its next write after Cleanup closes its output ends it.
 	conn.Noise(t, "noise")
 	began := time.Now()
-	collr.Cleanup(context.Background())
+	c.Cleanup(context.Background())
 	assert.Less(t, time.Since(began), 2*time.Second, "Cleanup waited for a writing intel_gpu_top")
 	conn.RequireExited(t)
 }
 
-func TestTopCheckFailures(t *testing.T) {
+func TestGPUTopProcess_CheckFailures(t *testing.T) {
 	for name, tc := range map[string]struct {
 		prepare func(*testing.T)
 		act     func(*testing.T, *streamexectest.Fake)
@@ -137,13 +135,13 @@ func TestTopCheckFailures(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// The stall timeout at this interval (7.5s) leaves room for a slow fake start before the failure.
-			collr, fake := newTopCollector(t, 3, "")
+			// The stall timeout at this interval (8.5s) leaves room for a slow fake start before the failure.
+			c, fake := newProcessCollector(t, 3, "")
 			if tc.prepare != nil {
 				tc.prepare(t)
 			}
-			timing := sampleTiming(calcInterval(3))
-			done := goCheck(collr)
+			timing := sampleTiming(samplingInterval(3))
+			done := goCheck(c)
 			tc.act(t, fake)
 			began := time.Now()
 
@@ -154,43 +152,41 @@ func TestTopCheckFailures(t *testing.T) {
 	}
 }
 
-func TestTopStaleSampleIsAGapAndRestarts(t *testing.T) {
-	// A sample stays current for two sampling intervals (3s); intel_gpu_top is replaced after three (4.5s) without one.
-	collr, fake := newTopCollector(t, 2, "")
-	done := goCheck(collr)
+func TestGPUTopProcess_RestartsWithoutSamples(t *testing.T) {
+	// A sample stays current for two sampling intervals (3s); intel_gpu_top is replaced after 5.5s without one.
+	c, fake := newProcessCollector(t, 2, "")
+	done := goCheck(c)
 	conn := fake.Accept(t)
-	sendSample(t, conn, dataIntelTopGpuJSON)
+	sendFirstSamples(t, conn)
 	require.NoError(t, waitCheck(t, done))
-	require.NotEmpty(t, collr.Collect(context.Background()))
+	assertSampleReadings(t, c)
 
 	// intel_gpu_top keeps running and writing, but completes no sample: the sample ages out before the stall timeout
 	// withdraws it, and intel_gpu_top is replaced.
 	conn.Noise(t, "noise")
-	stallTimeout := sampleTiming(calcInterval(2)).StallTimeout
+	stallTimeout := sampleTiming(samplingInterval(2)).StallTimeout
 	began := time.Now()
-	require.Eventually(t, func() bool { return collr.Collect(context.Background()) == nil }, stallTimeout,
-		20*time.Millisecond)
+	require.Eventually(t, func() bool { return collectOnce(c) != nil }, stallTimeout, 20*time.Millisecond)
 	assert.Less(t, time.Since(began), stallTimeout-500*time.Millisecond, "the sample did not age out before the stall")
 	replacement := fake.Accept(t)
 	conn.RequireExited(t)
 
-	sendSample(t, replacement, dataIntelTopGpuJSON)
-	require.Eventually(t, func() bool { return collr.Collect(context.Background()) != nil }, 3*time.Second,
-		20*time.Millisecond)
-	assert.Equal(t, collectFromMock(t, dataIntelTopGpuJSON), collr.Collect(context.Background()))
+	sendFirstSamples(t, replacement)
+	require.Eventually(t, func() bool { return collectOnce(c) == nil }, 3*time.Second, 20*time.Millisecond)
+	assertSampleReadings(t, c)
 }
 
-func TestTopCleanupIsBoundedForSilentTop(t *testing.T) {
-	collr, fake := newTopCollector(t, 2, "")
-	done := goCheck(collr)
+func TestGPUTopProcess_CleanupIsBounded(t *testing.T) {
+	c, fake := newProcessCollector(t, 2, "")
+	done := goCheck(c)
 	conn := fake.Accept(t)
-	sendSample(t, conn, dataIntelTopGpuJSON)
+	sendFirstSamples(t, conn)
 	require.NoError(t, waitCheck(t, done))
 
 	// An intel_gpu_top that stops writing cannot be ended: Cleanup waits for it at most the stall timeout.
-	stallTimeout := sampleTiming(calcInterval(2)).StallTimeout
+	stallTimeout := sampleTiming(samplingInterval(2)).StallTimeout
 	began := time.Now()
-	collr.Cleanup(context.Background())
+	c.Cleanup(context.Background())
 	elapsed := time.Since(began)
 	assert.GreaterOrEqual(t, elapsed, stallTimeout)
 	assert.Less(t, elapsed, stallTimeout+2*time.Second)
@@ -200,9 +196,9 @@ func TestTopCleanupIsBoundedForSilentTop(t *testing.T) {
 	conn.WaitExited(t)
 }
 
-func TestCalcInterval(t *testing.T) {
+func TestSamplingInterval(t *testing.T) {
 	for updateEvery := 1; updateEvery <= 300; updateEvery++ {
-		interval := calcInterval(updateEvery)
+		interval := samplingInterval(updateEvery)
 		timing := sampleTiming(interval)
 
 		// Every collection finds a new sample.
@@ -210,41 +206,21 @@ func TestCalcInterval(t *testing.T) {
 		// A sample arrives every interval; one missed sample is neither a gap nor a stall.
 		require.Greater(t, timing.MaxSampleAge, interval, "update_every %d", updateEvery)
 		require.Greater(t, timing.StallTimeout, timing.MaxSampleAge, "update_every %d", updateEvery)
+		// The first sample takes two intervals and the time intel_gpu_top needs to start.
+		require.Greater(t, timing.StallTimeout, 2*interval+time.Second, "update_every %d", updateEvery)
 		// Cleanup waits up to the stall timeout for an intel_gpu_top that cannot be signaled.
 		require.Less(t, timing.StallTimeout, lifecycle.DefaultShutdownTimeout, "update_every %d", updateEvery)
 	}
 }
 
-func TestSampleDecoder(t *testing.T) {
-	dec := &sampleDecoder{}
-	var samples [][]byte
-	for _, line := range []string{
-		"[",
-		"",
-		"{",
-		"\t\"period\": {",
-		"\t\t\"duration\": 900.1,",
-		"\t\t\"unit\": \"ms\"",
-		"\t},",
-		"\t\"engines\": {",
-		"\t}",
-		"},",
-		"{",
-		"\t\"period\": {",
-		"\t}",
-		"},", // the line of a sample's closing brace ends when the next sample starts
-	} {
-		if sample, ok := dec.Decode([]byte(line)); ok {
-			samples = append(samples, sample)
-		}
-	}
-	// Samples are compared after decoding ends: a sample must not change when the decoder reuses its buffer.
-	var got []string
-	for _, sample := range samples {
-		got = append(got, string(sample))
-	}
-	assert.Equal(t, []string{
-		"{\n\t\"period\": {\n\t\t\"duration\": 900.1,\n\t\t\"unit\": \"ms\"\n\t},\n\t\"engines\": {\n\t}\n}\n",
-		"{\n\t\"period\": {\n\t}\n}\n",
-	}, got)
+func assertSampleReadings(t *testing.T, c *Collector) {
+	t.Helper()
+	got, err := collectReadings(c)
+	require.NoError(t, err)
+	assert.Equal(t, sampleReadings, got)
+}
+
+func collectOnce(c *Collector) error {
+	_, err := collectReadings(c)
+	return err
 }

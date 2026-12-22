@@ -1,11 +1,17 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 )
 
 func TestGenerateMetadataSerializesPageDescription(t *testing.T) {
@@ -42,6 +48,7 @@ icon: fixture.svg
 categories:
   - data-collection.generic
 link: https://example.com
+ha_identity: A job is identified by the host and port of `+"`endpoint`"+`.
 `)
 
 	generator := &DocGenerator{
@@ -77,6 +84,112 @@ link: https://example.com
 	}
 	if got := metadata.Modules[0].Meta.MonitoredInstance.Description; got != pageDescription {
 		t.Fatalf("generated page description %q, want %q", got, pageDescription)
+	}
+}
+
+func TestGenerateOffersHA(t *testing.T) {
+	dir := t.TempDir()
+	contextsPath := filepath.Join(dir, "contexts.yaml")
+	configPath := filepath.Join(dir, "config.go")
+	modulePath := filepath.Join(dir, "module.yaml")
+	writeTestFile(t, contextsPath, "{}\n")
+	writeTestFile(t, configPath, "package fixture\n\ntype Config struct {\n"+
+		"\tVnode string `yaml:\"vnode,omitempty\" json:\"vnode\"`\n"+
+		"\tEndpoint string `yaml:\"endpoint,omitempty\" json:\"endpoint\"`\n}\n")
+	writeTestFile(t, filepath.Join(dir, "init.go"), "package fixture\n\nfunc defaultConfig() Config {\n"+
+		"\treturn Config{Vnode: \"\", Endpoint: \"\"}\n}\n")
+	writeTestFile(t, modulePath, "name: fixture\ndisplay_name: Fixture\ndescription: Monitor fixture health.\n"+
+		"icon: fixture.svg\ncategories:\n  - data-collection.generic\nlink: https://example.com\n"+
+		"ha_identity: A job is identified by the host and port of `endpoint`.\n")
+	generator := &DocGenerator{
+		ModuleName:  "fixture",
+		ContextFile: contextsPath,
+		ConfigFile:  configPath,
+		OutputDir:   dir,
+		ModuleInfo:  modulePath,
+	}
+	if err := generator.Generate(); err != nil {
+		t.Fatalf("docgen failed: %v", err)
+	}
+	section := ownershipunit.JobForm()
+
+	var form struct {
+		JSONSchema struct {
+			Properties map[string]any `json:"properties"`
+			AllOf      []any          `json:"allOf"`
+		} `json:"jsonSchema"`
+		UISchema map[string]any `json:"uiSchema"`
+	}
+	readJSON(t, filepath.Join(dir, "config_schema.json"), &form)
+	if !reflect.DeepEqual(form.JSONSchema.Properties["ha"], section.Property) {
+		t.Errorf("ha property differs from ownershipunit.JobForm")
+	}
+	if !reflect.DeepEqual(form.UISchema["ha"], section.UISchema) {
+		t.Errorf("uiSchema.ha differs from ownershipunit.JobForm")
+	}
+	if len(form.JSONSchema.AllOf) != 1 || !reflect.DeepEqual(form.JSONSchema.AllOf[0], section.VnodeRule) {
+		t.Errorf("allOf = %v, want the vnode rule", form.JSONSchema.AllOf)
+	}
+	tabs, _ := form.UISchema["ui:options"].(map[string]any)["tabs"].([]any)
+	var fields []any
+	for _, tab := range tabs {
+		if list := tab.(map[string]any)["fields"].([]any); slices.Contains(list, any("vnode")) {
+			fields = list
+		}
+	}
+	if i := slices.Index(fields, any("vnode")); i < 0 || i+1 >= len(fields) || fields[i+1] != "ha" {
+		t.Errorf("ha does not follow vnode on its tab: %v", fields)
+	}
+
+	var metadata struct {
+		Modules []struct {
+			Setup struct {
+				Configuration struct {
+					Options struct {
+						List []struct {
+							Name                string `yaml:"name"`
+							Description         string `yaml:"description"`
+							DetailedDescription string `yaml:"detailed_description"`
+						} `yaml:"list"`
+					} `yaml:"options"`
+				} `yaml:"configuration"`
+			} `yaml:"setup"`
+		} `yaml:"modules"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "metadata.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(data, &metadata); err != nil {
+		t.Fatalf("parse generated metadata: %v\n%s", err, data)
+	}
+	options := metadata.Modules[0].Setup.Configuration.Options.List
+	i := slices.IndexFunc(options, func(o struct {
+		Name                string `yaml:"name"`
+		Description         string `yaml:"description"`
+		DetailedDescription string `yaml:"detailed_description"`
+	}) bool {
+		return o.Name == "ha"
+	})
+	if i < 0 {
+		t.Fatalf("metadata has no ha option:\n%s", data)
+	}
+	if options[i].Description != section.Property["description"] {
+		t.Errorf("ha description %q differs from the form's", options[i].Description)
+	}
+	if got := strings.TrimSpace(options[i].DetailedDescription); got != "A job is identified by the host and port of `endpoint`." {
+		t.Errorf("ha detailed_description = %q", got)
+	}
+}
+
+func readJSON(t *testing.T, path string, into any) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, into); err != nil {
+		t.Fatalf("%s: %v", path, err)
 	}
 }
 

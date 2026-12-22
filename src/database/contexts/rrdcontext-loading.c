@@ -14,40 +14,49 @@ static bool rrdinstance_load_clabel(SQL_CLABEL_DATA *sld, void *data) {
     return true;
 }
 
+// Load the own labels of an archived instance from SQLite, when it still needs them. They are read into a private
+// set and published in one step, under the instance spinlock, and only if the instance still needs the labels of the
+// uuid that was read, so readers of the instance's set never see a partial one. Concurrent callers may each read;
+// the first to finish publishes and the others discard theirs.
+// The optional poll() runs before every read and for every row: false from it stops the load.
+// Returns false when the read failed or was stopped: DEMAND_LABELS stays set, so a later call tries again.
 bool load_instance_labels_on_demand(RRDINSTANCE *ri, bool (*poll)(void *), void *control) {
     for(;;) {
-        if(poll && !poll(control)) return false;
-        rrdinstance_metadata_lock(ri);
-        if(rrdinstance_rrdset_atomic_load(ri) || !rrd_flag_check_all(ri, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS)) {
-            rrdinstance_metadata_unlock(ri);
+        if(poll && !poll(control))
+            return false;
+
+        spinlock_lock(&ri->spinlock);
+        if(!rrdinstance_needs_own_labels(ri)) {
+            spinlock_unlock(&ri->spinlock);
             return true;
         }
-        if(!ri->uuid) { rrdinstance_metadata_unlock(ri); return false; }
         nd_uuid_t uuid;
-        nd_uuid_copy(uuid, *uuidmap_uuid_ptr(ri->uuid));
-        uint64_t generation = ri->metadata_generation;
-        RRDLABELS *target = ri->rrdlabels;
-        rrdinstance_metadata_unlock(ri);
+        bool have_uuid = uuidmap_uuid(ri->uuid, uuid);
+        uint32_t generation = ri->labels_generation;
+        spinlock_unlock(&ri->spinlock);
+
+        if(!have_uuid)
+            return false;
 
         RRDLABELS *loaded = rrdlabels_create();
         INSTANCE_LABEL_LOAD load = { .labels = loaded, .poll = poll, .control = control };
-        bool complete = ctx_get_label_list_checked(&uuid, rrdinstance_load_clabel, &load);
-        if(!complete || (poll && !poll(control))) {
+        if(!ctx_get_label_list(&uuid, rrdinstance_load_clabel, &load)) {
             rrdlabels_destroy(loaded);
             return false;
         }
-        rrdinstance_metadata_lock(ri);
-        bool current = !rrdinstance_rrdset_atomic_load(ri) && ri->metadata_generation == generation && ri->rrdlabels == target &&
-                       rrd_flag_check_all(ri, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS) &&
-                       nd_uuid_eq(uuid, *uuidmap_uuid_ptr(ri->uuid));
-        if(current) {
-            rrdlabels_replace(target, loaded);
+
+        spinlock_lock(&ri->spinlock);
+        bool publish = rrdinstance_needs_own_labels(ri) && ri->labels_generation == generation;
+        if(publish) {
+            rrdlabels_replace(ri->rrdlabels, loaded);
             rrd_flag_clear(ri, RRD_FLAG_DEMAND_LABELS);
-            rrdinstance_metadata_changed(ri);
         }
-        rrdinstance_metadata_unlock(ri);
+        spinlock_unlock(&ri->spinlock);
+
+        // the previous contents of the instance's set, or a read that is no longer current
         rrdlabels_destroy(loaded);
-        if(current) {
+
+        if(publish) {
             rrdinstance_trigger_updates(ri);
             return true;
         }

@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//go:build linux || freebsd || openbsd || netbsd || dragonfly || windows
+
+package storcli
+
+import (
+	"maps"
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+)
+
+func TestArtifacts(t *testing.T) {
+	metadata, err := os.ReadFile("metadata.yaml")
+	require.NoError(t, err)
+	health, err := os.ReadFile("../../../../../health/health.d/storcli.conf")
+	require.NoError(t, err)
+
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, chartTemplateYAML)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
+
+	// The check compares the units of an alert with its source chart. These alerts show the result of their lookup
+	// instead: a share of healthy samples or a sum of errors.
+	alerts := collecttest.ParseHealthAlerts(health)
+	for i := range alerts {
+		switch alerts[i].Units {
+		case "%":
+			alerts[i].Units = "status"
+		case "errors":
+			alerts[i].Units = "errors/s"
+		case "failures":
+			alerts[i].Units = "failures/s"
+		}
+	}
+	module, err := collecttest.DecodeMetadataModule(metadata, "")
+	require.NoError(t, err)
+	require.NoError(t, collecttest.CheckHealthAlertsMatchMetadataMetrics(alerts, module.Metrics,
+		collecttest.HealthAlertsCheck{
+			ChartTemplate: chartTemplateYAML,
+		}))
+}
+
+func TestMetadataDocumentsChartLabels(t *testing.T) {
+	data, err := os.ReadFile("metadata.yaml")
+	require.NoError(t, err)
+	var metadata struct {
+		Modules []struct {
+			Metrics struct {
+				Scopes []struct {
+					Labels  []struct{ Name string }
+					Metrics []struct{ Name string }
+				}
+			}
+		}
+	}
+	require.NoError(t, yaml.Unmarshal(data, &metadata))
+	require.Len(t, metadata.Modules, 1)
+	documented := make(map[string][]string) // label names by context
+	for _, scope := range metadata.Modules[0].Metrics.Scopes {
+		for _, metric := range scope.Metrics {
+			for _, label := range scope.Labels {
+				documented[metric.Name] = append(documented[metric.Name], label.Name)
+			}
+			slices.Sort(documented[metric.Name])
+		}
+	}
+
+	created := make(map[string][]string)
+	for _, cli := range []*fakeStorCLI{
+		{
+			controllers: dataMegaRAIDControllers,
+			drives:      dataMegaRAIDDrives,
+		},
+		{
+			controllers: dataSASControllers,
+		},
+	} {
+		c := newTestCollector(cli)
+		for _, action := range collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions {
+			if a, ok := action.(chartengine.CreateChartAction); ok {
+				created[a.Meta.Context] = slices.Sorted(maps.Keys(a.Labels))
+			}
+		}
+	}
+	assert.Equal(t, documented, created)
+}
+
+func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["storcli"], New().Config)
+}

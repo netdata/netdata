@@ -3,65 +3,39 @@
 #include "windows_plugin.h"
 #include "windows-internals.h"
 
-struct netdata_numa {
-    RRDSET *st_numa;
-    RRDDIM *rd_standby;
-    RRDDIM *rd_free_zero;
+// One chart per NUMA node: numa_node_mem_usage.numa_node_<node>_mem_usage.
+static const struct perflib_chart numa_charts[] = {
+    {
+        .id = "mem_usage",
+        .family = "numa",
+        .context = "mem.numa_node_mem_usage",
+        .title = "NUMA Node Memory Usage",
+        .units = "bytes",
+        .priority = NETDATA_CHART_PRIO_MEM_NUMA_NODES_MEMINFO,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Free & Zero Page List MBytes", "free", MEGA_FACTOR, 1, RRD_ALGORITHM_ABSOLUTE),
+            PERFLIB_DIM("Standby List MBytes", "standby", MEGA_FACTOR, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+};
 
-    COUNTER_DATA standby;
-    COUNTER_DATA free_zero;
+static const struct perflib_instance_chart_set numa_set = PERFLIB_INSTANCE_CHART_SET(
+    numa_charts,
+    .type = "numa_node_mem_usage",
+    .module = "PerflibNUMA",
+    .id_prefix = "numa_node_",
+    .label_key = "node");
+
+struct netdata_numa {
+    struct perflib_instance_charts charts;
 };
 
 static DICTIONARY *numa_dict = NULL;
-
-static void numa_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
-{
-    struct netdata_numa *d = value;
-
-    d->standby.key = "Standby List MBytes";
-    d->free_zero.key = "Free & Zero Page List MBytes";
-}
 
 static void initialize(void)
 {
     numa_dict = dictionary_create_advanced(
         DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE, NULL, sizeof(struct netdata_numa));
-
-    dictionary_register_insert_callback(numa_dict, numa_insert_cb, NULL);
-}
-
-static void netdata_numa_chart(struct netdata_numa *nn, int update_every)
-{
-    if (unlikely(!nn->st_numa)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        snprintfz(id, RRD_ID_LENGTH_MAX, "numa_node_%s_mem_usage", windows_shared_buffer);
-
-        nn->st_numa = rrdset_create_localhost(
-            "numa_node_mem_usage",
-            id,
-            NULL,
-            "numa",
-            "mem.numa_node_mem_usage",
-            "NUMA Node Memory Usage",
-            "bytes",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibNUMA",
-            NETDATA_CHART_PRIO_MEM_NUMA_NODES_MEMINFO,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rrdlabels_add(nn->st_numa->rrdlabels, "node", windows_shared_buffer, RRDLABEL_SRC_AUTO);
-
-        nn->rd_free_zero = rrddim_add(nn->st_numa, "free", NULL, MEGA_FACTOR, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        nn->rd_standby = rrddim_add(nn->st_numa, "standby", NULL, MEGA_FACTOR, 1, RRD_ALGORITHM_ABSOLUTE);
-    }
-
-    rrddim_set_by_pointer(nn->st_numa, nn->rd_free_zero, (collected_number)nn->free_zero.current.Data);
-
-    rrddim_set_by_pointer(nn->st_numa, nn->rd_standby, (collected_number)nn->standby.current.Data);
-
-    rrdset_done(nn->st_numa);
 }
 
 static bool do_numa(PERF_DATA_BLOCK *pDataBlock, int update_every)
@@ -84,9 +58,9 @@ static bool do_numa(PERF_DATA_BLOCK *pDataBlock, int update_every)
 
         struct netdata_numa *nn = dictionary_set(numa_dict, windows_shared_buffer, NULL, sizeof(*nn));
 
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &nn->standby);
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &nn->free_zero);
-        netdata_numa_chart(nn, update_every);
+        struct perflib_instance inst = {.pDataBlock = pDataBlock, .pObjectType = pObjectType, .pi = pi, .data = nn};
+        perflib_instance_charts_collect(
+            &numa_set, &nn->charts, windows_shared_buffer, windows_shared_buffer, &inst, update_every);
     }
 
     return true;

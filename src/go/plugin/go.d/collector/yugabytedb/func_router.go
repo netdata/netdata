@@ -12,6 +12,8 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pgdsn"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlpool"
 )
 
 var errSQLDSNNotSet = errors.New("SQL DSN is not set")
@@ -83,15 +85,13 @@ func (r *funcRouter) ensureDB(ctx context.Context) error {
 		return errSQLDSNNotSet
 	}
 
-	db, err := sql.Open("pgx", r.collector.Functions.DSN)
+	connector, err := pgdsn.OpenConnector(r.collector.Functions.DSN)
 	if err != nil {
 		return fmt.Errorf("error opening SQL connection: %w", err)
 	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(10 * time.Minute)
-
 	timeout := r.sqlTimeout()
+	db := sqlpool.OpenSingle(connector, timeout)
+
 	pingCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := db.PingContext(pingCtx); err != nil {

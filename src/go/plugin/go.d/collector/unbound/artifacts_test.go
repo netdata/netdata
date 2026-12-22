@@ -31,3 +31,9 @@ func TestArtifacts(t *testing.T) {
 	require.NoError(t, collecttest.CheckMetadataMetricsMatchCharts(module.Metrics, charts, nil))
 	collecttest.AssertHealthAlertsMatchMetadata(t, health, metadata)
 }
+
+// The DynCfg form and the integration page describe every option with the same text, and the form tabs match the
+// documented option groups.
+func TestConfigSchemaMatchesMetadata(t *testing.T) {
+	collecttest.AssertConfigSchemaMatchesMetadata(t, "config_schema.json", "metadata.yaml")
+}

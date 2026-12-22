@@ -6,7 +6,6 @@ modules:
       module_name: dnsmasq
       monitored_instance:
         name: Dnsmasq
-        description: "Monitor Dnsmasq forwarded queries, cache operations, cache performance, and cache size."
         link: https://thekelleys.org.uk/dnsmasq/doc.html
         icon_filename: dnsmasq.svg
         categories:
@@ -14,16 +13,25 @@ modules:
       keywords:
         - dnsmasq
         - dns
+        - dns cache
+        - dns forwarder
+        - dns proxy
+        - chaos txt
       related_resources:
         integrations:
-          list: []
+          list:
+            - plugin_name: go.d.plugin
+              module_name: dnsmasq_dhcp
       info_provided_to_referring_integrations:
-        description: ""
+        description: Collects the DNS cache and forwarded-query statistics of dnsmasq.
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Dnsmasq servers.
-        method_description: ""
+          Monitor the DNS cache of dnsmasq and the queries that it forwards to its upstream servers.
+
+          You get the rate of cache hits and misses, the configured size of the cache, the rate of insertions, and the rate of evictions: entries removed before they expired to make room for new ones, a sign that the cache is too small. You also get the rate of queries sent to the upstream servers and of those that failed, summed over all servers.
+        method_description: |
+          On every collection, Netdata sends six DNS queries of class CHAOS and type TXT to dnsmasq, by default over UDP to `127.0.0.1:53`: `servers.bind`, `cachesize.bind`, `insertions.bind`, `evictions.bind`, `hits.bind` and `misses.bind`. These are the statistics queries of the dnsmasq manual, the same as `dig +short chaos txt cachesize.bind`. They only read counters and need no credentials.
       supported_platforms:
         include: []
         exclude: []
@@ -32,14 +40,54 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically:
+
+            - The `net_listeners` discoverer matches a process named `dnsmasq` that listens on UDP port 53. It creates a job named `local` with the address that dnsmasq listens on: `127.0.0.1:53` when dnsmasq listens on all addresses or on the loopback address. The rule is in `go.d/sd/net_listeners.conf`.
+
+            Add a job yourself for a dnsmasq on another host or on another port.
         limits:
-          description: ""
+          description: |
+            - dnsmasq counts the queries of a job that uses UDP, the default, as cache hits, six per collection: with the default `update_every`, an idle dnsmasq shows about 6 hits per second.
+            - A dnsmasq without upstream servers, such as one with `no-resolv` and no `server` lines, reports no forwarded queries: that chart has gaps. Any other statistic that dnsmasq does not report also leaves a gap, not a zero.
         performance_impact:
-          description: ""
+          description: |
+            The impact on both hosts is negligible: dnsmasq answers the six queries of a collection from memory, every second by default. Raise `update_every` to send fewer queries.
+
+            - With `log-queries` in its configuration, dnsmasq logs two lines for each query: about 12 lines on every collection.
+            - Over TCP, Netdata opens a connection for each query, and dnsmasq starts a new process for each connection.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Allow queries from the Netdata host
+            description: |
+              Needed only when Netdata runs on another host than dnsmasq, in another network. The Debian and Ubuntu packages start dnsmasq with `--local-service`: it answers only hosts in the networks of its own interfaces and ignores other queries, so the job fails with a timeout, or over TCP with a reset connection. An `interface` or `listen-address` line in the configuration turns that restriction off, and also limits where dnsmasq listens.
+
+              1. In the configuration of dnsmasq (`/etc/dnsmasq.conf`, or a file in `/etc/dnsmasq.d/`), add an `interface` line for each interface that dnsmasq serves, the one that the Netdata host reaches included:
+
+                 ```text
+                 interface=eth0
+                 ```
+
+                 dnsmasq then listens only on the listed interfaces and on loopback: clients on an interface left out lose DNS. With `listen-address` lines instead, list every address that dnsmasq serves, `127.0.0.1` included, because dnsmasq then does not add loopback itself.
+
+              2. Restart dnsmasq, for example with `sudo systemctl restart dnsmasq`.
+
+              3. Allow UDP port 53 from the Netdata host in the firewall of the dnsmasq host, or TCP port 53 for a job with `protocol: tcp`.
+
+              4. From the Netdata host, check that dnsmasq answers, with the address of your dnsmasq:
+
+                 ```bash
+                 dig +short chaos txt cachesize.bind @192.0.2.20
+                 ```
+
+                 A number, the configured cache size, means that it answers.
+
+              :::caution
+
+              dnsmasq then answers DNS queries from any host that reaches that interface. Keep port 53 closed to untrusted networks, so the server cannot be abused for DNS amplification attacks.
+
+              :::
       configuration:
         file:
           name: go.d/dnsmasq.conf
@@ -50,76 +98,151 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: address
-              description: Dnsmasq server address (`IP:PORT`).
+              description: Address of the dnsmasq DNS server, as `host:port`.
               default_value: 127.0.0.1:53
               required: true
               group: Target
             - name: protocol
-              description: "DNS query transport protocol. Options: `udp`, `tcp`, `tcp-tls`."
+              description: "Transport of the DNS queries: `udp`, `tcp`, or `tcp-tls` for DNS over TLS."
               default_value: udp
               required: false
               group: Target
+              detailed_description: |
+                dnsmasq does not serve DNS over TLS itself: `tcp-tls` is for a TLS proxy in front of it. The certificate of the proxy must be valid for the host in `address` and signed by an authority in the system trust store of the Netdata host. The job has no TLS options.
             - name: timeout
-              description: DNS query timeout for dial, write, and read (seconds).
+              description: Connection and read/write timeout, in seconds.
               default_value: 1
               required: false
               group: Target
-
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it if dnsmasq can start later than Netdata. Without retries, a job that cannot query dnsmasq when it starts stays failed until it is restarted, from the Netdata UI or with a restart of Netdata.
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                A job is identified by the host and port of `address`.
         examples:
           folding:
             title: Config
             enabled: true
           list:
             - name: Basic
-              description: An example configuration.
+              description: dnsmasq on the same host.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:53
-            - name: Using TCP protocol
-              description: Local server with specific DNS query transport protocol.
+            - name: Queries over TCP
+              description: dnsmasq on the same host, queried over TCP instead of UDP.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:53
                     protocol: tcp
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+              description: dnsmasq on the local host and on a remote one, which must answer queries from the Netdata host. Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:53
 
                   - name: remote
-                    address: 203.0.113.0:53
+                    address: 192.0.2.20:53
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: address is not set"
+            cause: The job has an empty `address`.
+            fix: Set `address` to the host and port of dnsmasq, for example `127.0.0.1:53`.
+          - error: "config validation: protocol: must be \"udp\", \"tcp\" or \"tcp-tls\", got \"`value`\""
+            cause: The `protocol` option has another value.
+            fix: Set `protocol` to `udp`, `tcp` or `tcp-tls`, or remove it to use `udp`.
+          - error: "query servers.bind at `host`: dial udp: address `host`: missing port in address"
+            cause: The `address` option has no port.
+            fix: Add the port, for example `127.0.0.1:53`.
+          - error: "query servers.bind at `address`: dial udp: address `address`: too many colons in address"
+            cause: The `address` option holds an IPv6 address without square brackets.
+            fix: Put the IPv6 address in square brackets, for example `[2001:db8::53]:53`.
+          - error: "query servers.bind at `host:port`: dial udp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
+          - error: "query servers.bind at `host:port`: read udp `local address`->`host:port`: read: connection refused"
+            cause: Nothing listens on that UDP port of the host. dnsmasq does not run, or listens on another port or address.
+            fix: Start dnsmasq, or set `address` to the address and port it listens on. The `port`, `listen-address` and `interface` lines of its configuration set them.
+          - error: "query servers.bind at `host:port`: dial tcp `host:port`: connect: connection refused"
+            when: "The job uses `protocol: tcp`."
+            cause: Nothing listens on that TCP port of the host. dnsmasq does not run, or listens on another port or address.
+            fix: Start dnsmasq, or set `address` to the address and port it listens on.
+          - error: "query servers.bind at `host:port`: read udp `local address`->`host:port`: i/o timeout"
+            cause: |
+              No answer arrived within `timeout`. Usually one of these:
+
+              - dnsmasq ignores queries from the Netdata host. With `--local-service`, the default of the Debian and Ubuntu packages, it answers only hosts in its own networks.
+              - A firewall drops UDP port 53, or the host is down.
+            fix: Allow queries from the Netdata host as Prerequisites shows, and check that the firewall allows UDP port 53.
+          - error: "query servers.bind at `host:port`: dial tcp `host:port`: i/o timeout"
+            when: "The job uses `protocol: tcp`."
+            cause: No TCP connection was established within `timeout`. A firewall drops the TCP port, or the host is down.
+            fix: Check that the host is up and that the firewall allows the TCP port of `address` from the Netdata host.
+          - error: "query servers.bind at `host:port`: read tcp `local address`->`host:port`: read: connection reset by peer"
+            when: "The job uses `protocol: tcp`."
+            cause: dnsmasq closes connections from the Netdata host. With `--local-service`, the default of the Debian and Ubuntu packages, it answers only hosts in its own networks.
+            fix: Allow queries from the Netdata host as Prerequisites shows.
+          - error: "query servers.bind at `host:port`: context deadline exceeded"
+            when: "The job uses `protocol: tcp-tls`."
+            cause: The server did not complete a TLS connection within `timeout`. dnsmasq does not serve DNS over TLS, so a job that queries dnsmasq directly with `tcp-tls` always fails.
+            fix: Set `protocol` to `udp` or `tcp`, or set `address` to the TLS proxy in front of dnsmasq.
+          - error: "query servers.bind at `host:port`: tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            when: "The job uses `protocol: tcp-tls`."
+            cause: The certificate of the TLS proxy is self-signed or signed by a private authority that the Netdata host does not trust.
+            fix: |
+              Add the certificate of that authority to the system trust store of the Netdata host, then restart Netdata. On Debian and Ubuntu, for example:
+
+              ```bash
+              sudo cp proxy-ca.crt /usr/local/share/ca-certificates/
+              sudo update-ca-certificates
+              ```
+          - error: "query servers.bind at `host:port`: response code NOTIMP (4)"
+            cause: dnsmasq runs with `no-ident` in its configuration, which turns off the statistics queries.
+            fix: Remove `no-ident` from the configuration of dnsmasq and restart it.
+          - error: "query servers.bind at `host:port`: response code REFUSED (5)"
+            cause: The DNS server at that address is not dnsmasq. Unbound, for example, refuses these queries.
+            fix: Set `address` to the address and port of dnsmasq.
+          - error: "`host:port` returned no dnsmasq statistics"
+            cause: The server at that address answered the queries, but none of the answers holds a dnsmasq statistic. It is another DNS server.
+            fix: Set `address` to the address and port of dnsmasq.
+          - error: "parse `statistic` from `host:port`: `error`"
+            cause: dnsmasq returned a statistic in a format that Netdata does not recognize.
+            fix: Run `dig +short chaos txt servers.bind` and the same for the statistic in the message, with `@` and the address of your dnsmasq, and report the output with your dnsmasq version.
+          - error: The chart of queries forwarded to the upstream servers has no data
+            cause: dnsmasq has no upstream servers, for example with `no-resolv` and no `server` lines, so it reports no forwarded queries.
+            fix: Nothing to fix if dnsmasq answers only from its own records. Otherwise add `server` lines to its configuration, or remove `no-resolv`.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        In the chart of queries forwarded to the upstream servers, `success` counts every query that dnsmasq sent, the failed ones included.
+
+        The cache size chart shows the `cache-size` setting of dnsmasq, 150 entries by default, not the number of cached entries.
       availability: []
       scopes:
         - name: global
@@ -138,7 +261,7 @@ modules:
               unit: events/s
               chart_type: line
               dimensions:
-                - name: hist
+                - name: hits
                 - name: misses
             - name: dnsmasq.cache_operations
               description: Cache operations

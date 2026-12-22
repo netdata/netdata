@@ -60,6 +60,7 @@ add_cmake_option ENABLE_PLUGIN_FREEIPMI On
 add_cmake_option ENABLE_PLUGIN_GO On
 add_cmake_option ENABLE_PLUGIN_IPMI On
 add_cmake_option ENABLE_PLUGIN_WMI On
+add_cmake_option ENABLE_PLUGIN_HA On
 add_cmake_option ENABLE_PLUGIN_SCRIPTS On
 add_cmake_option ENABLE_PLUGIN_PYTHON On
 add_cmake_option ENABLE_PLUGIN_CHARTS On
@@ -207,10 +208,6 @@ case "${PKG_TYPE}" in
                 break
             fi
         done
-
-        if [ "${is_suse}" = 1 ]; then
-            add_cmake_option USE_LTO Off
-        fi
 
         # Modern libbpf does not compile against the legacy tier's
         # toolchain and kernel headers.

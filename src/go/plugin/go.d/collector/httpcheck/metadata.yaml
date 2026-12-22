@@ -6,11 +6,21 @@ modules:
       module_name: httpcheck
       monitored_instance:
         name: HTTP Endpoints
+        description: "Check HTTP and HTTPS endpoints from your own network: status code, response time, body content, and headers."
         link: ""
         icon_filename: globe.svg
         categories:
           - data-collection.synthetic-testing
       keywords:
+        - http
+        - https
+        - http check
+        - health check
+        - uptime
+        - website
+        - url
+        - rest api
+        - status code
         - webserver
       related_resources:
         integrations:
@@ -20,38 +30,41 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors HTTP servers availability status and response time.
+          Monitor the availability, response time, and content of HTTP and HTTPS endpoints.
 
-          Possible statuses:
+          Netdata sends a request to each endpoint at a regular interval and checks the status code and, if you set rules for them, the response body and headers. Every check has one of these results:
 
-          | Status        | Description                                                                                                                                                                                  |
-          |---------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-          | success       | HTTP request completed with a status code in `status_accepted` (default: 200), and the response passed the applicable body and header checks. |
-          | timeout       | HTTP request timed out before receiving a response (default: 1 second).                                                                                                                      |
-          | no_connection | Failed to establish a connection to the target.                                                                                                                                              |
-          | redirect      | Received a redirect response (3xx status code) while `not_follow_redirects` is configured.                                                                                                   |
-          | bad_status    | HTTP request completed with a status code outside the configured `status_accepted` range (default: non-200).                                                                                 |
-          | bad_content   | The response body could not be read, including when it exceeds the response-size limit, or it does not match the configured `response_match`. |
-          | bad_header    | HTTP request completed successfully but response headers do not match the expected values (when using `header_match`).                                                                      |
-        method_description: ""
+          | Status | Meaning |
+          |:---|:---|
+          | `success` | The endpoint answered with an accepted status code, and the body and headers pass your rules. |
+          | `no_connection` | The request failed before a response arrived. For example, the host name does not resolve, the connection is refused, or the TLS certificate is not trusted. |
+          | `timeout` | No response arrived in time. |
+          | `redirect` | The endpoint answered with a redirect, and the job is set to reject redirects. |
+          | `bad_status` | The status code is not accepted. |
+          | `bad_content` | The body does not match the expected pattern, or could not be read completely. |
+          | `bad_header` | The response headers break one of your rules. |
+
+          You also see how long the endpoint has been in its current status, the response time, and the size of the response body.
+        method_description: |
+          Netdata sends one request to `url` every time it collects data: a `GET` by default, or the method, headers, and body you set. It can authenticate with a user name and password, a bearer token, cookies, or a TLS client certificate.
+
+          The response time ends when the response headers arrive. It includes the redirects Netdata follows, but not the download of the body. Netdata keeps the connection open between checks when the endpoint allows it, so most response times do not include name resolution and connection setup.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          The `netdata` user needs read access to the files you set in `bearer_token_file`, `cookie_file`, `tls_ca`, `tls_cert`, and `tls_key`.
       default_behavior:
         auto_detection:
           description: ""
         limits:
           description: |
-            Reading a response body is limited to 64 MiB, including after automatic gzip decompression.
-            Exceeding this limit reports `bad_content` even without `response_match`. A body-read failure reports
-            response length as zero and contributes to the existing HTTPCheck alerts.
-            Use a smaller health-check endpoint or reduce the response returned by the server; this limit has no
-            configuration override.
+            Netdata reads at most 64 MiB of a response body, counted after decompression. A larger body gives the status `bad_content` and a response length of zero, even if you do not check the body. No option changes this limit.
         performance_impact:
-          description: ""
+          description: |
+            Every endpoint receives one request every 5 seconds by default, and these requests count in its access logs and rate limits. Netdata downloads the whole response body each time, even if you do not check it. For a large page, use a small health-check URL or raise `update_every`.
     setup:
       prerequisites:
         list: []
@@ -65,153 +78,314 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 5
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the HTTP endpoint to check.
               default_value: ""
               required: true
               group: Target
+              detailed_description: |
+                The URL appears in the `url` label of every chart and in alert notifications, so do not put passwords or tokens in it. Use the options of the Auth group or `headers` for them.
+
+                When you add a job in the UI, **Test** checks the settings and sends one request. It succeeds even if the endpoint is down, and it does not show the result of the check. To see whether the endpoint is up, submit the job and look at its status chart.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
+              detailed_description: |
+                The timeout covers the whole exchange: the connection, the redirects Netdata follows, and the body. If the response starts in time but the body does not finish, the status is `bad_content`, not `timeout`.
 
-            - name: status_accepted
-              description: "HTTP accepted response statuses. Anything else results in 'bad status' in the status chart."
-              default_value: "[200]"
+                Keep the timeout shorter than `update_every`, so that a slow endpoint does not delay the next check.
+
+            - name: method
+              description: HTTP method of the request, such as `GET`, `HEAD`, or `POST`.
+              default_value: GET
               required: false
-              group: Validation
-            - name: response_match
-              description: If the status code is accepted, match the response body against this regular expression.
+              group: Request
+            - name: headers
+              description: HTTP headers to add to the request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
-              group: Validation
-            - name: header_match
-              description: "A set of rules to check for specific key-value pairs in response headers."
-              default_value: "[]"
+              group: Request
+              detailed_description: |
+                A map of header names and values:
+
+                ```yaml
+                headers:
+                  Accept: application/json
+                  X-API-Key: ${env:HEALTH_API_KEY}
+                ```
+
+                `Host` replaces the host name that the request asks for, for example to reach one virtual host behind a shared address. See [secrets](/src/collectors/SECRETS.md) for the other ways to refer to a secret.
+
+                If you set `Accept-Encoding`, Netdata does not unpack a compressed response. `response_match`, the response length, and the size limit then apply to the compressed body.
+            - name: body
+              description: Body of the request, for methods such as `POST` and `PUT`.
+              default_value: ""
               required: false
-              group: Validation
-            - name: header_match.exclude
-              description: "When yes, the rule asserts the key-value pair must be absent."
+              group: Request
+              detailed_description: |
+                Netdata does not add a `Content-Type` header. Set it in `headers` if the endpoint needs it.
+            - name: not_follow_redirects
+              description: Check the redirect response itself instead of following it. The status is `redirect`, unless you accept its status code.
               default_value: no
               required: false
-              group: Validation
-            - name: header_match.key
-              description: "Exact HTTP header name to check."
+              group: Request
+              detailed_description: |
+                By default, Netdata follows redirects and checks the last response. A chain of 10 or more redirects gives the status `no_connection`.
+
+                To check the redirect itself, also set `status_accepted` to the code you expect, such as `301`. Netdata does not read the body of a redirect, so leave `response_match` empty.
+            - name: force_http2
+              description: Use HTTP/2 for every request, over plain TCP (h2c) when the URL starts with `http://`. The endpoint must support it.
+              default_value: no
+              required: false
+              group: Request
+              detailed_description: |
+                By default, requests use HTTP/1.1. HTTP/2 requests always go directly to the endpoint, even if you set `proxy_url` or the proxy environment variables.
+
+            - name: status_accepted
+              description: HTTP status codes of a healthy endpoint. Any other code is reported as `bad_status`.
+              default_value: "[200]"
+              required: false
+              group: Checks
+              detailed_description: |
+                Your list replaces the default. Include `200` if it is still a valid answer.
+            - name: response_match
+              description: "[Regular expression](https://github.com/google/re2/wiki/Syntax) that must match the response body. Leave empty to accept any body."
+              default_value: ""
+              required: false
+              group: Checks
+              detailed_description: |
+                The pattern can match any part of the body and is case-sensitive. Start it with `(?i)` to ignore case. `^` is the start of the body and `$` is its end. Many bodies end with a line break, so write `^ready\s*$` to match a body that contains only `ready`.
+
+                Put the pattern in single quotes in the configuration file, so that YAML keeps its backslashes.
+            - name: header_match
+              description: Rules that the response headers must all satisfy. Leave empty to skip this check.
+              default_value: ""
+              required: false
+              group: Checks
+              detailed_description: |
+                Each rule names a header and can add a value pattern and `exclude`:
+
+                | `value` | `exclude` | The endpoint passes when |
+                |:---|:---|:---|
+                | Not set | `no` | The header is present. |
+                | Set | `no` | The header is present, and its value matches. |
+                | Not set | `yes` | The header is absent. |
+                | Set | `yes` | The header is absent, or its value does not match. |
+
+                A header with an empty value counts as absent. If the response repeats a header, Netdata checks its first value. By default, Netdata unpacks gzip responses and drops their `Content-Encoding` header. To check that header, set `Accept-Encoding: gzip` in `headers`.
+            - name: header_match[].key
+              description: Name of the response header to check.
               default_value: ""
               required: true
-              group: Validation
-            - name: header_match.value
-              description: "The [pattern](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format) to match against the header's value."
+              group: Checks
+            - name: header_match[].value
+              description: "[Pattern](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format) that must match the header value. Leave empty to check only that the header is present."
               default_value: ""
               required: false
-              group: Validation
+              group: Checks
+              detailed_description: |
+                The first character selects the format:
+
+                | Pattern | Matches |
+                |:---|:---|
+                | `= nosniff` | The exact text |
+                | `* application/json*` | Text with wildcards |
+                | `~ ^max-age=[0-9]+$` | A regular expression |
+            - name: header_match[].exclude
+              description: Require that the header is absent or, with a value pattern, that its value does not match.
+              default_value: no
+              required: false
+              group: Checks
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
+              description: Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Netdata sends the content of the file in the `Authorization` header. It reads the file before every request, so it uses a new token without a restart.
+
+                Outside Kubernetes, a missing file under `/var/run/secrets/` is not an error: Netdata sends the request without a token.
+            - name: cookie_file
+              description: Path to a file with the cookies to send, in the [Netscape format](https://everything.curl.dev/http/cookies/fileformat.html).
+              default_value: ""
+              required: false
+              group: Auth
+              detailed_description: |
+                Browser extensions and `curl --cookie-jar` can export this format. Every line is one cookie with the fields domain, subdomain flag, path, secure flag, expiry, name, and value.
+
+                With the subdomain flag `FALSE`, Netdata sends the cookie only to exactly that domain: a cookie for `example.com` does not go to `www.example.com`. Set the flag to `TRUE` to include all subdomains. A cookie with the secure flag `TRUE` goes only to `https://` addresses, and an expired cookie is not sent.
+
+                Netdata loads the file again when it changes. Until then, it also keeps the cookies that the endpoint sets and sends them with the next requests.
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: GET
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 5
               required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
               required: false
-              group: Request
-            - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
-              default_value: ""
-              required: false
-              group: Request
-            - name: cookie_file
-              description: Path to cookie file. See [cookie file format](https://everything.curl.dev/http/cookies/fileformat.html).
-              default_value: ""
-              required: false
-              group: Request
-            - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
-              default_value: no
-              required: false
-              group: Request
+              group: Collection
+              detailed_description: |
+                A job starts even when the endpoint is down, so you do not need this option for an endpoint that is not up yet. It helps when the file in `bearer_token_file` or `cookie_file` appears after Netdata starts.
 
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                A job is identified by the host and port of `url`.
         examples:
           folding:
             title: Config
             enabled: true
           list:
+            - name: Basic
+              description: The check succeeds when the endpoint answers with status code 200.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8080
+            - name: Accept other status codes
+              description: For an endpoint whose healthy answer can be something other than 200.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8080
+                    status_accepted:
+                      - 200
+                      - 204
+            - name: Check the response body
+              description: The check succeeds when the JSON body reports the status `ok`.
+              config: |
+                jobs:
+                  - name: api
+                    url: http://127.0.0.1:8080/health
+                    response_match: '"status":\s*"ok"'
+            - name: Check the response headers
+              description: The response must be JSON, must not be cached, and must not reveal the server software.
+              config: |
+                jobs:
+                  - name: api
+                    url: http://127.0.0.1:8080/health
+                    header_match:
+                      - key: Content-Type
+                        value: '* application/json*'
+                      - key: Cache-Control
+                        value: '= no-store'
+                      - key: X-Powered-By
+                        exclude: yes
+            - name: Check that HTTP redirects to HTTPS
+              description: The check succeeds when the endpoint answers with a permanent redirect to the HTTPS address.
+              config: |
+                jobs:
+                  - name: website_redirect
+                    url: http://www.example.com/
+                    not_follow_redirects: yes
+                    status_accepted:
+                      - 301
+                    header_match:
+                      - key: Location
+                        value: '= https://www.example.com/'
+            - name: Send a POST request
+              description: For an API that has no health-check URL for `GET` requests.
+              config: |
+                jobs:
+                  - name: search_api
+                    url: http://127.0.0.1:8080/search
+                    method: POST
+                    headers:
+                      Content-Type: application/json
+                    body: '{"query": "test"}'
+            - name: HTTP authentication
+              description: Basic HTTP authentication. The password comes from the environment of the Netdata service.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8080
+                    username: netdata
+                    password: ${env:HEALTH_PASSWORD}
+            - name: Bearer token
+              description: For an API that needs a token, such as one that Kubernetes or Vault writes to a file.
+              config: |
+                jobs:
+                  - name: api
+                    url: https://api.example.com/health
+                    bearer_token_file: /run/secrets/health-token
+            - name: HTTPS with a private CA
+              description: For a certificate that your own certificate authority signed.
+              config: |
+                jobs:
+                  - name: internal
+                    url: https://internal.example.com
+                    tls_ca: /etc/ssl/certs/internal-ca.pem
+            - name: HTTPS with self-signed certificate
+              description: |
+                Do not validate server certificate chain and hostname.
+              config: |
+                jobs:
+                  - name: local
+                    url: https://127.0.0.1:8443
+                    tls_skip_verify: yes
             - name: Ceph RGW endpoint liveness
               description: Basic unauthenticated liveness check for a Ceph RGW HTTP endpoint. This does not verify authenticated S3 operations.
               config: |
@@ -223,123 +397,124 @@ modules:
                       - 204
                       - 403
                       - 405
-            - name: Basic
-              description: A basic example configuration.
-              config: |
-                jobs:
-                  - name: local
-                    url: http://127.0.0.1:8080
-            - name: With HTTP request headers
-              description: Configuration with HTTP request headers that will be sent by the client.
-              config: |
-                jobs:
-                  - name: local
-                    url: http://127.0.0.1:8080
-                    headers:
-                      Host: localhost:8080
-                      User-Agent: netdata/go.d.plugin
-                      Accept: */*
-            - name: With `status_accepted`
-              description: A basic example configuration with non-default status_accepted.
-              config: |
-                jobs:
-                  - name: local
-                    url: http://127.0.0.1:8080
-                    status_accepted:
-                      - 200
-                      - 204
-            - name: With `header_match`
-              description: Example configurations with `header_match`. See the value [pattern](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format) syntax.
-              config: |
-                jobs:
-                    # The "X-Robots-Tag" header must be present in the HTTP response header,
-                    # but the value of the header does not matter.
-                    # This config checks for the presence of the header regardless of its value.
-                  - name: local
-                    url: http://127.0.0.1:8080
-                    header_match:
-                      - key: X-Robots-Tag
-
-                    # The "X-Robots-Tag" header must be present in the HTTP response header
-                    # only if its value is equal to "noindex, nofollow".
-                    # This config checks both the presence of the header and its value.
-                  - name: local
-                    url: http://127.0.0.1:8080
-                    header_match:
-                      - key: X-Robots-Tag
-                        value: '= noindex,nofollow'
-
-                    # The "X-Robots-Tag" header must not be present in the HTTP response header
-                    # but the value of the header does not matter.
-                    # This config checks for the presence of the header regardless of its value.
-                  - name: local
-                    url: http://127.0.0.1:8080
-                    header_match:
-                      - key: X-Robots-Tag
-                        exclude: yes
-
-                    # The "X-Robots-Tag" header must not be present in the HTTP response header
-                    # only if its value is equal to "noindex, nofollow".
-                    # This config checks both the presence of the header and its value.
-                  - name: local
-                    url: http://127.0.0.1:8080
-                    header_match:
-                      - key: X-Robots-Tag
-                        exclude: yes
-                        value: '= noindex,nofollow'
-            - name: HTTP authentication
-              description: Basic HTTP authentication.
-              config: |
-                jobs:
-                  - name: local
-                    url: http://127.0.0.1:8080
-                    username: username
-                    password: password
-            - name: HTTPS with self-signed certificate
-              description: |
-                Do not validate server certificate chain and hostname.
-              config: |
-                jobs:
-                  - name: local
-                    url: https://127.0.0.1:8080
-                    tls_skip_verify: yes
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
-                
+
                 Collecting metrics from local and remote instances.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8080
-                
+
                   - name: remote
                     url: http://192.0.2.1:8080
     troubleshooting:
       errors:
         list:
-          - error: "error on reading body : HTTP response body exceeds the 64 MiB limit"
+          - error: "The status is `no_connection`, but the endpoint works in a browser"
             cause: |
-              Reading the endpoint's response crossed the response-size limit. The check reports `bad_content`
-              even when no content-matching rule is configured.
+              Netdata sends the request from its own host, which can have other DNS servers, firewall rules, and trusted certificates than the computer with the browser.
             fix: |
-              Set `url` to a smaller health-check endpoint or reduce the response returned by the server.
-              Increasing `timeout` or changing `response_match` does not raise the limit.
-              See [HTTP response-size troubleshooting](/src/go/plugin/go.d/README.md#http-response-size-errors).
+              Send the same request from the Netdata host, as the `netdata` user. If Netdata runs in a container, do this inside the container:
+
+              ```bash
+              sudo -u netdata curl -v https://www.example.com/health
+              ```
+
+              The debug output of the collector (see Diagnostics) also gives the reason, in the line that starts with `HTTP request failed`:
+
+              | Reason | What to do |
+              |:---|:---|
+              | `connect: connection refused` | Check the address and port from the Netdata host. If Netdata runs in a container, `127.0.0.1` is the container itself, not the host. |
+              | `no such host` | Check that the Netdata host can resolve the host name in `url`. |
+              | `tls: failed to verify certificate: x509: certificate signed by unknown authority` | Set `tls_ca` to the certificate of the authority that signed the server certificate. |
+              | `unsupported protocol scheme` | Start `url` with `http://` or `https://`. |
+              | `stopped after 10 redirects` | Set `url` to the address that the redirects lead to, or fix the redirect loop. |
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed, and it uses a secret reference such as `${env:HEALTH_PASSWORD}`. Netdata hides the details of every error of such a job, because they can contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+          - error: "create HTTP request: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8080`, its port is not a number, or the user name or password in it contains a special character such as `/` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`: `http://127.0.0.1:8080`. If `url` contains a user name and password, remove them and set the `username` and `password` options instead, because the URL appears in the `url` label of every chart.
+          - error: "parse 'header_match': header '`name`', value '`pattern`': `reason`"
+            cause: |
+              A value pattern in `header_match` does not start with a format character (`invalid syntax` or `unsupported matcher format`), or its regular expression is not valid.
+            fix: |
+              Start the pattern with `=` for an exact text, `*` for wildcards, or `~` for a regular expression, followed by a space: `= nginx`.
+          - error: "parse 'response_match': error parsing regexp: `reason`"
+            cause: |
+              The pattern in `response_match` is not a valid [RE2 regular expression](https://github.com/google/re2/wiki/Syntax). RE2 has no lookaheads or backreferences.
+            fix: |
+              Correct the part of the pattern that the message quotes. Escape characters with a special meaning, such as `\(` for a parenthesis.
+          - error: "read cookie file: stat \"`path`\": no such file or directory"
+            cause: |
+              The file in `cookie_file` does not exist on the Netdata host, or it is not mounted in the Netdata container.
+            fix: |
+              Create the file, or correct the path in `cookie_file`. Then restart Netdata, or set `autodetection_retry` to let the job try again by itself.
+          - error: "read cookie file: open \"`path`\": permission denied"
+            cause: |
+              The `netdata` user cannot read the file in `cookie_file`.
+            fix: |
+              Give the `netdata` group read access to the file:
+
+              ```bash
+              sudo chown root:netdata /path/to/cookies.txt
+              sudo chmod 640 /path/to/cookies.txt
+              ```
+
+              Then restart Netdata, or set `autodetection_retry` to let the job try again by itself.
+          - error: "read cookie file: line `number`: got `count` fields, want 6 or 7"
+            cause: |
+              The file in `cookie_file` is not in the Netscape cookie format, or a cookie value contains a space.
+            fix: |
+              Export the cookies again in the [Netscape format](https://everything.curl.dev/http/cookies/fileformat.html), for example with `curl --cookie-jar`. Then restart Netdata.
+          - error: "create HTTP request: bearer token file: open \"`path`\": `reason`"
+            cause: |
+              The file in `bearer_token_file` does not exist on the Netdata host or in the Netdata container, or the `netdata` user cannot read it.
+            fix: |
+              Create the file, correct the path in `bearer_token_file`, or give the `netdata` user read access. Then restart Netdata. If the file appears only after Netdata starts, set `autodetection_retry` to let the job try again by itself.
+          - error: "create HTTP request: bearer token file is empty"
+            cause: |
+              The file in `bearer_token_file` contains no token.
+            fix: |
+              Write the token to the file. A running job reads it before the next request. If the job failed to start, restart Netdata, or set `autodetection_retry` to let it try again by itself.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`).
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
+          - error: "read response body: context deadline exceeded"
+            cause: |
+              The response started in time, but the body did not finish within `timeout`. The status is `bad_content`. The message can also be `net/http: request canceled`.
+            fix: |
+              Increase `timeout`, or set `url` to a page with a smaller response.
+          - error: "read response body: HTTP response body exceeds the 64 MiB limit"
+            cause: |
+              The response body is larger than Netdata reads. The status is `bad_content`, even if you do not check the body.
+            fix: |
+              Set `url` to a smaller health-check page. Increasing `timeout` or changing `response_match` does not raise the limit. See [HTTP response-size troubleshooting](/src/go/plugin/go.d/README.md#http-response-size-errors).
       problems:
         list: []
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        The response time is zero when the check ends in `no_connection`, `timeout`, or `redirect`. The response length counts the bytes of the body after decompression. It is zero when the status code is not accepted or the body could not be read completely.
+
+        The charts have a gap when Netdata cannot send the request, for example because it cannot read the file in `cookie_file`.
       availability: []
       scopes:
-        - name: target
-          description: The metrics refer to the monitored target.
+        - name: endpoint
+          description: The URL that a job checks.
           labels:
             - name: url
-              description: url value that is set in the configuration file.
+              description: The `url` of the job, for example `https://www.example.com/health`.
           metrics:
             - name: httpcheck.response_time
               description: HTTP Response Time
@@ -359,15 +534,15 @@ modules:
               chart_type: line
               dimensions:
                 - name: success
+                - name: no_connection
                 - name: timeout
                 - name: redirect
-                - name: no_connection
                 - name: bad_content
-                - name: bad_header
                 - name: bad_status
+                - name: bad_header
             - name: httpcheck.in_state
               description: HTTP Current State Duration
-              unit: boolean
+              unit: seconds
               chart_type: line
               dimensions:
                 - name: time

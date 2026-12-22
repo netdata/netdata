@@ -18,18 +18,20 @@ modules:
       keywords:
         - beanstalk
         - beanstalkd
-        - message
+        - work queue
+        - job queue
+        - message queue
+        - tubes
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Beanstalk server performance and provides detailed statistics for each tube.
-        method_description: |
-          Using the [beanstalkd protocol](https://github.com/beanstalkd/beanstalkd/blob/master/doc/protocol.txt), it communicates with the Beanstalk daemon to gather essential metrics that help understand the server's performance and activity.
-          Executed commands:
+          Monitor beanstalkd work queues: the jobs in each state, the commands that clients send, and the connections of producers and workers.
 
-          - [stats](https://github.com/beanstalkd/beanstalkd/blob/91c54fc05dc759ef27459ce4383934e1a4f2fb4b/doc/protocol.txt#L553).
-          - [list-tubes](https://github.com/beanstalkd/beanstalkd/blob/91c54fc05dc759ef27459ce4383934e1a4f2fb4b/doc/protocol.txt#L688).
-          - [stats-tube](https://github.com/beanstalkd/beanstalkd/blob/91c54fc05dc759ef27459ce4383934e1a4f2fb4b/doc/protocol.txt#L497).
+          Each tube gets its own charts, with its jobs in each state, the rate of new and deleted jobs, the clients that use and watch it, and whether it is paused. Server charts add the CPU use of beanstalkd, its write-ahead log (binlog) records and its uptime.
+        method_description: |
+          Netdata connects to beanstalkd over TCP, by default to `127.0.0.1:11300`, and keeps one connection open between collections. On every collection it sends the [`stats`](https://github.com/beanstalkd/beanstalkd/blob/91c54fc05dc759ef27459ce4383934e1a4f2fb4b/doc/protocol.txt#L553) command, and the [`stats-tube`](https://github.com/beanstalkd/beanstalkd/blob/91c54fc05dc759ef27459ce4383934e1a4f2fb4b/doc/protocol.txt#L497) command for each selected tube. It lists the tubes with [`list-tubes`](https://github.com/beanstalkd/beanstalkd/blob/91c54fc05dc759ef27459ce4383934e1a4f2fb4b/doc/protocol.txt#L688) when the job starts, and then at most once a minute. These commands only read statistics, and beanstalkd has no authentication, so Netdata needs no credentials.
+
+          Netdata's own activity shows in the charts: its connection counts in Current Connections and in the `using` and `watching` connections of the `default` tube, and its commands in the `stats`, `stats-tube` and `list-tubes` dimensions of Commands Rate.
       supported_platforms:
         include: []
         exclude: []
@@ -39,14 +41,42 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            By default, it detects Beanstalk instances running on localhost that are listening on port 11300.
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
+
+            - The `net_listeners` discoverer matches a process named `beanstalkd`, or any process that listens on port 11300, and creates a job named `local` with the address that the process listens on. The rule is in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers of an image whose name ends in `/beanstalkd`, such as `schickling/beanstalkd`, and creates a job named `docker_` followed by the container name. The rule is in `go.d/sd/docker.conf`.
+
+            These jobs collect every tube.
         limits:
-          description: ""
+          description: |
+            - Netdata lists the tubes at most once a minute, so a new tube gets its charts within about a minute. beanstalkd deletes a tube that holds no jobs and that no client uses or watches; its charts are then removed.
+            - Tubes whose names are the same once dots are replaced by underscores, such as `app.one` and `app_one`, would share charts. Netdata charts the tube it finds first and logs a warning for the other. Use `tube_selector` to choose one.
+            - A query that fails leaves a gap in the charts it would update, not a zero.
         performance_impact:
-          description: ""
+          description: |
+            The impact is negligible for a few tubes. On every collection, which is every second by default, Netdata sends one `stats` command and one `stats-tube` command for each selected tube, over its one connection. Each tube also adds five charts, so a server with many tubes gets many commands per second and Netdata stores many charts. Once a minute, `list-tubes` returns the names of all tubes, including those that `tube_selector` skips. `tube_selector` limits the tubes that Netdata queries and charts, and `update_every` lowers the number of commands.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Allow connections from the Netdata host
+            description: |
+              Needed only when Netdata runs on another host than beanstalkd. The Debian and Ubuntu packages make beanstalkd listen on `127.0.0.1` only, so a connection from another host is refused.
+
+              :::caution
+
+              beanstalkd has no authentication: any client that reaches its port can add, reserve and delete jobs. Allow the port only from trusted hosts.
+
+              :::
+
+              1. In `/etc/default/beanstalkd`, set the listen address to `0.0.0.0`. beanstalkd then listens on every IPv4 address of its host, so local clients keep working:
+
+                 ```text
+                 BEANSTALKD_LISTEN_ADDR=0.0.0.0
+                 ```
+
+              2. Restart beanstalkd with `sudo systemctl restart beanstalkd`. The packages keep jobs in memory only, unless `BEANSTALKD_EXTRA` enables the binlog with `-b`, so the restart discards the queued jobs: restart it when the queues are empty.
+
+              3. In the firewall of the beanstalkd host, allow TCP port 11300 from the Netdata host only.
       configuration:
         file:
           name: go.d/beanstalk.conf
@@ -57,65 +87,114 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: address
-              description: Beanstalk service address (`IP:PORT`).
+              description: Address of the beanstalkd server, as `host:port`.
               default_value: 127.0.0.1:11300
               required: true
               group: Target
             - name: timeout
-              description: Connection, read, write, and name resolution timeout (seconds).
+              description: Connection and read/write timeout, in seconds.
               default_value: 1
               required: false
               group: Target
-
             - name: tube_selector
-              description: "Tube selector. Defines which Beanstalk tubes to monitor. Uses [simple patterns](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme)."
+              description: "Tubes to collect, as [simple patterns](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) of tube names. Leave empty to collect all tubes."
               default_value: "*"
               required: false
-              group: Filters
-
+              group: Tubes
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it if beanstalkd can start later than Netdata. Without retries, a job that cannot connect when Netdata starts stays off until you restart Netdata.
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                A job is identified by the host and port of `address`.
         examples:
           folding:
-            enabled: true
             title: Config
+            enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: beanstalkd on the same host.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:11300
+            - name: Selected tubes
+              description: beanstalkd on the same host, without the tubes whose names start with `test_`.
+              config: |
+                jobs:
+                  - name: local
+                    address: 127.0.0.1:11300
+                    tube_selector: "!test_* *"
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+              description: beanstalkd on the local host and on a remote one, which must accept connections from the Netdata host. Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:11300
 
                   - name: remote
-                    address: 203.0.113.0:11300
+                    address: 192.0.2.20:11300
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: address is not set"
+            cause: The job has an empty `address`.
+            fix: Set `address` to the host and port of beanstalkd, for example `127.0.0.1:11300`.
+          - error: "invalid tube_selector: bad glob pattern"
+            cause: A pattern in `tube_selector` is not a valid pattern, for example it has an unclosed `[`.
+            fix: Correct `tube_selector`. Patterns use `*` as the wildcard.
+          - error: "connect to beanstalkd: socket.Connect: dial tcp: address `host`: missing port in address"
+            cause: The `address` option has no port.
+            fix: Add the port, for example `127.0.0.1:11300`.
+          - error: "connect to beanstalkd: socket.Connect: dial tcp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
+          - error: "connect to beanstalkd: socket.Connect: dial tcp `host:port`: connect: connection refused"
+            cause: |
+              Nothing listens on that port of the host. Usually one of these:
+
+              - beanstalkd does not run, or listens on another port.
+              - beanstalkd runs on another host and listens on `127.0.0.1` only. This is the default of the Debian and Ubuntu packages.
+            fix: Start beanstalkd, set `address` to the port it listens on, usually 11300, or allow connections from the Netdata host as Prerequisites shows.
+          - error: "connect to beanstalkd: socket.Connect: dial tcp `host:port`: i/o timeout"
+            cause: The host did not answer within `timeout`. A firewall drops the connection, or the host is down.
+            fix: Allow TCP port 11300 from the Netdata host in the firewall of the beanstalkd host, and check that the host is up.
+          - error: "command 'stats': read tcp `local address`->`host:port`: i/o timeout"
+            cause: The server at `address` accepted the connection, but did not answer within `timeout`. It is not beanstalkd, or it is overloaded.
+            fix: Set `address` to the port of beanstalkd, usually 11300. If it is beanstalkd, raise `timeout`.
+          - error: "command 'stats': unexpected response '`response`'"
+            cause: The server at `address` is not beanstalkd, or beanstalkd reported an error, such as `INTERNAL_ERROR`. An SSH server, for example, answers with its version, such as `SSH-2.0-OpenSSH_10.0p2`.
+            fix: Set `address` to the port of beanstalkd, usually 11300. If it is beanstalkd, check its log.
+          - error: "incomplete tube statistics: command '`command`': `error`"
+            when: Netdata logs it as a warning, at most once an hour.
+            cause: A `list-tubes` or `stats-tube` command failed after the job started. The server charts are not affected. The tubes that Netdata did not read get a gap for that collection.
+            fix: If the warning repeats, check the network between the hosts, or raise `timeout`.
+          - error: 'skipping tube "`name`": its chart ID is taken by "`other name`"'
+            when: Netdata logs it as a warning, at most once an hour.
+            cause: The two tube names are the same once dots are replaced by underscores, such as `app.one` and `app_one`, so they would share charts. Netdata charts the tube it found first.
+            fix: Exclude one of the tubes in `tube_selector`, for example `!app_one *`.
+          - error: A tube has no charts
+            cause: "`tube_selector` excludes it, it was created less than about a minute ago, its name is the same as another tube's once dots are replaced by underscores, or beanstalkd deleted it because it held no jobs and no client used or watched it."
+            fix: Check `tube_selector`, and the warnings in the log of the job. A new tube gets its charts within about a minute.
     metrics:
       folding:
         title: Metrics
@@ -124,7 +203,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: "These metrics refer to the entire monitored application."
+          description: The beanstalkd server.
           labels: []
           metrics:
             - name: beanstalk.current_jobs
@@ -172,6 +251,7 @@ modules:
                 - name: watch
                 - name: ignore
                 - name: delete
+                - name: release
                 - name: bury
                 - name: kick
                 - name: stats
@@ -193,7 +273,7 @@ modules:
             - name: beanstalk.connections_rate
               description: Connections Rate
               unit: "connections/s"
-              chart_type: area
+              chart_type: line
               dimensions:
                 - name: created
             - name: beanstalk.binlog_records
@@ -204,23 +284,23 @@ modules:
                 - name: written
                 - name: migrated
             - name: beanstalk.cpu_usage
-              description: Cpu Usage
+              description: CPU Usage
               unit: "percent"
               chart_type: stacked
               dimensions:
                 - name: user
                 - name: system
             - name: beanstalk.uptime
-              description: seconds
+              description: Uptime
               unit: "seconds"
               chart_type: line
               dimensions:
                 - name: uptime
         - name: tube
-          description: "Metrics related to Beanstalk tubes. This set of metrics is provided for each tube."
+          description: A tube of the server that `tube_selector` selects.
           labels:
             - name: tube_name
-              description: Tube name.
+              description: Name of the tube, for example `default`.
           metrics:
             - name: beanstalk.tube_current_jobs
               description: Tube Current Jobs
@@ -253,7 +333,7 @@ modules:
                 - name: using
                 - name: waiting
                 - name: watching
-            - name: beanstalk.tube_pause_time
+            - name: beanstalk.tube_pause
               description: Tube Pause Time
               unit: "seconds"
               chart_type: line

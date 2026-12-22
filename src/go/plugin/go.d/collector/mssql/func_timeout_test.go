@@ -19,7 +19,7 @@ import (
 
 func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 	// The request reaches a handler only as a cancellation: the only deadline a handler sees is the Function timeout.
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info"} {
+	for _, method := range []string{"top-queries", "query-history", "running-queries", "deadlock-info", "error-info"} {
 		t.Run(method, func(t *testing.T) {
 			option := strings.ReplaceAll(method, "-", "_")
 			for name, tc := range map[string]struct {
@@ -49,8 +49,11 @@ func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 					defer db.Close()
 					c := New()
 					c.functionDB = db
+					c.sessionDB = db
 					c.Timeout = confopt.Duration(time.Millisecond)
 					c.Functions.TopQueries.Timeout = confopt.Duration(tc.functionTimeout)
+					c.Functions.QueryHistory.Timeout = confopt.Duration(tc.functionTimeout)
+					c.Functions.RunningQueries.Timeout = confopt.Duration(tc.functionTimeout)
 					c.Functions.DeadlockInfo.Timeout = confopt.Duration(tc.functionTimeout)
 					c.Functions.ErrorInfo.Timeout = confopt.Duration(tc.functionTimeout)
 					ctx, cancel := context.WithCancel(context.Background())
@@ -61,7 +64,10 @@ func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 						mock.ExpectQuery("SERVERPROPERTY").WillDelayFor(20 * time.Millisecond).
 							WillReturnError(errors.New("probe completed"))
 					}
-					response := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions).Handle(ctx, method, funcapi.ResolvedParams{})
+					handler := mssqlfunc.NewRouter(functionDeps{
+						collector: c,
+					}, c.Logger, c.Functions)
+					response := callFunction(ctx, handler, method)
 					assert.Equal(t, tc.wantStatus, response.Status, response.Message)
 					assert.Equal(t, strings.ReplaceAll(tc.wantMessage, "<option>", option), response.Message)
 					require.NoError(t, mock.ExpectationsWereMet())
@@ -69,6 +75,16 @@ func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// callFunction passes a request without parameters to a Function the way the framework does.
+func callFunction(ctx context.Context, handler funcapi.MethodHandler, method string) *funcapi.FunctionResponse {
+	if method == "query-history" {
+		return handler.(funcapi.RawMethodHandler).HandleRaw(ctx, funcapi.RawMethodRequest{
+			Method: method,
+		})
+	}
+	return handler.Handle(ctx, method, funcapi.ResolvedParams{})
 }
 
 func TestErrorInfoFunctionTimeoutOverridesCollectorTimeout(t *testing.T) {
@@ -89,8 +105,14 @@ func TestErrorInfoFunctionTimeoutOverridesCollectorTimeout(t *testing.T) {
 	c.functionDB = db
 	c.Timeout = confopt.Duration(5 * time.Millisecond)
 	c.Functions.ErrorInfo.Timeout = confopt.Duration(200 * time.Millisecond)
-	c.setServerProperties("16.0.4265.3", 3)
-	handler := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions)
+	c.serverInfo.Store(&serverInfo{
+		version:       "16.0.4265.3",
+		majorVersion:  16,
+		engineEdition: 3,
+	})
+	handler := mssqlfunc.NewRouter(functionDeps{
+		collector: c,
+	}, c.Logger, c.Functions)
 
 	response := handler.Handle(context.Background(), "error-info", nil)
 	assert.Equal(t, 200, response.Status)

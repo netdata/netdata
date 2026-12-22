@@ -3,6 +3,7 @@
 package oracledb
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 )
@@ -29,29 +30,42 @@ WHERE
         'parse count (total)',
         'execute count',
         'user commits',
-        'user rollbacks'
+        'user rollbacks',
+        'gc blocks corrupt',
+        'gc blocks lost'
     )
 `
 
-func (c *Collector) collectSysStat(mx map[string]int64) error {
-	q := querySysStat
-	c.Debugf("executing query: %s", q)
+// sysStatFields maps the statistics that querySysStat selects to their measure fields.
+var sysStatFields = map[string]string{
+	"enqueue timeouts":           "enqueue_timeouts",
+	"table scans (long tables)":  "long_scans",
+	"table scans (short tables)": "short_scans",
+	"sorts (disk)":               "disk_sorts",
+	"sorts (memory)":             "memory_sorts",
+	"physical write bytes":       "write_bytes",
+	"physical read bytes":        "read_bytes",
+	"physical writes":            "writes",
+	"physical reads":             "reads",
+	"logons cumulative":          "logons",
+	"logons current":             "current_logons",
+	"parse count (total)":        "parses",
+	"execute count":              "executes",
+	"user commits":               "commits",
+	"user rollbacks":             "rollbacks",
+	"gc blocks corrupt":          "gc_blocks_corrupted",
+	"gc blocks lost":             "gc_blocks_lost",
+}
 
-	var name, val string
-
-	return c.doQuery(q, func(column, value string, lineEnd bool) error {
-		switch column {
-		case "NAME":
-			name = value
-		case "VALUE":
-			val = value
+func (c *Collector) collectSysStat(ctx context.Context, s *snapshot) error {
+	return c.forEachRow(ctx, querySysStat, func(r row) error {
+		name := r["NAME"]
+		value, err := strconv.ParseInt(r["VALUE"], 10, 64)
+		if err != nil {
+			return fmt.Errorf("activity %q: %w", name, err)
 		}
-		if lineEnd {
-			v, err := strconv.ParseInt(val, 10, 64)
-			if err != nil {
-				return fmt.Errorf("could not parse activity '%s' value '%s': %w", name, val, err)
-			}
-			mx[name] = v
+		if field, ok := sysStatFields[name]; ok {
+			s.sysStat[field] = float64(value)
 		}
 		return nil
 	})

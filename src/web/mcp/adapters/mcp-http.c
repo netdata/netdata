@@ -66,24 +66,6 @@ static bool mcp_http_accepts_sse(struct web_client *w) {
     return false;
 }
 
-#ifdef NETDATA_MCP_DEV_PREVIEW_API_KEY
-static bool mcp_http_apply_api_key(struct web_client *w) {
-    if (web_client_has_mcp_preview_key(w)) {
-        web_client_set_permissions(w, HTTP_ACCESS_ALL, HTTP_USER_ROLE_ADMIN, USER_AUTH_METHOD_GOD);
-        return true;
-    }
-
-    char api_key_buffer[MCP_DEV_PREVIEW_API_KEY_LENGTH + 1];
-    if (mcp_http_extract_api_key(w, api_key_buffer, sizeof(api_key_buffer)) &&
-        mcp_api_key_verify(api_key_buffer, false)) {  // silent=false for MCP requests
-        web_client_set_permissions(w, HTTP_ACCESS_ALL, HTTP_USER_ROLE_ADMIN, USER_AUTH_METHOD_GOD);
-        return true;
-    }
-
-    return false;
-}
-#endif
-
 static void mcp_http_write_json_payload(struct web_client *w, BUFFER *payload) {
     if (!w)
         return;

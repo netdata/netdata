@@ -151,8 +151,6 @@ static bool rrdmetric_conflict_callback(const DICTIONARY_ITEM *item __maybe_unus
 
     // a dimension re-created with the same id takes the metric over, even while the old dimension still
     // exists: the old dimension's teardown (rrdmetric_rrddim_is_freed()) then finds it is no longer the owner
-
-
     RRDDIM *rd = rrdmetric_rrddim_atomic_load(rm);
     RRDDIM *rd_new = rrdmetric_rrddim_atomic_load(rm_new);
 
@@ -170,6 +168,7 @@ static bool rrdmetric_conflict_callback(const DICTIONARY_ITEM *item __maybe_unus
         rrd_flag_set_updated(rm, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
     }
 
+    // with the owner: rrdmetric_updated_rrddim_algorithm() checks the owner under the same lock
     if(rrdmetric_algorithm_atomic_load(rm) != rm_new->algorithm) {
         rrdmetric_algorithm_atomic_store(rm, rm_new->algorithm);
         rrd_flag_set_updated(rm, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
@@ -440,14 +439,16 @@ inline void rrdmetric_updated_rrddim_algorithm(RRDDIM *rd) {
     RRDMETRIC *rm = rrddim_get_rrdmetric(rd);
     if(unlikely(!rm)) return;
 
-    rrdinstance_metadata_lock(rm->ri);
+    // a dimension re-created with the same id may take the metric over after the check above
+    // (rrdmetric_conflict_callback()): then the algorithm is not ours to set
+    spinlock_lock(&rm->ri->spinlock);
     if(rrdmetric_rrddim_atomic_load(rm) == rd && rrdmetric_algorithm_atomic_load(rm) != rd->algorithm) {
         rrdmetric_algorithm_atomic_store(rm, rd->algorithm);
         rrdinstance_metadata_changed(rm->ri);
         rrd_flag_set_updated(rm, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
     }
+    spinlock_unlock(&rm->ri->spinlock);
 
-    rrdinstance_metadata_unlock(rm->ri);
     rrdmetric_trigger_updates(rm);
 }
 

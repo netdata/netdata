@@ -1253,10 +1253,10 @@ static int mqtt_ng_generate_publish_impl(struct transaction_buffer *trx_buf,
     trx_buf->hdr_buffer.tail_frag->flags |= BUFFER_FRAG_MQTT_PACKET_TAIL;
     if (!qos)
         trx_buf->hdr_buffer.tail_frag->flags |= BUFFER_FRAG_GARBAGE_COLLECT_ON_SEND;
+    // Stamp the HEAD fragment before releasing the lock: mqtt_msg points into hdr_buffer,
+    // which other threads may compact or reallocate as soon as it is unlocked.
+    mqtt_msg->enqueued_monotonic_ut = now_monotonic_usec();
     transaction_buffer_transaction_commit(trx_buf)
-    // mark enqueue time on the HEAD fragment (after commit) so we measure from commit time
-    if (mqtt_msg)
-        mqtt_msg->enqueued_monotonic_ut = now_monotonic_usec();
     return MQTT_NG_MSGGEN_OK;
 fail_rollback:
     transaction_buffer_transaction_rollback(trx_buf, mqtt_msg);
@@ -1545,8 +1545,8 @@ int mqtt_ng_publish(struct mqtt_ng_client *client,
         }
     }
 
-    size_t maximum = __atomic_load_n(&client->max_msg_size, __ATOMIC_RELAXED);
-    if (maximum && PUBLISH_SP_SIZE + mqtt_ng_publish_size(topic_len, msg_len, topic_id) > maximum) {
+    size_t max_msg_size = __atomic_load_n(&client->max_msg_size, __ATOMIC_RELAXED);
+    if (max_msg_size && PUBLISH_SP_SIZE + mqtt_ng_publish_size(topic_len, msg_len, topic_id) > max_msg_size) {
         nd_log(NDLS_DAEMON, NDLP_ERR, "Message too big for server: %zu", msg_len);
         return MQTT_NG_MSGGEN_MSG_TOO_BIG;
     }
@@ -3910,6 +3910,52 @@ static int mqtt_ng_unittest_packet_id_wrap(void)
     return errors;
 }
 
+static int mqtt_ng_unittest_varsize_int_bytes(void)
+{
+    int errors = 0;
+    const uint32_t values[] = { 0, 127, 128, 16383, 16384, 2097151, 2097152, 268435455 };
+
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        unsigned char buf[4]; // [MQTT-1.5.5] at most 4 bytes
+        int encoded = uint32_to_mqtt_vbi(values[i], buf);
+        if (MQTT_VARSIZE_INT_BYTES(values[i]) != encoded) {
+            fprintf(stderr, "FAILED: MQTT_VARSIZE_INT_BYTES(%" PRIu32 ") = %d, encoder writes %d\n",
+                    values[i], (int)MQTT_VARSIZE_INT_BYTES(values[i]), encoded);
+            errors++;
+        }
+    }
+
+    return errors;
+}
+
+static int mqtt_ng_unittest_max_msg_size_reset_on_connect(void)
+{
+    int errors = 0;
+    rbuf_t input = rbuf_create(128, 128);
+    struct mqtt_ng_init settings = { .data_in = input };
+    struct mqtt_ng_client *client = mqtt_ng_init(&settings);
+
+    MQTT_NG_TEST(client != NULL, "mqtt_ng_init succeeds");
+    if (!client) {
+        rbuf_free(input);
+        return errors;
+    }
+
+    // a limit announced by the server of the previous connection
+    __atomic_store_n(&client->max_msg_size, 19, __ATOMIC_RELAXED);
+
+    struct mqtt_auth_properties auth = {
+        .client_id = "unit-test",
+    };
+    MQTT_NG_TEST(mqtt_ng_connect(client, &auth, NULL, 60) == 0, "mqtt_ng_connect succeeds");
+    MQTT_NG_TEST(__atomic_load_n(&client->max_msg_size, __ATOMIC_RELAXED) == 0,
+                 "mqtt_ng_connect clears the previous server's max message size");
+
+    mqtt_ng_destroy(client);
+    rbuf_free(input);
+    return errors;
+}
+
 int mqtt_ng_unittest(void)
 {
     int errors = 0;
@@ -3930,6 +3976,8 @@ int mqtt_ng_unittest(void)
     errors += mqtt_ng_unittest_packet_on_the_wire_is_never_dropped();
     errors += mqtt_ng_source_unittest();
     errors += mqtt_ng_unittest_packet_id_wrap();
+    errors += mqtt_ng_unittest_varsize_int_bytes();
+    errors += mqtt_ng_unittest_max_msg_size_reset_on_connect();
 
     if (errors)
         fprintf(stderr, "mqtt_ng unittest: %d ERROR(S)\n", errors);

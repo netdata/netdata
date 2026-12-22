@@ -1,4 +1,5 @@
 {
+  "vnode": "ok",
   "update_every": 123,
   "autodetection_retry": 123,
   "driver": "postgres",
@@ -57,5 +58,27 @@
         }
       ]
     }
-  ]
+  ],
+  "functions": [
+    {
+      "id": "id",
+      "name": "name",
+      "description": "description",
+      "query": "query",
+      "timeout": 5,
+      "limit": 10,
+      "default_sort": "column",
+      "default_sort_desc": false,
+      "columns": {
+        "column": {
+          "type": "duration",
+          "units": "units",
+          "tooltip": "tooltip",
+          "visible": false,
+          "sortable": false
+        }
+      }
+    }
+  ],
+  "function_only": true
 }

@@ -1,0 +1,172 @@
+version: v1
+context_namespace: systemd
+groups:
+  - chart_defaults:
+      instances:
+        by_labels: [unit_name]
+      # The unit type selects the context and is not a chart label.
+      label_promotion: []
+    groups:
+      - family: service units
+        metrics: [unit_state]
+        charts:
+          - context: service_unit_state
+            title: Service Unit State
+            units: state
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'unit_state{unit_type="service"}'
+      - family: socket units
+        metrics: [unit_state]
+        charts:
+          - context: socket_unit_state
+            title: Socket Unit State
+            units: state
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'unit_state{unit_type="socket"}'
+      - family: target units
+        metrics: [unit_state]
+        charts:
+          - context: target_unit_state
+            title: Target Unit State
+            units: state
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'unit_state{unit_type="target"}'
+      - family: path units
+        metrics: [unit_state]
+        charts:
+          - context: path_unit_state
+            title: Path Unit State
+            units: state
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'unit_state{unit_type="path"}'
+      - family: device units
+        metrics: [unit_state]
+        charts:
+          - context: device_unit_state
+            title: Device Unit State
+            units: state
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'unit_state{unit_type="device"}'
+      - family: mount units
+        metrics: [unit_state]
+        charts:
+          - context: mount_unit_state
+            title: Mount Unit State
+            units: state
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'unit_state{unit_type="mount"}'
+      - family: automount units
+        metrics: [unit_state]
+        charts:
+          - context: automount_unit_state
+            title: Automount Unit State
+            units: state
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'unit_state{unit_type="automount"}'
+      - family: swap units
+        metrics: [unit_state]
+        charts:
+          - context: swap_unit_state
+            title: Swap Unit State
+            units: state
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'unit_state{unit_type="swap"}'
+      - family: timer units
+        metrics: [unit_state]
+        charts:
+          - context: timer_unit_state
+            title: Timer Unit State
+            units: state
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'unit_state{unit_type="timer"}'
+      - family: scope units
+        metrics: [unit_state]
+        charts:
+          - context: scope_unit_state
+            title: Scope Unit State
+            units: state
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'unit_state{unit_type="scope"}'
+      - family: slice units
+        metrics: [unit_state]
+        charts:
+          - context: slice_unit_state
+            title: Slice Unit State
+            units: state
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: 'unit_state{unit_type="slice"}'
+  - family: unit files
+    chart_defaults:
+      priority: 70001
+      instances:
+        by_labels: [unit_file_name]
+      label_promotion: [unit_file_type]
+    metrics:
+      - unit_file_state_enabled
+      - unit_file_state_enabled_runtime
+      - unit_file_state_linked
+      - unit_file_state_linked_runtime
+      - unit_file_state_alias
+      - unit_file_state_masked
+      - unit_file_state_masked_runtime
+      - unit_file_state_static
+      - unit_file_state_disabled
+      - unit_file_state_indirect
+      - unit_file_state_generated
+      - unit_file_state_transient
+      - unit_file_state_bad
+    charts:
+      - context: unit_file_state
+        title: Unit File State
+        units: state
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: unit_file_state_enabled
+            name: enabled
+          - selector: unit_file_state_enabled_runtime
+            name: enabled-runtime
+          - selector: unit_file_state_linked
+            name: linked
+          - selector: unit_file_state_linked_runtime
+            name: linked-runtime
+          - selector: unit_file_state_alias
+            name: alias
+          - selector: unit_file_state_masked
+            name: masked
+          - selector: unit_file_state_masked_runtime
+            name: masked-runtime
+          - selector: unit_file_state_static
+            name: static
+          - selector: unit_file_state_disabled
+            name: disabled
+          - selector: unit_file_state_indirect
+            name: indirect
+          - selector: unit_file_state_generated
+            name: generated
+          - selector: unit_file_state_transient
+            name: transient
+          - selector: unit_file_state_bad
+            name: bad

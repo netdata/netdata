@@ -83,6 +83,10 @@ option depth.
   small table; if it needs sections, the option is over-scoped for one row and probably wants sub-options.
 - Do NOT restate the description, the default, or the schema's `ui:help`; the three channels carry different content
   (the form's help is for someone filling a field, this is for someone reading the page).
+- The high availability option `ha` is the exception that holds only one sentence: how this collector identifies a
+  job ("A job is identified by the host and port of `url`."). The setup template renders the shared explanation of
+  the option above it, so do not repeat the keys or the virtual node rule. A collector documents `ha` exactly when
+  its form offers it (`src/go/plugin/framework/ownershipunit/README.md`, "Forms and integration pages").
 - Do NOT explain precedence chains across many options here; if a collector has a resolution order that matters,
   explain it once in the row of the highest-level option and let the others link to it in one sentence.
 

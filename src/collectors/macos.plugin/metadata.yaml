@@ -126,7 +126,7 @@ modules:
               required: false
             - name: ipv4 UDP errors
               group: plugin:macos:sysctl
-              description: Enable or disable monitoring of ipv4 UDP errors metrics (Recieved Buffer error, Input Errors, No Ports, IN Checksum Errors, Ignore Multi).
+              description: Enable or disable monitoring of ipv4 UDP errors metrics (Received Buffer error, Input Errors, No Ports, IN Checksum Errors, Ignore Multi).
               default_value: yes
               required: false
             - name: ipv4 icmp packets
@@ -1119,7 +1119,7 @@ modules:
               dimensions:
                 - name: svctm
         - name: mount point
-          description: ""
+          description: "These metrics show space and inode usage per mounted filesystem. Read-only mounts, such as disk images, are skipped unless they are the root filesystem or their mount point already has an active space or inode chart in the current Agent process."
           labels: []
           metrics:
             - name: disk.space
