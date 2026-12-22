@@ -99,8 +99,8 @@ modules:
               returns at most the same number of rows. `deadlock-info` returns only the most recent deadlock.
             - `query-history` shows totals per query, not single executions, and only what Query Store recorded and still
               keeps (30 days by default). It returns at most `functions.query_history.limit` queries (500).
-            - `running-queries` returns at most 500 rows, including blockers. When a row and all its blockers exceed
-              that limit, only its parent chain is required to fit.
+            - `running-queries` returns at most 500 rows, including blockers. A row is skipped if its required
+              blockers do not fit. See [Running Queries](#running-queries) for how the limit applies to each row.
         performance_impact:
           description: |
             Negligible on the Agent host. On the monitored instance, each collection runs about 20 to 30 lightweight
