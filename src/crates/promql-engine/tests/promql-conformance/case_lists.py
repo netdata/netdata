@@ -161,7 +161,7 @@ ROWS = [
                            "native-valid": 24, "native-checked": 123, "native-notes": 17, "matrix-copy": 39,
                            "instant-copy": 8, "native-recovery": 126}.items()),
     Row("temporal_quantile", "temporal_quantile_cases", ("cases",), **SCRIPTED, cases=2168),
-    Row("temporary_quantile", "temporary_quantile_cases", ("cases",), **SCRIPTED, cases=86),
+    Row("temporary_quantile", "temporary_quantile_cases", ("cases",), **SCRIPTED, cases=84),
     Row("scheduled_selector", "scheduled_selector_cases", ("cases",), **SCRIPTED | {"ordered": scheduled_order},
         cases=560),
     Row("logical_bucket", "logical_bucket_cases", ("cases",), **SCRIPTED, construction_errors=False,
