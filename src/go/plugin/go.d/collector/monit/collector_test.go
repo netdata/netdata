@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -136,6 +137,16 @@ func TestCollector_CheckAndCollectErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An Init error is not retried, so a token file that appears after Netdata starts must fail Check instead.
+func TestCollector_MissingBearerTokenFile(t *testing.T) {
+	c := New()
+	c.BearerTokenFile = filepath.Join(t.TempDir(), "token")
+
+	require.NoError(t, c.Init(t.Context()))
+	defer c.Cleanup(t.Context())
+	assert.ErrorContains(t, c.Check(t.Context()), "bearer token file")
 }
 
 func collectFailure(t *testing.T, c *Collector, ctx context.Context) error {
