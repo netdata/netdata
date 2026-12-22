@@ -41,7 +41,7 @@ modules:
         description: |
           | Permission | Needed when |
           |---|---|
-          | An `allow` entry for the Netdata host in the `set httpd` statement of Monit | Always. The configuration file that Monit ships allows `localhost` only. |
+          | An `allow` entry for the Netdata host in the `set httpd` statement of Monit | The statement has `allow` entries for hosts or networks. The configuration file that Monit ships allows `localhost` only. Without such entries, Monit accepts every host. |
           | A Monit user for `username` and `password`; the `read-only` option is enough | Monit has users in its `set httpd` statement. |
           | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
@@ -63,16 +63,17 @@ modules:
         list:
           - title: Enable the HTTP interface of Monit
             description: |
-              Netdata reads the status through the [HTTP interface](https://mmonit.com/monit/documentation/monit.html#MONIT-HTTPD) of Monit. In the Monit configuration file (`/etc/monit/monitrc` or `/etc/monitrc`), add a `set httpd` statement, or extend the one that it has. This one accepts connections from the same host, and gives Netdata a user that can only read:
+              Netdata reads the status through the [HTTP interface](https://mmonit.com/monit/documentation/monit.html#MONIT-HTTPD) of Monit. In the Monit configuration file (`/etc/monit/monitrc` or `/etc/monitrc`), add a `set httpd` statement, or extend the one that it has. This one accepts connections from the same host, and gives Netdata a user that can only read. Keep a user without `read-only` too: the `monit` command uses the same interface, and needs one to start, stop, or monitor services.
 
               ```text
               set httpd port 2812 and
                   use address localhost
                   allow localhost
+                  allow admin:"another-strong-password"
                   allow netdata:"a-strong-password" read-only
               ```
 
-              If Netdata runs on another host, set `use address` to an address that Netdata can reach, or remove it, and add an `allow` entry with the address of the Netdata host.
+              If Netdata runs on another host, set `use address` to an address that Netdata can reach, or remove it. If the statement has `allow` entries for hosts, add one with the address of the Netdata host, and keep `allow localhost`: Monit refuses every host that is not in the list.
 
               Check the file and apply the change:
 
@@ -80,11 +81,13 @@ modules:
               sudo monit -t && sudo monit reload
               ```
 
-              Then test the connection from the Netdata host. The command asks for the password:
+              Then test the connection from the Netdata host. The command asks for the password. If Monit runs on another host, replace `127.0.0.1` with its address:
 
               ```bash
               curl -u netdata 'http://127.0.0.1:2812/_status?format=xml'
               ```
+
+              Set `username` and `password` in the job to the same user, as the read-only user example shows.
       configuration:
         file:
           name: go.d/monit.conf
@@ -290,10 +293,10 @@ modules:
               Send the request from the Netdata host, and see how long it takes:
 
               ```bash
-              curl -o /dev/null -w '%{time_total}\n' http://127.0.0.1:2812/_status
+              curl -u admin -o /dev/null -w '%{http_code} %{time_total}\n' 'http://127.0.0.1:2812/_status?format=xml&level=full'
               ```
 
-              If it succeeds but slowly, increase `timeout`. If it never finishes, check the address and the firewall.
+              If it prints status 200 but is slow, increase `timeout`. If it never finishes, check the address and the firewall.
           - error: "request status: error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host` on `resolver`: no such host"
             cause: |
               The host name in `url` does not resolve on the Netdata host: it is mistyped, or it exists only in another DNS zone or in the `/etc/hosts` file of another machine or container.
@@ -352,7 +355,7 @@ modules:
               Start `url` with `http://` or `https://`: `http://localhost:2812`.
           - error: "check configuration: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
             cause: |
-              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:2812`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+              The value of `url` contains a user name and password, and its scheme is missing, for example `user:password@127.0.0.1:2812`, or written twice. The message does not quote `url`, because it can contain a password.
             fix: |
               Start `url` with `http://` or `https://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
           - error: "init HTTP client: error on creating TLS config: `reason`"
@@ -387,9 +390,9 @@ modules:
           description: |
             These metrics refer to a service check in the Monit configuration. The dimension of the current status is 1, and the others are 0:
 
-            - `ok`: every test of the check passed the last time it ran.
-            - `error`: at least one test failed.
-            - `initializing`: Monit has not run the check yet.
+            - `ok`: no test of the check is in a failed state. A test with a tolerance, such as `for 5 cycles`, fails only after that many failed cycles.
+            - `error`: at least one test failed, or a value that the check watches for changes changed.
+            - `initializing`: Monit has not run the check since it started or since monitoring of the check was turned on. A check with an `every` schedule stays in this status until its first scheduled run.
             - `not_monitored`: monitoring of the check is off, for example after `monit unmonitor` or `monit stop`.
           labels:
             - name: server_hostname
