@@ -5,11 +5,11 @@ package phpfpm
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -17,15 +17,19 @@ import (
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("phpfpm", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			HTTPConfig: web.HTTPConfig{
@@ -38,6 +42,8 @@ func New() *Collector {
 			},
 			FcgiPath: "/status",
 		},
+		store:   store,
+		metrics: newCollectorMetrics(store),
 	}
 }
 
@@ -55,7 +61,9 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	client client
+	client  client
+	store   metrix.CollectorStore
+	metrics collectorMetrics
 }
 
 func (c *Collector) Configuration() any {
@@ -73,30 +81,28 @@ func (c *Collector) Init(ctx context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect(ctx)
+	_, err := c.client.getStatus(ctx)
+	return err
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	st, err := c.client.getStatus(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	c.metrics.observe(st)
 	return nil
 }
 
-func (c *Collector) Charts() *Charts {
-	return charts.Copy()
+func (c *Collector) Cleanup(context.Context) {
+	if cli, ok := c.client.(*httpClient); ok {
+		cli.client.CloseIdleConnections()
+	}
 }
 
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
-	if err != nil {
-		c.Error(err)
-	}
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
-}
-
-func (c *Collector) Cleanup(ctx context.Context) {}
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }

@@ -3,14 +3,13 @@
 package phpfpm
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"time"
-
-	"context"
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
@@ -20,12 +19,12 @@ import (
 
 type (
 	status struct {
-		Active    int64  `json:"active processes"     stm:"active"`
-		MaxActive int64  `json:"max active processes" stm:"maxActive"`
-		Idle      int64  `json:"idle processes"       stm:"idle"`
-		Requests  int64  `json:"accepted conn"        stm:"requests"`
-		Reached   int64  `json:"max children reached" stm:"reached"`
-		Slow      int64  `json:"slow requests"        stm:"slow"`
+		Active    int64  `json:"active processes"`
+		MaxActive int64  `json:"max active processes"`
+		Idle      int64  `json:"idle processes"`
+		Requests  int64  `json:"accepted conn"`
+		Reached   int64  `json:"max children reached"`
+		Slow      int64  `json:"slow requests"`
 		Processes []proc `json:"processes"`
 	}
 	proc struct {

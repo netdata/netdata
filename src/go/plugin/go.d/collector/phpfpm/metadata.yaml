@@ -65,9 +65,9 @@ modules:
               group: Collection
 
             - name: url
-              description: PHP-FPM URL.
-              default_value: http://127.0.0.1/server-status?auto
-              required: true
+              description: The URL of the PHP-FPM [status page](https://www.php.net/manual/en/fpm.status.php).
+              default_value: http://127.0.0.1/status?full&json
+              required: false
               group: Target
             - name: address
               description: PHP-FPM TCP listening address in IP:PORT format. Preferred over `url` if set.
@@ -236,7 +236,7 @@ modules:
               chart_type: line
               dimensions:
                 - name: active
-                - name: max_active
+                - name: max active
                 - name: idle
             - name: phpfpm.requests
               description: Requests
@@ -249,8 +249,8 @@ modules:
               unit: status
               chart_type: line
               dimensions:
-                - name: max_children_reached
-                - name: slow_requests
+                - name: max children reached
+                - name: slow requests
             - name: phpfpm.request_duration
               description: Requests Duration Among All Idle Processes
               unit: milliseconds

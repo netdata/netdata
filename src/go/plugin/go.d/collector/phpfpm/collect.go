@@ -2,73 +2,40 @@
 
 package phpfpm
 
-import (
-	"math"
+func (m *collectorMetrics) observe(st *status) {
+	m.active.Observe(float64(st.Active))
+	m.maxActive.Observe(float64(st.MaxActive))
+	m.idle.Observe(float64(st.Idle))
+	m.requests.ObserveTotal(float64(st.Requests))
+	m.reached.ObserveTotal(float64(st.Reached))
+	m.slow.ObserveTotal(float64(st.Slow))
 
-	"context"
-
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
-)
-
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	st, err := c.client.getStatus(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	mx := stm.ToMap(st)
-	if !hasIdleProcesses(st.Processes) {
-		return mx, nil
-	}
-
-	calcIdleProcessesRequestsDuration(mx, st.Processes)
-	calcIdleProcessesLastRequestCPU(mx, st.Processes)
-	calcIdleProcessesLastRequestMemory(mx, st.Processes)
-	return mx, nil
-}
-
-func calcIdleProcessesRequestsDuration(mx map[string]int64, processes []proc) {
-	statProcesses(mx, processes, "ReqDur", func(p proc) int64 { return int64(p.Duration) })
-}
-
-func calcIdleProcessesLastRequestCPU(mx map[string]int64, processes []proc) {
-	statProcesses(mx, processes, "ReqCpu", func(p proc) int64 { return int64(p.CPU) })
-}
-
-func calcIdleProcessesLastRequestMemory(mx map[string]int64, processes []proc) {
-	statProcesses(mx, processes, "ReqMem", func(p proc) int64 { return p.Memory })
-}
-
-func hasIdleProcesses(processes []proc) bool {
-	for _, p := range processes {
-		if p.State == "Idle" {
-			return true
-		}
-	}
-	return false
-}
-
-type accessor func(p proc) int64
-
-func statProcesses(m map[string]int64, processes []proc, met string, acc accessor) {
-	var sum, count, minv, maxv int64
-	for _, proc := range processes {
-		if proc.State != "Idle" {
+	var duration, cpu, memory requestStats
+	for _, p := range st.Processes {
+		if p.State != "Idle" {
 			continue
 		}
-
-		val := acc(proc)
-		sum += val
-		count += 1
-		if count == 1 {
-			minv, maxv = val, val
-			continue
-		}
-		minv = int64(math.Min(float64(minv), float64(val)))
-		maxv = int64(math.Max(float64(maxv), float64(val)))
+		duration.add(int64(p.Duration))
+		// Preserve the whole percentage per worker before averaging.
+		cpu.add(int64(p.CPU))
+		memory.add(p.Memory)
 	}
+	duration.observe(m.duration)
+	cpu.observe(m.cpu)
+	memory.observe(m.memory)
+}
 
-	m["min"+met] = minv
-	m["max"+met] = maxv
-	m["avg"+met] = sum / count
+type requestStats struct {
+	min, max, sum, count int64
+}
+
+func (s *requestStats) add(v int64) {
+	if s.count == 0 {
+		s.min, s.max = v, v
+	} else {
+		s.min = min(s.min, v)
+		s.max = max(s.max, v)
+	}
+	s.sum += v
+	s.count++
 }
