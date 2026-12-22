@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/go-ldap/ldap/v3"
@@ -162,9 +164,10 @@ func TestCollector_Failure(t *testing.T) {
 		"Collect": collectCycle,
 	}
 	tests := map[string]struct {
-		prepare   func(*mockConn)
-		wantErr   string
-		wantCalls mockCalls
+		prepare    func(*mockConn)
+		wantErr    string
+		wantPublic string
+		wantCalls  mockCalls
 	}{
 		"connect": {
 			prepare:   func(m *mockConn) { m.connectErr = errors.New("dial failed") },
@@ -182,17 +185,19 @@ func TestCollector_Failure(t *testing.T) {
 			wantCalls: mockCalls{connects: 1, searches: 2, disconnects: 1},
 		},
 		"no entries": {
-			prepare:   func(m *mockConn) { m.counters, m.operations = nil, nil },
-			wantErr:   "no metrics collected",
-			wantCalls: mockCalls{connects: 1, searches: 2},
+			prepare:    func(m *mockConn) { m.counters, m.operations = nil, nil },
+			wantErr:    "no metrics collected",
+			wantPublic: "no metrics collected",
+			wantCalls:  mockCalls{connects: 1, searches: 2},
 		},
 		"no usable readings": {
 			prepare: func(m *mockConn) {
 				m.counters = []*ldap.Entry{counter("Current,cn=Connections", "bad"), counter("Unknown", "1")}
 				m.operations = []*ldap.Entry{operation("Bind", "", "invalid"), operation("Extended", "5", "4")}
 			},
-			wantErr:   "no metrics collected",
-			wantCalls: mockCalls{connects: 1, searches: 2},
+			wantErr:    "no metrics collected",
+			wantPublic: "no metrics collected",
+			wantCalls:  mockCalls{connects: 1, searches: 2},
 		},
 	}
 	for name, test := range tests {
@@ -201,7 +206,10 @@ func TestCollector_Failure(t *testing.T) {
 				conn := newMockConn()
 				test.prepare(conn)
 				c := newTestCollector(t, conn)
-				require.ErrorContains(t, run(t.Context(), c), test.wantErr)
+				err := run(t.Context(), c)
+				require.ErrorContains(t, err, test.wantErr)
+				public, _ := dyncfg.PublicMessage(err)
+				assert.Equal(t, test.wantPublic, public)
 				assert.Equal(t, test.wantCalls, conn.calls)
 				assert.Empty(t, readings(c))
 			})
@@ -346,10 +354,18 @@ func (m *mockConn) search(req *ldap.SearchRequest) ([]*ldap.Entry, error) {
 		return nil, fmt.Errorf("search %s failed", req.BaseDN)
 	}
 	switch {
-	case req.BaseDN == "cn=Monitor" && req.Filter == "(objectClass=monitorCounterObject)":
+	case isSubtreeSearch(req, "cn=Monitor", "(objectClass=monitorCounterObject)", "monitorCounter"):
 		return m.counters, nil
-	case req.BaseDN == "cn=Operations,cn=Monitor" && req.Filter == "(objectClass=monitorOperation)":
+	case isSubtreeSearch(req, "cn=Operations,cn=Monitor", "(objectClass=monitorOperation)",
+		"monitorOpInitiated", "monitorOpCompleted"):
 		return m.operations, nil
 	}
 	return nil, fmt.Errorf("unexpected search: %+v", req)
+}
+
+func isSubtreeSearch(req *ldap.SearchRequest, baseDN, filter string, attributes ...string) bool {
+	return req.BaseDN == baseDN &&
+		req.Scope == ldap.ScopeWholeSubtree &&
+		req.Filter == filter &&
+		slices.Equal(req.Attributes, attributes)
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/go-ldap/ldap/v3"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
 func (c *Collector) collect(ctx context.Context) error {
@@ -50,7 +51,8 @@ func (c *Collector) queryMonitor(ctx context.Context) (*monitorValues, error) {
 	c.readCounters(counters, values)
 	c.readOperations(operations, values)
 	if values.empty() {
-		return nil, errors.New("no metrics collected")
+		err := errors.New("no metrics collected")
+		return nil, dyncfg.NewPublicError(err.Error(), err)
 	}
 	return values, nil
 }

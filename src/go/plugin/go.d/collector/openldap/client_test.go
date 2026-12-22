@@ -22,12 +22,17 @@ func TestLDAPClient_ServerResults(t *testing.T) {
 		unwillingToPerform = 53
 	)
 	tests := map[string]struct {
+		noPassword bool
 		replies    [][]byte
 		wantErr    string
 		wantPublic string
 	}{
 		"success": {
 			replies: [][]byte{bindReply(success, ""), searchDoneReply(success, "")},
+		},
+		"success without a password": {
+			noPassword: true,
+			replies:    [][]byte{bindReply(success, ""), searchDoneReply(success, "")},
 		},
 		"rejected bind": {
 			replies:    [][]byte{bindReply(invalidCredentials, "")},
@@ -47,7 +52,17 @@ func TestLDAPClient_ServerResults(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			err := connectAndSearch(t, serveReplies(t, test.replies...), 5*time.Second)
+			server := serveReplies(t, test.replies...)
+			cfg := newClientConfig(server, 5*time.Second)
+			if test.noPassword {
+				cfg.Password = ""
+			}
+			err := connectAndSearch(t, cfg)
+			select {
+			case <-server.disconnected:
+			case <-time.After(5 * time.Second):
+				t.Error("the client left its connection open")
+			}
 			if test.wantErr == "" {
 				require.NoError(t, err)
 				return
@@ -75,9 +90,9 @@ func TestLDAPClient_RequestTimeout(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			address := serveReplies(t, test.replies...)
+			cfg := newClientConfig(serveReplies(t, test.replies...), 250*time.Millisecond)
 			errs := make(chan error, 1)
-			go func() { errs <- connectAndSearch(t, address, 50*time.Millisecond) }()
+			go func() { errs <- connectAndSearch(t, cfg) }()
 			select {
 			case err := <-errs:
 				require.EqualError(t, err, test.wantErr)
@@ -88,14 +103,18 @@ func TestLDAPClient_RequestTimeout(t *testing.T) {
 	}
 }
 
-func connectAndSearch(t *testing.T, address string, timeout time.Duration) error {
-	t.Helper()
-	conn := newLDAPConn(Config{
-		URL:      "ldap://" + address,
+func newClientConfig(server *fakeServer, timeout time.Duration) Config {
+	return Config{
+		URL:      "ldap://" + server.address,
 		Timeout:  confopt.Duration(timeout),
 		Username: "cn=reader",
 		Password: "secret",
-	})
+	}
+}
+
+func connectAndSearch(t *testing.T, cfg Config) error {
+	t.Helper()
+	conn := newLDAPConn(cfg)
 	defer conn.disconnect()
 	if err := conn.connect(t.Context()); err != nil {
 		return err
@@ -104,18 +123,28 @@ func connectAndSearch(t *testing.T, address string, timeout time.Duration) error
 	return err
 }
 
-// serveReplies answers each request on a connection with the next reply, and does not answer after the last one.
-func serveReplies(t *testing.T, replies ...[]byte) string {
+type fakeServer struct {
+	address      string
+	disconnected chan struct{} // closed when the client has closed its connection
+}
+
+// serveReplies answers each request on one connection with the next reply, and does not answer after the last one.
+func serveReplies(t *testing.T, replies ...[]byte) *fakeServer {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
+	server := &fakeServer{
+		address:      ln.Addr().String(),
+		disconnected: make(chan struct{}),
+	}
 
 	go func() {
 		conn, err := ln.Accept()
 		if err != nil {
 			return
 		}
+		defer close(server.disconnected)
 		defer func() { _ = conn.Close() }()
 		request := make([]byte, 4096)
 		for {
@@ -128,7 +157,7 @@ func serveReplies(t *testing.T, replies ...[]byte) string {
 			}
 		}
 	}()
-	return ln.Addr().String()
+	return server
 }
 
 // go-ldap numbers its requests from 1: the bind, then the search.
