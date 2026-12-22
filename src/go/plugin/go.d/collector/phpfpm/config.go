@@ -3,7 +3,6 @@
 package phpfpm
 
 import (
-	"context"
 	"errors"
 	"time"
 
@@ -35,14 +34,14 @@ func defaultConfig() Config {
 	}
 }
 
-func (c *Collector) validateConfig(ctx context.Context) error {
+func (c *Collector) validateConfig() error {
 	if c.Socket != "" || c.Address != "" {
 		return nil
 	}
 	if c.URL == "" {
 		return errors.New("no 'url', 'address' or 'socket' set")
 	}
-	// Building a request checks the URL and reads the bearer token file.
-	_, err := web.NewHTTPRequest(ctx, c.RequestConfig)
+	// Building a request would also read the bearer token file, which can appear after Netdata starts.
+	_, err := web.ParseURL(c.URL)
 	return err
 }

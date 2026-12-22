@@ -185,6 +185,15 @@ func TestCollector_Collect(t *testing.T) {
 	}
 }
 
+// An Init error is never retried, so a token file that appears after Netdata starts must fail Check instead.
+func TestCollector_MissingBearerTokenFile(t *testing.T) {
+	c := New()
+	c.BearerTokenFile = filepath.Join(t.TempDir(), "token")
+
+	require.NoError(t, c.Init(t.Context()))
+	assert.ErrorContains(t, c.Check(t.Context()), "bearer token file")
+}
+
 // The collector uses the socket, else the address, else the URL.
 func TestCollector_CollectFastCGI(t *testing.T) {
 	page := readFile(t, "testdata/status-full.json")
