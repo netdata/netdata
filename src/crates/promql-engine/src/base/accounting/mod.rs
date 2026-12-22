@@ -3,7 +3,7 @@
 #[cfg(feature = "qualification")]
 pub(crate) mod footprint;
 use crate::base::shared::Strong;
-use crate::base::statistics::{PHASES, Phase, Statistics};
+use crate::base::statistics::{PHASES, Phase, Samples, Statistics, Timings};
 use std::{
     borrow::Borrow,
     hash::{Hash, Hasher},
@@ -48,15 +48,72 @@ fn add(value: &mut u64, amount: u64, overflowed: &mut bool) {
         }
     }
 }
-impl MemoryObservation {
-    fn acquire(&mut self, bytes: u64) {
-        add(&mut self.current, bytes, &mut self.overflowed);
-        add(&mut self.acquired, bytes, &mut self.overflowed);
-        self.peak = self.peak.max(self.current);
+/// Add to a figure that several threads change. Returns the new value, or `None` when the figure
+/// overflowed and stays at the maximum.
+fn add_shared(figure: &AtomicU64, amount: u64, order: Ordering) -> Option<u64> {
+    let next = figure.fetch_add(amount, order).checked_add(amount);
+    if next.is_none() {
+        figure.store(u64::MAX, order);
     }
-    fn release(&mut self, bytes: u64) {
-        self.current = self.current.saturating_sub(bytes);
-        add(&mut self.released, bytes, &mut self.overflowed);
+    next
+}
+fn subtract_shared(figure: &AtomicU64, amount: u64) {
+    if figure.fetch_sub(amount, Ordering::Relaxed) < amount {
+        figure.store(0, Ordering::Relaxed);
+    }
+}
+fn raise_peak(peak: &AtomicU64, current: u64) {
+    // Most changes stay below the peak, and a load costs less than an atomic maximum.
+    if current > peak.load(Ordering::Relaxed) {
+        peak.fetch_max(current, Ordering::Relaxed);
+    }
+}
+
+/// The memory of one kind; the released bytes are the acquired ones less the current ones.
+/// Every change updates the query's and the engine's figures at once, so both peaks are exact.
+#[derive(Debug, Default)]
+struct MemoryFigures {
+    current: AtomicU64,
+    peak: AtomicU64,
+    acquired: AtomicU64,
+    overflowed: AtomicBool,
+}
+impl MemoryFigures {
+    /// A transfer between owners is one change of `current`: no peak and no snapshot sees a part of it.
+    fn change(&self, released: u64, acquired: u64) {
+        // `current` never exceeds `acquired`, so `acquired` is the first figure that overflows. The
+        // change of `current` publishes it: no snapshot sees more current than acquired bytes.
+        if acquired != 0 && add_shared(&self.acquired, acquired, Ordering::Relaxed).is_none() {
+            self.overflowed.store(true, Ordering::Relaxed);
+        }
+        if acquired > released {
+            let current = add_shared(&self.current, acquired - released, Ordering::Release);
+            raise_peak(&self.peak, current.unwrap_or(u64::MAX));
+        } else if released > acquired {
+            subtract_shared(&self.current, released - acquired);
+        }
+    }
+    fn snapshot(&self) -> MemoryObservation {
+        let current = self.current.load(Ordering::Acquire);
+        let acquired = self.acquired.load(Ordering::Relaxed);
+        MemoryObservation {
+            current,
+            // Another thread can be between its change of `current` and the one of `peak`.
+            peak: self.peak.load(Ordering::Relaxed).max(current),
+            acquired,
+            released: acquired.saturating_sub(current),
+            overflowed: self.overflowed.load(Ordering::Relaxed),
+        }
+    }
+}
+#[derive(Debug, Default)]
+struct MemoryLedger([MemoryFigures; MEMORY_KINDS]);
+impl MemoryLedger {
+    fn resize(&self, kind: MemoryKind, previous: u64, next: u64) {
+        self.0[kind as usize].change(previous.saturating_sub(next), next.saturating_sub(previous));
+    }
+    fn snapshot(&self) -> [MemoryObservation; MEMORY_KINDS] {
+        std::array::from_fn(|kind| self.0[kind].snapshot())
     }
 }
 
@@ -121,21 +178,51 @@ pub struct EngineObservations {
     pub elapsed: Duration,
     pub counter_overflowed: bool,
 }
+/// The figures of an engine that change too rarely to need atomics.
+#[derive(Debug, Default)]
+struct EngineCounters {
+    cancellation_references: CancellationReferences,
+    active_executions: u64,
+    peak_executions: u64,
+    completed_executions: u64,
+    elapsed: Duration,
+    counter_overflowed: bool,
+}
+/// The figures of a query that change too rarely to need atomics.
+#[derive(Debug, Default)]
+struct QueryCounters {
+    timings: Timings,
+    total_queryable_samples: u64,
+    samples_read: u64,
+    cancellation_references: CancellationReferences,
+    provider_calls: u64,
+    samples_fetched: u64,
+    output_samples: u64,
+    elapsed: Duration,
+    counter_overflowed: bool,
+}
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
+#[derive(Debug, Default)]
+struct EngineState {
+    memory: MemoryLedger,
+    counters: Mutex<EngineCounters>,
+}
 #[derive(Clone, Debug)]
 pub struct EngineAccounting(
-    Strong<Mutex<EngineObservations>>,
+    Strong<EngineState>,
     #[cfg(feature = "qualification")] pub(crate) Option<std::sync::Arc<footprint::Footprint>>,
 );
 impl Default for EngineAccounting {
     fn default() -> Self {
-        let mut observations = EngineObservations::default();
+        let state = EngineState::default();
         // The terminal root cannot retain a lease to itself.
-        observations.memory[MemoryKind::Accounting as usize].acquire(Self::allocation_bytes());
+        state
+            .memory
+            .resize(MemoryKind::Accounting, 0, Self::allocation_bytes());
         Self(
-            Strong::new_in(Mutex::new(observations), None),
+            Strong::new_in(state, None),
             #[cfg(feature = "qualification")]
             None,
         )
@@ -147,20 +234,35 @@ impl EngineAccounting {
         Self(self.0.clone(), Some(observer))
     }
     pub(crate) fn allocation_bytes() -> u64 {
-        Strong::<Mutex<EngineObservations>>::allocation_bytes()
+        Strong::<EngineState>::allocation_bytes()
     }
+    /// While other threads change figures, a snapshot can combine figures of different moments.
     pub fn snapshot(&self) -> EngineObservations {
-        lock(&self.0).clone()
+        let counters = lock(&self.0.counters);
+        EngineObservations {
+            memory: self.0.memory.snapshot(),
+            cancellation_references: counters.cancellation_references,
+            active_executions: counters.active_executions,
+            peak_executions: counters.peak_executions,
+            completed_executions: counters.completed_executions,
+            elapsed: counters.elapsed,
+            counter_overflowed: counters.counter_overflowed,
+        }
     }
     pub fn query(&self) -> QueryAccounting {
-        let mut observations = QueryObservations::default();
-        observations.memory[MemoryKind::Accounting as usize]
-            .acquire(QueryAccounting::allocation_bytes());
+        let memory = MemoryLedger::default();
+        memory.resize(
+            MemoryKind::Accounting,
+            0,
+            QueryAccounting::allocation_bytes(),
+        );
         QueryAccounting(Strong::new_for_engine(
             QueryState {
                 engine: self.clone(),
-                observations: Mutex::new(observations),
+                memory,
+                counters: Mutex::default(),
                 current_samples: AtomicU64::new(0),
+                peak_samples: AtomicU64::new(0),
                 work: AtomicU64::new(0),
                 reads_unused: AtomicBool::new(false),
                 timers: Mutex::new([TimerState::default(); PHASES]),
@@ -180,8 +282,10 @@ impl EngineAccounting {
 #[derive(Debug)]
 struct QueryState {
     engine: EngineAccounting,
-    observations: Mutex<QueryObservations>,
+    memory: MemoryLedger,
+    counters: Mutex<QueryCounters>,
     current_samples: AtomicU64,
+    peak_samples: AtomicU64,
     work: AtomicU64,
     reads_unused: AtomicBool,
     timers: Mutex<[TimerState; PHASES]>,
@@ -206,12 +310,27 @@ impl QueryAccounting {
     pub(crate) fn same_query(&self, other: &Self) -> bool {
         self.0.same_allocation(&other.0)
     }
+    /// While other threads change figures, a snapshot can combine figures of different moments.
     pub fn snapshot(&self) -> QueryObservations {
         // Keep the overflow flag stable while sampling the independently updated work count.
-        let observations = lock(&self.0.observations);
+        let counters = lock(&self.0.counters);
         QueryObservations {
+            statistics: Statistics {
+                timings: counters.timings,
+                samples: Samples {
+                    total_queryable_samples: counters.total_queryable_samples,
+                    samples_read: counters.samples_read,
+                    peak_samples: self.0.peak_samples.load(Ordering::Relaxed),
+                },
+            },
+            memory: self.0.memory.snapshot(),
+            cancellation_references: counters.cancellation_references,
+            provider_calls: counters.provider_calls,
+            samples_fetched: counters.samples_fetched,
             work: self.0.work.load(Ordering::Relaxed),
-            ..observations.clone()
+            output_samples: counters.output_samples,
+            elapsed: counters.elapsed,
+            counter_overflowed: counters.counter_overflowed,
         }
     }
     pub(crate) fn phase(&self, phase: Phase) -> PhaseObservation {
@@ -240,44 +359,30 @@ impl QueryAccounting {
         if calls == 0 && fetched == 0 && read == 0 && !overflow {
             return;
         }
-        let mut observations = lock(&self.0.observations);
-        let mut overflow = overflow || observations.counter_overflowed;
-        add(&mut observations.provider_calls, calls, &mut overflow);
-        add(&mut observations.samples_fetched, fetched, &mut overflow);
-        add(
-            &mut observations.statistics.samples.samples_read,
-            read,
-            &mut overflow,
-        );
-        observations.counter_overflowed = overflow;
+        let mut counters = lock(&self.0.counters);
+        let mut overflow = overflow || counters.counter_overflowed;
+        add(&mut counters.provider_calls, calls, &mut overflow);
+        add(&mut counters.samples_fetched, fetched, &mut overflow);
+        add(&mut counters.samples_read, read, &mut overflow);
+        counters.counter_overflowed = overflow;
     }
     pub(crate) fn queryable_samples(&self, units: u64) {
-        lock(&self.0.observations)
-            .statistics
-            .samples
-            .total_queryable_samples = units;
+        lock(&self.0.counters).total_queryable_samples = units;
     }
     pub(crate) fn statistics_overflow(&self) {
-        lock(&self.0.observations).counter_overflowed = true;
+        lock(&self.0.counters).counter_overflowed = true;
     }
     pub(crate) fn resize_samples(&self, previous: u64, next: u64) {
-        if previous == next {
-            return;
-        }
-        let mut observed = lock(&self.0.observations);
-        let mut current = self.0.current_samples.load(Ordering::Relaxed);
+        let current = &self.0.current_samples;
         if next > previous {
-            add(
-                &mut current,
-                next - previous,
-                &mut observed.counter_overflowed,
-            );
-            observed.statistics.samples.peak_samples =
-                observed.statistics.samples.peak_samples.max(current);
-        } else {
-            current = current.saturating_sub(previous - next);
+            let samples = add_shared(current, next - previous, Ordering::Relaxed);
+            if samples.is_none() {
+                self.statistics_overflow();
+            }
+            raise_peak(&self.0.peak_samples, samples.unwrap_or(u64::MAX));
+        } else if next < previous {
+            subtract_shared(current, previous - next);
         }
-        self.0.current_samples.store(current, Ordering::Relaxed);
     }
     #[cfg(test)]
     pub(crate) fn current_samples(&self) -> u64 {
@@ -293,7 +398,7 @@ impl QueryAccounting {
         lease
     }
     pub fn execution(&self) -> ExecutionObservation {
-        let mut engine = lock(&self.0.engine.0);
+        let mut engine = lock(&self.0.engine.0.counters);
         engine.active_executions += 1;
         engine.peak_executions = engine.peak_executions.max(engine.active_executions);
         ExecutionObservation {
@@ -311,14 +416,7 @@ impl QueryAccounting {
         self.count(|s| &mut s.provider_calls, 1);
     }
     pub fn samples_fetched(&self, samples: usize) {
-        let mut observations = lock(&self.0.observations);
-        let mut overflowed = observations.counter_overflowed;
-        add(
-            &mut observations.samples_fetched,
-            samples as u64,
-            &mut overflowed,
-        );
-        observations.counter_overflowed = overflowed;
+        self.count(|s| &mut s.samples_fetched, samples as u64);
     }
     #[cfg(test)]
     pub(crate) fn test_identity(&self) -> usize {
@@ -336,9 +434,9 @@ impl QueryAccounting {
             .is_err()
         {
             // Work is monotonic; serialize saturation and its flag with snapshots.
-            let mut observations = lock(&self.0.observations);
+            let mut counters = lock(&self.0.counters);
             self.0.work.store(u64::MAX, Ordering::Relaxed);
-            observations.counter_overflowed = true;
+            counters.counter_overflowed = true;
         }
         #[cfg(test)]
         crate::testing::test_storage::work_observed(self, amount);
@@ -348,19 +446,19 @@ impl QueryAccounting {
     pub fn output(&self, amount: u64) {
         self.count(|s| &mut s.output_samples, amount);
     }
-    fn count(&self, field: impl FnOnce(&mut QueryObservations) -> &mut u64, amount: u64) {
-        let mut observations = lock(&self.0.observations);
-        let mut overflowed = observations.counter_overflowed;
-        add(field(&mut observations), amount, &mut overflowed);
-        observations.counter_overflowed = overflowed;
+    fn count(&self, field: impl FnOnce(&mut QueryCounters) -> &mut u64, amount: u64) {
+        let mut counters = lock(&self.0.counters);
+        let mut overflowed = counters.counter_overflowed;
+        add(field(&mut counters), amount, &mut overflowed);
+        counters.counter_overflowed = overflowed;
     }
     pub(crate) fn hold_cancellation_reference(&self, engine_owned: bool) -> ReferenceLease {
         let lease = ReferenceLease {
             query: self.clone(),
             engine_owned,
         };
-        let mut engine = lock(&self.0.engine.0);
-        let mut query = lock(&self.0.observations);
+        let mut engine = lock(&self.0.engine.0.counters);
+        let mut query = lock(&self.0.counters);
         engine.cancellation_references.entry(engine_owned).acquire();
         query.cancellation_references.entry(engine_owned).acquire();
         lease
@@ -378,13 +476,10 @@ impl EngineLease {
         if bytes == self.bytes {
             return;
         }
-        let mut engine = lock(&self.engine.0);
-        let observation = &mut engine.memory[MemoryKind::Accounting as usize];
-        if bytes >= self.bytes {
-            observation.acquire(bytes - self.bytes);
-        } else {
-            observation.release(self.bytes - bytes);
-        }
+        self.engine
+            .0
+            .memory
+            .resize(MemoryKind::Accounting, self.bytes, bytes);
         #[cfg(feature = "qualification")]
         if let Some(observer) = &self.engine.1 {
             observer.ledger([(MemoryKind::Accounting, self.bytes, bytes)]);
@@ -429,8 +524,8 @@ pub(crate) struct ReferenceLease {
 }
 impl Drop for ReferenceLease {
     fn drop(&mut self) {
-        let mut engine = lock(&self.query.0.engine.0);
-        let mut query = lock(&self.query.0.observations);
+        let mut engine = lock(&self.query.0.engine.0.counters);
+        let mut query = lock(&self.query.0.counters);
         engine
             .cancellation_references
             .entry(self.engine_owned)
@@ -508,9 +603,6 @@ pub(crate) fn reconcile_memory<const N: usize>(mut targets: [MemoryTarget<'_>; N
     if targets.iter().all(|target| *target.current == target.next) {
         return;
     }
-    let owner = owner.clone();
-    let mut engine = lock(&owner.0.engine.0);
-    let mut query = lock(&owner.0.observations);
     #[cfg(feature = "qualification")]
     if let Some(observer) = &owner.0.engine.1 {
         observer.ledger(
@@ -519,21 +611,19 @@ pub(crate) fn reconcile_memory<const N: usize>(mut targets: [MemoryTarget<'_>; N
                 .map(|target| (target.kind, *target.current, target.next)),
         );
     }
-    // Ownership transfer is one observation, not overlapping allocations.
+    // Ownership transfer is one change of a kind, not overlapping allocations.
+    let mut changes = [(0u64, 0u64); MEMORY_KINDS];
     for target in &mut targets {
-        if target.next < *target.current {
-            let released = *target.current - target.next;
-            engine.memory[target.kind as usize].release(released);
-            query.memory[target.kind as usize].release(released);
-        }
-    }
-    for target in targets {
-        if target.next >= *target.current {
-            let acquired = target.next - *target.current;
-            engine.memory[target.kind as usize].acquire(acquired);
-            query.memory[target.kind as usize].acquire(acquired);
-        }
+        let (released, acquired) = &mut changes[target.kind as usize];
+        *released = released.saturating_add(target.current.saturating_sub(target.next));
+        *acquired = acquired.saturating_add(target.next.saturating_sub(*target.current));
         *target.current = target.next;
+    }
+    for (kind, (released, acquired)) in changes.into_iter().enumerate() {
+        if released != 0 || acquired != 0 {
+            owner.0.engine.0.memory.0[kind].change(released, acquired);
+            owner.0.memory.0[kind].change(released, acquired);
+        }
     }
 }
 
@@ -546,16 +636,8 @@ pub(crate) fn resize_memory(
     if next == *current {
         return;
     }
-    let mut engine = lock(&account.0.engine.0);
-    let mut query = lock(&account.0.observations);
-    let index = kind as usize;
-    if next >= *current {
-        engine.memory[index].acquire(next - *current);
-        query.memory[index].acquire(next - *current);
-    } else {
-        engine.memory[index].release(*current - next);
-        query.memory[index].release(*current - next);
-    }
+    account.0.engine.0.memory.resize(kind, *current, next);
+    account.0.memory.resize(kind, *current, next);
     #[cfg(feature = "qualification")]
     if let Some(observer) = &account.0.engine.1 {
         observer.ledger([(kind, *current, next)]);
@@ -611,8 +693,7 @@ impl Drop for PhaseObservation {
             }
             timer.start.take().expect("active phase start").elapsed()
         };
-        lock(&self.query.0.observations)
-            .statistics
+        lock(&self.query.0.counters)
             .timings
             .add(self.phase, elapsed);
     }
@@ -625,7 +706,7 @@ pub(crate) struct CompilationObservation {
 impl Drop for CompilationObservation {
     fn drop(&mut self) {
         let elapsed = self.start.elapsed();
-        let mut query = lock(&self.query.0.observations);
+        let mut query = lock(&self.query.0.counters);
         query.elapsed = query.elapsed.saturating_add(elapsed);
     }
 }
@@ -638,8 +719,8 @@ impl ExecutionObservation {
 impl Drop for ExecutionObservation {
     fn drop(&mut self) {
         let elapsed = self.start.elapsed();
-        let mut engine = lock(&self.query.0.engine.0);
-        let mut query = lock(&self.query.0.observations);
+        let mut engine = lock(&self.query.0.engine.0.counters);
+        let mut query = lock(&self.query.0.counters);
         engine.active_executions -= 1;
         let mut overflowed = engine.counter_overflowed;
         add(&mut engine.completed_executions, 1, &mut overflowed);
@@ -1330,7 +1411,7 @@ mod tests {
         });
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _guard = lock(&query.0.observations);
+                let _guard = lock(&query.0.counters);
                 panic!("synthetic work ledger poison");
             }))
             .is_err()
@@ -1364,12 +1445,12 @@ mod tests {
             let engine = EngineAccounting::default();
             let query = engine.query();
             {
-                let mut observed = lock(&query.0.observations);
+                let mut observed = lock(&query.0.counters);
                 observed.samples_fetched = fetched;
                 observed.counter_overflowed = overflowed;
                 observed.provider_calls = 11;
                 observed.output_samples = 17;
-                observed.statistics.samples.samples_read = 19;
+                observed.samples_read = 19;
             }
             query.work(13);
             let mut expected = query.snapshot();
@@ -1454,8 +1535,7 @@ mod tests {
     fn idle_roots_remain_observable_without_any_data_buffers() {
         let engine = EngineAccounting::default();
         let engine_bytes =
-            std::alloc::Layout::new::<crate::base::shared::Allocation<Mutex<EngineObservations>>>()
-                .size() as u64;
+            std::alloc::Layout::new::<crate::base::shared::Allocation<EngineState>>().size() as u64;
         let query_bytes =
             std::alloc::Layout::new::<crate::base::shared::Allocation<QueryState>>().size() as u64;
         let current = |memory: [MemoryObservation; MEMORY_KINDS]| {
@@ -1524,16 +1604,13 @@ mod tests {
                 )
             });
             if saturated {
-                let record = MemoryObservation {
-                    current: u64::MAX,
-                    peak: u64::MAX,
-                    acquired: u64::MAX,
-                    released: u64::MAX,
-                    overflowed: true,
-                };
                 for kind in [MemoryKind::ProviderHeld, MemoryKind::SharedCacheReference] {
-                    lock(&engine.0).memory[kind as usize] = record;
-                    lock(&query.0.observations).memory[kind as usize] = record;
+                    for ledger in [&engine.0.memory, &query.0.memory] {
+                        ledger.0[kind as usize].change(0, u64::MAX);
+                        ledger.0[kind as usize].change(0, 1);
+                    }
+                    let record = query.snapshot().memory[kind as usize];
+                    assert_eq!((record.current, record.overflowed), (u64::MAX, true));
                 }
             }
             let before = (engine.snapshot(), query.snapshot());
@@ -1619,6 +1696,147 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_memory_changes_keep_the_figures_exact_and_transfers_whole() {
+        const ROUNDS: u64 = 20_000;
+        let engine = EngineAccounting::default();
+        let kind = MemoryKind::ProviderHeld;
+        let query = engine.query();
+        let mut a = query.hold(kind, 100);
+        let mut b = query.hold(kind, 20);
+        std::thread::scope(|scope| {
+            let transfers = scope.spawn(|| {
+                for _ in 0..ROUNDS {
+                    MemoryLease::reconcile([(&mut a, 50), (&mut b, 70)]);
+                    MemoryLease::reconcile([(&mut a, 100), (&mut b, 20)]);
+                }
+            });
+            let mut previous = 0;
+            while !transfers.is_finished() {
+                let whole = engine.snapshot().memory[kind as usize];
+                assert_eq!((whole.current, whole.peak), (120, 120));
+                assert_eq!(whole.released, whole.acquired - whole.current);
+                assert!(whole.acquired >= previous);
+                previous = whole.acquired;
+            }
+        });
+        let whole = 120 + ROUNDS * 100;
+        assert_eq!(engine.snapshot().memory[kind as usize].acquired, whole);
+        std::thread::scope(|scope| {
+            let holders: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        for round in 0..ROUNDS {
+                            drop(query.hold(kind, 1 + round % 2));
+                        }
+                    })
+                })
+                .collect();
+            while holders.iter().any(|holder| !holder.is_finished()) {
+                for memory in [engine.snapshot().memory, query.snapshot().memory] {
+                    let observed = memory[kind as usize];
+                    assert_eq!(observed.released, observed.acquired - observed.current);
+                    assert!((120..=128).contains(&observed.current));
+                    assert!(observed.current <= observed.peak);
+                }
+            }
+        });
+        for memory in [engine.snapshot().memory, query.snapshot().memory] {
+            let observed = memory[kind as usize];
+            assert_eq!(observed.current, 120);
+            assert_eq!(observed.acquired, whole + 4 * ROUNDS / 2 * 3);
+            assert_eq!(observed.released, observed.acquired - 120);
+            assert!((122..=128).contains(&observed.peak), "{}", observed.peak);
+            assert!(!observed.overflowed);
+        }
+        drop((a, b));
+        query.snapshot().assert_memory_released();
+        drop(query);
+        engine.snapshot().assert_memory_released();
+    }
+
+    #[test]
+    fn racing_growth_shows_no_lower_peak_and_no_more_current_than_acquired_bytes() {
+        let figures = MemoryFigures::default();
+        let (current, peak) = (AtomicU64::new(0), AtomicU64::new(0));
+        std::thread::scope(|scope| {
+            let growing: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        for _ in 0..500_000 {
+                            figures.change(0, 1);
+                            let value = add_shared(&current, 1, Ordering::Relaxed).unwrap();
+                            raise_peak(&peak, value);
+                        }
+                    })
+                })
+                .collect();
+            let mut highest = 0;
+            while growing.iter().any(|thread| !thread.is_finished()) {
+                let observed = figures.snapshot();
+                assert!(observed.current <= observed.acquired);
+                for _ in 0..100 {
+                    let seen = peak.load(Ordering::Relaxed);
+                    assert!(seen >= highest, "the peak fell from {highest} to {seen}");
+                    highest = seen;
+                }
+            }
+        });
+        let observed = figures.snapshot();
+        assert_eq!(
+            (observed.current, observed.peak, observed.released),
+            (2_000_000, 2_000_000, 0)
+        );
+    }
+
+    #[test]
+    fn the_engine_peak_is_the_largest_sum_over_its_queries() {
+        let engine = EngineAccounting::default();
+        let kind = MemoryKind::Workspace;
+        let (left, right) = (engine.query(), engine.query());
+        let first = left.hold(kind, 100);
+        let second = right.hold(kind, 30);
+        drop(first);
+        let third = left.hold(kind, 60);
+        let observed = engine.snapshot().memory[kind as usize];
+        assert_eq!((observed.current, observed.peak), (90, 130));
+        assert_eq!((observed.acquired, observed.released), (190, 100));
+        assert_eq!(left.snapshot().memory[kind as usize].peak, 100);
+        assert_eq!(right.snapshot().memory[kind as usize].peak, 30);
+        drop((second, third, left, right));
+        engine.snapshot().assert_memory_released();
+    }
+
+    #[test]
+    fn a_memory_figure_that_overflows_stays_at_the_maximum_and_says_so() {
+        let engine = EngineAccounting::default();
+        let query = engine.query();
+        let kind = MemoryKind::BorrowedView;
+        let first = query.hold(kind, u64::MAX);
+        assert!(!query.snapshot().memory[kind as usize].overflowed);
+        let second = query.hold(kind, 5);
+        for memory in [engine.snapshot().memory, query.snapshot().memory] {
+            let observed = memory[kind as usize];
+            assert_eq!(
+                (observed.current, observed.peak, observed.acquired),
+                (u64::MAX, u64::MAX, u64::MAX)
+            );
+            assert!(observed.overflowed);
+        }
+        drop(second);
+        assert_eq!(query.snapshot().memory[kind as usize].current, u64::MAX - 5);
+        drop(first);
+        let observed = query.snapshot().memory[kind as usize];
+        assert_eq!((observed.current, observed.peak), (0, u64::MAX));
+        assert!(observed.overflowed);
+        query.resize_samples(0, u64::MAX);
+        assert!(!query.snapshot().counter_overflowed);
+        query.resize_samples(0, 1);
+        assert_eq!(query.current_samples(), u64::MAX);
+        assert_eq!(query.snapshot().statistics.samples.peak_samples, u64::MAX);
+        assert!(query.snapshot().counter_overflowed);
+    }
+
+    #[test]
     fn root_identity_and_reconciliation_do_not_merge_independent_queries() {
         let engine = EngineAccounting::default();
         let left = engine.query();
@@ -1651,10 +1869,10 @@ mod tests {
             assert!(
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     if engine_mutex {
-                        let _guard = lock(&engine.0);
+                        let _guard = lock(&engine.0.counters);
                         panic!("synthetic engine ledger poison");
                     } else {
-                        let _guard = lock(&query.0.observations);
+                        let _guard = lock(&query.0.counters);
                         panic!("synthetic query ledger poison");
                     }
                 }))
@@ -1883,6 +2101,7 @@ mod tests {
             assert_eq!(snapshot.active_executions, 2);
             assert_eq!(snapshot.peak_executions, 2);
             assert_eq!(snapshot.memory[3].current, 2048);
+            assert_eq!(snapshot.memory[3].peak, 2048);
             barrier.wait();
         });
         let snapshot = engine.snapshot();
