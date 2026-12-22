@@ -6675,8 +6675,8 @@ paths:
           description: The query was interrupted (for example, the client disconnected).
         "503":
           description: |
-            The Agent is still starting and cannot answer yet, or the query was refused or stopped because it,
-            or its response, needs more memory than the query memory budget allows (`[db].max query memory`,
+            The Agent is still starting and cannot answer yet, or one of the metric queries it runs was refused
+            or stopped because it needs more memory than the query memory budget allows (`[db].max query memory`,
             `max total queries memory`, `queries memory protection`). Narrow the time-frame or the number of
             dimensions, or retry later.
         "504":
@@ -7304,8 +7304,8 @@ paths:
           description: The query was interrupted (for example, the client disconnected).
         "503":
           description: |
-            The Agent is still starting and cannot answer yet, or the query was refused or stopped because it,
-            or its response, needs more memory than the query memory budget allows (`[db].max query memory`,
+            The Agent is still starting and cannot answer yet, or one of the metric queries it runs was refused
+            or stopped because it needs more memory than the query memory budget allows (`[db].max query memory`,
             `max total queries memory`, `queries memory protection`). Narrow the time-frame or the number of
             dimensions, or retry later.
         "504":
@@ -7359,8 +7359,8 @@ paths:
           description: The query was interrupted (for example, the client disconnected).
         "503":
           description: |
-            The Agent is still starting and cannot answer yet, or the query was refused or stopped because it,
-            or its response, needs more memory than the query memory budget allows (`[db].max query memory`,
+            The Agent is still starting and cannot answer yet, or one of the metric queries it runs was refused
+            or stopped because it needs more memory than the query memory budget allows (`[db].max query memory`,
             `max total queries memory`, `queries memory protection`). Narrow the time-frame or the number of
             dimensions, or retry later.
         "504":
