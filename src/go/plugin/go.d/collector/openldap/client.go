@@ -80,6 +80,8 @@ func (c *ldapClient) dial(ctx context.Context) (*ldap.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect to the LDAP server: %w", err)
 	}
+	// The dialer covers only the connection and the TLS handshake.
+	conn.SetTimeout(c.cfg.Timeout.Duration())
 	return conn, nil
 }
 

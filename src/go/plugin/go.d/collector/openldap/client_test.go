@@ -60,6 +60,34 @@ func TestLDAPClient_ServerResults(t *testing.T) {
 	}
 }
 
+func TestLDAPClient_RequestTimeout(t *testing.T) {
+	tests := map[string]struct {
+		replies [][]byte
+		wantErr string
+	}{
+		"bind": {
+			wantErr: `bind: LDAP Result Code 200 "Network Error": ldap: connection timed out`,
+		},
+		"search": {
+			replies: [][]byte{bindReply(0, "")},
+			wantErr: `search cn=Monitor: LDAP Result Code 200 "Network Error": ldap: connection timed out`,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			address := serveReplies(t, test.replies...)
+			errs := make(chan error, 1)
+			go func() { errs <- connectAndSearch(t, address, 50*time.Millisecond) }()
+			select {
+			case err := <-errs:
+				require.EqualError(t, err, test.wantErr)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the client still waits for a reply after its timeout")
+			}
+		})
+	}
+}
+
 func connectAndSearch(t *testing.T, address string, timeout time.Duration) error {
 	t.Helper()
 	conn := newLDAPConn(Config{
