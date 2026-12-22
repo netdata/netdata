@@ -56,7 +56,7 @@ func (c *Collector) selectServices(services []serviceCheck) map[chartKey]*servic
 			kept, skipped = svc, other
 		}
 		selected[key] = kept
-		c.Limit("monit:duplicate-service", 1, time.Hour).
+		c.Limit("monit:duplicate-service:"+skipped.Name, 1, time.Hour).
 			Warningf("skipping service check %q: its chart ID is taken by %q", skipped.Name, kept.Name)
 	}
 	return selected

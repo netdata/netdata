@@ -4,11 +4,13 @@ package monit
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
@@ -101,6 +103,8 @@ func TestCollector_ServicesWithOneChartID(t *testing.T) {
 		dotted      = `<service type="2"><name>app.one</name><monitor>1</monitor></service>`
 		underscored = `<service type="2"><name>app_one</name><monitor>1</monitor><status>1</status></service>`
 		backslashed = `<service type="2"><name>app\one</name><monitor>2</monitor></service>`
+		spaced      = `<service type="2"><name>app one</name><monitor>1</monitor></service>`
+		quoted      = `<service type="2"><name>app'_one</name><monitor>1</monitor></service>`
 		slashed     = `<service type="2"><name>app/one</name><monitor>0</monitor></service>`
 	)
 	// A slash stays in the chart ID, so app/one has its own chart.
@@ -109,7 +113,7 @@ func TestCollector_ServicesWithOneChartID(t *testing.T) {
 		want      []map[string]string
 	}{
 		"the first check has the chart": {
-			responses: []string{backslashed + slashed + underscored},
+			responses: []string{backslashed + slashed + underscored + spaced + quoted},
 			want: []map[string]string{
 				{`file/app\one`: "initializing", "file/app/one": "not_monitored"},
 			},
@@ -143,6 +147,24 @@ func TestCollector_ServicesWithOneChartID(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCollector_WarnsAboutEverySkippedService(t *testing.T) {
+	data := statusXML("server", `<service type="2"><name>app.one</name><monitor>1</monitor></service>
+        <service type="2"><name>app_one</name><monitor>1</monitor></service>
+        <service type="2"><name>app.two</name><monitor>1</monitor></service>
+        <service type="2"><name>app_two</name><monitor>1</monitor></service>`)
+	c := newTestCollector(t, data, data)
+	var log strings.Builder
+	c.Logger = logger.NewWithWriter(&log)
+
+	charts := newServiceCharts(t, c)
+	charts.collect(t, "server")
+	charts.collect(t, "server")
+
+	assert.Equal(t, 2, strings.Count(log.String(), "skipping service check"))
+	assert.Contains(t, log.String(), "app_one")
+	assert.Contains(t, log.String(), "app_two")
 }
 
 func statusXML(host, services string) string {

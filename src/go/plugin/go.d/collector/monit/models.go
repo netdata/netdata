@@ -17,7 +17,7 @@ type serverStatus struct {
 type serviceCheck struct {
 	Type       string `xml:"type,attr"`
 	Name       string `xml:"name"`
-	ErrorFlags int    `xml:"status"`  // one bit for each failed test
+	ErrorFlags int    `xml:"status"`  // one bit for each kind of failed test
 	Monitor    int    `xml:"monitor"` // monitoring state, see the monitor constants
 }
 
