@@ -52,7 +52,7 @@
       "ui:help": "LiteSpeed Web Server and OpenLiteSpeed use `/tmp/lshttpd/` by default. The server writes one file for each worker process, and Netdata adds them up. Use a separate job for each server."
     },
     "update_every": {
-      "ui:help": "LiteSpeed Web Server rewrites its reports every 10 seconds, so a shorter interval only repeats the same values. OpenLiteSpeed rewrites them every second."
+      "ui:help": "LiteSpeed Web Server rewrites its reports every 10 seconds, so a shorter interval only repeats the same values. OpenLiteSpeed rewrites them every second with the rates of that second: set 1 to see short bursts."
     },
     "autodetection_retry": {
       "ui:help": "Set it if LiteSpeed can start after Netdata. Without retries, a job that finds no reports when Netdata starts stays off until you restart it."

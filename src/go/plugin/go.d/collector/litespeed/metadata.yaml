@@ -44,7 +44,8 @@ modules:
             The stock configuration, `go.d/litespeed.conf`, has a job named `local` that reads the reports in `/tmp/lshttpd/`, the default directory of LiteSpeed Web Server and OpenLiteSpeed. The job starts if the reports exist when Netdata starts.
         limits:
           description: |
-            - Values change only when LiteSpeed rewrites its reports: every 10 seconds for LiteSpeed Web Server, every second for OpenLiteSpeed.
+            - LiteSpeed Web Server rewrites its reports every 10 seconds, so a shorter `update_every` only repeats the same values.
+            - OpenLiteSpeed rewrites its reports every second, and the request, throughput and cache rates in them cover only that second. At the default interval, Netdata sees one second out of ten and can miss short bursts. Set `update_every` to 1 to see every second.
             - LiteSpeed does not remove its reports when it stops. While they exist, the charts keep showing the last values, so flat lines can mean that the server is down.
             - If one worker report cannot be read, that collection leaves a gap in all charts instead of showing totals that are too low.
         performance_impact:
@@ -68,7 +69,7 @@ modules:
               required: true
               group: Target
               detailed_description: |
-                The files in `/tmp/lshttpd/` are usually links to the directory where the server keeps the reports, such as `/dev/shm/lsws/status` for LiteSpeed Web Server. If Netdata runs in a container, mount that directory into the container and set `reports_dir` to the path where you mounted it.
+                The files in `/tmp/lshttpd/` are usually links to the directory where the server keeps the reports, such as `/dev/shm/lsws/status` for LiteSpeed Web Server or `/dev/shm/ols/status` for OpenLiteSpeed. If Netdata runs in a container, mount that directory into the container and set `reports_dir` to the path where you mounted it.
 
                 Always set this option in `go.d/litespeed.conf`: a job there without it reads `/opt/litespeed`, not `/tmp/lshttpd/`.
             - name: update_every
@@ -156,18 +157,22 @@ modules:
               ls -la /tmp/lshttpd/
               ```
 
-              Start LiteSpeed if it is down. If Netdata runs in a container, mount the directory the links point to, such as `/dev/shm/lsws/status`, and set `reports_dir` to the path where you mounted it. If LiteSpeed starts after Netdata, also set `autodetection_retry`.
+              Start LiteSpeed if it is down. If it is running, delete the links of workers that no longer exist: LiteSpeed does not remove them when you reduce the number of workers.
+
+              If Netdata runs in a container, mount the directory the links point to, such as `/dev/shm/lsws/status` or `/dev/shm/ols/status`, and set `reports_dir` to the path where you mounted it. If LiteSpeed starts after Netdata, also set `autodetection_retry`.
           - error: "read report: open `report`: permission denied"
             cause: |
               The Netdata user has no read permission on the report, or cannot enter the directory that the report links to.
             fix: |
-              Grant the Netdata user read permission on the report. To see the permissions along the path, including the link:
+              Restore the `CAP_DAC_READ_SEARCH` capability of `go.d.plugin` by re-running the Netdata installer.
+
+              Or find the directory that blocks the Netdata user, and grant search permission on it:
 
               ```bash
               namei -l /tmp/lshttpd/.rtreport
               ```
 
-              Or restore the `CAP_DAC_READ_SEARCH` capability of `go.d.plugin` by re-running the Netdata installer.
+              Changing the permissions of the report itself does not last, because LiteSpeed replaces the file on every update.
           - error: "no server statistics in report '`report`'"
             cause: |
               The file is empty or is not a LiteSpeed real-time report: it has none of the server-wide statistics that Netdata reads.

@@ -110,6 +110,7 @@ func TestCollector_ReadsOnlyWorkerReports(t *testing.T) {
 		".rtreport.2.tmp":    report,
 		".rtreport.json":     `{"bps_in": 1}`, // the "Output JSON reports" setting
 		".rtreport.2.json":   `{"bps_in": 1}`,
+		".rtreport.json.2":   `{"bps_in": 1}`,
 		".rtreport.json.tmp": `{"bps_in": 1}`,
 		".status":            "",
 	})

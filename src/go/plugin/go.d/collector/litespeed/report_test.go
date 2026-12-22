@@ -18,6 +18,7 @@ func TestReportTotals_add(t *testing.T) {
 	tests := map[string]struct {
 		reports       []string
 		want          map[string]float64
+		wantAdded     int
 		wantMalformed int
 	}{
 		"each worker is truncated before the sum": {
@@ -25,14 +26,16 @@ func TestReportTotals_add(t *testing.T) {
 				"BPS_IN: 0, BPS_OUT: 1.9\nREQ_RATE []: REQ_PER_SEC: 1.239, PUB_CACHE_HITS_PER_SEC: 0.009\n",
 				"BPS_IN: 0, BPS_OUT: 0.9\nREQ_RATE []: REQ_PER_SEC: 2.349, PUB_CACHE_HITS_PER_SEC: 0.009\n",
 			},
-			want: map[string]float64{"BPS_IN": 0, "BPS_OUT": 8, "REQ_PER_SEC": 357, "PUB_CACHE_HITS_PER_SEC": 0},
+			want:      map[string]float64{"BPS_IN": 0, "BPS_OUT": 8, "REQ_PER_SEC": 357, "PUB_CACHE_HITS_PER_SEC": 0},
+			wantAdded: 8,
 		},
 		"a field missing from one worker is the sum of the others": {
 			reports: []string{
 				"BPS_IN: 0\n",
 				"BPS_IN: 3\nPLAINCONN: 5, AVAILCONN: 7\n",
 			},
-			want: map[string]float64{"BPS_IN": 24, "PLAINCONN": 5, "AVAILCONN": 7},
+			want:      map[string]float64{"BPS_IN": 24, "PLAINCONN": 5, "AVAILCONN": 7},
+			wantAdded: 4,
 		},
 		"virtual hosts and external applications are not counted": {
 			reports: []string{
@@ -40,18 +43,26 @@ func TestReportTotals_add(t *testing.T) {
 					"REQ_RATE [example]: REQ_PER_SEC: 40\n" +
 					"EXTAPP [CGI] [] [lscgid]: REQ_PER_SEC: 40\n",
 			},
-			want: map[string]float64{"REQ_PER_SEC": 200},
+			want:      map[string]float64{"REQ_PER_SEC": 200},
+			wantAdded: 1,
 		},
 		"readings without a finite value are skipped": {
 			reports: []string{
 				"BPS_IN: 1, BPS_OUT: NaN, SSL_BPS_IN: +Inf, SSL_BPS_OUT: x, garbage\n",
 			},
 			want:          map[string]float64{"BPS_IN": 8},
+			wantAdded:     1,
 			wantMalformed: 4,
 		},
+		"fields without a chart are not counted": {
+			reports:   []string{"MAXCONN: 2000, PLAINCONN: 5\n"},
+			want:      map[string]float64{"PLAINCONN": 5},
+			wantAdded: 1,
+		},
 		"no line break at the end": {
-			reports: []string{"BPS_IN: 1"},
-			want:    map[string]float64{"BPS_IN": 8},
+			reports:   []string{"BPS_IN: 1"},
+			want:      map[string]float64{"BPS_IN": 8},
+			wantAdded: 1,
 		},
 	}
 
@@ -72,7 +83,7 @@ func TestReportTotals_add(t *testing.T) {
 				}
 			}
 			assert.Equal(t, test.want, got)
-			assert.GreaterOrEqual(t, added, len(test.want))
+			assert.Equal(t, test.wantAdded, added)
 			assert.Equal(t, test.wantMalformed, malformed)
 		})
 	}
