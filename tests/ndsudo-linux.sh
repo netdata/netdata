@@ -72,7 +72,12 @@ resolve_tool() {
 # Remove exactly the stubs and fixture directories this run created, never a file that was there before.
 created_stubs=()
 created_dirs=()
+flagged_dirs=()
 remove_stubs() {
+    # rm cannot remove an immutable or append-only directory, nor anything in it
+    if [[ ${#flagged_dirs[@]} -ne 0 ]]; then
+        chattr -i -a -- "${flagged_dirs[@]}" || echo "${RED}[ERROR]${NC} could not clear flags: ${flagged_dirs[*]}" >&2
+    fi
     if [[ ${#created_dirs[@]} -ne 0 ]]; then
         rm -rf -- "${created_dirs[@]}" || echo "${RED}[ERROR]${NC} could not remove fixtures: ${created_dirs[*]}" >&2
     fi
@@ -398,6 +403,22 @@ if [[ "${EUID}" -eq 0 ]] && command -v setpriv >/dev/null 2>&1; then
         expect_exit 2 --message "'${root_fixtures}/acl' is writable" varnishstat-stats --instanceName "${root_fixtures}/acl"
     fi
     expect_args "[-1][-t][off][-n][${root_fixtures}/group]" varnishstat-stats --instanceName "${root_fixtures}/group"
+    # immutable (chattr +i): access(W_OK) fails with EPERM, even when the mode allows writing, and the caller
+    # cannot clear the flag; append-only (chattr +a) still lets the caller create entries
+    flag_fixture() {
+        mkdir -m "$2" "${root_fixtures}/$1" && chattr "$3" "${root_fixtures}/$1" && flagged_dirs+=("${root_fixtures}/$1")
+    }
+    if command -v chattr >/dev/null 2>&1 && flag_fixture immutable 0755 +i 2>/dev/null &&
+       flag_fixture immutable-writable 0777 +i 2>/dev/null && flag_fixture append-only 0777 +a 2>/dev/null; then
+        expect_args "[-1][-t][off][-n][${root_fixtures}/immutable]" \
+            varnishstat-stats --instanceName "${root_fixtures}/immutable"
+        expect_args "[-1][-t][off][-n][${root_fixtures}/immutable-writable]" \
+            varnishstat-stats --instanceName "${root_fixtures}/immutable-writable"
+        expect_exit 2 --message "'${root_fixtures}/append-only' is writable" \
+            varnishstat-stats --instanceName "${root_fixtures}/append-only"
+    else
+        echo "${YELLOW}[SKIP]${NC} immutable directory checks need chattr and a filesystem that supports +i and +a" >&2
+    fi
     ndsudo="${root_fixtures}/as-nobody-in-group"
     expect_exit 2 --message "'${root_fixtures}/group' is writable" varnishstat-stats --instanceName "${root_fixtures}/group"
     ndsudo="${root_ndsudo}"
