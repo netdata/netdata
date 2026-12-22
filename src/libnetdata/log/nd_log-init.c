@@ -358,9 +358,6 @@ void nd_log_reopen_log_files_for_spawn_server(const char *name) {
         nd_log.sources[i].fd = -1;
         nd_log.sources[i].fp = NULL;
         nd_log.sources[i].pending_msg = NULL;
-#if defined(OS_WINDOWS)
-        nd_log.sources[i].hEventLog = NULL;
-#endif
     }
 
     nd_log.syslog.initialized = false;

@@ -690,11 +690,7 @@ static int recover_database(const char *sqlite_database, const char *new_sqlite_
         (void) sqlite3_close_v2(database);
 
         if (rc == SQLITE_OK) {
-#if defined(OS_WINDOWS)
             rc = os_rename(native_dst, native_src);
-#else
-            rc = rename(native_dst, native_src);
-#endif
             if (rc == 0) {
                 netdata_log_info("Renamed %s", new_sqlite_database);
                 netdata_log_info("     to %s", sqlite_database);

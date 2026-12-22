@@ -215,19 +215,58 @@ static inline char *strcasestr(const char *haystack, const char *needle) {
 typedef unsigned long nfds_t;
 #endif
 
+// ── Win32 / Winsock error codes to errno ── callers follow POSIX and test errno ──
+static inline int nd_errno_from_win32(DWORD error) {
+    switch (error) {
+        case ERROR_FILE_NOT_FOUND:
+        case ERROR_PATH_NOT_FOUND: return ENOENT;
+        case ERROR_ACCESS_DENIED:
+        case ERROR_SHARING_VIOLATION: return EACCES;
+        case ERROR_ALREADY_EXISTS:
+        case ERROR_FILE_EXISTS: return EEXIST;
+        case ERROR_NOT_SAME_DEVICE: return EXDEV;
+        case ERROR_TOO_MANY_LINKS: return EMLINK;
+        case ERROR_INVALID_FUNCTION: return EPERM;
+        case ERROR_INVALID_PARAMETER: return EINVAL;
+        default: return EIO;
+    }
+}
+
+static inline int nd_errno_from_wsa(int wsa_error) {
+    switch (wsa_error) {
+        case WSAEWOULDBLOCK: return EWOULDBLOCK;
+        case WSAEINPROGRESS: return EINPROGRESS;
+        case WSAEALREADY: return EALREADY;
+        case WSAEINTR: return EINTR;
+        case WSAEISCONN: return EISCONN;
+        case WSAECONNREFUSED: return ECONNREFUSED;
+        case WSAETIMEDOUT: return ETIMEDOUT;
+        case WSAENETUNREACH: return ENETUNREACH;
+        case WSAEHOSTUNREACH: return EHOSTUNREACH;
+        case WSAEADDRINUSE: return EADDRINUSE;
+        case WSAEADDRNOTAVAIL: return EADDRNOTAVAIL;
+        case WSAEAFNOSUPPORT: return EAFNOSUPPORT;
+        case WSAEACCES: return EACCES;
+        case WSAECONNRESET:
+        case WSAECONNABORTED:
+        case WSAENETRESET: return ECONNRESET;
+        case WSAESHUTDOWN:
+        case WSAENOTCONN: return ENOTCONN;
+        case WSAEMSGSIZE: return EMSGSIZE;
+        case WSAENOTSOCK: return EBADF;
+        case WSAEINVAL: return EINVAL;
+        case WSAENOBUFS: return ENOMEM;
+        default: return EIO;
+    }
+}
+
 // ── poll() ── UCRT64 has no poll(); delegate to WSAPoll via winsock2.h ──────────
 // winsock2.h defines struct pollfd == WSAPOLLFD (same layout), so the cast is safe.
 // Socket fds on UCRT64 are raw SOCKET/Win32 HANDLE values stored in int variables.
 static inline int poll(struct pollfd *fds, nfds_t nfds, int timeout) {
     int rc = WSAPoll((WSAPOLLFD *)fds, (ULONG)nfds, timeout);
     if (rc == SOCKET_ERROR) {
-        switch (WSAGetLastError()) {
-            case WSAEINTR: errno = EINTR; break;
-            case WSAENOTSOCK: errno = EBADF; break;
-            case WSAEINVAL: errno = EINVAL; break;
-            case WSAENOBUFS: errno = ENOMEM; break;
-            default: errno = EIO; break;
-        }
+        errno = nd_errno_from_wsa(WSAGetLastError());
         return -1;
     }
     return rc;
@@ -256,25 +295,8 @@ static inline int nd_connect(int s, const struct sockaddr *addr, socklen_t addrl
         return 0;
 
     int wsa_error = WSAGetLastError();
-    switch (wsa_error) {
-        case WSAEWOULDBLOCK:
-        case WSAEINPROGRESS: errno = EINPROGRESS; break;
-        case WSAEALREADY: errno = EALREADY; break;
-        case WSAEINTR: errno = EINTR; break;
-        case WSAEISCONN: errno = EISCONN; break;
-        case WSAECONNREFUSED: errno = ECONNREFUSED; break;
-        case WSAETIMEDOUT: errno = ETIMEDOUT; break;
-        case WSAENETUNREACH: errno = ENETUNREACH; break;
-        case WSAEHOSTUNREACH: errno = EHOSTUNREACH; break;
-        case WSAEADDRINUSE: errno = EADDRINUSE; break;
-        case WSAEADDRNOTAVAIL: errno = EADDRNOTAVAIL; break;
-        case WSAEAFNOSUPPORT: errno = EAFNOSUPPORT; break;
-        case WSAEACCES: errno = EACCES; break;
-        case WSAENOTSOCK: errno = EBADF; break;
-        case WSAEINVAL: errno = EINVAL; break;
-        case WSAENOBUFS: errno = ENOMEM; break;
-        default: errno = EIO; break;
-    }
+    // a non-blocking connect in progress is EINPROGRESS on POSIX
+    errno = (wsa_error == WSAEWOULDBLOCK) ? EINPROGRESS : nd_errno_from_wsa(wsa_error);
     WSASetLastError(wsa_error);
     return -1;
 }
@@ -284,29 +306,11 @@ static inline int nd_connect(int s, const struct sockaddr *addr, socklen_t addrl
 // Streaming and the web server test errno for EWOULDBLOCK/EAGAIN/EINTR after a
 // non-blocking recv()/send(); with a stale errno a full or idle socket reads as
 // an error and the connection is dropped.
-static inline int nd_wsa_io_errno(int wsa_error) {
-    switch (wsa_error) {
-        case WSAEWOULDBLOCK: return EWOULDBLOCK;
-        case WSAEINTR: return EINTR;
-        case WSAECONNRESET:
-        case WSAECONNABORTED:
-        case WSAENETRESET: return ECONNRESET;
-        case WSAESHUTDOWN:
-        case WSAENOTCONN: return ENOTCONN;
-        case WSAETIMEDOUT: return ETIMEDOUT;
-        case WSAEMSGSIZE: return EMSGSIZE;
-        case WSAENOTSOCK: return EBADF;
-        case WSAEINVAL: return EINVAL;
-        case WSAENOBUFS: return ENOMEM;
-        default: return EIO;
-    }
-}
-
 static inline ssize_t nd_recv(int s, char *buf, size_t len, int flags) {
     int rc = recv((SOCKET)(uintptr_t)(unsigned int)s, buf, (int)len, flags);
     if (rc == SOCKET_ERROR) {
         int wsa_error = WSAGetLastError();
-        errno = nd_wsa_io_errno(wsa_error);
+        errno = nd_errno_from_wsa(wsa_error);
         WSASetLastError(wsa_error);
     }
     return rc;
@@ -317,7 +321,7 @@ static inline ssize_t nd_send(int s, const char *buf, size_t len, int flags) {
     int rc = send((SOCKET)(uintptr_t)(unsigned int)s, buf, (int)len, flags);
     if (rc == SOCKET_ERROR) {
         int wsa_error = WSAGetLastError();
-        errno = nd_wsa_io_errno(wsa_error);
+        errno = nd_errno_from_wsa(wsa_error);
         WSASetLastError(wsa_error);
     }
     return rc;
@@ -496,13 +500,6 @@ static inline int getgrgid_r(gid_t gid __maybe_unused,
 #ifndef wcscasecmp
 #define wcscasecmp(a, b) _wcsicmp(a, b)
 #endif
-
-// ── pipe2() ── Linux extension that creates a pipe and sets flags atomically ──
-// UCRT64 has no pipe2(); flags (O_CLOEXEC, O_NONBLOCK) are either 0 or no-ops
-// on Windows, so ignoring them is safe.
-static inline int pipe2(int pipefd[2], int flags __maybe_unused) {
-    return pipe(pipefd);
-}
 
 // ── kill() stub ── POSIX, absent from UCRT64 ─────────────────────────────────
 // Callers in spawn_server_windows.c already follow up with TerminateProcess().
@@ -821,14 +818,6 @@ static inline int chown(const char *path __maybe_unused, uid_t uid __maybe_unuse
     return 0;
 }
 
-// ── dirfd() / unlinkat() ── POSIX dir-relative file ops, absent from UCRT64 ──
-// dirfd() has no Windows equivalent; unlinkat() is used only in clean_directory()
-// where dir-relative semantics are unavailable. Both become silent no-ops.
-static inline int dirfd(DIR *dirp __maybe_unused) { return -1; }
-static inline int unlinkat(int fd __maybe_unused, const char *pathname __maybe_unused, int flags __maybe_unused) {
-    return 0;
-}
-
 // ── fork() / setsid() ── POSIX process creation, absent from UCRT64 ──────────
 // Windows cannot fork(). Netdata on Windows starts with --no-fork so become_daemon()
 // never reaches fork(); returning -1 causes a fatal if the code path is ever hit.
@@ -903,18 +892,11 @@ static inline int unsetenv(const char *name) {
     return SetEnvironmentVariableA(name, NULL) ? 0 : -1;
 }
 
-// ── SHUT_* ── POSIX shutdown(2) direction constants, absent from UCRT64 ──────
-// Winsock2 uses SD_RECEIVE/SD_SEND/SD_BOTH with identical numeric values.
+// ── SHUT_RDWR ── POSIX shutdown(2) direction, absent from UCRT64 ────────────
+// Winsock2's SD_BOTH has the same value.
 #ifndef SHUT_RDWR
-#  define SHUT_RD   0
-#  define SHUT_WR   1
 #  define SHUT_RDWR 2
 #endif
-
-// ── random() / srandom() ── POSIX PRNG, absent from UCRT64 ───────────────────
-// Implemented in os-windows-wrappers.c to preserve a POSIX-like 31-bit range.
-long random(void);
-void srandom(unsigned int seed);
 
 // ── link() ── POSIX hard-link creation, absent from UCRT64 ───────────────────
 // CreateHardLinkA argument order is (newpath, existingpath) — the reverse of link().
@@ -922,34 +904,7 @@ static inline int link(const char *oldpath, const char *newpath) {
     if (CreateHardLinkA(newpath, oldpath, NULL))
         return 0;
 
-    switch (GetLastError()) {
-        case ERROR_FILE_NOT_FOUND:
-        case ERROR_PATH_NOT_FOUND:
-            errno = ENOENT;
-            break;
-        case ERROR_ACCESS_DENIED:
-            errno = EACCES;
-            break;
-        case ERROR_ALREADY_EXISTS:
-        case ERROR_FILE_EXISTS:
-            errno = EEXIST;
-            break;
-        case ERROR_NOT_SAME_DEVICE:
-            errno = EXDEV;
-            break;
-        case ERROR_TOO_MANY_LINKS:
-            errno = EMLINK;
-            break;
-        case ERROR_INVALID_FUNCTION:
-            errno = EPERM;
-            break;
-        case ERROR_INVALID_PARAMETER:
-            errno = EINVAL;
-            break;
-        default:
-            errno = EIO;
-            break;
-    }
+    errno = nd_errno_from_win32(GetLastError());
     return -1;
 }
 

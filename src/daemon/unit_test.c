@@ -1645,6 +1645,9 @@ static int check_nd_env_normalize_dir_path(void) {
         { "/d/data",                   "D:/data"                  },
         // UNC or unrecognised form: copied verbatim
         { "//server/share",            "//server/share"           },
+        // relative paths are not drive paths
+        { "ab",                        "ab"                       },
+        { "ab/x",                      "ab/x"                     },
         { NULL, NULL }
     };
 

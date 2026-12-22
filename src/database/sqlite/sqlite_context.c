@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <stdio.h>
-
 #include "sqlite_functions.h"
 #include "sqlite_context.h"
 #include "sqlite_db_migration.h"
@@ -26,6 +24,25 @@ const char *database_context_cleanup[] = {
 };
 
 sqlite3 *db_context_meta = NULL;
+
+// "<cache dir>/<filename>" in native form (UCRT64 SQLite uses Win32 CreateFile), or ":memory:"
+static char *context_database_path(const char *filename, int memory) {
+    if (memory)
+        return strdupz(":memory:");
+
+    size_t size = strlen(netdata_configured_cache_dir) + 1 + strlen(filename) + 1;
+    char *path = mallocz(size);
+    snprintfz(path, size - 1, "%s/%s", netdata_configured_cache_dir, filename);
+
+#if defined(OS_WINDOWS)
+    char *native = os_translate_msys_to_windows_path(path);
+    freez(path);
+    path = native;
+#endif
+
+    return path;
+}
+
 /*
  * Initialize the SQLite database
  * Return 0 on success
@@ -33,56 +50,15 @@ sqlite3 *db_context_meta = NULL;
 int sql_init_context_database(int memory)
 {
     int rc;
-    CLEAN_CHAR_P *sqlite_database = NULL;
-    const char *cache_dir = netdata_configured_cache_dir;
-    size_t cache_dir_size = 0;
 
-    if (likely(!memory)) {
-        if (!cache_dir || !*cache_dir) {
-            error_report("SQLite context database requires a configured cache directory");
-            return 1;
-        }
-#if defined(OS_WINDOWS)
-        size_t cache_dir_max = OS_WINDOWS_PATH_TRANSLATION_MAX;
-#else
-        size_t cache_dir_max = FILENAME_MAX;
-#endif
-        cache_dir_size = strnlen(cache_dir, cache_dir_max);
-        if (cache_dir_size == cache_dir_max) {
-            error_report("SQLite context database cache directory exceeds the supported path limit");
-            return 1;
-        }
-#if defined(OS_WINDOWS)
-        if (cache_dir_size + sizeof("/context-meta.db") - 1 >= OS_WINDOWS_PATH_TRANSLATION_MAX) {
-            error_report("SQLite context database path exceeds the Windows path translation limit");
-            return 1;
-        }
-#else
-        if (cache_dir_size + sizeof("/context-meta.db") > FILENAME_MAX) {
-            error_report("SQLite context database path exceeds the supported path limit");
-            return 1;
-        }
-#endif
-        size_t sqlite_database_size = cache_dir_size + sizeof("/context-meta.db");
-        sqlite_database = mallocz(sqlite_database_size);
-        snprintfz(sqlite_database, sqlite_database_size, "%s/context-meta.db", cache_dir);
-    }
-    else
-        sqlite_database = strdupz(":memory:");
-
-    // UCRT64 SQLite uses Win32 CreateFile, which requires native Windows paths.
-    CLEAN_CHAR_P *native_ctx_db = NULL;
-#if defined(OS_WINDOWS)
-    native_ctx_db = os_translate_msys_to_windows_path(sqlite_database);
-#else
-    native_ctx_db = strdupz(sqlite_database);
-#endif
-    if (!native_ctx_db) {
-        error_report("Failed to translate SQLite database path %s", sqlite_database);
+    if (likely(!memory) && (!netdata_configured_cache_dir || !*netdata_configured_cache_dir)) {
+        error_report("SQLite context database requires a configured cache directory");
         return 1;
     }
 
-    rc = sqlite3_open(native_ctx_db, &db_context_meta);
+    CLEAN_CHAR_P *sqlite_database = context_database_path("context-meta.db", memory);
+
+    rc = sqlite3_open(sqlite_database, &db_context_meta);
     if (rc != SQLITE_OK) {
         error_report("Failed to initialize database at %s, due to \"%s\"", sqlite_database, sqlite3_errstr(rc));
         sqlite3_close(db_context_meta);
@@ -100,25 +76,7 @@ int sql_init_context_database(int memory)
     if (configure_sqlite_database(db_context_meta, target_version, "context_config"))
         return 1;
 
-    CLEAN_CHAR_P *attach_database = NULL;
-    if (likely(!memory)) {
-        size_t attach_database_size = cache_dir_size + sizeof("/netdata-meta.db");
-        CLEAN_CHAR_P *attach_path = NULL;
-        attach_path = mallocz(attach_database_size);
-        snprintfz(attach_path, attach_database_size, "%s/netdata-meta.db", cache_dir);
-#if defined(OS_WINDOWS)
-        attach_database = os_translate_msys_to_windows_path(attach_path);
-#else
-        attach_database = strdupz(attach_path);
-#endif
-    }
-    else
-        attach_database = strdupz(":memory:");
-
-    if (!attach_database) {
-        error_report("Failed to translate attached SQLite database path");
-        return 1;
-    }
+    CLEAN_CHAR_P *attach_database = context_database_path("netdata-meta.db", memory);
 
     // Quote the path through SQLite and build the statement dynamically so long
     // cache directories are neither truncated nor interpreted as SQL.

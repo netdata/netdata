@@ -18,13 +18,11 @@
 #define POLLFD_SOCKET  0
 #define POLLFD_PIPE    1
 
-#if defined(OS_WINDOWS)
 static ERROR_LIMIT mqtt_wss_wakeup_error_erl = {
     .spinlock = SPINLOCK_INITIALIZER,
     .log_every = 60,
     .last_logged = -60, // Make the first failure visible immediately.
 };
-#endif
 
 typedef int mqtt_wss_wakeup_fd_t;
 
@@ -310,29 +308,11 @@ mqtt_wss_client mqtt_wss_new(
         goto fail_1;
     }
 
-#if defined(OS_WINDOWS)
-    if (!sock_create_loopback_pair(client->write_notif_pipe)) {
-        nd_log(NDLS_DAEMON, NDLP_ERR, "Couldn't create ACLK wakeup sockets");
+    // both ends non-blocking: a full channel already holds a pending wake-up
+    if (!nd_wakeup_create(client->write_notif_pipe, true, true)) {
+        nd_log(NDLS_DAEMON, NDLP_ERR, "Couldn't create ACLK wakeup channel");
         goto fail_2;
     }
-    if (sock_setnonblock(client->write_notif_pipe[PIPE_READ_END], true) != 1 ||
-        sock_setnonblock(client->write_notif_pipe[PIPE_WRITE_END], true) != 1) {
-        sock_close(client->write_notif_pipe[PIPE_READ_END]);
-        sock_close(client->write_notif_pipe[PIPE_WRITE_END]);
-        nd_log(NDLS_DAEMON, NDLP_ERR, "Couldn't configure ACLK wakeup sockets");
-        goto fail_2;
-    }
-#elif defined(__APPLE__)
-    if (pipe(client->write_notif_pipe)) {
-        nd_log(NDLS_DAEMON, NDLP_ERR, "Couldn't create pipe");
-        goto fail_2;
-    }
-#else
-    if (pipe2(client->write_notif_pipe, O_CLOEXEC /*| O_DIRECT*/)) {
-        nd_log(NDLS_DAEMON, NDLP_ERR, "Couldn't create pipe");
-        goto fail_2;
-    }
-#endif
 
     client->poll_fds[POLLFD_PIPE].fd = client->write_notif_pipe[PIPE_READ_END];
     client->poll_fds[POLLFD_PIPE].events = POLLIN;
@@ -367,8 +347,8 @@ void mqtt_wss_destroy(mqtt_wss_client client)
 {
     mqtt_ng_destroy(client->mqtt);
 
-    sock_close(client->write_notif_pipe[PIPE_WRITE_END]);
-    sock_close(client->write_notif_pipe[PIPE_READ_END]);
+    nd_wakeup_close(&client->write_notif_pipe[PIPE_WRITE_END]);
+    nd_wakeup_close(&client->write_notif_pipe[PIPE_READ_END]);
 
     ws_client_destroy(client->ws_client);
 
@@ -610,16 +590,11 @@ int mqtt_wss_connect(
     }
 
     if (!(client->ssl_flags & MQTT_WSS_SSL_DONT_CHECK_CERTS)) {
-#if defined(OS_WINDOWS)
-        if (!netdata_ssl_load_windows_ca_certs(client->ssl_ctx)) {
-            nd_log(NDLS_DAEMON, NDLP_ERR,
-                   "ACLK: failed to load CA certs from Windows Certificate Store");
+        if (!netdata_ssl_load_default_ca_certs(client->ssl_ctx)) {
+            nd_log(NDLS_DAEMON, NDLP_ERR, "ACLK: cannot load the default CA certificates");
             mqtt_wss_close_sockfd(client);
             return -1;
         }
-#else
-        SSL_CTX_set_default_verify_paths(client->ssl_ctx);
-#endif
         SSL_CTX_set_verify(client->ssl_ctx, SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE, cert_verify_callback);
     } else
         nd_log(NDLS_DAEMON, NDLP_ERR, "SSL Certificate checking completely disabled!!!");
@@ -919,40 +894,23 @@ void mqtt_wss_disconnect(mqtt_wss_client client, int timeout_ms)
 
 static void mqtt_wss_wakeup(mqtt_wss_client client)
 {
-#if defined(OS_WINDOWS)
-    SOCKET writer = (SOCKET)(uintptr_t)(unsigned)client->write_notif_pipe[PIPE_WRITE_END];
-    int sent = send(writer, " ", 1, 0);
-    if (sent == 1)
+    if (nd_wakeup_write(client->write_notif_pipe[PIPE_WRITE_END], " ", 1) == 1 || errno == EAGAIN)
         return;
 
-    int error = sent == SOCKET_ERROR ? WSAGetLastError() : WSAECONNRESET;
-    // A full nonblocking socket already has a pending wakeup; other errors
-    // mean the service loop may not observe newly queued work promptly.
-    if (error != WSAEWOULDBLOCK)
-        nd_log_limit(&mqtt_wss_wakeup_error_erl, NDLS_ACLK, NDLP_WARNING,
-                     "ACLK: wakeup socket send failed with Winsock error %d", error);
-#else
-    if(write(client->write_notif_pipe[PIPE_WRITE_END], " ", 1) <= 0) { ; }
-#endif
+    // other errors mean the service loop may not observe newly queued work promptly
+    nd_log_limit(&mqtt_wss_wakeup_error_erl, NDLS_ACLK, NDLP_WARNING,
+                 "ACLK: wakeup channel write failed: %s", strerror(errno));
 }
 
 #define THROWAWAY_BUF_SIZE 32
 char throwaway[THROWAWAY_BUF_SIZE];
 static void util_clear_pipe(mqtt_wss_wakeup_fd_t fd)
 {
-#if defined(OS_WINDOWS)
-    SOCKET reader = (SOCKET)(uintptr_t)(unsigned)fd;
-    int received = recv(reader, throwaway, THROWAWAY_BUF_SIZE, 0);
-    if (received > 0)
+    if (nd_wakeup_read(fd, throwaway, THROWAWAY_BUF_SIZE) > 0 || errno == EAGAIN)
         return;
 
-    int error = received == SOCKET_ERROR ? WSAGetLastError() : WSAECONNRESET;
-    if (error != WSAEWOULDBLOCK)
-        nd_log_limit(&mqtt_wss_wakeup_error_erl, NDLS_ACLK, NDLP_WARNING,
-                     "ACLK: wakeup socket receive failed with Winsock error %d", error);
-#else
-    if(read(fd, throwaway, THROWAWAY_BUF_SIZE) <= 0)  { ; }
-#endif
+    nd_log_limit(&mqtt_wss_wakeup_error_erl, NDLS_ACLK, NDLP_WARNING,
+                 "ACLK: wakeup channel read failed: %s", strerror(errno));
 }
 
 // Did either wire counter move? Split out so the comparison is unit-testable.

@@ -17,6 +17,16 @@ bool is_socket_closed(int fd);
 // POSIX callers may continue to use pipes where that is the established contract.
 bool sock_create_loopback_pair(int fds[2]);
 
+// A wake-up channel between threads: fds[0] is the read end, fds[1] the write end.
+// A close-on-exec pipe on POSIX; a loopback socket pair on Windows, where poll() (WSAPoll)
+// only accepts sockets. On failure both ends are -1.
+bool nd_wakeup_create(int fds[2], bool nonblock_read, bool nonblock_write);
+// Closes one end and sets it to -1; an end that is already -1 is left alone.
+void nd_wakeup_close(int *fd);
+// read()/write() on a wake-up channel end. A non-blocking end that would block fails with EAGAIN.
+ssize_t nd_wakeup_write(int fd, const void *buf, size_t size);
+ssize_t nd_wakeup_read(int fd, void *buf, size_t size);
+
 // Returns -1 for errors, 0 if TCP_DEFER_ACCEPT is unset, 1 if TCP_DEFER_ACCEPT is set
 int sock_set_tcp_defer_accept(int fd, bool defer);
 

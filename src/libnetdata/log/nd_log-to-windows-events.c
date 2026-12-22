@@ -31,9 +31,6 @@ static inline size_t etw_wcslen_bounded(const wchar_t *s, size_t maxlen) {
 // include the common definitions with the message resources and manifest generator
 #include "nd_log-to-windows-common.h"
 
-#if defined(HAVE_ETW)
-// we need the manifest, only in ETW mode
-
 // eliminate compiler warnings and load manifest generated header
 #undef EXTERN_C
 #define EXTERN_C
@@ -42,7 +39,6 @@ static inline size_t etw_wcslen_bounded(const wchar_t *s, size_t maxlen) {
 #include "wevt_netdata_manifest.h"
 
 static REGHANDLE regHandle;
-#endif
 
 // Function to construct EventID
 static DWORD complete_event_id(DWORD facility, DWORD severity, DWORD event_code) {
@@ -95,7 +91,6 @@ static bool check_event_id(ND_LOG_SOURCES source __maybe_unused, ND_LOG_FIELD_PR
 // --------------------------------------------------------------------------------------------------------------------
 // initialization
 
-#if defined(HAVE_ETW)
 static void etw_set_source_meta(struct nd_log_source *source, USHORT channelID, const EVENT_DESCRIPTOR *ed) {
     // It turns out that the keyword varies per only per channel!
     // so, to log with the right keyword, Task, Opcode we copy the ids from the header
@@ -128,7 +123,6 @@ static bool etw_register_provider(void) {
 
     return true;
 }
-#endif
 
 static bool etw_queue_init(void);
 
@@ -145,25 +139,19 @@ bool nd_log_init_windows(void) {
             !check_event_id(NDLS_HEALTH, NDLP_ALERT, MSGID_ACCESS_FORWARDER_USER, MC_HEALTH_ALERT_ACCESS_FORWARDER_USER))
        return false;
 
-#if defined(HAVE_ETW)
-    if(nd_log.eventlog.etw && !etw_register_provider())
+    if(!etw_register_provider())
         return false;
-#endif
 
     nd_log.eventlog.initialized = true;
     if(!etw_queue_init()) {
         nd_log.eventlog.initialized = false;
-#if defined(HAVE_ETW)
-        if(nd_log.eventlog.etw)
-            EventUnregister(regHandle);
-#endif
+        EventUnregister(regHandle);
         return false;
     }
     return true;
 }
 
 bool nd_log_init_etw(void) {
-    nd_log.eventlog.etw = true;
     return nd_log_init_windows();
 }
 
@@ -642,10 +630,8 @@ static bool nd_logger_windows(struct nd_log_source *source, struct log_field *fi
     return enqueued;
 }
 
-#if defined(HAVE_ETW)
 bool nd_logger_etw(struct nd_log_source *source, struct log_field *fields, size_t fields_max) {
     return nd_logger_windows(source, fields, fields_max);
 }
-#endif
 
 #endif

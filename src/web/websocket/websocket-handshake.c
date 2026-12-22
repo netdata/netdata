@@ -100,22 +100,9 @@ static bool websocket_thread_init_poll(WEBSOCKET_THREAD *wth) {
 
     // Create the command wake channel.
     if(wth->cmd.pipe[PIPE_READ] == -1 || wth->cmd.pipe[PIPE_WRITE] == -1) {
-#if defined(OS_WINDOWS)
-        if (!sock_create_loopback_pair(wth->cmd.pipe)) {
-#else
-        if (pipe(wth->cmd.pipe) == -1) {
-#endif
+        // the read end is non-blocking; writers block until the whole command is queued
+        if (!nd_wakeup_create(wth->cmd.pipe, true, false)) {
             netdata_log_error("WEBSOCKET[%zu]: Failed to create command pipe: %s", wth->id, strerror(errno));
-            goto cleanup;
-        }
-
-        // Set pipe to non-blocking
-#if defined(OS_WINDOWS)
-        if (sock_setnonblock(wth->cmd.pipe[PIPE_READ], true) != 1) {
-#else
-        if(fcntl(wth->cmd.pipe[PIPE_READ], F_SETFL, O_NONBLOCK) == -1) {
-#endif
-            netdata_log_error("WEBSOCKET[%zu]: Failed to set command pipe to non-blocking: %s", wth->id, strerror(errno));
             goto cleanup;
         }
 
@@ -130,22 +117,8 @@ static bool websocket_thread_init_poll(WEBSOCKET_THREAD *wth) {
     return true;
 
 cleanup:
-    if(wth->cmd.pipe[PIPE_READ] != -1) {
-#if defined(OS_WINDOWS)
-        sock_close(wth->cmd.pipe[PIPE_READ]);
-#else
-        close(wth->cmd.pipe[PIPE_READ]);
-#endif
-        wth->cmd.pipe[PIPE_READ] = -1;
-    }
-    if(wth->cmd.pipe[PIPE_WRITE] != -1) {
-#if defined(OS_WINDOWS)
-        sock_close(wth->cmd.pipe[PIPE_WRITE]);
-#else
-        close(wth->cmd.pipe[PIPE_WRITE]);
-#endif
-        wth->cmd.pipe[PIPE_WRITE] = -1;
-    }
+    nd_wakeup_close(&wth->cmd.pipe[PIPE_READ]);
+    nd_wakeup_close(&wth->cmd.pipe[PIPE_WRITE]);
     if(wth->ndpl) {
         nd_poll_destroy(wth->ndpl);
         wth->ndpl = NULL;
