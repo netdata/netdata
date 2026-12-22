@@ -1,0 +1,457 @@
+version: v1
+context_namespace: nsd
+
+# The explicit chart ids keep the IDs that existing charts have; the derived ones would start with nsd_.
+#
+# The collector stores the server_* totals as gauges, so a field missing from a reply is a gap, even in the first one.
+# Charts of these counters therefore set their algorithm.
+groups:
+  - family: queries
+    metrics:
+      - server_num_queries
+      - query_type_A
+      - query_type_NS
+      - query_type_MD
+      - query_type_MF
+      - query_type_CNAME
+      - query_type_SOA
+      - query_type_MB
+      - query_type_MG
+      - query_type_MR
+      - query_type_NULL
+      - query_type_WKS
+      - query_type_PTR
+      - query_type_HINFO
+      - query_type_MINFO
+      - query_type_MX
+      - query_type_TXT
+      - query_type_RP
+      - query_type_AFSDB
+      - query_type_X25
+      - query_type_ISDN
+      - query_type_RT
+      - query_type_NSAP
+      - query_type_SIG
+      - query_type_KEY
+      - query_type_PX
+      - query_type_AAAA
+      - query_type_LOC
+      - query_type_NXT
+      - query_type_SRV
+      - query_type_NAPTR
+      - query_type_KX
+      - query_type_CERT
+      - query_type_DNAME
+      - query_type_OPT
+      - query_type_APL
+      - query_type_DS
+      - query_type_SSHFP
+      - query_type_IPSECKEY
+      - query_type_RRSIG
+      - query_type_NSEC
+      - query_type_DNSKEY
+      - query_type_DHCID
+      - query_type_NSEC3
+      - query_type_NSEC3PARAM
+      - query_type_TLSA
+      - query_type_SMIMEA
+      - query_type_CDS
+      - query_type_CDNSKEY
+      - query_type_OPENPGPKEY
+      - query_type_CSYNC
+      - query_type_ZONEMD
+      - query_type_SVCB
+      - query_type_HTTPS
+      - query_type_SPF
+      - query_type_NID
+      - query_type_L32
+      - query_type_L64
+      - query_type_LP
+      - query_type_EUI48
+      - query_type_EUI64
+      - query_type_URI
+      - query_type_CAA
+      - query_type_AVC
+      - query_type_DLV
+      - query_type_TYPE252
+      - query_type_TYPE255
+      - query_opcode_QUERY
+      - query_opcode_IQUERY
+      - query_opcode_STATUS
+      - query_opcode_NOTIFY
+      - query_opcode_UPDATE
+      - query_opcode_OTHER
+      - query_class_IN
+      - query_class_CS
+      - query_class_CH
+      - query_class_HS
+      - server_num_udp
+      - server_num_udp6
+      - server_num_tcp
+      - server_num_tcp6
+      - server_num_tls
+      - server_num_tls6
+    charts:
+      - id: queries
+        context: queries
+        title: Queries
+        units: queries/s
+        algorithm: incremental
+        dimensions:
+          - selector: server_num_queries
+            name: queries
+      - id: queries_by_type
+        context: queries_by_type
+        title: Queries Type
+        units: queries/s
+        type: stacked
+        priority: 70001
+        dimensions:
+          - selector: query_type_A
+            name: A
+          - selector: query_type_NS
+            name: NS
+          - selector: query_type_MD
+            name: MD
+          - selector: query_type_MF
+            name: MF
+          - selector: query_type_CNAME
+            name: CNAME
+          - selector: query_type_SOA
+            name: SOA
+          - selector: query_type_MB
+            name: MB
+          - selector: query_type_MG
+            name: MG
+          - selector: query_type_MR
+            name: MR
+          - selector: query_type_NULL
+            name: "NULL"
+          - selector: query_type_WKS
+            name: WKS
+          - selector: query_type_PTR
+            name: PTR
+          - selector: query_type_HINFO
+            name: HINFO
+          - selector: query_type_MINFO
+            name: MINFO
+          - selector: query_type_MX
+            name: MX
+          - selector: query_type_TXT
+            name: TXT
+          - selector: query_type_RP
+            name: RP
+          - selector: query_type_AFSDB
+            name: AFSDB
+          - selector: query_type_X25
+            name: X25
+          - selector: query_type_ISDN
+            name: ISDN
+          - selector: query_type_RT
+            name: RT
+          - selector: query_type_NSAP
+            name: NSAP
+          - selector: query_type_SIG
+            name: SIG
+          - selector: query_type_KEY
+            name: KEY
+          - selector: query_type_PX
+            name: PX
+          - selector: query_type_AAAA
+            name: AAAA
+          - selector: query_type_LOC
+            name: LOC
+          - selector: query_type_NXT
+            name: NXT
+          - selector: query_type_SRV
+            name: SRV
+          - selector: query_type_NAPTR
+            name: NAPTR
+          - selector: query_type_KX
+            name: KX
+          - selector: query_type_CERT
+            name: CERT
+          - selector: query_type_DNAME
+            name: DNAME
+          - selector: query_type_OPT
+            name: OPT
+          - selector: query_type_APL
+            name: APL
+          - selector: query_type_DS
+            name: DS
+          - selector: query_type_SSHFP
+            name: SSHFP
+          - selector: query_type_IPSECKEY
+            name: IPSECKEY
+          - selector: query_type_RRSIG
+            name: RRSIG
+          - selector: query_type_NSEC
+            name: NSEC
+          - selector: query_type_DNSKEY
+            name: DNSKEY
+          - selector: query_type_DHCID
+            name: DHCID
+          - selector: query_type_NSEC3
+            name: NSEC3
+          - selector: query_type_NSEC3PARAM
+            name: NSEC3PARAM
+          - selector: query_type_TLSA
+            name: TLSA
+          - selector: query_type_SMIMEA
+            name: SMIMEA
+          - selector: query_type_CDS
+            name: CDS
+          - selector: query_type_CDNSKEY
+            name: CDNSKEY
+          - selector: query_type_OPENPGPKEY
+            name: OPENPGPKEY
+          - selector: query_type_CSYNC
+            name: CSYNC
+          - selector: query_type_ZONEMD
+            name: ZONEMD
+          - selector: query_type_SVCB
+            name: SVCB
+          - selector: query_type_HTTPS
+            name: HTTPS
+          - selector: query_type_SPF
+            name: SPF
+          - selector: query_type_NID
+            name: NID
+          - selector: query_type_L32
+            name: L32
+          - selector: query_type_L64
+            name: L64
+          - selector: query_type_LP
+            name: LP
+          - selector: query_type_EUI48
+            name: EUI48
+          - selector: query_type_EUI64
+            name: EUI64
+          - selector: query_type_URI
+            name: URI
+          - selector: query_type_CAA
+            name: CAA
+          - selector: query_type_AVC
+            name: AVC
+          - selector: query_type_DLV
+            name: DLV
+          - selector: query_type_TYPE252
+            name: AXFR
+          - selector: query_type_TYPE255
+            name: ANY
+      - id: queries_by_opcode
+        context: queries_by_opcode
+        title: Queries Opcode
+        units: queries/s
+        type: stacked
+        priority: 70002
+        dimensions:
+          - selector: query_opcode_QUERY
+            name: QUERY
+          - selector: query_opcode_IQUERY
+            name: IQUERY
+          - selector: query_opcode_STATUS
+            name: STATUS
+          - selector: query_opcode_NOTIFY
+            name: NOTIFY
+          - selector: query_opcode_UPDATE
+            name: UPDATE
+          - selector: query_opcode_OTHER
+            name: OTHER
+      - id: queries_by_class
+        context: queries_by_class
+        title: Queries Class
+        units: queries/s
+        type: stacked
+        priority: 70003
+        dimensions:
+          - selector: query_class_IN
+            name: IN
+          - selector: query_class_CS
+            name: CS
+          - selector: query_class_CH
+            name: CH
+          - selector: query_class_HS
+            name: HS
+      - id: queries_by_protocol
+        context: queries_by_protocol
+        title: Queries Protocol
+        units: queries/s
+        type: stacked
+        priority: 70004
+        algorithm: incremental
+        dimensions:
+          - selector: server_num_udp
+            name: udp
+          - selector: server_num_udp6
+            name: udp6
+          - selector: server_num_tcp
+            name: tcp
+          - selector: server_num_tcp6
+            name: tcp6
+          - selector: server_num_tls
+            name: tls
+          - selector: server_num_tls6
+            name: tls6
+
+  - family: answers
+    metrics:
+      - answer_rcode_NOERROR
+      - answer_rcode_FORMERR
+      - answer_rcode_SERVFAIL
+      - answer_rcode_NXDOMAIN
+      - answer_rcode_NOTIMP
+      - answer_rcode_REFUSED
+      - answer_rcode_YXDOMAIN
+      - answer_rcode_YXRRSET
+      - answer_rcode_NXRRSET
+      - answer_rcode_NOTAUTH
+      - answer_rcode_NOTZONE
+      - answer_rcode_RCODE11
+      - answer_rcode_RCODE12
+      - answer_rcode_RCODE13
+      - answer_rcode_RCODE14
+      - answer_rcode_RCODE15
+      - answer_rcode_BADVERS
+    charts:
+      - id: answers_by_rcode
+        context: answers_by_rcode
+        title: Answers Rcode
+        units: answers/s
+        type: stacked
+        priority: 70005
+        dimensions:
+          - selector: answer_rcode_NOERROR
+            name: NOERROR
+          - selector: answer_rcode_FORMERR
+            name: FORMERR
+          - selector: answer_rcode_SERVFAIL
+            name: SERVFAIL
+          - selector: answer_rcode_NXDOMAIN
+            name: NXDOMAIN
+          - selector: answer_rcode_NOTIMP
+            name: NOTIMP
+          - selector: answer_rcode_REFUSED
+            name: REFUSED
+          - selector: answer_rcode_YXDOMAIN
+            name: YXDOMAIN
+          - selector: answer_rcode_YXRRSET
+            name: YXRRSET
+          - selector: answer_rcode_NXRRSET
+            name: NXRRSET
+          - selector: answer_rcode_NOTAUTH
+            name: NOTAUTH
+          - selector: answer_rcode_NOTZONE
+            name: NOTZONE
+          - selector: answer_rcode_RCODE11
+            name: RCODE11
+          - selector: answer_rcode_RCODE12
+            name: RCODE12
+          - selector: answer_rcode_RCODE13
+            name: RCODE13
+          - selector: answer_rcode_RCODE14
+            name: RCODE14
+          - selector: answer_rcode_RCODE15
+            name: RCODE15
+          - selector: answer_rcode_BADVERS
+            name: BADVERS
+
+  - family: errors
+    metrics:
+      - server_num_rxerr
+      - server_num_txerr
+    charts:
+      - id: errors
+        context: errors
+        title: Errors
+        units: errors/s
+        priority: 70006
+        algorithm: incremental
+        dimensions:
+          - selector: server_num_rxerr
+            name: query
+          - selector: server_num_txerr
+            name: answer
+            options:
+              multiplier: -1
+
+  - family: drops
+    metrics:
+      - server_num_dropped
+    charts:
+      - id: drops
+        context: drops
+        title: Drops
+        units: drops/s
+        priority: 70007
+        algorithm: incremental
+        dimensions:
+          - selector: server_num_dropped
+            name: query
+
+  - family: zones
+    metrics:
+      - server_zone_master
+      - server_zone_slave
+      - server_num_raxfr
+      - server_num_rixfr
+      - server_size_xfrd_mem
+    charts:
+      - id: zones
+        context: zones
+        title: Zones
+        units: zones
+        priority: 70008
+        dimensions:
+          - selector: server_zone_master
+            name: master
+          - selector: server_zone_slave
+            name: slave
+      - id: zone_transfers_requests
+        context: zone_transfers_requests
+        title: Zone Transfers
+        units: requests/s
+        priority: 70009
+        algorithm: incremental
+        dimensions:
+          - selector: server_num_raxfr
+            name: AXFR
+          - selector: server_num_rixfr
+            name: IXFR
+      - id: zone_transfer_memory
+        context: zone_transfer_memory
+        title: Zone Transfer Memory
+        units: bytes
+        priority: 70010
+        dimensions:
+          - selector: server_size_xfrd_mem
+            name: used
+
+  - family: database
+    metrics:
+      - server_size_db_disk
+      - server_size_db_mem
+    charts:
+      - id: database_size
+        context: database_size
+        title: Database Size
+        units: bytes
+        priority: 70011
+        dimensions:
+          - selector: server_size_db_disk
+            name: disk
+          - selector: server_size_db_mem
+            name: mem
+
+  - family: uptime
+    metrics:
+      - server_time_boot
+    charts:
+      - id: uptime
+        context: uptime
+        title: Uptime
+        units: seconds
+        priority: 70012
+        dimensions:
+          - selector: server_time_boot
+            name: uptime
