@@ -33,6 +33,12 @@ EQUAL_VALUES_WHERE_TYPES_TAKE_TURNS = [
     Series("h", {"__type__": "c", "a": "x"}, [histogram(8000, {0: 1})]),
     Series("h", {"a": "x"}, [histogram(9000, {0: 1}), histogram(10000, {0: 1})]),
     Series("h", {"a": "y"}, [histogram(second * 1000, {0: 1}) for second in (8, 9, 10)])]
+JOINED_BY_A_LATER_SERIES = floats('m{__type__="c",a="x"} 1@9', 'm{__type__="c",a="y"} 1@9 1@10', 'm{a="x"} 1@10')
+JOINED_BY_AN_EARLIER_SERIES = floats('m{__type__="c",a="x"} 1@10', 'm{__type__="c",a="y"} 1@9 1@10', 'm{a="x"} 1@9')
+JOINED_BY_A_SERIES_WITHOUT_A_POINT = floats('m{__type__="c",a="x"} 1@5', 'm{__type__="c",a="y"} 1@9 1@10',
+                                            'm{a="x"} 1@9 1@10')
+GROUPS_JOINED_BY_AN_EARLIER_GROUP = floats('m{__type__="c",a="x"} 1@9 1@10', 'm{__type__="c",a="x",b="1"} 1@8',
+                                           'm{a="y",b="1"} 1@4 1@5 1@6', 'm{a="z",b="2"} 1@8 1@9')
 INFO_WITH_A_TYPE = floats('m{instance="a"} 1@10', 'target_info{instance="a",__type__="gauge",v="1"} 1@10')
 TWO_NAMES = floats('m{a="x"} 1@9 1@10', 'n{a="x"} 2@9 2@10')
 SAME_AFTER_NAME = floats('m{a="x"} 1@10', 'm{a="y"} 1@10', 'n{a="x"} 1@10')
@@ -148,6 +154,20 @@ STANDARD = [
      RANGE | {"lookback_ms": 500}),
     ("topk-keeps-its-choice-between-equal-rows", "count(last_over_time((topk(1, abs(m)))[4s:1s]))",
      EQUAL_VALUES_WHERE_TYPES_TAKE_TURNS, INSTANT | {"lookback_ms": 500}),
+    ("topk-keeps-its-choice-above-a-minus", "count(last_over_time((topk(1, -m))[4s:1s]))", JOINED_BY_A_LATER_SERIES,
+     INSTANT | {"lookback_ms": 500}),
+    ("topk-above-a-minus-with-a-first-series-that-comes-later", "count(last_over_time((topk(1, -m))[4s:1s]))",
+     JOINED_BY_AN_EARLIER_SERIES, INSTANT | {"lookback_ms": 500}),
+    ("topk-above-a-minus-with-a-first-series-without-a-point", "topk(1, last_over_time((-m)[4s:1s]))",
+     JOINED_BY_A_SERIES_WITHOUT_A_POINT, INSTANT | {"lookback_ms": 500}),
+    ("topk-keeps-its-choice-above-the-minus-of-a-window",
+     "count(last_over_time((topk(1, -last_over_time(m[500ms])))[4s:1s]))", JOINED_BY_A_LATER_SERIES, INSTANT),
+    ("topk-keeps-its-choice-above-the-minus-of-a-subquery",
+     "count(last_over_time((topk(1, -last_over_time(m[500ms:500ms])))[4s:1s]))", JOINED_BY_A_LATER_SERIES,
+     INSTANT | {"lookback_ms": 400}),
+    ("topk-keeps-its-choice-between-joined-groups",
+     'count(last_over_time((topk(1, last_over_time((label_join(min by (a, b) (m), "b", "-", "a"))[2s:1s])))[8s:1s]))',
+     GROUPS_JOINED_BY_AN_EARLIER_GROUP, INSTANT | {"lookback_ms": 500}),
     ("bottomk-keeps-its-choice-between-equal-quantiles",
      "count(last_over_time((bottomk(1, histogram_quantile(0.5, h)))[3s:1s]))", EQUAL_VALUES_WHERE_TYPES_TAKE_TURNS,
      INSTANT | {"lookback_ms": 500}),

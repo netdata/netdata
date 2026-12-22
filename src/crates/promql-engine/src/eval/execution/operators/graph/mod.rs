@@ -1149,6 +1149,29 @@ where
         classes.map_or(ordinal, |classes| classes.first_of(ordinal))
     }
 
+    /// The classes of the rows that a map joins because their labels are equal here. Equal rows of
+    /// a window or of a stored input are an error instead.
+    fn joined_rows(&mut self) -> Option<&mut CollisionState> {
+        match self {
+            Self::Map(state) => state
+                .collisions()
+                .filter(|classes| classes.has_collisions()),
+            _ => None,
+        }
+    }
+
+    /// The member that gives the row of `ordinal` its place.
+    fn place_of(&self, ordinal: usize) -> usize {
+        match self {
+            Self::Map(state) => state
+                .labels
+                .as_ref()
+                .and_then(MapLabels::collision_classes)
+                .map_or(ordinal, |classes| classes.place_of(ordinal)),
+            _ => ordinal,
+        }
+    }
+
     fn has_deferred_collisions(&self) -> bool {
         match self {
             Self::Stored(state) => state.has_deferred_collisions(),
@@ -1304,6 +1327,9 @@ pub(super) struct CollisionState {
     by_ordinal: AccountedVec<usize>,
     /// The first ordinal of each class.
     first: AccountedVec<usize>,
+    /// Of the members of each class that have had a point, the first in the order of the rows
+    /// (`usize::MAX`: none yet). Kept only where a map in place joins rows.
+    reached: AccountedVec<usize>,
     stamps: AccountedVec<u64>,
     generation: u64,
     growth: Option<AccountedBox<CollisionGrowth>>,
@@ -1314,6 +1340,7 @@ impl CollisionState {
         Self {
             by_ordinal: AccountedVec::new(account, MemoryKind::Workspace),
             first: AccountedVec::new(account, MemoryKind::Workspace),
+            reached: AccountedVec::new(account, MemoryKind::Workspace),
             stamps: AccountedVec::new(account, MemoryKind::Workspace),
             generation: 0,
             growth: None,
@@ -1402,12 +1429,15 @@ impl CollisionState {
             }
         }
         let mut stamps = AccountedVec::with_capacity_in(first.len(), Some(&workspace));
+        let mut reached = AccountedVec::with_capacity_in(first.len(), Some(&workspace));
         for _ in 0..first.len() {
             stamps.push(0);
+            reached.push(usize::MAX);
         }
         Ok(Self {
             by_ordinal,
             first,
+            reached,
             stamps,
             generation: 0,
             growth: appendable.then(|| {
@@ -1453,6 +1483,9 @@ impl CollisionState {
                     let class = self.stamps.len();
                     self.stamps.push(0);
                     self.first.push(prior);
+                    // A roster grows by rows that have a point, so an earlier row had one.
+                    self.reached
+                        .push(if prior < start { prior } else { usize::MAX });
                     self.by_ordinal[prior] = class;
                     class
                 } else {
@@ -1490,6 +1523,14 @@ impl CollisionState {
     fn first_of(&self, ordinal: usize) -> usize {
         self.class_of(ordinal)
             .map_or(ordinal, |class| self.first[class])
+    }
+
+    /// The member that gives the row its place (`reached`), or `ordinal` itself.
+    fn place_of(&self, ordinal: usize) -> usize {
+        self.class_of(ordinal)
+            .map(|class| self.reached[class])
+            .filter(|&reached| reached != usize::MAX)
+            .unwrap_or(ordinal)
     }
 
     pub(super) fn begin(&mut self) {
@@ -2686,14 +2727,18 @@ impl<'q> Graph<'q> {
         index
     }
 
-    /// A number that sorts the rows of `index` as Go's matrix does.
+    /// A number that sorts the rows of `index` as Go's matrix does. A joined row has the number of
+    /// the first of its members that has had a point.
     fn matrix_key<Q: QueryProvider>(
         nodes: &[Node<'_>],
         states: &[RuntimeState<'_, '_, '_, Q>],
-        index: usize,
-        ordinal: usize,
+        mut index: usize,
+        mut ordinal: usize,
     ) -> usize {
-        let index = Self::order_source(nodes, index);
+        while matches!(nodes[index].order, MatrixOrder::Input) {
+            ordinal = states[index].place_of(ordinal);
+            index = nodes[index].children[0];
+        }
         match &nodes[index].order {
             // A node with one step numbers its rows as it emits them.
             MatrixOrder::Emitted | MatrixOrder::Storage => ordinal,
@@ -2734,6 +2779,28 @@ impl<'q> Graph<'q> {
         index
     }
 
+    /// `ordinal` has a point: a joined row stands at the first of its members with one.
+    fn reach<Q: QueryProvider>(
+        nodes: &[Node<'_>],
+        states: &mut [RuntimeState<'_, '_, '_, Q>],
+        index: usize,
+        ordinal: usize,
+    ) {
+        let place = states[index].place_of(ordinal);
+        let input = nodes[index].children[0];
+        let key = |member| Self::matrix_key(nodes, states, input, member);
+        let first = if key(ordinal) < key(place) {
+            ordinal
+        } else {
+            place
+        };
+        if let Some(classes) = states[index].joined_rows()
+            && let Some(class) = classes.class_of(ordinal)
+        {
+            classes.reached[class] = first;
+        }
+    }
+
     fn order_matrix<Q: QueryProvider>(
         nodes: &[Node<'_>],
         index: usize,
@@ -2756,8 +2823,16 @@ impl<'q> Graph<'q> {
                 states[owner].restore_output(output);
                 result?;
             }
-            MatrixOrder::Groups(GroupOrder::Sorted) => {
+            // The rows stand in the order of the input, but for a joined row whose member changes.
+            MatrixOrder::Input if states[index].joined_rows().is_none() => {}
+            MatrixOrder::Input | MatrixOrder::Groups(GroupOrder::Sorted) => {
                 let mut output = states[owner].take_output();
+                if matches!(nodes[index].order, MatrixOrder::Input) {
+                    for sample in &output.samples {
+                        control.check()?;
+                        Self::reach(nodes, states, index, sample.ordinal);
+                    }
+                }
                 let key =
                     |sample: &TickSample| Self::matrix_key(nodes, states, index, sample.ordinal);
                 let result = (|| {

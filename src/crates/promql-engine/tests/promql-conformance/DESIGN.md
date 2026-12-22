@@ -238,13 +238,14 @@ of the repository.
   |---|---|
   | Selector, range function of stored series | storage order ([1888](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L1888), [2316](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L2316)) |
   | Range function of a subquery | order of the rows of that subquery |
-  | Unary minus, `label_replace`, `label_join` | order of the operand; when two rows become equal, all rows go through a Go map |
+  | Unary minus, `label_replace`, `label_join` | order of the operand; when two rows become equal, all rows go through a Go map, and the joined row stands at the first of its members that has a point |
   | `sum`, `quantile` and the other aggregations with one result for each group | each group at its first member that has a point ([1651](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L1651)) |
   | All other functions, binary operators, `topk`, `limitk`, `count_values`, `info` | Go map: first seen, first placed |
 
   A grid whose start and end are equal keeps the order in which the expression returns its rows. In a range query the
-  engine does not know which series get their first point at a later step, so there the place of a group can still
-  change (class `N11` of `known_differences.json`).
+  engine does not know which series get their first point at a later step, so there the place of a group or of a joined
+  row can still change (class `N11` of `known_differences.json`). Groups of rows that come from a Go map keep the storage
+  order: their members have no fixed order in Go either.
 
 | Prometheus boundary | Map iteration in the pinned source |
 |---|---|
@@ -272,7 +273,8 @@ of the repository.
   - `mapped_range_order_is_deterministic_but_instant_and_fixed_order_are_preserved` and
     `one_step_aggregations_order_groups_by_their_first_present_series`;
   - `a_range_function_reads_the_rows_of_a_subquery_in_the_order_of_its_matrix` and the case list
-    `subquery_matrix`, for the rows of a subquery.
+    `subquery_matrix`, for the rows of a subquery;
+  - `a_joined_row_stands_at_the_first_of_its_members_for_the_whole_query`, for rows that become equal.
 - **Not pinned.** For a map larger than one group, nothing shows that first-insertion order is an order unmodified
   Go can produce: Go seeds each map and walks hashed groups. No test checks it.
 

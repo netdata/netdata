@@ -512,6 +512,87 @@ fn a_range_function_reads_the_rows_of_a_subquery_in_the_order_of_its_matrix() {
 }
 
 #[test]
+fn a_joined_row_stands_at_the_first_of_its_members_for_the_whole_query() {
+    // The first and the third series become one row when the type is dropped. Expected values:
+    // Prometheus v0.315.0 with its maps read in the order of insertion, which the engine defines.
+    fn after<const SECONDS: i64>(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + SECONDS) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(1.0),
+        }
+    }
+    let rows = [(true, "0"), (true, "1"), (false, "0"), (false, "2")];
+    let earlier: [fn(usize) -> Sample; 4] = [after::<1>, after::<3>, after::<6>, after::<2>];
+    // The first series has its points last, so before them the engine cannot know the place of the
+    // joined row (class N11). It is right at the end.
+    let later: [fn(usize) -> Sample; 4] = [after::<6>, after::<3>, after::<1>, after::<2>];
+    let control = Control::default();
+    let engine = Engine::default();
+    for (operand, order) in [
+        ("-last_over_time(m[1s])", ["0", "1", "2"]),
+        (
+            "-last_over_time((last_over_time(m[1s]))[1s:1s])",
+            ["0", "1", "2"],
+        ),
+        (
+            "-max by (__type__, z) (last_over_time(m[1s]))",
+            ["0", "1", "2"],
+        ),
+        // These rows are placed when they are first seen.
+        ("-(last_over_time(m[1s]) > 0)", ["0", "2", "1"]),
+        (
+            "label_join(-(last_over_time(m[1s]) > 0), 'y', '', 'x')",
+            ["0", "2", "1"],
+        ),
+    ] {
+        let whole = format!("last_over_time(({operand})[10s:1s])");
+        // The joined row has a point at each step, so a choice between equal values keeps it.
+        let ranked = format!("last_over_time((topk(1, {operand}))[10s:1s])");
+        let nested =
+            format!("last_over_time((topk(1, last_over_time(({operand})[1s:1s])))[10s:1s])");
+        for (samples, expression, expected) in [
+            (earlier, &whole, &order[..]),
+            (earlier, &ranked, &["0"]),
+            (earlier, &nested, &["0"]),
+            (later, &whole, &order[..]),
+        ] {
+            for page in [1, 17] {
+                let mut provider = FixtureProvider::new(5, page, 4);
+                for (index, series) in provider.series.iter_mut().enumerate() {
+                    let (typed, z) = rows[index];
+                    let label = |name: &str, value: &str| (name.into(), value.into());
+                    series.labels = vec![label("__name__", "m")];
+                    series.labels.extend(typed.then(|| label("__type__", "c")));
+                    series.labels.push(label("z", z));
+                    series.source.sample = samples[index];
+                }
+                let options = EngineOptions {
+                    delayed_name_removal: false,
+                    ..Default::default()
+                };
+                let query = engine
+                    .compile(expression.as_bytes(), options, &control)
+                    .unwrap();
+                let request = QueryRequest::Instant { time_ms: 10_000 };
+                let (answer, _, account) = collect_with_account(&query, &provider, request);
+                let found: Vec<_> = answer
+                    .series
+                    .iter()
+                    .map(|series| {
+                        let label = series.labels.0.last().expect("row label");
+                        String::from_utf8(label.value.to_vec()).unwrap()
+                    })
+                    .collect();
+                assert_eq!(found, expected, "{expression}/{page}");
+                drop(answer);
+                account.snapshot().assert_memory_released();
+            }
+        }
+    }
+}
+
+#[test]
 fn computed_windows_keep_fixed_and_offset_membership_on_the_prepared_grid() {
     let control = Control::default();
     let engine = Engine::default();
