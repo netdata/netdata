@@ -44,6 +44,8 @@ enum Callee<'a> {
         item: Item<'a>,
         grouping: Grouping,
         without: bool,
+        /// A grouping may follow the arguments.
+        open: bool,
     },
     Duration(Item<'a>, Mode),
 }
@@ -161,6 +163,7 @@ where
         lexer: Lexer::new_in(input, false, work),
         lookahead: None,
         terminal: false,
+        stopped: false,
         recovery_shifts: 0,
         last_closing: 0,
         arena: Arena::new_in(work.context),
@@ -175,12 +178,20 @@ where
     }
 }
 
+/// The value of `Parser::recovery_shifts` right after a syntax error. Until Go's generated parser
+/// accepts a token again, it drops the tokens that do not fit without another error.
+const RECOVERED: u8 = 3;
+
 struct Parser<'a, 'w, C> {
     work: Work<'w>,
     input: &'a [u8],
     lexer: Lexer<'a, 'w>,
     lookahead: Option<Item<'a>>,
     terminal: bool,
+    /// The input ended before a token fitted after a syntax error. Go's parser returns at once, and
+    /// no construct that is still open reports an error of its own.
+    stopped: bool,
+    /// `RECOVERED` less the tokens accepted since the last syntax error.
     recovery_shifts: u8,
     last_closing: usize,
     arena: Arena,
@@ -202,13 +213,13 @@ where
             self.take()?;
             self.selector(item)?
         } else {
-            if item.kind != ERROR {
-                self.unexpected("", "")?;
-            }
+            self.unexpected("", "")?;
+            self.recover_to(&[EOF, ERROR])?;
             None
         };
         if root.is_some() && !matches!(self.peek()?.kind, EOF | ERROR) {
             self.unexpected("", "")?;
+            self.recover_to(&[EOF, ERROR])?;
         }
         Ok(ParseOutput {
             arena: self.arena,
@@ -219,7 +230,9 @@ where
 
     fn error_owned(&mut self, span: Span, message: AccountedVec<u8>) -> Result<(), Interrupted> {
         self.work.step(0)?;
-        self.errors.push(ParseError { span, message });
+        if !self.stopped {
+            self.errors.push(ParseError { span, message });
+        }
         Ok(())
     }
     fn error_fmt(&mut self, span: Span, message: fmt::Arguments<'_>) -> Result<(), Interrupted> {
@@ -227,11 +240,8 @@ where
         self.error_owned(span, message)
     }
     fn error(&mut self, span: Span, message: impl AsRef<[u8]>) -> Result<(), Interrupted> {
-        self.errors.push(ParseError {
-            span,
-            message: self.work.copy(message.as_ref())?,
-        });
-        Ok(())
+        let message = self.work.copy(message.as_ref())?;
+        self.error_owned(span, message)
     }
 
     fn peek(&mut self) -> Result<Item<'a>, Interrupted> {
@@ -516,7 +526,7 @@ where
 
     fn grouping(&mut self) -> Result<Grouping, Interrupted> {
         if self.expect(LEFT_PAREN, "grouping opts", "\"(\"")?.is_none() {
-            self.recover_to(&[EOF, ERROR])?;
+            self.recovery_shifts = RECOVERED;
             return Ok(None);
         }
         let mut labels = self.work.buffer();
@@ -581,17 +591,25 @@ where
     }
 
     fn recover_to(&mut self, kinds: &[TokenKind]) -> Result<bool, Interrupted> {
+        self.recovery_shifts = RECOVERED;
         loop {
-            self.work.step(1)?;
-            let kind = self.peek()?.kind;
-            if kinds.contains(&kind) {
+            if kinds.contains(&self.peek()?.kind) {
                 return Ok(true);
             }
-            if matches!(kind, EOF | ERROR) {
+            if !self.discard()? {
                 return Ok(false);
             }
+        }
+    }
+
+    /// Drops the next token; false at the end of the input.
+    fn discard(&mut self) -> Result<bool, Interrupted> {
+        self.work.step(1)?;
+        self.stopped = matches!(self.peek()?.kind, EOF | ERROR);
+        if !self.stopped {
             self.lookahead.take();
         }
+        Ok(!self.stopped)
     }
 
     fn matcher(&mut self) -> Result<Option<Matcher>, Interrupted> {
@@ -723,8 +741,9 @@ where
         )))
     }
 
+    /// None: the next token does not fit, and the caller reports it.
     fn fill_value(&mut self) -> Result<Option<f64>, Interrupted> {
-        if self.expect(LEFT_PAREN, "", "")?.is_none() {
+        if self.accept(LEFT_PAREN)?.is_none() {
             return Ok(None);
         }
         let sign = if matches!(self.peek()?.kind, ADD | SUB) {
@@ -734,12 +753,11 @@ where
         };
         let item = self.peek()?;
         if !matches!(item.kind, NUMBER | DURATION) {
-            self.unexpected("", "")?;
             return Ok(None);
         }
         self.take()?;
         let id = self.literal(item)?;
-        if self.expect(RIGHT_PAREN, "", "")?.is_none() {
+        if self.accept(RIGHT_PAREN)?.is_none() {
             return Ok(None);
         }
         let Expr::Number { mut value, .. } = self.arena[id].expression else {
@@ -767,7 +785,8 @@ where
                 } else {
                     Cardinality::OneToMany
                 };
-                if self.peek()?.kind == LEFT_PAREN {
+                let next = self.peek()?.kind;
+                if next == LEFT_PAREN || !starts_expression(next) {
                     matching.include = self.grouping()?;
                 }
             }
@@ -839,11 +858,18 @@ where
                 item,
                 mut grouping,
                 mut without,
+                open,
             } => {
                 let mut end = close;
-                if grouping.is_none() && matches!(self.peek()?.kind, BY | WITHOUT) {
-                    (grouping, without) = self.aggregate_grouping()?;
-                    end = self.last_closing;
+                if open {
+                    let next = self.peek()?.kind;
+                    if matches!(next, BY | WITHOUT) {
+                        (grouping, without) = self.aggregate_grouping()?;
+                    }
+                    // Go has read the next token here, and looks back only from a parenthesis.
+                    if next != RIGHT_PAREN {
+                        end = self.last_closing;
+                    }
                 }
                 let span = Span {
                     start: item.span.start,
@@ -967,10 +993,10 @@ where
         let first = self.peek()?;
         let (timestamp, preprocessor) = if matches!(first.kind, START | END) {
             self.take()?;
-            if self.expect(LEFT_PAREN, "@", "timestamp")?.is_none() {
-                return Ok(());
-            }
-            if self.expect(RIGHT_PAREN, "@", "timestamp")?.is_none() {
+            if self.expect(LEFT_PAREN, "@", "timestamp")?.is_none()
+                || self.expect(RIGHT_PAREN, "@", "timestamp")?.is_none()
+            {
+                self.recovery_shifts = RECOVERED;
                 return Ok(());
             }
             (None, Some(first.kind))
@@ -983,6 +1009,7 @@ where
             let item = self.peek()?;
             if !matches!(item.kind, NUMBER | DURATION) {
                 self.unexpected("@", "timestamp")?;
+                self.recovery_shifts = RECOVERED;
                 return Ok(());
             }
             self.take()?;
@@ -1141,7 +1168,10 @@ where
         )
     }
 
-    fn recover_prefix(
+    /// Reports the next token, which does not fit, as Go's generated parser does: the innermost open
+    /// construct whose grammar has an `error` alternative names itself in the message and gives up
+    /// what it has read. False when there is none; the rest of the input is then only scanned.
+    fn recover(
         &mut self,
         frames: &mut AccountedVec<Frame<'a>>,
         values: &mut AccountedVec<NodeId>,
@@ -1182,19 +1212,25 @@ where
             _ => self.unexpected("", "")?,
         }
         let Some(index) = recovery else {
+            self.recover_to(&[EOF, ERROR])?;
             return Ok(false);
         };
-        self.recovery_shifts = 3;
+        self.recovery_shifts = RECOVERED;
         frames.truncate(index + 1);
         match frames.pop().unwrap() {
-            Frame::Range { left, .. } | Frame::RangeStep { left, .. } => {
-                if self.recover_to(&[RIGHT_BRACKET, EOF, ERROR])? {
-                    self.accept(RIGHT_BRACKET)?;
-                }
+            Frame::Range { left, .. } | Frame::RangeStep { left, .. } | Frame::Offset(left) => {
                 values.push(left);
             }
-            Frame::Offset(left) => values.push(left),
-            Frame::Arguments { callee, .. } => {
+            Frame::Arguments {
+                callee: Callee::Aggregate { item, .. },
+                ..
+            } => {
+                let callee = Callee::Aggregate {
+                    item,
+                    grouping: None,
+                    without: false,
+                    open: false,
+                };
                 values.push(self.finish_call(callee, self.work.buffer(), self.last_closing)?);
             }
             _ => unreachable!(),
@@ -1285,8 +1321,11 @@ where
                             let callee = if item.kind.is_aggregator()
                                 && matches!(next, BY | WITHOUT | LEFT_PAREN)
                             {
+                                let open = !matches!(next, BY | WITHOUT);
                                 let (grouping, without) = self.aggregate_grouping()?;
-                                if self.peek()?.kind == ERROR {
+                                if self.recovery_shifts == RECOVERED
+                                    && !self.recover_to(&[LEFT_PAREN])?
+                                {
                                     failed = true;
                                     break;
                                 }
@@ -1294,6 +1333,7 @@ where
                                     item: item.copy_in(self.work)?,
                                     grouping,
                                     without,
+                                    open,
                                 })
                             } else if item.kind.is_function_identifier() && next == LEFT_PAREN {
                                 Some(Callee::Function(item.copy_in(self.work)?))
@@ -1301,14 +1341,13 @@ where
                                 None
                             };
                             if let Some(callee) = callee {
-                                if self.expect(LEFT_PAREN, "aggregation", "")?.is_none() {
-                                    if matches!(callee, Callee::Aggregate { .. }) {
-                                        values.push(self.finish_call(
-                                            callee,
-                                            self.work.buffer(),
-                                            self.last_closing,
-                                        )?);
-                                    } else {
+                                if self.accept(LEFT_PAREN)?.is_none() {
+                                    frames.push(Frame::Arguments {
+                                        callee,
+                                        arguments: self.work.buffer(),
+                                        mode,
+                                    });
+                                    if !self.recover(&mut frames, &mut values)? {
                                         failed = true;
                                         break;
                                     }
@@ -1336,7 +1375,7 @@ where
                         STEP | RANGE | MAX_OF | MIN_OF if mode != Mode::Normal => {
                             self.take()?;
                             if self.accept(LEFT_PAREN)?.is_none() {
-                                if !self.recover_prefix(&mut frames, &mut values)? {
+                                if !self.recover(&mut frames, &mut values)? {
                                     failed = true;
                                     break;
                                 }
@@ -1352,7 +1391,7 @@ where
                                         self.work.buffer(),
                                         close.span.end,
                                     )?);
-                                } else if !self.recover_prefix(&mut frames, &mut values)? {
+                                } else if !self.recover(&mut frames, &mut values)? {
                                     failed = true;
                                     break;
                                 }
@@ -1361,8 +1400,15 @@ where
                                 frames.push(Frame::Parse(0, Mode::Duration));
                             }
                         }
+                        _ if self.recovery_shifts == RECOVERED => {
+                            if !self.discard()? {
+                                failed = true;
+                                break;
+                            }
+                            frames.push(Frame::Prefix(mode));
+                        }
                         _ => {
-                            if !self.recover_prefix(&mut frames, &mut values)? {
+                            if !self.recover(&mut frames, &mut values)? {
                                 failed = true;
                                 break;
                             }
@@ -1408,6 +1454,9 @@ where
                         self.take()?;
                         let (matching, return_bool) = if mode == Mode::Normal {
                             let Some(modifiers) = self.binary_matching()? else {
+                                if self.recover(&mut frames, &mut values)? {
+                                    continue;
+                                }
                                 failed = true;
                                 break;
                             };
@@ -1434,7 +1483,17 @@ where
                 }
                 Frame::Paren(open, mode) => {
                     let child = values.pop().unwrap();
-                    let Some(close) = self.expect(RIGHT_PAREN, "", "")? else {
+                    let Some(close) = self.accept(RIGHT_PAREN)? else {
+                        if self.recovery_shifts != RECOVERED {
+                            if self.recover(&mut frames, &mut values)? {
+                                continue;
+                            }
+                        } else if self.discard()? {
+                            values.push(child);
+                            frames.push(Frame::Paren(open, mode));
+                            frames.push(Frame::Rest(0, mode));
+                            continue;
+                        }
                         failed = true;
                         break;
                     };
@@ -1517,6 +1576,12 @@ where
                     mode,
                 } => {
                     arguments.push(values.pop().unwrap());
+                    if self.recovery_shifts == RECOVERED
+                        && !self.recover_to(&[COMMA, RIGHT_PAREN])?
+                    {
+                        failed = true;
+                        break;
+                    }
                     if let Some(comma) = self.accept(COMMA)? {
                         if let Some(close) = self.accept(RIGHT_PAREN)? {
                             self.error(
@@ -1528,16 +1593,7 @@ where
                             let mut last_comma = comma.span;
                             loop {
                                 self.work.step(1)?;
-                                let next = self.peek()?.kind;
-                                if next == NUMBER
-                                    || next == DURATION
-                                    || next == STRING
-                                    || next == LEFT_PAREN
-                                    || next == LEFT_BRACE
-                                    || next == ADD
-                                    || next == SUB
-                                    || next.is_metric_identifier()
-                                {
+                                if starts_expression(self.peek()?.kind) {
                                     break;
                                 }
                                 self.error(
@@ -1564,9 +1620,15 @@ where
                     } else if let Some(close) = self.accept(RIGHT_PAREN)? {
                         values.push(self.finish_call(callee, arguments, close.span.end)?);
                     } else {
-                        self.unexpected("", "")?;
-                        failed = true;
-                        break;
+                        frames.push(Frame::Arguments {
+                            callee,
+                            arguments,
+                            mode,
+                        });
+                        if !self.recover(&mut frames, &mut values)? {
+                            failed = true;
+                            break;
+                        }
                     }
                 }
                 Frame::DurationFirst(callee) => {
@@ -1574,7 +1636,7 @@ where
                     if self.accept(COMMA)?.is_some() {
                         frames.push(Frame::DurationSecond(callee, first));
                         frames.push(Frame::Parse(0, Mode::Duration));
-                    } else if !self.recover_prefix(&mut frames, &mut values)? {
+                    } else if !self.recover(&mut frames, &mut values)? {
                         failed = true;
                         break;
                     }
@@ -1587,7 +1649,7 @@ where
                             AccountedVec::from_slice_in(&[first, second], self.work.context),
                             close.span.end,
                         )?);
-                    } else if !self.recover_prefix(&mut frames, &mut values)? {
+                    } else if !self.recover(&mut frames, &mut values)? {
                         failed = true;
                         break;
                     }
@@ -1605,6 +1667,7 @@ where
                         values.push(self.finish_range(left, opening, range, close)?);
                     } else {
                         self.unexpected("subquery or range", "\":\" or \"]\"")?;
+                        self.recovery_shifts = RECOVERED;
                         values.push(left);
                     }
                 }
@@ -1613,6 +1676,7 @@ where
                     if let Some(close) = self.expect(RIGHT_BRACKET, "subquery selector", "\"]\"")? {
                         values.push(self.subquery(left, range, Some(step), close.span.end));
                     } else {
+                        self.recovery_shifts = RECOVERED;
                         values.push(left);
                     }
                 }
@@ -1625,11 +1689,10 @@ where
         }
         let root = if failed { None } else { values.pop() };
         if root.is_some() && !matches!(self.peek()?.kind, EOF | ERROR) {
-            if self.recovery_shifts == 3 {
-                self.recover_to(&[EOF, ERROR])?;
-            } else {
+            if self.recovery_shifts != RECOVERED {
                 self.unexpected("", "")?;
             }
+            self.recover_to(&[EOF, ERROR])?;
         }
         Ok(ParseOutput {
             arena: self.arena,
@@ -1637,6 +1700,13 @@ where
             errors: self.errors,
         })
     }
+}
+
+fn starts_expression(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        NUMBER | DURATION | STRING | LEFT_PAREN | LEFT_BRACE | ADD | SUB
+    ) || kind.is_metric_identifier()
 }
 
 struct Description<'a, 'b>(&'a Item<'b>);
@@ -1827,10 +1897,269 @@ mod tests {
     }
 
     #[test]
+    fn a_syntax_error_recovers_as_the_generated_parser_of_go_does() {
+        // The complete list of errors of the pinned Prometheus, with the position of each.
+        type Expected = &'static [(usize, usize, &'static str)];
+        let cases: &[(&str, Expected)] = &[
+            (
+                "sum(m offset (1s * 2) + m)",
+                &[(
+                    24,
+                    25,
+                    r#"unexpected identifier "m" in offset, expected number, duration, step(), or range()"#,
+                )],
+            ),
+            (
+                "m offset (1s * 2) / (3 atan2 5)",
+                &[
+                    (
+                        23,
+                        28,
+                        "unexpected <op:atan2> in offset, expected number, duration, step(), or range()",
+                    ),
+                    (30, 31, r#"unexpected ")""#),
+                ],
+            ),
+            (
+                "m[(2]",
+                &[
+                    (
+                        4,
+                        5,
+                        r#"unexpected "]" in subquery or range selector, expected number, duration, step(), or range()"#,
+                    ),
+                    (5, 5, "unclosed left parenthesis"),
+                ],
+            ),
+            (
+                "m[5m:(1 2)]",
+                &[(
+                    8,
+                    9,
+                    r#"unexpected number "2" in subquery selector, expected number, duration, step(), range(), or "]""#,
+                )],
+            ),
+            (
+                "sum(1 (2))",
+                &[
+                    (6, 7, r#"unexpected "(" in aggregation"#),
+                    (0, 5, "no arguments for aggregate expression provided"),
+                ],
+            ),
+            (
+                "sum(m 1) by (a)",
+                &[
+                    (6, 7, r#"unexpected number "1" in aggregation"#),
+                    (0, 7, "no arguments for aggregate expression provided"),
+                ],
+            ),
+            (
+                "topk(1, m n)",
+                &[
+                    (10, 11, r#"unexpected identifier "n" in aggregation"#),
+                    (0, 6, "no arguments for aggregate expression provided"),
+                ],
+            ),
+            ("abs(m n)", &[(6, 7, r#"unexpected identifier "n""#)]),
+            ("(m n)", &[(3, 4, r#"unexpected identifier "n""#)]),
+            (
+                "(m offset (1 2) n * n",
+                &[
+                    (
+                        13,
+                        14,
+                        r#"unexpected number "2" in offset, expected number, duration, step(), or range()"#,
+                    ),
+                    (16, 17, r#"unexpected identifier "n""#),
+                    (21, 21, "unclosed left parenthesis"),
+                ],
+            ),
+            (
+                "(m offset (1 2) * n) n",
+                &[
+                    (
+                        13,
+                        14,
+                        r#"unexpected number "2" in offset, expected number, duration, step(), or range()"#,
+                    ),
+                    (19, 20, r#"unexpected ")""#),
+                ],
+            ),
+            (
+                "m @ (1) + n",
+                &[(4, 5, r#"unexpected "(" in @, expected timestamp"#)],
+            ),
+            (
+                "m @ (1) 1",
+                &[(4, 5, r#"unexpected "(" in @, expected timestamp"#)],
+            ),
+            (
+                "sum by a (m)",
+                &[(
+                    7,
+                    8,
+                    r#"unexpected identifier "a" in grouping opts, expected "(""#,
+                )],
+            ),
+            (
+                "sum by (a b) (m, m)",
+                &[
+                    (
+                        10,
+                        11,
+                        r#"unexpected identifier "b" in grouping opts, expected "," or ")""#,
+                    ),
+                    (
+                        0,
+                        19,
+                        "wrong number of arguments for aggregate expression provided, expected 1, got 2",
+                    ),
+                ],
+            ),
+            (
+                "sum by (a 1) 2",
+                &[
+                    (
+                        10,
+                        11,
+                        r#"unexpected number "1" in grouping opts, expected "," or ")""#,
+                    ),
+                    (13, 14, r#"unexpected number "2" in aggregation"#),
+                    (0, 14, "no arguments for aggregate expression provided"),
+                ],
+            ),
+            (
+                "m + on a n",
+                &[
+                    (
+                        7,
+                        8,
+                        r#"unexpected identifier "a" in grouping opts, expected "(""#,
+                    ),
+                    (9, 10, r#"unexpected identifier "n""#),
+                ],
+            ),
+            (
+                "m + on (a) group_left ) n",
+                &[(23, 25, "unexpected right parenthesis ')'")],
+            ),
+            (
+                "m + on (a) fill(x) n",
+                &[(16, 17, r#"unexpected identifier "x""#)],
+            ),
+            (
+                "m + on (a) fill 1) n",
+                &[
+                    (16, 17, r#"unexpected number "1""#),
+                    (18, 20, "unexpected right parenthesis ')'"),
+                ],
+            ),
+            (
+                "(m, ",
+                &[
+                    (2, 3, r#"unexpected ",""#),
+                    (4, 4, "unclosed left parenthesis"),
+                ],
+            ),
+            (
+                r#"m n "\q""#,
+                &[
+                    (2, 3, r#"unexpected identifier "n""#),
+                    (4, 8, "unknown escape sequence U+0071 'q'"),
+                ],
+            ),
+            (
+                "sum(m (",
+                &[
+                    (7, 7, "unclosed left parenthesis"),
+                    (0, 0, "no arguments for aggregate expression provided"),
+                ],
+            ),
+            (
+                "sum(m, m) )",
+                &[
+                    (11, 11, "unexpected right parenthesis ')'"),
+                    (
+                        0,
+                        9,
+                        "wrong number of arguments for aggregate expression provided, expected 1, got 2",
+                    ),
+                ],
+            ),
+            (
+                "( sum(m, m) 5 )",
+                &[
+                    (
+                        2,
+                        13,
+                        "wrong number of arguments for aggregate expression provided, expected 1, got 2",
+                    ),
+                    (12, 13, r#"unexpected number "5""#),
+                ],
+            ),
+            (
+                "m[5m 3s] + n[1s:2 3]",
+                &[(
+                    5,
+                    7,
+                    r#"unexpected duration "3s" in subquery or range, expected ":" or "]""#,
+                )],
+            ),
+            (
+                "m[5m,1m]",
+                &[(
+                    4,
+                    5,
+                    r#"unexpected "," in subquery or range, expected ":" or "]""#,
+                )],
+            ),
+            (
+                "topk(1, sum(m m), n)",
+                &[
+                    (14, 15, r#"unexpected identifier "m" in aggregation"#),
+                    (8, 6, "no arguments for aggregate expression provided"),
+                    (16, 17, r#"unexpected ",""#),
+                ],
+            ),
+            (
+                "sum(sum(m m) m)",
+                &[
+                    (10, 11, r#"unexpected identifier "m" in aggregation"#),
+                    (4, 0, "no arguments for aggregate expression provided"),
+                    (13, 14, r#"unexpected identifier "m""#),
+                ],
+            ),
+            (
+                "m offset m offset 5m",
+                &[(
+                    9,
+                    10,
+                    r#"unexpected identifier "m" in offset, expected number, duration, step(), or range()"#,
+                )],
+            ),
+        ];
+        for (query, expected) in cases {
+            let output = parse(query.as_bytes(), ParserOptions::default(), |pattern| {
+                Selector::compile_in(pattern, None)
+            });
+            let errors: Vec<_> = output
+                .errors
+                .iter()
+                .map(|error| {
+                    let message = std::str::from_utf8(&error.message).unwrap();
+                    (error.span.start, error.span.end, message)
+                })
+                .collect();
+            assert_eq!(errors, *expected, "{query}");
+        }
+    }
+
+    #[test]
     fn cancellation_during_scanning_and_recovery_releases_partial_parse() {
         for input in [
             [b"sum by(".as_slice(), &b"a,".repeat(100_000), b"a)(m)"].concat(),
             [b"sum by(".as_slice(), &b"@ ".repeat(100_000), b")(m)"].concat(),
+            [b"(m offset (1 2)".as_slice(), &b" n".repeat(100_000), b")"].concat(),
         ] {
             let engine = EngineAccounting::default();
             let account = engine.query();
