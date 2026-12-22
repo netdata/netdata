@@ -95,6 +95,10 @@ STANDARD = [
      RANGE | {"end_ms": 11000, "step_ms": 2000, "lookback_ms": 5000}, AT_SEVEN),
     ("storage-error-below-an-aggregation-of-a-fixed-window", "sum(changes(m[4s] @ 9))", SECOND_SERIES_FAILS, RANGE,
      AT_SEVEN),
+    ("name-written-below-a-set-operation-in-a-subquery",
+     'last_over_time((label_join(abs(m), "__name__", "-", "a") and n)[1s:])', TWO_NAMES, INSTANT),
+    ("type-written-below-a-set-operation-in-a-subquery",
+     'last_over_time((label_replace(abs(m), "__type__", "gauge", "", "") and on (a) n)[1s:])', TWO_NAMES, INSTANT),
 ]
 # The same for the profile upstream-tests.
 UPSTREAM = [

@@ -324,13 +324,7 @@ impl BinaryState {
                     let input = if side == 0 { left_output } else { right_output };
                     if let Some(position) = position {
                         let sample = &input.samples[position];
-                        selected = (
-                            side,
-                            sample.ordinal,
-                            sample.drop_name
-                                || (!options.delayed_name_removal
-                                    && self.plan.sides[side].rows[sample.ordinal].drop_name),
-                        );
+                        selected = (side, sample.ordinal, sample.drop_name);
                         let value = OwnedValue::from_sample_checked(
                             sample.value.as_ref(),
                             run.control,
