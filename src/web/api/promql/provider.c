@@ -111,9 +111,9 @@ static void query_close(void *context __maybe_unused, void *handle) {
     freez(query);
 }
 
-static uint32_t selection_open(void *context, void *query, const netdata_promql_selection_request_t *request,
+static uint32_t selection_open(void *context __maybe_unused, void *query, const netdata_promql_selection_request_t *request,
                                 const netdata_promql_callback_control_t *control, void **out,
-                                netdata_promql_bytes_t *error) {
+                                netdata_promql_bytes_t *error __maybe_unused) {
     PROMQL_READ_FRAME frame;
     promql_read_operation(&frame, control);
     if(!promql_read_poll(&frame)) return frame.interrupted;
@@ -126,10 +126,7 @@ static uint32_t selection_open(void *context, void *query, const netdata_promql_
         selection->names_only = name.len == sizeof("__name__") - 1 &&
             !memcmp(name.data, "__name__", sizeof("__name__") - 1);
     }
-    if(!promql_selection_prefilters(selection, request->matchers)) {
-        promql_selection_destroy(selection);
-        return promql_provider_error(context, "cannot allocate metadata prefilters", error);
-    }
+    promql_selection_prefilters(selection, request->matchers);
     *out = selection;
     return NETDATA_PROMQL_OK;
 }
@@ -173,7 +170,7 @@ static void cursor_advance(const PROMQL_CURSOR *cursor, PROMQL_PROJECTION *proje
 
 static uint32_t cursor_open(void *context, void *handle, netdata_promql_bounds_t bounds,
                             const netdata_promql_callback_control_t *control, netdata_promql_cursor_open_t *out,
-                            netdata_promql_bytes_t *error) {
+                            netdata_promql_bytes_t *error __maybe_unused) {
     PROMQL_READ_FRAME frame;
     promql_read_operation(&frame, control);
     if(!promql_read_poll(&frame)) return frame.interrupted;
@@ -181,8 +178,6 @@ static uint32_t cursor_open(void *context, void *handle, netdata_promql_bounds_t
     PROMQL_PHYSICAL *physical = series->physical;
     PROMQL_PROVIDER_CONTEXT *owner = context;
     size_t spans = physical->span_count;
-    if(spans > (SIZE_MAX - sizeof(PROMQL_CURSOR)) / sizeof(PROMQL_SPAN_STATE))
-        return promql_provider_error(owner, "cannot allocate cursor spans", error);
     PROMQL_CURSOR *cursor = callocz(1, sizeof(*cursor) + spans * sizeof(*cursor->spans));
     cursor->physical = physical;
     cursor->bounds = bounds;

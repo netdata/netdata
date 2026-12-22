@@ -111,14 +111,10 @@ static size_t physical_slot(PROMQL_PROVIDER_QUERY *query, RRDHOST *host, const n
     }
 }
 
-static bool physical_capacity(PROMQL_PROVIDER_QUERY *query) {
-    if(query->capacity && query->used + query->tombstones < query->capacity / 2) return true;
+static void physical_capacity(PROMQL_PROVIDER_QUERY *query) {
+    if(query->capacity && query->used + query->tombstones < query->capacity / 2) return;
     size_t capacity = query->capacity ? query->capacity : 16;
-    if(query->used >= capacity / 4) {
-        if(capacity > SIZE_MAX / 2) return false;
-        capacity *= 2;
-    }
-    if(capacity > SIZE_MAX / sizeof(*query->physical)) return false;
+    if(query->used >= capacity / 4) capacity *= 2;
     PROMQL_PHYSICAL **slots = callocz(capacity, sizeof(*slots));
     PROMQL_PHYSICAL **previous = query->physical;
     size_t old_capacity = query->capacity;
@@ -131,7 +127,6 @@ static bool physical_capacity(PROMQL_PROVIDER_QUERY *query) {
             slots[physical_slot(query, item->host->host, item->uuid)] = item;
     }
     freez(previous);
-    return true;
 }
 
 static void physical_destroy(PROMQL_PHYSICAL *physical) {
@@ -263,7 +258,7 @@ static bool bytes_equal(netdata_promql_bytes_t bytes, const char *text) {
     return !promql_label_compare(bytes, promql_bytes(text));
 }
 
-bool promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_matchers_t matchers) {
+void promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_matchers_t matchers) {
     size_t count = 0;
     for(uint64_t i = 0; i < matchers.len; i++) {
         const netdata_promql_matcher_t *matcher = &matchers.data[i];
@@ -272,8 +267,7 @@ bool promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_mat
             bytes_equal(matcher->name, "netdata_host_id") || bytes_equal(matcher->name, "netdata_dimension_id") ||
             bytes_equal(matcher->name, "netdata_dimension_name"))) count++;
     }
-    if(count > SIZE_MAX / sizeof(*selection->prefilters)) return false;
-    if(!count) return true;
+    if(!count) return;
     selection->prefilters = callocz(count, sizeof(*selection->prefilters));
     for(uint64_t i = 0; i < matchers.len; i++) {
         const netdata_promql_matcher_t *matcher = &matchers.data[i];
@@ -291,7 +285,6 @@ bool promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_mat
                        !memchr(matcher->value.data, 0, matcher->value.len) &&
                        (bytes_equal(matcher->name, "netdata_context") ||
                         (bytes_equal(matcher->name, "__name__") && memchr(matcher->value.data, '.', matcher->value.len)));
-        if(matcher->value.len > SIZE_MAX - 1) return false;
         uint8_t *value = mallocz((size_t)matcher->value.len + 1);
         copy->value.data = value;
         memcpy((void *)copy->name.data, matcher->name.data, (size_t)matcher->name.len);
@@ -303,7 +296,6 @@ bool promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_mat
         copy->name.len = matcher->name.len;
         copy->value.len = matcher->value.len;
     }
-    return true;
 }
 
 static bool context_prefilter(PROMQL_SELECTION *selection, STRING *context_id) {
@@ -446,11 +438,7 @@ static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, PROMQL_READ
             return NULL;
         }
         if(!physical->span_count) { physical_destroy(physical); return NULL; }
-        if(!physical_capacity(query)) {
-            physical_destroy(physical);
-            *status = promql_provider_error(query->context, "cannot allocate metric index", error);
-            return NULL;
-        }
+        physical_capacity(query);
         size_t slot = physical_slot(query, host, physical->uuid);
         if(query->physical[slot] == PHYSICAL_REMOVED) query->tombstones--;
         query->physical[slot] = physical;
@@ -529,7 +517,6 @@ static const char *physical_name(const PROMQL_PHYSICAL *physical) {
 static PROMQL_SERIES *series_create(PROMQL_PHYSICAL *physical, bool alias) {
     PROMQL_LABEL_SET *chart = physical->chart_labels, *host = physical->host_labels;
     size_t count = chart->count + 1 + (host ? host->count + 2 : 0);
-    if(count > (SIZE_MAX - sizeof(PROMQL_SERIES)) / sizeof(netdata_promql_label_t)) return NULL;
     PROMQL_SERIES *series = callocz(1, sizeof(*series) + count * sizeof(*series->labels));
     series->physical = physical;
     series->label_count = count;
@@ -626,10 +613,6 @@ uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *fr
         PROMQL_PHYSICAL *physical = selection->pending_alias;
         selection->pending_alias = NULL;
         PROMQL_SERIES *series = series_create(physical, true);
-        if(!series) {
-            promql_physical_release(physical);
-            return promql_provider_error(selection->query->context, "cannot allocate series alias", error);
-        }
         *out = (netdata_promql_series_open_t){series, {series->labels, series->label_count}};
         if(stats) promql_provider_count(owner, &stats->aliases_emitted, 1);
         return NETDATA_PROMQL_OK;
@@ -677,10 +660,6 @@ uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *fr
         if(!physical) continue;
         selection->context_represented = selection->names_only;
         PROMQL_SERIES *series = series_create(physical, false);
-        if(!series) {
-            promql_physical_release(physical);
-            return promql_provider_error(selection->query->context, "cannot allocate series labels", error);
-        }
         if(strcmp(physical_name(physical), physical->chart_labels->alias)) {
             physical->references++;
             selection->pending_alias = physical;

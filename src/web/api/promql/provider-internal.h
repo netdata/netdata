@@ -98,7 +98,7 @@ void promql_physical_release(PROMQL_PHYSICAL *physical);
 uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *frame,
                               netdata_promql_series_open_t *out, netdata_promql_bytes_t *error);
 void promql_selection_destroy(PROMQL_SELECTION *selection);
-bool promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_matchers_t matchers);
+void promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_matchers_t matchers);
 uint32_t promql_provider_error(PROMQL_PROVIDER_CONTEXT *context, const char *message,
                                netdata_promql_bytes_t *error);
 uint32_t promql_storage_error(PROMQL_PROVIDER_CONTEXT *context, const PROMQL_READ_FRAME *frame,

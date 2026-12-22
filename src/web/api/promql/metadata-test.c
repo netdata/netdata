@@ -288,7 +288,8 @@ static int changed_labels_during_selection(PROMQL_PROVIDER_QUERY *query, PROMQL_
         .name = promql_bytes("__name__"), .value = promql_bytes("fixture_shared_labels")};
     netdata_promql_series_open_t rows[3] = {0};
     netdata_promql_bytes_t error = {0};
-    int errors = !promql_selection_prefilters(selection, (netdata_promql_matchers_t){&exact, 1});
+    promql_selection_prefilters(selection, (netdata_promql_matchers_t){&exact, 1});
+    int errors = 0;
     size_t count = 0;
     while(!errors && count < 3) {
         if(count == 2) {
@@ -332,21 +333,20 @@ static void context_filter_scan(CONTEXT_FILTER_PROBE *probe, PROMQL_PROVIDER_QUE
     selection->query = query;
     PROMQL_READ_FRAME frame = {.call_control = probe->control};
     netdata_promql_bytes_t error = {0};
-    uint32_t status = NETDATA_PROMQL_PROVIDER_ERROR;
+    uint32_t status;
     unsigned rows = 0;
     int errors = 0;
     netdata_promql_provider_t provider = promql_provider(query->context);
-    if(promql_selection_prefilters(selection, (netdata_promql_matchers_t){matchers, count})) {
-        for(;;) {
-            netdata_promql_series_open_t series = {0};
-            status = promql_metadata_next(selection, &frame, &series, &error);
-            if(status != NETDATA_PROMQL_OK) break;
-            rows++;
-            const netdata_promql_label_t *label = find_label(series.labels, "netdata_context");
-            errors += !label || (expected_context && promql_label_compare(label->value, promql_bytes(expected_context)));
-            if(retained && !retained->handle) *retained = series;
-            else provider.series_close(provider.context, series.handle);
-        }
+    promql_selection_prefilters(selection, (netdata_promql_matchers_t){matchers, count});
+    for(;;) {
+        netdata_promql_series_open_t series = {0};
+        status = promql_metadata_next(selection, &frame, &series, &error);
+        if(status != NETDATA_PROMQL_OK) break;
+        rows++;
+        const netdata_promql_label_t *label = find_label(series.labels, "netdata_context");
+        errors += !label || (expected_context && promql_label_compare(label->value, promql_bytes(expected_context)));
+        if(retained && !retained->handle) *retained = series;
+        else provider.series_close(provider.context, series.handle);
     }
     promql_selection_destroy(selection);
     errors += status != expected_status || rows != expected_rows;
