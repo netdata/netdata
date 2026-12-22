@@ -10,12 +10,6 @@
    "difference": "^missing (warnings|infos) beside the error: ",
    "request": "quantile_over_time\\(scalar\\(|__type__"
   },
-  "N5": {
-   "description": "Two or more parts of one query raise the same annotation text, at different positions. Prometheus and the engine both keep one annotation for each text: the one added last. Prometheus evaluates each operand over the whole range before the next, and an aggregation after its expression, so it names the part that is last in this order. The engine evaluates all parts step by step, so it names the last part that raises the text at the latest step. The positions differ where a part has several steps (a range query or a subquery), and also in an instant query below or and unless, for example v </ (v or (1 </ v)). The rest of the answer is equal.",
-   "example": "sum by(id)(m) and sum by(id)(m @ end()) as a range query, where m mixes floats and histograms",
-   "difference": "^place of the (warnings|infos): ",
-   "request": "^\\S+ range |\\[[^\\]]*:|\\b(or|unless)\\b"
-  },
   "N8": {
    "description": "Two errors can occur in one query. Each is a storage fault or an error of the query itself: two equal label sets in an operand, a value that a parameter cannot have (NaN for topk), or a parenthesized raw matrix inside a parameter of a range query, which Prometheus refuses with \"cannot do range evaluation\". No storage fault is necessary: two errors of the query itself are sufficient. Both fail, but they return different errors. Prometheus evaluates each operand over the whole range before the next (an aggregation's parameter before its expression, a real subquery argument before the other arguments), checks the value of an aggregation's parameter after it has evaluated the expression, meets a selector's storage error only when it reaches that selector, and returns the first error it meets. The engine expands every selector when the query opens and then evaluates all operands step by step, so it returns a later operand's selection error, the error at the earliest step, the error of the parameter's value, or \"cannot do range evaluation\" instead. Where only one of the two errors occurs, both engines return it. For changes and resets over a float and a histogram at one time the engine has an error of its own, because Prometheus never ends there.",
    "example": "a + on(job) b as a range query, with an iterator fault on a at 1 s and a selection fault on b: Prometheus returns a's fault, the engine b's. Without a fault: topk(scalar(m), sum_over_time({__name__=~\"m|n\"}[1s])), where m has two series and n has the labels of one of them: Prometheus returns the equal label sets, the engine the NaN parameter",
@@ -111,26 +105,6 @@
     "seek-fault-upstream-tests"
    ]
   },
-  "fixed_ranking": {
-   "N5": [
-    "mixed-server-default-0-range",
-    "mixed-server-default-10-range",
-    "mixed-server-default-11-range",
-    "mixed-server-default-5-range",
-    "mixed-server-default-6-range",
-    "mixed-server-default-7-range",
-    "mixed-server-default-8-range",
-    "mixed-server-default-9-range",
-    "mixed-upstream-tests-0-range",
-    "mixed-upstream-tests-10-range",
-    "mixed-upstream-tests-11-range",
-    "mixed-upstream-tests-5-range",
-    "mixed-upstream-tests-6-range",
-    "mixed-upstream-tests-7-range",
-    "mixed-upstream-tests-8-range",
-    "mixed-upstream-tests-9-range"
-   ]
-  },
   "generated": {
    "N12": [
     "2:10032",
@@ -223,9 +197,6 @@
     "2:9051",
     "2:9341"
    ],
-   "N5": [
-    "2:9178"
-   ],
    "N8": [
     "2:2869"
    ],
@@ -286,18 +257,11 @@
    "N17": [
     "equal-series-error-names-the-metric"
    ],
-   "N5": [
-    "warning-place-two-operands"
-   ],
    "N8": [
     "first-error-parameter-or-operand"
    ]
   },
   "group_contributor": {
-   "N5": [
-    "single-value:mixed:4:25:False:range",
-    "single-value:mixed:4:25:True:range"
-   ],
    "R": [
     "single-value:nan:4:18:False:range",
     "single-value:nan:4:18:True:range"

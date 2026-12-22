@@ -1262,14 +1262,7 @@ where
         &mut self,
         parent: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
-        let notes = std::mem::replace(self.run.notes, AnnotationBuilder::new(self.run.account));
-        parent.notes.merge(
-            notes,
-            &parent.compiled.expression.source,
-            Some(parent.control),
-            parent.account,
-        )?;
-        Ok(())
+        parent.merge_notes(self.run.take_notes())
     }
 
     pub(in crate::eval::execution) fn sync_resources(&mut self) {
@@ -1508,6 +1501,9 @@ where
             publish: bool,
             node: usize,
             phase: Phase,
+            // What the chain itself noted at its steps. Go evaluates an operand over the whole range
+            // before the operation, so the operands' notes and those of a window's arguments merge first.
+            own: Option<AnnotationBuilder>,
         }
         impl Frame {
             fn new(chain: usize, publish: bool) -> Self {
@@ -1516,6 +1512,7 @@ where
                     publish,
                     node: 0,
                     phase: Phase::Begin,
+                    own: None,
                 }
             }
         }
@@ -1548,6 +1545,15 @@ where
                 while current.node < owner.nodes.len() {
                     match &mut current.phase {
                         Phase::Begin => {
+                            if current.node == 0 {
+                                current.own = Some(owner.run.take_notes());
+                            } else if !matches!(
+                                owner.nodes[current.node].operation,
+                                Operation::Window(_)
+                            ) && let Some(own) = current.own.take()
+                            {
+                                owner.run.merge_notes(own)?;
+                            }
                             current.phase = if let Some(args) = &owner.arguments {
                                 Phase::Arguments(
                                     0,
@@ -1572,7 +1578,14 @@ where
                             let child = match (owner.states.get(current.node), *next) {
                                 (Some(RuntimeState::Binary(state)), 0) => Some((state.left, true)),
                                 (Some(RuntimeState::Binary(state)), 1) => Some((state.right, true)),
-                                (Some(RuntimeState::Subquery(state)), 0) if !state.discarded() => {
+                                (Some(RuntimeState::Subquery(state)), 0) if state.discarded() => {
+                                    children[state.child]
+                                        .as_mut()
+                                        .expect("finished operand")
+                                        .merge_notes(&mut owner.run)?;
+                                    None
+                                }
+                                (Some(RuntimeState::Subquery(state)), 0) => {
                                     Some((state.child, state.bare_child().is_some()))
                                 }
                                 _ => None,
@@ -1589,6 +1602,9 @@ where
                             current.phase = Phase::Begin;
                         }
                     }
+                }
+                if let Some(own) = current.own.take() {
+                    owner.run.merge_notes(own)?;
                 }
                 owner.finish_marks(children)?;
                 if current.chain != root {

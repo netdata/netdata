@@ -317,6 +317,20 @@ impl FoldRun<'_> {
         }
     }
 
+    fn take_notes(&mut self) -> AnnotationBuilder {
+        std::mem::replace(self.notes, AnnotationBuilder::new(self.account))
+    }
+
+    fn merge_notes(&mut self, later: AnnotationBuilder) -> Result<(), ExecutionError> {
+        self.notes.merge(
+            later,
+            &self.compiled.expression.source,
+            Some(self.control),
+            self.account,
+        )?;
+        Ok(())
+    }
+
     fn window_notes(
         &mut self,
         kinds: &[Option<AnnotationKind>],

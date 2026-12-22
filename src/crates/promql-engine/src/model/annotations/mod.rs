@@ -235,6 +235,17 @@ struct Annotation {
     monotonicity: Option<AccountedBox<Monotonicity>>,
 }
 impl Annotation {
+    /// Whether the part of the query that raised this holds the part that raised `other`.
+    /// Only a window over a subquery, the innermost part of its chain, has the default span.
+    fn contains(&self, other: &Self) -> bool {
+        let (Some(outer), Some(inner)) = (self.span, other.span) else {
+            return false;
+        };
+        outer != inner
+            && outer != Span::default()
+            && (inner == Span::default() || outer.start <= inner.start && inner.end <= outer.end)
+    }
+
     fn format(
         &mut self,
         query: &[u8],
@@ -400,7 +411,7 @@ impl CallbackAnnotations {
                 };
                 entry.format(query, Some(control), account)?;
             }
-            outer.merge_one(entry, query, Some(control), account)?;
+            outer.merge_one(entry, query, Some(control), account, false)?;
         }
         Ok(())
     }
@@ -585,7 +596,7 @@ impl AnnotationBuilder {
             }),
         };
         entry.format(query, Some(control), account)?;
-        self.merge_one(entry, query, Some(control), account)
+        self.merge_one(entry, query, Some(control), account, true)
     }
     pub(crate) fn add_provider(
         &mut self,
@@ -619,14 +630,18 @@ impl AnnotationBuilder {
             query,
             control,
             account,
+            false,
         )
     }
+    /// The last of two equal texts stays. The parts of `one_chain` note theirs step by step, but Go
+    /// evaluates an inner part over the whole range before the outer one: there the outer part's stays.
     fn merge_one(
         &mut self,
         incoming: Annotation,
         query: &[u8],
         control: Option<&Control>,
         account: &QueryAccounting,
+        one_chain: bool,
     ) -> Result<(), Interrupted> {
         if let Some(control) = control {
             control.check()?;
@@ -683,7 +698,7 @@ impl AnnotationBuilder {
                     }
                     return Err(error);
                 }
-            } else {
+            } else if !(one_chain && self.entries[index].contains(&incoming)) {
                 self.entries[index] = incoming;
             }
         } else {
@@ -706,7 +721,7 @@ impl AnnotationBuilder {
                 control.check()?;
             }
             account.work(1);
-            self.merge_one(entry, query, control, account)?;
+            self.merge_one(entry, query, control, account, false)?;
         }
         if let Some(control) = control {
             control.check()?;

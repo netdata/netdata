@@ -276,6 +276,48 @@ fn an_annotation_of_a_function_over_a_subquery_points_at_the_start_of_the_query(
 }
 
 #[test]
+fn of_equal_annotations_the_one_of_the_part_evaluated_last_stays() {
+    // Prometheus evaluates each operand over the whole range before the operation.
+    for (source, request, position) in [
+        // At the last step only the left operand has both kinds of samples.
+        (
+            "sum_over_time(blend[2s]) + sum_over_time(blend[2s] offset -2s)",
+            RANGE,
+            "1:42",
+        ),
+        (
+            "(m + scalar(sum_over_time(blend[2s]))) + sum_over_time(blend[2s])",
+            INSTANT,
+            "1:56",
+        ),
+        // A function comes after its arguments, but before the operation on its result.
+        (
+            "sum_over_time(blend[3s:1s]) * scalar(sum_over_time(blend[2s]))",
+            INSTANT,
+            "1:52",
+        ),
+    ] {
+        evaluate(source, request, |result, _| {
+            let mixed = "PromQL warning: encountered a mix of histograms and floats for metric name \"blend\"";
+            let notes: Vec<_> = notes(result)
+                .into_iter()
+                .filter(|note| note.starts_with(mixed))
+                .collect();
+            assert_eq!(notes, [format!("{mixed} ({position})")], "{source}");
+        });
+    }
+    let source = "predict_linear(blend[3s:1s], scalar(sum(predict_linear(blend[2s], 1))))";
+    evaluate(source, INSTANT, |result, _| {
+        assert_eq!(
+            notes(result),
+            [
+                "PromQL info: ignored histograms in a range containing both floats and histograms for metric name \"blend\" (1:1)"
+            ]
+        );
+    });
+}
+
+#[test]
 fn a_range_function_over_a_subquery_reads_copies_of_its_histograms() {
     // The zero count of the custom buckets is NaN or -0 at each step. No copy has it, so nothing changes, also not at
     // the end of the window.

@@ -28,6 +28,8 @@ TYPED = floats('m{__type__="gauge",a="x"} 1@10', 'm{__type__="counter",a="x"} 1@
 BUCKETS = floats('b{le="0.1"} 5@9 5@10', 'b{le="1"} 3@9 3@10', 'b{le="+Inf"} 9@9 9@10')     # not monotonic
 MIXED = [Series("h", {"a": "x"}, [number(8000, 1.0), histogram(9000, {0: 1}), histogram(10000, {0: 2})]),
          *floats('h{a="y"} 1@8 2@9 3@10')]
+FLOAT_THEN_MIXED = [*floats('m{a="x"} 1@9 1@10'),
+                    Series("h", {"a": "x"}, [number(8000, 1.0), histogram(10000, {0: 1})])]
 FLOAT_THEN_HISTOGRAM = [*floats('h{a="x"} 1@8'), Series("h", {"a": "y"}, [histogram(10000, {0: 2})])]
 HISTOGRAM_AT_THE_END = [Series("h", {}, [histogram(15000, {0: 1}), histogram(16000, {0: 2})])]
 CUSTOM_BUCKETS = [Series("h", {}, [histogram(10000, {0: 1, 1: 2}, bounds=[1, 2])])]
@@ -59,6 +61,17 @@ STANDARD = [
     ("parse-error-after-an-offset-expression-parentheses", "m offset (1s * 2) / (3 atan2 5)", COUNT, INSTANT),
     ("warning-place-range-function-of-a-subquery", "sum(sum_over_time(h[5s:]))", MIXED, INSTANT),
     ("warning-place-two-operands", "sum(h) + sum(h @ 10)", MIXED, RANGE),
+    ("warning-place-scalar-in-the-left-operand", "(m + scalar(sum(h))) + sum(h)", MIXED, INSTANT),
+    ("warning-place-trim-in-the-right-operand", "m </ on (a) (h or (1 </ h))", FLOAT_THEN_MIXED, INSTANT),
+    ("warning-place-operation-in-a-subquery", "rate((m and rate(m[2s]))[3s:])",
+     floats('m{a="x"} 1@1 2@2 3@3 4@4 9@9 10@10'), RANGE | {"start_ms": 4000, "step_ms": 6000}),
+    ("warning-place-argument-of-a-window", "predict_linear(h[3s:], scalar(sum(predict_linear(h[2s], 1))))",
+     [Series("h", {"a": "x"}, [histogram(9000, {0: 1}), number(10000, 1.0)])], INSTANT),
+    ("warning-place-argument-after-its-window", "sum_over_time(h[2s]) * scalar(sum(sum_over_time(h[3s])))", MIXED,
+     RANGE),
+    ("warning-place-aggregation-of-an-aggregation", 'sum(sum by (__name__) ({__name__=~"h|m"}))',
+     [Series("h", {"a": "x"}, [histogram(8000, {0: 1}), number(9000, 1.0)]),
+      Series("h", {"a": "y"}, [histogram(8000, {0: 1})]), *floats('m{a="x"} 1@8')], RANGE),
     ("zero-count-of-custom-buckets-divided-by-zero", "(h / 0)[2s:]", CUSTOM_BUCKETS, INSTANT),
     ("fixed-parameter-beside-a-series-that-starts-late", "quantile(scalar(sum(h @ 10)), h)", HISTOGRAM_AT_THE_END,
      {"mode": "range", "start_ms": 9000, "end_ms": 16000, "step_ms": 7000, "lookback_ms": 300}),

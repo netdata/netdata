@@ -688,12 +688,7 @@ where
                     let (operand, descendants) = child_run(children, child);
                     operand.record_failure(descendants, at, error);
                 }
-                let notes = children[child]
-                    .as_mut()
-                    .unwrap()
-                    .merge_notes(&mut owner.run);
                 let produced = result?;
-                notes?;
                 let Produced::Vector(value) = produced else {
                     if !matches!(produced, Produced::Blocked) {
                         return Err(ExecutionError::Internal);
@@ -736,11 +731,9 @@ where
                 let child = children[id].as_mut().expect("subquery producer");
                 if received {
                     let result = returned.take().expect("completed subquery operand");
-                    let notes = child.merge_notes(&mut owner.run);
-                    if let Err(error) = result.and_then(|value| {
-                        notes?;
-                        state.receive(child, value, at, &mut owner.run, row)
-                    }) {
+                    if let Err(error) = result
+                        .and_then(|value| state.receive(child, value, at, &mut owner.run, row))
+                    {
                         state.blocked = true;
                         owner.run.progress.fail(0);
                         return Err(error);
@@ -757,7 +750,6 @@ where
                     let (child, operands) = child_run(children, id);
                     child.finish_operators(operands)?;
                     child.finish_work(operands, false)?;
-                    child.merge_notes(&mut owner.run)?;
                     owner
                         .run
                         .progress
