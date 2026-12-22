@@ -80,16 +80,19 @@ func TestCollector_FunctionChartCollision(t *testing.T) {
 	}{
 		"dot":            {first: "a.b", other: "a_b", label: "a.b"},
 		"backslash":      {first: `a\b`, other: "a_b", label: `a\b`},
+		"single quote":   {first: "a'_b", other: "a_b", label: "a'_b"},
 		"space":          {first: "a b", other: "a_b", label: "a_b"},
 		"repeated space": {first: "a  b", other: "a b", label: "a_b"},
+		"leading space":  {first: " a_b", other: "a_b", label: "a_b"},
+		"trailing space": {first: "a_b ", other: "a_b", label: "a_b"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, conn := testCollector(t)
 			engine := collecttest.NewChartEngine(t, c)
-			status := tc.first + " 4 3 1\n"
-			priority := tc.first + " 0 1 2 1\n"
-			otherStatus := tc.other + " 10 5 2\n"
-			otherPriority := tc.other + " 0 2 3 2\n"
+			status := tc.first + "\t4\t3\t1\n"
+			priority := tc.first + "\t0\t1\t2\t1\n"
+			otherStatus := tc.other + "\t10\t5\t2\n"
+			otherPriority := tc.other + "\t0\t2\t3\t2\n"
 
 			// The commands can return the same functions in different orders.
 			conn.status = []byte(status + otherStatus + ".\n")

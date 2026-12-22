@@ -96,5 +96,9 @@ func functionLabel(name string) string {
 	if strings.IndexFunc(name, unicode.IsSpace) < 0 {
 		return name
 	}
-	return strings.Join(strings.Fields(name), "_")
+	words := strings.Fields(name)
+	if len(words) == 0 {
+		return "_"
+	}
+	return strings.Join(words, "_")
 }

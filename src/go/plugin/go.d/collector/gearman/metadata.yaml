@@ -39,8 +39,10 @@ modules:
             - The Docker rule in `go.d/sd/docker.conf` matches a `*/gearmand` image, with or without a tag, on container port `4730`.
         limits:
           description: |
-            Use function names that stay distinct when Netdata replaces whitespace, dots and backslashes
-            with underscores and removes single quotes. For example, `app.one`, `app\one` and `app_one` share a chart ID.
+            Netdata trims leading and trailing whitespace and replaces each run of internal whitespace with
+            an underscore. A name made up entirely of whitespace becomes `_`. For chart IDs, Netdata also replaces
+            dots and backslashes with underscores and removes single quotes. For example, `app.one`, `app\one`
+            and `app_one` share a chart ID.
 
             When names collide, Netdata logs a warning and charts only the first function it discovers.
             If that function disappears, another can take its place. All functions count toward server totals.
@@ -142,10 +144,10 @@ modules:
                 - name: normal
                 - name: low
         - name: function
-          description: "Each function that Gearman reports with statistics has its own charts."
+          description: "Job and worker statistics for each Gearman function with a distinct chart ID."
           labels:
             - name: function_name
-              description: Gearman function name with whitespace replaced by underscores.
+              description: Gearman function name with whitespace normalized as described under Limits.
           metrics:
             - name: gearman.function_queued_jobs_activity
               description: Function Jobs Activity

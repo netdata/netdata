@@ -99,6 +99,17 @@ func TestCollector_Empty(t *testing.T) {
 	}, samples(c))
 }
 
+func TestCollector_WhitespaceOnlyName(t *testing.T) {
+	c, conn := testCollector(t)
+	conn.status = []byte("  \t4\t3\t1\n_\t10\t5\t2\n.\n")
+	conn.priority = []byte("_\t0\t2\t3\t2\n  \t0\t1\t2\t1\n.\n")
+	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	got := samples(c)
+	assert.Equal(t, float64(8), got[""]["jobs_running"])
+	assert.Equal(t, float64(3), got["_"]["function_jobs_running"])
+	assert.Equal(t, float64(1), got["_"]["function_priority_normal"])
+}
+
 func TestCollector_FailedPoll(t *testing.T) {
 	failure := errors.New("unavailable")
 	for name, tc := range map[string]struct {

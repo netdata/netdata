@@ -78,8 +78,7 @@ func parseRows(data []byte, columns []string) ([]functionRow, error) {
 	rows := make([]functionRow, 0, bytes.Count(data, []byte("\n")))
 	fields := make([]string, len(columns))
 	for line := range bytes.Lines(data) {
-		line = bytes.TrimSpace(line)
-		if bytes.Equal(line, []byte(".")) {
+		if bytes.Equal(bytes.TrimSpace(line), []byte(".")) {
 			return rows, nil
 		}
 		name := splitRow(string(line), fields)
@@ -103,16 +102,21 @@ func parseRows(data []byte, columns []string) ([]functionRow, error) {
 	return nil, errors.New("missing response terminator")
 }
 
-// Read the fixed columns from the right. Keep whitespace inside the name
-// until chart ownership is resolved, since Gearman distinguishes "a b" from "a  b".
+// Read the fixed columns from the right. Gearman separates them with tabs,
+// so even spaces next to the first tab belong to the function name.
 func splitRow(line string, fields []string) string {
 	for i := len(fields) - 1; i >= 0; i-- {
+		line = strings.TrimRightFunc(line, unicode.IsSpace)
 		idx := strings.LastIndexFunc(line, unicode.IsSpace)
 		if idx < 0 {
 			return ""
 		}
 		fields[i] = strings.TrimSpace(line[idx:])
-		line = strings.TrimSpace(line[:idx])
+		if i == 0 && line[idx] == '\t' {
+			return line[:idx]
+		}
+		line = line[:idx]
 	}
-	return line
+	// Also accept space-aligned output where padding is indistinguishable from the name.
+	return strings.TrimSpace(line)
 }
