@@ -7412,7 +7412,11 @@ paths:
         "499":
           description: The query was interrupted (for example, the client disconnected).
         "503":
-          description: The Agent is still starting and cannot answer yet.
+          description: |
+            The Agent is still starting and cannot answer yet, or one of the metric queries it runs was refused
+            or stopped because it needs more memory than the query memory budget allows (`[db].max query memory`,
+            `max total queries memory`, `queries memory protection`). Narrow the time-frame or the number of
+            dimensions, or retry later.
         "504":
           description: Timeout - the query took too long and has been cancelled.
   /api/v1/function:
