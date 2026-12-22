@@ -4,9 +4,11 @@
 
 package eventjournal
 
+import "os"
+
 // These systems delete files in use, so every refusal has another reason.
-const systemRefusesInUse = false
-
-func mayBeInUse(error) bool { return false }
-
-func isInUse(error) bool { return false }
+var systemDeletion = deletionRules{
+	remove:     os.Remove,
+	mayBeInUse: func(error) bool { return false },
+	isInUse:    func(error) bool { return false },
+}

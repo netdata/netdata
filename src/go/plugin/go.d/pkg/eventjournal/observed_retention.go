@@ -143,7 +143,7 @@ func (s *sdkSink) removeAgeExpired(files []ageExpiredArchive) (err error) {
 		return err
 	}
 	for _, file := range files {
-		removed, err := s.inUse.remove(file.path)
+		removed, err := s.inUse.removeFile(file.path)
 		if err != nil {
 			return fmt.Errorf("remove age-expired journal %s: %w", file.path, err)
 		}

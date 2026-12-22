@@ -4,11 +4,17 @@ package eventjournal
 
 import (
 	"errors"
+	"os"
 
 	"golang.org/x/sys/windows"
 )
 
-const systemRefusesInUse = true
+var systemDeletion = deletionRules{
+	refusesInUse: true,
+	remove:       os.Remove,
+	mayBeInUse:   mayBeInUse,
+	isInUse:      isInUse,
+}
 
 // mayBeInUse reports whether Windows refused to delete a file for a reason that includes its use. A mapped file gives
 // "access is denied", the same answer as a missing permission.

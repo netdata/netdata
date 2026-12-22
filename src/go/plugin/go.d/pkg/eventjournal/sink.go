@@ -18,6 +18,8 @@ import (
 
 const streamLockName = "eventjournal"
 
+var newSDKLog = sdkjournal.NewLog // replaced by tests that make the deletions of machine retention fail
+
 // sdkSink writes one stream through the journal SDK. The worker owns append,
 // sync and retention. Writer.Close joins the worker before closing the sink.
 type sdkSink struct {
@@ -78,7 +80,7 @@ func openSDKSink(
 
 	ownerRetention := scope == OwnerRetention
 	sink := &sdkSink{lease: lease, host: host, inUse: newInUseFiles()}
-	if systemRefusesInUse {
+	if sink.inUse.refusesInUse {
 		err := sink.inUse.find(dir)
 		if err == nil {
 			err = sink.inUse.deleteSetAside()
@@ -153,10 +155,10 @@ func openSDKSink(
 		logCfg.RetentionPolicy.MaxAge = nil
 		logCfg.RotationPolicy = logCfg.RotationPolicy.WithMaxDuration(time.Duration(sink.observedAge.rotation) * time.Microsecond)
 	}
-	log, err := sdkjournal.NewLog(dir, logCfg)
+	log, err := newSDKLog(dir, logCfg)
 	// With machine retention, the sequence numbers start again if this removes the newest file of the chain.
 	for sink.inUse.resolve(err) == refusalSetAside {
-		log, err = sdkjournal.NewLog(dir, logCfg)
+		log, err = newSDKLog(dir, logCfg)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open journal log %s: %w", dir, err)

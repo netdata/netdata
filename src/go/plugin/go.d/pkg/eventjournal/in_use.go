@@ -24,15 +24,22 @@ const (
 	inUseWarnInterval  = time.Hour
 )
 
+// deletionRules describes how the system answers the deletion of a file in use.
+type deletionRules struct {
+	refusesInUse bool
+	remove       func(path string) error
+	mayBeInUse   func(error) bool // a refusal for a reason that includes use
+	isInUse      func(error) bool // a refusal only because of use
+}
+
 // inUseFiles lets retention go on when programs use the files it deletes. Windows refuses to delete a mapped file, and
 // journal queries map the files they read, but it allows a rename. A refused file is renamed out of the stream and
 // deleted when nothing uses it, so the stream holds the same files as on a system that deletes files in use.
 //
 // A program can also block the rename. Such a file stays in the stream until a later retention pass can delete it.
 type inUseFiles struct {
-	log        *logger.Logger
-	mayBeInUse func(error) bool
-	isInUse    func(error) bool
+	deletionRules
+	log *logger.Logger
 
 	// Both map a path to the time of its first refusal.
 	setAside map[string]time.Time
@@ -50,11 +57,10 @@ const (
 
 func newInUseFiles() *inUseFiles {
 	return &inUseFiles{
-		log:        logger.New().With("component", "eventjournal"),
-		mayBeInUse: mayBeInUse,
-		isInUse:    isInUse,
-		setAside:   make(map[string]time.Time),
-		kept:       make(map[string]time.Time),
+		deletionRules: systemDeletion,
+		log:           logger.New().With("component", "eventjournal"),
+		setAside:      make(map[string]time.Time),
+		kept:          make(map[string]time.Time),
 	}
 }
 
@@ -92,7 +98,8 @@ func (f *inUseFiles) resolve(err error) refusal {
 	_ = f.deleteSetAside() // the next sweep reports an error
 
 	now := time.Now()
-	target := filepath.Join(filepath.Dir(path), fmt.Sprintf("%s%s.%d", setAsidePrefix, filepath.Base(path), now.UnixNano()))
+	name := fmt.Sprintf("%s%s.%d", setAsidePrefix, filepath.Base(path), now.UnixNano())
+	target := filepath.Join(filepath.Dir(path), name)
 	renameErr := os.Rename(path, target)
 	switch {
 	case renameErr == nil:
@@ -126,9 +133,9 @@ func (f *inUseFiles) enforce(pass func() error) (int, error) {
 	}
 }
 
-// remove deletes a stream file. It returns false if the file stays in the stream for now.
-func (f *inUseFiles) remove(path string) (bool, error) {
-	err := os.Remove(path)
+// removeFile deletes a stream file. It returns false if the file stays in the stream for now.
+func (f *inUseFiles) removeFile(path string) (bool, error) {
+	err := f.remove(path)
 	if err == nil {
 		return true, nil
 	}
@@ -168,7 +175,7 @@ func (f *inUseFiles) find(dir string) error {
 
 func (f *inUseFiles) deleteSetAside() error {
 	for path := range f.setAside {
-		err := os.Remove(path)
+		err := f.remove(path)
 		switch {
 		case err == nil, errors.Is(err, os.ErrNotExist):
 			delete(f.setAside, path)

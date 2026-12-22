@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	_ "unsafe" // go:linkname
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 	"github.com/stretchr/testify/assert"
@@ -83,7 +84,8 @@ func TestInUseFilesKeepOtherErrors(t *testing.T) {
 		"another reason":     &fs.PathError{Op: "remove", Path: paths[0], Err: other},
 		"another operation":  &fs.PathError{Op: "open", Path: paths[0], Err: errTestRefused},
 		"with another error": errors.Join(refuseRemoval(paths[0]), other),
-		"no permission":      refuseRemoval(filepath.Join(filepath.Dir(paths[0]), "missing.journal")), // The rename fails, too.
+		// The rename of a missing file fails, too.
+		"no permission": refuseRemoval(filepath.Join(filepath.Dir(paths[0]), "missing.journal")),
 	}
 	for name, failure := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -171,6 +173,127 @@ func forEachRetention(t *testing.T, run func(*testing.T, retentionTestCase)) {
 			})
 		}
 	}
+}
+
+// filesInUse are files that the system may refuse to delete until close.
+type filesInUse interface {
+	open(t *testing.T, path string)
+	close(t *testing.T)
+}
+
+// forEachUse runs with files that a reader has mapped, which only some Windows versions refuse to delete, and with files
+// that every system refuses to delete.
+func forEachUse(t *testing.T, run func(*testing.T, retentionTestCase, string, filesInUse)) {
+	t.Run("mapped", func(t *testing.T) {
+		forEachRetention(t, func(t *testing.T, tc retentionTestCase) { run(t, tc, t.TempDir(), newMappedFiles(t)) })
+	})
+	t.Run("refused", func(t *testing.T) {
+		forEachRetention(t, func(t *testing.T, tc retentionTestCase) {
+			if tc.scope == MachineRetention && tc.policy.MaxDuration > 0 {
+				t.Skip("refuseArchive needs a limit that deletes every archive; both limits share their deletion code")
+			}
+			run(t, tc, t.TempDir(), newRefusedFiles(t))
+		})
+	})
+}
+
+// refusedFiles makes every deletion of a stream file fail until close and allows its rename, as Windows can do for
+// mapped files. The journal SDK runs its real retention.
+type refusedFiles struct {
+	refusing bool
+	refusals int
+	archive  string // replaced by refuseArchive
+}
+
+// Owner retention deletes files with this variable of the journal SDK.
+//
+//go:linkname removeRootRetentionFile github.com/netdata/systemd-journal-sdk/go/journal.removeRootRetentionFile
+var removeRootRetentionFile func(path string) error
+
+func newRefusedFiles(t *testing.T) *refusedFiles {
+	files := &refusedFiles{refusing: true}
+	oldRules, oldRemove, oldNewLog := systemDeletion, removeRootRetentionFile, newSDKLog
+	t.Cleanup(func() { systemDeletion, removeRootRetentionFile, newSDKLog = oldRules, oldRemove, oldNewLog })
+
+	systemDeletion = deletionRules{
+		refusesInUse: true,
+		remove:       files.remove,
+		mayBeInUse: func(error) bool {
+			require.NoError(t, files.restoreArchive())
+			return true
+		},
+		isInUse: func(error) bool { return false },
+	}
+	removeRootRetentionFile = files.remove
+	newSDKLog = func(dir string, cfg sdkjournal.LogConfig) (*sdkjournal.Log, error) {
+		if !cfg.RootRetention && cfg.RetentionPolicy.MaxBytes != nil {
+			cfg.ArtifactSizer = sdkjournal.LogArtifactSizeFunc(files.refuseArchive)
+		}
+		return sdkjournal.NewLog(dir, cfg)
+	}
+	return files
+}
+
+func (f *refusedFiles) open(*testing.T, string) {}
+
+func (f *refusedFiles) close(t *testing.T) {
+	t.Helper()
+	require.NotZero(t, f.refusals, "retention met no refusal")
+	f.refusing = false
+}
+
+func (f *refusedFiles) remove(path string) error {
+	if f.refusing {
+		f.refusals++
+		return refuseRemoval(path)
+	}
+	return os.Remove(path)
+}
+
+// refuseArchive replaces an archive with a directory that is not empty, which no system deletes. Machine retention
+// deletes files with os.Remove and asks for the size of their artifacts right before. The journal SDK also asks before
+// it creates the active file, and then retention does not follow.
+func (f *refusedFiles) refuseArchive(path string) (uint64, error) {
+	if !f.refusing || f.archive != "" {
+		return 0, nil
+	}
+	files, err := filepath.Glob(filepath.Join(filepath.Dir(path), "*.journal"))
+	if err != nil {
+		return 0, err
+	}
+	hasActive := false
+	for _, file := range files {
+		active, err := isActiveJournal(file)
+		if err != nil || active && file == path {
+			return 0, err
+		}
+		hasActive = hasActive || active
+	}
+	if !hasActive {
+		return 0, nil
+	}
+	f.refusals++
+	f.archive = path
+	dir := path + ".refused"
+	return 0, errors.Join(os.Mkdir(dir, 0o750), os.Rename(path, filepath.Join(dir, "archive")), os.Rename(dir, path))
+}
+
+func (f *refusedFiles) restoreArchive() error {
+	if f.archive == "" {
+		return nil
+	}
+	path, dir := f.archive, f.archive+".refused"
+	f.archive = ""
+	return errors.Join(os.Rename(path, dir), os.Rename(filepath.Join(dir, "archive"), path), os.Remove(dir))
+}
+
+func isActiveJournal(path string) (bool, error) {
+	const stateOnline = 1
+	reader, err := sdkjournal.OpenFile(path)
+	if err != nil {
+		return false, err
+	}
+	return reader.Header().State() == stateOnline, reader.Close()
 }
 
 // mappedFiles keeps files open the way a Function query does.
@@ -265,9 +388,7 @@ func requireEvictedRows(t *testing.T, sink *sdkSink, tc retentionTestCase, want 
 // A Function query keeps the files it reads mapped, and Windows can refuse to delete a mapped file. The worker stops the
 // stream at the first error. Every write mode has its own deletion path.
 func TestRetentionRemovesFilesMappedByReaders(t *testing.T) {
-	forEachRetention(t, func(t *testing.T, tc retentionTestCase) {
-		dir := t.TempDir()
-		readers := newMappedFiles(t)
+	forEachUse(t, func(t *testing.T, tc retentionTestCase, dir string, readers filesInUse) {
 		sink := tc.open(t, dir, tc.policy)
 		writeExpiredRows(t, sink, func() {
 			readers.open(t, sink.log.ActivePath())
@@ -294,13 +415,11 @@ func TestRetentionRemovesFilesMappedByReaders(t *testing.T) {
 }
 
 func TestOpenRemovesFilesMappedByReaders(t *testing.T) {
-	forEachRetention(t, func(t *testing.T, tc retentionTestCase) {
-		dir := t.TempDir()
+	forEachUse(t, func(t *testing.T, tc retentionTestCase, dir string, readers filesInUse) {
 		sink := tc.open(t, dir, Policy{RotationDuration: time.Minute})
 		writeExpiredRows(t, sink, func() {})
 		require.NoError(t, sink.close())
 
-		readers := newMappedFiles(t)
 		for _, file := range streamFiles(t, dir) {
 			readers.open(t, file)
 		}
@@ -370,7 +489,8 @@ func TestFilesInUseBoundTheSizeOverLimit(t *testing.T) {
 			all, err := filepath.Glob(filepath.Join(dir, "*", "*"))
 			require.NoError(t, err)
 			stream := streamFiles(t, dir)
-			assert.LessOrEqual(t, len(stream), int(policy.MaxSize/policy.RotationSize)+1, "files at the limit and the active file")
+			filesAtLimit := int(policy.MaxSize / policy.RotationSize)
+			assert.LessOrEqual(t, len(stream), filesAtLimit+1, "files at the limit and the active file")
 			assert.LessOrEqual(t, len(all)-len(stream), len(readers.readers))
 
 			readers.close(t)
