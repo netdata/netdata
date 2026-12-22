@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package mssqlfunc
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory/sessionhistorytest"
+)
+
+func TestBlockingHistory(t *testing.T) {
+	login := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	blocker := func(id, blocks int, wait time.Duration, change ...func(*sessionhistory.Session)) sessionhistory.Session {
+		s := sessionhistory.Session{
+			ID:              id,
+			LoginTime:       login,
+			Role:            sessionhistory.RoleRootBlocker,
+			Head:            sessionhistory.HeadSession,
+			Application:     fmt.Sprintf("app-%d", id),
+			Query:           "UPDATE t",
+			BlockedSessions: blocks,
+			LongestWait:     wait,
+			TransactionID:   int64(id) * 1000,
+		}
+		for _, f := range change {
+			f(&s)
+		}
+		return s
+	}
+	unnamed := func(head sessionhistory.Head) func(*sessionhistory.Session) {
+		return func(s *sessionhistory.Session) { s.Head = head }
+	}
+	type sample struct {
+		at       int // seconds from the start of the timeframe
+		interval int // seconds, 10 when zero
+		server   string
+		sessions []sessionhistory.Session
+		reported bool
+	}
+	covered := func(samples ...sample) []sample {
+		for at := 10; at <= 120; at += 10 {
+			if !slices.ContainsFunc(samples, func(s sample) bool { return s.at == at }) {
+				samples = append(samples, sample{
+					at: at,
+				})
+			}
+		}
+		slices.SortStableFunc(samples, func(a, b sample) int { return a.at - b.at })
+		return samples
+	}
+
+	tests := map[string]struct {
+		samples  []sample
+		gaps     []sessionhistory.Gap
+		failures []sessionhistory.Failure
+		// want has blocker, blocked session time, blocked sessions, blocking time and longest wait in seconds, first and
+		// last seen in seconds from the start, application, source.
+		want []string
+	}{
+		"nothing blocked": {
+			samples: covered(),
+			want:    []string{},
+		},
+		"the most blocked session time first": {
+			samples: covered(
+				sample{
+					at:       20,
+					sessions: []sessionhistory.Session{blocker(51, 1, 5*time.Second), blocker(52, 4, 9*time.Second)},
+				},
+				sample{
+					at:       30,
+					sessions: []sessionhistory.Session{blocker(51, 1, 15*time.Second), blocker(52, 2, 4*time.Second)},
+				},
+				sample{
+					at:       40,
+					sessions: []sessionhistory.Session{blocker(51, 1, 25*time.Second)},
+				},
+			),
+			want: []string{
+				"Session 52: 60 4 20 9, 20-30, app-52, samples",
+				"Session 51: 30 1 30 25, 20-40, app-51, samples",
+			},
+		},
+		"a missed sample": {
+			samples: covered(sample{
+				at:       60,
+				interval: 20,
+				sessions: []sessionhistory.Session{blocker(51, 3, time.Second)},
+			}),
+			want: []string{"Session 51: 60 3 20 1, 60-60, app-51, samples"},
+		},
+		"a session with two blocking requests": {
+			samples: covered(sample{
+				at: 60,
+				sessions: []sessionhistory.Session{
+					blocker(51, 1, time.Second),
+					blocker(51, 2, 3*time.Second),
+				},
+			}),
+			want: []string{"Session 51: 30 3 10 3, 60-60, app-51, samples"},
+		},
+		"the number of a session used again": {
+			samples: covered(
+				sample{
+					at:       20,
+					sessions: []sessionhistory.Session{blocker(51, 2, time.Second)},
+				},
+				sample{
+					at: 60,
+					sessions: []sessionhistory.Session{blocker(51, 1, time.Second, func(s *sessionhistory.Session) {
+						s.LoginTime, s.Application, s.TransactionID = login.Add(time.Hour), "other", 7
+					})},
+				},
+			),
+			want: []string{
+				"Session 51: 20 2 10 1, 20-20, app-51, samples",
+				"Session 51: 10 1 10 1, 60-60, other, samples",
+			},
+		},
+		"a restart of the server": {
+			samples: covered(
+				sample{
+					at:       20,
+					sessions: []sessionhistory.Session{blocker(51, 2, time.Second)},
+				},
+				sample{
+					at:       60,
+					server:   "restarted",
+					sessions: []sessionhistory.Session{blocker(51, 1, time.Second)},
+				},
+			),
+			want: []string{
+				"Session 51: 20 2 10 1, 20-20, app-51, samples",
+				"Session 51: 10 1 10 1, 60-60, app-51, samples",
+			},
+		},
+		"blockers that are not sessions": {
+			samples: covered(
+				sample{
+					at: 20,
+					sessions: []sessionhistory.Session{
+						blocker(61, 2, time.Second, unnamed(sessionhistory.HeadTransaction)),
+						blocker(62, 1, 2*time.Second, unnamed(sessionhistory.HeadTransaction)),
+						blocker(63, 1, 3*time.Second, unnamed(sessionhistory.HeadCircle)),
+					},
+				},
+				sample{
+					at: 30,
+					sessions: []sessionhistory.Session{
+						blocker(61, 1, 4*time.Second, unnamed(sessionhistory.HeadTransaction)),
+					},
+				},
+			),
+			want: []string{
+				"Orphaned distributed transactions: 40 3 20 4, 20-30, <nil>, samples",
+				"Sessions that wait for each other: 10 1 10 3, 20-20, <nil>, samples",
+			},
+		},
+		"reports in a gap": {
+			samples: slices.Concat(
+				[]sample{
+					{at: 10},
+					{at: 20, sessions: []sessionhistory.Session{blocker(51, 1, time.Second)}},
+				},
+				[]sample{{at: 100}, {at: 110}, {at: 120}},
+				[]sample{
+					{at: 40, interval: 20, reported: true, sessions: []sessionhistory.Session{
+						blocker(51, 1, 21*time.Second, func(s *sessionhistory.Session) { s.LoginTime = time.Time{} }),
+						blocker(77, 1, 15*time.Second, func(s *sessionhistory.Session) { s.LoginTime = time.Time{} }),
+					}},
+					{at: 60, interval: 20, reported: true, sessions: []sessionhistory.Session{
+						blocker(77, 3, 35*time.Second, func(s *sessionhistory.Session) { s.LoginTime = time.Time{} }),
+					}},
+				},
+			),
+			gaps: []sessionhistory.Gap{
+				{From: time.Unix(20, 0), To: time.Unix(90, 0), Result: sessionhistory.GapOpen},
+				{
+					From:     time.Unix(20, 0),
+					To:       time.Unix(90, 0),
+					Result:   sessionhistory.GapComplete,
+					Samples:  2,
+					MinBlock: 20 * time.Second,
+				},
+			},
+			want: []string{
+				"Not recorded 20-90: Every block of 20s or longer is in the history",
+				"Session 77: 80 3 40 35, 40-60, app-77, SQL Server reports",
+				"Session 51: 30 1 30 21, 20-40, app-51, samples and SQL Server reports",
+			},
+		},
+		"an outage that lasts": {
+			samples:  []sample{{at: 10}, {at: 20}},
+			failures: []sessionhistory.Failure{{Time: time.Unix(30, 0), Reason: "the connection to SQL Server failed"}},
+			want:     []string{"Not recorded 20-120: Sample failed: the connection to SQL Server failed"},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			store := sessionhistorytest.Run(t)
+			recorder, err := store.Record(t.Context(), "prod", sessionhistory.DefaultPolicy())
+			require.NoError(t, err)
+			start := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+			at := func(offset time.Time) time.Time { return start.Add(time.Duration(offset.Unix()) * time.Second) }
+			for i, s := range test.samples {
+				source := sessionhistory.SourceAgent
+				if s.reported {
+					source = sessionhistory.SourceReport
+				}
+				var blocked int
+				for _, session := range s.sessions {
+					blocked += session.BlockedSessions
+				}
+				interval := 10
+				if s.interval != 0 {
+					interval = s.interval
+				}
+				require.NoError(t, recorder.AddSample(t.Context(), sessionhistory.Sample{
+					ID:       strconv.Itoa(i),
+					Source:   source,
+					Time:     start.Add(time.Duration(s.at) * time.Second),
+					Interval: time.Duration(interval) * time.Second,
+					Server: sessionhistory.Server{
+						Name:  "sql",
+						Start: s.server,
+					},
+					BlockedSessions: blocked,
+				}, s.sessions))
+			}
+			for _, failure := range test.failures {
+				failure.Time = at(failure.Time)
+				require.NoError(t, recorder.AddFailure(t.Context(), failure))
+			}
+			for _, gap := range test.gaps {
+				gap.From, gap.To, gap.Time = at(gap.From), at(gap.To), time.Now()
+				require.NoError(t, recorder.AddGap(t.Context(), gap))
+			}
+
+			response := callBlockingHistory(t, store, map[string]any{
+				"after":      start.Unix(),
+				"before":     start.Unix() + 120,
+				"selections": map[string]any{"server": []string{"prod"}},
+			})
+			require.Equal(t, 200, response.Status, response.Message)
+			got := make([]string, 0)
+			for _, row := range blockingHistoryRows(t, response) {
+				seconds := func(column string) any {
+					if row[column] == nil {
+						return "?"
+					}
+					return row[column].(int64) / 1000
+				}
+				seen := func(column string) int64 { return row[column].(int64)/1000 - start.Unix() }
+				if row["Blocker"] == "Not recorded" {
+					assert.Nil(t, row["Blocked Session Time"], "zero would say that nothing was blocked")
+					assert.Equal(t, map[string]any{"severity": "warning"}, row["rowOptions"])
+					got = append(
+						got,
+						fmt.Sprintf("Not recorded %d-%d: %v", seen("First Seen"), seen("Last Seen"), row["Note"]),
+					)
+					continue
+				}
+				got = append(got, fmt.Sprintf(
+					"%v: %v %v %v %v, %d-%d, %v, %v",
+					row["Blocker"],
+					seconds("Blocked Session Time"),
+					row["Blocked Sessions"],
+					seconds("Blocking Time"),
+					seconds("Longest Wait"),
+					seen("First Seen"),
+					seen("Last Seen"),
+					row["Application"],
+					row["Source"],
+				))
+			}
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
+func TestBlockingHistory_Limits(t *testing.T) {
+	start := time.Now().Add(-time.Hour)
+	var parts []sessionhistory.Unsampled
+	for i := range 30 {
+		from := start.Add(time.Duration(i) * time.Minute)
+		parts = append(parts, sessionhistory.Unsampled{
+			From: from,
+			To:   from.Add(time.Duration(10+i) * time.Second),
+			Text: "down",
+		})
+	}
+	lines := unsampledLines(parts)
+	require.Len(t, lines, blockingHistoryGapLimit+1)
+	assert.True(
+		t,
+		slices.IsSortedFunc(
+			lines[:blockingHistoryGapLimit],
+			func(a, b *blockerLine) int { return a.first.Compare(b.first) },
+		),
+	)
+	assert.Equal(t, parts[20].From, lines[0].first, "the longest ones have a line of their own")
+	rest := lines[blockingHistoryGapLimit]
+	assert.Equal(t, parts[0].From, rest.first)
+	assert.Equal(t, parts[19].To, rest.last)
+	assert.Equal(t, "20 shorter times without samples, 6m30s in total", rest.note)
+
+	blockers := &blockerLines{
+		lines:         make(map[string]*blockerLine),
+		byTransaction: make(map[string]*blockerLine),
+	}
+	for i := range blockingHistoryLimit + 5 {
+		blockers.add(&sessionhistory.StoredSession{
+			Sample: sessionhistory.Sample{
+				ID:   "1",
+				Time: start,
+			},
+			Session: sessionhistory.Session{
+				ID:              i + 51,
+				LoginTime:       start,
+				Head:            sessionhistory.HeadSession,
+				BlockedSessions: i + 1,
+			},
+		}, time.Second)
+	}
+	ranked := blockers.ranked()
+	require.Len(t, ranked, blockingHistoryLimit)
+	assert.Equal(t, blockingHistoryLimit+5, ranked[0].blockedSessions)
+}
+
+func TestHistoryServerSelection(t *testing.T) {
+	store := sessionhistorytest.Run(t)
+	handler := NewHistoryHandler(store).(funcapi.RawMethodHandler)
+	for _, method := range HistoryMethods(store.Available) {
+		response := handler.HandleRaw(t.Context(), funcapi.RawMethodRequest{
+			Method: method.ID,
+			Info:   true,
+		})
+		assert.Equal(t, 503, response.Status, "%s without any history", method.ID)
+		assert.Contains(t, response.Message, "functions.session_history.enabled")
+	}
+
+	now := time.Now()
+	for _, job := range []string{"prod", "dev"} {
+		recorder, err := store.Record(t.Context(), job, sessionhistory.DefaultPolicy())
+		require.NoError(t, err)
+		require.NoError(t, recorder.AddSample(t.Context(), sessionhistory.Sample{
+			ID:              job,
+			Source:          sessionhistory.SourceAgent,
+			Time:            now.Add(-time.Minute),
+			Interval:        10 * time.Second,
+			BlockedSessions: 1,
+		}, []sessionhistory.Session{{
+			ID:              51,
+			LoginTime:       now,
+			Head:            sessionhistory.HeadSession,
+			Role:            sessionhistory.RoleRootBlocker,
+			Application:     "app of " + job,
+			BlockedSessions: 1,
+		}}))
+	}
+	for _, method := range HistoryMethods(store.Available) {
+		t.Run(method.ID, func(t *testing.T) {
+			applications := func(req funcapi.RawMethodRequest) (int, string) {
+				req.Method = method.ID
+				response := handler.HandleRaw(t.Context(), req)
+				body := response.RawResponse
+				status := response.Status
+				if body != nil {
+					encoded, err := json.Marshal(body)
+					require.NoError(t, err)
+					return body["status"].(int), string(encoded)
+				}
+				encoded, err := json.Marshal([]any{response.Data, response.Message})
+				require.NoError(t, err)
+				return status, string(encoded)
+			}
+			for name, test := range map[string]struct {
+				req        funcapi.RawMethodRequest
+				wantStatus int
+				want       string
+				wantNot    string
+			}{
+				"a selection": {
+					req: funcapi.RawMethodRequest{
+						Payload: []byte(`{"after":-600,"before":0,"selections":{"server":["prod"]}}`),
+					},
+					wantStatus: 200,
+					want:       "app of prod",
+					wantNot:    "app of dev",
+				},
+				"an argument": {
+					req: funcapi.RawMethodRequest{
+						Args:    []string{"server:prod"},
+						Payload: []byte(`{"after":-600}`),
+					},
+					wantStatus: 200,
+					want:       "app of prod",
+					wantNot:    "app of dev",
+				},
+				"no selection yet": {
+					req: funcapi.RawMethodRequest{
+						Payload: []byte(`{"after":-600,"before":0,"selections":{}}`),
+					},
+					wantStatus: 200,
+					want:       "app of dev",
+					wantNot:    "app of prod",
+				},
+				"no payload": {
+					wantStatus: 200,
+					want:       "app of dev",
+					wantNot:    "app of prod",
+				},
+				"a job without history": {
+					req: funcapi.RawMethodRequest{
+						Payload: []byte(`{"selections":{"server":["gone"]}}`),
+					},
+					wantStatus: 404,
+					want:       "gone",
+				},
+				"two selections": {
+					req: funcapi.RawMethodRequest{
+						Payload: []byte(`{"selections":{"server":["dev","prod"]}}`),
+					},
+					wantStatus: 400,
+					want:       "one string value",
+				},
+			} {
+				status, body := applications(test.req)
+				assert.Equal(t, test.wantStatus, status, name)
+				assert.Contains(t, body, test.want, name)
+				if test.wantNot != "" {
+					assert.NotContains(t, body, test.wantNot, name)
+				}
+			}
+		})
+	}
+}
+
+func callBlockingHistory(t *testing.T, store *sessionhistory.Store, payload map[string]any) *funcapi.FunctionResponse {
+	t.Helper()
+	body, err := json.Marshal(payload)
+	require.NoError(t, err)
+	return NewHistoryHandler(store).(funcapi.RawMethodHandler).HandleRaw(t.Context(), funcapi.RawMethodRequest{
+		Method:  blockingHistoryMethodID,
+		Payload: body,
+	})
+}
+
+func blockingHistoryRows(t *testing.T, response *funcapi.FunctionResponse) []map[string]any {
+	t.Helper()
+	var rows []map[string]any
+	for _, values := range response.Data.([][]any) {
+		row := make(map[string]any)
+		require.Len(t, values, len(response.Columns))
+		for name, column := range response.Columns {
+			row[name] = values[column.(map[string]any)["index"].(int)]
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}

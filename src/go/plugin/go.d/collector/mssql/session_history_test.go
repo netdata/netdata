@@ -16,7 +16,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory/sessionhistorytest"
 )
 
 func TestSessionRecorder(t *testing.T) {
@@ -48,7 +48,13 @@ func TestSessionRecorder(t *testing.T) {
 			want: []string{"sample 0 for 10", "failed 10: SQL Server did not answer in time", "sample 20 for 20"},
 		},
 		"an outage": {
-			runs: []run{{reads: slices.Concat(repeat(1, good("a")), repeat(2, failed), repeat(2, hung), repeat(1, failed), repeat(2, good("a")))}},
+			runs: []run{{reads: slices.Concat(
+				repeat(1, good("a")),
+				repeat(2, failed),
+				repeat(2, hung),
+				repeat(1, failed),
+				repeat(2, good("a")),
+			)}},
 			want: []string{
 				"sample 0 for 10",
 				"failed 10: the connection to SQL Server failed",
@@ -93,7 +99,7 @@ func TestSessionRecorder(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				store := runSessionHistory(t)
+				store := sessionhistorytest.Run(t)
 				policy := sessionhistory.DefaultPolicy()
 				start := time.Now()
 				for _, run := range test.runs {
@@ -120,7 +126,12 @@ func TestSessionRecorder(t *testing.T) {
 				require.Len(t, streams, 1)
 				require.NoError(t, streams[0].Flush(t.Context()))
 				got := storedRows(t, streams[0], start)
-				assert.Contains(t, got, fmt.Sprintf("gap -%.0f--10 open", maxAge.Seconds()), "the time before the first sample")
+				assert.Contains(
+					t,
+					got,
+					fmt.Sprintf("gap -%.0f--10 open", maxAge.Seconds()),
+					"the time before the first sample",
+				)
 				got = slices.DeleteFunc(got, func(row string) bool { return row[:5] == "gap -" })
 				assert.Equal(t, test.want, got)
 			})
@@ -130,7 +141,7 @@ func TestSessionRecorder(t *testing.T) {
 
 func TestCollector_Run(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		store := runSessionHistory(t)
+		store := sessionhistorytest.Run(t)
 		c := New()
 		c.sessionHistory = store
 		require.NoError(t, c.Init(t.Context()))
@@ -151,29 +162,6 @@ func TestCollector_Run(t *testing.T) {
 		synctest.Wait()
 		assert.True(t, returned)
 	})
-}
-
-// runSessionHistory starts a store as the process does.
-func runSessionHistory(t *testing.T) *SessionHistory {
-	t.Helper()
-	state := t.TempDir()
-	store := sessionhistory.NewStore(t.TempDir(), eventjournal.NewHostIdentity(func() eventjournal.HostConfig {
-		return eventjournal.HostConfig{
-			StateDir: state,
-		}
-	}))
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		store.Run(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-stopped
-		assert.NoError(t, store.Finalize(context.Background()))
-	})
-	return store
 }
 
 // scriptedSampler answers with the name of the server or an error, and ends the run at the last read.

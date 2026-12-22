@@ -161,26 +161,40 @@ func parseQueryHistoryQuery(req funcapi.RawMethodRequest, now time.Time) (queryH
 	if err != nil {
 		return queryHistoryQuery{}, err
 	}
-	after, before, err := params.TimeRange(now)
+	after, before, err := requestedTimeRange(params, now, queryHistoryDefaultRange)
 	if err != nil {
 		return queryHistoryQuery{}, err
 	}
-
-	query := queryHistoryQuery{
+	return queryHistoryQuery{
 		sort:   sort,
-		before: now,
+		after:  after,
+		before: before,
+	}, nil
+}
+
+// requestedTimeRange returns the timeframe of a request. Without before it ends now, and without after it is as long
+// as defaultRange.
+func requestedTimeRange(
+	params funcapi.RawParams,
+	now time.Time,
+	defaultRange time.Duration,
+) (after, before time.Time, err error) {
+	requestedAfter, requestedBefore, err := params.TimeRange(now)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
 	}
-	if before != nil {
-		query.before = time.Unix(*before, 0)
+	before = now
+	if requestedBefore != nil {
+		before = time.Unix(*requestedBefore, 0)
 	}
-	query.after = query.before.Add(-queryHistoryDefaultRange)
-	if after != nil {
-		query.after = time.Unix(*after, 0)
+	after = before.Add(-defaultRange)
+	if requestedAfter != nil {
+		after = time.Unix(*requestedAfter, 0)
 	}
-	if query.after.After(query.before) {
-		return queryHistoryQuery{}, errors.New("after must not be in the future")
+	if after.After(before) {
+		return time.Time{}, time.Time{}, errors.New("after must not be in the future")
 	}
-	return query, nil
+	return after, before, nil
 }
 
 func (f *funcQueryHistory) availableColumns(ctx context.Context) ([]queryColumn, error) {

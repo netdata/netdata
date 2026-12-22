@@ -125,7 +125,12 @@ func TestStream_Rows(t *testing.T) {
 		}
 	}
 	assert.Equal(t, inUTC([]Sample{sample, reported}), inUTC(collect(t, recorder.Samples(ctx, time.Time{}))))
-	assert.Equal(t, inUTC([]Sample{sample}), inUTC(collect(t, recorder.Samples(ctx, at))), "from the time of the sample")
+	assert.Equal(
+		t,
+		inUTC([]Sample{sample}),
+		inUTC(collect(t, recorder.Samples(ctx, at))),
+		"from the time of the sample",
+	)
 	assert.Equal(t, []StoredSession{head(blocker), head(orphan)}, collect(t, recorder.Heads(ctx, at)))
 	assert.Len(t, collect(t, recorder.Reported(ctx, at)), 2, "a session and its sample, by the time of writing")
 	last, err := recorder.LastSample(ctx)

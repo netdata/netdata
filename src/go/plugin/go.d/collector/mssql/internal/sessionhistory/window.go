@@ -57,14 +57,16 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 	if err != nil {
 		return nil, err
 	}
+	least := min(minHole, to.Sub(from)) // a short window can lie inside a gap
 	for _, gap := range gaps {
 		covered = append(covered, span{gap.From, gap.To})
-		if gap.From.Before(to) {
-			w.Unsampled = append(w.Unsampled, Unsampled{
-				From: later(gap.From, from),
-				To:   earlier(gap.To, to),
-				Text: gap.Summary(),
-			})
+		part := Unsampled{
+			From: later(gap.From, from),
+			To:   earlier(gap.To, to),
+			Text: gap.Summary(),
+		}
+		if part.To.Sub(part.From) >= least {
+			w.Unsampled = append(w.Unsampled, part)
 		}
 	}
 
@@ -92,21 +94,21 @@ func holesOf(covered []span, from, to time.Time, sampledAfter bool) []span {
 		return cmp.Or(a.from.Compare(b.from), a.to.Compare(b.to))
 	})
 	var holes []span
+	least := min(minHole, to.Sub(from))
 	at := from
 	for _, c := range covered {
 		if !c.from.Before(to) {
 			break
 		}
-		if c.from.Sub(at) >= minHole {
+		if c.from.Sub(at) >= least {
 			holes = append(holes, span{at, c.from})
 		}
 		at = later(at, c.to)
 	}
-	least := minHoleAtEnd
-	if sampledAfter {
-		least = minHole
+	if !sampledAfter {
+		least = min(minHoleAtEnd, to.Sub(from))
 	}
-	if to.Sub(at) >= least {
+	if to.After(at) && to.Sub(at) >= least {
 		holes = append(holes, span{at, to})
 	}
 	return holes

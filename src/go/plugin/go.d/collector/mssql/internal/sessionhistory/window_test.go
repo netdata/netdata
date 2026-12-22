@@ -106,6 +106,25 @@ func TestStream_Window(t *testing.T) {
 			to:      200,
 			want:    []string{"100-200 " + openGap.Summary()},
 		},
+		"a short window inside a gap": {
+			samples: append(samples(10, 60), samples(300, 320)...),
+			gaps:    []Gap{openGap},
+			from:    100,
+			to:      104,
+			want:    []string{"100-104 " + openGap.Summary()},
+		},
+		"a short window without samples": {
+			samples: append(samples(10, 60), samples(80, 120)...),
+			from:    62,
+			to:      66,
+			want:    []string{"62-66 " + unknown},
+		},
+		"a window that touches a gap": {
+			samples: append(samples(10, 60), samples(300, 320)...),
+			gaps:    []Gap{openGap},
+			from:    30,
+			to:      61,
+		},
 		"a closed gap with reports": {
 			samples:  append(append(samples(10, 60), samples(300, 320)...), reported),
 			gaps:     []Gap{openGap, closedGap},
@@ -133,7 +152,10 @@ func TestStream_Window(t *testing.T) {
 			require.NoError(t, err)
 			var got []string
 			for _, u := range window.Unsampled {
-				got = append(got, fmt.Sprintf("%.0f-%.0f %s", u.From.Sub(start).Seconds(), u.To.Sub(start).Seconds(), u.Text))
+				got = append(
+					got,
+					fmt.Sprintf("%.0f-%.0f %s", u.From.Sub(start).Seconds(), u.To.Sub(start).Seconds(), u.Text),
+				)
 			}
 			assert.Equal(t, test.want, got)
 			var ids []string

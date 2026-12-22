@@ -133,7 +133,8 @@ func (r *sessionRecorder) run(ctx context.Context) {
 func (r *sessionRecorder) record(ctx context.Context) {
 	defer func() {
 		if v := recover(); v != nil {
-			r.Limit("mssql:session_history_panic", 1, sessionHistoryWarnEvery).Errorf("session history: sample failed: %v", v)
+			r.Limit("mssql:session_history_panic", 1, sessionHistoryWarnEvery).
+				Errorf("session history: sample failed: %v", v)
 		}
 	}()
 	if !r.resumed {

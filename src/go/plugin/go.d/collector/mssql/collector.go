@@ -38,7 +38,13 @@ func Creator(history *SessionHistory) collectorapi.Creator {
 		},
 		Config:          func() any { return &Config{} },
 		SharedFunctions: mssqlfunc.Methods,
-		MethodHandler:   mssqlFunctionHandler,
+		AgentFunctions:  func() []funcapi.FunctionConfig { return mssqlfunc.HistoryMethods(history.Available) },
+		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+			if job == nil { // Agent Functions run without a job.
+				return mssqlfunc.NewHistoryHandler(history)
+			}
+			return mssqlFunctionHandler(job)
+		},
 	}
 }
 

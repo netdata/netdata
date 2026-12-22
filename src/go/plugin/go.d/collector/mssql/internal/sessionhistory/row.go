@@ -419,7 +419,11 @@ func (r *Failure) message() string {
 }
 
 func (g *Gap) message() string {
-	text := fmt.Sprintf("No samples from %s to %s UTC", g.From.UTC().Format(displayLayout), g.To.UTC().Format(displayLayout))
+	text := fmt.Sprintf(
+		"No samples from %s to %s UTC",
+		g.From.UTC().Format(displayLayout),
+		g.To.UTC().Format(displayLayout),
+	)
 	if g.Result == GapOpen {
 		return text
 	}

@@ -53,7 +53,8 @@ func readPolicy(dir string) (storedPolicy, error) {
 	if err := json.Unmarshal(data, &stored); err != nil {
 		return storedPolicy{}, err
 	}
-	if stored.Version != policyVersion || stored.Job == "" || stored.Policy.MaxSize == 0 || stored.Policy.MaxDuration <= 0 {
+	if stored.Version != policyVersion || stored.Job == "" || stored.Policy.MaxSize == 0 ||
+		stored.Policy.MaxDuration <= 0 {
 		return storedPolicy{}, errors.New("invalid session history policy")
 	}
 	return stored, nil

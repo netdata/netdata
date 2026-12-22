@@ -64,8 +64,14 @@ func TestSessionSampler_Read(t *testing.T) {
 		"nothing runs": {},
 		"an idle session blocks a chain": {
 			lockWaits: 3,
-			requests:  [][]driver.Value{waiter(51, 50, 9000), waiter(52, 51, 12000), waiter(53, 50, 1000), running(54, 5), running(55, 60)},
-			sessions:  sessions(50, 51, 52, 53, 54, 55),
+			requests: [][]driver.Value{
+				waiter(51, 50, 9000),
+				waiter(52, 51, 12000),
+				waiter(53, 50, 1000),
+				running(54, 5),
+				running(55, 60),
+			},
+			sessions: sessions(50, 51, 52, 53, 54, 55),
 			want: []string{
 				"50 root blocker|session|||3|12s",
 				"51 blocked and blocking||50|50|1|0s",
@@ -78,8 +84,13 @@ func TestSessionSampler_Read(t *testing.T) {
 		},
 		"blockers without a session": {
 			lockWaits: 4,
-			requests:  [][]driver.Value{waiter(51, -2, 100), waiter(52, 51, 200), waiter(53, -3, 300), waiter(54, -4, 400)},
-			sessions:  sessions(51, 52, 53, 54),
+			requests: [][]driver.Value{
+				waiter(51, -2, 100),
+				waiter(52, 51, 200),
+				waiter(53, -3, 300),
+				waiter(54, -4, 400),
+			},
+			sessions: sessions(51, 52, 53, 54),
 			want: []string{
 				"51 blocked and blocking|distributed transaction|orphaned distributed transaction (-2)||2|200ms",
 				"54 blocked|latch in transition|latch owner in transition (-4)||1|400ms",
@@ -162,7 +173,19 @@ func TestSessionSampler_Read(t *testing.T) {
 					root = fmt.Sprint(s.Root.Session)
 					assert.Equal(t, "app"+root, s.Root.Application)
 				}
-				lines = append(lines, fmt.Sprintf("%d %s|%s|%s|%s|%d|%s", s.ID, s.Role, s.Head, s.BlockedBy, root, s.BlockedSessions, s.LongestWait))
+				lines = append(
+					lines,
+					fmt.Sprintf(
+						"%d %s|%s|%s|%s|%d|%s",
+						s.ID,
+						s.Role,
+						s.Head,
+						s.BlockedBy,
+						root,
+						s.BlockedSessions,
+						s.LongestWait,
+					),
+				)
 			}
 			assert.Equal(t, test.want, lines)
 			assert.Equal(t, len(test.want), sample.Sessions)

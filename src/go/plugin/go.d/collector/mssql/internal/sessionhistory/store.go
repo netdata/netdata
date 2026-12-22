@@ -109,7 +109,8 @@ func (s *Store) maintain(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := s.maintainStream(ctx, name); err != nil && ctx.Err() == nil && !errors.Is(err, eventjournal.ErrClosed) {
+		if err := s.maintainStream(ctx, name); err != nil && ctx.Err() == nil &&
+			!errors.Is(err, eventjournal.ErrClosed) {
 			s.Warningf("session history %s: %v", name, err)
 		}
 	}
