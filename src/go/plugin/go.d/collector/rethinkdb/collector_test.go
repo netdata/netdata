@@ -182,6 +182,26 @@ func TestCollector_Collect(t *testing.T) {
 	}, samples(c))
 }
 
+func TestCollector_ServerTimeoutLeavesGaps(t *testing.T) {
+	c := newTestCollector(t, &mockConn{
+		stats: rows(
+			`{"id":["server","a"],"server":"up"}`,
+			`{"id":["server","b"],"server":"down","error":"Timed out. Unable to retrieve stats."}`,
+		),
+	})
+
+	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+
+	gaps := make(map[string]int)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(_ string, labels metrix.LabelView, v float64) {
+		if math.IsNaN(v) {
+			server, _ := labels.Get("server_name")
+			gaps[server]++
+		}
+	})
+	assert.Equal(t, map[string]int{"down": len(queryEngineFields)}, gaps)
+}
+
 func TestCollector_ServerNameFollowsRename(t *testing.T) {
 	conn := &mockConn{}
 	c := newTestCollector(t, conn)
@@ -287,7 +307,9 @@ type mockConn struct {
 func (m *mockConn) readSystemTable(ctx context.Context, table string) ([][]byte, error) {
 	if m.hangs {
 		<-ctx.Done()
-		return nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	switch table {
 	case "stats":

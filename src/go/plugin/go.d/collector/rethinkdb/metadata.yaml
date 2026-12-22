@@ -198,34 +198,34 @@ modules:
           - error: "config validation: 'address' not set"
             cause: The job has an empty `address`.
             fix: Set `address` to the host and port of a RethinkDB server, for example `127.0.0.1:28015`.
-          - error: "connect to RethinkDB: rethinkdb: dial tcp `address`: connect: connection refused"
+          - error: "rethinkdb: dial tcp `address`: connect: connection refused"
             cause: |
               Nothing listens on that address and port. RethinkDB does not run, or it accepts connections only from its own host, which is its default. If Netdata runs in a container, `127.0.0.1` is the container itself, not the host.
             fix: |
               Start RethinkDB, or correct `address`. The server logs its addresses at startup, for example `Listening on driver addresses: 127.0.0.1, ::1`. To accept connections from other hosts, set `bind` in the RethinkDB configuration, and set a password for `admin` first.
-          - error: "connect to RethinkDB: rethinkdb: dial tcp `address`: i/o timeout"
+          - error: "rethinkdb: dial tcp `address`: i/o timeout"
             cause: The host did not answer within `timeout`. A firewall drops the connection, or the host is down.
             fix: Allow the driver port from the Netdata host in the firewall of the RethinkDB server, and check that the host is up.
-          - error: "connect to RethinkDB: rethinkdb: dial tcp: lookup `host` on `resolver`: no such host"
+          - error: "rethinkdb: dial tcp: lookup `host` on `resolver`: no such host"
             cause: The Netdata host cannot resolve the host name in `address`. A URL, such as `rethinkdb://127.0.0.1:28015`, gives the same message.
             fix: Correct the host name, or use the IPv4 address. Remove the scheme if there is one.
-          - error: "connect to RethinkDB: rethinkdb: dial tcp: address `address`: missing ']' in address"
+          - error: "rethinkdb: dial tcp: address `address`: missing ']' in address"
             cause: "`address` is an IPv6 address, which the client library of Netdata does not support."
             fix: Use the IPv4 address of the server, or a host name that resolves to the IPv6 address.
-          - error: "connect to RethinkDB: rethinkdb: Unexpected EOF: HTTP/ 400 Bad Request"
+          - error: "rethinkdb: Unexpected EOF: HTTP/ 400 Bad Request"
             cause: The port in `address` belongs to the web interface of RethinkDB, 8080 by default.
             fix: Use the driver port, 28015 by default.
-          - error: "connect to RethinkDB: rethinkdb: Error reading versions: invalid character 'R' looking for beginning of value"
+          - error: "rethinkdb: Error reading versions: invalid character 'R' looking for beginning of value"
             cause: The port in `address` is the one that the servers of the cluster use between them, 29015 by default.
             fix: Use the driver port, 28015 by default.
-          - error: "connect to RethinkDB: rethinkdb: Unexpected EOF:"
+          - error: "rethinkdb: Unexpected EOF:"
             when: The message ends after the colon.
             cause: The server accepts only TLS connections on its driver port, which Netdata does not support. Or another service answers on that port.
             fix: Check the port. If RethinkDB sets `driver-tls-key` and `driver-tls-cert`, Netdata cannot monitor it.
-          - error: "connect to RethinkDB: login failed: rethinkdb: Wrong password"
+          - error: "login failed: rethinkdb: Wrong password"
             cause: The `password` is wrong. If the job has no `username`, this is the password of `admin`. The jobs that service discovery creates have no password.
             fix: Set `username` and `password`. To replace a discovered job, give your job the same name, for example `local`.
-          - error: "connect to RethinkDB: login failed: rethinkdb: Unknown user"
+          - error: "login failed: rethinkdb: Unknown user"
             cause: RethinkDB has no user with the name in `username`.
             fix: Correct the name, or [create the user](#create-a-rethinkdb-user-for-netdata).
           - error: "read the rethinkdb.stats table: permission denied: rethinkdb: User `user` does not have the required `read` permission."
@@ -243,6 +243,8 @@ modules:
               The job or one of its collections failed, and the job uses a secret reference such as `${env:RETHINKDB_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Three common reasons stay visible: `login failed`, `permission denied`, and `query timed out`.
             fix: |
               To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              A made-up password makes the copy fail with `login failed`, which is expected when Netdata reaches the server. The problem then comes after the login.
     functions:
       description: |
         See what the cluster is doing right now without leaving Netdata.

@@ -17,7 +17,7 @@ import (
 // See https://rethinkdb.com/docs/system-tables/
 const systemDB = "rethinkdb"
 
-// dbConn is a connection to a RethinkDB server. It is safe for concurrent use, and reconnects by itself.
+// dbConn is a connection to a RethinkDB server that collection and Functions share. It reconnects by itself.
 type dbConn interface {
 	// readSystemTable returns the rows of a table of systemDB, each as a JSON document.
 	readSystemTable(ctx context.Context, table string) ([][]byte, error)
@@ -30,6 +30,8 @@ func connectRethinkDB(cfg Config) (dbConn, error) {
 		Username: cfg.Username,
 		Password: cfg.Password,
 		Timeout:  cfg.Timeout.Duration(),
+		// A read of a lost connection opens a new one, which can take the whole timeout. The next poll is the retry.
+		NumRetries: 1,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("connect to RethinkDB: %w", describeError(err))
