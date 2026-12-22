@@ -317,6 +317,12 @@ modules:
                 - name: user
                 - name: privileged
                 - name: dpc
+            - name: system.intr
+              description: CPU Interrupts
+              unit: "interrupts/s"
+              chart_type: line
+              dimensions:
+                - name: interrupts
         - name: CPU
           description: "These metrics provide information about individual CPU cores."
           labels:
@@ -427,6 +433,89 @@ modules:
                 - name: used
   - meta:
       plugin_name: windows.plugin
+      module_name: GetSystemUptime
+      monitored_instance:
+        name: System Uptime (Win)
+        link: "https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64"
+        categories:
+          - data-collection.operating-systems
+        icon_filename: "windows.svg"
+      related_resources:
+        integrations:
+          list: []
+      info_provided_to_referring_integrations:
+        description: ""
+      keywords:
+        - windows
+        - uptime
+        - boot time
+        - reboot
+        - GetTickCount64
+    overview:
+      data_collection:
+        metrics_description: |
+          This collector monitors how long the Windows system has been running since it last started.
+        method_description: |
+          It reads the time since the system started through the `GetTickCount64` function.
+      supported_platforms:
+        include: ["windows"]
+        exclude: []
+      multi_instance: false
+      additional_permissions:
+        description: ""
+      default_behavior:
+        auto_detection:
+          description: |
+            The collector automatically detects all of the metrics, no further configuration is required.
+        limits:
+          description: ""
+        performance_impact:
+          description: ""
+    setup:
+      prerequisites:
+        list: []
+      configuration:
+        file:
+          name: "netdata.conf"
+          section_name: "[plugin:windows:GetSystemUptime]"
+          description: "The Netdata main configuration file."
+        options:
+          description: ""
+          folding:
+            title: "Config option"
+            enabled: false
+          list:
+            - name: update every
+              description: Data collection frequency.
+              default_value: 1
+              required: false
+        examples:
+          folding:
+            enabled: false
+            title: ""
+          list: []
+    troubleshooting:
+      problems:
+        list: []
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: ""
+      availability: []
+      scopes:
+        - name: System
+          description: "These metrics refer to the entire system."
+          labels: []
+          metrics:
+            - name: system.uptime
+              description: System Uptime
+              unit: "seconds"
+              chart_type: line
+              dimensions:
+                - name: uptime
+  - meta:
+      plugin_name: windows.plugin
       module_name: PerflibMemory
       monitored_instance:
         name: Memory Statistics (Win)
@@ -492,7 +581,8 @@ modules:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        - `mem.pgfaults`: `major` is the `Pages/sec` counter (pages read from or written to disk to resolve hard page faults) and `minor` is the raw `Page Faults/sec` counter minus the raw `Pages/sec` counter, or zero when `Pages/sec` is the larger, before the rate is calculated. `major` is drawn as negative values.
       availability: []
       scopes:
         - name: System
@@ -584,6 +674,13 @@ modules:
               dimensions:
                 - name: resident
                 - name: total
+            - name: mem.pgfaults
+              description: Memory Page Faults
+              unit: "faults/s"
+              chart_type: line
+              dimensions:
+                - name: minor
+                - name: major
             - name: mem.page_faults_breakdown
               description: Memory Page Fault Breakdown
               unit: "faults/s"
@@ -2173,7 +2270,8 @@ modules:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        When none of a sensor's standard properties can be read on its first read, the collector falls back to the Windows custom value properties 1 to 24. These custom sensors are not listed in the table: each one gets its own context, `system.hw.sensor.custom1.input`, `system.hw.sensor.custom2.input`, and so on, numbered from 1 in the order their charts are created. The chart's `input0` dimension is the sensor's first readable custom value, and any additional readable custom values are `input1`, `input2`, and so on. The title defaults to "Custom Chart" and the unit to `nd`. A dedicated sensor section can change them and scale the values with `multiplier`, an integer factor (default 1; see the Specific Sensors example), but only when it sets `units`: a section without it is ignored.
       availability: []
       scopes:
         - name: Sensor
@@ -2319,7 +2417,7 @@ modules:
                 - name: inputX
                 - name: inputY
                 - name: inputZ
-            - name: system.hw.sensor.state.input
+            - name: system.hw.sensor.state
               description: Current sensor state.
               unit: "status"
               chart_type: line
@@ -2330,12 +2428,6 @@ modules:
                 - name: initializing
                 - name: access_denied
                 - name: error
-            - name: system.hw.sensor.custom
-              description: Custom Chart
-              unit: "nd"
-              chart_type: line
-              dimensions:
-                - name: inputN
   - meta:
       plugin_name: windows.plugin
       module_name: PerflibWebService
