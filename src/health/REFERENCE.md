@@ -798,7 +798,7 @@ exec: SCRIPT
 
 **Default Behavior:**
 
-- Default script is Netdata's `alarm-notify.sh` on non-Windows systems; Windows requires a native executable
+- Default script is Netdata's `alarm-notify.sh`; on Windows the Agent does not run notification commands, so `exec` is ignored there
 - Supports all notification methods Netdata supports
 - Includes custom hooks
 

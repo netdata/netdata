@@ -21,41 +21,6 @@ struct health_raised_summary {
     } active_alerts;
 };
 
-#if defined(OS_WINDOWS)
-static SPINLOCK legacy_notifier_warning_lock = SPINLOCK_INITIALIZER;
-static usec_t legacy_notifier_warning_last_ut = 0;
-
-static bool health_exec_is_legacy_alarm_notify_script(const char *exec) {
-    if(!exec || !*exec)
-        return false;
-
-    const char *basename = exec;
-    for(const char *p = exec; *p; p++) {
-        if(*p == '/' || *p == '\\')
-            basename = p + 1;
-    }
-
-    return !strcasecmp(basename, "alarm-notify.sh");
-}
-
-static void health_log_windows_notifier_warning(const char *chart, const char *name, const char *reason) {
-    const usec_t now = now_monotonic_usec();
-    bool should_log = false;
-
-    spinlock_lock(&legacy_notifier_warning_lock);
-    if (!legacy_notifier_warning_last_ut ||
-        now - legacy_notifier_warning_last_ut >= 60 * 60 * USEC_PER_SEC) {
-        legacy_notifier_warning_last_ut = now;
-        should_log = true;
-    }
-    spinlock_unlock(&legacy_notifier_warning_lock);
-
-    if (should_log)
-        nd_log(NDLS_DAEMON, NDLP_WARNING,
-               "Health is not sending notification for alarm '%s.%s': %s", chart, name, reason);
-}
-#endif
-
 void health_alarm_wait_for_execution(ALARM_ENTRY *ae) {
     // this has to ALWAYS remove the given alarm entry from the queue
 
@@ -423,6 +388,12 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
     // is atomic. The flags tested below are set when the entry is created and never change.
     uint32_t flags = atomic_flags_set(&ae->flags, HEALTH_ENTRY_FLAG_PROCESSED);
 
+#if defined(OS_WINDOWS)
+    // The Agent does not run local notification commands (alarm-notify.sh or any other) on Windows:
+    // the transition is only saved, and alerts reach people through Netdata Cloud.
+    goto done;
+#endif
+
     if(unlikely(ae->new_status < RRDCALC_STATUS_CLEAR)) {
         // do not send notifications for internal statuses
         goto done;
@@ -477,30 +448,12 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
         goto done;
     }
 
-    const char *exec      = (ae->exec)      ? ae_exec(ae)      : string2str(host->health.default_exec);
-    const char *recipient = (ae->recipient) ? ae_recipient(ae) : string2str(host->health.default_recipient);
-
-#if defined(OS_WINDOWS)
-    if(!exec || !*exec) {
-        health_log_windows_notifier_warning(ae_chart_id(ae), ae_name(ae),
-                                            "no notification command is configured on Windows");
-        goto done;
-    }
-#endif
-
-#if defined(OS_WINDOWS)
-    // The legacy notifier is a shell script and Windows installations do not provide
-    // a supported shell runtime. Native executables remain available for explicit use.
-    if(health_exec_is_legacy_alarm_notify_script(exec)) {
-        health_log_windows_notifier_warning(ae_chart_id(ae), ae_name(ae),
-                                            "alarm-notify.sh is disabled on Windows");
-        goto done;
-    }
-#endif
-
     nd_log(NDLS_DAEMON, NDLP_DEBUG,
            "[%s]: Sending notification for alarm '%s.%s' status %s.",
            rrdhost_hostname(host), ae_chart_id(ae), ae_name(ae), rrdcalc_status2string(ae->new_status));
+
+    const char *exec      = (ae->exec)      ? ae_exec(ae)      : string2str(host->health.default_exec);
+    const char *recipient = (ae->recipient) ? ae_recipient(ae) : string2str(host->health.default_recipient);
 
     char *edit_command = ae->source ? health_edit_command_from_source(ae_source(ae)) : strdupz("UNKNOWN=0=UNKNOWN");
 

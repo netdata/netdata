@@ -76,10 +76,10 @@ void health_load_config_defaults(void) {
         inicfg_get_duration_seconds(&netdata_config, CONFIG_SECTION_HEALTH, "health log retention", HEALTH_LOG_RETENTION_DEFAULT);
 
 #ifdef OS_WINDOWS
-    // Windows notifications require an explicitly configured native executable.
+    // The Agent does not run local notification commands on Windows: alerts reach people through Netdata Cloud.
     if(inicfg_exists(&netdata_config, CONFIG_SECTION_HEALTH, "script to execute on alarm"))
-        health_globals.config.default_exec = string_strdupz(inicfg_get_filename(
-            &netdata_config, CONFIG_SECTION_HEALTH, "script to execute on alarm", NULL));
+        nd_log(NDLS_DAEMON, NDLP_NOTICE,
+               "HEALTH: 'script to execute on alarm' is ignored on Windows; the Agent does not run local notification commands.");
 #else
     snprintfz(filename, FILENAME_MAX, "%s/alarm-notify.sh", netdata_configured_primary_plugins_dir);
     health_globals.config.default_exec =
