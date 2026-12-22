@@ -38,6 +38,8 @@ def described(reference, outcome, paths):
             parts.add(_errors(reference, actual))
         elif path == "series membership":
             parts.add("order of the rows" if _labels(reference) == _labels(actual) else "labels of the rows")
+        elif path.endswith("start_time_ms"):
+            parts.add("value: start_time_ms")
         elif path.endswith(("point count", "typed timestamps", "time_ms", ".kind")):
             parts.add("points")
         else:
@@ -51,14 +53,19 @@ def about_rows(part):
     return part.startswith(("labels of the rows", "order of the rows", "points", "value: "))
 
 
-def covers(entry, parts, query=None):
+def request_text(request, query):
+    """What the expression "request" of a class is matched against: `server-default range sum(m)`."""
+    return f"{request['profile']} {request['mode']} {query}"
+
+
+def covers(entry, parts, request=None):
     """Whether a class of known_differences.json says that its cases differ in this way, in every part.
 
-    `entry` states it with the regular expression "difference", for one part. With `query` its expression "query",
-    where it has one, must also match the text of the query.
+    `entry` states it with the regular expression "difference", for one part. With `request` (see request_text) its
+    expression "request", where it has one, must match too. A failure without a description belongs to no class.
     """
-    return ("difference" in entry and all(re.search(entry["difference"], part) for part in parts)
-            and (query is None or re.search(entry.get("query", ""), query) is not None))
+    return ("difference" in entry and bool(parts) and all(re.search(entry["difference"], part) for part in parts)
+            and (request is None or re.search(entry.get("request", ""), request) is not None))
 
 
 def _text(value):

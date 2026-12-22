@@ -34,7 +34,7 @@ from typing import Callable
 import case_capture
 from build import directory
 from compare import checked_results, engine_statistics
-from difference import covers, described
+from difference import covers, described, request_text
 import layout
 from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
 
@@ -47,6 +47,8 @@ JUDGED = "total_queryable_samples"
 RECHECKS = 24
 # How many cases of a list may stop the helper program at one page size; more mean that the helper itself is broken.
 STOPS = 100
+# How difference.described begins when the engine gave no answer that can be compared.
+NO_ANSWER = ("stopped: ", "malformed result")
 
 
 @dataclass(frozen=True)
@@ -304,20 +306,20 @@ BY_NAME = {row.name: row for row in ROWS}
 def _checked_record(where, described, known, fields):
     """Check one record of known_differences.json: classes with `fields`, and lists of ids by row and class.
 
-    A class may also say how its cases differ, with the regular expressions "difference" and "query" of
-    difference.covers.
+    A class may also say how its cases differ, with the regular expressions "difference" and
+    "request" of difference.covers.
     """
     if type(described) is not dict or type(known) is not dict:
         raise ValueError(f"known_differences.json: {where}expected the objects \"classes\" and \"lists\"")
     for name, entry in described.items():
-        if (type(entry) is not dict or set(entry) - {"difference", "query"} != fields
+        if (type(entry) is not dict or set(entry) - {"difference", "request"} != fields
                 or type(entry["description"]) is not str or not entry["description"].strip()
                 or not (entry["example"] is None or type(entry["example"]) is str and entry["example"].strip())):
             raise ValueError(f"known_differences.json: {where}class {name}: expected {', '.join(sorted(fields))}; "
                              "a description, and an example or null")
-        if "query" in entry and "difference" not in entry:
-            raise ValueError(f"known_differences.json: {where}class {name}: \"query\" needs \"difference\"")
-        for key in entry.keys() & {"difference", "query"}:
+        if "request" in entry and "difference" not in entry:
+            raise ValueError(f"known_differences.json: {where}class {name}: \"request\" needs \"difference\"")
+        for key in entry.keys() & {"difference", "request"}:
             re.compile(entry[key])
     used = set()
     for name, classes in known.items():
@@ -512,7 +514,10 @@ def helper_packets(rows, page_size, encoded=None):
 
 
 def _one_helper(binary, packets, task, suffix):
-    """Send `packets` to one helper program; return its answers, its exit status and its error output."""
+    """Send `packets` to one helper program; return its answers, its exit status and its error output.
+
+    A helper that a signal ends can leave its last line unfinished; that line is no answer.
+    """
     requests, candidate, errors = (task / name for name in (
         f"requests{suffix}.jsonl", f"candidate{suffix}.jsonl", f"candidate{suffix}.stderr"))
     with requests.open("x") as stream:
@@ -521,7 +526,9 @@ def _one_helper(binary, packets, task, suffix):
     with requests.open("rb") as stdin, candidate.open("wb") as stdout, errors.open("wb") as stderr:
         done = subprocess.run([str(binary)], stdin=stdin, stdout=stdout, stderr=stderr, timeout=1800, check=False)
     with candidate.open("rb") as stream:
-        return [json.loads(line) for line in stream], done.returncode, errors.read_text(errors="replace").strip()
+        answers = [json.loads(line) for line in stream if done.returncode == 0 or line.endswith(b"\n")]
+    said = errors.read_text(errors="replace").strip()
+    return answers, done.returncode, said or f"exit status {done.returncode}, without a message"
 
 
 def run_helper(binary, rows, page_size, task, encoded=None):
@@ -666,13 +673,15 @@ def decide(row, judge, recheck, stored, outcomes, recorded, described_classes):
     """One replay's verdict: failing ids, the report, new failures, recorded cases now passing, varying cases.
 
     A recorded case is a new failure as well when its class says how its cases differ (`described_classes`:
-    descriptions()) and this one differs in another way. The report's `differences` describes every failing case.
+    descriptions()) and this one differs in another way. A class that does not say it covers wrong answers only: a
+    case that stops the helper, or has an answer that cannot be read, is a new failure, under class R too. The
+    report's `differences` describes every failing case.
     """
     failing, report = judge.failing(stored, outcomes)
     varies = set(recorded.get("R", ()))
     report["differences"] = {ident: described(stored[ident], outcomes[ident],
                                               report["semantic_failures"].get(ident, ()))
-                             for ident in sorted(failing - varies)}
+                             for ident in sorted(failing)}
     listed = {ident for members in recorded.values() for ident in members}
     if not listed <= set(stored):
         raise ValueError(f"{row.name}: known_differences.json names ids the list does not have: "
@@ -681,9 +690,10 @@ def decide(row, judge, recheck, stored, outcomes, recorded, described_classes):
     new, fixed = (failing - varies) - expected_failing, expected_failing - (failing - varies)
     for name, members in recorded.items():
         entry = described_classes.get(name, {})
-        if "difference" in entry:
-            new |= {ident for ident in failing.intersection(members)
-                    if not covers(entry, report["differences"][ident])}
+        for ident in failing.intersection(members):
+            parts = report["differences"][ident]
+            if not covers(entry, parts) and ("difference" in entry or parts[0].startswith(NO_ANSWER)):
+                new.add(ident)
     varying = recheck.varying(sorted(new | fixed), judge, outcomes) if new or fixed else set()
     return failing, report, new - varying, fixed - varying, varying
 
@@ -780,10 +790,11 @@ def statistics_message(rows, statistics, differences, shown=10):
     return message
 
 
-def ask_oracle(oracle, rows, task, statistics=None):
+def ask_oracle(oracle, rows, task, statistics=None, seconds=1800):
     """One more run of the oracle outside a capture: its answers to `rows` by id, through files in `task`.
 
     With a dict `statistics`, Prometheus's sample statistics of each case go there (case_capture.read_answers).
+    A run that takes longer than `seconds` ends with subprocess.TimeoutExpired.
     """
     path, answers = task / "asked-inputs.jsonl", task / "asked-original.jsonl"
     for each in (path, answers):
@@ -791,7 +802,7 @@ def ask_oracle(oracle, rows, task, statistics=None):
     order = case_capture.write_input(path, rows)
     with answers.open("xb") as stdout:
         done = subprocess.run([str(oracle), "--cases", str(path)], stdout=stdout, stderr=subprocess.PIPE,
-                              timeout=1800, check=False)
+                              timeout=seconds, check=False)
     if done.returncode:
         raise RuntimeError(f"asking the oracle again failed: {done.stderr.decode(errors='replace')[-400:]}")
     # The caller checks each answer; any construction error may come back, as the capture allowed it.
@@ -800,8 +811,8 @@ def ask_oracle(oracle, rows, task, statistics=None):
     return {result["id"]: result for result in results}
 
 
-def oracle_asker(oracle, rows, task):
-    """The `ask` of a Recheck: one more run of the oracle for the cases with the given ids."""
+def oracle_asker(oracle, rows, task, seconds=1800):
+    """The `ask` of a Recheck: one more run of the oracle, of at most `seconds`, for the cases with the given ids."""
     by_id = {case["request"]["id"]: case for case in rows}
     made_by = case_capture.sha(oracle)
 
@@ -809,7 +820,7 @@ def oracle_asker(oracle, rows, task):
         # The oracle is shared with other runs, which rebuild it when its sources change.
         if case_capture.sha(oracle) != made_by:
             raise RuntimeError("the oracle changed while this replay was running; run it again")
-        return ask_oracle(oracle, [by_id[ident] for ident in ids], task)
+        return ask_oracle(oracle, [by_id[ident] for ident in ids], task, seconds=seconds)
 
     return ask
 
@@ -822,15 +833,16 @@ def rerun_hint(name, page_size, options=()):
             f"{''.join(' ' + word for word in options)} --promql-keep")
 
 
-def by_difference(new, differences, queries, described_classes):
+def by_difference(new, differences, requests, described_classes):
     """The new failures of a message by how they differ, as JSON lists to copy into known_differences.json.
 
-    Each difference names the class of `described_classes` that covers it, if one does.
+    Each difference names the class of `described_classes` that covers it, if one does. `requests` holds the text
+    difference.request_text of each case.
     """
     groups = {}
     for ident in sorted(new):
         fits = next((name for name, entry in described_classes.items()
-                     if covers(entry, differences[ident], queries[ident])), "no class")
+                     if covers(entry, differences[ident], requests[ident])), "no class")
         groups.setdefault((fits, "; ".join(differences[ident])), []).append(ident)
     return "".join(f"[{fits}] {text}: {json.dumps(idents)}. " for (fits, text), idents in sorted(groups.items()))
 
@@ -892,7 +904,7 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
     recorded = known_differences().get(row.name, {})
     recorded_statistics = statistics_differences().get(row.name, {})
     classes = {ident: name for name, members in recorded.items() for ident in members}
-    queries = {case["request"]["id"]: _query_text(case["request"]) for case in rows}
+    requests = {case["request"]["id"]: request_text(case["request"], _query_text(case["request"])) for case in rows}
     summaries, setup, encoded = [], round(time.monotonic() - started, 1), {}
     for page_size in page_sizes:
         began = time.monotonic()
@@ -920,7 +932,7 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
                 row.name, page_size, new, summary["now_passing"], page, keep, options,
                 statistics_message(rows, statistics, differences)
                 if statistics["new_failures"] or statistics["now_passing"] or statistics["coverage"] else "",
-                by_difference(new, report["differences"], queries, described_classes))
+                by_difference(new, report["differences"], requests, described_classes))
         (page / "report.json").write_text(json.dumps(summary | {"failing_ids": sorted(failing),
                                                                 "differences": report["differences"],
                                                                 "semantic_failures": report["semantic_failures"],

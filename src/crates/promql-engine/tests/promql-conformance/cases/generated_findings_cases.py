@@ -34,7 +34,7 @@ CUSTOM_BUCKETS = [Series("h", {}, [histogram(10000, {0: 1, 1: 2}, bounds=[1, 2])
 
 INSTANT = {"mode": "instant", "time_ms": 10000}
 RANGE = {"mode": "range", "start_ms": 8000, "end_ms": 10000, "step_ms": 1000}
-KEEP_NAMES_LATE = {"delayed_name_removal": False}
+REMOVE_NAMES_AT_ONCE = {"delayed_name_removal": False}
 
 # Name, query, data, request. The profile is server-default.
 STANDARD = [
@@ -81,7 +81,7 @@ UPSTREAM = [
     ("subquery-row-order-limitk", "limitk(1, last_over_time(m[5s:]))", FIRST_SERIES_LATE, INSTANT),
     ("or-drops-the-name-below-topk", "topk(1, abs(m) or n)", TWO_NAMES, INSTANT),
     ("or-drops-the-name-below-a-filter", "(abs(m) or n) > 0", TWO_NAMES, INSTANT),
-    ("sort-keeps-the-name-of-a-smoothed-selector", "sort(m smoothed)", COUNT, INSTANT | KEEP_NAMES_LATE),
+    ("sort-keeps-the-name-of-a-smoothed-selector", "sort(m smoothed)", COUNT, INSTANT | REMOVE_NAMES_AT_ONCE),
     ("equal-quantiles-of-fixed-buckets-below-sum", 'sum(histogram_quantiles(b @ 9, "q", 0.5, 0.5))', BUCKETS, RANGE),
     ("equal-quantiles-out-of-range-warn-before-the-error", 'histogram_quantiles(b @ 9, "q", 2, 2)', BUCKETS, RANGE),
     ("equal-quantiles-out-of-range-in-a-subquery", 'last_over_time(histogram_quantiles(b, "q", 2, 2)[1s:])', BUCKETS,
@@ -90,7 +90,7 @@ UPSTREAM = [
     ("equal-quantiles-below-sum-in-a-subquery", 'last_over_time(sum(histogram_quantiles(b, "q", 1, 1))[2s:1])',
      BUCKETS, INSTANT),
     ("histogram-quantiles-with-an-empty-label-name", 'histogram_count(histogram_quantiles(m, "", 1))',
-     floats('m{le="1"} 1@10'), INSTANT | KEEP_NAMES_LATE),
+     floats('m{le="1"} 1@10'), INSTANT | REMOVE_NAMES_AT_ONCE),
     ("smoothing-factor-of-one-in-a-subquery", "double_exponential_smoothing(m[1s:], 1, time())", floats('m{a="x"} 1@8'),
      RANGE | {"step_ms": 2000}),
     ("label-join-keeps-the-type-of-a-sorted-vector", 'label_join(sort(abs(m)), "__name__", "")', TYPED[:1], INSTANT),

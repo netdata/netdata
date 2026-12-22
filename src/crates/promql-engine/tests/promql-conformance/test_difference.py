@@ -6,7 +6,7 @@ from copy import deepcopy
 import pytest
 
 from compare import difference
-from difference import covers, described
+from difference import covers, described, request_text
 from query import result_base64
 
 
@@ -53,10 +53,19 @@ def test_each_kind_of_difference_has_its_words(theirs, ours, parts):
     assert described(reference, outcome, paths) == parts
 
 
+def test_a_start_time_is_a_value_not_a_point_in_time():
+    reference, paths = result("x"), ["row[0].point[0].start_time_ms", "row[0].point[0].time_ms"]
+    assert described(reference, {"id": "a", "result": result("x", encode=lambda text: text.encode().hex())},
+                     paths) == ["points", "value: start_time_ms"]
+
+
 def test_a_class_covers_a_failure_only_when_every_part_matches():
-    entry = {"difference": "^place of the ", "query": r"\["}
+    entry = {"difference": "^place of the ", "request": r"^server-default .*\["}
     assert covers(entry, ["place of the infos: a", "place of the warnings: b"])
     assert not covers(entry, ["place of the infos: a", "value: float"])
-    assert not covers(entry, ["place of the infos: a"], "m")
-    assert covers(entry, ["place of the infos: a"], "m[5s]")
+    assert not covers(entry, [])
     assert not covers({}, ["value: float"])
+    for profile, query, covered in (("server-default", "m[5s]", True), ("server-default", "m", False),
+                                    ("upstream-tests", "m[5s]", False)):
+        request = request_text({"profile": profile, "mode": "range"}, query)
+        assert covers(entry, ["place of the infos: a"], request) is covered

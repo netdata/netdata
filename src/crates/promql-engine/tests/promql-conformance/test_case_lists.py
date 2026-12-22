@@ -86,12 +86,15 @@ class HelperPacketTests(unittest.TestCase):
 
 # A helper program that answers every packet, but dies on the request "bad" and on a dataset with the id it is given.
 DYING_HELPER = """#!{python}
-import json, sys
+import json, os, signal, sys
 for line in sys.stdin:
     packet = json.loads(line)
     key = "dataset_id" if packet.get("op") == "dataset" else "id"
     if packet[key] in ("bad", {dies_on!r}):
         sys.exit("thread panicked at x.rs:1:2:\\nbound")
+    if packet[key] == "killed":
+        print('{{"id": "kil', end="", flush=True)
+        os.kill(os.getpid(), signal.SIGKILL)
     print(json.dumps({{key: packet[key]}}), flush=True)
 """
 
@@ -114,6 +117,10 @@ class RunHelperTests(unittest.TestCase):
             with self.subTest(idents=idents):
                 self.assertEqual(self.run_helper(idents),
                                  [stopped if ident == "bad" else {"id": ident} for group in idents for ident in group])
+
+    def test_a_helper_that_a_signal_ends_loses_its_unfinished_line(self):
+        self.assertEqual(self.run_helper([["a", "killed", "b"]]),
+                         [{"id": "a"}, {"id": "killed", "stopped": "exit status -9, without a message"}, {"id": "b"}])
 
     def test_a_helper_that_dies_on_a_dataset_or_too_often_is_an_error(self):
         with self.assertRaisesRegex(RuntimeError, "exited 1 after 2 of 4 answers.*panicked"):
@@ -152,7 +159,7 @@ class KnownDifferenceTests(unittest.TestCase):
                        {"lists": {"topk": {"U": ["x"]}}, "classes": described | {"F": described["U"]}},
                        {"lists": {"topk": {"U": ["x"]}}, "classes": {"U": {"description": "", "example": None}}},
                        {"lists": {"topk": {"U": ["x"], "F": ["x"]}}, "classes": described | {"F": described["U"]}},
-                       {"lists": {"topk": {"U": ["x"]}}, "classes": {"U": described["U"] | {"query": "rate"}}},
+                       {"lists": {"topk": {"U": ["x"]}}, "classes": {"U": described["U"] | {"request": "rate"}}},
                        {"topk": {"U": ["x"]}}):
             with self.subTest(record=record), patch("pathlib.Path.read_text", return_value=json.dumps(record | none)), \
                     self.assertRaises(ValueError):
@@ -240,6 +247,17 @@ class VerdictTests(unittest.TestCase):
                 self.assertEqual(self.verdict({"a": value}, [engine], {"E1": ["a"]}, classes=classes),
                                  (new, set(), set()))
                 self.assertEqual(self.verdict({"a": value}, [engine], {"E1": ["a"]}), (set(), set(), set()))
+
+    def test_a_recorded_case_without_an_answer_is_a_new_failure_in_every_class(self):
+        malformed = helper("a", 1)
+        malformed["result"]["rows"][0]["points"] = []
+        for engine in ({"id": "a", "stopped": "thread panicked at x.rs:1:2:\nbound"}, malformed):
+            for name in ("F", "R"):
+                with self.subTest(engine=engine, name=name):
+                    self.assertEqual(self.verdict({"a": answer("a", 1)}, [engine], {name: ["a"]}, classes={name: {}}),
+                                     ({"a"}, set(), set()))
+            self.assertEqual(self.verdict({"a": answer("a", 1)}, [engine], {"N": ["a"]},
+                                          classes={"N": {"difference": "^(stopped|malformed)"}}), (set(), set(), set()))
 
     def test_a_recorded_case_that_passes_fails(self):
         self.assertEqual(self.verdict({"a": answer("a", 1)}, [helper("a", 1)], {"E1": ["a"]}),
@@ -488,27 +506,25 @@ class ReplayTests(unittest.TestCase):
                 case_lists.replay(row, output, binary, oracle, [1], output)
 
 
-
 class FailureMessageTests(unittest.TestCase):
     def test_the_message_names_the_evidence_only_when_the_run_keeps_it(self):
         for keep in (False, True):
             with self.subTest(keep=keep):
                 message = case_lists.failure_message("frame", 17, {"b", "a"}, {"c": "E1"}, "/run/page17", keep,
                                                      ["--promql-helpers=/h"])
-                self.assertTrue(message.startswith("frame at page size 17: 2 cases fail that known_differences.json "
-                                                   "does not list with this difference: ['a', 'b']; 1 listed cases now pass: {'c': 'E1'}."),
-                                message)
+                self.assertTrue(message.startswith(
+                    "frame at page size 17: 2 cases fail that known_differences.json does not list with this "
+                    "difference: ['a', 'b']; 1 listed cases now pass: {'c': 'E1'}."), message)
                 self.assertEqual("Evidence: /run/page17 " in message, keep)
                 self.assertTrue(message.endswith("-k 'test_case_list[page17-frame]' --promql-pages 17 "
                                                  "--promql-helpers=/h --promql-keep"), message)
 
-
     def test_the_message_groups_the_new_failures_by_difference_and_class(self):
-        classes = {"N5": {"difference": "^place of the "}, "U": {"difference": "^refused: ", "query": "@"}}
+        classes = {"N5": {"difference": "^place of the "}, "U": {"difference": "^refused: ", "request": "^p .*@"}}
         differences = {"a": ["refused: x"], "b": ["place of the infos: y"], "c": ["refused: x"],
                        "d": ["place of the infos: y", "value: float"]}
-        queries = {"a": "m @ 5", "b": "m", "c": "m", "d": "m"}
-        self.assertEqual(case_lists.by_difference(set("abcd"), differences, queries, classes),
+        requests = {"a": "p range m @ 5", "b": "p range m", "c": "q range m @ 5", "d": "p range m"}
+        self.assertEqual(case_lists.by_difference(set("abcd"), differences, requests, classes),
                          '[N5] place of the infos: y: ["b"]. [U] refused: x: ["a"]. '
                          '[no class] place of the infos: y; value: float: ["d"]. [no class] refused: x: ["c"]. ')
 

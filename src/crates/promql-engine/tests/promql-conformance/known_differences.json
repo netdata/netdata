@@ -8,54 +8,56 @@
    "description": "Both fail with the same error, but Prometheus also returns annotations (warnings and infos) that the engine does not return. Seen when the selector of a function's matrix argument fails to select: Prometheus evaluates the earlier arguments over the whole range first and returns their annotations with the error; the engine selects every series before it evaluates an argument. Seen also without a fault, when the rows of a fixed part of a range query become equal: Prometheus returns that error with the infos of the part, the engine without them.",
    "example": "quantile_over_time(scalar(quantile(2, q)), m[1h]) with a selection fault on m",
    "difference": "^missing (warnings|infos) beside the error: ",
-   "query": "^quantile_over_time\\(scalar\\(|__type__"
+   "request": "quantile_over_time\\(scalar\\(|__type__"
   },
   "N5": {
    "description": "Two or more parts of one query raise the same annotation text, at different positions. Prometheus and the engine both keep one annotation for each text: the one added last. Prometheus evaluates each operand over the whole range before the next, and an aggregation after its expression, so it names the part that is last in this order. The engine evaluates all parts step by step, so it names the last part that raises the text at the latest step. The positions differ where a part has several steps (a range query or a subquery), and also in an instant query below or and unless, for example v </ (v or (1 </ v)). The rest of the answer is equal.",
    "example": "sum by(id)(m) and sum by(id)(m @ end()) as a range query, where m mixes floats and histograms",
-   "difference": "^place of the (warnings|infos): "
+   "difference": "^place of the (warnings|infos): ",
+   "request": "^\\S+ range |\\[[^\\]]*:|\\b(or|unless)\\b"
   },
   "N8": {
-   "description": "Two errors can occur in one query. Each is a storage fault or an error of the query itself: two equal label sets in an operand, a value that a parameter cannot have (NaN for topk), or a parenthesized raw matrix inside a parameter of a range query, which Prometheus refuses with \"cannot do range evaluation\". No storage fault is necessary: two errors of the query itself are sufficient. Both fail, but they return different errors. Prometheus evaluates each operand over the whole range before the next (an aggregation's parameter before its expression, a real subquery argument before the other arguments), checks the value of an aggregation's parameter after it has evaluated the expression, meets a selector's storage error only when it reaches that selector, and returns the first error it meets. The engine expands every selector when the query opens and then evaluates all operands step by step, so it returns a later operand's selection error, the error at the earliest step, the error of the parameter's value, or \"cannot do range evaluation\" instead. Where only one of the two errors occurs, both engines return it.",
+   "description": "Two errors can occur in one query. Each is a storage fault or an error of the query itself: two equal label sets in an operand, a value that a parameter cannot have (NaN for topk), or a parenthesized raw matrix inside a parameter of a range query, which Prometheus refuses with \"cannot do range evaluation\". No storage fault is necessary: two errors of the query itself are sufficient. Both fail, but they return different errors. Prometheus evaluates each operand over the whole range before the next (an aggregation's parameter before its expression, a real subquery argument before the other arguments), checks the value of an aggregation's parameter after it has evaluated the expression, meets a selector's storage error only when it reaches that selector, and returns the first error it meets. The engine expands every selector when the query opens and then evaluates all operands step by step, so it returns a later operand's selection error, the error at the earliest step, the error of the parameter's value, or \"cannot do range evaluation\" instead. Where only one of the two errors occurs, both engines return it. For changes and resets over a float and a histogram at one time the engine has an error of its own, because Prometheus never ends there.",
    "example": "a + on(job) b as a range query, with an iterator fault on a at 1 s and a selection fault on b: Prometheus returns a's fault, the engine b's. Without a fault: topk(scalar(m), sum_over_time({__name__=~\"m|n\"}[1s])), where m has two series and n has the labels of one of them: Prometheus returns the equal label sets, the engine the NaN parameter",
-   "difference": "^another error: (?!.*parse error)"
+   "difference": "^another error: ([^|]* iterator fault|expanding series: |cannot do range evaluation|(Parameter|Ratio) value is NaN|vector cannot contain metrics with the same labelset|found duplicate series for the match group|invalid smoothing factor|(changes|resets)\\(\\) cannot advance)",
+   "request": "^(?!.*histogram_quantiles\\()"
   },
   "N11": {
    "description": "The order of the groups of an aggregation evaluated over several steps. Prometheus numbers the groups once per evaluation, each at its first input series that has a point anywhere on the grid; a series with no point on the grid does not place its group. The engine places each group at its first stored series, also one with no point. Over the rows of a subquery, in a range query, it places each group at its first row with a point so far, so a group moves when an earlier row gets its first point at a later step. The order shows where a consumer depends on it: which groups limitk keeps (also without ties), which tied groups topk and bottomk keep, and the low bits of a parent sum, avg, stddev or stdvar. This holds when the aggregation's input is a selector; over a function or a binary operation Prometheus's own order changes from run to run (class R). A one-step evaluation has the same order in both, and so has a subquery in an instant query.",
    "example": "topk(1, avg by(job)(m)) as a range query, where the first stored series of job y has no point on the grid"
   },
   "N12": {
-   "description": "The engine refuses the query (\"streaming evaluator does not cover this expression\") and Prometheus answers it. Known shapes: an anchored or smoothed selector below an aggregation or absent; histogram_count and its like over changes or resets of an anchored selector.",
+   "description": "The engine refuses the query (\"streaming evaluator does not cover this expression\") and Prometheus answers it. Known shapes: an anchored or smoothed selector below an aggregation or absent; an anchored selector as an operand of an operation between two vectors, or in a subquery; histogram_count and its like over changes or resets of an anchored selector.",
    "example": "sum(m smoothed)",
    "difference": "^refused: streaming evaluator does not cover this expression$",
-   "query": "smoothed|anchored"
+   "request": "smoothed|anchored"
   },
   "N13": {
    "description": "The engine stops where Prometheus returns an error of the query: a panic for a modifier that a function refuses, when the function is an operand below another function, and an internal error for a smoothing factor of double_exponential_smoothing that is out of range over a subquery.",
    "example": "abs(last_over_time(m[1s] anchored) + n)",
    "difference": "^stopped: (.* panicked at .*graph_run/mod\\.rs.* bound matrix modifier|Error: \\\"fixture execution failed: Internal\\\")",
-   "query": "anchored|smoothed|double_exponential_smoothing\\("
+   "request": "anchored|smoothed|double_exponential_smoothing\\("
   },
   "N14": {
-   "description": "Metric name and type label in the profile upstream-tests, which removes them at the end of a query. The engine keeps a name below or, and drops one below sort or label_join, where Prometheus does not; and it returns two series whose labels became equal where Prometheus reports an error.",
-   "example": "topk(1, abs(m) or n); sort(m smoothed)",
+   "description": "The metric name and the type label in the profile upstream-tests. The engine keeps a name below or, and drops one below label_join, where Prometheus does not; and it returns two series whose labels became equal where Prometheus reports an error. With delayed_name_removal off, it drops the name of a smoothed selector below sort.",
+   "example": "topk(1, abs(m) or n); with delayed_name_removal off: sort(m smoothed)",
    "difference": "^(labels of the rows|malformed result: empty row or invalid vector point count|an answer for the error: vector cannot contain metrics with the same labelset)$",
-   "query": "\\bor\\b|\\bsort|label_join\\(|__type__"
+   "request": "^upstream-tests .*(\\bor\\b|\\bsort|label_join\\(|__type__)"
   },
   "N15": {
    "description": "histogram_quantiles that makes two equal label sets, because a quantile is given twice or the label name is empty. Whether that is an error depends on the number of steps that are evaluated together; the engine decides it by another rule than Prometheus, returns other warnings and infos with the error, or reports an index error. Over an input fixed by @ in a range query, its info about buckets that are not monotonic counts the samples of every step, where Prometheus counts one evaluation.",
    "example": "sum(histogram_quantiles(m @ 9, \"q\", 0.5, 0.5)) as a range query",
-   "difference": "with the same labelset$|index out of range|^(missing|extra) (warnings|infos) beside the error: |^details of the infos( beside the error)?: PromQL info: input to histogram_quantile",
-   "query": "histogram_quantiles\\("
+   "difference": "^(an answer for the error|an error for the answer): vector cannot contain metrics with the same labelset$|index out of range|^another error: .*histogram_quantiles|^(missing|extra) (warnings|infos) beside the error: |^details of the infos( beside the error)?: PromQL info: input to histogram_quantile",
+   "request": "histogram_quantiles\\("
   },
   "N16": {
-   "description": "info over the result of info, with a negative matcher of the metric name: the engine loses a row.",
-   "example": "info(abs(info(-b_info)), {__name__!=\"target_info\"})",
+   "description": "info over the result of info, with a negative matcher of the metric name beside a matcher that the series does not fit: the engine loses a row.",
+   "example": "info(abs(info(-b_info)), {os=\"linux\",__name__!=\"target_info\"}), where b_info has another value of os",
    "difference": "^labels of the rows$",
-   "query": "info\\(.*info\\("
+   "request": "info\\(.*info\\("
   },
   "N17": {
-   "description": "The error of a binary operation that finds two series for one match group, in the profile upstream-tests: Prometheus names the series with their metric name, which it removes at the end of the query; the engine names them without it.",
+   "description": "The error of a binary operation that finds two series for one match group, when the operand is a function of a part that is fixed by @, in the profile upstream-tests: Prometheus names the series with their metric name, which it removes at the end of the query; the engine names them without it.",
    "example": "hour() + ignoring (b) hour(sum_over_time(m[1s] @ 10)), where m has two values of b",
    "difference": "^details of the error: found duplicate series for the match group "
   },

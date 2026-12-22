@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pytest
 
 import case_lists
+from difference import request_text
 import generated
 import generated_cases
 from generated_data import DATASETS
@@ -120,6 +121,19 @@ def test_a_planted_wrong_answer_is_found(engines):
         assert found(change) == {ident: parts}
 
 
+def test_a_case_that_prometheus_never_answers_is_left_out(engines):
+    rows = [case | {"faults": {}} for case in generated_findings_cases.cases()[:5]]
+    ids, ask = [case["request"]["id"] for case in rows], case_lists.ask_oracle
+
+    def looping(oracle, asked, *arguments):
+        if any(case["request"]["id"] == ids[3] for case in asked):
+            raise subprocess.TimeoutExpired("oracle", 0)
+        return ask(oracle, asked, *arguments)
+
+    with patch.object(case_lists, "ask_oracle", looping):
+        assert set(generated.compared(rows, engines)) == set(ids) - {ids[3]}
+
+
 def test_the_shrinker_keeps_the_failure():
     tree, request, dataset = generated_cases.parts(2, 5510)
     request = {key: value for key, value in request.items() if key not in ("id", "query")}
@@ -139,17 +153,18 @@ def test_the_shrinker_keeps_the_failure():
     assert [[point["time_ms"] for point in one["points"]] for one in series] == [[15000]]
 
 
-def test_a_class_matches_the_queries_of_its_cases():
-    queries = {name: {case["request"]["id"]: case["request"]["query"] for case in made} for name, made in (
-        ("generated", map(lambda number: generated_cases.case(generated_cases.SEED, number),
-                          range(generated_cases.CASES))),
-        ("generated_findings", generated_findings_cases.cases()))}
+def test_a_class_matches_the_requests_of_its_cases():
+    made = {"generated": [generated_cases.case(generated_cases.SEED, number)
+                          for number in range(generated_cases.CASES)],
+            "generated_findings": generated_findings_cases.cases()}
+    requests = {name: {case["request"]["id"]: request_text(case["request"], case["request"]["query"]) for case in cases}
+                for name, cases in made.items()}
     for record, classes in ((case_lists.known_differences(), case_lists.descriptions()),
                             (case_lists.statistics_differences(), case_lists.descriptions(statistics=True))):
-        for name in queries:
+        for name in requests:
             for of, idents in record.get(name, {}).items():
                 for ident in idents:
-                    assert re.search(classes[of].get("query", ""), queries[name][ident]), (of, ident)
+                    assert re.search(classes[of].get("request", ""), requests[name][ident]), (of, ident)
 
 
 # The query helper, but it refuses every query with time().
@@ -177,6 +192,7 @@ def test_a_long_run_finds_and_shrinks_a_planted_defect(engines, tmp_path, capsys
     shown = capsys.readouterr().out
     assert re.search(r"NO CLASS, \d+ failures \(\d shrunk\): refused: planted\n\n--- 2:\d+\n.*time\(\).*\nprofile=server-"
                      r"default, mode=instant.*\ndata:\n(  .*\n)*Prometheus:\n", shown), shown
-    with patch.object(case_lists, "descriptions", return_value={"T": {"difference": ""}}):
-        assert generated.search(planted, 2, range(100), workers=2)
-    assert re.search(r"class T: \d+ failures", capsys.readouterr().out)
+    for request, known, shown in (("^upstream-tests ", False, "NO CLASS, "), ("^server-default ", True, "class T: ")):
+        with patch.object(case_lists, "descriptions", return_value={"T": {"difference": "", "request": request}}):
+            assert generated.search(planted, 2, range(100), workers=2) is known
+        assert re.search(rf"^{shown}\d+ failures", capsys.readouterr().out, re.MULTILINE)

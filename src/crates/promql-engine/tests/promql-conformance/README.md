@@ -432,8 +432,9 @@ A class can also have two regular expressions (Python `re.search`):
 - `difference`: how its cases differ. The harness describes each failing case in parts, for example
   `refused: streaming evaluator does not cover this expression`, `labels of the rows`, `value: float` or
   `place of the warnings: ...` (`difference.py`). The expression must match each part.
-- `query`: which queries it is about. Only the [search with generated queries](#generated-queries) uses it, to find
-  the class of a case that is not recorded.
+- `request`: which requests it is about. The text is the profile, the mode and the query, for example
+  `upstream-tests range sort(m)`. Only the [search with generated queries](#generated-queries) and the failure
+  messages use it, to find the class of a case that is not recorded.
 
 A case list passes when its failing ids are equal to the ids recorded for it. A test fails when a new case fails,
 and also when a recorded case passes. The failure message names the ids. It also groups the new ids by their
@@ -441,8 +442,9 @@ difference and names the class that fits.
 
 A recorded case whose class has `difference` also fails when it differs in another way. So the record does not hide
 a second difference of that case. There are limits: the harness cannot see a second difference that has the same
-description. For a class without `difference` (`E3`, `N11`, `F` and `R`), and for the total of a case in
-`statistics`, it checks only the id.
+description. For a class without `difference` (`E3`, `N11`, `F` and `R`) it accepts each wrong answer, but not a
+case that stops the engine or gives an answer that cannot be read. For the total of a case in `statistics` it checks
+only the id.
 
 The classes, in short. The description in the file is the full text.
 
@@ -455,7 +457,7 @@ The classes, in short. The description in the file is the full text.
 | `N11` | The order of the groups of an aggregation over several steps, when a series has no point on the grid, or when a series of a subquery gets its first point at a later step. |
 | `N12` | The engine refuses a query that Prometheus answers. |
 | `N13` | The engine stops (a panic or an internal error) where Prometheus returns an error. |
-| `N14` | The metric name and the type label, when Prometheus removes them at the end of the query. |
+| `N14` | The metric name and the type label in the profile `upstream-tests`. |
 | `N15` | `histogram_quantiles` with equal quantiles, an empty label name or an input fixed by `@`. |
 | `N16` | `info` of the result of `info`, with a negative matcher of the name. |
 | `N17` | The label sets in the text of an error about two series in one match group. |
@@ -568,12 +570,15 @@ builds the helper programs, or uses those of `--helpers DIR`. It prints:
 2. each other kind of failure (`NO CLASS`), with a shrunk case for each form of query: the query, the request, the
    data and both answers.
 
-The exit status is 0 when each failure has a recorded class, and 1 when one has none. The search finds the class
-from the description of the difference and the text of the query. So a new defect that looks like a recorded class
-counts as that class. Look at the counts: a class that grows much can hide something.
+The exit status is 1 when a failure has no recorded class and occurs again each time. The search finds the class from
+the description of the difference and the request. So a new defect that looks like a recorded class counts as that
+class. Look at the counts: a class that grows much can hide something. In 500,000 cases `N12` has about 2,100
+failures, `N5` about 120, and each other class fewer than 30.
 
 A case is "not judged" when Prometheus gives different rows from one run to the next and the engine gives other
-rows again. This occurs when values are equal and Prometheus reads a Go map.
+rows again. This occurs when values are equal and Prometheus reads a Go map. A case is also not judged when
+Prometheus never answers it: its `changes()` and `resets()` do not end when a series has a float and a histogram at
+one time.
 
 To look at one case again, also one of the case list:
 
