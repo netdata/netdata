@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"testing"
 
@@ -118,7 +119,7 @@ func TestCollector_Collect(t *testing.T) {
 			data := readFile(t, test.fixture)
 			c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, http.MethodGet, r.Method)
-				assert.Equal(t, "/api/v1/servers/localhost/statistics", r.URL.RequestURI())
+				assert.Equal(t, "/api/v1/servers/localhost/statistics?includerings=false", r.URL.RequestURI())
 				_, _ = w.Write(data)
 			})
 
@@ -135,6 +136,17 @@ func TestCollector_Collect(t *testing.T) {
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
+}
+
+func TestCollector_URLWithPathAndQuery(t *testing.T) {
+	data := readFile(t, "testdata/v5.1.8/statistics.json")
+	c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/pdns/api/v1/servers/localhost/statistics", r.URL.Path)
+		assert.Equal(t, url.Values{"token": {"a b"}, "includerings": {"false"}}, r.URL.Query())
+		_, _ = w.Write(data)
+	})
+	c.URL += "/pdns/?token=a%20b"
+	assert.NoError(t, c.Check(t.Context()))
 }
 
 func TestCollector_Errors(t *testing.T) {

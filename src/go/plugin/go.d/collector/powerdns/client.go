@@ -19,6 +19,11 @@ func (c *Collector) fetchStatistics(ctx context.Context) ([]statisticItem, error
 	if err != nil {
 		return nil, fmt.Errorf("create statistics request: %w", err)
 	}
+	// Without the ring buffers, which hold up to 10,000 recent query names, client addresses and log messages each.
+	// PowerDNS before 4.3 ignores the parameter.
+	query := req.URL.Query()
+	query.Set("includerings", "false")
+	req.URL.RawQuery = query.Encode()
 
 	var items []statisticItem
 	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &items); err != nil {
