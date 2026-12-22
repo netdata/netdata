@@ -18,9 +18,11 @@ var (
 		"NSEC3PARAM", "TLSA", "SMIMEA", "CDS", "CDNSKEY", "OPENPGPKEY", "CSYNC", "ZONEMD", "SVCB", "HTTPS", "SPF",
 		"NID", "L32", "L64", "LP", "EUI48", "EUI64", "URI", "CAA", "AVC", "DLV", "TYPE252", "TYPE255",
 	}
+	// NSD rejects every opcode other than QUERY and NOTIFY before it counts it.
 	queryOpcodes = []string{"QUERY", "IQUERY", "STATUS", "NOTIFY", "UPDATE", "OTHER"}
 	// NSD counts every class above CS as CH.
 	queryClasses = []string{"IN", "CS", "CH", "HS"}
+	// NSD counts BADVERS as NOERROR.
 	answerRcodes = []string{
 		"NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED", "YXDOMAIN", "YXRRSET", "NXRRSET", "NOTAUTH",
 		"NOTZONE", "RCODE11", "RCODE12", "RCODE13", "RCODE14", "RCODE15", "BADVERS",

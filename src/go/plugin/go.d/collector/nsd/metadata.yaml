@@ -52,10 +52,17 @@ modules:
         limits:
           description: |
             - Netdata collects only from the server that `nsd-control` reaches with its default configuration file. A second NSD server on the same host cannot be monitored.
-            - NSD does not report the queries for each type numbered above 255, so the `URI`, `CAA`, `AVC`, and `DLV` dimensions are always `0`. These queries, and the ones for other types without a dimension, such as `IXFR` and `HIP`, are missing from the chart by type. All other query charts include them.
-            - NSD counts the queries of every class other than `IN` and `CS` as `CH`, so the `HS` dimension is always `0`.
-            - NSD 4.8.0 and later have no database file, so the `disk` dimension of the database size is always `0`.
-            - `nsd-control stats`, without `_noreset`, resets the counters. If another tool runs it, the charts miss the queries counted between the last collection and the reset.
+            - The chart of queries by type has no dimension for some types, such as `IXFR` and `HIP`. All other query charts include these queries.
+            - `nsd-control stats`, without `_noreset`, resets the counters. If another tool runs it, the rates are too low, usually `0`, for that collection interval.
+            - Some dimensions are always `0`, because NSD does not report them separately:
+
+              | Chart | Dimensions | What NSD does instead |
+              |---|---|---|
+              | Queries by type | `URI`, `CAA`, `AVC`, `DLV` | Does not report the types numbered above 255. All other query charts include these queries. |
+              | Queries by opcode | `IQUERY`, `STATUS`, `UPDATE`, `OTHER` | Rejects these queries. They are in the total and by protocol, and usually as `NOTIMP` answers. |
+              | Queries by class | `HS` | Counts them as `CH`, as every class other than `IN` and `CS`. |
+              | Answers by response code | `BADVERS` | Counts them as `NOERROR`. |
+              | Database size | `disk` | Has no database file since NSD 4.8.0. |
         performance_impact:
           description: ""
     setup:
@@ -71,7 +78,7 @@ modules:
 
               If it prints counters such as `num.queries=0`, nothing else is needed. Otherwise:
 
-              1. Create the keys that `nsd-control` uses to connect. This keeps the private keys that already exist.
+              1. Create the keys that `nsd-control` uses to connect. This keeps the private keys that already exist. Skip this step if `control-interface` in `nsd.conf` is the path of a Unix socket, which needs no keys.
 
                  ```bash
                  sudo nsd-control-setup
@@ -135,6 +142,10 @@ modules:
             fix: Run Netdata on the host that runs NSD, and install the NSD package there, which includes `nsd-control`. Then restart Netdata.
           - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: exit status 1 (stderr: error: connect (`address`@`port`): Connection refused)"
             cause: "NSD is not running, or its remote control is disabled. When it is disabled in `nsd.conf`, the message also has `warning: control-enable is 'no' in the config file.`"
+            fix: Start NSD, for example with `sudo systemctl start nsd`. If it is running, enable remote control as described in Prerequisites.
+          - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: exit status 1 (stderr: error: connect (`path`): No such file or directory)"
+            when: "`control-interface` in `nsd.conf` is the path of a Unix socket."
+            cause: NSD is not running, or its remote control is disabled, so the socket does not exist.
             fix: Start NSD, for example with `sudo systemctl start nsd`. If it is running, enable remote control as described in Prerequisites.
           - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: exit status 1 (stderr: error: Error setting up SSL_CTX client cert `path`: `reason`)"
             cause: "`nsd-control` cannot read the keys that it uses to connect to NSD, usually because they were never created."
