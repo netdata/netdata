@@ -528,10 +528,10 @@
       },
       "session_history": {
         "enabled": {
-          "ui:help": "The history holds raw query text, which can contain personal or business data, and the login and host name of each session. It is stored in the log directory of Netdata.\n\nTurning it off stops the recording. What is stored stays readable until it reaches the maximum age."
+          "ui:help": "The history holds raw query text, which can contain personal or business data, and the login and host name of each session. It is stored in the log directory of Netdata. On Windows, every local user of the Agent computer can read that directory unless you restrict it.\n\nTurning it off stops the recording. What is stored stays readable until it reaches the maximum age."
         },
         "event_session_name": {
-          "ui:help": "Netdata does not create the session: an administrator does. The statements are on the integration page.\n\nWithout it Netdata still records. Only the times when the Agent or the connection was down stay empty."
+          "ui:help": "Netdata does not create the session: an administrator does. The statements are on the integration page. If its event has a filter, Netdata cannot tell whether reports are missing.\n\nWithout it Netdata still records. Only the times when the Agent or the connection was down stay empty."
         },
         "retention": {
           "max_size": {

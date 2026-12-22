@@ -466,6 +466,10 @@ modules:
                 under `mssql/session-history` in the log directory of Netdata, separately for every job. It holds raw query
                 text, which can contain personal or business data, and the login and host name of each session.
 
+                On Windows, every local user of the computer that runs the Agent can read this directory, because it
+                inherits its permissions. Before you turn the option on there, restrict the directory to `SYSTEM` and
+                `Administrators`, or make sure that nobody else can log in.
+
                 Turning the option off, or removing the job, stops the recording. What is stored stays readable until it
                 reaches `functions.session_history.retention.max_duration`. Renaming a job starts a new history.
             - name: functions.session_history.event_session_name
@@ -475,8 +479,9 @@ modules:
               group: Functions
               detailed_description: |
                 Create the session as described under [Blocking History](#blocking-history), or enter the name of one that you
-                have already. It needs an `event_file` target. Without it Netdata still records; only the times when the
-                Agent or the connection was down stay empty.
+                have already. It needs an `event_file` target. If its event has a filter (`WHERE`), Netdata cannot tell
+                whether reports are missing. Without the session Netdata still records; only the times when the Agent or
+                the connection was down stay empty.
             - name: functions.session_history.retention.max_size
               description: Disk space for the history of this job, such as `2GB`. At least 256MB.
               default_value: 2GB
@@ -784,8 +789,16 @@ modules:
             cause: |
               No job of this Agent has recorded sessions. Session history is off by default.
             fix: |
-              Set `functions.session_history.enabled: yes` in the job. The Functions appear within a minute after the first
-              sample.
+              Set `functions.session_history.enabled: yes` in the job. The Functions appear within a minute after the
+              job has started.
+          - error: "The session history stops, and the Netdata log repeats `session history:` with `inspect journal stream`, `verify recovered journal` or `cannot establish journal archive age`"
+            cause: |
+              A file of the history is damaged, for example after a power failure. Netdata adds and deletes nothing in a
+              history that it cannot read completely, so the job records nothing and old rows stay longer than
+              `functions.session_history.retention.max_duration`.
+            fix: |
+              Delete the file that the message names. Only the rows in that file are lost, and recording goes on within
+              seconds.
           - error: "Blocking History shows `Not recorded` rows"
             cause: |
               Netdata has no samples of that time. The `Note` of the row tells why, and what is known nevertheless:
@@ -794,6 +807,9 @@ modules:
               - The time is before session history was turned on, or its history was deleted to stay within the limits.
               - The Extended Events session does not exist, does not run, or started after that time.
               - The blocked process threshold is 0, so SQL Server writes no reports. That is the default.
+              - Some reports can be missing: the threshold or a clock was changed, the Extended Events session has a
+                filter or has dropped events, or its files or the stored history have reached their limits.
+              - The history could not be written, for example because the disk was full.
             fix: |
               Follow [Record blocked processes while Netdata is down](#record-blocked-processes-while-netdata-is-down), so
               that later gaps are filled. A past time cannot be filled when SQL Server wrote no reports.
@@ -1859,10 +1875,10 @@ modules:
             - Some blocks have no session at the top, and their row says so: an orphaned distributed transaction, sessions
               that wait for each other, or a parallel query while more than 250 sessions wait for locks.
 
-            Rows named `Not recorded` come first. They are the times without samples, for example because the Agent was
-            stopped or could not connect. Their `Note` tells what is known: "no block was reported" and "nothing is known" are
-            different answers. To see the blocked sessions, open [Session History](#session-history) for the same server and
-            timeframe.
+            Rows named `Not recorded` come first. They are the times without samples, for example because the Agent
+            was stopped or could not connect. Their `Note` tells what is known: "no lock wait was reported" and
+            "nothing is known" are different answers. A wait that was too short for a report is never ruled out. To
+            see the blocked sessions, open [Session History](#session-history) for the same server and timeframe.
           parameters:
             - id: server
               name: Server
@@ -1978,7 +1994,7 @@ modules:
           performance: |
             Reads only the history on the disk of the Agent: about 0.1 seconds for a week of a busy server, and up to 2 seconds when the files are not in memory. The recording itself is described under Performance Impact.
           security: |
-            Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata.
+            Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata. On Windows, every local user of the computer that runs the Agent can read that directory unless you restrict it.
           prerequisites:
             list:
               - title: Record blocked processes while Netdata is down
@@ -2008,8 +2024,9 @@ modules:
                   GO
                   ```
 
-                  - SQL Server reports once per threshold and not when a wait passes it. Only a block that lasts twice the
-                    threshold, here 20 seconds, is certain to be reported.
+                  - SQL Server reports once per threshold and not when a wait passes it. Only a wait that lasts twice
+                    the threshold, here 20 seconds, is certain to be reported. If clients give up earlier and try
+                    again, choose a threshold below half of their timeout.
                   - The threshold applies to the whole server. If it is set already, keep it: other tools can depend on it.
                     [Microsoft recommends](https://learn.microsoft.com/en-us/sql/relational-databases/policy-based-management/increase-or-disable-blocked-process-threshold)
                     at least 5 seconds.
@@ -2023,7 +2040,7 @@ modules:
                   To verify, stop the job or the Agent, let one session block another one for 30 seconds, and start it again. The
                   blocker is listed after about a minute, with `SQL Server reports` in the hidden column `Source`.
           availability: |
-            Appears when a job has recorded its first sample, and answers while the job, or SQL Server, is down. Sampling needs the same versions and grants as `running-queries`. Returns HTTP 503 when there is no history, HTTP 404 when the selected job has none, and HTTP 504 when reading takes longer than 30 seconds.
+            Appears when a job with the option has started, and answers while the job, or SQL Server, is down. Sampling needs the same versions and grants as `running-queries`. Returns HTTP 503 when there is no history, HTTP 404 when the selected job has none, and HTTP 504 when reading takes longer than 30 seconds.
           require_cloud: true
         - id: session-history
           name: Session History
@@ -2143,6 +2160,11 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Field `MSSQL_STORED_SESSIONS`: for a sample, the sessions that it stored, 200 at most."
+              - name: Blocked Process Threshold (ms)
+                type: integer
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Field `MSSQL_BLOCKED_PROCESS_THRESHOLD_MS`: for a sample, the setting of SQL Server, 0 when it writes no reports. For a gap, the setting if it was the same before and after."
               - name: Session
                 type: integer
                 unit: ""
@@ -2323,17 +2345,17 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Field `MSSQL_GAP_SAMPLES`: samples that were made from reports for this gap."
-              - name: Shortest Certain Block (ms)
+              - name: Shortest Certain Wait (ms)
                 type: integer
                 unit: "milliseconds"
                 visibility: hidden
-                description: "Field `MSSQL_GAP_MIN_BLOCK_MS`: a block of at least this time is certain to be in the reports."
+                description: "Field `MSSQL_GAP_MIN_WAIT_MS`: a wait of at least this time is certain to be reported, in a gap that is `complete` or in the filled part of a `partial` one."
           performance: |
             Reads only the history on the disk of the Agent: about 1 second for a page at 1 GB of history, and up to 3 seconds at 2 GB for an old timeframe. The recording itself is described under Performance Impact.
           security: |
-            Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata.
+            Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata. On Windows, every local user of the computer that runs the Agent can read that directory unless you restrict it.
           availability: |
-            Appears when a job has recorded its first sample, and answers while the job, or SQL Server, is down. Sampling needs the same versions and grants as `running-queries`. Returns HTTP 503 when there is no history, and HTTP 404 when the selected job has none.
+            Appears when a job with the option has started, and answers while the job, or SQL Server, is down. Sampling needs the same versions and grants as `running-queries`. Returns HTTP 503 when there is no history, and HTTP 404 when the selected job has none.
           require_cloud: true
         - id: deadlock-info
           name: Deadlock Info
