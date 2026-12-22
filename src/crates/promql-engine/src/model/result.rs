@@ -785,6 +785,7 @@ impl OwnedValue {
         )
         .expect("inert histogram work")
     }
+    #[cfg(test)]
     pub(crate) fn copy_from_checked(
         value: SampleValueRef<'_>,
         control: &crate::storage::Control,

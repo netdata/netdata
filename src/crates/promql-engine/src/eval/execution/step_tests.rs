@@ -213,3 +213,33 @@ fn a_map_that_moves_applies_to_a_fixed_input_under_every_parent() {
         });
     }
 }
+
+#[test]
+fn the_matrix_of_a_subquery_keeps_every_histogram_field() {
+    // 0 / 0: Go divides the zero count of custom buckets too, and only its `Copy` clears the field.
+    for source in ["(size / 0)[2s:1s]", "(size / 0 or m)[2s:1s]"] {
+        evaluate(source, INSTANT, |result, _| {
+            let [series] = &result.series[..] else {
+                panic!("{source}: one series");
+            };
+            let times: Vec<_> = series
+                .points
+                .iter()
+                .map(|point| {
+                    let OwnedValue::Histogram(histogram) = &point.value else {
+                        panic!("{source}: expected histogram");
+                    };
+                    let histogram = histogram.as_ref();
+                    assert_eq!(histogram.schema, CUSTOM_BUCKETS_SCHEMA);
+                    assert_eq!(
+                        (histogram.count, histogram.sum),
+                        (f64::INFINITY, f64::INFINITY)
+                    );
+                    assert!(histogram.zero_count.is_nan(), "{source}");
+                    point.time_ms
+                })
+                .collect();
+            assert_eq!(times, [9000, 10_000], "{source}");
+        });
+    }
+}

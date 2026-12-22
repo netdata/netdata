@@ -182,8 +182,10 @@ impl TickVector {
                 }
                 TickValue::Computed { parts, .. } => parts.value.as_ref(),
             };
+            // The copy stands for the same histogram that Go shares between the two vectors, so it
+            // keeps every field, also those that Go's own `Copy` drops for custom buckets.
             let value =
-                OwnedValue::copy_from_checked(source, control, account, MemoryKind::Workspace)?;
+                OwnedValue::from_sample_checked(source, control, account, MemoryKind::Workspace)?;
             output.samples.push(TickSample {
                 ordinal: sample.ordinal,
                 value: TickValue::Computed {

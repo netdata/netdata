@@ -238,6 +238,10 @@ of the repository.
   reset hint (`model/value.rs`, `histogram/mod.rs`). Pinned by
   `stale_payload_is_distinct_from_ordinary_nan_in_every_sample_kind`; the harness compares whole histograms
   (`test_complete_histogram_and_exact_boundaries` in `test_compare.py`) and raw bits in the strict-bit groups.
+- **Invalid fields.** A histogram with custom buckets has no zero bucket, but division by zero makes its zero count
+  NaN. Pinned Go's `Copy` clears the field, and a bare subquery, which shares the histogram, does not
+  (`TickVector::copy_checked`, `operators/graph/mod.rs`). Pinned by
+  `the_matrix_of_a_subquery_keeps_every_histogram_field`.
 - **Compact floats.** An owned histogram keeps its payload in an accounted box (`OwnedHistogram`,
   `model/result.rs`), so a float value stays small. Pinned by
   `float_output_slots_remain_compact_without_native_allocations` (`OwnedValue` is at most 16 bytes).

@@ -323,3 +323,51 @@ def reset_hint_cases():
                                       'lookback_ms': 300000, 'subquery_step_ms': 1000}})
     assert len({c['request']['id'] for c in cases}) == len(cases) == 48
     return cases
+
+
+def _subquery_records():
+    """`float`, `blend` (floats and histograms in turn) and `size` (custom buckets), at each second."""
+    def record(name, native, custom=False):
+        output = []
+        for index in range(2):
+            row = series({'__name__': name, 'id': str(index)},
+                         [(time * 1000, float(time + index), 'float_histogram' if native(time) else 'float')
+                          for time in range(11)])
+            for point in row['points'] if custom else ():
+                point['float_histogram'].update(
+                    schema=-53, zero_threshold=bits(0.0), zero_count=bits(0.0), count=bits(3.0),
+                    positive_spans=[{'offset': 0, 'length': 2}], positive_buckets=[bits(1.0), bits(2.0)],
+                    custom_values=[bits(1.0)])
+            output.append(row)
+        return output
+
+    return [*record('blend', lambda time: time % 3 == 0), *record('float', lambda time: False),
+            *record('size', lambda time: True, custom=True)]
+
+
+def _subquery_cases(name, expressions, modes):
+    dataset = {'schema_version': 1, 'series': _subquery_records()}
+    return [{'shape': 'control', 'dataset': dataset,
+             'request': {'id': f'geometry-{name}-{shape}-{profile}-{mode}', 'query': expression, 'profile': profile,
+                         'mode': mode, 'time_ms': 9000, 'start_ms': 6000, 'end_ms': 10000, 'step_ms': 2000,
+                         'lookback_ms': 1000, 'subquery_step_ms': 1000}}
+            for shape, expression in expressions
+            for profile in ('server-default', 'upstream-tests') for mode in modes]
+
+
+def subquery_matrix_cases():
+    """A bare subquery returns the histograms of its expression with every field. Division by zero makes the zero count
+    of custom buckets NaN, and only a copy of the histogram clears it."""
+    return _subquery_cases('subquery-matrix', [
+        ('zero', '(size / 0)[2s:1s]'),
+        ('nan', '(size * NaN)[2s:1s]'),
+        ('infinite', '(-size * Inf)[2s:1s]'),
+        ('labels', '(label_replace(size / 0, "a", "b", "", ""))[2s:1s]'),
+        ('set', '(size / 0 or float)[2s:1s]'),
+        ('fixed', '(size @ 5 / 0)[2s:1s]'),
+        ('fixed-labels', '(label_replace(size @ 5 / 0, "a", "b", "", ""))[2s:1s]'),
+        # Each of these copies the histogram.
+        ('sum', '(sum by(id)(size / 0))[2s:1s]'),
+        ('scaled', '(size / 0 * 2)[2s:1s]'),
+        ('nested', '(last_over_time((size / 0)[2s:1s]))[2s:1s]'),
+    ], ('instant',))
