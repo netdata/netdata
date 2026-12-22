@@ -138,6 +138,8 @@ STANDARD = [
      'sum(last_over_time(label_replace(label_replace(label_replace(-m, "__name__", "", "a", "x"), '
      '"__type__", "g", "a", "x|y"), "a", "", "", "")[8s:1s]))',
      JOINED_BY_A_LATER_SERIES, RANGE | {"start_ms": 2000, "end_ms": 7000, "lookback_ms": 900}),
+    ("quantiles-of-series-that-take-turns-and-are-filtered", "histogram_quantile(0.5, h) > 0", ONE_TYPE_AFTER_THE_OTHER,
+     RANGE | {"lookback_ms": 500}),
 ]
 # The same for the profile upstream-tests.
 UPSTREAM = [

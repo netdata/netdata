@@ -1924,7 +1924,12 @@ where
         }
         let delayed = self.run.compiled.options.delayed_name_removal;
         let root_state = self.states.get(self.root);
-        let histogram_root = matches!(root_state, Some(RuntimeState::Histogram(_)));
+        let row_source = self.row_source();
+        // A histogram call has no classes of equal rows, also below nodes that pass its rows on.
+        let histogram_rows = matches!(
+            self.states.get(row_source),
+            Some(RuntimeState::Histogram(_))
+        );
         let computed_window = matches!(root_state, Some(RuntimeState::ComputedWindow(_)));
         let group_cleanup = if matches!(&self.nodes[0].operation, Operation::Window(spec) if spec.plan.delays_window_group_labels(delayed))
         {
@@ -1984,7 +1989,6 @@ where
             Some(RuntimeState::ComputedAggregate(_)) => delayed,
             _ => false,
         };
-        let row_source = self.row_source();
         let delayed_publication = delayed
             && (matches!(
                 self.nodes[self.root].name_policy,
@@ -2006,7 +2010,7 @@ where
                     Operation::Map(MapOperator::Sort(_))
                 ));
         let mut publication = (merge_output
-            || histogram_root
+            || histogram_rows
             || computed_window
             || group_cleanup
             || aggregate_aliases
