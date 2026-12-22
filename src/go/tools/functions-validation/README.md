@@ -107,7 +107,7 @@ Set `MSSQL_DSN` for a test SQL Server with metric collection and Function read p
 
 ```bash
 go test -tags=integration -race -count=1 -p 1 -v \
-  -run 'TestIntegration_(TopQueriesSQL|RunningQueries|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
+  -run 'TestIntegration_(TopQueriesSQL|RunningQueries|SessionTotals|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
   ./plugin/go.d/collector/mssql/...
 ```
 
@@ -119,6 +119,10 @@ The running-queries test needs a `sysadmin` login: it creates a database and log
 them when it ends. It holds real locks and checks which session each blocked one is nested under, what an idle blocker
 shows, and what a login sees with and without the documented grant. Keep `-p 1`: while one package creates a database,
 SQL Server makes the database list that Functions of the other package read wait, and their short deadlines expire.
+
+The session-totals test checks the blocking and open transaction metrics against real locks, so nothing else may run on
+the server. The running-queries test compares the number of blocked sessions that the metrics count with the rows that
+name a blocker.
 
 The timeout test briefly occupies the Function pool with `WAITFOR`, then calls each Function with a shorter metrics
 timeout. It verifies that waiting for another Function uses the Function budget. Isolation tests hold one pool's

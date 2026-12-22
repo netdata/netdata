@@ -15,6 +15,8 @@ placements:
           - mssql.user_connections
           - mssql.session_connections
           - mssql.blocked_processes
+          - mssql.longest_block_duration
+          - mssql.oldest_transaction_age
           - mssql.batch_requests
           - mssql.compilations
           - mssql.recompilations

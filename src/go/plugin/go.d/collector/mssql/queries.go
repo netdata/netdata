@@ -15,6 +15,11 @@ SELECT TOP (0) 1 FROM sys.dm_os_process_memory;
 SELECT TOP (0) 1 FROM sys.dm_os_sys_memory;
 SELECT TOP (0) 1 FROM sys.dm_exec_sessions;
 SELECT TOP (0) 1 FROM sys.dm_exec_requests;
+SELECT TOP (0) 1 FROM sys.dm_os_tasks;
+SELECT TOP (0) 1 FROM sys.dm_os_workers;
+SELECT TOP (0) 1 FROM sys.dm_os_sys_info;
+SELECT TOP (0) 1 FROM sys.dm_tran_session_transactions;
+SELECT TOP (0) 1 FROM sys.dm_tran_active_transactions;
 SELECT TOP (0) 1 FROM sys.dm_tran_locks;
 SELECT TOP (0) 1 FROM sys.dm_os_wait_stats;
 SELECT TOP (0) 1 FROM sys.dm_io_virtual_file_stats(NULL, NULL);
@@ -27,12 +32,6 @@ SELECT
   SUM(CASE WHEN is_user_process = 1 THEN 1 ELSE 0 END) AS user_connections,
   SUM(CASE WHEN is_user_process = 0 THEN 1 ELSE 0 END) AS system_connections
 FROM sys.dm_exec_sessions;
-`
-
-const queryBlockedProcesses = `
-SELECT COUNT(DISTINCT session_id) AS blocked_sessions
-FROM sys.dm_exec_requests
-WHERE blocking_session_id <> 0;
 `
 
 const queryBatchRequests = `

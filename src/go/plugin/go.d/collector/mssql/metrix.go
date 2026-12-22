@@ -25,22 +25,24 @@ type metrics struct {
 }
 
 type instanceMetrics struct {
-	userConnections     metrix.SnapshotGauge
-	userSessions        metrix.SnapshotGauge
-	internalSessions    metrix.SnapshotGauge
-	blockedProcesses    metrix.SnapshotGauge
-	batchRequests       metrix.SnapshotCounter
-	compilations        metrix.SnapshotCounter
-	recompilations      metrix.SnapshotCounter
-	autoParamAttempts   metrix.SnapshotCounter
-	autoParamSafe       metrix.SnapshotCounter
-	autoParamFailed     metrix.SnapshotCounter
-	sqlErrors           metrix.SnapshotCounter
-	pageSplits          metrix.SnapshotCounter
-	osMemoryUsed        metrix.SnapshotGauge
-	osMemoryAvailable   metrix.SnapshotGauge
-	osPagefileUsed      metrix.SnapshotGauge
-	osPagefileAvailable metrix.SnapshotGauge
+	userConnections      metrix.SnapshotGauge
+	userSessions         metrix.SnapshotGauge
+	internalSessions     metrix.SnapshotGauge
+	blockedProcesses     metrix.SnapshotGauge
+	longestBlockDuration metrix.SnapshotGauge
+	oldestTransactionAge metrix.SnapshotGauge
+	batchRequests        metrix.SnapshotCounter
+	compilations         metrix.SnapshotCounter
+	recompilations       metrix.SnapshotCounter
+	autoParamAttempts    metrix.SnapshotCounter
+	autoParamSafe        metrix.SnapshotCounter
+	autoParamFailed      metrix.SnapshotCounter
+	sqlErrors            metrix.SnapshotCounter
+	pageSplits           metrix.SnapshotCounter
+	osMemoryUsed         metrix.SnapshotGauge
+	osMemoryAvailable    metrix.SnapshotGauge
+	osPagefileUsed       metrix.SnapshotGauge
+	osPagefileAvailable  metrix.SnapshotGauge
 
 	bufferCacheHitRatio      metrix.SnapshotGauge
 	bufferPageLifeExpectancy metrix.SnapshotGauge
@@ -161,22 +163,24 @@ func newMetrics(store metrix.CollectorStore) *metrics {
 
 func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 	return instanceMetrics{
-		userConnections:     meter.Gauge("user_connections"),
-		userSessions:        meter.Gauge("session_connections_user"),
-		internalSessions:    meter.Gauge("session_connections_internal"),
-		blockedProcesses:    meter.Gauge("blocked_processes"),
-		batchRequests:       meter.Counter("batch_requests"),
-		compilations:        meter.Counter("sql_compilations"),
-		recompilations:      meter.Counter("sql_recompilations"),
-		autoParamAttempts:   meter.Counter("auto_param_attempts"),
-		autoParamSafe:       meter.Counter("auto_param_safe"),
-		autoParamFailed:     meter.Counter("auto_param_failed"),
-		sqlErrors:           meter.Counter("sql_errors_total"),
-		pageSplits:          meter.Counter("page_splits"),
-		osMemoryUsed:        meter.Gauge("os_memory_used"),
-		osMemoryAvailable:   meter.Gauge("os_memory_available"),
-		osPagefileUsed:      meter.Gauge("os_pagefile_used"),
-		osPagefileAvailable: meter.Gauge("os_pagefile_available"),
+		userConnections:      meter.Gauge("user_connections"),
+		userSessions:         meter.Gauge("session_connections_user"),
+		internalSessions:     meter.Gauge("session_connections_internal"),
+		blockedProcesses:     meter.Gauge("blocked_processes"),
+		longestBlockDuration: meter.Gauge("longest_block_duration", metrix.WithFloat(true)),
+		oldestTransactionAge: meter.Gauge("oldest_transaction_age"),
+		batchRequests:        meter.Counter("batch_requests"),
+		compilations:         meter.Counter("sql_compilations"),
+		recompilations:       meter.Counter("sql_recompilations"),
+		autoParamAttempts:    meter.Counter("auto_param_attempts"),
+		autoParamSafe:        meter.Counter("auto_param_safe"),
+		autoParamFailed:      meter.Counter("auto_param_failed"),
+		sqlErrors:            meter.Counter("sql_errors_total"),
+		pageSplits:           meter.Counter("page_splits"),
+		osMemoryUsed:         meter.Gauge("os_memory_used"),
+		osMemoryAvailable:    meter.Gauge("os_memory_available"),
+		osPagefileUsed:       meter.Gauge("os_pagefile_used"),
+		osPagefileAvailable:  meter.Gauge("os_pagefile_available"),
 
 		bufferCacheHitRatio:      meter.Gauge("buffer_cache_hit_ratio"),
 		bufferPageLifeExpectancy: meter.Gauge("buffer_page_life_expectancy"),

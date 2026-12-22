@@ -54,6 +54,15 @@ func (c *Collector) currentServerInfo() serverInfo {
 	return serverInfo{}
 }
 
+// forDiagnostics returns what selects the statements that metrics and Functions share.
+func (i serverInfo) forDiagnostics() mssqlfunc.ServerInfo {
+	return mssqlfunc.ServerInfo{
+		MajorVersion:            i.majorVersion,
+		AzureSQLDatabase:        i.engineEdition == engineEditionAzureSQLDatabase,
+		AzureSQLManagedInstance: i.engineEdition == engineEditionAzureSQLManagedInstance,
+	}
+}
+
 // parseMajorVersion extracts the major version from a string like "16.0.4175.1".
 func parseMajorVersion(version string) int {
 	major, _, _ := strings.Cut(version, ".")

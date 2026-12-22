@@ -107,7 +107,7 @@ func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			c, m := mockCollector(t)
 			expectServer(m, version, 1)
-			expectRequired(m)
+			expectRequiredOn(m, version)
 			m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
 			expectReplication(m)
 			m.ExpectQuery(queryAGHealth).WillReturnRows(agHealthRows().AddRow("ag", 2, 1, -1))

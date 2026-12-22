@@ -27,11 +27,14 @@ func TestArtifacts(t *testing.T) {
 			Defaults: true,
 		})
 
-	// Health writes the unit of the percentage chart as "%".
+	// Health writes the unit of the percentage chart as "%" and counts deadlocks over the lookup window.
 	alerts := collecttest.ParseHealthAlerts(health)
 	for i := range alerts {
-		if alerts[i].Units == "%" {
+		switch alerts[i].Units {
+		case "%":
 			alerts[i].Units = "percentage"
+		case "deadlocks":
+			alerts[i].Units = "deadlocks/s"
 		}
 	}
 	module, err := collecttest.DecodeMetadataModule(metadata, "")

@@ -8,6 +8,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/stretchr/testify/require"
 )
 
@@ -63,16 +64,22 @@ func expectAllMetrics(mock sqlmock.Sqlmock) {
 }
 
 // expectRequired covers the areas that fail the cycle when they are unavailable.
-func expectRequired(mock sqlmock.Sqlmock) {
-	expectInstance(mock)
+func expectRequired(mock sqlmock.Sqlmock) { expectRequiredOn(mock, "16.0") }
+
+func expectRequiredOn(mock sqlmock.Sqlmock, version string) {
+	expectInstance(mock, version)
 	expectDatabases(mock)
 	expectLocks(mock)
 	expectWaits(mock)
 }
 
-func expectInstance(mock sqlmock.Sqlmock) {
+func expectInstance(mock sqlmock.Sqlmock, version string) {
+	server := serverInfo{majorVersion: parseMajorVersion(version)}.forDiagnostics()
 	mock.ExpectQuery(querySessions).WillReturnRows(sqlmock.NewRows([]string{"user", "system"}).AddRow(15, 26))
-	mock.ExpectQuery(queryBlockedProcesses).WillReturnRows(sqlmock.NewRows([]string{"blocked"}).AddRow(4))
+	mock.ExpectQuery(mssqlfunc.QueryBlockedSessions).
+		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(4, 62500))
+	mock.ExpectQuery(server.OldestTransactionQuery()).
+		WillReturnRows(sqlmock.NewRows([]string{"age"}).AddRow(725))
 	mock.ExpectQuery(queryBatchRequests).WillReturnRows(sqlmock.NewRows([]string{"requests"}).AddRow(502))
 	mock.ExpectQuery(queryCompilations).WillReturnRows(sqlmock.NewRows([]string{"counter", "value"}).
 		AddRow("SQL Compilations/sec", 20).
