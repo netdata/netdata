@@ -5,39 +5,32 @@ package exim
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"strconv"
-	"strings"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
+func (c *Collector) queueLength(ctx context.Context) (int64, error) {
+	// RunNDSudo has its own timeout and does not take a context.
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	resp, err := c.exec.countMessagesInQueue()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	if err != nil {
-		return nil, err
+		return 0, fmt.Errorf("count messages in Exim queue: %w", err)
 	}
 
-	emails, err := parseResponse(resp)
+	// Only the first line is the count. Keep the line limit of the original scanner.
+	line, _, _ := bytes.Cut(resp, []byte{'\n'})
+	if len(line) >= bufio.MaxScanTokenSize {
+		return 0, fmt.Errorf("read Exim queue length: %w", bufio.ErrTooLong)
+	}
+	emails, err := strconv.ParseInt(string(bytes.TrimSpace(line)), 10, 64)
 	if err != nil {
-		return nil, err
+		return 0, fmt.Errorf("parse Exim queue length: %w", err)
 	}
-
-	mx := map[string]int64{
-		"emails": emails,
-	}
-
-	return mx, nil
-}
-
-func parseResponse(resp []byte) (int64, error) {
-	sc := bufio.NewScanner(bytes.NewReader(resp))
-	sc.Scan()
-
-	line := strings.TrimSpace(sc.Text())
-
-	emails, err := strconv.ParseInt(line, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("invalid response '%s': %v", line, err)
-	}
-
 	return emails, nil
 }

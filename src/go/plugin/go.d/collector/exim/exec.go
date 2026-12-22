@@ -13,13 +13,6 @@ type eximBinary interface {
 	countMessagesInQueue() ([]byte, error)
 }
 
-func newEximExec(timeout time.Duration, log *logger.Logger) *eximExec {
-	return &eximExec{
-		Logger:  log,
-		timeout: timeout,
-	}
-}
-
 type eximExec struct {
 	*logger.Logger
 

@@ -1,0 +1,13 @@
+version: v1
+context_namespace: exim
+groups:
+  - family: queue
+    metrics: [emails]
+    charts:
+      - id: qemails
+        context: qemails
+        title: Exim Queue Emails
+        units: emails
+        dimensions:
+          - selector: emails
+            name: emails

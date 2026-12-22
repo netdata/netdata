@@ -2,8 +2,9 @@
 
 package exim
 
-func (c *Collector) initEximExec() (eximBinary, error) {
-	exim := newEximExec(c.Timeout.Duration(), c.Logger)
-
-	return exim, nil
+func (c *Collector) initEximExec() eximBinary {
+	return &eximExec{
+		Logger:  c.Logger,
+		timeout: c.Timeout.Duration(),
+	}
 }
