@@ -16,9 +16,12 @@ func TestArtifacts(t *testing.T) {
 	collecttest.AssertChartTemplateSchema(t, template)
 	collecttest.NewChartEngine(t, c)
 	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), template, nil)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	// The DynCfg form sets a retry interval even when file jobs default to no retry.
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["puppet"], New().Config, "autodetection_retry")
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["puppet"], New().Config)
 }
