@@ -276,6 +276,25 @@ fn an_annotation_of_a_function_over_a_subquery_points_at_the_start_of_the_query(
 }
 
 #[test]
+fn a_range_function_over_a_subquery_reads_copies_of_its_histograms() {
+    // The zero count of the custom buckets is NaN or -0 at each step. No copy has it, so nothing changes, also not at
+    // the end of the window.
+    for source in [
+        "changes((size / 0)[3s:1s])",
+        "changes((-(size @ 5))[3s:1s])",
+        "resets((size / 0)[3s:1s])",
+    ] {
+        evaluate(source, RANGE, |result, _| {
+            assert_eq!(
+                floats(result),
+                [(8000, 0.0), (9000, 0.0), (10_000, 0.0)],
+                "{source}"
+            );
+        });
+    }
+}
+
+#[test]
 fn a_failed_read_below_a_scalar_operation_returns_its_error() {
     // Only the last series has a point at 4 s. When its read fails, the group finishes the earlier series, so the
     // operation sees earlier steps again.

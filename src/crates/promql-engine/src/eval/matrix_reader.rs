@@ -2,25 +2,33 @@
 // Ordinary buffer replay derives from pinned storage/buffer.go and matrixIterSlice; see NOTICE.
 use crate::model::value::SampleValueRef;
 
-/// A point copied into the historical ring exposes only the fields of its bucket layout.
+/// A histogram after Go's `FloatHistogram.Copy`: it has only the fields of its bucket layout.
+pub(crate) fn copied(value: SampleValueRef<'_>) -> SampleValueRef<'_> {
+    let SampleValueRef::FloatHistogram(mut histogram) = value else {
+        return value;
+    };
+    if histogram.schema == crate::histogram::CUSTOM_BUCKETS_SCHEMA {
+        histogram.zero_threshold = 0.0;
+        histogram.zero_count = 0.0;
+        histogram.negative_spans = None;
+        histogram.negative_buckets = None;
+    } else {
+        histogram.custom_values = None;
+    }
+    SampleValueRef::FloatHistogram(histogram)
+}
+
+/// A point of a stored window. Go copies the points before the window's end into its ring, and reads
+/// the point at the end directly.
 pub(crate) fn window_value(
     value: SampleValueRef<'_>,
     time_ms: i64,
     end_ms: i64,
 ) -> SampleValueRef<'_> {
-    match value {
-        SampleValueRef::FloatHistogram(mut histogram) if time_ms < end_ms => {
-            if histogram.schema == crate::histogram::CUSTOM_BUCKETS_SCHEMA {
-                histogram.zero_threshold = 0.0;
-                histogram.zero_count = 0.0;
-                histogram.negative_spans = None;
-                histogram.negative_buckets = None;
-            } else {
-                histogram.custom_values = None;
-            }
-            SampleValueRef::FloatHistogram(histogram)
-        }
-        value => value,
+    if time_ms < end_ms {
+        copied(value)
+    } else {
+        value
     }
 }
 

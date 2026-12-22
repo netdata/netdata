@@ -7,6 +7,7 @@ use crate::functions::range::float::Point;
 use crate::{
     base::accounting::{AccountedVec, AllocationContext},
     base::statistics::{OwnedSamples, ValueParts},
+    eval::matrix_reader::copied,
     model::value::SampleValueRef,
 };
 
@@ -305,13 +306,14 @@ struct TypedPoint {
     lanes: TickLanes,
 }
 
+/// The points of a subquery. Go reads each one through `storageSeriesIterator`, which copies it.
 impl TypedPoint {
     fn first(&self) -> SampleRef<'_> {
         let (start_time_ms, value) = match &self.lanes {
             TickLanes::Float { value, .. } => (self.start_time_ms, SampleValueRef::Float(*value)),
             TickLanes::Histogram(hist) => (
                 self.start_time_ms,
-                SampleValueRef::FloatHistogram(hist.as_ref()),
+                copied(SampleValueRef::FloatHistogram(hist.as_ref())),
             ),
             TickLanes::Both {
                 float, float_start, ..
@@ -331,7 +333,7 @@ impl TypedPoint {
         Some(SampleRef {
             time_ms: self.time_ms,
             start_time_ms: self.start_time_ms,
-            value: SampleValueRef::FloatHistogram(histogram.as_ref()),
+            value: copied(SampleValueRef::FloatHistogram(histogram.as_ref())),
         })
     }
 

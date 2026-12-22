@@ -373,6 +373,17 @@ def subquery_matrix_cases():
     ], ('instant',))
 
 
+def subquery_copy_cases():
+    """A range function reads copies of the points of a subquery, also of the point at the end of the window. A copy has
+    no zero count for custom buckets, so NaN or -0 there is no change."""
+    return _subquery_cases('subquery-copy', [
+        (f'{function}-{name}', f'{function}(({expression})[3s:1s])')
+        for function in ('changes', 'resets', 'last_over_time', 'sum_over_time', 'avg_over_time', 'rate', 'increase',
+                         'delta', 'irate', 'idelta', 'count_over_time')
+        for name, expression in (('zero', 'size / 0'), ('negated', '-(size @ 5)'))
+    ], ('instant', 'range'))
+
+
 def subquery_annotation_cases():
     """The annotations of a function over a subquery point at the start of the query, wherever the call stands: Go
     evaluates the subquery into a matrix selector that has no position."""

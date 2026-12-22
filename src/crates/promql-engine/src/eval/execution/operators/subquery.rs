@@ -155,30 +155,18 @@ impl ForwardWindow {
         row: &crate::eval::series::Row,
         work: &mut WindowWork,
     ) -> Result<Option<i64>, ExecutionError> {
-        let grid = Grid {
-            start_ms: self.scan.ticks.start_ms,
-            end_ms: outer_time,
-            interval_ms: self.scan.schedule.step_ms,
-        };
         let Some(first) = lanes.next() else {
             return Ok(None);
         };
         let companion = lanes.next();
         match (state, self.operator) {
             (WindowState::Endpoint(endpoint, current), Operator::Window(_)) => {
-                *current = endpoint.receive_computed(
-                    &self.scan,
-                    outer_time,
-                    numeric::first_window_view(first, grid),
-                    companion.map(|point| numeric::first_window_view(point, grid)),
-                    row,
-                    work,
-                )?;
+                *current = endpoint
+                    .receive_computed(&self.scan, outer_time, first, companion, row, work)?;
             }
             (WindowState::Transition(state, failure), Operator::Window(operator)) => {
                 use window::transitions::Transitions;
                 if failure.is_none() {
-                    let first = numeric::first_window_view(first, grid);
                     let result = Transitions::receive(
                         state, &self.scan, operator, outer_time, first, 0, row, work,
                     );
@@ -189,7 +177,6 @@ impl ForwardWindow {
                             &self.scan, operator, outer_time, first, companion,
                         );
                         if first.value.is_stale() {
-                            let companion = numeric::first_window_view(companion, grid);
                             let skip = usize::from(companion.time_ms == outer_time);
                             if let Err(error) = Transitions::receive(
                                 state, &self.scan, operator, outer_time, companion, skip, row, work,
@@ -202,13 +189,7 @@ impl ForwardWindow {
             }
             (WindowState::Rate(rate), Operator::Window(operator)) => {
                 let through = rate.receive_computed(
-                    &self.scan,
-                    operator,
-                    outer_time,
-                    numeric::first_window_view(first, grid),
-                    companion.map(|point| numeric::first_window_view(point, grid)),
-                    row,
-                    work,
+                    &self.scan, operator, outer_time, first, companion, row, work,
                 )?;
                 return Ok(Some(through));
             }
@@ -242,7 +223,7 @@ impl ForwardWindow {
                     if !sample.value.is_stale() {
                         work.max_windows = work.max_windows.max(live as u64);
                         work.folds = work.folds.saturating_add(live as u64);
-                        state.receive(numeric::first_window_view(sample, grid), live, row)?;
+                        state.receive(sample, live, row)?;
                     }
                     Ok(())
                 };
@@ -274,7 +255,6 @@ impl ForwardWindow {
             }
             (WindowState::Regression(state), Operator::Numeric(window)) => {
                 for (lane, point) in std::iter::once(first).chain(companion).enumerate() {
-                    let sample = numeric::first_window_view(point, grid);
                     let skip = usize::from(lane != 0 && point.time_ms == outer_time);
                     numeric::MovingRegression::receive(
                         state,
@@ -282,7 +262,7 @@ impl ForwardWindow {
                         window,
                         outer_time,
                         request_time,
-                        sample,
+                        point,
                         skip,
                         row,
                         work,
@@ -367,11 +347,7 @@ impl ComputedInstant {
             {
                 let live =
                     scan.live_memberships(companion.time_ms, lower, scan.live_capacity(next));
-                self.receive(
-                    numeric::first_window_view(companion, scan.grid(physical)),
-                    live,
-                    row,
-                )?;
+                self.receive(companion, live, row)?;
                 work.max_windows = work.max_windows.max(live as u64);
                 work.folds = work.folds.saturating_add(live as u64);
             }
