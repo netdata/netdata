@@ -57,7 +57,7 @@ func TestClient_Status(t *testing.T) {
 		ProxyAcctUnknownTypes:      34,
 	}
 
-	s, err := c.Status()
+	s, err := c.Status(t.Context())
 
 	require.NoError(t, err)
 	assert.Equal(t, expected, *s)
@@ -67,7 +67,7 @@ func TestClient_Status_ReturnsErrorIfClientExchangeReturnsError(t *testing.T) {
 	var c Client
 	c.radiusClient = newErrorMockFreeRADIUSClient()
 
-	s, err := c.Status()
+	s, err := c.Status(t.Context())
 
 	assert.Nil(t, s)
 	assert.Error(t, err)
@@ -77,7 +77,7 @@ func TestClient_Status_ReturnsErrorIfServerResponseHasBadStatus(t *testing.T) {
 	var c Client
 	c.radiusClient = newBadRespCodeMockFreeRADIUSClient()
 
-	s, err := c.Status()
+	s, err := c.Status(t.Context())
 
 	assert.Nil(t, s)
 	assert.Error(t, err)

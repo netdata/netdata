@@ -16,43 +16,43 @@ import (
 )
 
 type Status struct {
-	AccessRequests        int64 `stm:"access-requests"`
-	AccessAccepts         int64 `stm:"access-accepts"`
-	AccessRejects         int64 `stm:"access-rejects"`
-	AccessChallenges      int64 `stm:"access-challenges"`
-	AuthResponses         int64 `stm:"auth-responses"`
-	AuthDuplicateRequests int64 `stm:"auth-duplicate-requests"`
-	AuthMalformedRequests int64 `stm:"auth-malformed-requests"`
-	AuthInvalidRequests   int64 `stm:"auth-invalid-requests"`
-	AuthDroppedRequests   int64 `stm:"auth-dropped-requests"`
-	AuthUnknownTypes      int64 `stm:"auth-unknown-types"`
+	AccessRequests        int64
+	AccessAccepts         int64
+	AccessRejects         int64
+	AccessChallenges      int64
+	AuthResponses         int64
+	AuthDuplicateRequests int64
+	AuthMalformedRequests int64
+	AuthInvalidRequests   int64
+	AuthDroppedRequests   int64
+	AuthUnknownTypes      int64
 
-	AccountingRequests    int64 `stm:"accounting-requests"`
-	AccountingResponses   int64 `stm:"accounting-responses"`
-	AcctDuplicateRequests int64 `stm:"acct-duplicate-requests"`
-	AcctMalformedRequests int64 `stm:"acct-malformed-requests"`
-	AcctInvalidRequests   int64 `stm:"acct-invalid-requests"`
-	AcctDroppedRequests   int64 `stm:"acct-dropped-requests"`
-	AcctUnknownTypes      int64 `stm:"acct-unknown-types"`
+	AccountingRequests    int64
+	AccountingResponses   int64
+	AcctDuplicateRequests int64
+	AcctMalformedRequests int64
+	AcctInvalidRequests   int64
+	AcctDroppedRequests   int64
+	AcctUnknownTypes      int64
 
-	ProxyAccessRequests        int64 `stm:"proxy-access-requests"`
-	ProxyAccessAccepts         int64 `stm:"proxy-access-accepts"`
-	ProxyAccessRejects         int64 `stm:"proxy-access-rejects"`
-	ProxyAccessChallenges      int64 `stm:"proxy-access-challenges"`
-	ProxyAuthResponses         int64 `stm:"proxy-auth-responses"`
-	ProxyAuthDuplicateRequests int64 `stm:"proxy-auth-duplicate-requests"`
-	ProxyAuthMalformedRequests int64 `stm:"proxy-auth-malformed-requests"`
-	ProxyAuthInvalidRequests   int64 `stm:"proxy-auth-invalid-requests"`
-	ProxyAuthDroppedRequests   int64 `stm:"proxy-auth-dropped-requests"`
-	ProxyAuthUnknownTypes      int64 `stm:"proxy-auth-unknown-types"`
+	ProxyAccessRequests        int64
+	ProxyAccessAccepts         int64
+	ProxyAccessRejects         int64
+	ProxyAccessChallenges      int64
+	ProxyAuthResponses         int64
+	ProxyAuthDuplicateRequests int64
+	ProxyAuthMalformedRequests int64
+	ProxyAuthInvalidRequests   int64
+	ProxyAuthDroppedRequests   int64
+	ProxyAuthUnknownTypes      int64
 
-	ProxyAccountingRequests    int64 `stm:"proxy-accounting-requests"`
-	ProxyAccountingResponses   int64 `stm:"proxy-accounting-responses"`
-	ProxyAcctDuplicateRequests int64 `stm:"proxy-acct-duplicate-requests"`
-	ProxyAcctMalformedRequests int64 `stm:"proxy-acct-malformed-requests"`
-	ProxyAcctInvalidRequests   int64 `stm:"proxy-acct-invalid-requests"`
-	ProxyAcctDroppedRequests   int64 `stm:"proxy-acct-dropped-requests"`
-	ProxyAcctUnknownTypes      int64 `stm:"proxy-acct-unknown-types"`
+	ProxyAccountingRequests    int64
+	ProxyAccountingResponses   int64
+	ProxyAcctDuplicateRequests int64
+	ProxyAcctMalformedRequests int64
+	ProxyAcctInvalidRequests   int64
+	ProxyAcctDroppedRequests   int64
+	ProxyAcctUnknownTypes      int64
 }
 
 type (
@@ -82,22 +82,22 @@ func New(conf Config) *Client {
 	}
 }
 
-func (c Client) Status() (*Status, error) {
+func (c Client) Status(ctx context.Context) (*Status, error) {
 	packet, err := newStatusServerPacket(c.secret)
 	if err != nil {
-		return nil, fmt.Errorf("error on creating StatusServer packet: %v", err)
+		return nil, fmt.Errorf("error on creating StatusServer packet: %w", err)
 	}
 
-	resp, err := c.queryServer(packet)
+	resp, err := c.queryServer(ctx, packet)
 	if err != nil {
-		return nil, fmt.Errorf("error on request to '%s': %v", c.address, err)
+		return nil, fmt.Errorf("error on request to '%s': %w", c.address, err)
 	}
 
 	return decodeResponse(resp), nil
 }
 
-func (c Client) queryServer(packet *radius.Packet) (*radius.Packet, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+func (c Client) queryServer(ctx context.Context, packet *radius.Packet) (*radius.Packet, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
 	resp, err := c.Exchange(ctx, packet, c.address)
