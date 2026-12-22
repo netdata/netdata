@@ -896,7 +896,7 @@ mod tests {
     }
 
     #[test]
-    fn quantile_emission_borrows_group_descriptor_labels_and_materializes_retained_labels() {
+    fn quantile_emission_borrows_group_descriptor_labels() {
         for named in [false, true] {
             for drop_name in [false, true] {
                 let account = EngineAccounting::default().query();
@@ -936,30 +936,8 @@ mod tests {
                 assert!(matches!(sample.labels, SampleLabels::Borrowed(labels)
                     if std::ptr::eq(labels, &descriptors[0].labels)));
                 assert_eq!(account.snapshot().memory, before);
-                let retained = sample.labels.into_owned(&account, &control).unwrap();
-                drop(sample.float_samples);
-                let mut replay = published(&plan, &descriptors, drop_name, &account);
-                let Action::Sample(mut sample) = replay.advance(&control, &account).unwrap() else {
-                    panic!("published quantile group must emit again");
-                };
-                sample
-                    .labels
-                    .make_owned(&account, &control)
-                    .unwrap()
-                    .set(b"id", b"changed", &account, MemoryKind::Workspace, &control)
-                    .unwrap();
-                assert_eq!(descriptors[0].labels.0.len(), refs.len());
-                if named {
-                    assert_eq!(
-                        descriptors[0].labels.0.last().unwrap().value.as_ref(),
-                        &bytes
-                    );
-                    assert_eq!(retained.0.last().unwrap().value.as_ref(), &bytes);
-                }
-                drop((sample, replay, step));
+                drop((sample.labels, sample.float_samples, step));
                 drop((plan, descriptors));
-                assert_eq!(retained.0.len(), refs.len());
-                drop(retained);
                 account.snapshot().assert_memory_released();
             }
         }

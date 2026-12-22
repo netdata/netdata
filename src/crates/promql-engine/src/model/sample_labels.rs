@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Temporary values may borrow frozen labels until mutation or retained ownership.
+use crate::model::result::OwnedLabels;
 #[cfg(test)]
-use crate::plan::rules::{EvaluationError, check_reserved_name, drop_reserved, metadata};
 use crate::{
     base::accounting::{MemoryKind, QueryAccounting},
-    model::result::OwnedLabels,
+    plan::rules::{EvaluationError, check_reserved_name, drop_reserved, metadata},
     storage::{Control, Interrupted},
 };
 use std::ops::Deref;
@@ -20,21 +20,6 @@ impl<'a> SampleLabels<'a> {
         match self {
             Self::Borrowed(labels) => labels,
             Self::Owned(labels) => labels,
-        }
-    }
-
-    pub(crate) fn into_owned(
-        self,
-        account: &QueryAccounting,
-        control: &Control,
-    ) -> Result<OwnedLabels, Interrupted> {
-        match self {
-            Self::Owned(labels) => Ok(labels),
-            Self::Borrowed(labels) => {
-                let labels = labels.copy_checked(account, MemoryKind::Workspace, control)?;
-                control.check()?;
-                Ok(labels)
-            }
         }
     }
 
@@ -413,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn sample_label_conversion_is_transactional_and_owned_transfer_does_not_copy() {
+    fn sample_label_conversion_is_transactional() {
         let account = EngineAccounting::default().query();
         let source = labels(&account, &[(b"id", &vec![b'x'; 65_536])]);
         let mut borrowed = SampleLabels::Borrowed(&source);
@@ -447,18 +432,7 @@ mod tests {
         assert_eq!(borrowed.0[0].value.as_ref(), b"changed");
         assert_eq!(source.0[0].value.len(), 65_536);
         assert!(source.0[0].value.iter().all(|byte| *byte == b'x'));
-
-        let owned = labels(&account, &[(b"id", b"owned")]);
-        let address = owned.0.as_ptr();
-        let before = account.snapshot().memory;
-        let cancelled = Control::default();
-        cancelled.cancellation.cancel();
-        let moved = SampleLabels::Owned(owned)
-            .into_owned(&account, &cancelled)
-            .unwrap();
-        assert_eq!(moved.0.as_ptr(), address);
-        assert_eq!(account.snapshot().memory, before);
-        drop((moved, borrowed));
+        drop(borrowed);
         drop(source);
         account.snapshot().assert_memory_released();
     }
