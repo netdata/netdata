@@ -9,7 +9,7 @@
         "description": "URL of the PowerDNS Recursor built-in web server. PowerDNS Recursor uses port 8082 unless you change it.",
         "type": "string",
         "format": "uri",
-        "default": "http://127.0.0.1:8081"
+        "default": "http://127.0.0.1:8082"
       },
       "timeout": {
         "title": "Timeout",

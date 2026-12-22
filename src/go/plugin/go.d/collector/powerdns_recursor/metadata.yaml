@@ -53,9 +53,7 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            Netdata does not detect a PowerDNS Recursor on its default web server port, 8082. Add a job for it, as in Examples.
-
-            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one if you move the web server to port 8081: the `net_listeners` discoverer matches a `pdns_recursor` process that listens on that port, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one: the `net_listeners` discoverer matches a `pdns_recursor` process that listens on port 8082, the default of its web server, or on port 8081, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
 
             The discovered job sends the placeholder API key `secret`, which works only if the web server has no password. To set your password, add a job named `local` with it to `go.d/powerdns_recursor.conf`; it replaces the discovered job.
         limits:
@@ -133,7 +131,7 @@ modules:
           list:
             - name: url
               description: URL of the PowerDNS Recursor built-in web server. PowerDNS Recursor uses port 8082 unless you change it.
-              default_value: http://127.0.0.1:8081
+              default_value: http://127.0.0.1:8082
               required: true
               group: Target
               detailed_description: |
@@ -298,7 +296,7 @@ modules:
         list:
           - error: "error on HTTP request to '`url`/api/v1/servers/localhost/statistics': Get \"`url`/api/v1/servers/localhost/statistics\": dial tcp `address`: connect: connection refused"
             cause: |
-              Nothing listens at the address and port in `url`. Often `url` has port 8081, the default of this option, but PowerDNS Recursor listens on port 8082 unless you change it. The web server can also be off or listen on another address, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
+              Nothing listens at the address and port in `url`. The web server of PowerDNS Recursor is off, which is its default, or listens on another address or port, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
             fix: |
               Find the address that PowerDNS Recursor listens on, and set it in `url`:
 
@@ -365,7 +363,7 @@ modules:
               - The password contains a colon. PowerDNS Recursor then rejects it.
               - The job sends the hash of the password or of the key. If the PowerDNS Recursor configuration holds a hash from `rec_control hash-password`, the job needs the original value.
               - PowerDNS Recursor has no API key. Version 5.3 and earlier then reject every request for the statistics, and log `API Key missing in config`.
-              - `url` points at another PowerDNS server. The Authoritative Server listens on port 8081, which is also the default port of `url`, and does not accept the password of PowerDNS Recursor.
+              - `url` points at another PowerDNS server. The Authoritative Server listens on port 8081 by default, and does not accept the password of PowerDNS Recursor.
               - A reverse proxy in front of PowerDNS Recursor rejects `username` and `password`.
 
               A job that takes the password or the key from a secret reference, such as `${env:PDNS_RECURSOR_PASSWORD}`, logs the message only up to `(HTTP 401 Unauthorized)`.
@@ -381,7 +379,7 @@ modules:
               Set `url` to the address of the PowerDNS Recursor web server without a path, for example `http://127.0.0.1:8082`.
           - error: "the response has no PowerDNS Recursor statistics"
             cause: |
-              Another PowerDNS server answered: the Authoritative Server and DNSdist have their own statistics at the same path. The Authoritative Server listens on port 8081, which is also the default port of `url`.
+              Another PowerDNS server answered: the Authoritative Server and DNSdist have their own statistics at the same path. The Authoritative Server listens on port 8081 by default.
 
               PowerDNS Recursor itself causes this error only if its `stats_api_disabled_list` setting contains `tcp-questions` or `over-capacity-drops`.
             fix: |

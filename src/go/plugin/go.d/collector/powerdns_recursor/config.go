@@ -21,7 +21,7 @@ func defaultConfig() Config {
 	return Config{
 		HTTPConfig: web.HTTPConfig{
 			RequestConfig: web.RequestConfig{
-				URL: "http://127.0.0.1:8081",
+				URL: "http://127.0.0.1:8082",
 			},
 			ClientConfig: web.ClientConfig{
 				Timeout: confopt.Duration(time.Second),
