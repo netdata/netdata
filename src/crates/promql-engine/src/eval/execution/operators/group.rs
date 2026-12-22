@@ -48,13 +48,7 @@ impl RawSelection for ValueParts {
         run: &mut FoldRun<'_>,
     ) -> Result<ProjectedSeed<Self>, ExecutionError> {
         if let Some(headers) = &mut run.raw_headers {
-            let header = &mut headers[ordinal];
-            let state = crate::eval::series::visit_once_row(reader, window, row, header, seed)?;
-            if window.lookup_ms == run.plan.source_ticks().end_ms {
-                // Inference needs the full predecessor only while this member has a future lookup.
-                crate::eval::instant_select::Projector::clear(header);
-            }
-            Ok(state)
+            crate::eval::series::visit_once_row(reader, window, row, &mut headers[ordinal], seed)
         } else {
             crate::eval::series::visit_once_row(
                 reader,
@@ -2896,6 +2890,12 @@ impl Plan {
                 false,
             );
             let state = T::lookup(ordinal, reader, window, seed, exact.take(), row, run)?;
+            if tick == self.source_ticks().end_ms
+                && let Some(headers) = &mut run.raw_headers
+            {
+                // Inference needs the full predecessor only while this member has a future lookup.
+                crate::eval::instant_select::Projector::clear(&mut headers[ordinal]);
+            }
             let before = run.progress.units();
             T::credit(ordinal, publish_time, name, &state, run)?;
             crate::base::statistics::add_units(

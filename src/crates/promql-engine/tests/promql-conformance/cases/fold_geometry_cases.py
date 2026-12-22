@@ -325,6 +325,28 @@ def reset_hint_cases():
     return cases
 
 
+def selected_reset_hint_cases():
+    """Unknown reset hints of selected histograms: `falls` is reset at 11 s, `rises` at no time, and an aggregation of
+    both warns. A selector with an offset reads on its own clock, so the end of the query is not its last lookup."""
+    points = {'falls': ((10, 5), (11, 2), (12, 3)), 'rises': ((3, 1), (9, 2), (12, 4))}
+    records = []
+    for name, counts in points.items():
+        record = series({'__name__': 'h', 'id': name},
+                        [(time * 1000, count, 'float_histogram') for time, count in counts])
+        for point, (_, count) in zip(record['points'], counts):
+            point['float_histogram'].update(count=bits(float(count)), zero_count=bits(float(count)))
+        records.append(record)
+    dataset = {'schema_version': 1, 'series': records}
+    return [{'shape': 'control', 'dataset': dataset,
+             'request': {'id': f'geometry-selected-reset-hint-{shape}-{offset}-{end}', 'mode': 'range',
+                         'query': template.format(m=f'h offset {offset}s'), 'profile': 'server-default', 'time_ms': 0,
+                         'start_ms': end * 1000 - 2000, 'end_ms': end * 1000, 'step_ms': 1000,
+                         'lookback_ms': 300000, 'subquery_step_ms': 1000}}
+            for shape, template in (('sum', 'histogram_avg(sum({m}))'), ('avg', 'histogram_count(avg({m}))'),
+                                    ('binary', 'histogram_sum(sum({m}) * 2)'))
+            for offset in (-2, -1, 0, 1) for end in (9, 10, 11, 12)]
+
+
 def _subquery_records():
     """`float`, `blend` (floats and histograms in turn) and `size` (custom buckets), at each second."""
     def record(name, native, custom=False):
