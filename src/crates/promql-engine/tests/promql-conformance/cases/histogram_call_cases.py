@@ -107,3 +107,28 @@ def fixed_window_cases():
                                  "end_ms": 0 if mode == "instant" else 9000, "step_ms": 1000,
                                  "lookback_ms": 300000, "subquery_step_ms": 60000})
     return dataset, requests
+
+
+def fixed_annotation_cases():
+    """The annotations of a call over a window fixed with @: the call runs once, so its info counts one sample.
+
+    `b` has buckets that are not monotonic, `h` has a float and histograms and no `le` label."""
+    from info_cases import series
+
+    dataset = {"schema_version": 1, "series": [
+        *(series({"__name__": "b", "a": "x", "le": bound}, [(time * 1000, value, "float") for time in range(5, 12)])
+          for bound, value in (("0.1", 5.0), ("1", 3.0), ("+Inf", 9.0))),
+        series({"__name__": "h", "a": "x"}, [(time * 1000, 1.0, "float_histogram") for time in range(5, 12)]),
+        series({"__name__": "h", "a": "y"}, [(time * 1000, 1.0, "float") for time in range(5, 12)]),
+    ]}
+    calls = [template.format(window) for template in (
+        'histogram_quantiles({}, "q", 1)', 'histogram_quantiles({}, "q", 0, 0)', 'histogram_quantile(0.5, {})',
+        "histogram_fraction(0, 1, {})", 'sum(histogram_quantiles({}, "q", 0.5, 0.9))',
+        'sort(histogram_quantiles({}, "q", 1))', "histogram_quantile(scalar(h) / 2, {})")
+        for window in ("last_over_time(b[1s] @ 9)", "last_over_time(b[1s])", "b @ 9", "last_over_time(h[1s] @ 9)",
+                       "h @ 9")]
+    return dataset, [
+        {"id": f"histogram-call:fixed-annotation:{index}:{mode}:{int(delayed)}", "query": query,
+         "profile": "upstream-tests", "mode": mode, "time_ms": 10000, "start_ms": 8000, "end_ms": 10000,
+         "step_ms": 1000, "lookback_ms": 1000, "subquery_step_ms": 1000, "delayed_name_removal": delayed}
+        for index, query in enumerate(calls) for mode in ("instant", "range") for delayed in (False, True)]

@@ -580,3 +580,60 @@ fn rows_with_equal_label_sets_stay_apart_until_the_query_ends() {
         ),
     ]);
 }
+
+#[test]
+fn a_histogram_call_over_a_fixed_window_runs_once() {
+    // The info counts the samples of one step.
+    check(&[
+        (
+            r#"histogram_quantiles(last_over_time(b[1s] @ 9), "q", 1)"#,
+            RANGE,
+            true,
+            &[
+                r#"{a="x",q="1.0"} 1@8s 1@9s 1@10s"#,
+                r#"PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) for metric name "b", from buckets 1 to 1, with a max diff of 9, over 1 samples from 1970-01-01T00:00:08Z to 1970-01-01T00:00:08Z (1:21)"#,
+            ],
+            Some(9),
+        ),
+        (
+            r#"histogram_quantiles(last_over_time(b[1s] @ 9), "q", 1)"#,
+            RANGE,
+            false,
+            &[
+                r#"{a="x",q="1.0"} 1@8s 1@9s 1@10s"#,
+                "PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile), from buckets 1 to 1, with a max diff of 9, over 1 samples from 1970-01-01T00:00:08Z to 1970-01-01T00:00:08Z (1:21)",
+            ],
+            Some(9),
+        ),
+        (
+            r#"sort(histogram_quantiles(last_over_time(b[1s] @ 9), "q", 1))"#,
+            RANGE,
+            true,
+            &[
+                r#"{a="x",q="1.0"} 1@8s 1@9s 1@10s"#,
+                r#"PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) for metric name "b", from buckets 1 to 1, with a max diff of 9, over 1 samples from 1970-01-01T00:00:08Z to 1970-01-01T00:00:08Z (1:26)"#,
+            ],
+            Some(9),
+        ),
+        (
+            r#"histogram_quantiles(last_over_time(b[1s]), "q", 1)"#,
+            RANGE,
+            true,
+            &[
+                r#"{a="x",q="1.0"} 1@8s 1@9s 1@10s"#,
+                r#"PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) for metric name "b", from buckets 1 to 1, with a max diff of 10, over 10 samples from 1970-01-01T00:00:08Z to 1970-01-01T00:00:10Z (1:21)"#,
+            ],
+            Some(9),
+        ),
+        (
+            r#"histogram_quantiles(last_over_time(b[1s] @ 9), "q", 1, 1)"#,
+            RANGE,
+            true,
+            &[
+                "error: vector cannot contain metrics with the same labelset",
+                r#"PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) for metric name "b", from buckets 1 to 1, with a max diff of 9, over 1 samples from 1970-01-01T00:00:08Z to 1970-01-01T00:00:08Z (1:21)"#,
+            ],
+            None,
+        ),
+    ]);
+}

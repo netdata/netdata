@@ -2316,7 +2316,7 @@ impl HistogramState {
                 account,
             ) {
                 Err(EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET))
-                    if options.start_ms != options.end_ms =>
+                    if run.plan.first != run.plan.last =>
                 {
                     // Go completes the vector argument across the range before this call can fail.
                     self.duplicate = true;
@@ -3743,7 +3743,7 @@ impl<'q> Graph<'q> {
                 ast, map, parent, &mut nodes, fixed, ordered, query, prepared, control, account,
             )?;
             if let Some((request_maps, value_time)) = stored_clock {
-                nodes[parent].fixed = window_maps && depth >= request_maps;
+                nodes[parent].fixed = (window_maps || distribution) && depth >= request_maps;
                 nodes[parent].evaluation_time_ms = nodes[parent].fixed.then_some(value_time);
             }
         }
