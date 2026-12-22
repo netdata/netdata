@@ -467,8 +467,6 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [command]
-      # Measure fields identify dimensions, including on single-dimension command charts.
-      label_promotion: []
     groups:
       - family: command exec
         metrics:

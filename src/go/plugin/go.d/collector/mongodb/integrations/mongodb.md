@@ -688,7 +688,7 @@ Nothing accepts connections at that address. MongoDB is stopped, or listens on a
 
 Check that MongoDB is running and that `uri` has its address and port. A remote server must listen on an address that Netdata can reach, which `net.bindIp` in its `mongod.conf` sets.
 
-#### init mongo conn: server selection error: context deadline exceeded, current topology: ... ReplicaSetNoPrimary ... lookup `host`: no such host
+#### init mongo conn: server selection error: context deadline exceeded, current topology: ... ReplicaSetNoPrimary ... lookup `host` on `resolver`: no such host
 
 **When**
 

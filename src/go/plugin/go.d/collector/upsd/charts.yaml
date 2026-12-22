@@ -6,8 +6,6 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [ups_name]
-      # Keeps the measure_field label that flattened MeasureSet series carry off the charts.
-      label_promotion: [battery_type, device_model, device_serial, device_manufacturer, device_type]
     groups:
       - family: ups
         metrics:

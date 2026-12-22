@@ -39,6 +39,18 @@ func TestParseIwDev(t *testing.T) {
 				},
 			},
 		},
+		"mesh point, unnamed device and AP without SSID": {
+			output: readFile(t, "testdata/iw_dev_mixed.txt"),
+			want: []accessPoint{
+				{
+					device: "wlan1",
+					ssid:   "office",
+				},
+				{
+					device: "wlan0",
+				},
+			},
+		},
 		"managed interface only": {
 			output: readFile(t, "testdata/iw_dev_managed.txt"),
 		},

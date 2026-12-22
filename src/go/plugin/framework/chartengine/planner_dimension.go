@@ -41,17 +41,17 @@ func resolveDimensionName(dim program.Dimension, metricName string, labels metri
 	return "", "", false, nil
 }
 
+// inferDimensionLabelKey returns the label that names the dimensions of an
+// inferred flattened series: its family member label.
 func inferDimensionLabelKey(metricName string, meta metrix.SeriesMeta) (string, bool, error) {
 	switch meta.FlattenRole {
-	case metrix.FlattenRoleHistogramBucket:
-		return metrix.HistogramBucketLabel, true, nil
-	case metrix.FlattenRoleSummaryQuantile:
-		return metrix.SummaryQuantileLabel, true, nil
+	case metrix.FlattenRoleHistogramBucket, metrix.FlattenRoleSummaryQuantile:
+		return flattenMemberLabel(metricName, meta), true, nil
 	case metrix.FlattenRoleStateSetState:
 		if strings.TrimSpace(metricName) == "" {
 			return "", false, fmt.Errorf("chartengine: stateset inference requires metric family name")
 		}
-		return metricName, true, nil
+		return flattenMemberLabel(metricName, meta), true, nil
 	case metrix.FlattenRoleHistogramCount,
 		metrix.FlattenRoleHistogramSum,
 		metrix.FlattenRoleSummaryCount,
@@ -61,5 +61,23 @@ func inferDimensionLabelKey(metricName string, meta metrix.SeriesMeta) (string, 
 		return "", false, fmt.Errorf("chartengine: cannot infer dimension label key from non-flattened series metadata")
 	default:
 		return "", false, fmt.Errorf("chartengine: unsupported flatten role %d for runtime dimension inference", meta.FlattenRole)
+	}
+}
+
+// flattenMemberLabel returns the label key that metrix flattening adds to tell
+// the members of one source family apart, or "" when flattening added none.
+// It names a member, never the chart, so label promotion excludes it.
+func flattenMemberLabel(metricName string, meta metrix.SeriesMeta) string {
+	switch meta.FlattenRole {
+	case metrix.FlattenRoleHistogramBucket:
+		return metrix.HistogramBucketLabel
+	case metrix.FlattenRoleSummaryQuantile:
+		return metrix.SummaryQuantileLabel
+	case metrix.FlattenRoleStateSetState:
+		return metricName
+	case metrix.FlattenRoleMeasureSetField:
+		return metrix.MeasureSetFieldLabel
+	default:
+		return ""
 	}
 }

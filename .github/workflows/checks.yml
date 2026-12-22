@@ -7,6 +7,8 @@ on:
   pull_request: null
 env:
   DISABLE_TELEMETRY: 1
+  # Pull requests build the Rust plugins without LTO (packaging/cmake/Modules/NetdataRust.cmake); nothing they build ships.
+  NETDATA_RUST_LTO: ${{ github.event_name == 'pull_request' && 'Off' || '' }}
 concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: true
@@ -102,6 +104,21 @@ jobs:
             echo 'run=false' >> "${GITHUB_OUTPUT}"
           fi
 
+  swagger-sync:
+    name: Swagger JSON in sync
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Init python env
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Check netdata-swagger.json matches netdata-swagger.yaml
+        run: |
+          python3 -m pip install --quiet --only-binary :all: 'PyYAML==6.0.3'
+          python3 src/web/api/swagger-yaml-to-json.py --check
+
   clang-checks:
     name: Clang
     needs:
@@ -119,7 +136,7 @@ jobs:
           submodules: recursive
       - name: Build
         if: needs.file-check.outputs.run == 'true'
-        run: docker build -f .github/dockerfiles/Dockerfile.clang .
+        run: docker build --build-arg NETDATA_RUST_LTO -f .github/dockerfiles/Dockerfile.clang .
 
   ebpf-dev:
     name: Build and test Go eBPF development plugin

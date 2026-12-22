@@ -628,7 +628,6 @@ groups:
     chart_defaults:
       instances:
         by_labels: [job_name]
-      label_promotion: []
     metrics:
       - job_enabled
       - job_disabled

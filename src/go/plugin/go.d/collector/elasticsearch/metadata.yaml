@@ -13,10 +13,13 @@ modules:
         categories:
           - data-collection.databases
       keywords:
-        - elastic
         - elasticsearch
-        - opensearch
+        - elastic
+        - elastic stack
+        - elk
         - search engine
+        - full-text search
+        - lucene
       related_resources:
         integrations:
           list:
@@ -27,46 +30,113 @@ modules:
               monitored_instance_name: Containers
       info_provided_to_referring_integrations:
         description: ""
-    overview:
+    overview: &overview
       data_collection:
         metrics_description: |
-          This collector monitors the performance and health of the Elasticsearch cluster.
+          Monitor Elasticsearch clusters: cluster health, node performance, indexing and search activity, JVM memory, and index sizes.
+
+          | Area | What you get |
+          |:---|:---|
+          | Cluster health | Status, node and shard counts, pending tasks, and unfinished shard fetches. |
+          | Cluster statistics | Indices, shards, documents, store size, query cache activity, and nodes by role, for the whole cluster. |
+          | Indexing and search | Indexing, search, refresh, and flush operations of every node, and the time spent on them. |
+          | Node memory and storage | JVM heap, buffer pools and garbage collection, fielddata, segments, translog, and open file descriptors. |
+          | Node load | Queued and rejected thread pool tasks, circuit breaker trips, transport traffic, and HTTP connections. |
+          | Indices | Health, shard count, document count, and store size of every index, when you turn them on. |
+
+          Netdata charts the node that it connects to, or every node of the cluster in cluster mode. The **Top Queries** Function lists the search tasks that are running in the cluster.
         method_description: |
-          It uses [Cluster APIs](https://www.elastic.co/guide/en/elasticsearch/reference/current/cluster.html) to collect metrics.
+          Netdata sends HTTP GET requests to the REST API of the node in `url`, with the username and password or the headers of the job, and changes nothing in the cluster. The requests of a data collection run in parallel:
 
-          Used endpoints:
-
-          | Endpoint               | Description          | API                                                                                                         |
-          |------------------------|----------------------|-------------------------------------------------------------------------------------------------------------|
-          | `/`                    | Node info            |                                                                                                             |
-          | `/_nodes/stats`        | Nodes metrics        | [Nodes stats API](https://www.elastic.co/guide/en/elasticsearch/reference/current/cluster-nodes-stats.html) |
-          | `/_nodes/_local/stats` | Local node metrics   | [Nodes stats API](https://www.elastic.co/guide/en/elasticsearch/reference/current/cluster-nodes-stats.html) |
-          | `/_cluster/health`     | Cluster health stats | [Cluster health API](https://www.elastic.co/guide/en/elasticsearch/reference/current/cluster-health.html)   |
-          | `/_cluster/stats`      | Cluster metrics      | [Cluster stats API](https://www.elastic.co/guide/en/elasticsearch/reference/current/cluster-stats.html)     |
+          | Endpoint | Used for | When |
+          |:---|:---|:---|
+          | `/` | Cluster name, a label of every chart | Once per job, until it answers |
+          | [`/_nodes/_local/stats`](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-nodes-stats) | Node charts of the node in `url` | Every data collection |
+          | [`/_nodes/stats`](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-nodes-stats) | Node charts of every node | Every data collection, instead of the request above in cluster mode |
+          | [`/_cluster/health`](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-cluster-health) | Cluster health charts | Every data collection |
+          | [`/_cluster/stats`](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-cluster-stats) | Cluster statistics charts | Every data collection |
+          | [`/_cat/indices?local=true&format=json&bytes=b`](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-cat-indices) | Index charts | Every data collection, when index statistics are on |
+          | [`/_tasks?actions=*search&detailed=true`](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-tasks-list) | Top Queries | When you open the Function |
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
-      default_behavior:
+        description: |
+          When the security features of Elasticsearch are on, as they are by default since version 8, the user of the job needs these [privileges](https://www.elastic.co/docs/deploy-manage/users-roles/cluster-or-deployment-auth/elasticsearch-privileges):
+
+          | Permission | Needed when |
+          |---|---|
+          | Cluster privilege `monitor` | Always. Every request needs it, Top Queries too. See Prerequisites. |
+          | Index privilege `monitor` on the indices to chart, such as `*` | For index statistics. |
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
+
+          The user needs no access to the documents of any index.
+      default_behavior: &default_behavior
         auto_detection:
           description: |
-            By default, it detects instances running on localhost by attempting to connect to port 9200:
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
 
-            - http://127.0.0.1:9200
-            - https://127.0.0.1:9200
+            - The `net_listeners` discoverer matches processes that listen on port 9200 or have `elasticsearch` or `opensearch` in their command line, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers that expose port 9200 or use an `elasticsearch` or `opensearch` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+
+            For Elasticsearch, these jobs use `http://` without credentials. They work only when the security features are off: since version 8, Elasticsearch turns on TLS and authentication by default, and the discovered job fails to start (see Troubleshooting). Then add a job yourself with `https://`, the user from Prerequisites, and the CA certificate of the cluster. To replace the discovered job, give yours the same name, such as `local`.
+
+            When Netdata runs on every node of a cluster, the job of each node charts its own node, and every job also charts the cluster health and statistics. To chart them once, set `collect_cluster_health: no` and `collect_cluster_stats: no` in the jobs of all nodes but one.
         limits:
           description: |
-            By default, this collector monitors only the node it is connected to. To monitor all cluster nodes, set the `cluster_mode` configuration option to `yes`.
+            - Index statistics are not collected in cluster mode. Indices whose names start with a dot have no charts: system indices, and the backing indices of data streams (`.ds-` names), so data kept in data streams has no index charts.
+            - Netdata builds chart IDs from index names. Indices whose names become the same chart ID, such as `logs.1` and `logs_1`, share one chart, which shows the sum of their values.
+            - Some values stay at zero because Elasticsearch no longer reports them. In versions 8.4 and 9.6: the total segment memory, the segment memory of terms, stored fields, term vectors, norms, points, and doc values, the `accounting` circuit breaker, and the `listener` thread pool. Version 9.6 also has no `search_throttled` thread pool.
         performance_impact:
-          description: ""
-    setup:
+          description: |
+            Netdata sends three requests every 5 seconds by default, four with index statistics. Its own CPU and memory use are small. The cost on the cluster grows with the cluster:
+
+            - `/_cluster/stats` gathers statistics from every node, which makes it the heaviest request on a large cluster. If you do not need the cluster statistics charts, turn it off with `collect_cluster_stats: no`.
+            - In cluster mode, `/_nodes/stats` returns the statistics of every node, and every node adds 31 charts.
+            - With index statistics, every index adds four charts, and the response of `/_cat/indices` grows with the number of indices. On clusters with thousands of indices, turn them on only when you need them.
+    setup: &setup
       prerequisites:
-        list: []
-      configuration:
+        list:
+          - title: Create a monitoring user
+            description: |
+              When the security features of Elasticsearch are on, as they are by default since version 8, create a user that can read the statistics. Skip this step when they are off.
+
+              1. Copy the CA certificate that Elasticsearch created at its first start, in `certs` under its configuration directory, to a file that the `netdata` user can read. Netdata reads `tls_ca` with the permissions of that user:
+
+                 ```bash
+                 sudo mkdir -p /etc/netdata/ssl
+                 sudo install -m 644 /etc/elasticsearch/certs/http_ca.crt /etc/netdata/ssl/elasticsearch-ca.crt
+                 ```
+
+              2. Create a role with the cluster privilege `monitor`, and the index privilege `monitor` on all indices for index statistics:
+
+                 ```bash
+                 curl -u elastic --cacert /etc/netdata/ssl/elasticsearch-ca.crt -X PUT 'https://127.0.0.1:9200/_security/role/netdata' \
+                   -H 'Content-Type: application/json' \
+                   -d '{"cluster":["monitor"],"indices":[{"names":["*"],"privileges":["monitor"]}]}'
+                 ```
+
+              3. Create the `netdata` user with the role:
+
+                 ```bash
+                 curl -u elastic --cacert /etc/netdata/ssl/elasticsearch-ca.crt -X PUT 'https://127.0.0.1:9200/_security/user/netdata' \
+                   -H 'Content-Type: application/json' \
+                   -d '{"password":"REPLACE-WITH-A-STRONG-PASSWORD","roles":["netdata"]}'
+                 ```
+
+              4. Check the user from the Netdata host:
+
+                 ```bash
+                 curl -u netdata --cacert /etc/netdata/ssl/elasticsearch-ca.crt 'https://127.0.0.1:9200/_cluster/health'
+                 ```
+
+              Set `tls_ca` to the copy, as in the examples.
+
+              To use an [API key](https://www.elastic.co/docs/deploy-manage/api-keys/elasticsearch-api-keys) instead of a user, create one with the same privileges in `role_descriptors` and set its `encoded` value as shown in the API key example.
+      configuration: &configuration
         file:
-          name: "go.d/elasticsearch.conf"
+          name: go.d/elasticsearch.conf
         options:
           description: |
             The following options can be defined globally: update_every, autodetection_retry.
@@ -74,151 +144,129 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 5
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the Elasticsearch or OpenSearch REST API.
               default_value: http://127.0.0.1:9200
               required: true
               group: Target
+              detailed_description: |
+                Elasticsearch and OpenSearch serve the REST API on port 9200. Use `https://` when TLS is on for it, as in the default setup of Elasticsearch 8 and later and of OpenSearch. Any node of the cluster can answer.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 2
               required: false
               group: Target
-
-            - name: cluster_mode
-              description: Collect metrics for all nodes in the cluster (yes) or only the local node (no).
-              default_value: no
-              required: false
-              group: Metrics Selection
-            - name: collect_node_stats
-              description: Collect node metrics.
-              default_value: yes
-              required: false
-              group: Metrics Selection
-            - name: collect_cluster_health
-              description: Collect cluster health metrics.
-              default_value: yes
-              required: false
-              group: Metrics Selection
-            - name: collect_cluster_stats
-              description: Collect cluster stats metrics.
-              default_value: yes
-              required: false
-              group: Metrics Selection
-            - name: collect_indices_stats
-              description: Collect index metrics.
-              default_value: no
-              required: false
-              group: Metrics Selection
-
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
-
+              group: Auth
+              detailed_description: |
+                To keep the password out of the configuration file, use a [secret reference](/src/collectors/SECRETS.md), for example `${env:ES_PASSWORD}` or `${file:/run/secrets/es_password}`.
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
-
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
-
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: "HTTP headers to add to the request. Refer to a secret as `${env:VARIABLE}` instead of entering its value."
               default_value: ""
               required: false
               group: Request
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
+              description: Fail when the server answers with a redirect, instead of following it.
               default_value: no
               required: false
               group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+            - name: cluster_mode
+              description: Collect the node statistics of every node in the cluster, instead of only the node that `url` points to. Index statistics are not collected in cluster mode.
               default_value: no
               required: false
-              group: Request
-
+              group: Metrics
+              detailed_description: |
+                Use it for one job that monitors the whole cluster, for example from a host that does not run a node. When Netdata runs on every node, leave it off: the job of each node charts its own node.
+            - name: collect_node_stats
+              description: Collect indexing, search, JVM, thread pool, transport, HTTP and circuit breaker statistics of the node, or of every node in cluster mode.
+              default_value: yes
+              required: false
+              group: Metrics
+            - name: collect_cluster_health
+              description: Collect the cluster health status, node counts, shard states and pending tasks.
+              default_value: yes
+              required: false
+              group: Metrics
+            - name: collect_cluster_stats
+              description: Collect the cluster-wide index, shard, document, store size, query cache and node role counts.
+              default_value: yes
+              required: false
+              group: Metrics
+            - name: collect_indices_stats
+              description: Collect the health, shard count, document count and store size of every index. Not collected in cluster mode.
+              default_value: no
+              required: false
+              group: Metrics
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 5
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
             - name: functions.top_queries.disabled
-              description: Disable the [top-queries](#top-queries) function.
-              default_value: false
+              description: Disable the Top Queries Function.
+              default_value: no
               required: false
               group: Functions
             - name: functions.top_queries.timeout
-              description: Query timeout (seconds). Uses collector timeout if not set.
+              description: Timeout of a Top Queries request, in seconds. Zero uses the job's `timeout`, and a value above it has no effect.
               default_value: ""
               required: false
               group: Functions
             - name: functions.top_queries.limit
-              description: Maximum number of queries to return.
+              description: Maximum number of tasks to return. Zero uses the default (500).
               default_value: 500
               required: false
               group: Functions
-
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
               group: Virtual Node
@@ -234,174 +282,325 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: Basic single node mode
-              description: A basic example configuration.
-              folding:
-                enabled: false
+            - name: Basic
+              description: A local node with the security features of Elasticsearch off.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:9200
-            - name: Cluster mode
-              description: Cluster mode example configuration.
-              config: |
-                jobs:
-                  - name: local
-                    url: http://127.0.0.1:9200
-                    cluster_mode: yes
-            - name: HTTP authentication
-              description: Basic HTTP authentication.
-              config: |
-                jobs:
-                  - name: local
-                    url: http://127.0.0.1:9200
-                    username: username
-                    password: password
-            - name: HTTPS with self-signed certificate
-              description: Elasticsearch with enabled HTTPS and self-signed certificate.
+            - name: HTTPS with authentication
+              description: The default setup of Elasticsearch 8 and later, with the user from [Create a monitoring user](#create-a-monitoring-user). The password comes from the `ELASTIC_PASSWORD` environment variable of the Netdata service.
               config: |
                 jobs:
                   - name: local
                     url: https://127.0.0.1:9200
-                    tls_skip_verify: yes
-            - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+                    username: netdata
+                    password: "${env:ELASTIC_PASSWORD}"
+                    tls_ca: /etc/netdata/ssl/elasticsearch-ca.crt
+            - name: API key
+              description: The job authenticates with an API key instead of a user. The encoded key comes from the `ELASTIC_API_KEY` environment variable of the Netdata service.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1:9200
-
+                    url: https://127.0.0.1:9200
+                    tls_ca: /etc/netdata/ssl/elasticsearch-ca.crt
+                    headers:
+                      Authorization: "ApiKey ${env:ELASTIC_API_KEY}"
+            - name: Cluster mode
+              description: One job charts every node of a remote cluster.
+              config: |
+                jobs:
+                  - name: cluster1
+                    url: https://192.0.2.10:9200
+                    username: netdata
+                    password: "${env:ELASTIC_PASSWORD}"
+                    tls_ca: /etc/netdata/ssl/cluster1-ca.crt
+                    cluster_mode: yes
+            - name: Index statistics
+              description: The job also charts every index of the cluster.
+              config: |
+                jobs:
+                  - name: local
+                    url: https://127.0.0.1:9200
+                    username: netdata
+                    password: "${env:ELASTIC_PASSWORD}"
+                    tls_ca: /etc/netdata/ssl/elasticsearch-ca.crt
+                    collect_indices_stats: yes
+            - name: Multi-instance
+              description: Two clusters. Job names must be unique.
+              config: |
+                jobs:
+                  - name: local
+                    url: https://127.0.0.1:9200
+                    username: netdata
+                    password: "${env:ELASTIC_PASSWORD}"
+                    tls_ca: /etc/netdata/ssl/elasticsearch-ca.crt
                   - name: remote
-                    url: http://192.0.2.1:9200
+                    url: https://192.0.2.10:9200
+                    username: netdata
+                    password: "${env:ELASTIC_REMOTE_PASSWORD}"
+                    tls_ca: /etc/netdata/ssl/remote-ca.crt
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "get cluster name: GET '`url`' returned HTTP status code: 401"
+            when: Often the first message of an automatically detected job.
+            cause: The cluster refused the login. The job has no `username` and `password`, or they are wrong. Detected Elasticsearch jobs have no credentials, and detected OpenSearch jobs log in as `admin` with the password `admin`.
+            fix: |
+              Set the user from [Create a monitoring user](#create-a-monitoring-user), and check it with the `curl` command of its last step. To replace the detected job, give yours the same name, such as `local`.
+          - error: "get cluster name: GET '`url`' returned HTTP status code: 403"
+            cause: The user of the job lacks the cluster monitoring privilege.
+            fix: Give the role of the user the cluster privilege `monitor` in Elasticsearch, or the cluster action group `cluster_monitor` in OpenSearch. See [Create a monitoring user](#create-a-monitoring-user).
+          - error: "request /_cat/indices: GET '`url`/_cat/indices?local=true&format=json&bytes=b' returned HTTP status code: 403"
+            when: Index statistics are on. The job runs without index charts, and Netdata logs this warning at most once an hour.
+            cause: The user of the job lacks the index monitoring privilege on the indices.
+            fix: Give the role of the user the index privilege `monitor` in Elasticsearch, or the index action group `indices_monitor` in OpenSearch, on the indices to chart, such as `*`.
+          - error: "get cluster name: error on HTTP request to '`url`': Get \"`url`\": EOF"
+            when: "`url` starts with `http://`."
+            cause: The REST API uses TLS, as it does by default since Elasticsearch 8 and in OpenSearch, and closes plain HTTP connections.
+            fix: Use `https://` in `url`, and set `tls_ca` to the CA certificate of the cluster.
+          - error: "tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: The Netdata host does not trust the certificate authority that signed the certificate of the REST API. Elasticsearch creates its own CA at its first start, and so does the demo setup of OpenSearch.
+            fix: |
+              Set `tls_ca` to a copy of the CA certificate of the cluster that the `netdata` user can read, as in the first step of [Create a monitoring user](#create-a-monitoring-user). The certificate is `certs/http_ca.crt` in the configuration directory of Elasticsearch, or `root-ca.pem` in that of OpenSearch with the demo setup.
+
+              :::caution
+              `tls_skip_verify` also removes the error, but then any server can pose as yours and receive the credentials.
+              :::
+          - error: "init HTTP client: could not read certificate \"`tls_ca`\""
+            when: The job sets `tls_ca`. The reason follows the file name.
+            cause: The `netdata` user cannot read the file or a directory above it, or the file does not exist. Netdata reads `tls_ca` with the permissions of that user.
+            fix: Copy the certificate to a file that the `netdata` user can read, as in the first step of [Create a monitoring user](#create-a-monitoring-user), and set `tls_ca` to the copy.
+          - error: "http: server gave HTTP response to HTTPS client"
+            when: "`url` starts with `https://`. Detected OpenSearch jobs always do."
+            cause: The REST API uses plain HTTP, because the security features of Elasticsearch or the security plugin of OpenSearch are off.
+            fix: Use `http://` in `url`.
+          - error: "dial tcp `address`: connect: connection refused"
+            cause: Nothing accepts connections at the address in `url`. The node is stopped, or listens on another address or port.
+            fix: Check that the node is running and that `url` has its address and HTTP port, 9200 by default. A node that listens only on 127.0.0.1 cannot be reached from other hosts.
+          - error: "dial tcp: lookup `host` on `resolver`: no such host"
+            cause: The host name in `url` does not resolve on the Netdata host.
+            fix: Correct the host name, or use the IP address of the node.
+          - error: "context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: The node did not answer within `timeout`, which is 2 seconds by default. A firewall drops the connection, or the node is busy, as a large cluster can be with `/_cluster/stats`.
+            fix: Check that the Netdata host can reach the port. If it can, raise `timeout`, for example to 5 seconds.
+          - error: "check configuration: all API calls are disabled"
+            cause: The job turns off every statistics option, or keeps only index statistics in cluster mode, where they are not collected.
+            fix: Turn on at least one of `collect_node_stats`, `collect_cluster_health`, and `collect_cluster_stats`, or turn off `cluster_mode` for index statistics.
+          - error: no metrics collected from the enabled Elasticsearch APIs
+            cause: Every enabled request failed. Before this error, Netdata logs the reason of each request as a warning that starts with `request` and the endpoint, such as `request /_nodes/_local/stats`, at most once an hour.
+            fix: Fix the error of the warnings. The other entries of this list explain them.
+          - error: "check failed: job output: collector lifecycle failed; resolved configuration details redacted"
+            when: "The job has a secret reference, such as `${env:ELASTIC_PASSWORD}`."
+            cause: The job cannot start for another reason on this list. Netdata hides the reason, because the error text can contain the secret.
+            fix: Connect from the Netdata host with the last step of [Create a monitoring user](#create-a-monitoring-user), using the address and user of the job. If Netdata cannot read the secret itself, see [secrets management](/src/collectors/SECRETS.md#troubleshooting).
+          - error: query timed out
+            when: "You open Top Queries. The error can also start with `tasks query failed` and end with `Client.Timeout exceeded while awaiting headers`."
+            cause: The task management API did not answer within the timeout, which is the job's `timeout`, 2 seconds by default.
+            fix: Raise `timeout`, for example to 5 seconds. If the job sets `functions.top_queries.timeout`, raise it too.
+          - error: No running search tasks found.
+            when: Top Queries shows no rows.
+            cause: Top Queries lists only the searches that are running when you open it, and most searches finish within milliseconds.
+            fix: Refresh Top Queries while the cluster is busy. For searches over time, use the Search Operations charts.
     functions:
       description: |
-        This collector exposes real-time functions for interactive troubleshooting in the Live tab.
+        Find the searches that are running in the cluster right now, and how long they have been running.
       list:
         - id: top-queries
           name: Top Queries
           description: |
-            Retrieves currently running search tasks from the Elasticsearch [Tasks API](https://www.elastic.co/guide/en/elasticsearch/reference/current/tasks.html).
-
-            This function queries the `/_tasks` endpoint filtered for search actions (`*search`), providing a real-time snapshot of all active search operations across all nodes in the cluster.
-
-            Use cases:
-            - Identify long-running search queries that may be impacting cluster performance
-            - Monitor active search workload distribution across cluster nodes
-            - Debug slow or stuck search operations in real-time
+            Lists the search tasks that are running on any node of the cluster, from the task management API (`/_tasks`), with their query and running time. Use it to find the searches that keep the cluster busy, and the task IDs to cancel them.
+            The description of a task is cut at 4096 characters.
           parameters:
+            - id: __job
+              name: Instance
+              description: Select the collection job to query.
+              type: select
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
-              description: Select the primary sort column. Options include running time, start time, and task ID. Defaults to running time to show longest-running searches first.
+              description: The column that ranks the tasks. Up to `functions.top_queries.limit` tasks are returned.
               type: select
               required: true
               default: runningTime
-              options: []
+              options:
+                - {id: taskId, name: Top queries by Task ID}
+                - {id: startTime, name: Top queries by Start Time}
+                - {id: runningTime, name: Top queries by Running Time, default: true}
           returns:
-            description: Real-time snapshot of currently executing search tasks across all cluster nodes. Each row represents a single active search operation.
+            description: One row per running search task.
             columns:
-              - name: Task ID
+              - name: taskId
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Unique identifier for the task in format `nodeId:taskId`. Can be used with the Task Management API to cancel long-running tasks."
-              - name: Node ID
+                description: "ID of the task, as `node ID:task number`. The task management API cancels a task by this ID."
+              - name: node
                 type: string
                 unit: ""
-                description: "Internal identifier of the node executing this search task."
-              - name: Node Name
+                description: ID of the node that runs the task.
+              - name: nodeName
                 type: string
                 unit: ""
-                description: "Human-readable name of the node executing the search. Useful for identifying workload distribution across the cluster."
-              - name: Action
+                description: Name of the node that runs the task.
+              - name: action
                 type: string
                 unit: ""
-                description: "The search action being performed (e.g., `indices:data/read/search`). Indicates the type of search operation."
-              - name: Type
+                description: The search action, such as `indices:data/read/search`.
+              - name: type
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Task type classification (typically `transport` for search tasks)."
-              - name: Description
+                description: Type of the task, usually `transport`.
+              - name: description
                 type: string
                 unit: ""
-                description: "Detailed description of the search task including indices being searched and query details. Truncated to 4096 characters."
-              - name: Start Time
+                description: The indices, the search type, and the query source of the task.
+              - name: startTime
                 type: timestamp
                 unit: ""
-                description: "Timestamp when the search task started executing."
-              - name: Running Time
+                description: When the task started.
+              - name: runningTime
                 type: duration
-                unit: "milliseconds"
-                description: "Time elapsed since the search started. High values indicate long-running searches that may need investigation or cancellation."
-              - name: Cancellable
+                unit: milliseconds
+                description: How long the task has been running.
+              - name: cancellable
                 type: boolean
                 unit: ""
                 visibility: hidden
-                description: "Whether the task supports cancellation via the Task Management API."
-              - name: Cancelled
+                description: Whether the task can be cancelled.
+              - name: cancelled
                 type: boolean
                 unit: ""
                 visibility: hidden
-                description: "Whether a cancellation request has been issued for this task."
+                description: Whether the task has been cancelled.
           performance: |
-            Queries the `/_tasks` API filtered for search actions:<br/>• Lightweight operation with minimal cluster overhead<br/>• Returns only currently active search tasks, typically a small result set
+            Every request asks the node in `url` for the running search tasks of the cluster, a light request. Netdata sorts them and returns up to `functions.top_queries.limit` of them.
           security: |
-            Task descriptions may contain query details including potentially sensitive information:<br/>• Index names and search patterns<br/>• Query terms and filter values<br/>• Access should be restricted to authorized personnel only
+            Task descriptions include the query source, which can contain literal values, including personal data. Restrict access to authorized people, or turn the Function off with `functions.top_queries.disabled`.
           prerequisites:
             list:
-              - title: Ensure access to Tasks API
+              - title: Grant the cluster monitoring privilege
                 description: |
-                  The user must have appropriate privileges to access the Tasks API.
-
-                  1. For secured clusters, grant the `monitor` or `manage` cluster privilege:
-
-                     ```json
-                     {
-                       "cluster": ["monitor"]
-                     }
-                     ```
-
-                  2. Verify access to the Tasks API:
-
-                     ```bash
-                     curl -u user:password "http://localhost:9200/_tasks?actions=*search"
-                     ```
-
-                  :::info
-
-                  - The Tasks API returns only currently running tasks; completed tasks are not stored
-                  - Search tasks can be cancelled using `POST /_tasks/{task_id}/_cancel` if they are cancellable
-                  - Works with both Elasticsearch and OpenSearch clusters
-
-                  :::
+                  The user of the job needs the cluster privilege `monitor` in Elasticsearch, or the cluster action group `cluster_monitor` in OpenSearch, as in [Create a monitoring user](#create-a-monitoring-user). It needs no other privilege.
           availability: |
-            Available when:<br/>• The collector has successfully connected to Elasticsearch/OpenSearch<br/>• The user has `monitor` or `manage` cluster privileges<br/>• Returns HTTP 503 if collector is still initializing<br/>• Returns HTTP 500 if the Tasks API query fails<br/>• Returns HTTP 504 if the query times out
+            Needs a running job. The request returns HTTP 500 when the task management API cannot be reached or refuses the request, and HTTP 504 when it takes longer than the timeout. When `functions.top_queries.timeout` is above the job's `timeout`, a slow request ends at the job's `timeout` with HTTP 500.
           require_cloud: true
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        A request that fails leaves gaps in its charts until it succeeds again. Nodes and indices that the cluster stops reporting lose their charts at the next data collection. When the cluster reports no index at all, the index charts stay, with gaps.
       availability: []
       scopes:
-        - name: node
-          description: These metrics refer to the cluster node.
+        - name: cluster
+          description: The cluster of the node in `url`.
           labels:
             - name: cluster_name
-              description: |
-                Name of the cluster. Based on the [Cluster name setting](https://www.elastic.co/docs/deploy-manage/deploy/self-managed/important-settings-configuration#_cluster_name_setting).
+              description: Name of the cluster, from the `cluster.name` setting.
+          metrics:
+            - name: elasticsearch.cluster_health_status
+              description: Cluster Status
+              unit: status
+              chart_type: line
+              dimensions:
+                - name: green
+                - name: red
+                - name: yellow
+            - name: elasticsearch.cluster_number_of_nodes
+              description: Cluster Nodes Count
+              unit: nodes
+              chart_type: line
+              dimensions:
+                - name: nodes
+                - name: data_nodes
+            - name: elasticsearch.cluster_shards_count
+              description: Cluster Shards Count
+              unit: shards
+              chart_type: line
+              dimensions:
+                - name: active_primary
+                - name: active
+                - name: relocating
+                - name: initializing
+                - name: unassigned
+                - name: delayed_unassigned
+            - name: elasticsearch.cluster_pending_tasks
+              description: Cluster Pending Tasks
+              unit: tasks
+              chart_type: line
+              dimensions:
+                - name: pending
+            - name: elasticsearch.cluster_number_of_in_flight_fetch
+              description: Cluster Unfinished Fetches
+              unit: fetches
+              chart_type: line
+              dimensions:
+                - name: in_flight_fetch
+            - name: elasticsearch.cluster_indices_count
+              description: Cluster Indices Count
+              unit: indices
+              chart_type: line
+              dimensions:
+                - name: indices
+            - name: elasticsearch.cluster_indices_shards_count
+              description: Cluster Indices Shards Count
+              unit: shards
+              chart_type: line
+              dimensions:
+                - name: total
+                - name: primaries
+                - name: replication
+            - name: elasticsearch.cluster_indices_docs_count
+              description: Cluster Indices Docs Count
+              unit: docs
+              chart_type: line
+              dimensions:
+                - name: docs
+            - name: elasticsearch.cluster_indices_store_size
+              description: Cluster Indices Store Size
+              unit: bytes
+              chart_type: line
+              dimensions:
+                - name: size
+            - name: elasticsearch.cluster_indices_query_cache
+              description: Cluster Indices Query Cache
+              unit: events/s
+              chart_type: stacked
+              dimensions:
+                - name: hit
+                - name: miss
+            - name: elasticsearch.cluster_nodes_by_role_count
+              description: Cluster Nodes By Role Count
+              unit: nodes
+              chart_type: line
+              dimensions:
+                - name: coordinating_only
+                - name: data
+                - name: data_cold
+                - name: data_content
+                - name: data_frozen
+                - name: data_hot
+                - name: data_warm
+                - name: ingest
+                - name: master
+                - name: ml
+                - name: remote_cluster_client
+                - name: voting_only
+        - name: node
+          description: "One node of the cluster: the node in `url`, or every node in cluster mode."
+          labels:
+            - name: cluster_name
+              description: Name of the cluster, from the `cluster.name` setting.
+            - name: node_id
+              description: Persistent ID of the node. It tells apart nodes with the same name.
             - name: node_name
-              description: |
-                Human-readable identifier for the node. Based on the [Node name setting](https://www.elastic.co/docs/deploy-manage/deploy/self-managed/important-settings-configuration#node-name).
+              description: Name of the node, from the `node.name` setting.
             - name: host
-              description: |
-                Network host for the node, based on the [Network host setting](https://www.elastic.co/docs/deploy-manage/deploy/self-managed/important-settings-configuration#network.host).
+              description: Address that the node publishes, such as `192.0.2.10`.
           metrics:
             - name: elasticsearch.node_indices_indexing
               description: Indexing Operations
@@ -643,107 +842,11 @@ modules:
                 - name: model_inference
                 - name: accounting
                 - name: parent
-        - name: cluster
-          description: These metrics refer to the cluster.
-          labels:
-            - name: cluster_name
-              description: |
-                Name of the cluster. Based on the [Cluster name setting](https://www.elastic.co/docs/deploy-manage/deploy/self-managed/important-settings-configuration#_cluster_name_setting).
-          metrics:
-            - name: elasticsearch.cluster_health_status
-              description: Cluster Status
-              unit: status
-              chart_type: line
-              dimensions:
-                - name: green
-                - name: red
-                - name: yellow
-            - name: elasticsearch.cluster_number_of_nodes
-              description: Cluster Nodes Count
-              unit: nodes
-              chart_type: line
-              dimensions:
-                - name: nodes
-                - name: data_nodes
-            - name: elasticsearch.cluster_shards_count
-              description: Cluster Shards Count
-              unit: shards
-              chart_type: line
-              dimensions:
-                - name: active_primary
-                - name: active
-                - name: relocating
-                - name: initializing
-                - name: unassigned
-                - name: delayed_unassigned
-            - name: elasticsearch.cluster_pending_tasks
-              description: Cluster Pending Tasks
-              unit: tasks
-              chart_type: line
-              dimensions:
-                - name: pending
-            - name: elasticsearch.cluster_number_of_in_flight_fetch
-              description: Cluster Unfinished Fetches
-              unit: fetches
-              chart_type: line
-              dimensions:
-                - name: in_flight_fetch
-            - name: elasticsearch.cluster_indices_count
-              description: Cluster Indices Count
-              unit: indices
-              chart_type: line
-              dimensions:
-                - name: indices
-            - name: elasticsearch.cluster_indices_shards_count
-              description: Cluster Indices Shards Count
-              unit: shards
-              chart_type: line
-              dimensions:
-                - name: total
-                - name: primaries
-                - name: replication
-            - name: elasticsearch.cluster_indices_docs_count
-              description: Cluster Indices Docs Count
-              unit: docs
-              chart_type: line
-              dimensions:
-                - name: docs
-            - name: elasticsearch.cluster_indices_store_size
-              description: Cluster Indices Store Size
-              unit: bytes
-              chart_type: line
-              dimensions:
-                - name: size
-            - name: elasticsearch.cluster_indices_query_cache
-              description: Cluster Indices Query Cache
-              unit: events/s
-              chart_type: stacked
-              dimensions:
-                - name: hit
-                - name: miss
-            - name: elasticsearch.cluster_nodes_by_role_count
-              description: Cluster Nodes By Role Count
-              unit: nodes
-              chart_type: line
-              dimensions:
-                - name: coordinating_only
-                - name: data
-                - name: data_cold
-                - name: data_content
-                - name: data_frozen
-                - name: data_hot
-                - name: data_warm
-                - name: ingest
-                - name: master
-                - name: ml
-                - name: remote_cluster_client
-                - name: voting_only
         - name: index
-          description: These metrics refer to the index.
+          description: One index of the cluster, when `collect_indices_stats` is on and `cluster_mode` is off. The shard count includes every replica the index is configured with, assigned or not; the store size covers the shard copies the cluster has assigned.
           labels:
             - name: cluster_name
-              description: |
-                Name of the cluster. Based on the [Cluster name setting](https://www.elastic.co/docs/deploy-manage/deploy/self-managed/important-settings-configuration#_cluster_name_setting).
+              description: Name of the cluster, from the `cluster.name` setting.
             - name: index
               description: Name of the index.
           metrics:
@@ -784,3 +887,160 @@ modules:
         icon_filename: opensearch.svg
         categories:
           - data-collection.databases
+      keywords:
+        - opensearch
+        - open distro
+        - elasticsearch
+        - search engine
+        - full-text search
+        - lucene
+    overview:
+      <<: *overview
+      data_collection:
+        metrics_description: |
+          Monitor OpenSearch clusters: cluster health, node performance, indexing and search activity, JVM memory, and index sizes.
+
+          | Area | What you get |
+          |:---|:---|
+          | Cluster health | Status, node and shard counts, pending tasks, and unfinished shard fetches. |
+          | Cluster statistics | Indices, shards, documents, store size, query cache activity, and nodes by role, for the whole cluster. |
+          | Indexing and search | Indexing, search, refresh, and flush operations of every node, and the time spent on them. |
+          | Node memory and storage | JVM heap, buffer pools and garbage collection, fielddata, segments, translog, and open file descriptors. |
+          | Node load | Queued and rejected thread pool tasks, circuit breaker trips, transport traffic, and HTTP connections. |
+          | Indices | Health, shard count, document count, and store size of every index, when you turn them on. |
+
+          Netdata charts the node that it connects to, or every node of the cluster in cluster mode. The **Top Queries** Function lists the search tasks that are running in the cluster.
+        method_description: |
+          Netdata sends HTTP GET requests to the REST API of the node in `url`, with the username and password or the headers of the job, and changes nothing in the cluster. The requests of a data collection run in parallel:
+
+          | Endpoint | Used for | When |
+          |:---|:---|:---|
+          | `/` | Cluster name, a label of every chart | Once per job, until it answers |
+          | [`/_nodes/_local/stats`](https://docs.opensearch.org/latest/api-reference/nodes-apis/nodes-stats/) | Node charts of the node in `url` | Every data collection |
+          | [`/_nodes/stats`](https://docs.opensearch.org/latest/api-reference/nodes-apis/nodes-stats/) | Node charts of every node | Every data collection, instead of the request above in cluster mode |
+          | [`/_cluster/health`](https://docs.opensearch.org/latest/api-reference/cluster-api/cluster-health/) | Cluster health charts | Every data collection |
+          | [`/_cluster/stats`](https://docs.opensearch.org/latest/api-reference/cluster-api/cluster-stats/) | Cluster statistics charts | Every data collection |
+          | [`/_cat/indices?local=true&format=json&bytes=b`](https://docs.opensearch.org/latest/api-reference/cat/cat-indices/) | Index charts | Every data collection, when index statistics are on |
+          | [`/_tasks?actions=*search&detailed=true`](https://docs.opensearch.org/latest/api-reference/tasks/list-tasks/) | Top Queries | When you open the Function |
+      additional_permissions:
+        description: |
+          When the security plugin of OpenSearch is on, as it is in the default setup, the user of the job needs these permissions, granted through [action groups](https://docs.opensearch.org/latest/security/access-control/default-action-groups/):
+
+          | Permission | Needed when |
+          |---|---|
+          | Cluster action group `cluster_monitor` | Always. Every request needs it, Top Queries too. See Prerequisites. |
+          | Index action group `indices_monitor` on the indices to chart, such as `*` | For index statistics. |
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
+
+          The user needs no access to the documents of any index.
+      default_behavior:
+        <<: *default_behavior
+        auto_detection:
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
+
+            - The `net_listeners` discoverer matches processes that listen on port 9200 or have `elasticsearch` or `opensearch` in their command line, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers that expose port 9200 or use an `elasticsearch` or `opensearch` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+
+            For OpenSearch, these jobs use `https://` without certificate verification, and log in as `admin` with the password `admin`. That was the admin password of the demo setup before OpenSearch 2.12. Later versions require you to choose it, and the discovered job fails to start with `401` (see Troubleshooting). Then add a job yourself with the user from Prerequisites and the CA certificate of the cluster. To replace the discovered job, give yours the same name, such as `local`.
+
+            When Netdata runs on every node of a cluster, the job of each node charts its own node, and every job also charts the cluster health and statistics. To chart them once, set `collect_cluster_health: no` and `collect_cluster_stats: no` in the jobs of all nodes but one.
+        limits:
+          description: |
+            - Index statistics are not collected in cluster mode. Indices whose names start with a dot have no charts: system indices, and the backing indices of data streams (`.ds-` names), so data kept in data streams has no index charts.
+            - Netdata builds chart IDs from index names. Indices whose names become the same chart ID, such as `logs.1` and `logs_1`, share one chart, which shows the sum of their values.
+            - OpenSearch has no `accounting` and `model_inference` circuit breakers, so their trips stay at zero.
+    setup:
+      <<: *setup
+      prerequisites:
+        list:
+          - title: Create a monitoring user
+            description: |
+              When the security plugin of OpenSearch is on, as it is in the default setup, create a user that can read the statistics. Skip this step when it is off.
+
+              1. Copy the CA certificate of the cluster to a file that the `netdata` user can read. Netdata reads `tls_ca` with the permissions of that user. The demo setup puts the certificate in the configuration directory of OpenSearch, as `root-ca.pem`:
+
+                 ```bash
+                 sudo mkdir -p /etc/netdata/ssl
+                 sudo install -m 644 /etc/opensearch/root-ca.pem /etc/netdata/ssl/opensearch-ca.pem
+                 ```
+
+              2. Create a role with the cluster action group `cluster_monitor`, and the index action group `indices_monitor` on all indices for index statistics:
+
+                 ```bash
+                 curl -u admin --cacert /etc/netdata/ssl/opensearch-ca.pem -X PUT 'https://127.0.0.1:9200/_plugins/_security/api/roles/netdata' \
+                   -H 'Content-Type: application/json' \
+                   -d '{"cluster_permissions":["cluster_monitor"],"index_permissions":[{"index_patterns":["*"],"allowed_actions":["indices_monitor"]}]}'
+                 ```
+
+              3. Create the `netdata` user with the role:
+
+                 ```bash
+                 curl -u admin --cacert /etc/netdata/ssl/opensearch-ca.pem -X PUT 'https://127.0.0.1:9200/_plugins/_security/api/internalusers/netdata' \
+                   -H 'Content-Type: application/json' \
+                   -d '{"password":"REPLACE-WITH-A-STRONG-PASSWORD","opendistro_security_roles":["netdata"]}'
+                 ```
+
+              4. Check the user from the Netdata host:
+
+                 ```bash
+                 curl -u netdata --cacert /etc/netdata/ssl/opensearch-ca.pem 'https://127.0.0.1:9200/_cluster/health'
+                 ```
+
+              Set `tls_ca` to the copy, as in the examples.
+      configuration:
+        <<: *configuration
+        examples:
+          folding:
+            title: Config
+            enabled: true
+          list:
+            - name: Basic
+              description: A local node with the security plugin of OpenSearch off.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:9200
+            - name: HTTPS with authentication
+              description: The default setup of OpenSearch, with the user from [Create a monitoring user](#create-a-monitoring-user). The password comes from the `OPENSEARCH_PASSWORD` environment variable of the Netdata service.
+              config: |
+                jobs:
+                  - name: local
+                    url: https://127.0.0.1:9200
+                    username: netdata
+                    password: "${env:OPENSEARCH_PASSWORD}"
+                    tls_ca: /etc/netdata/ssl/opensearch-ca.pem
+            - name: Cluster mode
+              description: One job charts every node of a remote cluster.
+              config: |
+                jobs:
+                  - name: cluster1
+                    url: https://192.0.2.10:9200
+                    username: netdata
+                    password: "${env:OPENSEARCH_PASSWORD}"
+                    tls_ca: /etc/netdata/ssl/cluster1-ca.pem
+                    cluster_mode: yes
+            - name: Index statistics
+              description: The job also charts every index of the cluster.
+              config: |
+                jobs:
+                  - name: local
+                    url: https://127.0.0.1:9200
+                    username: netdata
+                    password: "${env:OPENSEARCH_PASSWORD}"
+                    tls_ca: /etc/netdata/ssl/opensearch-ca.pem
+                    collect_indices_stats: yes
+            - name: Multi-instance
+              description: Two clusters. Job names must be unique.
+              config: |
+                jobs:
+                  - name: local
+                    url: https://127.0.0.1:9200
+                    username: netdata
+                    password: "${env:OPENSEARCH_PASSWORD}"
+                    tls_ca: /etc/netdata/ssl/opensearch-ca.pem
+                  - name: remote
+                    url: https://192.0.2.10:9200
+                    username: netdata
+                    password: "${env:OPENSEARCH_REMOTE_PASSWORD}"
+                    tls_ca: /etc/netdata/ssl/remote-ca.pem

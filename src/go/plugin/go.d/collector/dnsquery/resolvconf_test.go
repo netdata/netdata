@@ -39,6 +39,10 @@ func TestParseResolvConfNameservers(t *testing.T) {
 		"invalid nameserver": {
 			input: "nameserver invalid",
 		},
+		"duplicate nameserver listed once": {
+			input: "nameserver 1.2.3.4\nnameserver 2001:db8::1\nnameserver 1.2.3.4",
+			want:  []string{"1.2.3.4", "2001:db8::1"},
+		},
 		"mixed valid and invalid nameservers": {
 			input: "nameserver 1.2.3.4\nnameserver invalid\nnameserver 2001:db8::1",
 			want:  []string{"1.2.3.4", "2001:db8::1"},

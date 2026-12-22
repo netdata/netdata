@@ -100,8 +100,8 @@ func (h *handler) members() *funcapi.FunctionResponse {
 	return &funcapi.FunctionResponse{
 		Status: 200,
 		Help: "One row per member of every running group, as this Agent sees it: itself, every peer it knows and " +
-			"every configured peer that matches no member it knows (never reached, forgotten after it departed, or " +
-			"named by an address the member does not advertise). " +
+			"every configured peer it cannot match to a known member. A verified alternate address matches " +
+			"the member that answered there. " +
 			"A member is alive until it is declared failed. Two active members in one group are a split. A group " +
 			"that is not running is not listed.",
 		Columns:           cols.BuildColumns(),
@@ -241,7 +241,7 @@ func memberColumns() []funcapi.ColumnMeta {
 		textColumn("Member", "Host name of the member's Agent. For a configured peer that matches no known member, "+
 			"the name last seen at its entry since the group started, if any", true),
 		textColumn("Member ID", "Unique ID of the member's Agent (its machine GUID)", false),
-		textColumn("Address", "Peer address of the member, or the configured entry of a peer that matches no known "+
+		textColumn("Address", "Advertised address of the member, or the configured entry of a peer that matches no known "+
 			"member", true),
 		textColumn("Local", "yes for this Agent's own member", true),
 		textColumn("Membership", "alive, failed or left. A silent member stays alive until it is declared failed, "+

@@ -138,6 +138,10 @@ Agent's own collection plugins.
      names such as `con` or `nul` are refused.
    - `listen` is the address and port this member listens on. There is no default port.
    - `peers` lists every member, including this one. Each member skips its own address.
+     Prefer the address each member advertises in `ha-status`. An alternate address, such as loopback for two
+     containers sharing the host network, must consistently reach the same member. Once the Agent verifies the
+     member there, it uses the advertised address to monitor it. If the member fails or leaves, the Agent retries
+     the configured address.
    - `advertise` is needed only when the others reach this member at another address than it listens on (a
      wildcard `listen` on a host with several addresses, or a translated address).
 
@@ -321,7 +325,7 @@ Override an alert as for any stock alert ([alert configuration](/src/health/REFE
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `ha-status` shows a member alive and an extra `failed` row for the same member | Its `peers` entry names another address than the one the member advertises | Write the `Address` that the member's own `ha-status` row shows, or set `advertise` on that member |
+| `ha-status` shows a member alive and a separate `failed` row for its configured address | The Agent could not verify the member at that address | Use the member's advertised `Address` from `ha-status`. Check for different builds or blocked TCP or UDP traffic between members. |
 | Every member is `active` and shows its peers as failed | The port is closed between members, or the members use different keys | Open the port for UDP and TCP; use the same key file on every member |
 | The `Status` column shows `no private IP address found` | `listen` is a wildcard on a host with only public addresses | Set `advertise` to the address the others reach |
 | Two members collect the same target | The jobs identify different units, a member has reached the [unit limit](#limitations), or a member has no running `ha.plugin` or no such group and collects within about 60 s | Use the same identifying values or `ha.name` on every member. Check that the group is running and check the logs for refused units. |

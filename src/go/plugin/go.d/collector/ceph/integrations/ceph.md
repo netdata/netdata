@@ -59,9 +59,7 @@ Coverage ownership is deliberately split:
 Release contracts cover Pacific 16, Quincy 17, Reef 18, Squid 19, and Tentacle 20.
 
 
-This collector is only supported on the following platforms:
-
-- Linux
+This collector is supported on all platforms.
 
 This collector supports collecting metrics from multiple instances of this integration.
 

@@ -851,7 +851,7 @@ What happens when no probe gets an answer:
 | Hook or tool | What memberlist does with it | This plugin |
 |---|---|---|
 | `Delegate.NodeMeta` | Metadata gossiped with every alive message, at most 512 bytes | Role, takeover epoch and host name, at most 266 bytes |
-| `Delegate.NotifyMsg` | Delivers user messages | Receives unit lists and leaving notices |
+| `Delegate.NotifyMsg` | Delivers user messages | Receives unit lists, leaving notices and address verification messages |
 | `Delegate.GetBroadcasts` | Collects user broadcasts to piggyback on gossip | Not used (returns none) |
 | `Delegate.LocalState`, `MergeRemoteState` | Application state exchanged on join and push/pull | The member's unit list |
 | `EventDelegate` | `NotifyJoin`, `NotifyUpdate` (metadata changed), `NotifyLeave` (dead or left) | Keeps its own view: alive with metadata and address; `failed` or `left` |
@@ -860,8 +860,8 @@ What happens when no probe gets an answer:
 | `MergeDelegate` | May cancel a join after seeing the other side's members | Not used |
 | `PingDelegate` | Round-trip times and ack payloads of direct probes | Not used |
 | `UpdateNode` | Re-gossips the local metadata | Called when the encoded metadata changes |
-| `SendReliable` | User message over a TCP stream, at most 20 MB | Sends the unit list when it changes or a member becomes alive |
-| `SendBestEffort` | User message in one UDP packet, not checked against a size; memberlist's documentation ties its maximum to `UDPBufferSize` (1400 bytes) | Sends the leaving notice |
+| `SendReliable` | User message over a TCP stream, at most 20 MB | Sends changed unit lists, unit lists to returning members and identity requests |
+| `SendBestEffort`, `SendToAddress` | User message in one UDP packet, not checked against a size; memberlist's documentation ties its maximum to `UDPBufferSize` (1400 bytes) | Sends leaving notices and identity replies |
 | `Join`, `Leave`, `Shutdown` | Join through an address; announce a departure; stop | Rejoin loop per address; `Leave` then `Shutdown` on a graceful stop |
 | `Members`, `NumMembers` | The members not dead or left (suspect members included) | Not used: the plugin keeps its own view from the events |
 | `GetHealthScore` | The local health score | Not used; always 0 with the plugin's settings |
@@ -965,6 +965,7 @@ What members send each other:
 | Metadata | Format version, role (`pending`, `standby`, `active` or `forced_standby`), takeover epoch and the host name | Gossiped with every alive message | At most 266 bytes, under memberlist's 512 |
 | Unit list | Member ID, the sender's incarnation and list sequence and, per unit, its ID (1 to 255 bytes), a collecting bit and, when the local consumers reported it, the 16-byte node the unit's jobs report into | By state exchange (on join and push/pull every 30 s) and by a reliable message when it changes or a member becomes alive | At most 10,000 units; the longest such list takes about 2.7 MB, under memberlist's 20 MB limit |
 | Leaving notice | Member ID | Best effort, right before a graceful leave | One packet |
+| Identity request and reply | Single-use 16-byte token, numeric join address, sender ID and advertised address | TCP request after an unmatched join, UDP reply to the requester's advertised address | One small message each way |
 
 - Metadata says nothing about the unit list, so a change of units alone sends no alive message.
 - **Newest unit list wins.** A member's lists arrive by message and by state exchange over streams handled
@@ -1000,7 +1001,38 @@ What members send each other:
   - a count the message cannot hold (checked before allocating);
   - trailing bytes.
 - A member whose ID or metadata does not decode is not admitted.
-- The decoders are fuzzed (`FuzzDecodeMeta`, `FuzzDecodeUnitList`).
+- The metadata and unit list decoders are fuzzed (`FuzzDecodeMeta`, `FuzzDecodeUnitList`).
+
+### Verifying alternate peer addresses
+
+The configured address starts the join. The advertised address carries ongoing membership traffic.
+An exact match needs no additional exchange. Otherwise, a successful `Join` returns only a count. The unit list
+identifies its sender, but its callback has no dial address and handles concurrent joins in both directions.
+
+1. The joining Agent sends a fresh token to the same numeric TCP endpoint. UDP at that address could lead to
+   a different member. The extra dial runs independently so it cannot delay rejoining other peers.
+2. The recipient checks the requester's ID and advertised address against its live members. It echoes the token
+   and join address with its own ID and advertised address over UDP to the requester's known advertised address.
+3. The joining Agent accepts only the current token for that address, once, within one `failure_timeout`.
+   The responder must have been alive when the request was sent and still be in the same live membership
+   record at the advertised address. If verification fails or the peer cannot answer, the next join tries again.
+
+A restarting member can send its request while the other Agent still sees it as `left` or `failed`. That Agent
+keeps the latest matching request on the departed record. When the same ID returns at the same advertised address,
+the Agent answers the request. It also sends a fresh challenge to each previously verified alternate address of
+the returning member. Neither side has to wait for a scheduled join to finish this exchange. Until verification
+completes, an unmatched entry can still appear as failed. Scheduled joins continue normally.
+
+The resulting match belongs to this group runtime. The member's ID links status, charts and retry decisions.
+Failure or leave immediately permits rejoining on the next round. The retained record still explains the
+configured entry, including `left`, until it is forgotten or replaced. A returning member needs fresh verification,
+even when learned through gossip. An exact live match takes priority. A verified live member supersedes a
+departed record at the join address. Dropping the address from the last successful DNS result that included it
+removes the match. A failed lookup keeps the previous result.
+
+Verification assumes a stable endpoint. A load balancer can direct two TCP connections to different members,
+and the Agent does not probe an alternate path for silent reassignment while its member stays alive. The same
+group trust rules apply to these replies as to other peer messages.
 
 ### Security
 
@@ -1090,8 +1122,8 @@ so that the steps of [failure detection](#failure-detection) fit in it.
   so a partition heals within about one failure timeout after the network does. memberlist stops contacting a failed
   member `GossipToTheDeadTime` (30 s) after it died ([How news spreads](#how-news-spreads)).
   - A host name is looked up with a timeout of one failure timeout.
-  - Every address it resolves to, other than this member's own and alive members', is joined at once, so one name may
-    list the whole group.
+  - Every address it resolves to, except this member's own and the advertised or verified addresses of alive
+    members, is joined at once, so one name may list the whole group.
   - A round lasts at most three failure timeouts (lookup, connection, state exchange).
   - Entries that name one address in any spelling (any form of an IP literal, a host name in any letter case) are one
     peer.
@@ -1157,11 +1189,12 @@ Measurements on a development machine (trend figures only):
 #### The `peers` option
 
 - This member's own address is skipped, so every member can carry one list.
-- **What to write.** Each entry names the address the member advertises, as the `Address` column of that member's own
-  `ha-status` row shows it: its `advertise`; else its `listen` address or, with a wildcard `listen`, the address
-  memberlist chose.
-- **An entry that misses.** An entry that resolves only to another address of a running member matches no known
-  member, so it is shown as an extra `failed` row and joined again every `failure_timeout`.
+- **What to write.** Prefer the advertised address shown in the member's own `ha-status` row. A stable alternate
+  address also works after [verification](#verifying-alternate-peer-addresses). The advertised address must still
+  be reachable. For example, two containers with host networking can join through loopback on different ports
+  while advertising the host's private address.
+- **An entry that misses.** An entry with no known match shows as an extra `failed` row. The Agent retries
+  unverified addresses every `failure_timeout`.
 - **One member per entry.** List each member as its own entry: each entry gets its own `ha.peer_state` instance and
   alert.
   - An entry naming several members (a host name with several addresses) shows the least available of their states
@@ -1239,8 +1272,8 @@ every 10 s, is sent to `sysadmin` and keeps a non-finite lookup `UNDEFINED`.
 
 - itself;
 - every peer memberlist knows;
-- every configured peer that matches no known member (never reached, forgotten after it departed, or named by an
-  address the member does not advertise).
+- every configured peer that matches no known member (never reached, forgotten after it departed, or still
+  waiting for address verification).
 
 Departed members:
 
@@ -1310,6 +1343,9 @@ Measured with the framework's runtime charts on, as under the Agent, for groups 
 A group with a listener adds:
 
 - one `ha.peer_state` chart per `peers` entry;
+- at most one verification record per alternate address in the current lookup results after each rejoin round,
+  plus at most one outstanding request per departed member. Verification uses one TCP request and one UDP reply
+  per address after a successful unmatched join or when its previous member returns.
 - memberlist traffic: per member one probe per probe interval and gossip to up to three members per gossip interval,
   small UDP packets, plus a TCP push/pull every 30 s.
 
@@ -1323,7 +1359,7 @@ Each package tests its own contract; a test file's name says which part.
 | Package | What its tests cover |
 |---|---|
 | `internal/decision` | The role, epoch and unit rules, one evaluation at a time, in scenarios and in seeded random schedules; its guide lists them |
-| `internal/peer` | The wire codecs and their limits, and loopback groups over a fault-injecting transport (`peertest`): formation, failure detection, leave and rejoin, isolation and heal, and the group key |
+| `internal/peer` | The wire codecs and their limits, and loopback groups over a fault-injecting transport (`peertest`): formation, alternate address verification, failure detection, leave and rejoin, isolation and heal, and the group key |
 | `collector/group` | Configuration, the state file, carry-over, operator requests and the charts' report; loopback groups electing, failing over, handing over and holding; who collects each unit, with `pkg/ownership` consumers over the real endpoint (`ownership_test.go`) |
 | `internal/ownersvc` | Routing, answers, the unit list built from leases, versions and the endpoint's lifecycle |
 | `internal/status` | Registry ordering, replacement and control requests |

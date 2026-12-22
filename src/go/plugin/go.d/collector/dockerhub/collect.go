@@ -5,62 +5,53 @@ package dockerhub
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	var (
-		reposNum = len(c.Repositories)
-		ch       = make(chan *repository, reposNum)
-		mx       = make(map[string]int64)
-	)
-
-	for _, name := range c.Repositories {
-		go c.collectRepo(ctx, name, ch)
-	}
-
-	var (
-		parsed  int
-		pullSum int
-	)
-
-	for range reposNum {
-		repo := <-ch
-		if repo == nil {
-			continue
-		}
-		if err := parseRepoTo(repo, mx); err != nil {
-			c.Errorf("error on parsing %s/%s : %v", repo.User, repo.Name, err)
-			continue
-		}
-		pullSum += repo.PullCount
-		parsed++
-	}
-	close(ch)
-
-	if parsed == reposNum {
-		mx["pull_sum"] = int64(pullSum)
-	}
-
-	return mx, nil
+type repositoryResult struct {
+	repo *repository
+	err  error
 }
 
-func (c *Collector) collectRepo(ctx context.Context, repoName string, ch chan *repository) {
-	repo, err := c.client.getRepository(ctx, repoName)
-	if err != nil {
-		c.Error(err)
+// fetchRepositories requests every configured repository in parallel. It fails only when none of them answers; other
+// failures leave their repositories out of the result and are logged at most once an hour.
+func (c *Collector) fetchRepositories(ctx context.Context) ([]repositoryResult, error) {
+	// Results follow the configured order, so each response is charted under the name it was requested by, even when
+	// Docker Hub names the repository differently.
+	results := make([]repositoryResult, len(c.targets))
+	var wg sync.WaitGroup
+	for i, target := range c.targets {
+		wg.Go(func() {
+			repo, err := c.fetchRepository(ctx, target.url)
+			if err != nil {
+				err = fmt.Errorf("fetch repository %q: %w", target.name, err)
+			}
+			results[i] = repositoryResult{repo: repo, err: err}
+		})
 	}
-	ch <- repo
-}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
-func parseRepoTo(repo *repository, mx map[string]int64) error {
-	t, err := time.Parse(time.RFC3339Nano, repo.LastUpdated)
-	if err != nil {
-		return err
+	var failed int
+	var firstErr error
+	for _, res := range results {
+		if res.err == nil {
+			continue
+		}
+		failed++
+		if firstErr == nil {
+			firstErr = res.err
+		}
 	}
-	mx[fmt.Sprintf("last_updated_%s/%s", repo.User, repo.Name)] = int64(time.Since(t).Seconds())
-	mx[fmt.Sprintf("star_count_%s/%s", repo.User, repo.Name)] = int64(repo.StarCount)
-	mx[fmt.Sprintf("pull_count_%s/%s", repo.User, repo.Name)] = int64(repo.PullCount)
-	mx[fmt.Sprintf("status_%s/%s", repo.User, repo.Name)] = int64(repo.Status)
-	return nil
+	switch {
+	case failed == len(results):
+		return nil, firstErr
+	case failed > 0:
+		c.Limit("dockerhub:fetch-repositories", 1, time.Hour).
+			Warningf("%d of %d repositories failed: %v", failed, len(results), firstErr)
+	}
+	return results, nil
 }

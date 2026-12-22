@@ -5,19 +5,21 @@ package elasticsearch
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
-	"sync"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/elasticsearch/elasticsearchfunc"
 )
 
 //go:embed "config_schema.json"
 var configSchema string
+
+//go:embed "charts.yaml"
+var chartTemplateYAML string
 
 func init() {
 	collectorapi.Register("elasticsearch", collectorapi.Creator{
@@ -25,146 +27,73 @@ func init() {
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: 5,
 		},
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
-		SharedFunctions: elasticsearchMethods,
-		MethodHandler:   elasticsearchFunctionHandler,
+		SharedFunctions: elasticsearchfunc.Methods,
+		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+			c, ok := job.Collector().(*Collector)
+			if !ok {
+				return nil
+			}
+			return c.funcRouter
+		},
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			HTTPConfig: web.HTTPConfig{
-				RequestConfig: web.RequestConfig{
-					URL: "http://127.0.0.1:9200",
-				},
-				ClientConfig: web.ClientConfig{
-					Timeout: confopt.Duration(time.Second * 2),
-				},
-			},
-			ClusterMode: false,
-
-			DoNodeStats:     true,
-			DoClusterStats:  true,
-			DoClusterHealth: true,
-			DoIndicesStats:  false,
-			Functions: FunctionsConfig{
-				TopQueries: TopQueriesConfig{
-					Limit: 500,
-				},
-			},
-		},
-
-		charts:                     &collectorapi.Charts{},
-		addClusterHealthChartsOnce: &sync.Once{},
-		addClusterStatsChartsOnce:  &sync.Once{},
-		nodes:                      make(map[string]bool),
-		indices:                    make(map[string]bool),
+		Config:  defaultConfig(),
+		store:   store,
+		metrics: newMetrics(store),
 	}
-}
-
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	web.HTTPConfig     `                yaml:",inline"                       json:""`
-	ClusterMode        bool            `yaml:"cluster_mode"                  json:"cluster_mode"`
-	DoNodeStats        bool            `yaml:"collect_node_stats"            json:"collect_node_stats"`
-	DoClusterHealth    bool            `yaml:"collect_cluster_health"        json:"collect_cluster_health"`
-	DoClusterStats     bool            `yaml:"collect_cluster_stats"         json:"collect_cluster_stats"`
-	DoIndicesStats     bool            `yaml:"collect_indices_stats"         json:"collect_indices_stats"`
-	Functions          FunctionsConfig `yaml:"functions,omitempty"           json:"functions"`
-}
-
-type FunctionsConfig struct {
-	TopQueries TopQueriesConfig `yaml:"top_queries,omitempty" json:"top_queries"`
-}
-
-type TopQueriesConfig struct {
-	Disabled bool             `yaml:"disabled"          json:"disabled"`
-	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit    int              `yaml:"limit,omitempty"   json:"limit"`
-}
-
-func (c Config) topQueriesTimeout() time.Duration {
-	if c.Functions.TopQueries.Timeout == 0 {
-		return c.Timeout.Duration()
-	}
-	return c.Functions.TopQueries.Timeout.Duration()
-}
-
-func (c Config) topQueriesLimit() int {
-	if c.Functions.TopQueries.Limit <= 0 {
-		return 500
-	}
-	return c.Functions.TopQueries.Limit
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts                     *collectorapi.Charts
-	addClusterHealthChartsOnce *sync.Once
-	addClusterStatsChartsOnce  *sync.Once
-
 	httpClient *http.Client
-
-	clusterName string
-	nodes       map[string]bool
-	indices     map[string]bool
-
-	funcRouter *funcRouter
+	funcRouter funcapi.MethodHandler
+	store      metrix.CollectorStore
+	metrics    metrics
+	inventory  inventory
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any                 { return c.Config }
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+func (c *Collector) ChartTemplateYAML() string          { return chartTemplateYAML }
 
 func (c *Collector) Init(ctx context.Context) error {
-	err := c.validateConfig(ctx)
-	if err != nil {
-		return fmt.Errorf("check configuration: %v", err)
+	if err := c.validateConfig(ctx); err != nil {
+		return fmt.Errorf("check configuration: %w", err)
 	}
-
-	httpClient, err := c.initHTTPClient(ctx)
+	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("init HTTP client: %v", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
-	c.httpClient = httpClient
-
-	c.funcRouter = newFuncRouter(c)
-
+	c.httpClient = client
+	c.funcRouter = c.newFuncRouter()
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect(ctx)
+	stats, err := c.collect(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-
-	}
+	c.updateInventory(stats)
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
+func (c *Collector) Collect(ctx context.Context) error {
+	stats, err := c.collect(ctx)
 	if err != nil {
-		c.Error(err)
+		return err
 	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
+	c.updateInventory(stats)
+	c.writeMetrics(stats)
+	return nil
 }
 
 func (c *Collector) Cleanup(ctx context.Context) {

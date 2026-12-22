@@ -26,10 +26,6 @@ SD_RULES_DIR = REPO_ROOT / 'src' / 'go' / 'plugin' / 'go.d' / 'config' / 'go.d' 
 # Service-discovery rule ids that create no collector job (filters and pass-through rules).
 SD_NON_COLLECTOR_RULE_IDS = frozenset({'skip', 'passthrough'})
 
-# Collectors named by a service-discovery rule that ship no metadata.yaml, so they have no integration page at all.
-# Remove an entry when the collector gains its metadata; the test fails if a listed collector no longer needs it.
-SD_COLLECTORS_WITHOUT_METADATA = frozenset({'bind'})
-
 # Collectors covered by a service-discovery rule whose `auto_detection` field was empty when they were listed. Their
 # pages render the placeholder "This integration doesn't support auto-detection.", which is false for them. Filling
 # the field is fleet work tracked separately. A PR that fills it need not remove the name: the test does not fail on
@@ -273,11 +269,8 @@ class ServiceDiscoveryClaimsTest(unittest.TestCase):
                 empty.add(module)
 
         self.assertEqual(
-            missing_metadata - SD_COLLECTORS_WITHOUT_METADATA, set(),
+            missing_metadata, set(),
             'collectors named by a service-discovery rule without a metadata.yaml (no integration page)')
-        self.assertEqual(
-            SD_COLLECTORS_WITHOUT_METADATA - missing_metadata, set(),
-            'SD_COLLECTORS_WITHOUT_METADATA lists a collector that now has metadata.yaml; remove it')
 
         self.assertEqual(
             empty - SD_AUTO_DETECTION_BACKLOG, set(),

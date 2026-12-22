@@ -832,11 +832,6 @@ static void ebpf_cleanup(void)
     netdata_mutex_unlock(&ebpf_exit_cleanup);
 #endif
 
-    char filename[FILENAME_MAX + 1];
-    ebpf_pid_file(filename, FILENAME_MAX);
-    if (unlink(filename) == -1 && errno != ENOENT)
-        netdata_log_error("Cannot remove PID file %s: %s", filename, strerror(errno));
-
 #ifdef NETDATA_INTERNAL_CHECKS
     netdata_log_error("Good bye world! I was PID %d", main_thread_id);
 #endif
@@ -1896,91 +1891,6 @@ static void ebpf_create_statistic_charts(int update_every)
  *****************************************************************/
 
 /**
- * Update PID file
- *
- * Update the content of PID file
- *
- * @param filename is the full name of the file.
- * @param pid that identifies the process
- */
-static void ebpf_update_pid_file(char *filename, pid_t pid)
-{
-    FILE *fp = fopen(filename, "w");
-    if (!fp)
-        return;
-
-    fprintf(fp, "%d", pid);
-    fclose(fp);
-}
-
-/**
- * Get Process Name
- *
- * Get process name from /proc/PID/status
- *
- * @param pid that identifies the process
- */
-static char *ebpf_get_process_name(pid_t pid)
-{
-    char *name = NULL;
-    char filename[FILENAME_MAX + 1];
-    snprintfz(filename, sizeof(filename) - 1, "/proc/%d/status", pid);
-
-    procfile *ff = procfile_open(filename, " \t", PROCFILE_FLAG_DEFAULT);
-    if (unlikely(!ff)) {
-        netdata_log_error("Cannot open %s", filename);
-        return name;
-    }
-
-    ff = procfile_readall(ff);
-    if (unlikely(!ff)) {
-        procfile_close(ff);
-        return name;
-    }
-
-    unsigned long i, lines = procfile_lines(ff);
-    for (i = 0; i < lines; i++) {
-        char *cmp = procfile_lineword(ff, i, 0);
-        if (!strcmp(cmp, "Name:")) {
-            name = strdupz(procfile_lineword(ff, i, 1));
-            break;
-        }
-    }
-
-    procfile_close(ff);
-
-    return name;
-}
-
-/**
- * Read Previous PID
- *
- * @param filename is the full name of the file.
- *
- * @return It returns the PID used during previous execution on success or 0 otherwise
- */
-static pid_t ebpf_read_previous_pid(char *filename)
-{
-    FILE *fp = fopen(filename, "r");
-    if (!fp)
-        return 0;
-
-    char buffer[64];
-    size_t length = fread(buffer, sizeof(*buffer), 63, fp);
-    pid_t old_pid = 0;
-    if (length) {
-        if (length > 63)
-            length = 63;
-
-        buffer[length] = '\0';
-        old_pid = (pid_t)str2uint32_t(buffer, NULL);
-    }
-    fclose(fp);
-
-    return old_pid;
-}
-
-/**
  * Validate Data Sharing Selection
  *
  * Validate user input avoid sigsegv
@@ -2021,64 +1931,6 @@ static void ebpf_initialize_data_sharing()
         default:
             break;
     }
-}
-
-/**
- * Kill previous process
- *
- * Kill previous process whether it was not closed.
- *
- * @param filename is the full name of the file.
- * @param pid that identifies the process
- */
-static void ebpf_kill_previous_process(char *filename, pid_t pid)
-{
-    pid_t old_pid = ebpf_read_previous_pid(filename);
-    if (!old_pid)
-        return;
-
-    char *prev_name = ebpf_get_process_name(old_pid);
-    if (!prev_name)
-        return;
-
-    char *current_name = ebpf_get_process_name(pid);
-    if (current_name && !strcmp(prev_name, current_name))
-        kill(old_pid, SIGKILL);
-
-    freez(prev_name);
-    freez(current_name);
-
-    // wait few microseconds before start new plugin
-    sleep_usec(USEC_PER_MS * 300);
-}
-
-/**
- * PID file
- *
- * Write the filename for PID inside the given vector.
- *
- * @param filename  vector where we will store the name.
- * @param length    number of bytes available in filename vector
- */
-void ebpf_pid_file(char *filename, size_t length)
-{
-    snprintfz(filename, length - 1, "%s/var/run/ebpf.pid", netdata_configured_host_prefix);
-}
-
-/**
- * Manage PID
- *
- * This function kills another instance of eBPF whether it is necessary and update the file content.
- *
- * @param pid that identifies the process
- */
-static void ebpf_manage_pid(pid_t pid)
-{
-    char filename[FILENAME_MAX + 1];
-    ebpf_pid_file(filename, FILENAME_MAX);
-
-    ebpf_kill_previous_process(filename, pid);
-    ebpf_update_pid_file(filename, pid);
 }
 
 /**
@@ -2161,7 +2013,6 @@ int main(int argc, char **argv)
     main_thread_id = gettid_cached();
 
     ebpf_parse_args(argc, argv);
-    ebpf_manage_pid(getpid());
 
     signal(SIGINT, ebpf_signal_stop_handler);
     signal(SIGQUIT, ebpf_signal_stop_handler);
@@ -2170,15 +2021,11 @@ int main(int argc, char **argv)
 
     ebpf_mutex_initialize();
 
-    // Deliberately a plain getenv(), unlike the directories above: unlike them this
-    // has no compiled-in equivalent to fall back to (it is empty by default), and
-    // ignoring it while privileged would silently stop a containerised agent from
-    // reading the host it was pointed at. verify_netdata_host_prefix() below is what
-    // stands in for that: it rejects a prefix that does not stat() as a directory or
-    // that carries a '%'. That is weaker than the treatment the directories get -
-    // it does not check who owns the path - and ebpf_pid_file() builds a root-written
-    // pid file under this prefix, so this remains a known residual to close
-    // separately, not an oversight.
+    // Deliberately a plain getenv(), unlike the directories above: it has no compiled-in
+    // equivalent (it is empty by default), and ignoring it would stop a containerised
+    // agent from reading the host it was pointed at. The prefix is only read from (host
+    // /proc, /sys and kallsyms); verify_netdata_host_prefix() rejects a value that does
+    // not stat() as a directory or that carries a '%'.
     netdata_configured_host_prefix = getenv("NETDATA_HOST_PREFIX");
     if (verify_netdata_host_prefix(true) == -1)
         ebpf_exit(1);

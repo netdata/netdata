@@ -4,8 +4,6 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [port]
-      # Keeps the synthetic label of flattened series (measure_field) off the charts.
-      label_promotion: [host]
     groups:
       - family: status
         metrics:

@@ -127,36 +127,67 @@ static ALARM_ENTRY *rrdcalc_find_alarm_entry(RRDHOST *host, STRING *chart, STRIN
     return NULL;
 }
 
-uint32_t rrdcalc_get_unique_id(RRDHOST *host, STRING *chart, STRING *name, uint32_t *next_event_id, nd_uuid_t *config_hash_id) {
+// The id of a new alert: re-used from the in-memory health log, else from the database, else a new one.
+// The database lookup is the slow part (synchronous SQLite, scanning the host's health_log rows), so it is
+// split out: prepare runs it, commit picks the id. Commit is cheap and must run under the alert index write
+// lock (it allocates ids); prepare may run before that lock is taken.
+struct rrdcalc_alarm_id_prep {
+    bool ready;                 // prepare ran for this insert
+    bool from_log;              // alarm_id was copied from the in-memory health log
+    uint32_t alarm_id;          // found in the health log or the database; 0 = none
+    uint32_t next_event_id;
+};
+
+static void rrdcalc_alarm_id_prepare(RRDHOST *host, STRING *chart, STRING *name, nd_uuid_t *config_hash_id,
+                                     struct rrdcalc_alarm_id_prep *prep) {
+    prep->ready = true;
+    prep->from_log = false;
+    prep->alarm_id = 0;
+    prep->next_event_id = 1;
+
     rw_spinlock_read_lock(&host->health_log.spinlock);
-
-    // re-use old IDs, by looking them up in the alarm log
     ALARM_ENTRY *ae = rrdcalc_find_alarm_entry(host, chart, name, config_hash_id);
-
     if(ae) {
-        uint32_t alarm_id = ae->alarm_id;
-        if(next_event_id) *next_event_id = ae->alarm_event_id + 1;
-        rw_spinlock_read_unlock(&host->health_log.spinlock);
-        return alarm_id;
+        // copied: the entry can be pruned from the log before commit
+        prep->from_log = true;
+        prep->alarm_id = ae->alarm_id;
+        prep->next_event_id = ae->alarm_event_id + 1;
     }
-
     rw_spinlock_read_unlock(&host->health_log.spinlock);
 
-    uint32_t sql_next_event_id = next_event_id ? *next_event_id : 0;
-    uint32_t sql_alarm_id = sql_get_alarm_id(host, chart, name, &sql_next_event_id);
+    if(prep->alarm_id)
+        return;
 
+    uint32_t sql_next_event_id = prep->next_event_id;
+    uint32_t sql_alarm_id = sql_get_alarm_id(host, chart, name, &sql_next_event_id);
+    if(sql_alarm_id) {
+        prep->alarm_id = sql_alarm_id;
+        prep->next_event_id = sql_next_event_id;
+    }
+}
+
+// Returns false, picking nothing, when prepare copied a log entry that has been pruned since: the database may
+// hold newer events for that alarm id (from another config of the same alert), so prepare must look again.
+static bool rrdcalc_alarm_id_commit(RRDHOST *host, STRING *chart, STRING *name, nd_uuid_t *config_hash_id,
+                                    const struct rrdcalc_alarm_id_prep *prep, uint32_t *alarm_id_out,
+                                    uint32_t *next_event_id) {
     rw_spinlock_write_lock(&host->health_log.spinlock);
 
-    ae = rrdcalc_find_alarm_entry(host, chart, name, config_hash_id);
+    // the log may have gained an entry for this alert since prepare: it is the newest
+    ALARM_ENTRY *ae = rrdcalc_find_alarm_entry(host, chart, name, config_hash_id);
 
     uint32_t alarm_id;
     if(ae) {
         alarm_id = ae->alarm_id;
-        if(next_event_id) *next_event_id = ae->alarm_event_id + 1;
+        *next_event_id = ae->alarm_event_id + 1;
     }
-    else if(sql_alarm_id) {
-        alarm_id = sql_alarm_id;
-        if(next_event_id) *next_event_id = sql_next_event_id;
+    else if(prep->from_log) {
+        rw_spinlock_write_unlock(&host->health_log.spinlock);
+        return false;
+    }
+    else if(prep->alarm_id) {
+        alarm_id = prep->alarm_id;
+        *next_event_id = prep->next_event_id;
     }
     else {
         if (unlikely(!host->health_log.next_alarm_id))
@@ -165,7 +196,8 @@ uint32_t rrdcalc_get_unique_id(RRDHOST *host, STRING *chart, STRING *name, uint3
     }
 
     rw_spinlock_write_unlock(&host->health_log.spinlock);
-    return alarm_id;
+    *alarm_id_out = alarm_id;
+    return true;
 }
 
 // ----------------------------------------------------------------------------
@@ -375,6 +407,7 @@ static void rrdcalc_unlink_from_rrdset(RRDCALC *rc, bool having_ll_wrlock) {
 struct rrdcalc_constructor {
     RRDSET *rrdset;
     RRD_ALERT_PROTOTYPE *ap;
+    struct rrdcalc_alarm_id_prep id_prep;
 
     enum {
         RRDCALC_REACT_NONE,
@@ -424,7 +457,11 @@ static void rrdcalc_rrdhost_insert_callback(const DICTIONARY_ITEM *item, void *r
 //        rc->config.update_every = st->update_every;
 //    }
 
-    rc->id = rrdcalc_get_unique_id(host, rc->chart, rc->config.name, &rc->next_event_id, &rc->config.hash_id);
+    if(!ctr->id_prep.ready)
+        rrdcalc_alarm_id_prepare(host, rc->chart, rc->config.name, &rc->config.hash_id, &ctr->id_prep);
+    while(!rrdcalc_alarm_id_commit(host, rc->chart, rc->config.name, &rc->config.hash_id, &ctr->id_prep,
+                                   &rc->id, &rc->next_event_id))
+        rrdcalc_alarm_id_prepare(host, rc->chart, rc->config.name, &rc->config.hash_id, &ctr->id_prep);
 
     expression_set_variable_lookup_callback(rc->config.calculation, alert_variable_lookup, rc);
     expression_set_variable_lookup_callback(rc->config.warning, alert_variable_lookup, rc);
@@ -690,6 +727,15 @@ void rrdcalc_rrdhost_index_destroy(RRDHOST *host) {
     rw_spinlock_write_unlock(&host->rrdcalc_by_name.spinlock);
 }
 
+extern __thread bool is_health_thread;
+
+// The id lookup may run without the alert index write lock only when the host cannot be archived meanwhile:
+// the health thread pins the hosts it works on, and localhost lives until shutdown. Other callers (DynCfg,
+// reload) rely on that lock to hold off the host's teardown, so they keep looking up under it.
+static bool rrdcalc_caller_owns_host(RRDHOST *host) {
+    return is_health_thread || host == localhost;
+}
+
 bool rrdcalc_add_from_prototype(RRDHOST *host, RRDSET *st, RRD_ALERT_PROTOTYPE *ap) {
     char key[RRDCALC_MAX_KEY_SIZE + 1];
     size_t key_len = rrdcalc_key(key, RRDCALC_MAX_KEY_SIZE,
@@ -708,9 +754,46 @@ bool rrdcalc_add_from_prototype(RRDHOST *host, RRDSET *st, RRD_ALERT_PROTOTYPE *
     if(unlikely(!dict))
         return false;
 
+    bool locked = false;
+    if(rrdcalc_caller_owns_host(host)) {
+        // an existing alert needs no id
+        if(dictionary_get_advanced(dict, key, (ssize_t)key_len))
+            return false;
+
+        // look up the id before taking the write lock: it can take long on a big health log or a slow disk,
+        // and every alert walker of the host waits behind this lock. Keep the result only if nothing was added
+        // to or deleted from the index meanwhile, or this alert exists now (the set will not use it then).
+        for(size_t attempt = 0; attempt < 3; attempt++) {
+            size_t version = dictionary_version(dict);
+            rrdcalc_alarm_id_prepare(host, st->id, ap->config.name, &ap->config.hash_id, &tmp.id_prep);
+
+            dictionary_write_lock(dict);
+            if(dictionary_version(dict) == version || dictionary_get_advanced(dict, key, (ssize_t)key_len)) {
+                locked = true;
+                break;
+            }
+            dictionary_write_unlock(dict);
+            tmp.id_prep.ready = false;
+        }
+    }
+
     // the react callback links the new alert to its chart after the dictionary has released its own locks;
     // hold the write lock across the whole set, so that no walker can find and unlink the alert half-linked
-    dictionary_write_lock(dict);
+    if(!locked)
+        dictionary_write_lock(dict);
+
+    // a child that went offline while the health thread was looking up the id has had its alerts deleted
+    // already (rrdcalc_child_disconnected() takes this lock after clearing the online flag): do not add one back.
+    // Only the atomic flag: the full eligibility check takes the receiver lock, which can wait on network I/O.
+    // This pass may already have consumed the pending flags that cleanup raised for the reconnect: raise them
+    // again (chart first, host last, as cleanup does), or a child that re-sends identical charts gets no alerts.
+    if(is_health_thread && !rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE)) {
+        dictionary_write_unlock(dict);
+        rrdset_flag_set(st, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION);
+        rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+        return false;
+    }
+
     dictionary_set_advanced(dict, key, (ssize_t)key_len, NULL, sizeof(RRDCALC), &tmp);
     dictionary_write_unlock(dict);
 

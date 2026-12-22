@@ -329,7 +329,7 @@ modules:
               NGINX closed the connection without an answer. The server block that received the request probably has the line `return 444`. It is often used to reject requests that do not name one of your sites.
             fix: |
               Follow the steps under Prerequisites. The status page then has its own port, where the rules of your sites do not apply. Set `url` to the new address, and then restart Netdata.
-          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host`: no such host"
+          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host` on `resolver`: no such host"
             cause: |
               The Netdata host cannot resolve the host name in `url`.
             fix: |

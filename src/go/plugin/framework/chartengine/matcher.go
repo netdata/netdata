@@ -205,7 +205,7 @@ func (e *Engine) resolveSeriesRoutes(
 	}
 
 	if useCache {
-		if cached, ok := cache.Lookup(identity, revision, buildSeq); ok {
+		if cached, ok := cache.Lookup(identity, meta.FlattenRole, revision, buildSeq); ok {
 			return cached, true, nil
 		}
 	}
@@ -364,7 +364,7 @@ func (e *Engine) resolveSeriesRoutes(
 	})
 
 	if useCache {
-		cache.Store(identity, revision, buildSeq, routes)
+		cache.Store(identity, meta.FlattenRole, revision, buildSeq, routes)
 	}
 	return routes, false, nil
 }

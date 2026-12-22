@@ -428,7 +428,7 @@ The Agent host cannot connect to the WHOIS server, usually because a firewall bl
 
 Allow outgoing connections from the Agent host to TCP port 43.
 
-#### whois: connect to whois server failed: dial tcp: lookup `server`: no such host
+#### whois: connect to whois server failed: dial tcp: lookup `server` on `resolver`: no such host
 
 **Cause**
 

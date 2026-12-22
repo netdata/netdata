@@ -71,8 +71,8 @@ func TestAutogenCacheReaderTransitions(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			e := newAutogenCacheTestEngine(t)
-			before := autogenCacheTestReader(t, tc.first)
-			after := autogenCacheTestReader(t, tc.next)
+			before := flattenedSnapshotReader(t, tc.first)
+			after := flattenedSnapshotReader(t, tc.next)
 			identities := func(reader metrix.Reader) map[string]metrix.SeriesIdentity {
 				out := make(map[string]metrix.SeriesIdentity)
 				reader.ForEachSeriesIdentity(
@@ -129,21 +129,21 @@ func TestAutogenCacheReuseAndReload(t *testing.T) {
 			identity = id
 		},
 	)
-	routes, ok := e.state.routeCache.Lookup(identity, 1, 1)
+	routes, ok := e.state.routeCache.Lookup(identity, metrix.FlattenRoleNone, 1, 1)
 	require.True(t, ok)
 	require.Len(t, routes, 1)
 	original := &routes[0]
 	next := cycle(true)
 	_, err = buildPlan(e, next)
 	require.NoError(t, err)
-	routes, ok = e.state.routeCache.Lookup(identity, 1, 2)
+	routes, ok = e.state.routeCache.Lookup(identity, metrix.FlattenRoleNone, 1, 2)
 	require.True(t, ok)
 	require.Len(t, routes, 1)
 	require.Same(t, original, &routes[0], "unchanged routes should reuse their immutable cached binding")
 	// Source eviction must prune the cached autogen route too.
 	_, err = buildPlan(e, cycle(false))
 	require.NoError(t, err)
-	_, ok = e.state.routeCache.Lookup(identity, 1, 3)
+	_, ok = e.state.routeCache.Lookup(identity, metrix.FlattenRoleNone, 1, 3)
 	require.False(t, ok)
 	_, err = buildPlan(e, cycle(true))
 	require.NoError(t, err)
@@ -161,7 +161,7 @@ groups:
        - selector: work
          name: requests
 `), 2))
-	_, ok = e.state.routeCache.Lookup(identity, 1, 4)
+	_, ok = e.state.routeCache.Lookup(identity, metrix.FlattenRoleNone, 1, 4)
 	require.False(t, ok)
 	plan, err := buildPlan(e, cycle(true))
 	require.NoError(t, err)
@@ -180,7 +180,7 @@ func TestAutogenWarmPlanAllocationEnvelope(t *testing.T) {
 	for _, n := range []int{128, 512} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			e := newAutogenCacheTestEngine(t, WithRuntimePlannerMode())
-			reader := autogenCacheTestReader(t, func(m metrix.SnapshotMeter) {
+			reader := flattenedSnapshotReader(t, func(m metrix.SnapshotMeter) {
 				g := m.Gauge("work")
 				for i := range n {
 					g.Observe(float64(i), m.LabelSet(metrix.Label{
@@ -215,7 +215,7 @@ func newAutogenCacheTestEngine(t testing.TB, opts ...Option) *Engine {
 	require.NoError(t, e.LoadYAML([]byte(benchAutogenTemplateYAML), 1))
 	return e
 }
-func autogenCacheTestReader(t testing.TB, observe func(metrix.SnapshotMeter)) metrix.Reader {
+func flattenedSnapshotReader(t testing.TB, observe func(metrix.SnapshotMeter)) metrix.Reader {
 	t.Helper()
 	s := metrix.NewCollectorStore()
 	managed, ok := metrix.AsCycleManagedStore(s)
@@ -246,7 +246,7 @@ func (autogenMetadataAbsentReader) MetricMeta(string) (metrix.MetricMeta, bool) 
 }
 
 func TestAutogenCacheMetadataPresence(t *testing.T) {
-	reader := autogenCacheTestReader(t, func(m metrix.SnapshotMeter) {
+	reader := flattenedSnapshotReader(t, func(m metrix.SnapshotMeter) {
 		m.Gauge("work", metrix.WithUnit("bytes"), metrix.WithFloat(true)).Observe(1.5)
 	})
 	e := newAutogenCacheTestEngine(t)
@@ -273,7 +273,7 @@ func TestCollectExpiryNoRemovalAllocationEnvelope(t *testing.T) {
 					ExpireAfterSuccessCycles: 3,
 				},
 			}))
-			reader := autogenCacheTestReader(t, func(m metrix.SnapshotMeter) {
+			reader := flattenedSnapshotReader(t, func(m metrix.SnapshotMeter) {
 				g := m.Gauge("work")
 				for i := range n {
 					g.Observe(1, m.LabelSet(metrix.Label{
@@ -302,8 +302,8 @@ func TestAutogenCacheRejectionClearsBindingAndRecovers(t *testing.T) {
 	e, err := New(WithRuntimeStore(nil))
 	require.NoError(t, err)
 	require.NoError(t, e.LoadYAML(benchmarkAutogenRulesTemplate([]string{"latency"}), 1))
-	before := autogenCacheTestReader(t, func(m metrix.SnapshotMeter) { m.Counter("latency_count").ObserveTotal(8) })
-	after := autogenCacheTestReader(t, observeAutogenCacheHistogram)
+	before := flattenedSnapshotReader(t, func(m metrix.SnapshotMeter) { m.Counter("latency_count").ObserveTotal(8) })
+	after := flattenedSnapshotReader(t, observeAutogenCacheHistogram)
 	var oldID, newID metrix.SeriesIdentity
 	before.ForEachSeriesIdentity(func(id metrix.SeriesIdentity, _ metrix.SeriesMeta, name string, _ metrix.LabelView, _ metrix.SampleValue) {
 		if name == "latency_count" {
@@ -322,7 +322,7 @@ func TestAutogenCacheRejectionClearsBindingAndRecovers(t *testing.T) {
 	require.NotEmpty(t, initial.Plan().Actions)
 	initialPlan := initial.Plan()
 	initial.Abort()
-	original, hit := e.state.routeCache.Lookup(oldID, 1, 1)
+	original, hit := e.state.routeCache.Lookup(oldID, metrix.FlattenRoleNone, 1, 1)
 	require.True(t, hit)
 	require.Len(t, original, 1)
 	for range 3 {
@@ -330,7 +330,7 @@ func TestAutogenCacheRejectionClearsBindingAndRecovers(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, rejected.Plan().Actions, "histogram family is denied")
 		rejected.Abort()
-		cached, hit := e.state.routeCache.Lookup(oldID, 1, 1)
+		cached, hit := e.state.routeCache.Lookup(oldID, metrix.FlattenRoleHistogramCount, 1, 1)
 		require.True(t, hit)
 		require.Empty(t, cached, "obsolete scalar binding must be cleared after histogram family rejection")
 	}
@@ -338,7 +338,7 @@ func TestAutogenCacheRejectionClearsBindingAndRecovers(t *testing.T) {
 	require.NoError(t, err)
 	defer recovered.Abort()
 	require.Equal(t, initialPlan, recovered.Plan(), "empty discovery must allow an eligible source to recover")
-	cached, hit := e.state.routeCache.Lookup(oldID, 1, 1)
+	cached, hit := e.state.routeCache.Lookup(oldID, metrix.FlattenRoleNone, 1, 1)
 	require.True(t, hit)
 	require.Len(t, cached, 1)
 }

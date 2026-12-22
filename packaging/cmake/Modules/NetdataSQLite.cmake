@@ -14,12 +14,12 @@ include_guard()
 
 include(ExternalProject)
 
-set(SQLITE_VERSION "3.53.4")
-set(SQLITE_VERSION_NUMBER "3530400")
+set(SQLITE_VERSION "3.54.1")
+set(SQLITE_VERSION_NUMBER "3540100")
 set(SQLITE_VERSION_YEAR "2026")
 
-set(SQLITE_TARBALL_SHA256 "d18fa15aec74d8c17e1463f861095adc01b5ad190256acb4f91d22f0368d232b")
-set(SQLITE_GIT_SHA "b09c88c14082339b66c7b7158d609a771e64ca69") # tag is: version-${SQLITE_VERSION}
+set(SQLITE_TARBALL_SHA256 "387e7f6cad4797b17848c07d453dc6606917bb356a6cfe5a3abafd38c240c71b")
+set(SQLITE_GIT_SHA "57520227c95396ce39ba6ecaac8d475b78dd3964") # tag is: version-${SQLITE_VERSION}
 
 # Oldest system SQLite that is accepted. The queries use UNIXEPOCH(), which
 # needs 3.38.0, so anything older cannot work.

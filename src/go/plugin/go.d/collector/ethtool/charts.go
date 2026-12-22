@@ -1,121 +1,45 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux
+
 package ethtool
 
 import (
-	"fmt"
+	_ "embed"
+	"net/url"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 )
 
-const (
-	prioModuleReceiverPowerDbm = collectorapi.Priority + iota
-	prioModuleLaserOutputPowerDbm
-	prioModuleLaserBiasCurrent
-	prioModuleTemperatureC
-	prioModuleVoltage
-)
+// charts.yaml holds the charts of one module. Each configured interface gets its own copy as a native template entry:
+// a static template would put the interface name into chart IDs with dots replaced by underscores, so eth.1 and eth_1
+// would share charts and mix their readings.
+//
+//go:embed "charts.yaml"
+var chartTemplateYAML string
 
-var ifaceModuleEepromCharts = collectorapi.Charts{
-	ifaceModuleReceiverPowerDbmChartTmpl.Copy(),
-	ifaceModuleLaserPowerDbmChartTmpl.Copy(),
-	ifaceModuleLaserBiasCurrentChartTmpl.Copy(),
-	ifaceModuleTempCelsiusChartTmpl.Copy(),
-	ifaceModuleVoltageChartTmpl.Copy(),
-}
-
-var (
-	ifaceModuleReceiverPowerDbmChartTmpl = collectorapi.Chart{
-		ID:       "iface_%s_module_receiver_power_dbm",
-		Title:    "Module Receiver Signal Average Optical Power",
-		Units:    "dBm",
-		Fam:      "optical module",
-		Ctx:      "ethtool.optical_module_receiver_signal_power",
-		Priority: prioModuleReceiverPowerDbm,
-		Dims: collectorapi.Dims{
-			{ID: "iface_%s_receiver_signal_average_optical_power_dbm", Name: "rx_power", Div: precision},
-		},
+// moduleTemplate returns the charts of one interface's module: the groups of spec with every metric under
+// metricPrefix and every chart ID starting with iface_<escaped interface name>_.
+func moduleTemplate(spec *charttpl.Spec, iface, metricPrefix string) chartengine.TemplateEntry {
+	entry := chartengine.TemplateEntry{
+		ID:               metricPrefix,
+		ContextNamespace: spec.ContextNamespace,
 	}
-	ifaceModuleLaserPowerDbmChartTmpl = collectorapi.Chart{
-		ID:       "iface_%s_module_laser_output_power_dbm",
-		Title:    "Module Laser Output Power",
-		Units:    "dBm",
-		Fam:      "optical module",
-		Ctx:      "ethtool.optical_module_laser_output_power",
-		Priority: prioModuleLaserOutputPowerDbm,
-		Dims: collectorapi.Dims{
-			{ID: "iface_%s_laser_output_power_dbm", Name: "tx_power", Div: precision},
-		},
-	}
-	ifaceModuleLaserBiasCurrentChartTmpl = collectorapi.Chart{
-		ID:       "iface_%s_module_laser_bias_current",
-		Title:    "Module Laser Bias Current",
-		Units:    "mA",
-		Fam:      "optical module",
-		Ctx:      "ethtool.optical_module_laser_bias_current",
-		Priority: prioModuleLaserBiasCurrent,
-		Dims: collectorapi.Dims{
-			{ID: "iface_%s_laser_bias_current_ma", Name: "bias_current", Div: precision},
-		},
-	}
-	ifaceModuleTempCelsiusChartTmpl = collectorapi.Chart{
-		ID:       "iface_%s_module_temperature_c",
-		Title:    "Module Temperature",
-		Units:    "Celsius",
-		Fam:      "optical module",
-		Ctx:      "ethtool.optical_module_temperature",
-		Priority: prioModuleTemperatureC,
-		Dims: collectorapi.Dims{
-			{ID: "iface_%s_module_temperature_c", Name: "temperature", Div: precision},
-		},
-	}
-	ifaceModuleVoltageChartTmpl = collectorapi.Chart{
-		ID:       "iface_%s_module_voltage",
-		Title:    "Module Voltage",
-		Units:    "Volts",
-		Fam:      "optical module",
-		Ctx:      "ethtool.optical_module_voltage",
-		Priority: prioModuleVoltage,
-		Dims: collectorapi.Dims{
-			{ID: "iface_%s_module_voltage_v", Name: "voltage", Div: precision},
-		},
-	}
-)
-
-func (c *Collector) addModuleEepromCharts(iface string, eeprom *moduleEeprom) {
-	if eeprom == nil || eeprom.ddm == nil {
-		return
-	}
-
-	charts := ifaceModuleEepromCharts.Copy()
-
-	if eeprom.ddm.laserBiasMA == nil {
-		_ = charts.Remove(ifaceModuleLaserBiasCurrentChartTmpl.ID)
-	}
-	if eeprom.ddm.laserPowerDBM == nil {
-		_ = charts.Remove(ifaceModuleLaserPowerDbmChartTmpl.ID)
-	}
-	if eeprom.ddm.rxSignalPowerDBM == nil {
-		_ = charts.Remove(ifaceModuleLaserPowerDbmChartTmpl.ID)
-	}
-	if eeprom.ddm.tempC == nil {
-		_ = charts.Remove(ifaceModuleTempCelsiusChartTmpl.ID)
-	}
-	if eeprom.ddm.voltageV == nil {
-		_ = charts.Remove(ifaceModuleVoltageChartTmpl.ID)
-	}
-
-	for _, chart := range *charts {
-		chart.ID = fmt.Sprintf(chart.ID, iface)
-		chart.Labels = []collectorapi.Label{
-			{Key: "iface", Value: iface},
+	chartIDPrefix := "iface_" + url.PathEscape(iface) + "_"
+	for _, group := range spec.Groups {
+		g := group.Clone()
+		for i, metric := range g.Metrics {
+			g.Metrics[i] = metricPrefix + "." + metric
 		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, iface)
+		for i := range g.Charts {
+			chart := &g.Charts[i]
+			chart.ID = chartIDPrefix + chart.ID
+			for j, dim := range chart.Dimensions {
+				chart.Dimensions[j].Selector = metricPrefix + "." + dim.Selector
+			}
 		}
+		entry.Groups = append(entry.Groups, g)
 	}
-
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warningf("failed to add chart for interfce '%s': %v", iface, err)
-	}
+	return entry
 }

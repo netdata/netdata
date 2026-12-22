@@ -38,8 +38,11 @@ wrapped in `engineForgettingClient` by `newSNMPSession` (`snmp_session.go`); the
   the next request discovers it again; the log line for it is rate-limited.
 - Bulk walks pass the max-repetitions that `adjustMaxRepetitions` found for the device. `max_repetitions` is bounded at
   2147483647 (RFC 3416); 0 or a negative value disables bulk walks.
-- An answer whose error-status is not noError fails the request (`gosnmp.StatusError`). An SNMPv1 GET answered with
-  noSuchName drops the OID the error-index names and retries the others.
+- A nonzero error-status fails the request (`gosnmp.StatusError`). For profile and system identity GETs on
+  SNMPv1, v2c and v3, `snmputils.DropMissingOID` handles `noSuchName` when the one-based error-index identifies
+  one OID in the current batch. The caller skips that OID and requests the remaining OIDs again. A zero,
+  out-of-range or ambiguous index still fails the GET. An index of 255 is ambiguous in a batch of more than
+  255 OIDs because gosnmp reports larger indexes as 255.
 - A table walk that an error-status ended keeps the rows before it, none included: they are collected and feed the
   tables that depend on them. The error is recorded (the SNMP error counter, `packet_error` source evidence and the
   collection failures; a warning for metric tables) and does not fail a BGP or licensing collection. No structure built

@@ -46,16 +46,16 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            The stock configuration runs one job, `local`, that monitors every access point of the host with `/usr/sbin/iw`. It starts if `iw` lists at least one interface of type `AP` and at least one client is connected to one of them.
+            The stock configuration runs one job, `local`, that monitors every access point of the host with `/usr/sbin/iw`. It starts if `iw` lists at least one interface of type `AP`, with or without connected clients.
 
-            If the access point starts after Netdata, or no client is connected yet, the job does not start. Set `autodetection_retry` to have Netdata try again on its own, or restart Netdata once a client is connected.
+            If the access point starts after Netdata, the job does not start. Set `autodetection_retry` to have Netdata try again on its own, or restart Netdata once the access point runs.
         limits:
           description: |
             - A new access point appears at the next collection, and the charts of one that is gone are removed at the next collection. A new SSID on an interface starts new charts and removes the old ones.
             - When no access point is left, every collection fails, and the charts keep showing gaps until one is back.
-            - While no client is connected to an access point, all its charts have gaps, including the number of connected clients.
             - When a client disconnects, its counters leave the totals. For that collection, the traffic, packet and transmit issue charts show too low a value, often zero.
             - If one `iw` command fails, all access points have a gap for that collection.
+            - Clients that `hostapd` moves to a VLAN or WDS interface (`type AP/VLAN`) are not counted: the collector reads only interfaces of type `AP`.
             - Interface and SSID pairs that differ only in dots, spaces and underscores, such as `wlan.1` and `wlan_1` with the same SSID, share their charts. The charts add up the values of both.
         performance_impact:
           description: ""
@@ -111,7 +111,7 @@ modules:
                   - name: local
                     binary_path: /usr/sbin/iw
             - name: Access point that starts after Netdata
-              description: Retries every 60 seconds until an access point runs and a client is connected.
+              description: Retries every 60 seconds until an access point runs.
               config: |
                 jobs:
                   - name: local
@@ -127,9 +127,9 @@ modules:
       errors:
         list:
           - error: No access point charts appear, although the access point is running
-            cause: Netdata tried to start the job before the access point was running or before a client was connected. By default, it does not try again and does not log the reason.
+            cause: Netdata tried to start the job before the access point was running. By default, it does not try again and does not log the reason.
             fix: |
-              Restart Netdata once a client is connected. To avoid this in the future, set `autodetection_retry`, for example to `60`. If there are still no charts, run the collector in debug mode (see Diagnostics) and find the message it prints on this page.
+              Restart Netdata. To avoid this in the future, set `autodetection_retry`, for example to `60`. If there are still no charts, run the collector in debug mode (see Diagnostics) and find the message it prints on this page.
           - error: "iw exec initialization: stat /usr/sbin/iw: no such file or directory"
             cause: "`iw` is not installed, or is in another directory than `binary_path`."
             fix: |
@@ -158,10 +158,6 @@ modules:
             cause: "`iw dev` lists no interface in access point mode: the access point daemon, such as `hostapd`, is not running, or the wireless interfaces are clients (`type managed`)."
             fix: |
               Start the access point and check that `iw dev` lists its interface with `type AP`. If the job did not start, restart Netdata or set `autodetection_retry`.
-          - error: no stations connected to the access points
-            when: The job starts.
-            cause: The access points run, but no client is connected to any of them, so there is nothing to chart yet.
-            fix: Connect a client and restart Netdata. To have the job start on its own once a client connects, set `autodetection_retry`, for example to `60`.
           - error: "list wireless interfaces: RunUnprivileged: `nd-run-path` /usr/sbin/iw dev: context deadline exceeded (stderr: )"
             cause: "`iw dev` did not answer within `timeout`, because the host or the wireless driver is busy."
             fix: Run `time iw dev` to see how long it takes, and set `timeout` to a higher value.
@@ -173,7 +169,7 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        The traffic, packet and transmit issue charts are the totals of the clients that are connected at each collection. The signal and bitrate charts average the readings of those clients; a client that does not report a reading counts in the number of clients but adds nothing to the total.
+        The traffic, packet and transmit issue charts are the totals of the clients that are connected at each collection. The signal and bitrate charts average the readings of those clients; a client that does not report a reading counts in the number of clients but adds nothing to the total. While no client is connected, the totals are zero and the signal and bitrate charts have gaps.
       availability: []
       scopes:
         - name: access point

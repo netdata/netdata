@@ -283,7 +283,7 @@ modules:
               ```
 
               If it succeeds but slowly, increase `timeout`. If it never finishes, check the address and the firewall.
-          - error: "request health: error on HTTP request to '`url`/health': Get \"`url`/health\": dial tcp: lookup `host`: no such host"
+          - error: "request health: error on HTTP request to '`url`/health': Get \"`url`/health\": dial tcp: lookup `host` on `resolver`: no such host"
             cause: |
               The host name in `url` does not resolve on the Netdata host: it is mistyped, or it exists only in another DNS zone or in the `/etc/hosts` file of another machine or container.
             fix: |

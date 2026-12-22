@@ -39,9 +39,11 @@ type Membership struct {
 	sequence     uint64
 	records      map[string]*record
 	unitLists    map[string]receivedUnits
-	resolved     map[string][]string // configured entry -> ip:port addresses, once a lookup of it completed
-	self         map[string]bool     // ip:port addresses of this member
-	address      string              // the address this member advertises
+	resolved     map[string][]string      // configured entry -> ip:port addresses, once a lookup of it completed
+	aliases      map[string]*addressAlias // alternate join address -> pending verification or verified member
+	admissions   uint64
+	self         map[string]bool // ip:port addresses of this member
+	address      string          // the address this member advertises
 	stopped      bool
 	metaChanged  chan struct{}
 	unitsChanged chan struct{}
@@ -49,14 +51,16 @@ type Membership struct {
 }
 
 type record struct {
-	id      string
-	name    string
-	address string
-	state   MemberState
-	meta    meta
-	since   time.Time
+	id        string
+	admission uint64
+	address   string
+	state     MemberState
+	meta      meta
+	since     time.Time
 	// leaving is set by the member's leaving notice, so its departure shows as left rather than failed.
 	leaving bool
+	// A restarting member can ask for proof before memberlist reports it alive again.
+	identityRequest *identityMessage
 }
 
 // receivedUnits is the newest unit list received from a member, kept also before the member is known: a list that
@@ -97,6 +101,7 @@ func New(cfg Config) (*Membership, error) {
 		records:   make(map[string]*record),
 		unitLists: make(map[string]receivedUnits),
 		resolved:  make(map[string][]string),
+		aliases:   make(map[string]*addressAlias),
 		// A new runtime is a new incarnation: its lists count from 1 again and replace the previous runtime's.
 		incarnation:  rand.Uint64(),
 		metaChanged:  make(chan struct{}, 1),
