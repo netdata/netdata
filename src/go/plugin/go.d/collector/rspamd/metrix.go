@@ -47,7 +47,7 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 	}
 }
 
-func (m *collectorMetrics) observe(s *rspamdStats) {
+func (m *collectorMetrics) observe(s *statResponse) {
 	m.ham.ObserveTotal(float64(s.HamCount))
 	m.spam.ObserveTotal(float64(s.SpamCount))
 

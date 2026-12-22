@@ -1,7 +1,8 @@
 version: v1
 context_namespace: rspamd
 
-# Keep the existing chart IDs and priorities so dashboards retain their references and ordering.
+# The explicit chart ids keep the IDs that existing charts have; the derived ones would start with rspamd_.
+# The priorities keep the order of these charts.
 groups:
   - family: classification
     metrics:

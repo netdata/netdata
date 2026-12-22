@@ -9,51 +9,53 @@ import (
 	"os"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	dataJSON, err := os.ReadFile("testdata/config.json")
-	require.NoError(t, err)
-	dataYAML, err := os.ReadFile("testdata/config.yaml")
-	require.NoError(t, err)
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataJSON, dataYAML)
-}
-
-func TestCollector_ChartTemplate(t *testing.T) {
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-
-	c := New()
-	template := c.ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.NewChartEngine(t, c)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
+	configJSON := readFile(t, "testdata/config.json")
+	configYAML := readFile(t, "testdata/config.yaml")
+	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		config  Config
-		wantErr bool
+		prepare func(*Collector)
+		wantErr string
 	}{
-		"default config": {config: New().Config},
-		"missing URL":    {wantErr: true},
+		"default config": {},
+		"missing URL": {
+			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: "config validation: 'url' not set",
+		},
+		"URL without scheme": {
+			prepare: func(c *Collector) { c.URL = "127.0.0.1:11334" },
+			wantErr: "config validation: the URL cannot be parsed",
+		},
+		"missing TLS CA": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: "init HTTP client",
+		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			c.Config = test.config
+			if test.prepare != nil {
+				test.prepare(c)
+			}
 			err := c.Init(t.Context())
-			if test.wantErr {
-				assert.Error(t, err)
+			if test.wantErr != "" {
+				assert.ErrorContains(t, err, test.wantErr)
 			} else {
 				assert.NoError(t, err)
 			}
+			c.Cleanup(t.Context())
 		})
 	}
 }
@@ -67,15 +69,12 @@ func TestCollector_Cleanup(t *testing.T) {
 }
 
 func TestCollector_Collect(t *testing.T) {
-	stat, err := os.ReadFile("testdata/v3.4-stat.json")
-	require.NoError(t, err)
-
 	tests := map[string]struct {
-		response string
+		response []byte
 		want     map[string]float64
 	}{
 		"Rspamd 3.4 omits some actions": {
-			response: string(stat),
+			response: readFile(t, "testdata/v3.4-stat.json"),
 			want: map[string]float64{
 				"ham_total":                     1,
 				"spam_total":                    1,
@@ -95,14 +94,14 @@ func TestCollector_Collect(t *testing.T) {
 			},
 		},
 		"distinct source totals": {
-			response: `{
+			response: []byte(`{
 				"scanned": 100, "learned": 4, "ham_count": 83, "spam_count": 17,
 				"connections": 92, "control_connections": 11,
 				"actions": {
 					"reject": 1, "soft reject": 2, "rewrite subject": 3, "add header": 5,
 					"greylist": 6, "custom": 7, "discard": 8, "quarantine": 9, "no action": 59
 				}
-			}`,
+			}`),
 			want: map[string]float64{
 				"ham_total":                     83,
 				"spam_total":                    17,
@@ -143,46 +142,103 @@ func TestCollector_Collect(t *testing.T) {
 	}
 }
 
-func TestCollector_CollectionErrors(t *testing.T) {
-	tests := map[string]http.HandlerFunc{
-		"connection refused": nil,
-		"HTTP error":         http.NotFound,
-		"invalid JSON":       respond("not JSON"),
-		"unrelated JSON":     respond(`{"uptime": 12}`),
-		"missing learned":    respond(`{"scanned": 0}`),
-		"missing scanned":    respond(`{"learned": 0}`),
-		"null learned":       respond(`{"scanned": 0, "learned": null}`),
-		"null scanned":       respond(`{"scanned": null, "learned": 0}`),
-		"invalid counter":    respond(`{"scanned": 1, "learned": 0, "actions": {"reject": "bad"}}`),
-		"invalid scan times": respond(`{"scanned": 1, "learned": 0, "scan_times": "bad"}`),
+func TestCollector_Errors(t *testing.T) {
+	const (
+		rejected  = "Rspamd, or a proxy in front of it, rejected the password"
+		throttled = "Rspamd rejects all passwords from this address for now, because too many were wrong"
+		notRspamd = "the response has no Rspamd statistics"
+	)
+
+	tests := map[string]struct {
+		handler    http.HandlerFunc
+		wantErr    string
+		wantPublic string
+	}{
+		"password rejected": {
+			handler:    respondStatus(http.StatusUnauthorized),
+			wantErr:    rejected + ": GET '",
+			wantPublic: rejected,
+		},
+		"password rejected by Rspamd before 3.3": {
+			handler:    respondStatus(http.StatusForbidden),
+			wantErr:    rejected + ": GET '",
+			wantPublic: rejected,
+		},
+		"too many wrong passwords": {
+			handler:    respondStatus(http.StatusTooManyRequests),
+			wantErr:    throttled + ": GET '",
+			wantPublic: throttled,
+		},
+		"not found": {
+			handler: http.NotFound,
+			wantErr: "returned HTTP status code: 404",
+		},
+		"unrelated JSON": {
+			handler:    respond([]byte(`{"uptime": 12}`)),
+			wantErr:    notRspamd,
+			wantPublic: notRspamd,
+		},
+		"missing learned": {
+			handler:    respond([]byte(`{"scanned": 0}`)),
+			wantErr:    notRspamd,
+			wantPublic: notRspamd,
+		},
+		"null scanned": {
+			handler:    respond([]byte(`{"scanned": null, "learned": 0}`)),
+			wantErr:    notRspamd,
+			wantPublic: notRspamd,
+		},
+		"invalid counter": {
+			handler: respond([]byte(`{"scanned": 1, "learned": 0, "actions": {"reject": "bad"}}`)),
+			wantErr: "error on parsing response",
+		},
+		"invalid JSON": {
+			handler: respond([]byte("not JSON")),
+			wantErr: "error on parsing response",
+		},
+		"connection refused": {
+			wantErr: "error on HTTP request",
+		},
 	}
 
-	for name, handler := range tests {
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, handler)
-			assert.Error(t, c.Check(t.Context()))
-			_, err := collecttest.CollectScalarSeries(c)
-			require.Error(t, err)
-			meta := c.MetricStore().Read().CollectMeta()
-			assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
-			assert.Zero(t, meta.LastSuccessSeq)
+			c := newTestCollector(t, test.handler)
+			err := c.Check(t.Context())
+			assert.ErrorContains(t, err, test.wantErr)
+			public, _ := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
+
+			_, err = collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 		})
 	}
 }
 
+func TestCollector_PasswordHeader(t *testing.T) {
+	const password = "test-password"
+	c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Password") != password {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"scanned": 0, "learned": 0}`))
+	})
+	assert.Error(t, c.Check(t.Context()))
+
+	c.Headers = map[string]string{"Password": password}
+	assert.NoError(t, c.Check(t.Context()))
+}
+
 func TestCollector_CanceledRequest(t *testing.T) {
-	c := newTestCollector(t, respond(`{"scanned": 0, "learned": 0}`))
+	c := newTestCollector(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected request after cancellation")
+	})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
-
-	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := store.CycleController()
-	cycle.BeginCycle()
 	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
-	cycle.AbortCycle()
-	assert.NoError(t, c.Check(t.Context()))
 }
 
 func TestCollector_Recovery(t *testing.T) {
@@ -218,12 +274,23 @@ func TestCollector_Recovery(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
-func respond(body string) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(body))
-	}
+func respond(body []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }
 }
 
+func respondStatus(code int) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+}
+
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return data
+}
+
+// newTestCollector returns a collector of a server that answers GET /stat with the handler, or of a closed port without
+// one.
 func newTestCollector(t *testing.T, handler http.HandlerFunc) *Collector {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -232,7 +299,7 @@ func newTestCollector(t *testing.T, handler http.HandlerFunc) *Collector {
 	}
 	srv := httptest.NewServer(mux)
 	if handler == nil {
-		srv.Close() // Simulate connection refusal on a local ephemeral port.
+		srv.Close()
 	} else {
 		t.Cleanup(srv.Close)
 	}

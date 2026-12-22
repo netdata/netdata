@@ -5,7 +5,6 @@ package rspamd
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -50,29 +49,26 @@ type Collector struct {
 func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if c.URL == "" {
-		return errors.New("config: url not set")
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 
-	client, err := web.NewHTTPClient(ctx, c.ClientConfig)
+	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("create http client: %w", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
-	c.httpClient = client
-
-	c.Debugf("using URL %s", c.RedactedURL())
-	c.Debugf("using timeout: %s", c.Timeout)
+	c.httpClient = httpClient
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.queryRspamdStats(ctx)
+	_, err := c.fetchStats(ctx)
 	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	stats, err := c.queryRspamdStats(ctx)
+	stats, err := c.fetchStats(ctx)
 	if err != nil {
 		return err
 	}
