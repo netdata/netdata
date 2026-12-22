@@ -994,6 +994,82 @@
         ]
       }
     },
+    "/api/v1/metadata": {
+      "get": {
+        "operationId": "promqlMetadata",
+        "tags": [
+          "promql"
+        ],
+        "summary": "Describe metric names",
+        "description": "Available with ENABLE_PROMQL and DBengine. Returns the type, help and unit of each metric name. Base paths describe retained fleet hosts; an existing /host/{id} or /node/{id} prefix selects one host. Uses HTTP_ACL_METRICS and HTTP_ACCESS_ANONYMOUS_DATA with the existing bearer and connection gates. The start, end, match[] and timeout parameters are ignored.",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Completed result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromQLMetadataSuccess"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/PromQLHttp400"
+          },
+          "499": {
+            "$ref": "#/components/responses/PromQLHttp499"
+          },
+          "503": {
+            "$ref": "#/components/responses/PromQLHttp503"
+          },
+          "500": {
+            "$ref": "#/components/responses/PromQLHttp500"
+          },
+          "413": {
+            "$ref": "#/components/responses/PromQLHttp413"
+          }
+        },
+        "parameters": [
+          {
+            "name": "metric",
+            "in": "query",
+            "required": false,
+            "description": "Exact metric name or alias; omitted or empty selects all names.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum metric names; zero returns none, omitted or negative means unlimited.",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "default": -1
+            }
+          },
+          {
+            "name": "limit_per_metric",
+            "in": "query",
+            "required": false,
+            "description": "Maximum distinct descriptions per name; omitted, zero or negative means unlimited.",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "default": -1
+            }
+          }
+        ]
+      }
+    },
     "/api/v1/series": {
       "get": {
         "operationId": "promqlSeries",
@@ -7853,6 +7929,68 @@
     }
   },
   "components": {
+    "responses": {
+      "PromQLHttp400": {
+        "description": "Invalid parameters or expression syntax.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PromQLError"
+            }
+          }
+        }
+      },
+      "PromQLHttp422": {
+        "description": "Expression evaluation failed.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PromQLError"
+            }
+          }
+        }
+      },
+      "PromQLHttp499": {
+        "description": "Query canceled or shutdown admission refused, if the caller remains connected.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PromQLError"
+            }
+          }
+        }
+      },
+      "PromQLHttp503": {
+        "description": "Expired deadline.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PromQLError"
+            }
+          }
+        }
+      },
+      "PromQLHttp500": {
+        "description": "Metadata, storage, response construction or internal error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PromQLError"
+            }
+          }
+        }
+      },
+      "PromQLHttp413": {
+        "description": "ACLK response exceeds its broker or MQTT packet ceiling.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PromQLError"
+            }
+          }
+        }
+      }
+    },
     "securitySchemes": {
       "bearerAuth": {
         "type": "http",
@@ -8750,6 +8888,51 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          }
+        }
+      },
+      "PromQLMetadataSuccess": {
+        "type": "object",
+        "required": [
+          "status",
+          "data"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "success"
+            ]
+          },
+          "data": {
+            "type": "object",
+            "description": "Metric names as keys, each with its distinct descriptions.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "type",
+                  "help",
+                  "unit"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "counter",
+                      "gauge"
+                    ]
+                  },
+                  "help": {
+                    "type": "string"
+                  },
+                  "unit": {
+                    "type": "string"
+                  }
+                }
+              }
             }
           }
         }
@@ -11315,68 +11498,6 @@
                 "format": "int64",
                 "description": "Unix timestamp the response was generated."
               }
-            }
-          }
-        }
-      }
-    },
-    "responses": {
-      "PromQLHttp400": {
-        "description": "Invalid parameters or expression syntax.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/PromQLError"
-            }
-          }
-        }
-      },
-      "PromQLHttp422": {
-        "description": "Expression evaluation failed.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/PromQLError"
-            }
-          }
-        }
-      },
-      "PromQLHttp499": {
-        "description": "Query canceled or shutdown admission refused, if the caller remains connected.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/PromQLError"
-            }
-          }
-        }
-      },
-      "PromQLHttp503": {
-        "description": "Expired deadline.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/PromQLError"
-            }
-          }
-        }
-      },
-      "PromQLHttp500": {
-        "description": "Metadata, storage, response backing or internal error.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/PromQLError"
-            }
-          }
-        }
-      },
-      "PromQLHttp413": {
-        "description": "ACLK response exceeds its broker or MQTT packet ceiling.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/PromQLError"
             }
           }
         }
