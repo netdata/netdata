@@ -201,6 +201,10 @@ only on Linux is excluded (the script's `LINUX_ONLY` list). A Windows behavior d
 these is not covered; tests of selected packages MUST pass on Windows. To list the selection, run from the repository
 root `python3 .github/scripts/go-windows-test-packages.py src/go`.
 
+The Windows runner is one Windows version (Server 2025 in December 2026), and file behavior differs between versions:
+it deletes a file that a program has mapped, which Server 2016 and 2022 refuse. A passing job does not prove deletion
+or rename of files in use; check those on the older versions.
+
 Apart from that job, the tests run on Linux only. For each cross-build target whose OS is not Linux, the
 `Go build tests` job also compiles all of the module's test packages (`go list -export -test ./...`: type-check and
 compile, no linking or running), so a test file that builds only there (`_darwin_test.go`, `//go:build freebsd`,
