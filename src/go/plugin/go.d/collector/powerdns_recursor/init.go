@@ -8,7 +8,6 @@ import (
 	"net/http"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
 func (c *Collector) validateConfig(ctx context.Context) error {
@@ -23,8 +22,4 @@ func (c *Collector) validateConfig(ctx context.Context) error {
 
 func (c *Collector) initHTTPClient(ctx context.Context) (*http.Client, error) {
 	return web.NewHTTPClient(ctx, c.ClientConfig)
-}
-
-func (c *Collector) initCharts() (*collectorapi.Charts, error) {
-	return charts.Copy(), nil
 }

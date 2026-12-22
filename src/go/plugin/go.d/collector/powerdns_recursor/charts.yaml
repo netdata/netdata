@@ -1,0 +1,144 @@
+version: v1
+context_namespace: powerdns_recursor
+
+# Keep the original chart IDs and display order.
+groups:
+  - family: questions
+    metrics:
+      - statistics_questions
+      - statistics_tcp-questions
+      - statistics_ipv6-questions
+      - statistics_all-outqueries
+      - statistics_tcp-outqueries
+      - statistics_ipv6-outqueries
+      - statistics_throttled-outqueries
+    charts:
+      - id: questions_in
+        context: questions_in
+        title: Incoming questions
+        units: questions/s
+        algorithm: incremental
+        dimensions:
+          - selector: statistics_questions
+            name: total
+          - selector: statistics_tcp-questions
+            name: tcp
+          - selector: statistics_ipv6-questions
+            name: ipv6
+      - id: questions_out
+        context: questions_out
+        title: Outgoing questions
+        units: questions/s
+        algorithm: incremental
+        priority: 70001
+        dimensions:
+          - selector: statistics_all-outqueries
+            name: udp
+          - selector: statistics_tcp-outqueries
+            name: tcp
+          - selector: statistics_ipv6-outqueries
+            name: ipv6
+          - selector: statistics_throttled-outqueries
+            name: throttled
+
+  - family: performance
+    metrics:
+      - statistics_answers0-1
+      - statistics_answers1-10
+      - statistics_answers10-100
+      - statistics_answers100-1000
+      - statistics_answers-slow
+      - statistics_outgoing-timeouts
+      - statistics_outgoing4-timeouts
+      - statistics_outgoing6-timeouts
+      - statistics_over-capacity-drops
+      - statistics_query-pipe-full-drops
+      - statistics_too-old-drops
+      - statistics_truncated-drops
+      - statistics_empty-queries
+    charts:
+      - id: answer_time
+        context: answer_time
+        title: Queries answered within a time range
+        units: queries/s
+        algorithm: incremental
+        priority: 70002
+        dimensions:
+          - selector: statistics_answers0-1
+            name: 0-1ms
+          - selector: statistics_answers1-10
+            name: 1-10ms
+          - selector: statistics_answers10-100
+            name: 10-100ms
+          - selector: statistics_answers100-1000
+            name: 100-1000ms
+          - selector: statistics_answers-slow
+            name: slow
+      - id: timeouts
+        context: timeouts
+        title: Timeouts on outgoing UDP queries
+        units: timeouts/s
+        algorithm: incremental
+        priority: 70003
+        dimensions:
+          - selector: statistics_outgoing-timeouts
+            name: total
+          - selector: statistics_outgoing4-timeouts
+            name: ipv4
+          - selector: statistics_outgoing6-timeouts
+            name: ipv6
+      - id: drops
+        context: drops
+        title: Drops
+        units: drops/s
+        algorithm: incremental
+        priority: 70004
+        dimensions:
+          - selector: statistics_over-capacity-drops
+            name: over-capacity-drops
+          - selector: statistics_query-pipe-full-drops
+            name: query-pipe-full-drops
+          - selector: statistics_too-old-drops
+            name: too-old-drops
+          - selector: statistics_truncated-drops
+            name: truncated-drops
+          - selector: statistics_empty-queries
+            name: empty-queries
+
+  - family: cache
+    metrics:
+      - statistics_cache-hits
+      - statistics_cache-misses
+      - statistics_packetcache-hits
+      - statistics_packetcache-misses
+      - statistics_cache-entries
+      - statistics_packetcache-entries
+      - statistics_negcache-entries
+    charts:
+      - id: cache_usage
+        context: cache_usage
+        title: Cache Usage
+        units: events/s
+        algorithm: incremental
+        priority: 70005
+        dimensions:
+          - selector: statistics_cache-hits
+            name: cache-hits
+          - selector: statistics_cache-misses
+            name: cache-misses
+          - selector: statistics_packetcache-hits
+            name: packet-cache-hits
+          - selector: statistics_packetcache-misses
+            name: packet-cache-misses
+      - id: cache_size
+        context: cache_size
+        title: Cache Size
+        units: entries
+        priority: 70006
+        dimensions:
+          - selector: statistics_cache-entries
+            name: cache
+          - selector: statistics_packetcache-entries
+            name: packet-cache
+          - selector: statistics_negcache-entries
+            name: negative-cache
