@@ -1620,6 +1620,8 @@ int netdata_main(int argc, char **argv) {
 
     delta_startup_time("notification methods");
 
+#if !defined(OS_WINDOWS)
+    // Windows ships no alarm-notify.sh (health does not run it there), so there are no methods to list
     {
         // one-shot probe for /api/v1/info, kept off the startup path
         for (i = 0; static_threads[i].name != NULL; i++) {
@@ -1630,6 +1632,7 @@ int netdata_main(int argc, char **argv) {
             }
         }
     }
+#endif
 
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("mrg cleanup");
