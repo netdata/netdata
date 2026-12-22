@@ -215,6 +215,7 @@ impl MovingScan {
         reader: &mut SeriesReader<S>,
         tick: i64,
         decoder: &mut Option<crate::histogram::stats::StatisticsDecoder>,
+        credit_reads: bool,
         row: &mut Row,
     ) -> Result<(), ExecutionError> {
         self.advance_forward(reader, tick, row, |&sample, lower, grid, row| {
@@ -232,7 +233,7 @@ impl MovingScan {
                 ..sample
             });
             let sample = numeric::first_window_view(sample, grid);
-            if sample.time_ms > lower && !sample.value.is_stale() {
+            if credit_reads && sample.time_ms > lower && !sample.value.is_stale() {
                 row.samples_read(weight(sample.value));
             }
             Ok(None)

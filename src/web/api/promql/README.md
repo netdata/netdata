@@ -226,11 +226,11 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
   references rather than additional owned RAM. Peaks need not occur together: do not sum category peaks as total RAM.
 - `samplesRead`, `providerCalls`, `samplesFetched`, `work`, and `outputSamples` report execution work.
   `counterOverflowed` is a numeric flag: one of these counters reached its maximum. The existing standard `timings`
-  and `samples` fields remain unchanged. `samplesRead` counts stored samples per selector, each once: range
-  functions such as `rate`, `sum_over_time` and `changes` count the samples inside their windows; instant selectors
-  and functions such as `deriv` and `quantile_over_time` also count those they read between windows. Overlapping
-  windows and replays do not count a sample again; `samples.totalQueryableSamples` counts it in every window that
-  contains it.
+  and `samples` fields remain unchanged. `samplesRead` is Prometheus's `samplesRead`: an instant
+  selector counts the sample that it selects at each step. A range function counts each sample that is inside a
+  window once, also when windows overlap, and does not count the samples between two windows.
+  `samples.totalQueryableSamples` counts a sample in every window that contains it. For the samples that the storage
+  delivers, see `samplesFetched`.
 - `timings` (also with `stats=true`) has Prometheus's six fields, in seconds:
   - `queryPreparationTime`: the engine prepares the query, opens the storage query and selects the series;
   - `innerEvalTime`: the engine evaluates the expression;

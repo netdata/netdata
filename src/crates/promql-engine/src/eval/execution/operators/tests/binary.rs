@@ -6,11 +6,10 @@ use super::*;
 fn binary_offsets_bind_each_lookup_and_publish_on_the_request_tick() {
     let control = Control::default();
     let engine = Engine::default();
-    // Both cursors start at the lookback edge. Moving reads a:1..6 and b:1..4;
-    // fixed @5 reads a:1..4 and b:1..2 once. Both have two participants at each of three ticks.
+    // Two samples are selected at each of three ticks. A fixed lookup reads them once.
     for (modifier, first, left, right, reads) in [
-        ("", 5_000, [4, 5, 6], [2, 3, 4], 10),
-        (" @ 5", -3_000, [4, 4, 4], [2, 2, 2], 6),
+        ("", 5_000, [4, 5, 6], [2, 3, 4], 6),
+        (" @ 5", -3_000, [4, 4, 4], [2, 2, 2], 2),
     ] {
         let query = engine
             .compile(

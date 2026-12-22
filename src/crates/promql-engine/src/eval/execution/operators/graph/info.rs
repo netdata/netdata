@@ -208,6 +208,7 @@ fn instant<Q: QueryProvider>(
                 crate::eval::series::visit_selected_row(&mut reader, window, row, &mut kind)?;
             reader.close(row)?;
             if let Some((timestamp, _, false)) = point {
+                row.samples_read(1);
                 timestamps.push(timestamp);
             }
             Ok(point.map(|(timestamp, _, histogram)| (timestamp, histogram)))

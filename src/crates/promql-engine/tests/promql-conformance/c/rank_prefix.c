@@ -108,7 +108,7 @@ static netdata_promql_query_observations_t adjacent_window(netdata_promql_engine
     assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
     statistics_valid(&observed.statistics);
     assert(observed.statistics.samples.total_queryable_samples == rows && observed.output_samples == 1);
-    assert(observed.statistics.samples.samples_read <= observed.samples_fetched);
+    assert(observed.statistics.samples.samples_read == rows);
     assert(observed.samples_fetched == f.samples_returned);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);

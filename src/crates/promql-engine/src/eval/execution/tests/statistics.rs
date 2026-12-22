@@ -424,9 +424,9 @@ fn cancelled_statistics_preserve_reached_invariant_copies() {
             )))
         ));
         let samples = report.observations.statistics.samples;
-        // Each of the two lookups reads the 1s, 2s and 3s points once.
-        // Each completed request tick then credits the two selected floats.
-        assert_eq!(samples.samples_read, 6);
+        // The two lookups read the points that they select once. Each completed request tick
+        // counts both again.
+        assert_eq!(samples.samples_read, 2);
         assert!(samples.total_queryable_samples > 0 && samples.total_queryable_samples < 200002);
         assert_eq!(samples.total_queryable_samples % 2, 0);
         assert!(sink.aborted && !sink.committed);
@@ -785,4 +785,141 @@ fn failed_execution_retains_counters_and_releases_partial_output() {
     assert_eq!(engine.accounting.snapshot().active_executions, 0);
     drop((report, query, sink, provider));
     engine.accounting.snapshot().assert_memory_released();
+}
+
+/// Runs `(query, start, end, step, total queryable samples, samples read)` over twelve samples a
+/// series, one a second. The figures are those of the pinned Prometheus oracle on the same series.
+fn assert_sample_figures(lookback_ms: i64, cases: &[(&str, i64, i64, i64, u64, u64)]) {
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut options = EngineOptions::default();
+    options.parser.extended_range_selectors = true;
+    options.parser.experimental_functions = true;
+    options.lookback_ms = lookback_ms;
+    for &(source, start_ms, end_ms, step_ms, total, read) in cases {
+        let query = engine
+            .compile(source.as_bytes(), options, &control)
+            .unwrap();
+        let request = if step_ms == 0 {
+            QueryRequest::Instant { time_ms: start_ms }
+        } else {
+            QueryRequest::Range {
+                start_ms,
+                end_ms,
+                step_ms,
+            }
+        };
+        for page in [1, 17, 1024] {
+            let mut provider = FixtureProvider::new(12, page, 4);
+            provider.filter_selectors = true;
+            provider.series[2].labels[0].1 = b"p".to_vec();
+            provider.series[2].source.sample = |index| crate::testing::samples::Sample {
+                value: crate::testing::samples::SampleValue::Float([1.0, 3.0, 4.0, 8.0][index % 4]),
+                ..crate::testing::test_storage::counter(index)
+            };
+            provider.series[3].labels = vec![
+                (b"__name__".to_vec(), b"target_info".to_vec()),
+                (b"instance".to_vec(), b"0".to_vec()),
+                (b"job".to_vec(), b"worker".to_vec()),
+                (b"version".to_vec(), b"1".to_vec()),
+            ];
+            let report = query.collect_reported(&provider, request, &control);
+            assert!(report.result.is_ok(), "{source}");
+            let samples = report.observations.statistics.samples;
+            assert_eq!(
+                (samples.total_queryable_samples, samples.samples_read),
+                (total, read),
+                "{source} {start_ms} {end_ms} {step_ms}, page {page}"
+            );
+            provider.assert_closed();
+        }
+    }
+}
+
+#[test]
+fn samples_read_counts_a_selected_sample_at_each_step_and_a_window_sample_once() {
+    assert_sample_figures(
+        300_000,
+        &[
+            // An instant selector reads its sample again at each step, unless `@` fixes the step.
+            ("p", 3000, 9500, 500, 14, 14),
+            ("p @ 3", 3000, 9500, 500, 14, 1),
+            ("sum(counter_total)", 1500, 9500, 500, 34, 34),
+            (
+                "sum by (job) (counter_total offset 1s)",
+                -3000,
+                9000,
+                2000,
+                8,
+                8,
+            ),
+            ("timestamp(p)", 3000, 9500, 500, 14, 14),
+            ("timestamp(p @ 3)", 3000, 9500, 500, 14, 1),
+            // Go reads the parameter of an aggregation at each step, also with `@`.
+            (
+                "quantile(scalar(timestamp(p @ 3)) / 10, counter_total)",
+                3000,
+                5000,
+                1000,
+                9,
+                9,
+            ),
+            (
+                "quantile(scalar(p @ 3) / 10, counter_total)",
+                3000,
+                5000,
+                1000,
+                9,
+                9,
+            ),
+            ("p smoothed", 3000, 9500, 500, 0, 0),
+            ("histogram_count(p smoothed)", 3000, 9500, 500, 0, 0),
+            ("info(counter_total)", 4000, 4000, 0, 3, 3),
+            ("info(counter_total)", 3000, 9000, 2000, 12, 12),
+            // A matrix counts the samples of the extended range.
+            ("p[2s]", 4000, 4000, 0, 2, 2),
+            ("p[2s] anchored", 4500, 4500, 0, 4, 4),
+            ("p[2s] smoothed", 4500, 4500, 0, 4, 4),
+            // In an aggregation parameter, a matrix in parentheses is read before the function call.
+            (
+                "quantile(scalar(absent_over_time((p[2s]))), vector(2))",
+                4000,
+                4000,
+                0,
+                2,
+                2,
+            ),
+            (
+                "quantile(scalar(absent_over_time((p[2s] smoothed))), vector(2))",
+                4500,
+                4500,
+                0,
+                4,
+                4,
+            ),
+            // Overlapping windows read their samples once.
+            ("sum_over_time(p[2s])", 4000, 12000, 1000, 18, 10),
+            ("rate(p[2s] smoothed)", 4500, 12500, 4000, 36, 12),
+            // The samples between two windows are not read.
+            ("sum_over_time(p[2s])", 4000, 12000, 4000, 6, 6),
+            ("quantile_over_time(0.5, p[2s])", 4000, 12000, 4000, 6, 6),
+            ("mad_over_time(p[2s])", 4000, 12000, 4000, 6, 6),
+            ("deriv(p[2s])", 4000, 12000, 4000, 6, 6),
+            ("rate(p[2s])", 4000, 12000, 4000, 6, 6),
+            // The first sample comes after the first windows.
+            ("sum_over_time(p[2s])", -4000, 12000, 4000, 6, 6),
+            ("rate(p[2s])", -4000, 12000, 4000, 6, 6),
+            ("deriv(p[2s])", -4000, 12000, 4000, 6, 6),
+            ("rate(p[2s])", -1000, 11000, 2000, 11, 11),
+            ("rate(p[2s] anchored)", -1000, 11000, 3000, 26, 11),
+        ],
+    );
+    // The first sample, at 1 s, is between two windows, which begin 3 s before each step.
+    assert_sample_figures(
+        1000,
+        &[
+            ("rate(p[2s] anchored)", -4000, 12000, 4000, 9, 9),
+            ("rate(p[2s] anchored)", -5000, 10000, 5000, 6, 6),
+        ],
+    );
 }

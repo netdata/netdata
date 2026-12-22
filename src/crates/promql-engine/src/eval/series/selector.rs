@@ -19,6 +19,7 @@ pub(crate) struct SelectorSchedule {
 }
 
 /// Smoothing classifies every live point in the widened window before choosing its brackets.
+/// Go counts no samples for it (engine.go smoothSeries).
 pub(crate) fn smooth_once(
     series: &impl Series,
     input: crate::functions::range::float::RateInput,
@@ -38,10 +39,7 @@ pub(crate) fn smooth_once(
         interval,
         statistics_only,
         row,
-        |sample, row| {
-            row.samples_read(statistics::weight(sample.value));
-            smooth.capture_neighbors(&mut neighbors, sample, row)
-        },
+        |sample, row| smooth.capture_neighbors(&mut neighbors, sample, row),
     )?
     else {
         return Ok(crate::functions::range::rates::RateOutput::default());
@@ -237,7 +235,6 @@ struct ClockPoint {
     time_ms: i64,
     start_time_ms: i64,
     lookback_ms: i64,
-    used: bool,
     _sample: statistics::OwnedSamples,
 }
 
@@ -320,7 +317,10 @@ impl<S: SeriesSource> ClockMember<S> {
             row,
             &mut ClockProjection,
         )?;
-        Ok(selected.map(|(time, start, ())| clock_sample(time, start)))
+        Ok(selected.map(|(time, start, ())| {
+            row.samples_read(1);
+            clock_sample(time, start)
+        }))
     }
 
     pub(crate) fn sync_resources(&mut self) {
@@ -354,7 +354,6 @@ impl<S: SeriesSource> ClockMember<S> {
                         time_ms: sample.time_ms,
                         start_time_ms: sample.start_time_ms,
                         lookback_ms,
-                        used: false,
                         _sample: statistics::OwnedSamples::new(account, 1),
                     });
                 }
@@ -369,12 +368,9 @@ impl<S: SeriesSource> ClockMember<S> {
             self.reader.release(through.saturating_add(1), row)?;
         }
         row.work(1);
-        if let Some(point) = &mut self.latest {
+        if let Some(point) = &self.latest {
             if within_lookback(point.time_ms, tick, point.lookback_ms) {
-                if !point.used {
-                    row.samples_read(1);
-                    point.used = true;
-                }
+                row.samples_read(1);
                 emit(tick, clock_sample(point.time_ms, point.start_time_ms), 1)?;
             } else {
                 self.latest = None;
@@ -520,8 +516,6 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(selected, Vec::from_iter(expected));
-                // The row charges each point it accesses, a predecessor the lookback then excludes too.
-                assert_eq!(account.snapshot().statistics.samples.samples_read, 1);
                 account.snapshot().assert_memory_released();
             }
             assert_eq!(series.counters.opened.load(Ordering::Relaxed), 3);
@@ -637,8 +631,6 @@ mod tests {
             selected,
             [(1500, 1000, 1), (2000, 2000, 1), (2500, 2000, 1)]
         );
-        // Each point is charged when it is accessed; the lookup at 2500 reuses the seed's point at 2000.
-        assert_eq!(account.snapshot().statistics.samples.samples_read, 2);
         // Each lookup's walk releases through its own tick; the first also releases the point it passes.
         assert_eq!(*releases.borrow(), [1000, 1500, 2000, 2500, 3000, 3500]);
         account.snapshot().assert_memory_released();
@@ -696,9 +688,6 @@ mod tests {
                 ]
             );
             let observed = account.snapshot();
-            // Each live point (1000, 3000, 7000) is charged once, when it is accessed; a later lookup it
-            // still serves reuses the seed.
-            assert_eq!(observed.statistics.samples.samples_read, 3);
             assert_eq!(observed.samples_fetched, 5);
             observed.assert_memory_released();
         }
@@ -823,8 +812,6 @@ mod tests {
             ]
         );
         let observed = account.snapshot();
-        // Each histogram is accessed at its own tick; the tick after it reuses the seed.
-        assert_eq!(observed.statistics.samples.samples_read, 4 * weight);
         assert_eq!(observed.statistics.samples.peak_samples, weight);
         assert_eq!(observed.samples_fetched, 0);
         observed.assert_memory_released();
@@ -1006,7 +993,6 @@ mod tests {
             .unwrap();
             assert_eq!(seen, count);
             let observed = account.snapshot();
-            assert_eq!(observed.statistics.samples.samples_read, count as u64);
             observed.assert_memory_released();
             (
                 observed.statistics.samples.peak_samples,

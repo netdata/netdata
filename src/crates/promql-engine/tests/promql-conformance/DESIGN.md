@@ -496,7 +496,7 @@ of the repository.
 | Field | Meaning | Compared with Prometheus |
 |---|---|---|
 | `total_queryable_samples` | Prometheus's `totalQueryableSamples`: the samples of the query's windows, a sample once in each window that holds it | yes, exactly, for every passing successful case |
-| `samples_read` | the stored samples each selector credits, a sample once (see below) | no: counted, not compared |
+| `samples_read` | Prometheus's `samplesRead`: the samples that the query needs, a sample once for all overlapping windows (see below) | no: counted, not compared |
 | `peak_samples` | the peak of simultaneously owned sample units: a float is 1, a native histogram `floor((176 + 8 × slice lengths) / 16)`, as pinned Go AMD64's `FloatHistogram.Size` | no: the engine's own definition |
 
 - **Where.** `Samples` and `weight` (`base/statistics.rs`); the counts in `base/accounting/mod.rs`. The harness
@@ -505,25 +505,26 @@ of the repository.
 - **Comparison.** A different total fails its case; a different `samples_read` or `peak_samples` is counted, not
   judged. Pinned by `test_a_total_difference_fails_and_names_both_figures` and
   `test_read_and_peak_differences_are_counted_not_judged` (`test_case_lists.py`).
-- **What `samples_read` credits.** Over the same selector, the range functions read the same samples from the
-  provider; they differ in what they credit. A selector credits a non-stale sample when it reads it forward, once:
-  overlapping windows and replays do not credit it again. `samples_fetched` counts every sample the provider
-  delivers, a replayed one again.
-  - Window functions, such as `rate`, `sum_over_time` or `changes`, credit only the samples inside a window, above
-    its lower bound (`operators/window/`, `operators/stored_window.rs`).
-  - The numeric windows of `deriv`, `predict_linear`, `double_exponential_smoothing`, `quantile_over_time` and
-    `mad_over_time` credit every sample they read, also those between windows (`operators/numeric.rs`:
-    `MovingRegression::advance`, `ranked_window`).
-  - An instant selector credits every sample it reads from the start of its lookback (`eval/instant_select.rs`);
-    `timestamp()` of a selector credits only the points it selects (`ClockMember`, `eval/series/selector.rs`). Each
-    selector of an expression counts on its own; the selector inside a subquery counts as an instant selector.
-  - Pinned by `fresh_ranked_windows_count_the_first_digit_on_delivery` (replay passes) and
-    `overlapping_numeric_windows_keep_tick_local_results_and_unique_reads` (overlapping windows and replays). In
-    `tests/query-corpus`, `TestPromQLGeneratedCorpus` pins the `last_over_time` case under
-    `-promql.require-forward` (no credit between windows), and its `streaming-median` subtest under
-    `-promql.retained-median` (`checkRetainedMedian`) pins that `quantile_over_time` credits each sample once across
-    replays and overlapping windows; its windows leave no gaps.
-  - Not pinned by a test: the credit between windows of the numeric windows and of instant selectors.
+- **What `samples_read` counts.** It is what Prometheus's evaluator counts (`IncrementSamplesReadAtStep`,
+  `promql/engine.go`), not the work of the storage: `samples_fetched` counts every sample that the provider delivers,
+  a replayed one again. A native histogram counts as its weight.
+  - An instant selector counts the sample that it selects, at each step, also when several steps select the same one.
+    `timestamp()` of a selector and the info series of `info()` count one for each selected point. A smoothed instant
+    selector counts nothing, as in the total.
+  - A range function counts each sample that is inside a window, once for all windows. A sample between two windows
+    does not count, although the engine can read it.
+  - A raw matrix, such as `m[5m] smoothed`, counts the samples that it returns.
+  - An expression that `@` makes independent of the step counts its samples once. The parameter of an aggregation is
+    the exception: Prometheus evaluates it at each step, so a selector with `@` in it counts at each step
+    (`FixedRaw::reads_per_tick`, `eval/execution/operators/mod.rs`). A range function there reads its window once.
+  - One rule is missing: the engine also counts the steps of a subquery between two outer windows. Prometheus does
+    not (`MergeSamplesReadFromSubquery`, `util/stats/query_stats.go`).
+  - Pinned by `samples_read_counts_a_selected_sample_at_each_step_and_a_window_sample_once`
+    (`eval/execution/tests/statistics.rs`), with the figures of Prometheus.
+    `fresh_ranked_windows_count_the_first_digit_on_delivery` and
+    `overlapping_numeric_windows_keep_tick_local_results_and_unique_reads` pin that a replay counts nothing. In
+    `tests/query-corpus`, `TestPromQLGeneratedCorpus` pins the figures of a running Agent for `last_over_time` and
+    `quantile_over_time`.
 - **`info()`.** The points of each info series that the identifying matchers of `info()` select count in
   `total_queryable_samples` at each step, also at a step where another info series wins the join (`Range::finish`,
   `functions/info/range.rs`). Pinned by `range_info_keeps_a_carried_base_and_credits_the_selected_candidates`.

@@ -1208,7 +1208,7 @@ impl ComputedWindowState {
                     if plan.statistics_only && decoder.is_none() {
                         *decoder = Some(crate::histogram::stats::StatisticsDecoder::default());
                     }
-                    scan.advance_tick(&mut typed.input, physical, decoder, row)?;
+                    scan.advance_tick(&mut typed.input, physical, decoder, true, row)?;
                     let scanned = typed.input.scanned_to();
                     // A fixed clock without a fixed plan (an aggregation parameter) evaluates
                     // the same matrix on every tick, so it keeps every sample until the last.

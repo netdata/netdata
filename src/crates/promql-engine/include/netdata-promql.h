@@ -490,6 +490,7 @@ typedef struct netdata_promql_statistics_t {
 } netdata_promql_statistics_t;
 
 /* Finalized before commit. Timings observe Rust phases; peak counts real owning sample values.
+ * total_queryable_samples and samples_read are Prometheus's totalQueryableSamples and samplesRead.
  * Native histogram counts use pinned Go AMD64 float-equivalent units. Queue time is zero.
  * Fetched pages, byte allocations and work remain separate observations below. */
 typedef struct netdata_promql_query_observations_t {

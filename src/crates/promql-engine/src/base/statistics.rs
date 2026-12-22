@@ -318,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn useful_reads_exclude_unused_instant_prefix() {
+    fn an_instant_selection_releases_its_sample_and_its_reader() {
         use crate::{
             eval::instant_select::InstantWindow,
             storage::{Control, TimeBounds},
@@ -342,7 +342,7 @@ mod tests {
             )
             .unwrap();
             assert!(point.is_some());
-            assert_eq!(account.snapshot().statistics.samples.samples_read, 1);
+            assert_eq!(account.current_samples(), 1);
             drop(point);
             assert_eq!(account.current_samples(), 0);
             assert_eq!(

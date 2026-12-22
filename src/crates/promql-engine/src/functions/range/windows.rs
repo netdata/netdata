@@ -20,3 +20,10 @@ pub(crate) enum WindowOperator {
         start_timestamps: bool,
     },
 }
+
+impl WindowOperator {
+    /// Go counts no samples for a smoothed instant selector (engine.go smoothSeries).
+    pub(crate) fn credits_reads(self) -> bool {
+        self != Self::SmoothedSelector
+    }
+}

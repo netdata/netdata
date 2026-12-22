@@ -381,6 +381,7 @@ impl<C: VectorCursor> Range<C> {
                 continue;
             }
             crate::base::statistics::add_units(units, member.units, account);
+            row.samples_read(member.units);
             match member.failure.take() {
                 Some(Failure::Histogram) => {
                     return Err(

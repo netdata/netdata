@@ -10,6 +10,7 @@ use crate::{
     plan::descriptors::{GroupDescriptor, group_hash_refs},
     storage::{LabelRef, SelectorSpan},
 };
+use std::num::NonZeroU32;
 
 pub(super) struct RawSelector<T = ValueParts> {
     widest_ms: i64,
@@ -164,6 +165,9 @@ impl RawSelection for FoldSeed {
 pub(super) struct WindowInput {
     operator: WindowOperator,
     state: WindowInputState,
+    /// The size of a sample that opening the reader consumed, until a tick credits it. Its time is
+    /// the start of the reader's bounds. Small enough for the padding after `operator`.
+    primed: Option<NonZeroU32>,
 }
 
 enum WindowInputState {
@@ -333,6 +337,7 @@ impl MemberInput for WindowInput {
             Self {
                 operator: config,
                 state,
+                primed: None,
             },
             (series.label_count() > 0).then(|| series.label(0).name),
         )
@@ -1292,6 +1297,7 @@ where
         let state =
             crate::eval::series::visit_once_row(reader, window, row, &mut member.projector, seed)?;
         let units = state.selected().map_or(0, |point| point.units());
+        row.samples_read(units);
         crate::base::statistics::add_units(&mut member.logical, units, run.account);
         member.seed = Some(state);
         Ok(units)
@@ -1582,6 +1588,8 @@ where
     offset_ms: i64,
     fixed: bool,
     fixed_complete: bool,
+    /// The samples that the ticks after a fixed lookup read again.
+    repeated_reads: u64,
     failure: Option<ExecutionError>,
     require_complete: bool,
     collisions: super::graph::CollisionState,
@@ -1611,6 +1619,7 @@ where
             offset_ms: direct.offset_ms,
             fixed: plan.fixed.is_some(),
             fixed_complete: false,
+            repeated_reads: 0,
             failure: None,
             require_complete,
             collisions,
@@ -1674,6 +1683,7 @@ where
         row: &mut Row,
     ) -> Result<(), ExecutionError> {
         if self.fixed_complete {
+            row.samples_read(self.repeated_reads);
             self.output
                 .as_mut()
                 .expect("clock output")
@@ -1700,6 +1710,9 @@ where
                     output.samples.push(sample);
                     run.progress.add(1);
                 }
+            }
+            if run.plan.fixed.is_some_and(|fixed| fixed.reads_per_tick) {
+                self.repeated_reads = output.samples.len() as u64;
             }
         } else {
             for (ordinal, _, member) in &mut *self.members {
@@ -1834,7 +1847,7 @@ where
                     &AllocationContext::new(run.account, MemoryKind::Workspace),
                 )
             });
-            let Some(reader) = crate::eval::series::open_window_cursor(
+            let Some((reader, _)) = crate::eval::series::open_window_cursor(
                 &row.value,
                 run.scope.data_bounds,
                 interval,
@@ -1923,7 +1936,7 @@ where
                         &mut run.work,
                     )?
                 } else {
-                    scan.advance_tick(reader, tick, &mut member.decoder, row)?;
+                    scan.advance_tick(reader, tick, &mut member.decoder, false, row)?;
                     let released = next.and_then(|next| {
                         reader
                             .scanned_to()
@@ -2149,7 +2162,8 @@ where
                         Ok(())
                     },
                 )? {
-                    Some(reader) => {
+                    Some((reader, primed)) => {
+                        self.members[ordinal].input.primed = primed;
                         readers.push(reader);
                         ordinals.push(ordinal);
                         keep.push(true);
@@ -2890,6 +2904,7 @@ impl Plan {
                 false,
             );
             let state = T::lookup(ordinal, reader, window, seed, exact.take(), row, run)?;
+            row.samples_read(state.selected().map_or(0, |point| point.units()));
             if tick == self.source_ticks().end_ms
                 && let Some(headers) = &mut run.raw_headers
             {
@@ -2971,6 +2986,12 @@ impl Plan {
                 }
             };
             let operator = member.input.operator;
+            let first = reader.bounds().start_ms;
+            if let Some(units) = member.input.primed.take_if(|_| first <= tick)
+                && first > tick - scan.schedule.width
+            {
+                row.samples_read(units.get().into());
+            }
             let nominal_end = match operator {
                 WindowOperator::Rolling(RollingOperator::Extended { smoothed, .. }) => {
                     Some(self.schedule.extended_window(tick, smoothed).end_ms)
@@ -2990,7 +3011,7 @@ impl Plan {
                 }
                 WindowInputState::Regression(_) => {
                     // A numeric peer-open failure drains only the reached source prefix.
-                    scan.advance_tick(reader, tick, &mut None, row)?;
+                    scan.advance_tick(reader, tick, &mut None, true, row)?;
                     None
                 }
                 WindowInputState::Transition(state) => {
@@ -3070,7 +3091,7 @@ impl Plan {
                         None
                     };
                     if forward.is_none() {
-                        scan.advance_tick(reader, tick, decoder, row)?;
+                        scan.advance_tick(reader, tick, decoder, true, row)?;
                     }
                     forward
                 }

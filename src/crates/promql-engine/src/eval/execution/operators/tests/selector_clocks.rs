@@ -286,21 +286,22 @@ fn a_fixed_direct_clock_uses_the_raw_lookup_and_counts_one_read() {
 fn request_clock_maps_evaluate_after_the_fixed_child() {
     let control = Control::default();
     let ticks = [59_000, 90_000, 121_000];
-    for (expression, histogram, expected, delivered_reads, logical_units) in [
+    // The fixed lookup selects one sample, a float or a histogram of 11 units.
+    for (expression, histogram, expected, reads, logical_units) in [
         (
             "minute(timestamp(abs(counter_total @ 8)))",
             false,
             Some([0.0, 1.0, 2.0]),
-            8,
+            1,
             3,
         ),
-        ("timestamp(abs(counter_total @ 8))", true, None, 88, 33),
-        ("minute(counter_total @ 8)", true, None, 88, 33),
+        ("timestamp(abs(counter_total @ 8))", true, None, 11, 33),
+        ("minute(counter_total @ 8)", true, None, 11, 33),
         (
             "timestamp(timestamp(counter_total @ 8))",
             true,
             Some([59.0, 90.0, 121.0]),
-            8,
+            1,
             3,
         ),
     ] {
@@ -333,7 +334,7 @@ fn request_clock_maps_evaluate_after_the_fixed_child() {
             .collect();
         assert_eq!(sink.points, want, "{expression}");
         let samples = report.observations.statistics.samples;
-        assert_eq!(samples.samples_read, delivered_reads);
+        assert_eq!(samples.samples_read, reads);
         assert_eq!(samples.total_queryable_samples, logical_units);
         assert_eq!(
             provider.series[0]
@@ -569,7 +570,7 @@ fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks(
             samples.total_queryable_samples,
             samples.peak_samples
         ),
-        (13, 26, 13)
+        (26, 26, 13)
     );
     provider.assert_closed();
     report.observations.assert_memory_released();
@@ -748,9 +749,9 @@ fn a_late_provider_failure_precedes_a_productive_map_collision() {
 fn a_late_selector_error_aborts_emitted_clock_values_after_releasing_the_cursor() {
     let control = Control::default();
     let engine = Engine::default();
-    for (expression, first_value, delivered_reads) in [
-        ("timestamp(counter_total)", 1.0_f64, 1),
-        ("timestamp(abs(counter_total))", 1.5_f64, 2),
+    for (expression, first_value) in [
+        ("timestamp(counter_total)", 1.0_f64),
+        ("timestamp(abs(counter_total))", 1.5_f64),
     ] {
         let query = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
@@ -774,10 +775,8 @@ fn a_late_selector_error_aborts_emitted_clock_values_after_releasing_the_cursor(
         assert!(!sink.committed);
         assert!(sink.aborted);
         assert_eq!(report.observations.output_samples, 1);
-        assert_eq!(
-            report.observations.statistics.samples.samples_read,
-            delivered_reads
-        );
+        // Only the first lookup selected its sample.
+        assert_eq!(report.observations.statistics.samples.samples_read, 1);
         assert_eq!(
             provider.series[0]
                 .source
@@ -877,7 +876,7 @@ fn direct_clocks_reuse_sparse_predecessors_and_stop_after_the_final_hit() {
         ]
     );
     let samples = report.observations.statistics.samples;
-    assert_eq!(samples.samples_read, 4);
+    assert_eq!(samples.samples_read, 8);
     assert_eq!(samples.total_queryable_samples, 8);
     // Page reborrow retains the lookahead for its own tick instead of fetching it twice.
     assert_eq!(report.observations.samples_fetched, 4);

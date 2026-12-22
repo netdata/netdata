@@ -12,7 +12,6 @@ pub(crate) struct InstantWindow {
     pub(crate) lookback_ms: i64,
     pub(crate) delta_ms: i64,
     pub(crate) data_bounds: TimeBounds,
-    pub(crate) unit_weight: bool,
 }
 impl InstantWindow {
     pub(crate) fn for_selector(
@@ -29,7 +28,6 @@ impl InstantWindow {
                 .scan_width(lookback_ms)
                 .wrapping_sub(i64::from(source_clock)),
             data_bounds,
-            unit_weight: source_clock,
         }
     }
 
@@ -40,7 +38,6 @@ impl InstantWindow {
             lookback_ms,
             delta_ms: lookback_ms,
             data_bounds,
-            unit_weight: false,
         }
     }
 }
@@ -225,19 +222,14 @@ impl<T> Point<T> {
         (self.time_ms, self.start_time_ms, self.value)
     }
 }
-fn access_with<P: Projector>(
+fn access<P: Projector>(
     projector: &mut P,
     sample: SampleRef<'_>,
     interval_ms: i64,
     work: crate::histogram::work::HistogramWork<'_>,
-    unit_weight: bool,
 ) -> Result<Point<P::Value>, P::Error> {
     let value = projector.project_with(sample.value, work)?;
-    let units = if unit_weight {
-        1
-    } else {
-        projector.sample_units(&value, sample.value)
-    };
+    let units = projector.sample_units(&value, sample.value);
     Ok(Point {
         time_ms: sample.time_ms,
         start_time_ms: sample.start_time_ms,
@@ -246,27 +238,6 @@ fn access_with<P: Projector>(
         units,
         interval_ms,
     })
-}
-
-/// Access one delivered point: the row charges it as read unless it is stale.
-fn access<P: Projector>(
-    row: &crate::eval::series::Row,
-    projector: &mut P,
-    sample: SampleRef<'_>,
-    interval_ms: i64,
-    unit_weight: bool,
-) -> Result<Point<P::Value>, P::Error> {
-    let point = access_with(
-        projector,
-        sample,
-        interval_ms,
-        crate::histogram::work::HistogramWork::streaming(row),
-        unit_weight,
-    )?;
-    if !point.stale {
-        row.samples_read(point.units);
-    }
-    Ok(point)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -351,6 +322,7 @@ fn scheduled<P: Projector>(
     } else {
         window.data_bounds
     };
+    let work = crate::histogram::work::HistogramWork::streaming(row);
     let outcome = series.walk(bounds, initial_seek, |sample, interval_ms| {
         projector.moved();
         if !initial {
@@ -370,13 +342,7 @@ fn scheduled<P: Projector>(
         if last_time < lookup_ms {
             // Release the old buffer before projecting its replacement.
             previous = None;
-            previous = Some(access(
-                row,
-                &mut projector,
-                sample,
-                interval_ms,
-                window.unit_weight,
-            )?);
+            previous = Some(access(&mut projector, sample, interval_ms, work)?);
             return Ok(CursorAction::Next);
         }
         let future = sample.time_ms > lookup_ms;
@@ -387,13 +353,7 @@ fn scheduled<P: Projector>(
                 // This point supersedes the predecessor.
                 drop(previous.take());
             }
-            Some(access(
-                row,
-                &mut projector,
-                sample,
-                interval_ms,
-                window.unit_weight,
-            )?)
+            Some(access(&mut projector, sample, interval_ms, work)?)
         };
         selected = if future {
             previous

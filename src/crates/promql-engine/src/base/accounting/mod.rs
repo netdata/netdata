@@ -224,9 +224,6 @@ impl QueryAccounting {
             phase,
         }
     }
-    pub(crate) fn samples_read(&self, units: u64) {
-        self.count(|value| &mut value.statistics.samples.samples_read, units);
-    }
     pub(crate) fn row_observations(&self, calls: u64, fetched: u64, read: u64, overflow: bool) {
         if calls == 0 && fetched == 0 && read == 0 && !overflow {
             return;

@@ -111,19 +111,28 @@ impl MovingSpecial {
         let mut native = crate::functions::range::extended::NativeRange::default();
         let mut neighbors = crate::functions::range::extended::SmoothNeighbors::default();
         let mut units = 0;
-        input.visit(scan, reader, tick, true, row, |sample, row| {
-            if sample.time_ms <= tick - scan.schedule.width || sample.value.is_stale() {
-                return Ok(());
-            }
-            add_units(&mut units, weight(sample.value), row.account);
-            match &mut reducer {
-                Reducer::Rate(rate) => rate.capture(&mut native, sample, row),
-                Reducer::Smooth(smooth) => smooth.capture_neighbors(&mut neighbors, sample, row)?,
-            }
-            work.folds = work.folds.saturating_add(1);
-            work.max_windows = work.max_windows.max(1);
-            Ok(())
-        })?;
+        input.visit(
+            scan,
+            reader,
+            tick,
+            operator.credits_reads(),
+            row,
+            |sample, row| {
+                if sample.time_ms <= tick - scan.schedule.width || sample.value.is_stale() {
+                    return Ok(());
+                }
+                add_units(&mut units, weight(sample.value), row.account);
+                match &mut reducer {
+                    Reducer::Rate(rate) => rate.capture(&mut native, sample, row),
+                    Reducer::Smooth(smooth) => {
+                        smooth.capture_neighbors(&mut neighbors, sample, row)?
+                    }
+                }
+                work.folds = work.folds.saturating_add(1);
+                work.max_windows = work.max_windows.max(1);
+                Ok(())
+            },
+        )?;
         let output = match reducer {
             Reducer::Rate(rate) => rate.finish_captured(row, native)?,
             Reducer::Smooth(smooth) => smooth.finish_captured(row, neighbors)?,
@@ -245,11 +254,14 @@ impl Overlap {
                 .err();
             prime = Some(seed.time_ms);
         }
+        let credit_reads = operator.credits_reads();
         scan.advance_forward(reader, tick, row, |&sample, lower, grid, row| {
             let sample = numeric::first_window_view(sample, grid);
             if sample.time_ms > lower && !sample.value.is_stale() {
                 let units = weight(sample.value);
-                row.samples_read(units);
+                if credit_reads {
+                    row.samples_read(units);
+                }
                 if failure.is_none() {
                     failure = self
                         .receive(scan, operator, tick, range_clock, sample, units, row, work)

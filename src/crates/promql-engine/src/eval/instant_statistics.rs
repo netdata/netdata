@@ -207,7 +207,6 @@ mod tests {
             lookup_ms: 5000,
             lookback_ms: 500,
             delta_ms: 500,
-            unit_weight: false,
             data_bounds: TimeBounds {
                 start_ms: 501,
                 end_ms: 5000,
@@ -362,7 +361,6 @@ mod tests {
                         lookup_ms: count as i64 * 1000,
                         lookback_ms: 5000,
                         delta_ms: 5000,
-                        unit_weight: false,
                         data_bounds: TimeBounds {
                             start_ms: -3999,
                             end_ms: count as i64 * 1000,

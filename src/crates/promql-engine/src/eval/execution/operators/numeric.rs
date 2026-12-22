@@ -475,7 +475,7 @@ pub(super) fn ranked_window(
                 break;
             };
             let sample = first_window_view(point.sample, grid);
-            if !sample.value.is_stale() {
+            if sample.time_ms >= range.start_ms && !sample.value.is_stale() {
                 add_units(
                     &mut distinct,
                     crate::base::statistics::numeric_input_weight(sample.value, headers_only),

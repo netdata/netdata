@@ -27,14 +27,14 @@ fn aggregate_parameter_windows_keep_their_first_matrix_and_move_their_range() {
                 (5000, 0x3fd0_0000_0000_0000),
             ][..],
             true,
-            (12, 10),
+            (12, 8),
         ),
         (
             "rate(p[2s] @ 3)",
             QueryRequest::Instant { time_ms: 4000 },
             &[(4000, 0x3ff0_0000_0000_0000)][..],
             true,
-            (4, 10),
+            (4, 4),
         ),
         (
             "delta(p[2s] @ 2)",
@@ -45,7 +45,7 @@ fn aggregate_parameter_windows_keep_their_first_matrix_and_move_their_range() {
                 (5000, 0x3ff0_0000_0000_0000),
             ][..],
             false,
-            (12, 10),
+            (12, 8),
         ),
         (
             "sum_over_time(p[2s] @ 3)",
@@ -56,7 +56,7 @@ fn aggregate_parameter_windows_keep_their_first_matrix_and_move_their_range() {
                 (5000, 0x401c_0000_0000_0000),
             ][..],
             false,
-            (12, 10),
+            (12, 8),
         ),
     ] {
         let source = format!("quantile(scalar({parameter}) / 10, {body})");
@@ -76,8 +76,8 @@ fn aggregate_parameter_windows_keep_their_first_matrix_and_move_their_range() {
             vec![]
         };
         assert_eq!(notes, expected_notes, "{source}");
-        // Each tick counts the two window samples and one sample per body selector. Each read
-        // counts once: the two window samples and the four samples of each body series.
+        // Each tick counts the two window samples and one sample per body selector. The window
+        // is read once and the body at each tick.
         let samples = work.statistics.samples;
         assert_eq!(
             (samples.total_queryable_samples, samples.samples_read),
@@ -122,7 +122,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
             "scalar(sum_over_time(p[2s:500ms] @ 3)) / 100",
             [0x3ff1_9999_9999_999a; 3],
             false,
-            (18, 11),
+            (18, 14),
         ),
         (
             "scalar(rate(p[2s:500ms] @ 3)) / 10",
@@ -132,7 +132,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
                 0x3fd0_0000_0000_0000,
             ],
             true,
-            (18, 11),
+            (18, 14),
         ),
         (
             "scalar(delta(p[2s:1s] @ 3)) / 10",
@@ -142,7 +142,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
                 0x3fe0_0000_0000_0000,
             ],
             false,
-            (12, 11),
+            (12, 10),
         ),
     ] {
         let source = format!("quantile({parameter}, {body})");
@@ -493,7 +493,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
                 (5000, 0x3fd0_0000_0000_0000),
             ][..],
             info,
-            (12, 10),
+            (12, 8),
         ),
         // Ticks before the @ time call the function too.
         (
@@ -512,7 +512,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
             QueryRequest::Instant { time_ms: 4000 },
             &[(4000, 0x3ff0_0000_0000_0000)][..],
             info,
-            (4, 10),
+            (4, 4),
         ),
         (
             format!("quantile(scalar(max(sum_over_time(p[2s] @ 3))) / 100, {body})"),
@@ -523,7 +523,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
                 (5000, 0x3fe6_6666_6666_6667),
             ][..],
             &[][..],
-            (12, 10),
+            (12, 8),
         ),
         // The anchored range leaves the matrix at the last tick: no sample, a NaN quantile.
         (
@@ -538,7 +538,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
                 AnnotationKind::PossibleNonCounter,
                 AnnotationKind::InvalidQuantile,
             ][..],
-            (15, 11),
+            (15, 9),
         ),
         (
             predict.clone(),
@@ -875,7 +875,7 @@ fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
                 0x4010_0000_0000_0000,
             ],
             true,
-            (12, 12),
+            (12, 10),
         ),
         (
             "scalar(sum(increase(p[2s] @ start()))) / 100",
@@ -885,7 +885,7 @@ fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
                 0x3fe9_9999_9999_999a,
             ],
             true,
-            (12, 12),
+            (12, 10),
         ),
         (
             "scalar(sum_over_time(p[2s] @ start())) / 100",
@@ -895,7 +895,7 @@ fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
                 0x3ff3_3333_3333_3333,
             ],
             false,
-            (12, 12),
+            (12, 10),
         ),
     ] {
         let source = format!("quantile({parameter}, {body})");
@@ -1236,36 +1236,35 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
         // The fixed vector argument counts its two samples at every tick as well.
         (
             "quantile(scalar(sum_over_time(p[5s] @ 50)) / 1e6, counter_total @ 100)".to_owned(),
-            (21, 205),
-            (1400, 205),
+            (21, 7),
+            (1400, 7),
         ),
         (
             "max_over_time(topk(scalar(p) + 1, vector(1))[2s:1s])".to_owned(),
-            (6, 2),
-            (400, 2),
+            (6, 1),
+            (400, 1),
         ),
-        // Answered alike when the parameter was evaluated at every tick: the same totals. A moving
-        // parameter read its new samples at every tick then (13 and 210 samples read).
+        // Answered alike when the parameter was evaluated at every tick: the same totals.
         (
             "topk(scalar(p), counter_total @ 4)".to_owned(),
-            (9, 11),
-            (600, 11),
+            (9, 3),
+            (600, 3),
         ),
         (
             "quantile(scalar(p) / 100, counter_total @ 4)".to_owned(),
-            (9, 11),
-            (600, 11),
+            (9, 3),
+            (600, 3),
         ),
         (
             "topk(scalar(p @ 2), counter_total @ 4)".to_owned(),
-            (9, 10),
-            (600, 10),
+            (9, 3),
+            (600, 3),
         ),
         // Not step-invariant: the window is read again on every tick.
         (
             format!("topk(scalar(rate(p[2s] @ 3)) + 1, {body})"),
-            (12, 12),
-            (800, 406),
+            (12, 8),
+            (800, 402),
         ),
     ] {
         for page in [1, 17, 1024] {

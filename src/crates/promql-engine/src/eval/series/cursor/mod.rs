@@ -6,6 +6,7 @@ use crate::{
     model::value::SampleValueRef,
     storage::{CursorNext, Series, VectorCursor},
 };
+use std::num::NonZeroU32;
 
 type OwnedCursor<C> = ResourceOwner<C, <C as VectorCursor>::Owner>;
 
@@ -558,15 +559,6 @@ pub(crate) fn discard_matrix<S: Series>(
         if let Some(extended) = extended.as_mut()
             && point.time_ms > read.lower_ms
         {
-            // As the main route reads an extended matrix (operators/matrix.rs, ExtendedMatrix::visit).
-            if !point.value.is_stale() {
-                let value = crate::eval::matrix_reader::window_value(
-                    point.value,
-                    point.time_ms,
-                    read.end_ms,
-                );
-                row.samples_read(weight(value));
-            }
             extended.receive(point);
         }
         if point.time_ms > interval.end_ms {
@@ -587,9 +579,7 @@ pub(crate) fn discard_matrix<S: Series>(
                 .map_or(point.value, |(value, _)| value.as_ref());
             let projected =
                 crate::eval::matrix_reader::window_value(value, point.time_ms, interval.end_ms);
-            let weight = weight(projected);
-            row.samples_read(weight);
-            crate::base::statistics::add_units(&mut units, weight, row.account);
+            crate::base::statistics::add_units(&mut units, weight(projected), row.account);
         }
         Ok(())
     };
@@ -618,10 +608,12 @@ pub(crate) fn discard_matrix<S: Series>(
     if let Some(extended) = extended {
         units = extended.count();
     }
+    row.samples_read(units);
     Ok((units, histogram))
 }
 
-/// Matrix readers observe the initial reset before their forward walk.
+/// Matrix readers observe the initial reset before their forward walk. The second value is
+/// the size of the first sample, which starts the reader's bounds: the walk does not visit it again.
 pub(crate) fn open_window_cursor<'a, S: Series>(
     series: &'a S,
     bounds: TimeBounds,
@@ -630,21 +622,29 @@ pub(crate) fn open_window_cursor<'a, S: Series>(
     control: &Control,
     account: &'a QueryAccounting,
     initial: impl FnMut(SampleRef<'_>, &Row) -> Result<(), ExecutionError>,
-) -> Result<Option<SeriesReader<CursorSource<S::Vector<'a>>>>, ExecutionError> {
+) -> Result<
+    Option<(
+        SeriesReader<CursorSource<S::Vector<'a>>>,
+        Option<NonZeroU32>,
+    )>,
+    ExecutionError,
+> {
     control.check_now()?;
     let cursor = own_cursor(series, bounds, control, account)?;
     let reader = prime_matrix_observed(cursor, bounds, initial_matrix, control, account, initial)?;
     Ok(reader.map(|matrix| {
-        if let Some(initial) = matrix.initial_read {
-            // A float retains its one unit. A projected histogram contributes its header.
-            let weight = if statistics_only {
-                initial.min(crate::base::statistics::histogram_header_weight())
+        // A float retains its one unit. A projected histogram contributes its header.
+        let primed = matrix.initial_read.map(|units| {
+            if statistics_only {
+                units.min(crate::base::statistics::histogram_header_weight())
             } else {
-                initial
-            };
-            account.samples_read(weight);
-        }
-        matrix.stream
+                units
+            }
+        });
+        let primed = primed.and_then(|units| {
+            NonZeroU32::new(u32::try_from(units).expect("a unit is 16 bytes of an owned sample"))
+        });
+        (matrix.stream, primed)
     }))
 }
 
@@ -726,11 +726,7 @@ fn prime_matrix_observed<C: VectorCursor>(
                 if time_ms >= seek_ms && lower_ms != end_ms {
                     initial(point.sample, &row)?;
                 }
-                if time_ms >= seek_ms
-                    && lower_ms < time_ms
-                    && time_ms <= end_ms
-                    && !point.sample.value.is_stale()
-                {
+                if time_ms >= seek_ms && lower_ms < time_ms && !point.sample.value.is_stale() {
                     let value = crate::eval::matrix_reader::window_value(
                         point.sample.value,
                         time_ms,

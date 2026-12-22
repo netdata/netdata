@@ -197,8 +197,8 @@ fn moving_smoothed_selectors_share_float_brackets_and_publish_on_the_request_clo
     );
     assert!(result.annotations.is_empty());
     assert_eq!(observed.statistics.samples.total_queryable_samples, 0);
-    // Four live inputs at 4.5, 5.5, 6.5 and 7.5 seconds bracket the centers.
-    assert_eq!(observed.statistics.samples.samples_read, 4);
+    // Go counts no sample of a smoothed instant selector.
+    assert_eq!(observed.statistics.samples.samples_read, 0);
     assert_eq!(
         provider.series[0]
             .source
@@ -260,7 +260,7 @@ fn smoothed_selector_interpolates_once_on_its_source_clock() {
         assert_eq!(floats(&result.series[0]), points);
         assert!(result.annotations.is_empty());
         assert_eq!(observed.statistics.samples.total_queryable_samples, 0);
-        assert_eq!(observed.statistics.samples.samples_read, 3);
+        assert_eq!(observed.statistics.samples.samples_read, 0);
         assert_eq!(
             provider.series[0]
                 .source

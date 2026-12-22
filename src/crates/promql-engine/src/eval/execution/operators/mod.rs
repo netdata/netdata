@@ -231,6 +231,8 @@ pub(super) struct FixedRaw {
     copies: i64,
     // The window is read once at the lookup and its function is called again on every tick.
     per_tick: bool,
+    // One lookup serves all ticks, but Go repeats it on every tick (an aggregation parameter).
+    reads_per_tick: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -771,6 +773,7 @@ impl Plan {
                 lookup_ms,
                 copies: graph_grid.steps().expect("checked raw selector grid"),
                 per_tick: false,
+                reads_per_tick: source.start_ms != source.end_ms,
             });
             let last = graph_grid.last_or_end();
             let smooth = if selector.smooths_values(source_clock) {
@@ -1244,6 +1247,7 @@ impl Plan {
                 lookup_ms,
                 copies: inner_grid.steps().expect("checked grouped window grid"),
                 per_tick,
+                reads_per_tick: false,
             }),
             map_grid,
             schedule,
@@ -1290,6 +1294,7 @@ impl Plan {
                 lookup_ms: stored.source_end_ms,
                 copies: output.steps().expect("validated stored output grid"),
                 per_tick: false,
+                reads_per_tick: false,
             });
             let mut graph = graph::Graph::raw(
                 plan,

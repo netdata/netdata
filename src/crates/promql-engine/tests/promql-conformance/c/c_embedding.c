@@ -502,7 +502,8 @@ static uint64_t quantile_window(netdata_promql_engine_t *engine, uint64_t rows, 
     assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
     statistics_valid(&observed.statistics);
     assert(observed.statistics.samples.total_queryable_samples == rows);
-    assert(observed.statistics.samples.samples_read >= rows);
+    /* The derived window reads both operands of its union at each inner step. */
+    assert(observed.statistics.samples.samples_read == (derived ? 2 * rows : rows));
     *sample_peak = observed.statistics.samples.peak_samples;
     assert(observed.samples_fetched == f.samples_returned);
     /* U2 stores each ambiguous rank as one raw float word in the current window. */
@@ -614,7 +615,7 @@ static uint64_t long_window(netdata_promql_engine_t *engine, uint64_t rows, uint
     assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
     statistics_valid(&observed.statistics);
     assert(observed.statistics.samples.total_queryable_samples == rows);
-    assert(observed.statistics.samples.samples_read >= rows);
+    assert(observed.statistics.samples.samples_read == rows);
     *sample_peak = observed.statistics.samples.peak_samples;
     /* Physical reads include replay; every successfully returned page must be charged once. */
     assert(f.samples_returned >= rows);
@@ -669,6 +670,7 @@ static void error_phases(netdata_promql_engine_t *engine) {
 static void basic_statistics_cases(netdata_promql_engine_t *engine) {
     const char *sources[] = {"42", "\"text\"", "m", "m", "m[3s]", "sum_over_time(m[3s])", "m @ 3"};
     const uint64_t totals[] = {0, 0, 1, 3, 3, 3, 3};
+    const uint64_t reads[] = {0, 0, 1, 3, 3, 3, 1};
     const uint64_t sizes[] = {1, 17, 1024};
     for (unsigned page = 0; page < 3; page++) {
         for (unsigned i = 0; i < 7; i++) {
@@ -690,15 +692,14 @@ static void basic_statistics_cases(netdata_promql_engine_t *engine) {
             assert(netdata_promql_result_live_observations(result, &live) == NETDATA_PROMQL_OK);
             statistics_equal(&fixed.statistics, &live.statistics);
             assert(fixed.statistics.samples.total_queryable_samples == totals[i]);
-            if (totals[i]) {
-                assert(fixed.statistics.samples.samples_read > 0 && fixed.statistics.samples.peak_samples > 0);
-            } else assert(fixed.statistics.samples.samples_read == 0);
+            assert(fixed.statistics.samples.samples_read == reads[i]);
+            if (totals[i]) assert(fixed.statistics.samples.peak_samples > 0);
             if (i == 1) assert(fixed.statistics.samples.peak_samples == 0);
             if (i == 3 || i == 6) assert(fixed.statistics.samples.peak_samples >= 3);
             if (i == 4) assert(fixed.statistics.samples.peak_samples == 4);
             if (i == 2) {
                 /* The bounded cursor delivers the 1s, 2s and 3s points through the exact lookup. */
-                assert(fixed.statistics.samples.samples_read == 3 && fixed.samples_fetched == 3);
+                assert(fixed.samples_fetched == 3);
             }
             assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
             assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
@@ -862,7 +863,7 @@ static uint32_t output_commit(void *context, const netdata_promql_query_observat
     assert(observations->memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
     statistics_valid(&observations->statistics);
     assert(observations->statistics.samples.total_queryable_samples == 1);
-    assert(observations->statistics.samples.samples_read >= 1);
+    assert(observations->statistics.samples.samples_read == 1);
     assert(observations->statistics.samples.peak_samples >= 1);
     ((delivery *)context)->committed_statistics = observations->statistics;
     return output_status((delivery *)context, 3, control, error);

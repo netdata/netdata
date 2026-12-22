@@ -192,7 +192,10 @@ fn completed_float_map_join_avoids_repeated_operand_reads() {
                     observed.statistics.samples.total_queryable_samples,
                     6 * count as u64
                 );
-                assert!(observed.statistics.samples.samples_read <= observed.samples_fetched);
+                assert_eq!(
+                    observed.statistics.samples.samples_read,
+                    observed.statistics.samples.total_queryable_samples
+                );
                 let counters = &provider.series[0].source.counters;
                 assert_eq!(
                     observed.samples_fetched,
@@ -470,7 +473,10 @@ fn completed_sort_emission_avoids_repeated_sorted_operands() {
                 observed.statistics.samples.total_queryable_samples,
                 3 * count as u64
             );
-            assert!(observed.statistics.samples.samples_read <= observed.samples_fetched);
+            assert_eq!(
+                observed.statistics.samples.samples_read,
+                observed.statistics.samples.total_queryable_samples
+            );
             assert_eq!(
                 observed.samples_fetched,
                 provider.series[0]
@@ -1243,9 +1249,8 @@ fn histogram_lookup_work(count: usize, page_size: usize, range: bool) -> u64 {
             .total_queryable_samples,
         (2 * count * ticks) as u64
     );
-    // Each group has two bucket series. A range visits all eight seconds
-    // once; the instant lookup at 2s advances through 1s and 2s.
-    let expected_read = (2 * count * if range { ticks } else { 2 }) as u64;
+    // Each group has two bucket series, and each lookup reads the sample that it selects.
+    let expected_read = (2 * count * ticks) as u64;
     assert_eq!(
         report.observations.statistics.samples.samples_read,
         expected_read

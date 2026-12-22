@@ -580,7 +580,6 @@ fn info_window(
         lookback_ms: options.lookback_ms,
         delta_ms: options.lookback_ms,
         data_bounds,
-        unit_weight: false,
     }
 }
 

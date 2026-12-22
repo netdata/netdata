@@ -230,10 +230,6 @@ impl ExtendedMatrix {
         // Raw matrices interpolate gauges and never apply counter corrections.
         let mut range = ForwardRange::new(input, RateKind::Delta, self.smoothed, account);
         reader.visit(Read::Forward, row, |sample| {
-            if !sample.value.is_stale() {
-                let value = window_value(sample.value, sample.time_ms, self.window.end_ms);
-                row.samples_read(weight(value));
-            }
             range.receive_matrix(sample);
             Ok(())
         })?;
@@ -254,6 +250,8 @@ impl ExtendedMatrix {
             logical = expected + 2;
         }
         reader.release(row)?;
+        // Go counts the matrix with its boundary points (engine.go matrixSelector).
+        row.samples_read(logical);
         Ok(logical)
     }
 }
@@ -334,8 +332,7 @@ mod tests {
         let mut settings = EngineOptions::default();
         settings.parser.extended_range_selectors = true;
         settings.lookback_ms = 1500;
-        for (modifier, left, right, read) in [("anchored", 10.0, 5.0, 2), ("smoothed", 7.5, 3.5, 4)]
-        {
+        for (modifier, left, right) in [("anchored", 10.0, 5.0), ("smoothed", 7.5, 3.5)] {
             let query = engine
                 .compile(
                     format!("counter_total[1s] {modifier}").as_bytes(),
@@ -357,10 +354,8 @@ mod tests {
                 assert!(matches!(p.value, OwnedValue::Float(v) if v.to_bits() == value.to_bits()));
             }
             let stats = report.observations.statistics.samples;
-            assert_eq!(
-                (stats.total_queryable_samples, stats.samples_read),
-                (3, read)
-            );
+            // Go counts the points of the row, not the samples that the brackets are made from.
+            assert_eq!((stats.total_queryable_samples, stats.samples_read), (3, 3));
             assert_eq!(series_opens(&provider), 1);
             provider.assert_closed();
             drop((result, query));

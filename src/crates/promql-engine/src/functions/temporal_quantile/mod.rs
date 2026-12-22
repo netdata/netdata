@@ -585,7 +585,7 @@ mod tests {
                         snapshot.statistics.samples.total_queryable_samples,
                         count as u64
                     );
-                    assert!(snapshot.statistics.samples.samples_read <= snapshot.samples_fetched);
+                    assert_eq!(snapshot.statistics.samples.samples_read, count as u64);
                     // U2 budgets one word for every member of an ambiguous current window.
                     assert!(
                         snapshot.memory[MemoryKind::Workspace as usize].peak >= count as u64 * 8

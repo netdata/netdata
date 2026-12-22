@@ -283,7 +283,7 @@ fn vector_sort_credits_histograms_held_for_the_next_lookup() {
     assert!(answer.series.is_empty());
     // Each lookup selects the same header-only 11-unit histogram before sort discards it.
     assert_eq!(work.statistics.samples.total_queryable_samples, 22);
-    assert_eq!(work.statistics.samples.samples_read, 11);
+    assert_eq!(work.statistics.samples.samples_read, 22);
     drop((answer, query));
     engine.accounting.snapshot().assert_memory_released();
 }

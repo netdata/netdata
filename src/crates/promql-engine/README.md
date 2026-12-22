@@ -30,7 +30,7 @@ Callback-scoped index sorting reuses the pinned Go routine for backed output, pr
 equal displayed labels. Comparators read immutable caller metadata while Rust exclusively permutes the index array.
 An allocation-free rune getter shares the pinned Go Unicode17 printability table with native protocol diagnostics.
 
-Basic query statistics report actual execution phases, logical sample participation, useful source reads and
+Basic query statistics report actual execution phases, Prometheus's counts of queryable and read samples, and
 the peak of owned sample values. They use fixed-size observations; per-step arrays remain disabled.
 Every caller checks the library's interface version before use; the header says when the version changes.
 

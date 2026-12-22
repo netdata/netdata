@@ -3164,6 +3164,7 @@ impl<'q> Graph<'q> {
                         lookup_ms: schedule.start_ms,
                         copies,
                         per_tick: false,
+                        reads_per_tick: false,
                     }),
                     map_grid: grid,
                     schedule: WindowSchedule {
@@ -3982,6 +3983,7 @@ impl<'q> Graph<'q> {
                     lookup_ms: average.clock.end(grid.start_ms),
                     copies: grid.steps().expect("validated parent grid"),
                     per_tick: false,
+                    reads_per_tick: false,
                 },
             ),
             map_grid: grid,

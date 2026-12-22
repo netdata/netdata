@@ -356,7 +356,7 @@ fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
                 [(4000, value.to_bits())],
                 "{expression}"
             );
-            assert_eq!(observations.statistics.samples.samples_read, 8);
+            assert_eq!(observations.statistics.samples.samples_read, 2);
             observations.assert_memory_released();
             provider.assert_closed();
         }
@@ -910,7 +910,7 @@ fn grouped_raw_selector_resumes_sparse_future_pages() {
             "page {page}"
         );
         assert_eq!(
-            observations.statistics.samples.samples_read, 4,
+            observations.statistics.samples.samples_read, 12,
             "page {page}"
         );
         observations.assert_memory_released();
@@ -962,7 +962,7 @@ fn grouped_raw_selector_failure_drains_every_remaining_tick() {
             "{mode}"
         );
         assert_eq!(
-            report.observations.statistics.samples.samples_read, 2,
+            report.observations.statistics.samples.samples_read, 3,
             "{mode}"
         );
         assert_eq!((sink.commits, sink.aborts), (0, 1));

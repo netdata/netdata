@@ -139,11 +139,12 @@ fn mapped_subqueries_match_go_reference_and_open_each_source_once() {
                 let observed = check_reference(&query, &provider, request, &control, false, 0);
                 // Sixteen sources at 1 Hz, scanned once through 20s. With rate[3s]
                 // every 4s the first window starts strictly after 1s. The four
-                // later gaps (5, 9, 13, 17) are traversed but never participate.
-                let (fetched, read) = if inner == 4 && body.contains("rate(") {
-                    (19, 5 * 3)
-                } else {
-                    (20, 20)
+                // later gaps (5, 9, 13, 17) are traversed but never participate. A selector
+                // reads one sample at each inner step.
+                let (fetched, read) = match (body.contains("rate("), inner) {
+                    (true, 4) => (19, 5 * 3),
+                    (true, _) => (20, 20),
+                    (false, _) => (20, 20 / inner),
                 };
                 assert_eq!(
                     (
