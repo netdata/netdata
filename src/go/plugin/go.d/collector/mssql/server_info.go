@@ -34,6 +34,15 @@ func newServerInfo(version string, edition int) *serverInfo {
 	}
 }
 
+func readServerInfo(ctx context.Context, db mssqlfunc.Queryer) (*serverInfo, error) {
+	var version string
+	var edition int
+	if err := db.QueryRowContext(ctx, queryServerInfo).Scan(&version, &edition); err != nil {
+		return nil, err
+	}
+	return newServerInfo(version, edition), nil
+}
+
 // Check and Functions can start before the first collection. A slow probe on a
 // separate pool must not replace the version already observed by metrics.
 func (c *Collector) ensureServerInfo(ctx context.Context, db mssqlfunc.Queryer) error {
@@ -41,12 +50,10 @@ func (c *Collector) ensureServerInfo(ctx context.Context, db mssqlfunc.Queryer) 
 		return nil
 	}
 
-	var version string
-	var edition int
-	if err := db.QueryRowContext(ctx, queryServerInfo).Scan(&version, &edition); err != nil {
+	info, err := readServerInfo(ctx, db)
+	if err != nil {
 		return err
 	}
-	info := newServerInfo(version, edition)
 	if c.serverInfo.CompareAndSwap(nil, info) {
 		c.Debugf("connected to SQL Server version %s (major: %d, engine edition: %d)",
 			info.version, info.majorVersion, info.engineEdition)
