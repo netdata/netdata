@@ -218,7 +218,8 @@ Each `.gz.run` is a `makeself` archive: a shell prefix that extracts the gzipped
 
 ## Build cache
 
-`artifacts/cache/<arch>/<tuning-flags-hash>/<job-key>/` holds compiled third-party build trees. Jobs use the
+`artifacts/cache/<arch>/<recipe-hash>/<job-key>/` holds compiled third-party build trees. The hash covers the tuning
+flags, every dependency job (`jobs/[0-6][0-9]-*.sh`), `bundled-packages.version` and `functions.sh`. Jobs use the
 versions pinned in `packaging/makeself/bundled-packages.version` for their build directory names.
 `packaging/makeself/functions.sh` owns the path and reuse logic in `cache_path()`, `fetch()`, `fetch_git()`,
 and `store_cache()`.
@@ -228,9 +229,11 @@ Implications:
 - First build: ~22-25 min on a 24-core host (most time = third-party compile + Rust crate compile + LTO link of the C plugins).
 - Cache hit: ~10-15 min (skips the third-party deps; only the netdata sources rebuild).
 - The cache survives `git checkout` and `git clean -fd` (it's under the gitignored `artifacts/`).
-- A version bump changes that dependency's build directory. Other dependencies can reuse their cached trees.
+- A version bump or any edit to a dependency job or `functions.sh` changes the hash, so every dependency rebuilds
+  once. Edits to the netdata job (70) and the packaging jobs after it keep the cache. Old hash directories stay on
+  disk until removed.
 - A builder image with different packages or compiler versions can reuse the same entry when the architecture,
-  tuning flags, job key, and versioned build directory match. For a cold rebuild, build in an isolated checkout
+  recipe hash, job key, and versioned build directory match. For a cold rebuild, build in an isolated checkout
   with no restored cache, or preserve the exact cache entry outside the active cache path. Keep the rest of
   `artifacts/` to preserve installers and caches for other architectures. Any deletion still needs the existing
   task authorization.

@@ -39,18 +39,19 @@ func (t mssqlFunctionTimeout) contextError(ctx context.Context, err error) *func
 }
 
 // runFunction bounds a Function request by its own timeout and resolves the SQL engine
-// edition before collect runs edition-specific SQL.
+// edition through db, the pool of the Function, before collect runs edition-specific SQL.
 func (r *router) runFunction(
 	ctx context.Context,
+	db Queryer,
 	timeout mssqlFunctionTimeout,
 	collect func(context.Context) *funcapi.FunctionResponse,
 ) *funcapi.FunctionResponse {
-	if r.deps.DB() == nil {
+	if db == nil {
 		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, timeout.value)
 	defer cancel()
-	if err := r.deps.EnsureServerInfo(queryCtx); err != nil {
+	if err := r.deps.EnsureServerInfo(queryCtx, db); err != nil {
 		if response := timeout.contextError(queryCtx, err); response != nil {
 			return response
 		}
@@ -59,7 +60,8 @@ func (r *router) runFunction(
 	return collect(queryCtx)
 }
 
-func (r *router) xeReadPermission() string {
+// serverStatePermission is the grant that server-wide views and Extended Events targets need.
+func (r *router) serverStatePermission() string {
 	if r.deps.ServerInfo().AzureSQLDatabase {
 		return "VIEW DATABASE PERFORMANCE STATE"
 	}
@@ -94,6 +96,7 @@ func newRouter(deps Deps, log *logger.Logger, cfg FunctionsConfig) *router {
 	}
 	r.handlers[topQueriesMethodID] = newFuncTopQueries(r)
 	r.handlers[queryHistoryMethodID] = newFuncQueryHistory(r)
+	r.handlers[runningQueriesMethodID] = newFuncRunningQueries(r)
 	r.handlers[deadlockInfoMethodID] = newFuncDeadlockInfo(r)
 	r.handlers[errorInfoMethodID] = newFuncErrorInfo(r)
 	return r
@@ -134,6 +137,7 @@ func Methods() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{
 		topQueriesFunctionConfig(),
 		queryHistoryFunctionConfig(),
+		runningQueriesFunctionConfig(),
 		deadlockInfoFunctionConfig(),
 		errorInfoFunctionConfig(),
 	}

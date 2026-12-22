@@ -93,7 +93,7 @@ func (c *Collector) Init(ctx context.Context) error {
 	}
 	c.httpClient = httpClient
 
-	prom, err := c.initPrometheusClient(ctx, httpClient)
+	prom, err := c.initPrometheusClient(httpClient)
 	if err != nil {
 		return fmt.Errorf("init Prometheus client: %v", err)
 	}

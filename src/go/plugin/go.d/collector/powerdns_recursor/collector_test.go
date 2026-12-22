@@ -56,6 +56,14 @@ func TestCollector_Init(t *testing.T) {
 				},
 			},
 		},
+		"fails on URL without scheme": {
+			wantFail: true,
+			config: Config{
+				HTTPConfig: web.HTTPConfig{
+					RequestConfig: web.RequestConfig{URL: "127.0.0.1:8081"},
+				},
+			},
+		},
 		"fails on invalid TLSCA": {
 			wantFail: true,
 			config: Config{

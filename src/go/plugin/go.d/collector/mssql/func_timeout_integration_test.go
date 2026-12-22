@@ -16,7 +16,7 @@ import (
 )
 
 func TestIntegration_FunctionsDoNotWaitForMetrics(t *testing.T) {
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info"} {
+	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
 		t.Run(method, func(t *testing.T) {
 			c := New()
 			c.DSN = getDSN(t)

@@ -11,19 +11,14 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-func (c *Collector) initSsacliBinary() (ssacliBinary, error) {
-	if runtime.GOOS == "windows" {
-		return c.initDirectSsacliExec()
+func (c *Collector) initSsacli() (ssacli, error) {
+	if runtime.GOOS != "windows" {
+		return &ndsudoSsacli{
+			Logger:  c.Logger,
+			timeout: c.Timeout.Duration(),
+		}, nil
 	}
-	return c.initNdsudoSsacliExec()
-}
 
-func (c *Collector) initNdsudoSsacliExec() (ssacliBinary, error) {
-	ssacliExec := newNdsudoSsacliExec(c.Timeout.Duration(), c.Logger)
-	return ssacliExec, nil
-}
-
-func (c *Collector) initDirectSsacliExec() (ssacliBinary, error) {
 	path, err := ndexec.FindBinary(
 		[]string{"ssacli", "SSACLI", "hpssacli"},
 		[]string{
@@ -34,10 +29,13 @@ func (c *Collector) initDirectSsacliExec() (ssacliBinary, error) {
 		},
 	)
 	if err != nil {
-		return nil, fmt.Errorf("ssacli: %w", err)
+		return nil, fmt.Errorf("find the ssacli binary: %w", err)
 	}
-
 	c.Debugf("found ssacli at: %s", path)
 
-	return newDirectSsacliExec(path, c.Timeout.Duration(), c.Logger), nil
+	return &directSsacli{
+		Logger:     c.Logger,
+		binaryPath: path,
+		timeout:    c.Timeout.Duration(),
+	}, nil
 }

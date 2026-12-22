@@ -24,7 +24,7 @@ Module: snmp
 
 ## Overview
 
-Monitor Cyberpower PDU (pdu) with Netdata over SNMP. Netdata recognizes the device automatically by its `sysObjectID` (recognized across 1 device identifiers) and collects the metrics this profile declares — on top of the generic SNMP baseline — with no manual OID configuration.
+Monitor Cyberpower PDU (pdu) with Netdata over SNMP. Netdata recognizes the device automatically by its `sysObjectID` (recognized across 2 device identifiers) and collects the metrics this profile declares — on top of the generic SNMP baseline — with no manual OID configuration.
 
 Netdata's SNMP collector matches the device to the **cyberpower-pdu.yaml** profile via `sysObjectID`/`sysDescr`, then polls the OIDs it declares.
 

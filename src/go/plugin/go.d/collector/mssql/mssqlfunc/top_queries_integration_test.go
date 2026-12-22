@@ -99,7 +99,7 @@ const topQueriesPlanCacheSQLFixture = `
 WITH fixture_stats AS (
   SELECT CAST(0x1122334455667788 AS binary(8)) AS query_hash,
          CAST(0x01 AS varbinary(64)) AS sql_handle, CAST(0x01 AS varbinary(64)) AS plan_handle,
-         0 AS statement_start_offset, -1 AS statement_end_offset,
+         DATALENGTH(N'/*😀*/ ') AS statement_start_offset, -1 AS statement_end_offset,
          CAST('2026-01-01T10:00:00' AS datetime) AS last_execution_time,
          CAST(1 AS bigint) AS execution_count,
          CAST(900000 AS bigint) AS total_elapsed_time, CAST(900000 AS bigint) AS last_elapsed_time,
@@ -108,7 +108,7 @@ WITH fixture_stats AS (
          CAST(10 AS bigint) AS total_rows, CAST(10 AS bigint) AS last_rows,
          CAST(2 AS bigint) AS total_dop, CAST(2 AS bigint) AS last_dop
   UNION ALL
-  SELECT 0x1122334455667788, 0x01, 0x02, 0, -1, '2026-01-01T11:00:00',
+  SELECT 0x1122334455667788, 0x01, 0x02, DATALENGTH(N'/*😀*/ '), -1, '2026-01-01T11:00:00',
          3, 30000, 10000, 5000, 15000, 12000, 4000, 9, 3, 9, 3
   UNION ALL
   -- A newer system-database row must be excluded before ranking or aggregation.
@@ -116,7 +116,7 @@ WITH fixture_stats AS (
          1, 800000, 800000, 800000, 800000, 300000, 300000, 8, 8, 8, 8
 ), fixture_text AS (
   SELECT CAST(0x01 AS varbinary(64)) AS sql_handle,
-         CAST('SELECT value FROM sample' AS nvarchar(max)) AS text, CAST(NULL AS smallint) AS dbid
+         CAST(N'/*😀*/ SELECT value FROM sample' AS nvarchar(max)) COLLATE Latin1_General_100_CI_AS_SC AS text, CAST(NULL AS smallint) AS dbid
   UNION ALL
   SELECT 0x02, 'SELECT value FROM sample', 1
 )

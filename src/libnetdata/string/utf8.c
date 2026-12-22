@@ -3,13 +3,7 @@
 #include "../libnetdata.h"
 
 #if defined(OS_WINDOWS)
-/*
- * Convert any CodePage to UTF16
- * Goals:
- *   1. Destination is always NULL terminated
- *   2. If the destination buffer is not enough, return as much as possible data (truncate)
- *   3. Always return the number of wide characters written, including the null terminator
- */
+// Convert any CodePage to UTF16. See the contract in utf8.h.
 
 size_t any_to_utf16(uint32_t CodePage, wchar_t *dst, size_t dst_size, const char *src, int src_len, bool *truncated) {
     if(!src || src_len == 0) {
@@ -78,7 +72,7 @@ size_t any_to_utf16(uint32_t CodePage, wchar_t *dst, size_t dst_size, const char
             // free the temporary buffer
             freez(tmp);
 
-            // return the actual bytes written
+            // return the UTF-16 units written, including the NUL
             return MIN(len, dst_size);
         }
 
@@ -114,13 +108,7 @@ size_t any_to_utf16(uint32_t CodePage, wchar_t *dst, size_t dst_size, const char
     return len;
 }
 
-/*
- * Convert UTF16 (wide-character string) to UTF8
- * Goals:
- *   1. Destination is always NULL terminated
- *   2. If the destination buffer is not enough, return as much as possible data (truncate)
- *   3. Always return the number of bytes written, including the null terminator
- */
+// Convert UTF16 (wide-character string) to UTF8. See the contract in utf8.h.
 
 size_t utf16_to_utf8(char *dst, size_t dst_size, const wchar_t *src, int src_len, bool *truncated) {
     if (!src || src_len == 0) {

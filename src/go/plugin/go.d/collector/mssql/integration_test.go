@@ -11,6 +11,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -67,7 +68,7 @@ func TestIntegration_FullCollection(t *testing.T) {
 			wait, _ := labels.Get("wait_type")
 			category, _ := labels.Get("wait_category")
 			assert.NotEmpty(t, wait)
-			assert.Equal(t, waitCategory(wait), category)
+			assert.Equal(t, waitcategory.Of(wait), category)
 			assert.Positive(t, value)
 		})
 	}

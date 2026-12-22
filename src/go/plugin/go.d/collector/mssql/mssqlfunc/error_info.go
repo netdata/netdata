@@ -183,7 +183,7 @@ func (f *funcErrorInfo) MethodParams(ctx context.Context, method string) ([]func
 
 func (f *funcErrorInfo) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
 	r := f.router
-	return r.runFunction(ctx, r.cfg.errorInfoTimeout(), f.collectData)
+	return r.runFunction(ctx, r.deps.DB(), r.cfg.errorInfoTimeout(), f.collectData)
 }
 
 func (f *funcErrorInfo) Cleanup(ctx context.Context) {}
@@ -200,7 +200,7 @@ func (f *funcErrorInfo) collectData(ctx context.Context) *funcapi.FunctionRespon
 		if response := f.router.cfg.errorInfoTimeout().contextError(ctx, err); response != nil {
 			return response
 		}
-		if isDeadlockPermissionError(err) {
+		if isPermissionError(err) {
 			return &funcapi.FunctionResponse{
 				Status:  403,
 				Message: f.router.errorInfoPermissionMessage(),
@@ -250,7 +250,7 @@ func errorInfoHelp(source string) string {
 }
 
 func (r *router) errorInfoPermissionMessage() string {
-	permission := r.xeReadPermission()
+	permission := r.serverStatePermission()
 	if r.deps.ServerInfo().AzureSQLDatabase && r.cfg.ErrorInfo.UseRingBuffer {
 		permission = "VIEW DATABASE STATE"
 	}
@@ -432,7 +432,7 @@ func classifyMSSQLErrorAttrError(err error) string {
 	if err == nil {
 		return mssqlErrorAttrNotEnabled
 	}
-	if isDeadlockPermissionError(err) {
+	if isPermissionError(err) {
 		return mssqlErrorAttrNotEnabled
 	}
 	msg := strings.ToLower(err.Error())
@@ -606,7 +606,7 @@ func (r *router) fetchMSSQLErrorRowsFromSystemHealth(ctx context.Context, limit 
 func shouldFallbackErrorInfo(err error) bool {
 	return !errors.Is(err, context.Canceled) &&
 		!errors.Is(err, context.DeadlineExceeded) &&
-		!isDeadlockPermissionError(err)
+		!isPermissionError(err)
 }
 
 func (r *router) fetchMSSQLErrorRowsFromTarget(ctx context.Context, target mssqlXEventReadTarget, sessionName string, limit int, source string) (string, string, []mssqlErrorRow, error) {

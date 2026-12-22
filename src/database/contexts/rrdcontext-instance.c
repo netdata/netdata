@@ -214,8 +214,9 @@ static bool rrdinstance_conflict_callback(const DICTIONARY_ITEM *item __maybe_un
                    "RRDINSTANCE: '%s' cannot change id to '%s'",
                    string2str(ri->id), string2str(ri_new->id));
 
-    // the uuid and the metadata strings are swapped under the instance spinlock: the loader of the own labels
-    // reads the uuid under it (load_instance_labels_on_demand()), and the readers of the strings take their
+    // the uuid and the metadata strings are swapped under the instance spinlock: the loader of the own labels and
+    // the other readers of the uuid read it under it (load_instance_labels_on_demand(), rrdinstance_uuid_copy()),
+    // so they never see an id rrdinstance_free(ri_new) below may release, and the readers of the strings take their
     // references under it (rrdinstance_acquired_*_dup(), rrdcontext_update_from_collected_rrdinstance()),
     // before rrdinstance_free(ri_new) below releases the old strings
     spinlock_lock(&ri->spinlock);

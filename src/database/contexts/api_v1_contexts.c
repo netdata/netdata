@@ -209,9 +209,12 @@ static inline int rrdinstance_to_json_callback(const DICTIONARY_ITEM *item, void
     buffer_json_member_add_object(wb, id);
 
     if(options & RRDCONTEXT_OPTION_SHOW_UUIDS) {
-        char uuid[UUID_STR_LEN];
-        uuid_unparse(*uuidmap_uuid_ptr(ri->uuid), uuid);
-        buffer_json_member_add_string(wb, "uuid", uuid);
+        nd_uuid_t ri_uuid;
+        if(rrdinstance_uuid_copy(ri, ri_uuid)) {
+            char uuid[UUID_STR_LEN];
+            uuid_unparse(ri_uuid, uuid);
+            buffer_json_member_add_string(wb, "uuid", uuid);
+        }
     }
 
     // these are replaced while we use them: take our own references (rrdinstance_acquired_name_dup())

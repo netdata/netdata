@@ -4,7 +4,8 @@ extends:
 selector:
   - sysobjectid:
       include:
-        - 1.3.6.1.4.1.3808.1.1.*
+        - 1.3.6.1.4.1.3808.1.1.3  # ePDU
+        - 1.3.6.1.4.1.3808.1.1.6  # ePDU2
 
 metadata:
   device:

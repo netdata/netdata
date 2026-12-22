@@ -61,10 +61,11 @@ CROSS APPLY target_data.nodes('RingBufferTarget/event[@name="xml_deadlock_report
 ORDER BY deadlock_time DESC;
 `
 
-// queryDatabaseNamesByID retrieves database_id to name mappings.
+// queryDatabaseNamesByID retrieves database_id to name mappings. READPAST leaves out a
+// database that is being created or restored: without it the read waits until that ends.
 const queryDatabaseNamesByID = `
 SELECT database_id, name
-FROM sys.databases;
+FROM sys.databases WITH (READPAST);
 `
 
 // queryQueryStoreSupported reports whether this instance exposes Query Store.

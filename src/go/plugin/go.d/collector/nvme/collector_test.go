@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux || freebsd || openbsd || netbsd || dragonfly
+
 package nvme
 
 import (
@@ -38,8 +40,6 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 }
 
 func TestCollector_Init(t *testing.T) {
-	// Windows resolves the binary directly. Other platforms use ndsudo.
-	collecttest.InstallFakeExecutable(t, "nvme")
 	creator, ok := collectorapi.DefaultRegistry.Lookup("nvme")
 	require.True(t, ok)
 	require.NotNil(t, creator.CreateV2)

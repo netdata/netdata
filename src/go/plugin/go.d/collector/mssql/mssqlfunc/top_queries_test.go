@@ -21,7 +21,7 @@ func TestMSSQLMethods(t *testing.T) {
 	for _, method := range methods {
 		ids = append(ids, method.ID)
 	}
-	assert.Equal(t, []string{"top-queries", "query-history", "deadlock-info", "error-info"}, ids)
+	assert.Equal(t, []string{"top-queries", "query-history", "running-queries", "deadlock-info", "error-info"}, ids)
 
 	// The sort options must be known before any job runs.
 	for _, method := range methods[:2] {

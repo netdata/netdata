@@ -5,72 +5,54 @@ package powerdns
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
-const (
-	urlPathLocalStatistics = "/api/v1/servers/localhost/statistics"
+var (
+	errRecursor     = errors.New("the server is PowerDNS Recursor, not PowerDNS Authoritative Server")
+	errNoStatistics = errors.New("the response has no PowerDNS Authoritative Server statistics")
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	statistics, err := c.scrapeStatistics(ctx)
+// recursorStatistics are statistics that PowerDNS Recursor has and the Authoritative Server does not. Recursor serves
+// its statistics at the same path.
+var recursorStatistics = []string{"over-capacity-drops", "tcp-questions"}
+
+// collectStatistics returns the value of every charted statistic by name. A statistic that PowerDNS did not return, or
+// returned without an integer value, stays NaN.
+func (c *Collector) collectStatistics(ctx context.Context) (map[string]metrix.SampleValue, error) {
+	items, err := c.fetchStatistics(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	collected := make(map[string]int64)
-
-	c.collectStatistics(collected, statistics)
-
-	if !isPowerDNSAuthoritativeNSMetrics(collected) {
-		return nil, errors.New("returned metrics aren't PowerDNS Authoritative Server metrics")
-	}
-
-	return collected, nil
-}
-
-func isPowerDNSAuthoritativeNSMetrics(collected map[string]int64) bool {
-	// PowerDNS Recursor has same endpoint and returns data in the same format.
-	_, ok1 := collected["over-capacity-drops"]
-	_, ok2 := collected["tcp-questions"]
-	return !ok1 && !ok2
-}
-
-func (c *Collector) collectStatistics(collected map[string]int64, statistics statisticMetrics) {
-	for _, s := range statistics {
-		// https://doc.powerdns.com/authoritative/http-api/statistics.html#statisticitem
-		if s.Type != "StatisticItem" {
+	values := newStatisticValues()
+	found := false
+	for _, item := range items {
+		if item.Type != itemTypeSingleValue {
+			continue
+		}
+		if slices.Contains(recursorStatistics, item.Name) {
+			return nil, dyncfg.NewPublicError(errRecursor.Error(), errRecursor)
+		}
+		if _, charted := values[item.Name]; !charted {
 			continue
 		}
 
-		value, ok := s.Value.(string)
-		if !ok {
-			c.Debugf("%s value (%v) unexpected type: want=string, got=%T.", s.Name, s.Value, s.Value)
-			continue
-		}
-
-		v, err := strconv.ParseInt(value, 10, 64)
+		text, _ := item.Value.(string)
+		value, err := strconv.ParseInt(text, 10, 64)
 		if err != nil {
-			c.Debugf("%s value (%v) parse error: %v", s.Name, s.Value, err)
+			c.Debugf("statistic '%s' has no integer value: %v", item.Name, item.Value)
 			continue
 		}
-
-		collected[s.Name] = v
+		values[item.Name] = metrix.SampleValue(value)
+		found = true
 	}
-}
-
-func (c *Collector) scrapeStatistics(ctx context.Context) ([]statisticMetric, error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathLocalStatistics)
-	if err != nil {
-		return nil, err
+	if !found {
+		return nil, dyncfg.NewPublicError(errNoStatistics.Error(), errNoStatistics)
 	}
-
-	var stats statisticMetrics
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &stats); err != nil {
-		return nil, err
-	}
-
-	return stats, nil
+	return values, nil
 }
