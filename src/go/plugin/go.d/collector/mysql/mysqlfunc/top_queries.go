@@ -4,6 +4,7 @@ package mysqlfunc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -186,7 +187,9 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]fun
 	}
 	switch method {
 	case topQueriesMethodID:
-		return f.methodParams(ctx)
+		queryCtx, cancel := context.WithTimeout(ctx, f.router.cfg.topQueriesTimeout())
+		defer cancel()
+		return f.methodParams(queryCtx)
 	default:
 		return nil, fmt.Errorf("unknown method: %s", method)
 	}
@@ -214,10 +217,12 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 // Cleanup implements funcapi.MethodHandler.
 func (f *funcTopQueries) Cleanup(ctx context.Context) {}
 
+// methodParams returns nil when a discovery query fails, so the declared options apply and Handle, which runs the query
+// again, reports the failure with its own status. It returns an error only when the server cannot provide the data.
 func (f *funcTopQueries) methodParams(ctx context.Context) ([]funcapi.ParamConfig, error) {
 	available, err := isPerformanceSchemaEnabled(ctx, f.router.deps)
 	if err != nil {
-		return nil, err
+		return nil, nil
 	}
 	if !available {
 		return nil, fmt.Errorf("performance_schema is not enabled")
@@ -225,7 +230,7 @@ func (f *funcTopQueries) methodParams(ctx context.Context) ([]funcapi.ParamConfi
 
 	availableCols, err := f.detectStatementsColumns(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil
 	}
 	cols := f.buildAvailableColumns(availableCols)
 	if len(cols) == 0 {
@@ -259,10 +264,7 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 func (f *funcTopQueries) checkPerformanceSchema(ctx context.Context) *funcapi.FunctionResponse {
 	available, err := isPerformanceSchemaEnabled(ctx, f.router.deps)
 	if err != nil {
-		return &funcapi.FunctionResponse{
-			Status:  500,
-			Message: fmt.Sprintf("failed to check performance_schema availability: %v", err),
-		}
+		return discoveryErrorResponse(ctx, "failed to check performance_schema availability", err)
 	}
 	if !available {
 		return &funcapi.FunctionResponse{
@@ -273,13 +275,17 @@ func (f *funcTopQueries) checkPerformanceSchema(ctx context.Context) *funcapi.Fu
 	return nil
 }
 
+func discoveryErrorResponse(ctx context.Context, msg string, err error) *funcapi.FunctionResponse {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return funcapi.ErrorResponse(504, "query timed out")
+	}
+	return funcapi.InternalErrorResponse("%s: %v", msg, err)
+}
+
 func (f *funcTopQueries) detectAndFilterColumns(ctx context.Context) ([]topQueriesColumn, map[string]bool, *funcapi.FunctionResponse) {
 	availableCols, err := f.detectStatementsColumns(ctx)
 	if err != nil {
-		return nil, nil, &funcapi.FunctionResponse{
-			Status:  500,
-			Message: fmt.Sprintf("failed to detect available columns: %v", err),
-		}
+		return nil, nil, discoveryErrorResponse(ctx, "failed to detect available columns", err)
 	}
 
 	cols := f.buildAvailableColumns(availableCols)

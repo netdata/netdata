@@ -4,10 +4,13 @@ package mysqlfunc
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -121,4 +124,55 @@ func TestFuncTopQueries_collectData_SortFallbackAndErrorColumns(t *testing.T) {
 	assert.Nil(t, row[5])                         // errorNumber
 
 	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// The Functions controller turns a MethodParams error into a generic 503, so only a lasting condition may return one.
+func TestFuncTopQueries_DiscoveryFailure(t *testing.T) {
+	fail := func(q *sqlmock.ExpectedQuery) { q.WillReturnError(errors.New("connection lost")) }
+	hang := func(q *sqlmock.ExpectedQuery) { q.WillReturnRows(sqlmock.NewRows(nil)).WillDelayFor(10 * time.Second) }
+
+	tests := map[string]struct {
+		performanceSchema string                         // empty: the query of the setting is the one that breaks
+		breakQuery        func(q *sqlmock.ExpectedQuery) // nil: no query breaks
+		wantParamsError   bool
+		wantStatus        int
+	}{
+		"performance_schema query fails":     {breakQuery: fail, wantStatus: 500},
+		"performance_schema query times out": {breakQuery: hang, wantStatus: 504},
+		"columns query fails":                {performanceSchema: "ON", breakQuery: fail, wantStatus: 500},
+		"columns query times out":            {performanceSchema: "ON", breakQuery: hang, wantStatus: 504},
+		"performance_schema is off":          {performanceSchema: "OFF", wantParamsError: true, wantStatus: 503},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			for range 2 { // MethodParams, then Handle
+				query := mock.ExpectQuery(querySelectPerformanceSchema)
+				if test.performanceSchema != "" {
+					query.WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(test.performanceSchema))
+				}
+				if test.performanceSchema == "ON" {
+					query = mock.ExpectQuery("FROM information_schema.COLUMNS")
+				}
+				if test.breakQuery != nil {
+					test.breakQuery(query)
+				}
+			}
+			deps := newTestDeps()
+			deps.setDB(db)
+			deps.cfg.TopQueries.Timeout = confopt.Duration(100 * time.Millisecond)
+			h := NewRouter(deps, nil, deps.cfg)
+
+			params, err := h.MethodParams(t.Context(), topQueriesMethodID)
+			assert.Equal(t, test.wantParamsError, err != nil, "MethodParams error: %v", err)
+			assert.Nil(t, params)
+
+			params = funcapi.MergeParamConfigs(topQueriesFunctionConfig().RequiredParams, params)
+			resp := h.Handle(t.Context(), topQueriesMethodID, funcapi.ResolveParams(params, nil))
+			assert.Equal(t, test.wantStatus, resp.Status, resp.Message)
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }

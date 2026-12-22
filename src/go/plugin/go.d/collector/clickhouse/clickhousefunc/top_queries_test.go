@@ -227,6 +227,35 @@ func TestFuncTopQueries_HandleErrors(t *testing.T) {
 	})
 }
 
+// The Functions controller turns a MethodParams error into a generic 503, so a failure to query the columns must leave
+// the status to Handle.
+func TestFuncTopQueries_DiscoveryFailure(t *testing.T) {
+	tests := map[string]struct {
+		deps       *fakeDeps
+		wantStatus int
+	}{
+		"query fails":     {deps: &fakeDeps{failColumns: true, err: errors.New("HTTP status code 500")}, wantStatus: 500},
+		"query times out": {deps: &fakeDeps{failColumns: true, block: true}, wantStatus: 504},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			h := NewRouter(test.deps, FunctionsConfig{Timeout: confopt.Duration(100 * time.Millisecond)})
+			// A MethodParams that ignores the configured timeout fails the test instead of blocking it.
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			params, err := h.MethodParams(ctx, topQueriesMethodID)
+			require.NoError(t, err)
+			assert.Nil(t, params)
+			require.NoError(t, ctx.Err())
+
+			params = funcapi.MergeParamConfigs(Methods()[0].RequiredParams, params)
+			resp := h.Handle(ctx, topQueriesMethodID, funcapi.ResolveParams(params, nil))
+			assert.Equal(t, test.wantStatus, resp.Status, resp.Message)
+		})
+	}
+}
+
 // The page names the columns as the table headers do. A server that logs fewer columns returns fewer of them.
 func TestMetadataDocumentsFunctions(t *testing.T) {
 	metadata, err := os.ReadFile("../metadata.yaml")
@@ -259,13 +288,15 @@ type fakeDeps struct {
 	err     error // of the query of system.query_log
 	block   bool  // that query runs until its context ends
 
+	failColumns bool // err and block apply to the query of system.columns too
+
 	queries []string
 }
 
 func (d *fakeDeps) QueryJSON(ctx context.Context, query string, dest any) error {
 	d.queries = append(d.queries, query)
 
-	if strings.Contains(query, "FROM system.columns") {
+	if strings.Contains(query, "FROM system.columns") && !d.failColumns {
 		var rows []map[string]string
 		for _, name := range d.columns {
 			rows = append(rows, map[string]string{"name": name})
