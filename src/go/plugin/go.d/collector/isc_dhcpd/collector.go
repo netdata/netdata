@@ -7,115 +7,85 @@ package isc_dhcpd
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
-	"time"
+	"os"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
-//go:embed "config_schema.json"
+//go:embed config_schema.json
 var configSchema string
+
+//go:embed charts.yaml
+var chartTemplateYAML string
 
 func init() {
 	collectorapi.Register("isc_dhcpd", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Defaults: collectorapi.Defaults{
-			UpdateEvery: 1,
-		},
-		Create: func() collectorapi.CollectorV1 { return New() },
-		Config: func() any { return &Config{} },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
+		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
-			LeasesPath: "/var/lib/dhcp/dhcpd.leases",
+			LeasesPath: "/var/lib/dhcp/dhcpd.leases", // Debian and Ubuntu packages
 		},
-
-		collected: make(map[string]int64),
+		store:   store,
+		metrics: newCollectorMetrics(store),
 	}
 }
-
-type (
-	Config struct {
-		UpdateEvery int    `yaml:"update_every,omitempty" json:"update_every"`
-		LeasesPath  string `yaml:"leases_path" json:"leases_path"`
-		// TODO: parse config file to extract configured pool
-		Pools []PoolConfig `yaml:"pools" json:"pools"`
-	}
-	PoolConfig struct {
-		Name     string `yaml:"name" json:"name"`
-		Networks string `yaml:"networks" json:"networks"`
-	}
-)
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	store   metrix.CollectorStore
+	metrics collectorMetrics
 
-	pools         []ipPool
-	leasesModTime time.Time
-	collected     map[string]int64
+	pools        []ipPool
+	activeLeases int64 // in all pools and outside them
+
+	countedFile os.FileInfo // the lease file that the counts come from, nil before the first count
 }
 
 func (c *Collector) Configuration() any {
 	return c.Config
 }
 
+func (c *Collector) MetricStore() metrix.CollectorStore {
+	return c.store
+}
+
+func (c *Collector) ChartTemplateYAML() string {
+	return chartTemplateYAML
+}
+
 func (c *Collector) Init(context.Context) error {
-	err := c.validateConfig()
-	if err != nil {
-		return fmt.Errorf("config validation: %v", err)
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 
-	pools, err := c.initPools()
+	pools, err := newPools(c.Pools, c.metrics)
 	if err != nil {
-		return fmt.Errorf("ip pools init: %v", err)
+		return fmt.Errorf("config validation: %w", err)
 	}
 	c.pools = pools
 
-	charts, err := c.initCharts(pools)
-	if err != nil {
-		return fmt.Errorf("charts init: %v", err)
-	}
-	c.charts = charts
-
-	c.Debugf("monitoring leases file: %v", c.Config.LeasesPath)
-	c.Debugf("monitoring ip pools: %v", c.Config.Pools)
+	c.Debugf("monitoring %d address pools with the leases of '%s'", len(c.pools), c.LeasesPath)
 
 	return nil
 }
 
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
-	if err != nil {
-		return err
-	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-	return nil
+func (c *Collector) Check(ctx context.Context) error {
+	return c.refreshCounts(ctx)
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-
-	return mx
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {}
