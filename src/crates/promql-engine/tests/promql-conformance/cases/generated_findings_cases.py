@@ -115,6 +115,12 @@ STANDARD = [
     ("type-written-above-a-window-that-a-product-stripped",
      'last_over_time((label_join(last_over_time((last_over_time(m[2s]) * 1)[1s:]), "__type__", "", "a"))[1s:])',
      ONE_AFTER_THE_OTHER, INSTANT),
+    ("name-of-a-float-and-a-histogram-row-that-a-label-function-joins",
+     'label_join(label_join(h, "x", "-", "a") or histogram_count(h), "x", "-", "a")', MIXED,
+     INSTANT | {"delayed_name_removal": True}),
+    ("name-of-a-joined-float-row-above-a-comparison",
+     'label_join(label_join(h, "x", "-", "a") or histogram_count(h), "x", "-", "a") > 0', MIXED,
+     INSTANT | {"delayed_name_removal": True}),
 ]
 # The same for the profile upstream-tests.
 UPSTREAM = [

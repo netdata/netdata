@@ -1638,6 +1638,7 @@ impl MatrixConsumer {
 struct MatrixLaneClass {
     time: i64,
     kinds: u8,
+    drop_name: bool,
     blocked_histogram: bool,
 }
 
@@ -1673,10 +1674,23 @@ impl MatrixLanes {
                     EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET).into(),
                 );
             }
+            if class.kinds == 0 {
+                class.drop_name = sample.drop_name;
+            }
             class.kinds |= kind;
             if class.kinds == 3 {
                 mixed = true;
                 class.blocked_histogram = true;
+            }
+        }
+        if mixed {
+            // The merged series keeps the name removal of its first row.
+            for sample in &mut input.samples {
+                if let Some(class) = self.classes.get(collisions.by_ordinal[sample.ordinal])
+                    && class.kinds == 3
+                {
+                    sample.drop_name = class.drop_name;
+                }
             }
         }
         // The merge has completed. Go transfers its logical credits before
