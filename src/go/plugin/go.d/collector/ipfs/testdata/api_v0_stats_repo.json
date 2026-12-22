@@ -2,6 +2,6 @@
   "RepoSize": 25495,
   "StorageMax": 10000000000,
   "NumObjects": 1,
-  "RepoPath": "/home/fotis/.ipfs",
+  "RepoPath": "/data/ipfs",
   "Version": "fs-repo@15"
 }
