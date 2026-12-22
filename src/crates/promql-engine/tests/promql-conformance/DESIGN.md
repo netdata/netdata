@@ -298,7 +298,9 @@ of the repository.
   live interval when an exact answer needs the samples again.
   - Pinned along time by `numerical_range_history_length_does_not_grow_retained_raw_memory` and
     `native_range_history_length_does_not_grow_retained_raw_memory` (the same peaks for a short and a long history).
-  - Along series: not pinned by a test.
+  - Pinned along series by `a_raw_sum_retains_one_groups_buckets_when_all_members_carry` (a sum of 64 histograms holds
+    the buckets of its one group) and `direct_subquery_keeps_one_raw_page_as_series_cardinality_grows` (one page for
+    each series).
 - **Reason.** A dbengine dataset can exceed RAM along time and along series.
 - **Consequence.** Replay trades provider work for memory. Descriptors, groups, histogram payloads, diagnostics and
   owned output still grow with the data: paging does not bound total query memory (`contract.json`,
@@ -526,7 +528,8 @@ of the repository.
   `total_queryable_samples` at each step, also at a step where another info series wins the join (`Range::finish`,
   `functions/info/range.rs`). Pinned by `range_info_keeps_a_carried_base_and_credits_the_selected_candidates`.
 - **The timestamp selector.** `timestamp()` of a selector holds one unit of `peak_samples` for the point it selects,
-  also for a native histogram, as pinned Go does (`ClockMember`, `eval/series/selector.rs`). Not pinned by a test.
+  also for a native histogram, as pinned Go does (`ClockMember`, `eval/series/selector.rs`). Pinned by
+  `a_timestamp_selector_holds_one_unit_for_a_histogram_of_any_size`.
 - **Timings.** The engine reports five of Prometheus's six timing fields; `exec_queue_time` is always 0 because there
   is no admission queue. The sixth, `resultSortTime`, times the caller's sort of a matrix result: the Agent sorts and
   times it (`src/web/api/promql/output.c`). The observations are taken before the output commits. Pinned by

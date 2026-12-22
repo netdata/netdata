@@ -920,6 +920,57 @@ mod tests {
     }
 
     #[test]
+    fn a_timestamp_selector_holds_one_unit_for_a_histogram_of_any_size() {
+        fn wide(index: usize) -> Sample {
+            Sample {
+                time_ms: (index as i64 + 1) * 1000,
+                start_time_ms: 0,
+                value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                    count: 100.0,
+                    positive_spans: Some(
+                        vec![Span {
+                            offset: 0,
+                            length: 100,
+                        }]
+                        .into(),
+                    ),
+                    positive_buckets: Some(vec![1.0; 100].into()),
+                    ..Default::default()
+                }),
+            }
+        }
+        for page in [1, 17] {
+            let account = EngineAccounting::default().query();
+            let control = Control::default();
+            let mut row = Row::new(&control, &account);
+            let series = GeneratedSeries::new(3, page, wide);
+            assert!(statistics::weight(wide(0).as_ref().value) > 1);
+            let mut member = open_clock_member(
+                &series,
+                bounds(1000, 3000),
+                schedule(1000, 3000, 1000, 1000),
+                &control,
+                &account,
+            )
+            .unwrap();
+            for tick in [1000, 2000, 3000] {
+                let mut seen = None;
+                member
+                    .visit(tick, &mut row, |_, sample, units| {
+                        seen = Some((sample.time_ms, units));
+                        Ok(())
+                    })
+                    .unwrap();
+                assert_eq!(seen, Some((tick, 1)));
+                assert_eq!(account.current_samples(), 1);
+            }
+            drop(member);
+            assert_eq!(account.current_samples(), 0);
+            assert_eq!(account.snapshot().statistics.samples.peak_samples, 1);
+        }
+    }
+
+    #[test]
     fn computed_selector_keeps_the_same_peak_for_short_and_long_inputs() {
         const STEP: i64 = 60_000;
         let peaks = [4, 32_768].map(|count| {
