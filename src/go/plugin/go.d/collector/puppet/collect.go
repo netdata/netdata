@@ -4,46 +4,30 @@ package puppet
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"net/url"
 
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
 
-var (
-	//https://puppet.com/docs/puppet/8/server/status-api/v1/services
-	urlPathStatusService  = "/status/v1/services"
-	urlQueryStatusService = url.Values{"level": {"debug"}}.Encode()
-)
-
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	stats, err := c.queryStatsService(ctx)
+func (c *Collector) queryJVMMetrics(ctx context.Context) (*jvmMetrics, error) {
+	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, "/status/v1/services")
 	if err != nil {
+		return nil, fmt.Errorf("create Puppet status request: %w", err)
+	}
+	req.URL.RawQuery = "level=debug"
+
+	var resp statusServiceResponse
+	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &resp); err != nil {
 		return nil, err
 	}
-
-	mx := stm.ToMap(stats)
-
-	return mx, nil
-}
-
-func (c *Collector) queryStatsService(ctx context.Context) (*statusServiceResponse, error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathStatusService)
-	if err != nil {
-		return nil, err
+	if resp.StatusService == nil {
+		return nil, errors.New("unexpected response: not puppet service status data")
 	}
 
-	req.URL.RawQuery = urlQueryStatusService
-
-	var stats statusServiceResponse
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &stats); err != nil {
-		return nil, err
+	jvm := resp.StatusService.Status.Experimental.JVMMetrics
+	if jvm == nil {
+		return nil, errors.New("no metrics collected")
 	}
-
-	if stats.StatusService == nil {
-		return nil, fmt.Errorf("unexpected response: not puppet service status data")
-	}
-
-	return &stats, nil
+	return jvm, nil
 }

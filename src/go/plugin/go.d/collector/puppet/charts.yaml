@@ -1,0 +1,85 @@
+version: v1
+context_namespace: puppet
+
+# Keep the existing chart IDs and priorities for history and dashboard ordering.
+groups:
+  - family: resources
+    metrics:
+      - jvm_heap_committed
+      - jvm_heap_used
+      - jvm_heap_max
+      - jvm_heap_init
+      - jvm_nonheap_committed
+      - jvm_nonheap_used
+      - jvm_nonheap_max
+      - jvm_nonheap_init
+      - cpu_usage
+      - gc_cpu_usage
+      - fd_used
+      - fd_max
+    charts:
+      - id: jvm_heap
+        context: jvm_heap
+        title: JVM Heap
+        units: MiB
+        type: area
+        dimensions:
+          - selector: jvm_heap_committed
+            name: committed
+            options:
+              divisor: 1048576
+          - selector: jvm_heap_used
+            name: used
+            options:
+              divisor: 1048576
+        variables:
+          - name: jvm_heap_max
+            selector: jvm_heap_max
+          - name: jvm_heap_init
+            selector: jvm_heap_init
+      - id: jvm_nonheap
+        context: jvm_nonheap
+        title: JVM Non-Heap
+        units: MiB
+        type: area
+        priority: 70001
+        dimensions:
+          - selector: jvm_nonheap_committed
+            name: committed
+            options:
+              divisor: 1048576
+          - selector: jvm_nonheap_used
+            name: used
+            options:
+              divisor: 1048576
+        variables:
+          - name: jvm_nonheap_max
+            selector: jvm_nonheap_max
+          - name: jvm_nonheap_init
+            selector: jvm_nonheap_init
+      - id: cpu
+        context: cpu
+        title: CPU usage
+        units: percentage
+        type: stacked
+        priority: 70002
+        dimensions:
+          - selector: cpu_usage
+            name: execution
+            options:
+              divisor: 1000
+          - selector: gc_cpu_usage
+            name: GC
+            options:
+              divisor: 1000
+      - id: fd_open
+        context: fdopen
+        title: File Descriptors
+        units: descriptors
+        priority: 70003
+        dimensions:
+          - selector: fd_used
+            name: used
+        variables:
+          - name: fd_max
+            selector: fd_max
