@@ -48,13 +48,16 @@ void stream_circular_buffer_destroy(STREAM_CIRCULAR_BUFFER *scb);
 // flushes all data in the buffer
 void stream_circular_buffer_flush_unsafe(STREAM_CIRCULAR_BUFFER *scb, size_t buffer_max_size);
 
-// recreates the buffer, but it does so every 5 minutes and only if the buffer has no data in it
-// it does not alter the since_ut time of the buffer, so this is assumed to be the same session
-// use this after deleting data from the buffer, to minimize the memory footprint of the buffer
+// Shrinks oversized storage back to the initial allocation, keeping max_size. Without force, it runs only when
+// no bytes are outstanding and at least five minutes have passed since the last recreate. Force skips both
+// checks; replacing the storage discards outstanding data, so flush first (stream_circular_buffer_flush_unsafe()
+// does). Every call that passes the checks updates last_recreate_ut and counts in stats.recreates, even when
+// the storage is not replaced. It does not touch last_flush_ut, so replication does not see it as a reconnect.
 void stream_circular_buffer_recreate_timed_unsafe(STREAM_CIRCULAR_BUFFER *scb, usec_t now_ut, bool force);
 
-// returns true if it increased the buffer size
-// if it changes the size, it updates the statistics
+// Sets the maximum buffer size when forced or when max_size is larger than the current limit; never lowers it
+// otherwise. Returns true when the limit was applied (and the statistics updated). It does not resize the
+// current allocation.
 bool stream_circular_buffer_set_max_size_unsafe(STREAM_CIRCULAR_BUFFER *scb, size_t max_size, bool force);
 
 // returns a pointer to the current circular buffer statistics

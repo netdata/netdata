@@ -93,7 +93,9 @@ Why:
   no proxy;
 - `web.NewHTTPRequest(ctx, c.RequestConfig)` and
   `web.NewHTTPRequestWithPath(ctx, c.RequestConfig, path)` apply user agent,
-  authentication, headers, body, and safe path joining;
+  authentication, headers, body, and safe path joining. Both read `bearer_token_file`, so do not build a request in
+  `Init()`: an `Init()` error is not retried, and a token file that appears later would leave the job failed. Check the
+  URL there with `web.ParseURL(c.URL)`;
 - `web` removes the password of `url` and `proxy_url` from its errors, and creates no request for a `url` in which a
   user name and password cannot be recognized, such as one without `http://`. The job log and the dynamic configuration
   reply show a collector's error as it is, unless the job uses secret references. In a collector's own errors and log

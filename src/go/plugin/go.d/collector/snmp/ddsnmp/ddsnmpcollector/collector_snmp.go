@@ -39,12 +39,10 @@ func getSNMPValues(
 			result, err := client.Get(ctx, chunk)
 			var status *gosnmp.StatusError
 			if errors.As(err, &status) {
-				if missing, ok := v1MissingOID(req, status, chunk); ok {
-					// V1 fails the whole request for one absent OID. Record that operation's
-					// missing value before retrying the remaining OIDs on an owned slice.
-					// Request diagnostics retain NoSuchName evidence even if this recovery succeeds.
-					recordMissingOID(client, gosnmp.VarBind{Name: chunk[missing], Value: gosnmp.NoSuchObjectValue()}, missingOIDs, stats)
-					chunk = slices.Delete(slices.Clone(chunk), missing, missing+1)
+				if missing, remaining, ok := snmputils.DropMissingOID(chunk, status); ok {
+					// Associate the missing OID with this operation before the next GET.
+					recordMissingOID(client, gosnmp.VarBind{Name: missing, Value: gosnmp.NoSuchObjectValue()}, missingOIDs, stats)
+					chunk = remaining
 					continue
 				}
 				err = snmputils.WithPacketFailure(fmt.Errorf("SNMP GET response error %s", status.Status), "get", status)
@@ -67,20 +65,6 @@ func getSNMPValues(
 		}
 	}
 	return pdus, nil
-}
-
-// v1MissingOID returns the position in chunk of the OID an SNMPv1 noSuchName
-// answer names. The error-index reads 255 for any larger index, so with more
-// than 255 OIDs an index of 255 names no OID for certain.
-func v1MissingOID(req requestConfig, status *gosnmp.StatusError, chunk []string) (int, bool) {
-	if req.version != gosnmp.Version1 || status.Status != gosnmp.NoSuchName {
-		return 0, false
-	}
-	index := int(status.Index)
-	if index < 1 || index > len(chunk) || index == 255 && len(chunk) > 255 {
-		return 0, false
-	}
-	return index - 1, true
 }
 
 func recordMissingOID(client snmputils.ScalarClient, pdu gosnmp.VarBind, missingOIDs map[string]bool, stats *ddsnmp.CollectionStats) {

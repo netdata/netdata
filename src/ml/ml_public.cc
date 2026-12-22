@@ -470,10 +470,11 @@ void ml_dimension_delete(RRDDIM *rd)
     if (!dim)
         return;
 
-    // Wait for any in-progress training to complete before deleting
-    // This prevents use-after-free crashes when training thread accesses dim->rd
+    // Training holds an acquired reference to this RRDDIM (AcquiredDimension), and this runs from the RRDDIM
+    // delete callback, so training should not normally be in progress here. As a backstop, poll for up to
+    // 3,000 sleeps of 10 ms; if training is still flagged after that, log it and delete anyway.
     size_t wait_iterations = 0;
-    const size_t max_wait_iterations = 3000; // 30 seconds max (3000 * 10ms)
+    const size_t max_wait_iterations = 3000; // 3000 sleeps of 10 ms: about 30 s of sleeping, longer in wall time
 
     spinlock_lock(&dim->slock);
     while (dim->training_in_progress && wait_iterations < max_wait_iterations) {

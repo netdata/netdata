@@ -4,48 +4,70 @@
     "title": "OpenLDAP collector configuration.",
     "type": "object",
     "properties": {
+      "url": {
+        "title": "URL",
+        "description": "URL of the LDAP server.",
+        "type": "string",
+        "default": "ldap://127.0.0.1:389"
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "Connection and read/write timeout, in seconds.",
+        "type": "number",
+        "minimum": 0.5,
+        "default": 2
+      },
+      "username": {
+        "title": "Bind DN",
+        "description": "Distinguished name (DN) of the LDAP account that Netdata logs in with. The account needs read access to the monitor database.",
+        "type": "string"
+      },
+      "password": {
+        "title": "Password",
+        "description": "Password of the LDAP account. OpenLDAP refuses a login without a password unless you allow it.",
+        "type": "string"
+      },
+      "tls_skip_verify": {
+        "title": "Skip TLS verification",
+        "description": "Skip verification of the server certificate chain and hostname.",
+        "type": "boolean",
+        "default": false
+      },
+      "tls_ca": {
+        "title": "TLS CA",
+        "description": "Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "tls_cert": {
+        "title": "TLS client certificate",
+        "description": "Path to a client certificate file for mutual TLS. Requires a client key.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "tls_key": {
+        "title": "TLS client key",
+        "description": "Path to the client key file for mutual TLS. Requires a client certificate.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
       },
       "autodetection_retry": {
         "title": "Detection retry",
-        "description": "Recheck interval in seconds. Zero means no recheck will be scheduled.",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
         "type": "integer",
         "minimum": 0,
-        "default": 60
-      },
-      "timeout": {
-        "title": "Timeout",
-        "description": "Timeout for establishing a connection and communication (reading and writing) in seconds.",
-        "type": "number",
-        "minimum": 0.5,
-        "default": 2
-      },
-      "url": {
-        "title": "URL",
-        "description": "LDAP server URL.",
-        "type": "string",
-        "default": "ldap://127.0.0.1:389"
-      },
-      "username": {
-        "title": "DN",
-        "description": "The distinguished name (DN) of the user authorized to view the monitor database.",
-        "type": "string",
-        "default": ""
-      },
-      "password": {
-        "title": "Password",
-        "description": "The password associated with the user identified by the DN.",
-        "type": "string",
-        "default": ""
+        "default": 0
       },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
       },
       "ha": {
@@ -88,29 +110,6 @@
             }
           }
         ]
-      },
-      "tls_skip_verify": {
-        "title": "Skip TLS verification",
-        "description": "If set, TLS certificate verification will be skipped.",
-        "type": "boolean"
-      },
-      "tls_ca": {
-        "title": "TLS CA",
-        "description": "The path to the CA certificate file for TLS verification.",
-        "type": "string",
-        "pattern": "^$|^/"
-      },
-      "tls_cert": {
-        "title": "TLS certificate",
-        "description": "The path to the client certificate file for TLS authentication.",
-        "type": "string",
-        "pattern": "^$|^/"
-      },
-      "tls_key": {
-        "title": "TLS key",
-        "description": "The path to the client key file for TLS authentication.",
-        "type": "string",
-        "pattern": "^$|^/"
       }
     },
     "required": [
@@ -145,16 +144,17 @@
     "ui:options": {
       "tabs": [
         {
-          "title": "Base",
+          "title": "Target",
           "fields": [
-            "update_every",
-            "autodetection_retry",
             "url",
-            "timeout",
+            "timeout"
+          ]
+        },
+        {
+          "title": "Auth",
+          "fields": [
             "username",
-            "password",
-            "vnode",
-            "ha"
+            "password"
           ]
         },
         {
@@ -165,11 +165,40 @@
             "tls_cert",
             "tls_key"
           ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
+          ]
         }
       ]
     },
+    "url": {
+      "ui:help": "The scheme selects the connection:\n\n- `ldap://127.0.0.1:389`: unencrypted. Use it for a server on this host.\n- `ldaps://ldap.example.com:636`: encrypted with TLS. The options on the TLS tab apply only to this scheme.\n- `ldapi:///run/slapd/ldapi`: the Unix socket of a server on this host.\n\nStartTLS is not supported: when the server requires encryption, use `ldaps://`."
+    },
+    "timeout": {
+      "ui:help": "Accepts decimals, for example `1.5`."
+    },
+    "username": {
+      "ui:placeholder": "cn=netdata,dc=example,dc=com",
+      "ui:help": "OpenLDAP keeps its counters in the monitor database, `cn=Monitor`. The integration page shows how to turn on that database, create the account and let it read the counters."
+    },
+    "password": {
+      "ui:widget": "password",
+      "ui:placeholder": "${env:LDAP_PASSWORD}"
+    },
     "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+      "ui:placeholder": "ldap-server",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
     "ha": {
       "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
@@ -181,18 +210,6 @@
       "group": {
         "ui:placeholder": "dc1"
       }
-    },
-    "autodetection_retry": {
-      "ui:help": "This option determines how frequently (in seconds) Netdata will retry data collection jobs that failed initially, with the value of 60 meaning it retries to start data collection jobs every 60 seconds, while setting it to 0 disables this retry mechanism entirely."
-    },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
-    },
-    "username": {
-      "ui:placeholder": "cn=admin,dc=example,dc=com"
-    },
-    "password": {
-      "ui:widget": "password"
     }
   }
 }

@@ -11,23 +11,18 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-type nsdControlBinary interface {
+// nsdControlCLI returns the output of `nsd-control stats_noreset`, which leaves the counters as they are.
+type nsdControlCLI interface {
 	stats() ([]byte, error)
 }
 
-func newNsdControlExec(timeout time.Duration, log *logger.Logger) *nsdControlExec {
-	return &nsdControlExec{
-		Logger:  log,
-		timeout: timeout,
-	}
-}
-
-type nsdControlExec struct {
+// ndsudoNSDControl runs nsd-control through ndsudo: by default, the netdata user cannot read its keys.
+type ndsudoNSDControl struct {
 	*logger.Logger
 
 	timeout time.Duration
 }
 
-func (e *nsdControlExec) stats() ([]byte, error) {
-	return ndexec.RunNDSudo(e.Logger, e.timeout, "nsd-control-stats")
+func (n *ndsudoNSDControl) stats() ([]byte, error) {
+	return ndexec.RunNDSudo(n.Logger, n.timeout, "nsd-control-stats")
 }

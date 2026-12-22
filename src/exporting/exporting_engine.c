@@ -58,11 +58,6 @@ static void exporting_clean_engine()
     if (!engine)
         return;
 
-#if HAVE_KINESIS
-    if (engine->aws_sdk_initialized)
-        aws_sdk_shutdown();
-#endif
-
 #ifdef ENABLE_PROMETHEUS_REMOTE_WRITE
     if (engine->protocol_buffers_initialized)
         protocol_buffers_shutdown();
