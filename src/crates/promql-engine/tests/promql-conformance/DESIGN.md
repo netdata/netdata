@@ -113,9 +113,11 @@ of the repository.
   excuses a different boolean, series or error.
 - **Known differences.** `known_differences.json` records, for each case list, the ids of the cases that still
   differ, by class: engine differences that wait for a fix, storage-fault cases that the harness cannot key to the
-  engine's calls, and cases where Prometheus's own answer varies. The harness fails on a new difference and on a
-  recorded one that now passes. [The harness guide](README.md#known-differences) owns the classes and the rules.
-  Pinned by `test_a_new_failure_fails` and `test_a_recorded_case_that_passes_fails` (`test_case_lists.py`).
+  engine's calls, and cases where Prometheus's own answer varies. The harness fails on a new difference, on a
+  recorded one that now passes and, where the class says how its cases differ, on a recorded one that differs in
+  another way. [The harness guide](README.md#known-differences) owns the classes and the rules.
+  Pinned by `test_a_new_failure_fails`, `test_a_recorded_case_that_passes_fails` and
+  `test_a_recorded_case_that_differs_in_another_way_is_a_new_failure` (`test_case_lists.py`).
 - **"Same input"** is the samples the provider delivers. Which samples exist is the provider's decision (see
   [What the provider decides](#what-the-provider-decides)).
 

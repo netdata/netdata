@@ -19,6 +19,7 @@ one case, unless its row gives the reason why it compares none (`statistics_exem
 import base64
 import hashlib
 import json
+import re
 import subprocess
 import tempfile
 import time
@@ -33,6 +34,7 @@ from typing import Callable
 import case_capture
 from build import directory
 from compare import checked_results, engine_statistics
+from difference import covers, described
 import layout
 from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
 
@@ -285,15 +287,23 @@ BY_NAME = {row.name: row for row in ROWS}
 
 
 def _checked_record(where, described, known, fields):
-    """Check one record of known_differences.json: classes with `fields`, and lists of ids by row and class."""
+    """Check one record of known_differences.json: classes with `fields`, and lists of ids by row and class.
+
+    A class may also say how its cases differ, with the regular expressions "difference" and "query" of
+    difference.covers.
+    """
     if type(described) is not dict or type(known) is not dict:
         raise ValueError(f"known_differences.json: {where}expected the objects \"classes\" and \"lists\"")
     for name, entry in described.items():
-        if (type(entry) is not dict or set(entry) != fields
+        if (type(entry) is not dict or set(entry) - {"difference", "query"} != fields
                 or type(entry["description"]) is not str or not entry["description"].strip()
                 or not (entry["example"] is None or type(entry["example"]) is str and entry["example"].strip())):
             raise ValueError(f"known_differences.json: {where}class {name}: expected {', '.join(sorted(fields))}; "
                              "a description, and an example or null")
+        if "query" in entry and "difference" not in entry:
+            raise ValueError(f"known_differences.json: {where}class {name}: \"query\" needs \"difference\"")
+        for key in entry.keys() & {"difference", "query"}:
+            re.compile(entry[key])
     used = set()
     for name, classes in known.items():
         if name not in BY_NAME:
@@ -631,16 +641,28 @@ class Recheck:
                 self.answers[ident].setdefault(json.dumps(answer, sort_keys=True), answer)
 
 
-def decide(row, judge, recheck, stored, outcomes, recorded):
-    """One replay's verdict: failing ids, the report, new failures, recorded cases now passing, varying cases."""
+def decide(row, judge, recheck, stored, outcomes, recorded, described_classes):
+    """One replay's verdict: failing ids, the report, new failures, recorded cases now passing, varying cases.
+
+    A recorded case is a new failure as well when its class says how its cases differ (`described_classes`:
+    the "classes" of the record) and this one differs in another way. The report's `differences` describes every failing case.
+    """
     failing, report = judge.failing(stored, outcomes)
     varies = set(recorded.get("R", ()))
+    report["differences"] = {ident: described(stored[ident], outcomes[ident],
+                                              report["semantic_failures"].get(ident, ()))
+                             for ident in sorted(failing - varies)}
     listed = {ident for members in recorded.values() for ident in members}
     if not listed <= set(stored):
         raise ValueError(f"{row.name}: known_differences.json names ids the list does not have: "
                          f"{sorted(listed - set(stored))[:10]}")
     expected_failing = listed - varies
     new, fixed = (failing - varies) - expected_failing, expected_failing - (failing - varies)
+    for name, members in recorded.items():
+        entry = described_classes.get(name, {})
+        if "difference" in entry:
+            new |= {ident for ident in failing.intersection(members)
+                    if not covers(entry, report["differences"][ident])}
     varying = recheck.varying(sorted(new | fixed), judge, outcomes) if new or fixed else set()
     return failing, report, new - varying, fixed - varying, varying
 
@@ -772,15 +794,30 @@ def rerun_hint(name, page_size, options=()):
             f"{''.join(' ' + word for word in options)} --promql-keep")
 
 
-def failure_message(name, page_size, new, now_passing, evidence, keep, options=(), statistics=""):
+def by_difference(new, differences, queries, described_classes):
+    """The new failures of a message by how they differ, as JSON lists to copy into known_differences.json.
+
+    Each difference names the class of `described_classes` that covers it, if one does.
+    """
+    groups = {}
+    for ident in sorted(new):
+        fits = next((name for name, entry in described_classes.items()
+                     if covers(entry, differences[ident], queries[ident])), "no class")
+        groups.setdefault((fits, "; ".join(differences[ident])), []).append(ident)
+    return "".join(f"[{fits}] {text}: {json.dumps(idents)}. " for (fits, text), idents in sorted(groups.items()))
+
+
+def failure_message(name, page_size, new, now_passing, evidence, keep, options=(), statistics="", differences=""):
     """The message of a replay whose failing ids differ from the record; it names the evidence when the run keeps it.
 
+    `differences` says how the new failures differ (by_difference).
     `statistics` is the statistics part (statistics_message), when the statistics differ from their record.
     """
     message = f"{name} at page size {page_size}: "
     if new or now_passing or not statistics:
-        message += (f"{len(new)} cases fail that known_differences.json does not list: {sorted(new)}; "
-                    f"{len(now_passing)} listed cases now pass: {now_passing}. ")
+        message += (f"{len(new)} cases fail that known_differences.json does not list with this difference: "
+                    f"{sorted(new)}; "
+                    f"{len(now_passing)} listed cases now pass: {now_passing}. {differences}")
     message += statistics
     if keep:
         message += f"Evidence: {evidence} (report.json there names each failing case and where it differs). "
@@ -823,9 +860,11 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
     # A row's own comparator checks the answers it is given; the others rely on the check made on arrival.
     recheck = Recheck(stored, oracle_asker(oracle, rows, task),
                       (lambda document: None) if row.comparator else checked_results)
+    described_classes = _record()["classes"]
     recorded = known_differences().get(row.name, {})
     recorded_statistics = statistics_differences().get(row.name, {})
     classes = {ident: name for name, members in recorded.items() for ident in members}
+    queries = {case["request"]["id"]: _query_text(case["request"]) for case in rows}
     summaries, setup, encoded = [], round(time.monotonic() - started, 1), {}
     for page_size in page_sizes:
         began = time.monotonic()
@@ -833,7 +872,8 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
         page.mkdir()
         outcomes = {outcome["id"]: outcome for outcome in run_helper(binary, rows, page_size, page, encoded)}
         asked = sum(recheck.asked.values())
-        failing, report, new, fixed, varying = decide(row, judge, recheck, stored, outcomes, recorded)
+        failing, report, new, fixed, varying = decide(row, judge, recheck, stored, outcomes, recorded,
+                                                     described_classes)
         statistics, differences = statistics_verdict(row, rows, stored, prometheus, outcomes, failing, varying,
                                                      recorded, recorded_statistics)
         changed = bool(new or fixed or statistics["new_failures"] or statistics["now_passing"]
@@ -851,8 +891,10 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
             summary["message"] = failure_message(
                 row.name, page_size, new, summary["now_passing"], page, keep, options,
                 statistics_message(rows, statistics, differences)
-                if statistics["new_failures"] or statistics["now_passing"] or statistics["coverage"] else "")
+                if statistics["new_failures"] or statistics["now_passing"] or statistics["coverage"] else "",
+                by_difference(new, report["differences"], queries, described_classes))
         (page / "report.json").write_text(json.dumps(summary | {"failing_ids": sorted(failing),
+                                                                "differences": report["differences"],
                                                                 "semantic_failures": report["semantic_failures"],
                                                                 "open": report["open"],
                                                                 "bitwise_differences": report["bitwise_differences"],

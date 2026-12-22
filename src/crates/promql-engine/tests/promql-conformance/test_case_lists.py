@@ -152,6 +152,7 @@ class KnownDifferenceTests(unittest.TestCase):
                        {"lists": {"topk": {"U": ["x"]}}, "classes": described | {"F": described["U"]}},
                        {"lists": {"topk": {"U": ["x"]}}, "classes": {"U": {"description": "", "example": None}}},
                        {"lists": {"topk": {"U": ["x"], "F": ["x"]}}, "classes": described | {"F": described["U"]}},
+                       {"lists": {"topk": {"U": ["x"]}}, "classes": {"U": described["U"] | {"query": "rate"}}},
                        {"topk": {"U": ["x"]}}):
             with self.subTest(record=record), patch("pathlib.Path.read_text", return_value=json.dumps(record | none)), \
                     self.assertRaises(ValueError):
@@ -208,7 +209,7 @@ def helper(ident, *values):
 class VerdictTests(unittest.TestCase):
     """decide() with a stub helper (its answers) and a stub oracle (what asking Prometheus again returns)."""
 
-    def verdict(self, stored, outcomes, recorded, asks=(), row=None):
+    def verdict(self, stored, outcomes, recorded, asks=(), row=None, classes=()):
         row = row or case_lists.Row("test", "test_module", (), exact_numeric=True, cases=None)
         rows = [{"request": request(ident), "dataset": DATASET, "faults": {}} for ident in stored]
         judge = case_lists.Judge(row, rows, stored, oracle=None, task=None)
@@ -222,13 +223,23 @@ class VerdictTests(unittest.TestCase):
 
         recheck = case_lists.Recheck(stored, ask)
         _, _, new, fixed, varying = case_lists.decide(row, judge, recheck, stored,
-                                                      {o["id"]: o for o in outcomes}, recorded)
+                                                      {o["id"]: o for o in outcomes}, recorded, dict(classes))
         return new, set(fixed), varying
 
     def test_a_new_failure_fails(self):
         new, fixed, varying = self.verdict({"a": answer("a", 1)}, [helper("a", 2)], {})
         self.assertEqual((new, fixed, varying), ({"a"}, set(), set()))
         self.assertEqual(len(self.asked), case_lists.RECHECKS)
+
+    def test_a_recorded_case_that_differs_in_another_way_is_a_new_failure(self):
+        classes = {"E1": {"difference": "^value: "}}
+        for value, new in ((answer("a", 1), set()), (answer("a", 1, 2), {"a"})):
+            with self.subTest(new=new):
+                engine = helper("a", 1)
+                engine["result"]["rows"][0]["points"][0]["float"] = struct.pack(">d", 5).hex()
+                self.assertEqual(self.verdict({"a": value}, [engine], {"E1": ["a"]}, classes=classes),
+                                 (new, set(), set()))
+                self.assertEqual(self.verdict({"a": value}, [engine], {"E1": ["a"]}), (set(), set(), set()))
 
     def test_a_recorded_case_that_passes_fails(self):
         self.assertEqual(self.verdict({"a": answer("a", 1)}, [helper("a", 1)], {"E1": ["a"]}),
@@ -269,7 +280,7 @@ class VerdictTests(unittest.TestCase):
                                  oracle=None, task=None)
         recheck = case_lists.Recheck(stored, lambda ids: {})
         with self.assertRaisesRegex(ValueError, "did not answer every case"):
-            case_lists.decide(row, judge, recheck, stored, {"a": helper("a", 2)}, {})
+            case_lists.decide(row, judge, recheck, stored, {"a": helper("a", 2)}, {}, {})
 
 
 def figures(total, read=0, peak=0):
@@ -485,11 +496,21 @@ class FailureMessageTests(unittest.TestCase):
                 message = case_lists.failure_message("frame", 17, {"b", "a"}, {"c": "E1"}, "/run/page17", keep,
                                                      ["--promql-helpers=/h"])
                 self.assertTrue(message.startswith("frame at page size 17: 2 cases fail that known_differences.json "
-                                                   "does not list: ['a', 'b']; 1 listed cases now pass: {'c': 'E1'}."),
+                                                   "does not list with this difference: ['a', 'b']; 1 listed cases now pass: {'c': 'E1'}."),
                                 message)
                 self.assertEqual("Evidence: /run/page17 " in message, keep)
                 self.assertTrue(message.endswith("-k 'test_case_list[page17-frame]' --promql-pages 17 "
                                                  "--promql-helpers=/h --promql-keep"), message)
+
+
+    def test_the_message_groups_the_new_failures_by_difference_and_class(self):
+        classes = {"N5": {"difference": "^place of the "}, "U": {"difference": "^refused: ", "query": "@"}}
+        differences = {"a": ["refused: x"], "b": ["place of the infos: y"], "c": ["refused: x"],
+                       "d": ["place of the infos: y", "value: float"]}
+        queries = {"a": "m @ 5", "b": "m", "c": "m", "d": "m"}
+        self.assertEqual(case_lists.by_difference(set("abcd"), differences, queries, classes),
+                         '[N5] place of the infos: y: ["b"]. [U] refused: x: ["a"]. '
+                         '[no class] place of the infos: y; value: float: ["d"]. [no class] refused: x: ["c"]. ')
 
 
 class SampleTests(unittest.TestCase):

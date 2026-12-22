@@ -425,8 +425,21 @@ answers. The file has three objects:
   has its own `classes` and `lists`, with the same form. Each class also names its `figure`, which must be
   `total_queryable_samples`.
 
+A class can also have two regular expressions (Python `re.search`):
+
+- `difference`: how its cases differ. The harness describes each failing case in parts, for example
+  `refused: streaming evaluator does not cover this expression`, `labels of the rows`, `value: float` or
+  `place of the warnings: ...` (`difference.py`). The expression must match each part.
+- `query`: which queries it is about. The failure message uses it, to name the class of a new case.
+
 A case list passes when its failing ids are equal to the ids recorded for it. A test fails when a new case fails,
-and also when a recorded case passes. The failure message names the ids.
+and also when a recorded case passes. The failure message names the ids. It also groups the new ids by their
+difference and names the class that fits.
+
+A recorded case whose class has `difference` also fails when it differs in another way. So the record does not hide
+a second difference of that case. There are limits: the harness cannot see a second difference that has the same
+description. For a class without `difference` (`E3`, `N11`, `F` and `R`), and for the total of a case in
+`statistics`, it checks only the id.
 
 The classes, in short. The description in the file is the full text.
 
@@ -459,7 +472,7 @@ To record a difference:
    fits.
 3. For a new kind of difference, add a class with a description and an example. `test_conformance.py` refuses the
    file when a class has no description, when a list uses a class that is not described, or when a class is not
-   used.
+   used. Add `difference` when the cases of the class differ in one way.
 
 A difference of the total queryable samples is recorded in the same way, in `statistics`. The replay also refuses an
 id in `statistics` that the list never compares: an id that is not a case of the list, an id with storage faults, an
@@ -567,8 +580,9 @@ Example: a case list fails at page size 17.
 1. The message names the failing ids and gives the command:
 
    ```text
-   frame at page size 17: 1 cases fail that known_differences.json does not list: ['frame-map-ticks16']; 0 listed
-   cases now pass: {}. Run it again keeping the evidence: python3 -m pytest tests/promql-conformance/test_conformance.py
+   frame at page size 17: 1 cases fail that known_differences.json does not list with this difference:
+   ['frame-map-ticks16']; 0 listed cases now pass: {}. [no class] value: float: ["frame-map-ticks16"]. Run it again
+   keeping the evidence: python3 -m pytest tests/promql-conformance/test_conformance.py
    -k 'test_case_list[page17-frame]' --promql-pages 17 --promql-keep
    ```
 
@@ -579,6 +593,8 @@ Example: a case list fails at page size 17.
 3. In `report.json`, read these fields:
    - `new_failures`: the failing ids that `known_differences.json` does not list; `now_passing`: the listed ids that
      pass now;
+   - `differences`: for each failing id, how the answers differ, in words (see
+     [Known differences](#known-differences));
    - `semantic_failures`: for each failing id, where the answers differ, for example
      `{"frame-map-ticks16": ["row[0].point[2].float"]}` (row 0, point 2, the float value);
    - `bitwise_differences`: the bits of each differing binary64 value, for example
@@ -628,6 +644,7 @@ The harness directory, by role:
 | `test_c_programs.py` | The table of C programs and their tests. |
 | `refresh.py`, `build.py`, `c_embedding.py`, `sre_inventory.py` | The four tools with a command line (see below). |
 | `compare.py`, `query.py`, `verdict.py`, `reference_json.py`, `case_capture.py`, `upstream_capture.py` | Libraries: comparison, query replay, verdicts, stored references, the captures of case lists and of Prometheus's tests. |
+| `difference.py` | How a failing answer differs, in words. |
 | other modules in the harness directory | The checks, captures and reference readers of the test groups. The entry of a group in `GROUPS` names its modules (`module("...")`); most have the name of their group. |
 | other `test_*.py` | Unit tests of the harness. |
 | `cases/` | Case generators: most modules of the case lists, and their helpers. |
