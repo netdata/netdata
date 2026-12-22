@@ -20,15 +20,17 @@ func TestCollector_ServiceStatus(t *testing.T) {
 		errorFlags int
 		want       string
 	}{
-		"monitored without errors":      {monitor: 1, want: "ok"},
-		"monitored with an error":       {monitor: 1, errorFlags: 512, want: "error"},
-		"monitored with several errors": {monitor: 1, errorFlags: 384, want: "error"},
-		"not monitored":                 {monitor: 0, want: "not_monitored"},
-		"not monitored with an error":   {monitor: 0, errorFlags: 1, want: "not_monitored"},
-		"initializing":                  {monitor: 2, want: "initializing"},
-		"initializing with an error":    {monitor: 2, errorFlags: 1, want: "initializing"},
-		"waiting after a check":         {monitor: 1 | 4, want: "ok"},
-		"waiting after a failed check":  {monitor: 1 | 4, errorFlags: 512, want: "error"},
+		"monitored without errors":                  {monitor: 1, want: "ok"},
+		"monitored with an error":                   {monitor: 1, errorFlags: 512, want: "error"},
+		"monitored with several errors":             {monitor: 1, errorFlags: 384, want: "error"},
+		"not monitored":                             {monitor: 0, want: "not_monitored"},
+		"not monitored with an error":               {monitor: 0, errorFlags: 1, want: "not_monitored"},
+		"initializing":                              {monitor: 2, want: "initializing"},
+		"initializing with an error":                {monitor: 2, errorFlags: 1, want: "initializing"},
+		"waiting before the first check":            {monitor: 2 | 4, want: "initializing"},
+		"waiting before the first check with error": {monitor: 2 | 4, errorFlags: 1, want: "initializing"},
+		"waiting after a check":                     {monitor: 1 | 4, want: "ok"},
+		"waiting after a failed check":              {monitor: 1 | 4, errorFlags: 512, want: "error"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCollector(t, statusXML("server", fmt.Sprintf(

@@ -45,7 +45,7 @@ func (s *serviceCheck) status() string {
 	switch {
 	case s.Monitor == monitorNone:
 		return statusNotMonitored
-	case s.Monitor == monitorInit:
+	case s.Monitor&monitorInit != 0:
 		return statusInitializing
 	case s.ErrorFlags != 0:
 		return statusError
