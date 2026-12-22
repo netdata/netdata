@@ -208,6 +208,9 @@ Important rules:
   loop eventually skips evaluation when the newest stored point is too old for the requested window plus its bounded
   update-interval tolerance. Skipping evaluation preserves the prior alert state; it is different from evaluating an
   all-null result to `UNDEFINED`.
+- **A lookup window does not slide over a gap.** Without an `at` offset the window ends at the last stored point, not at
+  the current time (`before_wanted == 0` in `src/web/api/queries/query-window.c`). While collection fails, the value
+  stands still and does not become `NaN`, so a raised alert stays raised and a clear one stays clear.
 - **Obsoletion ends the instance alert.** Once the collector knows an entity is gone and obsoletes its RRDSET, the health
   rule no longer evaluates that instance. Do not attempt to emulate an infrastructure-level continuation in another
   alert; collect a source-owned aggregate instance if that is the required product signal.
