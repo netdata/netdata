@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Go 1.27.1 internal/strconv/atof.go and decimal.go; see NOTICE.
-use crate::frontend::{
-    float::{FloatError, ParsedFloat},
-    work::Work,
-};
-use crate::storage::Interrupted;
+use super::parse::{FloatError, ParsedFloat};
 
 const DIGITS: usize = 800;
 const MAX_SHIFT: i32 = u64::BITS as i32 - 4;
@@ -17,18 +13,15 @@ struct Decimal {
 }
 
 impl Decimal {
-    fn read(mantissa: &[u8], exponent: i128, work: Work<'_>) -> Result<Self, Interrupted> {
-        work.step(DIGITS)?;
-        let digits = vec![0; DIGITS];
+    fn read(mantissa: &[u8], exponent: i128) -> Self {
         let mut value = Self {
-            digits,
+            digits: vec![0; DIGITS],
             used: 0,
             point: 0,
             truncated: false,
         };
         let mut dot = false;
         for &byte in mantissa {
-            work.step(1)?;
             match byte {
                 b'_' => {}
                 b'.' => {
@@ -51,33 +44,29 @@ impl Decimal {
             value.point = value.used as i128;
         }
         value.point += exponent;
-        Ok(value)
+        value
     }
 
-    fn trim(&mut self, work: Work<'_>) -> Result<(), Interrupted> {
+    fn trim(&mut self) {
         while self.used > 0 && self.digits[self.used - 1] == b'0' {
-            work.step(1)?;
             self.used -= 1;
         }
         if self.used == 0 {
             self.point = 0;
         }
-        Ok(())
     }
 
-    fn right_shift(&mut self, shift: u32, work: Work<'_>) -> Result<(), Interrupted> {
+    fn right_shift(&mut self, shift: u32) {
         let mut read = 0;
         let mut write = 0;
         let mut value = 0u64;
         while value >> shift == 0 {
-            work.step(1)?;
             if read >= self.used {
                 if value == 0 {
                     self.used = 0;
-                    return Ok(());
+                    return;
                 }
                 while value >> shift == 0 {
-                    work.step(1)?;
                     value *= 10;
                     read += 1;
                 }
@@ -89,7 +78,6 @@ impl Decimal {
         self.point -= read as i128 - 1;
         let mask = (1u64 << shift) - 1;
         while read < self.used {
-            work.step(1)?;
             let digit = self.digits[read];
             self.digits[write] = (value >> shift) as u8 + b'0';
             write += 1;
@@ -97,7 +85,6 @@ impl Decimal {
             read += 1;
         }
         while value > 0 {
-            work.step(1)?;
             let digit = value >> shift;
             value &= mask;
             if write < DIGITS {
@@ -109,32 +96,30 @@ impl Decimal {
             value *= 10;
         }
         self.used = write;
-        self.trim(work)
+        self.trim()
     }
 
-    fn prefix_less(&self, cutoff: &[u8], work: Work<'_>) -> Result<bool, Interrupted> {
+    fn prefix_less(&self, cutoff: &[u8]) -> bool {
         for (index, &byte) in cutoff.iter().enumerate() {
-            work.step(1)?;
             if index >= self.used {
-                return Ok(true);
+                return true;
             }
             if self.digits[index] != byte {
-                return Ok(self.digits[index] < byte);
+                return self.digits[index] < byte;
             }
         }
-        Ok(false)
+        false
     }
 
-    fn left_shift(&mut self, shift: u32, work: Work<'_>) -> Result<(), Interrupted> {
+    fn left_shift(&mut self, shift: u32) {
         let (mut delta, cutoff) = LEFT_CHEATS[shift as usize];
-        if self.prefix_less(cutoff, work)? {
+        if self.prefix_less(cutoff) {
             delta -= 1;
         }
         let mut read = self.used;
         let mut write = self.used + delta;
         let mut value = 0u64;
         while read > 0 {
-            work.step(1)?;
             read -= 1;
             value += u64::from(self.digits[read] - b'0') << shift;
             let quotient = value / 10;
@@ -148,7 +133,6 @@ impl Decimal {
             value = quotient;
         }
         while value > 0 {
-            work.step(1)?;
             let quotient = value / 10;
             let remainder = value - 10 * quotient;
             write -= 1;
@@ -161,28 +145,26 @@ impl Decimal {
         }
         self.used = (self.used + delta).min(DIGITS);
         self.point += delta as i128;
-        self.trim(work)
+        self.trim()
     }
 
-    fn shift(&mut self, mut shift: i32, work: Work<'_>) -> Result<(), Interrupted> {
-        work.step(0)?;
+    fn shift(&mut self, mut shift: i32) {
         if self.used == 0 {
-            return Ok(());
+            return;
         }
         if shift > 0 {
             while shift > MAX_SHIFT {
-                self.left_shift(MAX_SHIFT as u32, work)?;
+                self.left_shift(MAX_SHIFT as u32);
                 shift -= MAX_SHIFT;
             }
-            self.left_shift(shift as u32, work)?;
+            self.left_shift(shift as u32);
         } else if shift < 0 {
             while shift < -MAX_SHIFT {
-                self.right_shift(MAX_SHIFT as u32, work)?;
+                self.right_shift(MAX_SHIFT as u32);
                 shift += MAX_SHIFT;
             }
-            self.right_shift((-shift) as u32, work)?;
+            self.right_shift((-shift) as u32);
         }
-        Ok(())
     }
 
     fn round_up(&self, digits: i128) -> bool {
@@ -197,43 +179,41 @@ impl Decimal {
         }
     }
 
-    fn rounded_integer(&self, work: Work<'_>) -> Result<u64, Interrupted> {
+    fn rounded_integer(&self) -> u64 {
         if self.point > 20 {
-            return Ok(u64::MAX);
+            return u64::MAX;
         }
         let mut index = 0;
         let mut value = 0u64;
         while (index as i128) < self.point && index < self.used {
-            work.step(1)?;
             value = value
                 .wrapping_mul(10)
                 .wrapping_add(u64::from(self.digits[index] - b'0'));
             index += 1;
         }
         while (index as i128) < self.point {
-            work.step(1)?;
             value = value.wrapping_mul(10);
             index += 1;
         }
         if self.round_up(self.point) {
             value = value.wrapping_add(1);
         }
-        Ok(value)
+        value
     }
 
-    fn float(&mut self, sign: u64, work: Work<'_>) -> Result<ParsedFloat, Interrupted> {
+    fn float(&mut self, sign: u64) -> ParsedFloat {
         const POWERS: [i32; 9] = [1, 3, 6, 9, 13, 16, 19, 23, 26];
         if self.used == 0 || self.point < -330 {
-            return Ok(ParsedFloat {
+            return ParsedFloat {
                 value: f64::from_bits(sign),
                 error: None,
-            });
+            };
         }
         if self.point > 310 {
-            return Ok(ParsedFloat {
+            return ParsedFloat {
                 value: f64::from_bits(sign | (0x7ff << 52)),
                 error: Some(FloatError::Range),
-            });
+            };
         }
         let mut exponent = 0;
         while self.point > 0 {
@@ -242,7 +222,7 @@ impl Decimal {
             } else {
                 POWERS[self.point as usize]
             };
-            self.shift(-shift, work)?;
+            self.shift(-shift);
             exponent += shift;
         }
         while self.point < 0 || (self.point == 0 && self.digits[0] < b'5') {
@@ -251,52 +231,47 @@ impl Decimal {
             } else {
                 POWERS[(-self.point) as usize]
             };
-            self.shift(shift, work)?;
+            self.shift(shift);
             exponent -= shift;
         }
         exponent -= 1;
         if exponent < -1022 {
             let shift = -1022 - exponent;
-            self.shift(-shift, work)?;
+            self.shift(-shift);
             exponent += shift;
         }
         if exponent + 1023 >= 0x7ff {
-            return Ok(ParsedFloat {
+            return ParsedFloat {
                 value: f64::from_bits(sign | (0x7ff << 52)),
                 error: Some(FloatError::Range),
-            });
+            };
         }
-        self.shift(53, work)?;
-        let mut mantissa = self.rounded_integer(work)?;
+        self.shift(53);
+        let mut mantissa = self.rounded_integer();
         if mantissa == 2 << 52 {
             mantissa >>= 1;
             exponent += 1;
             if exponent + 1023 >= 0x7ff {
-                return Ok(ParsedFloat {
+                return ParsedFloat {
                     value: f64::from_bits(sign | (0x7ff << 52)),
                     error: Some(FloatError::Range),
-                });
+                };
             }
         }
         if mantissa & (1 << 52) == 0 {
             exponent = -1023;
         }
-        Ok(ParsedFloat {
+        ParsedFloat {
             value: f64::from_bits(
                 (mantissa & ((1 << 52) - 1)) | (((exponent + 1023) as u64) << 52) | sign,
             ),
             error: None,
-        })
+        }
     }
 }
 
-pub(super) fn parse(
-    mantissa: &[u8],
-    exponent: i128,
-    sign: u64,
-    work: Work<'_>,
-) -> Result<ParsedFloat, Interrupted> {
-    Decimal::read(mantissa, exponent, work)?.float(sign, work)
+pub(super) fn parse(mantissa: &[u8], exponent: i128, sign: u64) -> ParsedFloat {
+    Decimal::read(mantissa, exponent).float(sign)
 }
 
 const LEFT_CHEATS: [(usize, &[u8]); 61] = [
@@ -385,9 +360,8 @@ mod tests {
             (b"195312", 9, b"99999744", 8),
             (b"1953125", 9, b"1", 10),
         ] {
-            let work = Work::default();
-            let mut value = Decimal::read(input, 0, work).unwrap();
-            value.shift(shift, work).unwrap();
+            let mut value = Decimal::read(input, 0);
+            value.shift(shift);
             assert_eq!((&value.digits[..value.used], value.point), (digits, point));
             assert!(!value.truncated);
         }
@@ -408,10 +382,9 @@ mod tests {
             (b"1", 100, u64::MAX),
             (b"1000", 0, 1000),
         ] {
-            let work = Work::default();
-            let mut value = Decimal::read(input, 0, work).unwrap();
-            value.shift(shift, work).unwrap();
-            assert_eq!(value.rounded_integer(work).unwrap(), integer);
+            let mut value = Decimal::read(input, 0);
+            value.shift(shift);
+            assert_eq!(value.rounded_integer(), integer);
         }
     }
 }

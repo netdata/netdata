@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Go 1.27.1 internal/strconv/uscale.go; see NOTICE.
-use crate::frontend::{
-    float::powers::POWERS,
-    float::{FloatError, ParsedFloat},
+use super::{
+    parse::{FloatError, ParsedFloat},
+    powers::POWERS,
 };
 
 fn log2_pow10(exponent: i32) -> i32 {
@@ -44,7 +44,7 @@ const DECIMAL_POWERS: [u64; 20] = [
     10_000_000_000_000_000_000,
 ];
 
-pub(crate) fn num_digits(value: u64) -> usize {
+pub(super) fn num_digits(value: u64) -> usize {
     let digits = log10_pow2((64 - value.leading_zeros()) as i32) as usize;
     digits + usize::from(value >= DECIMAL_POWERS[digits])
 }
@@ -81,7 +81,7 @@ impl Scaler {
 }
 
 /// Shortest source decimal within the binary64 rounding interval.
-pub(crate) fn shortest(mantissa: u64, binary: i32) -> (u64, i32) {
+pub(super) fn shortest(mantissa: u64, binary: i32) -> (u64, i32) {
     // This exponent belongs to the left-justified mantissa, not the usual normal exponent.
     const MIN_EXP: i32 = -1085;
     let mut zero_bits = 11;
@@ -119,7 +119,7 @@ pub(crate) fn shortest(mantissa: u64, binary: i32) -> (u64, i32) {
 }
 
 /// Source two-significant-digit rounding, including a decimal carry.
-pub(crate) fn fixed_two(mantissa: u64, binary: i32) -> (u64, i32) {
+pub(super) fn fixed_two(mantissa: u64, binary: i32) -> (u64, i32) {
     let mut decimal = 1 - log10_pow2(binary + 63);
     let scaler = Scaler::new(binary, decimal, log2_pow10(decimal));
     let mut value = scaler.scale(mantissa);

@@ -2,12 +2,7 @@
 // Go internal/strconv/ftoa.go and Prometheus model/labels/float.go; see NOTICE.
 use std::fmt;
 
-use crate::frontend::float::scale::{fixed_two, num_digits, shortest};
-use crate::{
-    base::accounting::QueryAccounting,
-    model::result::append_bytes_checked,
-    storage::{Control, Interrupted},
-};
+use super::scale::{fixed_two, num_digits, shortest};
 
 /// Source projections used by PromQL numeric annotations and generated labels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -169,20 +164,15 @@ impl Decimal {
 }
 
 /// Go's shortest fixed notation writes padding directly into its owned destination.
-pub(crate) fn append_fixed(
-    output: &mut Vec<u8>,
-    value: f64,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<(), Interrupted> {
-    control.check()?;
-    account.work(1);
+pub fn append_fixed(output: &mut Vec<u8>, value: f64) {
     render_fixed(&Decimal::new(value, true), |bytes| {
-        append_bytes_checked(output, bytes, account, control)
+        output.extend_from_slice(bytes);
+        Ok::<_, std::convert::Infallible>(())
     })
+    .unwrap_or_else(|never| match never {});
 }
 
-pub(crate) fn fixed_text_into(value: f64, target: &mut [u8]) -> Result<usize, std::fmt::Error> {
+pub fn fixed_text_into(value: f64, target: &mut [u8]) -> Result<usize, std::fmt::Error> {
     let mut len = 0;
     render_fixed(&Decimal::new(value, true), |bytes| {
         let end = len + bytes.len();
@@ -356,10 +346,6 @@ mod tests {
 
     #[test]
     fn fixed_labels_preserve_specials_and_pad_without_exponent_notation() {
-        use crate::base::accounting::EngineAccounting;
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
         for (value, expected) in [
             (0.0, "0"),
             (-0.0, "-0"),
@@ -370,17 +356,11 @@ mod tests {
             (f64::from_bits(0xfff8_0000_0000_0042), "NaN"),
         ] {
             let mut output = Vec::new();
-            append_fixed(&mut output, value, &control, &account).unwrap();
+            append_fixed(&mut output, value);
             assert_eq!(&*output, expected.as_bytes());
         }
         let mut output = Vec::new();
-        append_fixed(
-            &mut output,
-            f64::from_bits((1 << 63) | 1),
-            &control,
-            &account,
-        )
-        .unwrap();
+        append_fixed(&mut output, f64::from_bits((1 << 63) | 1));
         let expected = format!("-0.{}5", "0".repeat(323));
         assert_eq!(&*output, expected.as_bytes());
         assert_eq!(output.len(), 327);

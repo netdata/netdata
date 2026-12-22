@@ -10,5 +10,7 @@ pub(crate) mod live_window;
 pub mod samples;
 #[cfg(test)]
 mod selection_tests;
+#[cfg(feature = "fixtures")]
+pub mod sorting;
 #[cfg(test)]
 pub(crate) mod test_storage;

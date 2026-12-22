@@ -2,14 +2,14 @@
 // Resumable Go 1.27.1 sort/zsortinterface.go and container/heap/heap.go; see NOTICE.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Operation {
+pub enum Operation {
     Step,
     Less(u64, u64),
     Swap(u64, u64),
     Done,
 }
 
-pub(crate) fn physical_index(index: u64, length: usize) -> usize {
+pub fn physical_index(index: u64, length: usize) -> usize {
     let index = usize::try_from(index).expect("sort index exceeds physical address width");
     assert!(index < length, "sort index exceeds physical buffer");
     index
@@ -231,7 +231,7 @@ impl Frame {
 
 // Every recursive PDQ child has at most half its parent's length; helpers add at most two frames.
 const FRAMES: usize = 64 + 3;
-pub(crate) struct Program {
+pub struct Program {
     frames: [Frame; FRAMES],
     depth: usize,
     returned: Return,
@@ -248,17 +248,17 @@ impl Program {
             waiting: false,
         }
     }
-    pub(crate) fn sort(length: u64) -> Self {
+    pub fn sort(length: u64) -> Self {
         Self::new(Frame::pdq(0, length, u64::BITS - length.leading_zeros()))
     }
-    pub(crate) fn heap_push(length: u64) -> Self {
+    pub fn heap_push(length: u64) -> Self {
         assert!(length > 0, "heap Push follows an append");
         Self::new(Frame::Up {
             j: length - 1,
             waiting: false,
         })
     }
-    pub(crate) fn heap_fix(root: u64, length: u64) -> Self {
+    pub fn heap_fix(root: u64, length: u64) -> Self {
         assert!(root < length, "heap Fix needs an existing item");
         Self::new(Frame::Fix {
             root,
@@ -299,7 +299,7 @@ impl Program {
         Operation::Step
     }
     /// The caller polls each transition, services Less once, and applies Swap before resuming.
-    pub(crate) fn next(&mut self, reply: Option<bool>) -> Operation {
+    pub fn next(&mut self, reply: Option<bool>) -> Operation {
         assert_eq!(self.waiting, reply.is_some(), "comparison reply lifecycle");
         self.waiting = false;
         if self.depth == 0 {
@@ -870,7 +870,7 @@ impl Program {
         }
     }
     #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) fn phase(name: &str, length: u64, pivot: u64) -> Self {
+    pub fn phase(name: &str, length: u64, pivot: u64) -> Self {
         Self::new(match name {
             "insertion" => Frame::insertion(0, length),
             "partial" => Frame::partial(0, length),
@@ -884,7 +884,7 @@ impl Program {
         })
     }
     #[cfg(feature = "fixtures")]
-    pub(crate) fn result(&self) -> Option<Vec<u64>> {
+    pub fn result(&self) -> Option<Vec<u64>> {
         assert_eq!(self.depth, 0);
         match self.returned {
             Return::Unit => None,
@@ -907,10 +907,6 @@ impl Program {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        base::accounting::EngineAccounting,
-        storage::{Control, Interrupted},
-    };
     use std::collections::BTreeMap;
 
     type VirtualTrace = Vec<(Operation, Option<bool>)>;
@@ -1152,7 +1148,7 @@ mod tests {
     }
 
     #[test]
-    fn suspended_sort_and_heap_phases_are_interruptible() {
+    fn a_sort_or_heap_phase_can_stop_at_any_step_and_keeps_every_item() {
         for phase in [
             "sort",
             "push",
@@ -1167,8 +1163,6 @@ mod tests {
             "patterns",
         ] {
             for stop in 1..=128 {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
                 let mut data = Vec::new();
                 for ordinal in 0..64 {
                     data.push((64 - ordinal, ordinal));
@@ -1180,17 +1174,8 @@ mod tests {
                     _ => Program::phase(phase, 64, 32),
                 };
                 let mut program = Box::new(state);
-                let control = Control::default();
-                let (mut visits, mut reply) = (0, None);
-                let result = loop {
-                    visits += 1;
-                    if visits == stop {
-                        control.cancellation.cancel();
-                    }
-                    if let Err(error) = control.check() {
-                        break Err(error);
-                    }
-                    account.work(1);
+                let mut reply = None;
+                for _ in 1..stop {
                     match program.next(reply.take()) {
                         Operation::Step => (),
                         Operation::Less(a, b) => {
@@ -1203,13 +1188,8 @@ mod tests {
                                 (physical_index(a, data.len()), physical_index(b, data.len()));
                             data.swap(a, b);
                         }
-                        Operation::Done => break Ok(()),
+                        Operation::Done => break,
                     }
-                };
-                if result.is_err() {
-                    assert_eq!(result, Err(Interrupted::Cancelled));
-                    assert_eq!(visits, stop);
-                    assert_eq!(account.snapshot().work, (visits - 1) as u64);
                 }
                 let mut seen = 0u64;
                 for &(value, ordinal) in &data {

@@ -13,8 +13,9 @@ use crate::{
     model::result::{OwnedHistogram, OwnedValue},
     model::value::{SampleRef, SampleValueRef},
     storage::{Control, Interrupted, StorageError},
-    support::numerical::{compensated_add, source_add, source_div, source_mul, source_sub, sqrt},
+    support::numerical::compensated_add,
 };
+use go_std::math::{source_add, source_div, source_mul, source_sub, sqrt};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RangeFunction {

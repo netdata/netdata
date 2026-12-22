@@ -5,9 +5,8 @@ use crate::histogram::work::HistogramWork;
 use crate::histogram::{AllFloatBucketIterator, Bucket, CUSTOM_BUCKETS_SCHEMA, FloatHistogramRef};
 use crate::model::annotations::AnnotationKind;
 use crate::storage::{Control, StorageError};
-use crate::support::numerical::{
-    compensated_add, exp2, log2, source_add, source_div, source_mul, source_sub, sqrt,
-};
+use crate::support::numerical::compensated_add;
+use go_std::math::{exp2, log2, source_add, source_div, source_mul, source_sub, sqrt};
 
 const NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
 

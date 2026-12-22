@@ -11,8 +11,8 @@ use crate::{
     model::result::{OwnedHistogram, OwnedValue},
     model::value::{SampleRef, SampleValueRef},
     storage::{Control, Interrupted, StorageError},
-    support::numerical::{source_add, source_div, source_mul, source_sub},
 };
+use go_std::math::{source_add, source_div, source_mul, source_sub};
 
 type Visit<'a> = dyn for<'s> FnMut(u64, SampleRef<'s>) -> Result<(), StorageError> + 'a;
 

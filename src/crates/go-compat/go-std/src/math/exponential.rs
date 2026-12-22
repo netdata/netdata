@@ -6,7 +6,7 @@ pub fn exp(value: f64) -> f64 {
     exp_kernel(value, true)
 }
 
-pub(crate) fn exp_kernel(value: f64, fused: bool) -> f64 {
+pub(super) fn exp_kernel(value: f64, fused: bool) -> f64 {
     const LOG_2_E: f64 = f64::from_bits(0x3ff7_1547_652b_82fe);
     const LN_2_UPPER: f64 = f64::from_bits(0x3fe6_2e42_fefa_3000);
     const LN_2_LOWER: f64 = f64::from_bits(0x3d53_de6a_f278_ece6);

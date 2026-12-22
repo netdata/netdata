@@ -12,8 +12,9 @@ use crate::{
     model::value::SampleValueRef,
     plan::rules::EvaluatedSample,
     storage::{Control, Interrupted, StorageError},
-    support::numerical::{compensated_add, source_add, source_div, source_mul, source_sub, sqrt},
+    support::numerical::compensated_add,
 };
+use go_std::math::{source_add, source_div, source_mul, source_sub, sqrt};
 use tokens::TokenKind;
 
 const NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);

@@ -3,8 +3,8 @@
 use crate::{
     base::accounting::QueryAccounting,
     storage::{Control, StorageError},
-    support::numerical::{floor, source_add, source_mul, source_sub},
 };
+use go_std::math::{floor, source_add, source_mul, source_sub};
 
 pub(crate) const NAN_KEY: u64 = 0;
 pub(crate) const ZERO_KEY: u64 = 1 << 63;

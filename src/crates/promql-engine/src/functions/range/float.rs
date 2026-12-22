@@ -5,8 +5,8 @@ use crate::{base::accounting::QueryAccounting, storage::Control};
 use crate::{
     model::value::{SampleRef, SampleValueRef},
     storage::{StorageError, TimeBounds},
-    support::numerical::{source_add, source_mul, source_sub},
 };
+use go_std::math::{source_add, source_mul, source_sub};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RateKind {
@@ -103,12 +103,12 @@ impl Point {
         let difference = if reset {
             last.value
         } else {
-            crate::support::numerical::source_sub(last.value, self.value)
+            go_std::math::source_sub(last.value, self.value)
         };
         Some(if counter {
-            crate::support::numerical::source_div(
+            go_std::math::source_div(
                 difference,
-                crate::support::numerical::source_div(interval as f64, 1000.0),
+                go_std::math::source_div(interval as f64, 1000.0),
             )
         } else {
             difference

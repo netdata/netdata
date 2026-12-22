@@ -5,8 +5,9 @@ pub(crate) mod replay;
 
 use std::cmp::Ordering;
 
-use crate::support::numerical::{almost_equal, source_mul};
-use crate::support::numerical::{source_add, source_div, source_sub};
+use crate::support::numerical::almost_equal;
+use go_std::math::source_mul;
+use go_std::math::{source_add, source_div, source_sub};
 
 pub(crate) const NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
 

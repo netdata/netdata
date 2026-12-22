@@ -806,7 +806,7 @@ fn numerical_range_history_length_does_not_grow_retained_raw_memory() {
                     "sum_over_time" => n * (n + 1.0) / 2.0,
                     "avg_over_time" => (n + 1.0) / 2.0,
                     "stdvar_over_time" => variance,
-                    _ => crate::support::numerical::sqrt(variance),
+                    _ => go_std::math::sqrt(variance),
                 };
                 assert_eq!(float_bits(&result.series[0].points[0]), expected.to_bits());
                 // The initial reset consumes the first point. Only that point

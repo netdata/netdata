@@ -10,10 +10,10 @@ use crate::{
     plan::descriptors::{Descriptor, GroupDescriptor, PreparedGroupKey},
     plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions},
     storage::{Control, Interrupted},
-    support::go_sort_program::{Operation, Program, physical_index},
-    support::numerical::{floor, source_add, source_mul},
     support::position_index::PositionIndex,
 };
+use go_std::math::{floor, source_add, source_mul};
+use go_std::sort::{Operation, Program, physical_index};
 use std::sync::Arc;
 
 const NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);

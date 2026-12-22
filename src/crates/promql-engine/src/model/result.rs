@@ -912,7 +912,7 @@ impl Collector {
             // A failed sort can already have moved rows away from their ID positions.
             self.positional_ids = false;
             // Source sort.Sort determines observable provenance among equal projected labels.
-            crate::support::go_sort::try_sort_by_with(
+            go_std::sort::try_sort_by_with(
                 &mut result.series,
                 |left, right| match control {
                     Some(control) => left.labels.compare_checked(&right.labels, account, control),

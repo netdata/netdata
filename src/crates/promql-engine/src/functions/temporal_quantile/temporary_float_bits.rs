@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Exact quantile sorting in the current window’s RAM scratch.
-use crate::{
-    functions::range::quantile_rank::Plan,
-    storage::StorageError,
-    support::go_sort_program::{Operation, Program},
-};
+use crate::{functions::range::quantile_rank::Plan, storage::StorageError};
+use go_std::sort::{Operation, Program};
 pub(crate) struct RamWriter<'a> {
     values: &'a mut Vec<u64>,
     count: usize,

@@ -71,12 +71,13 @@ pub fn log2(value: f64) -> f64 {
     if fraction == 0.5 {
         return f64::from(exponent - 1);
     }
-    crate::support::numerical::source_add(
-        crate::support::numerical::source_mul(INVERSE_LN_2, log(fraction)),
+    crate::math::source_add(
+        crate::math::source_mul(INVERSE_LN_2, log(fraction)),
         f64::from(exponent),
     )
 }
 
+#[inline]
 pub fn sqrt(value: f64) -> f64 {
     f64::from_bits(sqrt_bits(value.to_bits()))
 }
@@ -99,9 +100,10 @@ fn sqrt_bits(bits: u64) -> u64 {
 
 pub fn log10(value: f64) -> f64 {
     // Go rounds the untyped reciprocal once, before multiplication.
-    crate::support::numerical::source_mul(f64::from_bits(0x3fdb_cb7b_1526_e50e), log(value))
+    crate::math::source_mul(f64::from_bits(0x3fdb_cb7b_1526_e50e), log(value))
 }
 
+#[inline]
 pub fn floor(value: f64) -> f64 {
     if value == 0.0 || !value.is_finite() {
         return value;
@@ -114,6 +116,7 @@ pub fn floor(value: f64) -> f64 {
     }
 }
 
+#[inline]
 pub fn ceil(value: f64) -> f64 {
     if value == 0.0 || !value.is_finite() {
         return value;
@@ -126,6 +129,7 @@ pub fn ceil(value: f64) -> f64 {
     }
 }
 
+#[inline]
 pub fn min(left: f64, right: f64) -> f64 {
     if left == f64::NEG_INFINITY || right == f64::NEG_INFINITY {
         f64::NEG_INFINITY
@@ -140,6 +144,7 @@ pub fn min(left: f64, right: f64) -> f64 {
     }
 }
 
+#[inline]
 pub fn max(left: f64, right: f64) -> f64 {
     if left == f64::INFINITY || right == f64::INFINITY {
         f64::INFINITY
@@ -171,10 +176,7 @@ pub fn modulo_with<E>(
         if fraction < divisor_fraction {
             exponent -= 1;
         }
-        remainder -= crate::support::numerical::exponential::ldexp(
-            divisor,
-            i64::from(exponent - divisor_exponent),
-        );
+        remainder -= super::exponential::ldexp(divisor, i64::from(exponent - divisor_exponent));
     }
     Ok(if left < 0.0 { -remainder } else { remainder })
 }
@@ -235,7 +237,7 @@ fn pow_kernel<E>(
         return Ok(sqrt(left));
     }
     if right == -0.5 {
-        return Ok(crate::support::numerical::source_div(1.0, sqrt(left)));
+        return Ok(crate::math::source_div(1.0, sqrt(left)));
     }
     let mut integer = right.abs().trunc();
     let mut fraction = right.abs() - integer;
@@ -258,7 +260,7 @@ fn pow_kernel<E>(
             fraction -= 1.0;
             integer += 1.0;
         }
-        result = crate::support::numerical::exponential::exp_kernel(fraction * log(left), fused);
+        result = super::exponential::exp_kernel(fraction * log(left), fused);
     }
     let (mut factor, mut exponent) = frexp(left);
     let mut bits = integer as i64;
@@ -284,7 +286,7 @@ fn pow_kernel<E>(
         result = 1.0 / result;
         result_exponent = -result_exponent;
     }
-    Ok(crate::support::numerical::exponential::ldexp(
+    Ok(super::exponential::ldexp(
         result,
         i64::from(result_exponent),
     ))
@@ -302,7 +304,15 @@ pub fn pow_dispatch(left: f64, right: f64, fused: bool) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::helper_api::{modulo, pow};
+    use std::convert::Infallible;
+
+    fn modulo(left: f64, right: f64) -> f64 {
+        modulo_with(left, right, || Ok::<_, Infallible>(())).unwrap()
+    }
+
+    fn pow(left: f64, right: f64) -> f64 {
+        pow_with(left, right, || Ok::<_, Infallible>(())).unwrap()
+    }
 
     #[test]
     fn square_root_and_half_power_preserve_canonical_exception_bits() {
@@ -374,23 +384,17 @@ mod tests {
         assert!(pow(input, exponent) >= 0.3535533905932738);
         let exp_input = std::hint::black_box(f64::from_bits(0x3fd2_bec3_3301_8868));
         assert_eq!(
-            crate::support::numerical::exponential::exp(exp_input).to_bits(),
+            crate::math::exponential::exp(exp_input).to_bits(),
             0x3ff5_71de_0f7b_a33d
         );
         let hyperbolic_input = std::hint::black_box(std::f64::consts::PI);
         for (call, expected) in [
             (
-                crate::support::numerical::hyperbolic::sinh as fn(f64) -> f64,
+                crate::math::hyperbolic::sinh as fn(f64) -> f64,
                 0x4027_18f4_5d72_e672,
             ),
-            (
-                crate::support::numerical::hyperbolic::cosh,
-                0x4027_2f14_7fee_4000,
-            ),
-            (
-                crate::support::numerical::hyperbolic::tanh,
-                0x3fef_e175_fa29_2810,
-            ),
+            (crate::math::hyperbolic::cosh, 0x4027_2f14_7fee_4000),
+            (crate::math::hyperbolic::tanh, 0x3fef_e175_fa29_2810),
         ] {
             assert_eq!(call(hyperbolic_input).to_bits(), expected);
         }
@@ -436,7 +440,7 @@ mod tests {
         assert_eq!(modulo(-0.0, 2.0).to_bits(), (-0.0_f64).to_bits());
         for fused in [false, true] {
             assert_eq!(
-                crate::support::numerical::exponential::exp_dispatch(709.5, fused),
+                super::super::exponential::exp_dispatch(709.5, fused),
                 f64::INFINITY
             );
         }

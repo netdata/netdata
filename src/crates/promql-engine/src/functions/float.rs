@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Float-only pointwise functions follow pinned promql/functions.go; see NOTICE.
-use crate::{
-    support::calendar::{CalendarFunction, float_seconds},
-    support::numerical,
-};
+use go_std::math;
+use go_std::time::{CalendarFunction, float_seconds};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FloatFunction {
@@ -36,6 +34,20 @@ pub(crate) enum FloatFunction {
     ClampMax,
     Calendar(CalendarFunction),
 }
+fn calendar_function(name: &str) -> Option<CalendarFunction> {
+    Some(match name {
+        "days_in_month" => CalendarFunction::DaysInMonth,
+        "day_of_month" => CalendarFunction::DayOfMonth,
+        "day_of_week" => CalendarFunction::DayOfWeek,
+        "day_of_year" => CalendarFunction::DayOfYear,
+        "hour" => CalendarFunction::Hour,
+        "minute" => CalendarFunction::Minute,
+        "month" => CalendarFunction::Month,
+        "year" => CalendarFunction::Year,
+        _ => return None,
+    })
+}
+
 impl FloatFunction {
     // PromQL uses a rounding quantum of one when the optional argument is absent.
     pub(crate) const DEFAULT_PARAMETERS: [f64; 2] = [1.0, 0.0];
@@ -69,7 +81,7 @@ impl FloatFunction {
             "clamp" => Self::Clamp,
             "clamp_min" => Self::ClampMin,
             "clamp_max" => Self::ClampMax,
-            _ => Self::Calendar(CalendarFunction::parse(name)?),
+            _ => Self::Calendar(calendar_function(name)?),
         })
     }
     pub(crate) fn at_time(self, time_ms: i64) -> Option<f64> {
@@ -83,27 +95,27 @@ impl FloatFunction {
         use std::f64::consts::PI;
         Some(match self {
             Self::Abs => value.abs(),
-            Self::Ceil => numerical::ceil(value),
-            Self::Floor => numerical::floor(value),
-            Self::Exp => numerical::exp(value),
-            Self::Sqrt => numerical::sqrt(value),
-            Self::Ln => numerical::log(value),
-            Self::Log2 => numerical::log2(value),
-            Self::Log10 => numerical::log10(value),
-            Self::Sin => numerical::sin(value),
-            Self::Cos => numerical::cos(value),
-            Self::Tan => numerical::tan(value),
-            Self::Asin => numerical::asin(value),
-            Self::Acos => numerical::acos(value),
-            Self::Atan => numerical::atan(value),
-            Self::Sinh => numerical::sinh(value),
-            Self::Cosh => numerical::cosh(value),
-            Self::Tanh => numerical::tanh(value),
-            Self::Asinh => numerical::asinh(value),
-            Self::Acosh => numerical::acosh(value),
-            Self::Atanh => numerical::atanh(value),
-            Self::Rad => numerical::source_div(numerical::source_mul(value, PI), 180.0),
-            Self::Deg => numerical::source_div(numerical::source_mul(value, 180.0), PI),
+            Self::Ceil => math::ceil(value),
+            Self::Floor => math::floor(value),
+            Self::Exp => math::exp(value),
+            Self::Sqrt => math::sqrt(value),
+            Self::Ln => math::log(value),
+            Self::Log2 => math::log2(value),
+            Self::Log10 => math::log10(value),
+            Self::Sin => math::sin(value),
+            Self::Cos => math::cos(value),
+            Self::Tan => math::tan(value),
+            Self::Asin => math::asin(value),
+            Self::Acos => math::acos(value),
+            Self::Atan => math::atan(value),
+            Self::Sinh => math::sinh(value),
+            Self::Cosh => math::cosh(value),
+            Self::Tanh => math::tanh(value),
+            Self::Asinh => math::asinh(value),
+            Self::Acosh => math::acosh(value),
+            Self::Atanh => math::atanh(value),
+            Self::Rad => math::source_div(math::source_mul(value, PI), 180.0),
+            Self::Deg => math::source_div(math::source_mul(value, 180.0), PI),
             Self::Sgn => {
                 if value < 0.0 {
                     -1.0
@@ -114,12 +126,9 @@ impl FloatFunction {
                 }
             }
             Self::Round => {
-                let inverse = numerical::source_div(1.0, parameters[0]);
-                numerical::source_div(
-                    numerical::floor(numerical::source_add(
-                        numerical::source_mul(value, inverse),
-                        0.5,
-                    )),
+                let inverse = math::source_div(1.0, parameters[0]);
+                math::source_div(
+                    math::floor(math::source_add(math::source_mul(value, inverse), 0.5)),
                     inverse,
                 )
             }
@@ -133,7 +142,7 @@ impl FloatFunction {
                 if max < min {
                     return None;
                 }
-                numerical::max(min, numerical::min(max, value))
+                math::max(min, math::min(max, value))
             }
             Self::Calendar(function) => function.apply(float_seconds(value)),
         })

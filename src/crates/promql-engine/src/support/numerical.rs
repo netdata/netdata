@@ -1,31 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Compensated summation derives from Prometheus util/kahansum; see NOTICE.
-mod exponential;
-mod hyperbolic;
-pub(crate) mod math;
-mod trigonometric;
-
-#[cfg(feature = "fixtures")]
-pub use crate::support::float_text::{FloatText, FloatTextStyle, float_text};
-pub use crate::support::numerical::exponential::{exp, exp2};
-pub use crate::support::numerical::hyperbolic::{acosh, asinh, atanh, cosh, sinh, tanh};
-pub use crate::support::numerical::math::{
-    ceil, floor, log, log2, log10, max, min, modulo_with, pow_with, sqrt,
-};
-pub use crate::support::numerical::trigonometric::{acos, asin, atan, atan2, cos, sin, tan};
-#[cfg(feature = "fixtures")]
-pub use crate::support::numerical::{exponential::ldexp, hyperbolic::log1p, math::frexp};
-#[cfg(feature = "fixtures")]
-pub use crate::{
-    functions::float::fixture as float_function_fixture,
-    functions::float::time_fixture as float_function_time_fixture,
-    support::calendar::fixture as calendar_fixture,
-    support::numerical::hyperbolic::hyperbolic_dispatch,
-};
-#[cfg(feature = "fixtures")]
-pub use crate::{
-    support::numerical::exponential::exp_dispatch, support::numerical::math::pow_dispatch,
-};
+//! Prometheus's compensated summation (util/kahansum) and near-equality (util/almost); see NOTICE.
+use go_std::math::{source_add, source_neg, source_sub};
 
 /// Neumaier's compensation preserves upstream's chronological arithmetic order.
 #[inline]
@@ -57,69 +32,6 @@ fn exceptional_add(increment: f64, sum: f64, compensation: f64) -> (f64, f64) {
         source_add(source_add(sum, source_sub(increment, total)), compensation)
     };
     (total, correction)
-}
-
-pub(crate) fn quiet_nan(value: f64) -> f64 {
-    f64::from_bits(value.to_bits() | 0x0008_0000_0000_0000)
-}
-
-pub(crate) fn source_neg(value: f64) -> f64 {
-    // Raw unary negation preserves a signaling payload; multiplication does not.
-    f64::from_bits(value.to_bits() ^ (1 << 63))
-}
-
-pub(crate) fn source_add(destination: f64, operand: f64) -> f64 {
-    // Make the qualified AMD64 operand priority independent of the device.
-    if destination.is_nan() {
-        quiet_nan(destination)
-    } else if operand.is_nan() {
-        quiet_nan(operand)
-    } else if destination.is_infinite() && operand == -destination {
-        // LLVM constant folding need not retain the AMD64 generated-invalid sign.
-        f64::from_bits(0xfff8_0000_0000_0000)
-    } else {
-        destination + operand
-    }
-}
-
-pub(crate) fn source_sub(destination: f64, operand: f64) -> f64 {
-    if destination.is_nan() {
-        quiet_nan(destination)
-    } else if operand.is_nan() {
-        quiet_nan(operand)
-    } else if destination.is_infinite() && operand == destination {
-        f64::from_bits(0xfff8_0000_0000_0000)
-    } else {
-        destination - operand
-    }
-}
-
-pub(crate) fn source_mul(destination: f64, operand: f64) -> f64 {
-    if destination.is_nan() {
-        quiet_nan(destination)
-    } else if operand.is_nan() {
-        quiet_nan(operand)
-    } else if (destination == 0.0 && operand.is_infinite())
-        || (destination.is_infinite() && operand == 0.0)
-    {
-        f64::from_bits(0xfff8_0000_0000_0000)
-    } else {
-        destination * operand
-    }
-}
-
-pub(crate) fn source_div(destination: f64, operand: f64) -> f64 {
-    if destination.is_nan() {
-        quiet_nan(destination)
-    } else if operand.is_nan() {
-        quiet_nan(operand)
-    } else if (destination == 0.0 && operand == 0.0)
-        || (destination.is_infinite() && operand.is_infinite())
-    {
-        f64::from_bits(0xfff8_0000_0000_0000)
-    } else {
-        destination / operand
-    }
 }
 
 pub fn compensated_sub(decrement: f64, sum: f64, compensation: f64) -> (f64, f64) {

@@ -11,8 +11,8 @@ use crate::{
     functions::range::rates::{HistogramPoint, NativeRateEvents, NativeRateWindow, RateOutput},
     functions::range::step::Output,
     histogram::work::HistogramWork,
-    support::numerical::{source_add, source_sub},
 };
+use go_std::math::{source_add, source_sub};
 
 pub(in super::super) enum MovingRate {
     Plain(Option<Box<RateSlots<0>>>),

@@ -7,8 +7,8 @@ use crate::{
         BucketQuantileResult, CountCorrection, NAN, bound_order, coalesced_count, count_correction,
     },
     plan::rules::EvaluationError,
-    support::go_sort::sort_by_with,
 };
+use go_std::sort::sort_by_with;
 
 pub(crate) struct Producers {
     values: Vec<f64>,

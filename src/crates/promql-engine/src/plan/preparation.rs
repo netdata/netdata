@@ -10,8 +10,8 @@ use crate::{
     plan::rules::EvaluationError,
     plan::time::Timing,
     storage::{Control, Interrupted},
-    support::numerical,
 };
+use go_std::math;
 use std::io::Write;
 use tokens::TokenKind;
 
@@ -768,8 +768,8 @@ fn duration(
                 let value = match operator {
                     STEP => number::seconds(context.step_ns),
                     RANGE => number::seconds(context.range_ns),
-                    MIN_OF => numerical::min(lhs, rhs),
-                    MAX_OF => numerical::max(lhs, rhs),
+                    MIN_OF => math::min(lhs, rhs),
+                    MAX_OF => math::max(lhs, rhs),
                     ADD if left.is_none() => rhs,
                     ADD => lhs + rhs,
                     SUB if left.is_none() => -rhs,
@@ -793,9 +793,9 @@ fn duration(
                             control.check()
                         };
                         if *operator == MOD {
-                            numerical::modulo_with(lhs, rhs, check)?
+                            math::modulo_with(lhs, rhs, check)?
                         } else {
-                            numerical::pow_with(lhs, rhs, check)?
+                            math::pow_with(lhs, rhs, check)?
                         }
                     }
                     _ => unreachable!("validated duration operator"),

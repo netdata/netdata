@@ -14,11 +14,11 @@ use crate::{
     plan::descriptors::{Descriptor, group_hash},
     plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions},
     storage::{Control, Interrupted},
-    support::float_text::{FloatTextStyle, float_text},
-    support::go_sort_program::{Operation, Program, physical_index},
-    support::numerical,
     support::position_index::PositionIndex,
 };
+use go_std::math;
+use go_std::sort::{Operation, Program, physical_index};
+use go_std::strconv::{FloatTextStyle, float_text};
 use std::sync::Arc;
 
 fn sample_offset(hash: u64) -> f64 {
@@ -107,8 +107,8 @@ impl Parameters {
             self.minimum = value;
             self.maximum = value;
         } else {
-            self.minimum = numerical::min(self.minimum, value);
-            self.maximum = numerical::max(self.maximum, value);
+            self.minimum = math::min(self.minimum, value);
+            self.maximum = math::max(self.maximum, value);
         }
         self.nan |= value.is_nan();
         self.present = true;

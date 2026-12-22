@@ -4,7 +4,8 @@ use crate::histogram::Span;
 use crate::histogram::polled_copy::PolledCopy;
 use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
 use crate::storage::Interrupted;
-use crate::support::numerical::{compensated_add, source_add};
+use crate::support::numerical::compensated_add;
+use go_std::math::source_add;
 use std::fmt;
 
 #[derive(Debug, Eq, PartialEq)]

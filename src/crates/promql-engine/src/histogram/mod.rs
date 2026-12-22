@@ -33,7 +33,7 @@ pub use crate::histogram::layout::HistogramError;
 use crate::histogram::layout::{compact_float_pair_with, reduce_float_copy_with};
 use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
 use crate::storage::Interrupted;
-use crate::support::numerical::{source_div, source_mul};
+use go_std::math::{source_div, source_mul};
 use std::sync::Arc;
 
 pub const CUSTOM_BUCKETS_SCHEMA: i32 = -53;

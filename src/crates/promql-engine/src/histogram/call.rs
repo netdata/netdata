@@ -5,7 +5,6 @@ use crate::{
     frontend::{
         Span,
         ast::{Expr, NodeId, ParsedExpression},
-        float,
     },
     histogram::classic::mutation::{self, Mutation},
     histogram::classic::replay::{self, Bound, Replay},
@@ -18,10 +17,10 @@ use crate::{
     plan::preparation::Prepared,
     plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions, drop_reserved, metadata},
     storage::{Control, Interrupted},
-    support::float_text::{FloatTextStyle, float_text},
     support::heap_sort,
     support::position_index::{PositionIndex, SignatureIndex},
 };
+use go_std::strconv::{FloatTextStyle, float_text};
 use std::{cell::RefCell, cmp::Ordering, ops::Range};
 
 #[derive(Clone, Copy)]
@@ -340,11 +339,8 @@ impl Plan {
             let mut bound = None;
             let mut group = None;
             if row.kinds & 1 != 0 {
-                let parsed = float::parse_checked(
-                    row.labels.get_checked(b"le", account, control)?,
-                    Some(account),
-                    Some(control),
-                )?;
+                let parsed =
+                    go_std::strconv::parse_float(row.labels.get_checked(b"le", account, control)?);
                 if parsed.error.is_none() {
                     bound = Some(parsed.value);
                     let mut key = Vec::new();

@@ -4,7 +4,7 @@ use crate::histogram::bounds::bucket_bound_with;
 use crate::histogram::layout::target_index_with;
 use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
 use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogramRef, Span};
-use crate::support::numerical::{log2, source_add, source_div, source_sub};
+use go_std::math::{log2, source_add, source_div, source_sub};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Bucket {

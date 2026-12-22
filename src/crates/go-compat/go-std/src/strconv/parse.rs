@@ -1,23 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Go 1.27.1 internal/strconv/atof.go and atoi.go; see NOTICE.
-mod decimal;
-mod powers;
-pub(crate) mod scale;
-
-use super::work::Work;
-use crate::{
-    base::accounting::QueryAccounting,
-    storage::{Control, Interrupted},
-};
+use super::{decimal, scale};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FloatError {
+pub enum FloatError {
     Syntax,
     Range,
 }
 
 impl FloatError {
-    pub(crate) fn description(self) -> &'static str {
+    pub fn description(self) -> &'static str {
         match self {
             Self::Syntax => "invalid syntax",
             Self::Range => "value out of range",
@@ -26,9 +18,9 @@ impl FloatError {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ParsedFloat {
-    pub(crate) value: f64,
-    pub(crate) error: Option<FloatError>,
+pub struct ParsedFloat {
+    pub value: f64,
+    pub error: Option<FloatError>,
 }
 
 impl ParsedFloat {
@@ -40,7 +32,8 @@ impl ParsedFloat {
     }
 }
 
-pub(super) fn digit(byte: u8) -> u32 {
+/// The value of a hexadecimal digit, or 16.
+pub fn digit(byte: u8) -> u32 {
     match byte {
         b'0'..=b'9' => u32::from(byte - b'0'),
         b'a'..=b'f' => u32::from(byte - b'a' + 10),
@@ -79,7 +72,7 @@ fn exact_decimal(mantissa: u64, exponent: i32, negative: bool) -> Option<f64> {
     }
 }
 
-fn decimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat, Interrupted> {
+fn decimal(input: &[u8], sign: usize) -> ParsedFloat {
     let negative = input.first() == Some(&b'-');
     let mut position = sign;
     let mut mantissa = 0u64;
@@ -91,7 +84,6 @@ fn decimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat, Int
     let mut truncated = false;
     let mut underscores = false;
     while let Some(&byte) = input.get(position) {
-        work.step(1)?;
         if byte == b'_' {
             underscores = true;
         } else if byte == b'.' {
@@ -119,7 +111,7 @@ fn decimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat, Int
         position += 1;
     }
     if !saw_digits {
-        return Ok(ParsedFloat::syntax());
+        return ParsedFloat::syntax();
     }
     if !saw_dot {
         point = digits;
@@ -133,10 +125,9 @@ fn decimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat, Int
             position += 1;
         }
         if !input.get(position).is_some_and(u8::is_ascii_digit) {
-            return Ok(ParsedFloat::syntax());
+            return ParsedFloat::syntax();
         }
         while let Some(&byte) = input.get(position) {
-            work.step(1)?;
             if byte == b'_' {
                 underscores = true;
             } else if byte.is_ascii_digit() {
@@ -154,74 +145,70 @@ fn decimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat, Int
         }
     }
     if position != input.len() {
-        return Ok(ParsedFloat::syntax());
+        return ParsedFloat::syntax();
     }
     if underscores {
         for (index, &byte) in input.iter().enumerate() {
-            work.step(1)?;
             if byte == b'_'
                 && (index == 0
                     || !input[index - 1].is_ascii_digit()
                     || input.get(index + 1).is_none_or(|b| !b.is_ascii_digit()))
             {
-                return Ok(ParsedFloat::syntax());
+                return ParsedFloat::syntax();
             }
         }
     }
     let sign_bits = u64::from(negative) << 63;
     let power = point + exponent - stored;
     if mantissa == 0 || power < -345 {
-        return Ok(ParsedFloat {
+        return ParsedFloat {
             value: f64::from_bits(sign_bits),
             error: None,
-        });
+        };
     }
     if power > 310 {
-        return Ok(ParsedFloat {
+        return ParsedFloat {
             value: f64::from_bits(sign_bits | (0x7ff << 52)),
             error: Some(FloatError::Range),
-        });
+        };
     }
-    work.step(1)?;
     if !truncated && let Some(value) = exact_decimal(mantissa, power as i32, negative) {
-        return Ok(ParsedFloat { value, error: None });
+        return ParsedFloat { value, error: None };
     }
     let parsed = scale::parse(mantissa, power as i32, sign_bits);
     if !truncated {
-        return Ok(parsed);
+        return parsed;
     }
-    work.step(1)?;
     if parsed.value == scale::parse(mantissa + 1, power as i32, sign_bits).value {
-        return Ok(parsed);
+        return parsed;
     }
-    decimal::parse(&input[sign..mantissa_end], exponent, sign_bits, work)
+    decimal::parse(&input[sign..mantissa_end], exponent, sign_bits)
 }
 
-fn underscore_ok(input: &[u8], start: usize, work: Work<'_>) -> Result<bool, Interrupted> {
+fn underscore_ok(input: &[u8], start: usize) -> bool {
     let mut previous_digit = true; // The hexadecimal prefix counts as a digit.
     let mut pending = false;
     for &byte in &input[start..] {
-        work.step(1)?;
         if digit(byte) < 16 {
             previous_digit = true;
             pending = false;
         } else if byte == b'_' {
             if !previous_digit {
-                return Ok(false);
+                return false;
             }
             previous_digit = false;
             pending = true;
         } else {
             if pending {
-                return Ok(false);
+                return false;
             }
             previous_digit = false;
         }
     }
-    Ok(!pending)
+    !pending
 }
 
-fn hexadecimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat, Interrupted> {
+fn hexadecimal(input: &[u8], sign: usize) -> ParsedFloat {
     let negative = input.first() == Some(&b'-');
     let start = sign + 2;
     let mut position = start;
@@ -234,7 +221,6 @@ fn hexadecimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat,
     let mut underscores = false;
     let mut truncated = false;
     while let Some(&byte) = input.get(position) {
-        work.step(1)?;
         if byte == b'_' {
             underscores = true;
         } else if byte == b'.' {
@@ -264,7 +250,7 @@ fn hexadecimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat,
         position += 1;
     }
     if !saw_digits {
-        return Ok(ParsedFloat::syntax());
+        return ParsedFloat::syntax();
     }
     if !saw_dot {
         point = digits;
@@ -272,7 +258,7 @@ fn hexadecimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat,
     // Wide positions keep the fixed-state scanner independent of input length.
     point *= 4;
     if !matches!(input.get(position), Some(b'p' | b'P')) {
-        return Ok(ParsedFloat::syntax());
+        return ParsedFloat::syntax();
     }
     position += 1;
     let negative_exponent = input.get(position) == Some(&b'-');
@@ -280,11 +266,10 @@ fn hexadecimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat,
         position += 1;
     }
     if !input.get(position).is_some_and(u8::is_ascii_digit) {
-        return Ok(ParsedFloat::syntax());
+        return ParsedFloat::syntax();
     }
     let mut exponent = 0;
     while let Some(&byte) = input.get(position) {
-        work.step(1)?;
         if byte == b'_' {
             underscores = true;
         } else if byte.is_ascii_digit() {
@@ -296,8 +281,8 @@ fn hexadecimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat,
         }
         position += 1;
     }
-    if position != input.len() || (underscores && !underscore_ok(input, start, work)?) {
-        return Ok(ParsedFloat::syntax());
+    if position != input.len() || (underscores && !underscore_ok(input, start)) {
+        return ParsedFloat::syntax();
     }
     point += if negative_exponent {
         -exponent
@@ -307,7 +292,6 @@ fn hexadecimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat,
     let mut exponent = if mantissa == 0 { 0 } else { point - stored * 4 };
     exponent += 52;
     while mantissa != 0 && mantissa >> 54 == 0 {
-        work.step(1)?;
         mantissa <<= 1;
         exponent -= 1;
     }
@@ -315,12 +299,10 @@ fn hexadecimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat,
         mantissa |= 1;
     }
     while mantissa >> 55 != 0 {
-        work.step(1)?;
         mantissa = (mantissa >> 1) | (mantissa & 1);
         exponent += 1;
     }
     while mantissa > 1 && exponent < -1024 {
-        work.step(1)?;
         mantissa = (mantissa >> 1) | (mantissa & 1);
         exponent += 1;
     }
@@ -349,20 +331,14 @@ fn hexadecimal(input: &[u8], sign: usize, work: Work<'_>) -> Result<ParsedFloat,
     let bits = (mantissa & ((1 << 52) - 1))
         | ((((exponent + 1023) as u64) & 0x7ff) << 52)
         | (u64::from(negative) << 63);
-    Ok(ParsedFloat {
+    ParsedFloat {
         value: f64::from_bits(bits),
         error,
-    })
+    }
 }
 
 /// Float-only conversion for labels and NUMBER's fallback; syntax failure retains zero.
-pub(crate) fn parse_checked(
-    input: &[u8],
-    account: Option<&QueryAccounting>,
-    control: Option<&Control>,
-) -> Result<ParsedFloat, Interrupted> {
-    let work = Work { account, control };
-    work.step(0)?;
+pub fn parse_float(input: &[u8]) -> ParsedFloat {
     let special = if input.eq_ignore_ascii_case(b"nan") {
         Some(f64::from_bits(0x7ff8_0000_0000_0001))
     } else if [b"inf".as_slice(), b"infinity", b"+inf", b"+infinity"]
@@ -379,27 +355,24 @@ pub(crate) fn parse_checked(
         None
     };
     if let Some(value) = special {
-        return Ok(ParsedFloat { value, error: None });
+        return ParsedFloat { value, error: None };
     }
     let sign = usize::from(matches!(input.first(), Some(b'+' | b'-')));
     if input.get(sign) == Some(&b'0') && matches!(input.get(sign + 1), Some(b'x' | b'X')) {
-        return hexadecimal(input, sign, work);
+        return hexadecimal(input, sign);
     }
-    let parsed = decimal(input, sign, work)?;
-    work.step(0)?;
-    Ok(parsed)
+    decimal(input, sign)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::accounting::EngineAccounting;
 
     #[test]
     fn decimal_source_exponent_prefix_freezing_preserves_cancellation() {
         // Original Go readFloat stops accumulating after the exponent reaches 10000.
         let input = [b"1".as_slice(), &vec![b'0'; 10000], b"e-100000"].concat();
-        let parsed = parse_checked(&input, None, None).unwrap();
+        let parsed = parse_float(&input);
         assert_eq!(
             (parsed.value.to_bits(), parsed.error),
             (0x3ff0_0000_0000_0000, None)
@@ -415,7 +388,7 @@ mod tests {
             b"e-800",
         ]
         .concat();
-        let parsed = parse_checked(&input, None, None).unwrap();
+        let parsed = parse_float(&input);
         assert_eq!(
             (parsed.value.to_bits(), parsed.error),
             (0x3fb9_9999_9999_999a, None)
@@ -439,7 +412,7 @@ mod tests {
             (b"1\x00", 0, Some(FloatError::Syntax)),
             (b"1\xff", 0, Some(FloatError::Syntax)),
         ] {
-            let parsed = parse_checked(input, None, None).unwrap();
+            let parsed = parse_float(input);
             assert_eq!(
                 (parsed.value.to_bits(), parsed.error),
                 (bits, error),
@@ -460,7 +433,7 @@ mod tests {
             (b"0x0.00000000000058p-1022", 6),
             (b"0x1.fffffffffffff7fffp1023", 0x7fef_ffff_ffff_ffff),
         ] {
-            let parsed = parse_checked(input, None, None).unwrap();
+            let parsed = parse_float(input);
             assert_eq!(
                 (parsed.value.to_bits(), parsed.error),
                 (bits, None),
@@ -468,35 +441,15 @@ mod tests {
             );
         }
         let input = [b"0x1.00000000000008".as_slice(), &vec![b'0'; 10000], b"1p0"].concat();
-        let parsed = parse_checked(&input, None, None).unwrap();
+        let parsed = parse_float(&input);
         assert_eq!(parsed.value.to_bits(), 0x3ff0_0000_0000_0001);
         assert_eq!(parsed.error, None);
     }
 
     #[test]
-    fn decimal_scalar_scan_borrows_input_without_heap_scratch() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+    fn a_long_fraction_of_zeros_keeps_the_value() {
         let input = [b"1.".as_slice(), &vec![b'0'; 4096]].concat();
-        let parsed = parse_checked(&input, Some(&account), Some(&Control::default())).unwrap();
-        assert_eq!(parsed.value, 1.0);
-        assert_eq!(parsed.error, None);
-        assert!(account.snapshot().work >= input.len() as u64);
-    }
-
-    #[test]
-    fn decimal_source_fallback_counts_its_work() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let input = [
-            b"10000000000000001111".as_slice(),
-            &vec![b'0'; 781],
-            b"e-800",
-        ]
-        .concat();
-        let parsed = parse_checked(&input, Some(&account), Some(&Control::default())).unwrap();
-        assert_eq!(parsed.value.to_bits(), 0x3fb9_9999_9999_999a);
-        assert_eq!(parsed.error, None);
-        assert!(account.snapshot().work > input.len() as u64);
+        let parsed = parse_float(&input);
+        assert_eq!((parsed.value, parsed.error), (1.0, None));
     }
 }

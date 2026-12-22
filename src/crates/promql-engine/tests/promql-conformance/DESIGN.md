@@ -219,9 +219,11 @@ of the repository.
 - **Rule.** On every target the engine computes what pinned Go computes on linux/amd64, including the fused
   multiply-add that Go's math routines take on a CPU with FMA. Runtime CPU features MUST NOT select different
   arithmetic, and native host math MUST NOT replace a routine where it changes bits.
-- **How.** `support/numerical/` ports the Go math routines and fuses with `f64::mul_add`, which rounds once on every
-  target (for example `exp_kernel` in `support/numerical/exponential.rs`). The engine calls no host transcendental
-  function; `sqrt` is IEEE correctly rounded.
+- **How.** The crate `src/crates/go-compat/go-std` ports the Go math routines (`go_std::math`) and fuses with
+  `f64::mul_add`, which rounds once on every target (for example `exp_kernel` in `math/exponential.rs`). The engine
+  calls no host transcendental function; `sqrt` is IEEE correctly rounded. The same crate holds the text of floats
+  (`strconv`), Go's sort (`sort`) and UTC dates (`time`), and does not depend on the engine. Prometheus's compensated
+  sums stay in the engine (`support/numerical.rs`).
 - **Reason.** Device-dependent arithmetic would give device-dependent thresholds and histogram equality.
 - **Pinned by:** the strict-bit groups `numerical_bits`, `portable_arithmetic`, `netdata_composition` and
   `netdata_nesting`, and the group `numerical`.
@@ -403,7 +405,8 @@ of the repository.
 ### Control
 
 - Every loop of the engine whose length depends on the input MUST check the cancellation flag at each item and read
-  the deadline clock at least once per `CONTROL_STRIDE` (1,024) items; the crate `go-regex` checks neither. `Control::check` reads the clock once per `CLOCK_CHECKS`
+  the deadline clock at least once per `CONTROL_STRIDE` (1,024) items. The crates under `src/crates/go-compat` know no
+  control; Go's sort calls the caller's check at each step. `Control::check` reads the clock once per `CLOCK_CHECKS`
   (64) full checks; `Control::check_now` reads it before provider calls (`storage/mod.rs`).
   [CONTROL_POLLING.md](CONTROL_POLLING.md) owns the sites, the known exceptions and the tests. Those tests pin the
   listed sites; no test checks the rule for every loop.
@@ -554,7 +557,7 @@ of the repository.
 ## Backed matrix ordering
 
 - **Rule.** `netdata_promql_callback_sort_indices` (`c_abi/sort.rs`) sorts a caller-owned index array with the
-  caller's comparisons, running the pinned Go sort program (`support/go_sort.rs`, `support/go_sort_program.rs`): the
+  caller's comparisons, running the pinned Go sort program (`go_std::sort`, the crate `src/crates/go-compat/go-std`): the
   same comparisons and swaps as Go, so rows with equal keys keep their Go order.
 - **Reason.** Grouping or projection can leave distinct rows with equal displayed labels. A stable secondary order,
   or another sort, changes which of them comes first.

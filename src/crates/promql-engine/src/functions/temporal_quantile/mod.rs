@@ -14,8 +14,8 @@ use crate::{
     model::annotations::AnnotationKind,
     model::value::{SampleRef, SampleValueRef},
     storage::{Control, StorageError},
-    support::numerical::quiet_nan,
 };
+use go_std::math::quiet_nan;
 
 const SOURCE_NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
 

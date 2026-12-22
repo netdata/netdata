@@ -9,7 +9,7 @@ Run the commands below from `src/crates/promql-engine` in the Netdata checkout. 
 [Agent installation guide](../../../tests/promql-integration/GETTING_STARTED.md) covers the live DBengine API.
 
 - Build: `cargo build --locked`.
-- Test: `cargo test --locked --features fixtures -p netdata-promql-engine -p go-regex`.
+- Test: `cargo test --locked --features fixtures -p netdata-promql-engine -p go-regex -p go-std`.
 - C interface: [include/netdata-promql.h](include/netdata-promql.h).
 - Design: [design decisions and contracts](tests/promql-conformance/DESIGN.md).
 - Qualification: [conformance guide](tests/promql-conformance/README.md).

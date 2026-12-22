@@ -74,10 +74,12 @@ pub mod abi_layout {
 #[cfg(feature = "fixtures")]
 pub use functions::aggregate::topk::ratio_sampler_fixture;
 #[cfg(feature = "fixtures")]
+pub use functions::float::{
+    fixture as float_function_fixture, time_fixture as float_function_time_fixture,
+};
+#[cfg(feature = "fixtures")]
 pub use histogram::classic::mutation::fixture as classic_mutation_fixture;
 #[cfg(feature = "fixtures")]
 pub use histogram::classic::replay::fixture as classic_replay_fixture;
 #[cfg(feature = "fixtures")]
-pub use support::go_sort::fixture as sort_fixture;
-#[cfg(feature = "fixtures")]
-pub use support::go_sort::selection_order_fixture;
+pub use testing::sorting::{selection_order_fixture, sort_fixture};

@@ -131,8 +131,8 @@ Rules with no code owner:
      value is dropped at the provider boundary, and only there.
    - Inputs: native histograms, mixed float/histogram timelines and stale samples take part in every path.
    - Statistics: they describe actual paged ownership, in sample units.
-4. Run `cargo test --locked --features fixtures -p netdata-promql-engine -p go-regex` from the crate directory for
-   owned core behavior.
+4. Run `cargo test --locked --features fixtures -p netdata-promql-engine -p go-regex -p go-std` from the crate
+   directory for owned core behavior.
 5. Use the conformance tests that cover the area while you work (case lists are named after their modules), then the
    complete run of the Conformance rule. All page sizes (1, 17, 1024) run by default; keep them.
 6. When the ABI or a header layout changes, the C program tests rebuild real C and C++ callers

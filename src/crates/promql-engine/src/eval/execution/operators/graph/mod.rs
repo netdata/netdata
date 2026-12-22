@@ -1980,7 +1980,7 @@ impl MapState {
                 }
             }
             input.samples.truncate(floats);
-            crate::support::go_sort::try_sort_by_with(
+            go_std::sort::try_sort_by_with(
                 &mut input.samples,
                 |left, right| {
                     let (SampleValueRef::Float(left), SampleValueRef::Float(right)) =
@@ -4345,7 +4345,7 @@ impl<'q> Graph<'q> {
                 order.validate_strings(&run.compiled.expression, run.control, run.account)?;
                 // Both the permutation and the cursor resume tokens stay in the child's tick vector.
                 let mut output = inputs[owner].take_output();
-                let sorted = crate::support::go_sort::try_sort_by_with(
+                let sorted = go_std::sort::try_sort_by_with(
                     &mut output.samples,
                     |left, right| {
                         Self::compare_sort_labels(

@@ -938,10 +938,7 @@ impl SelectorValue<'_> {
 
     fn negate(self, control: &Control, account: &QueryAccounting) -> Result<Self, ExecutionError> {
         if let SampleValueRef::Float(value) = self.as_ref() {
-            return Ok(Self::float(
-                crate::support::numerical::source_neg(value),
-                account,
-            ));
+            return Ok(Self::float(go_std::math::source_neg(value), account));
         }
         let value = match self {
             Self::Borrowed(value) => {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Prometheus web/api/v1 and Go RFC3339 fallback semantics; see NOTICE.
-use super::{float, number, quote, work::Work};
+use super::{number, quote, work::Work};
 use crate::{
     base::accounting::QueryAccounting,
     plan::time::Timestamp,
@@ -21,7 +21,8 @@ pub fn parse_time(
     account: &QueryAccounting,
     control: &Control,
 ) -> Result<Result<Timestamp, Vec<u8>>, Interrupted> {
-    let parsed = float::parse_checked(input, Some(account), Some(control))?;
+    control.check()?;
+    let parsed = go_std::strconv::parse_float(input);
     if parsed.error.is_none() {
         let seconds = parsed.value.trunc();
         let fraction = (parsed.value - seconds) * 1000.0;
@@ -51,7 +52,8 @@ pub fn parse_duration(
     control: &Control,
 ) -> Result<Result<i64, Vec<u8>>, Interrupted> {
     let work = Work::new(Some(account), Some(control));
-    let parsed = float::parse_checked(input, Some(account), Some(control))?;
+    control.check()?;
+    let parsed = go_std::strconv::parse_float(input);
     if parsed.error.is_none() {
         let duration = parsed.value * 1_000_000_000.0;
         if duration > i64::MAX as f64 || duration < i64::MIN as f64 {

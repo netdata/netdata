@@ -27,8 +27,8 @@ use crate::{
     },
     model::{annotations::AnnotationBuilder, result::CollectedResult},
     storage::{Control, Provider, StorageError},
-    support::numerical::{modulo_with, pow_with, sqrt},
 };
+use go_std::math::{modulo_with, pow_with, sqrt};
 
 impl TokenKind {
     /// The Go lexer's item name, for the frontend helper's token dump.
@@ -183,7 +183,7 @@ pub fn reduce_float_in_place(
 
 /// Go's `sort.Sort` order through the live sort program, without control checks.
 pub fn sort_by<T>(data: &mut [T], compare: impl Fn(&T, &T) -> std::cmp::Ordering) {
-    crate::support::go_sort::sort_by_with(data, compare, || Ok::<_, std::convert::Infallible>(()))
+    go_std::sort::sort_by_with(data, compare, || Ok::<_, std::convert::Infallible>(()))
         .unwrap_or_else(|error| match error {});
 }
 

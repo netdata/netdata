@@ -2,15 +2,16 @@
 // Pinned Prometheus promql/functions.go:981-1031,1949-2043; see NOTICE.
 #[cfg(test)]
 use crate::storage::Control;
-use crate::support::numerical::{source_add, source_div, source_sub};
 use crate::{
     base::accounting::QueryAccounting,
     histogram::work::HistogramWork,
     model::annotations::AnnotationKind,
     model::value::{SampleRef, SampleValueRef},
     storage::StorageError,
-    support::numerical::{compensated_add, source_mul},
+    support::numerical::compensated_add,
 };
+use go_std::math::source_mul;
+use go_std::math::{source_add, source_div, source_sub};
 use std::io::Write;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

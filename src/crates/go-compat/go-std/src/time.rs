@@ -5,7 +5,7 @@ const ABSOLUTE_YEARS: u64 = 292_277_022_400;
 const UNIX_TO_ABSOLUTE: i64 = 9_223_372_028_741_760_000;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum CalendarFunction {
+pub enum CalendarFunction {
     DaysInMonth,
     DayOfMonth,
     DayOfWeek,
@@ -16,20 +16,7 @@ pub(crate) enum CalendarFunction {
     Year,
 }
 impl CalendarFunction {
-    pub(crate) fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "days_in_month" => Self::DaysInMonth,
-            "day_of_month" => Self::DayOfMonth,
-            "day_of_week" => Self::DayOfWeek,
-            "day_of_year" => Self::DayOfYear,
-            "hour" => Self::Hour,
-            "minute" => Self::Minute,
-            "month" => Self::Month,
-            "year" => Self::Year,
-            _ => return None,
-        })
-    }
-    pub(crate) fn apply(self, seconds: i64) -> f64 {
+    pub fn apply(self, seconds: i64) -> f64 {
         let absolute = seconds.wrapping_add(UNIX_TO_ABSOLUTE) as u64;
         let days = absolute / 86_400;
         let date = Date::from_days(days);
@@ -50,7 +37,7 @@ impl CalendarFunction {
     }
 }
 
-pub(crate) fn float_seconds(value: f64) -> i64 {
+pub fn float_seconds(value: f64) -> i64 {
     // Go amd64's out-of-range conversion returns integer-indefinite, including NaNs.
     if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value) {
         value as i64
@@ -59,7 +46,7 @@ pub(crate) fn float_seconds(value: f64) -> i64 {
     }
 }
 
-pub(crate) fn write_rfc3339(seconds: i64, out: &mut impl std::fmt::Write) -> std::fmt::Result {
+pub fn write_rfc3339(seconds: i64, out: &mut impl std::fmt::Write) -> std::fmt::Result {
     let absolute = seconds.wrapping_add(UNIX_TO_ABSOLUTE) as u64;
     let date = Date::from_days(absolute / 86_400);
     if date.year < 0 {

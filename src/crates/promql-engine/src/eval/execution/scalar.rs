@@ -111,7 +111,7 @@ impl Instruction {
             Self::Source(_) => unreachable!("source instructions suspend the scalar program"),
             Self::Time => Some(time_ms as f64 / 1000.0),
             Self::Calendar(function) => Some(function.at_time(time_ms).expect("calendar function")),
-            Self::Negate => values.pop().map(crate::support::numerical::source_neg),
+            Self::Negate => values.pop().map(go_std::math::source_neg),
             // Go's math.NaN() supplies the value when scalar() finds no float.
             Self::ToScalar => Some(
                 values

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned promql/functions.go:1438-1471 and quantile.go:717-738; see NOTICE.
-use crate::support::numerical::{quiet_nan, source_sub};
 use crate::{
     base::accounting::QueryAccounting,
     functions::range::numeric::NumericRangeOutput,
@@ -11,6 +10,7 @@ use crate::{
     model::value::{SampleRef, SampleValueRef},
     storage::{Control, StorageError},
 };
+use go_std::math::{quiet_nan, source_sub};
 
 const SOURCE_NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
 

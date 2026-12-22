@@ -89,7 +89,7 @@ export! {
     }
     fn netdata_promql_api_float_text(value_bits: u64, out: *mut types::NumericText) {
         let out = checked::object(out)?;
-        let text = crate::support::float_text::float_text(f64::from_bits(value_bits), crate::support::float_text::FloatTextStyle::PrometheusApi);
+        let text = go_std::strconv::float_text(f64::from_bits(value_bits), go_std::strconv::FloatTextStyle::PrometheusApi);
         let mut value = types::NumericText::default();
         value.bytes[..text.as_bytes().len()].copy_from_slice(text.as_bytes());
         value.len = text.as_bytes().len() as u32;
@@ -99,13 +99,13 @@ export! {
     fn netdata_promql_api_scalar_float_text(value_bits: u64, out: *mut types::NumericText) {
         let out = checked::object(out)?;
         let mut value = types::NumericText::default();
-        value.len = crate::support::float_text::fixed_text_into(f64::from_bits(value_bits), &mut value.bytes).expect("fixed float capacity") as u32;
+        value.len = go_std::strconv::fixed_text_into(f64::from_bits(value_bits), &mut value.bytes).expect("fixed float capacity") as u32;
         unsafe { out.write(value) };
         Ok(types::OK)
     }
     fn netdata_promql_api_scalar_timestamp_text(time_ms: i64, out: *mut types::NumericText) {
         let out = checked::object(out)?;
-        let text = crate::support::float_text::float_text(time_ms as f64 / 1000.0, crate::support::float_text::FloatTextStyle::PrometheusApi);
+        let text = go_std::strconv::float_text(time_ms as f64 / 1000.0, go_std::strconv::FloatTextStyle::PrometheusApi);
         let mut value = types::NumericText::default();
         value.bytes[..text.as_bytes().len()].copy_from_slice(text.as_bytes());
         value.len = text.as_bytes().len() as u32;

@@ -432,7 +432,7 @@ impl<'a, 'w> Parser<'a, 'w> {
         }
         if let Expr::Number { value, .. } = &mut self.arena[id].expression {
             if operator.kind == SUB {
-                *value = crate::support::numerical::source_neg(*value);
+                *value = go_std::math::source_neg(*value);
             }
             if mode != Mode::Normal && number::duration_out_of_range(*value) {
                 self.error(operator.span, "duration out of range")?;
@@ -733,7 +733,7 @@ impl<'a, 'w> Parser<'a, 'w> {
             unreachable!()
         };
         if sign == Some(SUB) {
-            value = crate::support::numerical::source_neg(value);
+            value = go_std::math::source_neg(value);
         }
         Ok(Some(value))
     }
@@ -985,7 +985,7 @@ impl<'a, 'w> Parser<'a, 'w> {
                 unreachable!()
             };
             if sign == Some(SUB) {
-                value = crate::support::numerical::source_neg(value);
+                value = go_std::math::source_neg(value);
             }
             if !value.is_finite() || value >= i64::MAX as f64 || value <= i64::MIN as f64 {
                 let text = Timestamp(value);

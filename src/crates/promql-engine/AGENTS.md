@@ -18,8 +18,7 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
 
 `src/` is arranged by role.
 
-- `frontend/`: lexer, parser, AST, validation, float literals. The Go-compatible regexes and the label matcher built
-  on them are a crate of their own, [go-regex](../go-compat/go-regex/src/lib.rs), which must not depend on the engine.
+- `frontend/`: lexer, parser, AST, validation, number literals.
 - `model/`: values, points, owned results and output, sample labels, label sets with their hashing and encoding,
   annotations.
 - `plan/`: query time, bounds, catalog, preparation and scopes; evaluation rules, preprocessing, series and group
@@ -29,8 +28,10 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
 - `functions/`: kernels by kind: `aggregate/`, `binary/`, `range/`, `info/`, `temporal_quantile/`.
 - `histogram/`: native and classic histogram values and kernels.
 - `storage/`: the provider interface and its point cursor, control, and the bounds the engine puts on what it reads.
-- `base/`: observations (counts, timers, executions), statistics. `support/`: Go-compatible sorting and text,
-  numerics, position index.
+- `base/`: observations (counts, timers, executions), statistics. `support/`: interruptible heap sort,
+  compensated sums, position index.
+- What reproduces Go rather than PromQL is in [go-compat](../go-compat), in crates that must not depend on the engine:
+  `go-regex` (regexes and the label matcher built on them) and `go-std` (math, number text, sorting, dates).
 - `c_abi/`: the C boundary. `testing/`: test storage, owned samples, fixtures and the helper programs' JSON codec.
   `bin/`: the harness helper programs.
 - A test file sits beside the module whose private items it uses; crate-level tests are in `testing/`.
@@ -81,7 +82,7 @@ Other runtime rules:
 Run these from this directory:
 
 - Build: cargo build --locked.
-- Fixture units: cargo test --locked --features fixtures -p netdata-promql-engine -p go-regex.
+- Fixture units: cargo test --locked --features fixtures -p netdata-promql-engine -p go-regex -p go-std.
 - Build profile: use the default dev profile. You MUST NOT run a `--release` or `--profile release-min` build or
   test unless the user asks for one.
   - When the user asks: add `--release`, or `--profile release-min` with `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.

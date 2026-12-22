@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // In-place histogram trimming derives from the pinned Prometheus model; see NOTICE.
 use crate::histogram::{Bucket, FloatHistogram};
-use crate::support::numerical::{source_add, source_div, source_mul, source_neg, source_sub, sqrt};
 use crate::{
     histogram::iterator::visit_float_buckets_mut_with,
     histogram::work::{HistogramEvaluationError, HistogramWork},
 };
+use go_std::math::{source_add, source_div, source_mul, source_neg, source_sub, sqrt};
 
 impl FloatHistogram {
     pub(crate) fn trim_buckets_with(

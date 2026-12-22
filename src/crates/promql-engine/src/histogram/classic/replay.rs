@@ -8,9 +8,9 @@ use crate::{
         corrected_count, quantile_interpolate,
     },
     histogram::functions::Distribution as Operation,
-    support::go_sort::sort_by_with,
-    support::numerical::source_mul,
 };
+use go_std::math::source_mul;
+use go_std::sort::sort_by_with;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bound {

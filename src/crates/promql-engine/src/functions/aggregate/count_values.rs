@@ -218,12 +218,9 @@ impl<'a> Step<'a> {
     ) -> Result<(), EvaluationError> {
         let mut value = Vec::new();
         match &sample.value {
-            OwnedValue::Float(value_float) => crate::support::float_text::append_fixed(
-                &mut value,
-                *value_float,
-                control,
-                account,
-            )?,
+            OwnedValue::Float(value_float) => {
+                go_std::strconv::append_fixed(&mut value, *value_float)
+            }
             OwnedValue::Histogram(histogram) => {
                 crate::histogram::text::append(&mut value, histogram.as_ref(), control, account)?
             }

@@ -3,8 +3,8 @@
 #![allow(clippy::excessive_precision)]
 
 use crate::{
-    support::numerical::exponential::exp_kernel,
-    support::numerical::math::{log, sqrt},
+    math::elementary::{log, sqrt},
+    math::exponential::exp_kernel,
 };
 use std::f64::consts::LN_2;
 
@@ -115,7 +115,7 @@ pub fn log1p(value: f64) -> f64 {
 
 fn sinh_kernel(value: f64, fused: bool) -> f64 {
     if value.is_nan() {
-        return crate::support::numerical::quiet_nan(value);
+        return crate::math::quiet_nan(value);
     }
     let magnitude = if value < 0.0 { -value } else { value };
     let result = if magnitude > 21.0 {
@@ -146,7 +146,7 @@ pub fn sinh(value: f64) -> f64 {
 
 fn cosh_kernel(value: f64, fused: bool) -> f64 {
     if value.is_nan() {
-        return crate::support::numerical::quiet_nan(value.abs());
+        return crate::math::quiet_nan(value.abs());
     }
     let magnitude = value.abs();
     if magnitude > 21.0 {
@@ -161,7 +161,7 @@ pub fn cosh(value: f64) -> f64 {
 
 fn tanh_kernel(value: f64, fused: bool) -> f64 {
     if value.is_nan() {
-        return crate::support::numerical::quiet_nan(value);
+        return crate::math::quiet_nan(value);
     }
     let magnitude = value.abs();
     if magnitude > 0.5 * 8.8029691931113054295988e+01 {

@@ -7,8 +7,8 @@ use crate::{
     model::result::append_bytes_checked,
     plan::rules::EvaluationError,
     storage::{Control, Interrupted},
-    support::float_text::{FloatTextStyle, float_text},
 };
+use go_std::strconv::{FloatTextStyle, float_text};
 
 fn number(
     output: &mut Vec<u8>,

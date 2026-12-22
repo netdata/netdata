@@ -12,9 +12,8 @@ use crate::histogram::{
     HistogramError, Span, UNKNOWN_RESET, bucket_bound,
 };
 use crate::storage::Interrupted;
-use crate::support::numerical::{
-    compensated_add, compensated_sub, source_add, source_neg, source_sub,
-};
+use crate::support::numerical::{compensated_add, compensated_sub};
+use go_std::math::{source_add, source_neg, source_sub};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct HistogramArithmetic {

@@ -2,7 +2,7 @@
 // Go 1.27.1 circular functions and Payne-Hanek reduction; see NOTICE.
 #![allow(clippy::excessive_precision)]
 
-use crate::support::numerical::math::sqrt;
+use crate::math::sqrt;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 const NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
@@ -220,7 +220,7 @@ fn satan(value: f64) -> f64 {
 
 pub fn atan(value: f64) -> f64 {
     if value.is_nan() {
-        crate::support::numerical::quiet_nan(value)
+        crate::math::quiet_nan(value)
     } else if value == 0.0 {
         value
     } else if value > 0.0 {
@@ -270,7 +270,7 @@ pub fn atan2(y: f64, x: f64) -> f64 {
 
 pub fn asin(value: f64) -> f64 {
     if value.is_nan() {
-        return crate::support::numerical::quiet_nan(value);
+        return crate::math::quiet_nan(value);
     }
     if value == 0.0 {
         return value;
@@ -289,9 +289,9 @@ pub fn asin(value: f64) -> f64 {
 }
 pub fn acos(value: f64) -> f64 {
     if value.is_nan() {
-        crate::support::numerical::quiet_nan(value)
+        crate::math::quiet_nan(value)
     } else {
-        crate::support::numerical::source_sub(FRAC_PI_2, asin(value))
+        crate::math::source_sub(FRAC_PI_2, asin(value))
     }
 }
 

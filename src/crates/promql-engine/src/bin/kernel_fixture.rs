@@ -2,22 +2,21 @@
 //! Test-only per-sample kernel transport; it is not a storage/evaluation adapter.
 use std::io::{self, BufRead, Write};
 
+use go_std::math::{
+    atan2, exp, exp_dispatch, exp2, frexp, hyperbolic_dispatch, ldexp, log, log1p, log2, max, min,
+    pow_dispatch, sqrt,
+};
+use go_std::time::fixture as calendar_fixture;
 use netdata_promql_engine::histogram::{
     Bucket, FloatHistogram, HistogramArithmetic, HistogramError, bucket_bound, histogram_avg,
     histogram_count, histogram_sum,
 };
-use netdata_promql_engine::support::numerical::{
-    almost_equal, compensated_add, compensated_sub, exp, exp_dispatch, exp2, frexp, ldexp, log,
-    log2, max, min, pow_dispatch, sqrt,
-};
-use netdata_promql_engine::support::numerical::{
-    atan2, calendar_fixture, float_function_fixture, float_function_time_fixture,
-    hyperbolic_dispatch, log1p,
-};
+use netdata_promql_engine::support::numerical::{almost_equal, compensated_add, compensated_sub};
 use netdata_promql_engine::testing::helper_api::{
     custom_bounds_match, histogram_fraction, histogram_quantile, histogram_stddev,
     histogram_stdvar, modulo, native_histogram_annotation, pow, reduce_float_in_place,
 };
+use netdata_promql_engine::{float_function_fixture, float_function_time_fixture};
 use serde_json::{Value, json};
 
 use netdata_promql_engine::testing::fixture_codec::{

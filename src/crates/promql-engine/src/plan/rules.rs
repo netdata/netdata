@@ -253,22 +253,22 @@ pub(crate) fn scalar_binary(
 ) -> Result<f64, EvaluationError> {
     use TokenKind::*;
     Ok(match operator {
-        ADD => crate::support::numerical::source_add(left, right),
-        SUB => crate::support::numerical::source_sub(left, right),
-        MUL => crate::support::numerical::source_mul(left, right),
-        DIV => crate::support::numerical::source_div(left, right),
-        ATAN2 => crate::support::numerical::atan2(left, right),
-        MIN => crate::support::numerical::min(left, right),
-        MAX => crate::support::numerical::max(left, right),
+        ADD => go_std::math::source_add(left, right),
+        SUB => go_std::math::source_sub(left, right),
+        MUL => go_std::math::source_mul(left, right),
+        DIV => go_std::math::source_div(left, right),
+        ATAN2 => go_std::math::atan2(left, right),
+        MIN => go_std::math::min(left, right),
+        MAX => go_std::math::max(left, right),
         POW | MOD => {
             let check = || {
                 account.work(1);
                 control.check()
             };
             if operator == POW {
-                crate::support::numerical::pow_with(left, right, check)?
+                go_std::math::pow_with(left, right, check)?
             } else {
-                crate::support::numerical::modulo_with(left, right, check)?
+                go_std::math::modulo_with(left, right, check)?
             }
         }
         EQLC => f64::from(left == right),

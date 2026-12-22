@@ -110,7 +110,7 @@ impl PointwiseFunction {
                     },
                 )?;
                 if matches!(self, Self::HistogramStdDev) {
-                    crate::support::numerical::math::sqrt(variance)
+                    go_std::math::sqrt(variance)
                 } else {
                     variance
                 }

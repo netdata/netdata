@@ -5,11 +5,9 @@ use crate::{
     frontend::{Span, token as tokens},
     model::label_hash,
     storage::{Control, Interrupted},
-    support::{
-        float_text::{FloatTextStyle, float_text},
-        position_index::PositionIndex,
-    },
+    support::position_index::PositionIndex,
 };
+use go_std::strconv::{FloatTextStyle, float_text};
 use std::fmt::{self, Write};
 use std::sync::Arc;
 
@@ -282,9 +280,9 @@ impl Annotation {
                     float_text(details.max_diff, FloatTextStyle::TwoSignificant),
                     self.occurrences,
                 )?;
-                crate::support::calendar::write_rfc3339(details.min_ts / 1000, message)?;
+                go_std::time::write_rfc3339(details.min_ts / 1000, message)?;
                 message.write_str(" to ")?;
-                crate::support::calendar::write_rfc3339(details.max_ts / 1000, message)?;
+                go_std::time::write_rfc3339(details.max_ts / 1000, message)?;
             }
             if !query.is_empty()
                 && self.kind == AnnotationKind::StartTimeOverlap

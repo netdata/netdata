@@ -1,60 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Sorting derives from Go 1.27.1 sort/{sort,zsortinterface}.go; see NOTICE.
-use crate::support::go_sort_program::{Operation, Program, physical_index};
+//! The sorting entry points of the kernel helper program.
 use std::cmp::Ordering;
 
-pub(crate) fn sort_by_with<T, E>(
-    data: &mut [T],
-    compare: impl Fn(&T, &T) -> Ordering,
-    poll: impl FnMut() -> Result<(), E>,
-) -> Result<(), E> {
-    try_sort_by_with(data, |left, right| Ok(compare(left, right)), poll)
-}
+use go_std::sort::{Operation, Program, physical_index};
 
-pub(crate) fn try_sort_by_with<T, E>(
-    data: &mut [T],
-    mut compare: impl FnMut(&T, &T) -> Result<Ordering, E>,
-    mut poll: impl FnMut() -> Result<(), E>,
-) -> Result<(), E> {
-    run_program(
-        data,
-        Program::sort(data.len() as u64),
-        &mut compare,
-        &mut poll,
-    )
-}
-
-fn run_program<T, E>(
-    data: &mut [T],
-    mut program: Program,
-    compare: &mut impl FnMut(&T, &T) -> Result<Ordering, E>,
-    poll: &mut impl FnMut() -> Result<(), E>,
-) -> Result<(), E> {
-    let mut reply = None;
-    loop {
-        poll()?;
-        match program.next(reply.take()) {
-            Operation::Step => (),
-            Operation::Less(a, b) => {
-                let (a, b) = (physical_index(a, data.len()), physical_index(b, data.len()));
-                reply = Some(compare(&data[a], &data[b])?.is_lt());
-            }
-            Operation::Swap(a, b) => {
-                let (a, b) = (physical_index(a, data.len()), physical_index(b, data.len()));
-                data.swap(a, b);
-            }
-            Operation::Done => return Ok(()),
-        }
-    }
-}
-
-#[cfg(feature = "fixtures")]
-pub fn fixture(bounds: Vec<u64>) -> serde_json::Value {
+/// Sorts float bounds and reports the comparisons, for the group `go_sort`.
+pub fn sort_fixture(bounds: Vec<u64>) -> serde_json::Value {
     use std::cell::Cell;
 
     let mut items: Vec<_> = bounds.into_iter().zip(0usize..).collect();
     let (comparisons, trace) = (Cell::new(0u64), Cell::new(14695981039346656037u64));
-    crate::testing::helper_api::sort_by(&mut items, |a, b| {
+    super::helper_api::sort_by(&mut items, |a, b| {
         comparisons.set(comparisons.get() + 1);
         let mut hash = trace.get();
         for ordinal in [a.1, b.1] {
@@ -78,7 +34,7 @@ pub fn fixture(bounds: Vec<u64>) -> serde_json::Value {
         "trace": format!("{:016x}", trace.get())})
 }
 
-#[cfg(feature = "fixtures")]
+/// Runs one heap or sort phase and reports its comparisons and swaps, for the group `selection_order`.
 pub fn selection_order_fixture(
     request: &serde_json::Value,
 ) -> Result<serde_json::Value, &'static str> {
@@ -218,104 +174,4 @@ pub fn selection_order_fixture(
         "comparisons": trace.comparisons, "swaps": trace.swaps,
         "trace": format!("{:016x}", trace.hash), "result": result}),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        base::accounting::EngineAccounting,
-        storage::{Control, Interrupted},
-    };
-
-    #[test]
-    fn interruption_in_each_sort_phase_preserves_items() {
-        for phase in [
-            "insertion",
-            "partial",
-            "partition",
-            "equal",
-            "heap",
-            "reverse",
-            "patterns",
-        ] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let mut data = Vec::new();
-            for ordinal in 0..64usize {
-                data.push((64 - ordinal, ordinal));
-            }
-            let control = Control::default();
-            let mut visits = 0;
-            let mut poll = || {
-                visits += 1;
-                if visits == 2 {
-                    control.cancellation.cancel();
-                }
-                control.check()?;
-                account.work(1);
-                Ok::<_, Interrupted>(())
-            };
-            let mut cmp = |a: &(usize, usize), b: &(usize, usize)| Ok(a.0.cmp(&b.0));
-            let result = run_program(
-                &mut data,
-                Program::phase(phase, 64, 32),
-                &mut cmp,
-                &mut poll,
-            );
-            assert_eq!(result, Err(Interrupted::Cancelled), "{phase}");
-            assert_eq!(visits, 2, "{phase}");
-            assert_eq!(account.snapshot().work, 1, "{phase}");
-            let mut present = 0u64;
-            for &(bound, ordinal) in &data {
-                assert!(ordinal < 64);
-                assert_eq!(bound, 64 - ordinal);
-                assert_eq!(present & (1 << ordinal), 0);
-                present |= 1 << ordinal;
-            }
-            assert_eq!(present, u64::MAX);
-        }
-    }
-
-    #[test]
-    fn expired_control_returns_before_comparison_or_mutation() {
-        let mut data = [2, 1];
-        let control = Control {
-            deadline: Some(std::time::Instant::now()),
-            ..Control::default()
-        };
-        assert_eq!(
-            sort_by_with(&mut data, |_, _| unreachable!(), || control.check()),
-            Err(Interrupted::Deadline),
-        );
-        assert_eq!(data, [2, 1]);
-    }
-
-    #[test]
-    fn large_metadata_sort_is_pollable_and_keeps_every_item() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let mut data = Vec::new();
-        for ordinal in 0..100000usize {
-            data.push((((ordinal as u64 * 65537) % 100003) as usize, ordinal));
-        }
-        let control = Control::default();
-        let mut work = 0;
-        sort_by_with(
-            &mut data,
-            |a, b| a.0.cmp(&b.0),
-            || {
-                control.check()?;
-                work += 1;
-                Ok::<_, Interrupted>(())
-            },
-        )
-        .unwrap();
-        account.work(work);
-        assert!(work >= data.len() as u64);
-        assert!(data.windows(2).all(|items| items[0].0 < items[1].0));
-        for &(bound, ordinal) in &data {
-            assert_eq!(bound, ((ordinal as u64 * 65537) % 100003) as usize);
-        }
-    }
 }

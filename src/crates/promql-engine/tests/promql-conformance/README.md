@@ -146,7 +146,7 @@ changes this crate, the workspace's `Cargo.toml` or `Cargo.lock`, or the workflo
 
 Before the run, the job installs the pinned Go release, downloads the Go modules (see [Prometheus](#prometheus))
 and fetches the test data at the pinned commit. It checks that the runner has cargo, rustc, rustfmt, cc, gcc, g++,
-clang, clang++, `nm` and a sanitizer runtime. It also runs the unit tests of the engine and of `go-regex` with `--features fixtures`.
+clang, clang++, `nm` and a sanitizer runtime. It also runs the unit tests of the engine, `go-regex` and `go-std` with `--features fixtures`.
 
 A skipped test fails the job: the job counts the skipped tests in the JUnit report of the run.
 

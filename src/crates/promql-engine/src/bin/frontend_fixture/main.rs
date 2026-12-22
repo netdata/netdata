@@ -2,11 +2,11 @@
 //! Test transport: IDs, mode, token-count guard and hex expression, separated by tabs.
 use std::io::{self, BufRead, Write};
 
+use go_std::strconv::{FloatTextStyle, float_text};
 use netdata_promql_engine::frontend::ast::ParserOptions;
 use netdata_promql_engine::frontend::lexer::Lexer;
 use netdata_promql_engine::frontend::literal::unquote;
 use netdata_promql_engine::frontend::number;
-use netdata_promql_engine::support::numerical::{FloatTextStyle, float_text};
 
 mod output;
 mod regex_fixture;
