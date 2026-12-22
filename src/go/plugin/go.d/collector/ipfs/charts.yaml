@@ -1,0 +1,83 @@
+version: v1
+context_namespace: ipfs
+
+# Keep the existing chart IDs and priorities.
+groups:
+  - family: bandwidth
+    metrics:
+      - bandwidth_in
+      - bandwidth_out
+    charts:
+      - id: bandwidth
+        context: bandwidth
+        title: IPFS Bandwidth
+        units: bytes/s
+        type: area
+        dimensions:
+          - selector: bandwidth_in
+            name: in
+          - selector: bandwidth_out
+            name: out
+            options:
+              multiplier: -1
+
+  - family: peers
+    metrics:
+      - peers
+    charts:
+      - id: peers
+        context: peers
+        title: IPFS Peers
+        units: peers
+        priority: 70001
+        dimensions:
+          - selector: peers
+            name: peers
+
+  - family: size
+    metrics:
+      - datastore_used_percent
+      - repo_size
+    charts:
+      - id: datastore_space_utilization
+        context: datastore_space_utilization
+        title: IPFS Datastore Space Utilization
+        units: percent
+        type: area
+        priority: 70002
+        dimensions:
+          - selector: datastore_used_percent
+            name: used
+      - id: repo_size
+        context: repo_size
+        title: IPFS Repo Size
+        units: bytes
+        priority: 70003
+        dimensions:
+          - selector: repo_size
+            name: size
+
+  - family: objects
+    metrics:
+      - repo_objects
+      - pinned_objects
+      - recursive_pins
+    charts:
+      - id: repo_objects
+        context: repo_objects
+        title: IPFS Repo Objects
+        units: objects
+        priority: 70004
+        dimensions:
+          - selector: repo_objects
+            name: objects
+      - id: repo_pinned_objects
+        context: repo_pinned_objects
+        title: IPFS Repo Pinned Objects
+        units: objects
+        priority: 70005
+        dimensions:
+          - selector: pinned_objects
+            name: pinned
+          - selector: recursive_pins
+            name: recursive_pins

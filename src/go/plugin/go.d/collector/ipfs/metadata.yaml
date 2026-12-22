@@ -151,7 +151,7 @@ modules:
 
             - name: method
               description: HTTP method to use.
-              default_value: "GET"
+              default_value: "POST"
               required: false
               group: Request
             - name: body
