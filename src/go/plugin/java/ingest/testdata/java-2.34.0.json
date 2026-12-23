@@ -1,0 +1,88 @@
+{
+  "resourceMetrics": [{
+    "resource": {
+      "attributes": [
+        {"key": "service.instance.id", "value": {"stringValue": "fixture-instance"}},
+        {"key": "service.name", "value": {"stringValue": "fixture-service"}}
+      ]
+    },
+    "scopeMetrics": [
+      {
+        "scope": {"name": "io.opentelemetry.tomcat-10.0", "version": "2.34.0-alpha"},
+        "schemaUrl": "https://opentelemetry.io/schemas/1.41.0",
+        "metrics": [{
+          "name": "netdata.http.summary",
+          "unit": "s",
+          "histogram": {
+            "aggregationTemporality": "AGGREGATION_TEMPORALITY_CUMULATIVE",
+            "dataPoints": [
+              {
+                "attributes": [{"key": "http.response.status_code", "value": {"intValue": "503"}}],
+                "startTimeUnixNano": "1791540099000000000",
+                "timeUnixNano": "1791540100000000000",
+                "count": "7",
+                "sum": 0.021,
+                "bucketCounts": [7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                "explicitBounds": [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]
+              },
+              {
+                "attributes": [{"key": "http.response.status_code", "value": {"intValue": "200"}}],
+                "startTimeUnixNano": "1791540099500000000",
+                "timeUnixNano": "1791540100000000000",
+                "count": "13",
+                "sum": 0.091,
+                "bucketCounts": [0, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                "explicitBounds": [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]
+              }
+            ]
+          }
+        }]
+      },
+      {
+        "scope": {"name": "org.netdata.hikari"},
+        "metrics": [
+          {
+            "name": "netdata.hikari.connections",
+            "unit": "{connection}",
+            "gauge": {"dataPoints": [
+              {
+                "attributes": [
+                  {"key": "pool.id", "value": {"stringValue": "8e241975-d701-44b5-b3fd-51bba1efa402"}},
+                  {"key": "state", "value": {"stringValue": "active"}}
+                ],
+                "timeUnixNano": "1791540100000000000",
+                "asInt": "3"
+              },
+              {
+                "attributes": [
+                  {"key": "pool.id", "value": {"stringValue": "8e241975-d701-44b5-b3fd-51bba1efa402"}},
+                  {"key": "state", "value": {"stringValue": "idle"}}
+                ],
+                "timeUnixNano": "1791540100000000000",
+                "asInt": "7"
+              }
+            ]}
+          },
+          {
+            "name": "netdata.hikari.pending_requests",
+            "unit": "{request}",
+            "gauge": {"dataPoints": [{
+              "attributes": [{"key": "pool.id", "value": {"stringValue": "8e241975-d701-44b5-b3fd-51bba1efa402"}}],
+              "timeUnixNano": "1791540100000000000",
+              "asInt": "0"
+            }]}
+          },
+          {
+            "name": "netdata.hikari.limit",
+            "unit": "{connection}",
+            "gauge": {"dataPoints": [{
+              "attributes": [{"key": "pool.id", "value": {"stringValue": "8e241975-d701-44b5-b3fd-51bba1efa402"}}],
+              "timeUnixNano": "1791540100000000000",
+              "asInt": "10"
+            }]}
+          }
+        ]
+      }
+    ]
+  }]
+}

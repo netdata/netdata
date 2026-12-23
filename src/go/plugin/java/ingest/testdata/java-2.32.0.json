@@ -1,0 +1,12 @@
+{
+  "resourceMetrics": [{
+    "resource": {
+      "attributes": [
+        {"key": "service.instance.id", "value": {"stringValue": "fixture-instance"}},
+        {"key": "service.name", "value": {"stringValue": "fixture-service"}},
+        {"key": "process.runtime.version", "value": {"stringValue": "21"}},
+        {"key": "process.command_args", "value": {"arrayValue": {"values": []}}}
+      ]
+    }
+  }]
+}
