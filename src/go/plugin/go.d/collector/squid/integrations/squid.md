@@ -376,11 +376,11 @@ Metrics grouped by *scope*.
 
 The scope defines the instance that the metric belongs to. An instance is uniquely identified by a set of labels.
 
-Some dimensions are drawn below zero, so that they are easy to tell apart: `out` and `hits` in the bandwidth charts, and `errors` in the request charts. A value of -10 means 10 per second.
+Some dimensions are drawn below zero, so that they are easy to tell apart: `out` and `hits` in the bandwidth charts, and `errors` in Squid Client Requests. A value of -10 means 10 per second.
 
 `hits` is the part that Squid served from its cache. It is included in the client `requests` and `out`.
 
-The client `errors` are requests that Squid denied or could not complete, for example because a server did not respond. They are included in the client `requests`. Current Squid versions do not count the errors of servers separately, so `errors` in Squid Server Requests stays at zero.
+The client `errors` are requests that Squid denied or could not complete, for example because a server did not respond. They are included in the client `requests`.
 
 
 
@@ -397,7 +397,7 @@ Metrics:
 | squid.clients_net | Squid Client Bandwidth | in, out, hits | kilobits/s |
 | squid.clients_requests | Squid Client Requests | requests, hits, errors | requests/s |
 | squid.servers_net | Squid Server Bandwidth | in, out | kilobits/s |
-| squid.servers_requests | Squid Server Requests | requests, errors | requests/s |
+| squid.servers_requests | Squid Server Requests | requests | requests/s |
 
 
 
