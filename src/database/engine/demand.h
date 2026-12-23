@@ -12,12 +12,14 @@ extern "C" {
 #define RRDENG_READ_MAX_SPANS (2 * RRD_STORAGE_TIERS - 1)
 
 typedef struct { time_t first, last; } RRDENG_READ_INTERVAL;
+
 typedef struct {
     time_t first, last;
     uint32_t tier;
     // Extra promised seconds to the one coarse endpoint that can cover a counter handoff.
     uint32_t counter_boundary_s;
 } RRDENG_READ_TIER_SPAN;
+
 typedef struct {
     uint32_t max_cadence;
     time_t last_evaluation;
@@ -45,9 +47,11 @@ typedef struct {
 } RRDENG_DEMAND_PAGE;
 
 typedef struct rrdeng_reader RRDENG_READER;
+
 typedef struct {
     uint64_t main_lookups, pages, replay_points, codec_prefix, counter_prefix;
 } RRDENG_READER_WORK;
+
 RRDENG_READER_WORK rrdeng_reader_work(const RRDENG_READER *reader);
 
 bool rrdeng_read_freeze_metric(METRIC *metric, RRDENG_READ_PROMISE *promise, time_t first, time_t last);
@@ -120,6 +124,7 @@ static inline RRDENG_DEMAND_STATUS rrdeng_reader_window_read(RRDENG_READER *read
                         const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     return rrdeng_reader_window_read_with_origin(reader, point, NULL, operation, error);
 }
+
 void rrdeng_reader_window_reset(RRDENG_READER *reader);
 void rrdeng_reader_window_suspend(RRDENG_READER *reader);
 bool rrdeng_reader_window_extend(RRDENG_READER *reader, time_t last, RRDENG_READ_ERROR *error);

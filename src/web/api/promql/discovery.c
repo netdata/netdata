@@ -8,6 +8,7 @@ typedef struct {
     PROMQL_BODY *record;
     uint64_t length, hash, json_name_length, key_name_length;
 } DISCOVERY_ENTRY;
+
 typedef struct {
     PROMQL_API_REQUEST *request;
     PROMQL_API_KIND kind;

@@ -6,6 +6,7 @@ use super::*;
 fn averaged_nan_payload_preserves_composed_histogram_comparison() {
     use crate::histogram::FloatHistogram;
     use crate::testing::samples::{Sample, SampleValue};
+
     fn nan<const BITS: u64>(_: usize) -> Sample {
         Sample {
             time_ms: 900,
@@ -13,6 +14,7 @@ fn averaged_nan_payload_preserves_composed_histogram_comparison() {
             value: SampleValue::Float(f64::from_bits(BITS)),
         }
     }
+
     fn histogram(_: usize) -> Sample {
         Sample {
             time_ms: 900,
@@ -27,6 +29,7 @@ fn averaged_nan_payload_preserves_composed_histogram_comparison() {
             }),
         }
     }
+
     // Pinned Go's complete responses: NaN storage bits affect histogram equality.
     let cases = [
         (b"avg(m)".as_slice(), 0x7ff8_0000_0000_0001),
@@ -101,6 +104,7 @@ fn ordinary_range_reducers_keep_typed_membership_extrema_metadata_and_negative_t
             crate::testing::samples::SampleValue::Float(if index == 0 { -0.0 } else { 0.0 });
         sample
     }
+
     let cases = [
         ("count_over_time", 8.0f64, 2.0f64),
         ("present_over_time", 1.0, 1.0),
@@ -296,17 +300,20 @@ fn numerical_range_folds_preserve_overflow_compensation_and_mixed_diagnostics() 
         sample.value = crate::testing::samples::SampleValue::Float((index + 1) as f64);
         sample
     }
+
     fn precision(index: usize) -> crate::testing::samples::Sample {
         let mut sample = diagnostic_sample(index);
         sample.value =
             crate::testing::samples::SampleValue::Float([1e100, 1.0, 1.0, -1e100][index]);
         sample
     }
+
     fn overflow(index: usize) -> crate::testing::samples::Sample {
         let mut sample = diagnostic_sample(index);
         sample.value = crate::testing::samples::SampleValue::Float([1e308, 1e308, -1e308][index]);
         sample
     }
+
     fn mixed(index: usize) -> crate::testing::samples::Sample {
         let mut sample = if index == 1 {
             mixed_range_sample(1)
@@ -320,11 +327,13 @@ fn numerical_range_folds_preserve_overflow_compensation_and_mixed_diagnostics() 
         }
         sample
     }
+
     type NumericCase = (
         fn(usize) -> crate::testing::samples::Sample,
         usize,
         [u64; 4],
     );
+
     let cases: [NumericCase; 4] = [
         (
             ordinary,
@@ -432,6 +441,7 @@ fn derived_changes_and_resets_report_reached_ties_after_child_acquisition() {
         );
         sample
     }
+
     for page_size in [1, 17, 1024] {
         for function in ["changes", "resets"] {
             for failure in [false, true] {
@@ -543,11 +553,13 @@ fn count_range_history_length_does_not_grow_retained_raw_memory() {
 #[test]
 fn rate_diagnostics_merge_logical_positions_and_windows_without_replay_counts() {
     use crate::model::annotations::AnnotationKind;
+
     fn overlap(index: usize) -> crate::testing::samples::Sample {
         let mut sample = diagnostic_sample(index);
         sample.start_time_ms = [100, 500, 1500, 2500][index];
         sample
     }
+
     for page_size in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(2, page_size, 1);
         provider.series[0].labels = vec![(b"__name__".to_vec(), b"m".to_vec())];

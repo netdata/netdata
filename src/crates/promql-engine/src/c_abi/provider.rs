@@ -19,6 +19,7 @@ impl From<Invalid> for StorageError {
         Self::Invalid(error.0)
     }
 }
+
 fn bounds(value: TimeBounds) -> types::Bounds {
     types::Bounds {
         start_ms: value.start_ms,
@@ -51,6 +52,7 @@ pub(crate) struct Provider<'a> {
     #[cfg(feature = "netdata-provider")]
     pub(super) next_scalar: Option<NextScalar>,
 }
+
 impl<'a> Provider<'a> {
     pub(crate) unsafe fn new(
         table: *const types::Provider,
@@ -82,6 +84,7 @@ impl<'a> Provider<'a> {
             next_scalar: None,
         })
     }
+
     unsafe fn status(&self, status: u32, error: types::Bytes) -> Result<(), StorageError> {
         match status {
             types::OK => Ok(()),
@@ -94,11 +97,13 @@ impl<'a> Provider<'a> {
         }
     }
 }
+
 struct Owner<'a> {
     provider: &'a Provider<'a>,
     handle: *mut c_void,
     close: types::Close,
 }
+
 impl Drop for Owner<'_> {
     fn drop(&mut self) {
         self.provider.account.work(1);
@@ -106,17 +111,21 @@ impl Drop for Owner<'_> {
         unsafe { (self.close)(self.provider.table.context, self.handle) };
     }
 }
+
 pub(crate) struct Query<'a> {
     owner: Owner<'a>,
 }
+
 pub(crate) struct Selection<'a> {
     owner: Owner<'a>,
     diagnostics: Vec<ProviderDiagnosticRef<'a>>,
 }
+
 pub(crate) struct Series<'a> {
     owner: Owner<'a>,
     labels: Vec<LabelRef<'a>>,
 }
+
 pub(crate) struct Cursor<'a> {
     owner: Owner<'a>,
     point: ValidatedPoint,
@@ -133,6 +142,7 @@ impl storage::Provider for Provider<'_> {
         = Query<'a>
     where
         Self: 'a;
+
     fn open(&self, time: TimeBounds, control: &Control) -> Result<Self::Query<'_>, StorageError> {
         let table = &self.table;
         let close = table.query_close.expect("validated query close");
@@ -157,13 +167,16 @@ impl storage::Provider for Provider<'_> {
         })
     }
 }
+
 impl storage::QueryProvider for Query<'_> {
     fn requests_tier_plan(&self) -> bool {
         self.owner.provider.table.query_tier_plan.is_some()
     }
+
     fn can_use_tier_lookback(&self) -> bool {
         self.owner.provider.table.series_selector_span.is_some()
     }
+
     fn set_tier_plan_with_lookback(
         &self,
         ceiling_ms: i64,
@@ -190,6 +203,7 @@ impl storage::QueryProvider for Query<'_> {
         = Selection<'a>
     where
         Self: 'a;
+
     fn select(
         &self,
         request: storage::SelectionRequest<'_>,
@@ -252,8 +266,10 @@ impl storage::QueryProvider for Query<'_> {
         })
     }
 }
+
 impl<'a> storage::SeriesSelection for Selection<'a> {
     type Series = Series<'a>;
+
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError> {
         self.diagnostics.clear();
         let provider = self.owner.provider;
@@ -325,9 +341,11 @@ impl<'a> storage::SeriesSelection for Selection<'a> {
         returned?;
         Ok(None)
     }
+
     fn diagnostic_count(&self) -> usize {
         self.diagnostics.len()
     }
+
     fn diagnostic<R>(
         &self,
         index: usize,
@@ -336,6 +354,7 @@ impl<'a> storage::SeriesSelection for Selection<'a> {
         visit(self.diagnostics[index])
     }
 }
+
 impl storage::Series for Series<'_> {
     fn native_selector_span(&self) -> storage::SelectorSpan {
         self.owner.provider.table.series_selector_span.map_or_else(
@@ -349,19 +368,24 @@ impl storage::Series for Series<'_> {
             },
         )
     }
+
     type Vector<'a>
         = Cursor<'a>
     where
         Self: 'a;
+
     fn label_count(&self) -> usize {
         self.labels.len()
     }
+
     fn label(&self, index: usize) -> LabelRef<'_> {
         self.labels[index]
     }
+
     fn borrowed_labels(&self) -> Option<storage::LabelsRef<'_>> {
         Some(&self.labels)
     }
+
     fn vector_cursor(
         &self,
         bounds: TimeBounds,
@@ -370,6 +394,7 @@ impl storage::Series for Series<'_> {
         self.open_cursor(bounds, control)
     }
 }
+
 impl Series<'_> {
     fn open_cursor(&self, time: TimeBounds, control: &Control) -> Result<Cursor<'_>, StorageError> {
         let provider = self.owner.provider;
@@ -399,6 +424,7 @@ impl Series<'_> {
         })
     }
 }
+
 impl Cursor<'_> {
     fn invalidate(&mut self) {
         self.point.valid = false;
@@ -569,6 +595,7 @@ impl storage::VectorCursor for Cursor<'_> {
         let callback = checked::Callback::new(control, self.owner.provider.account);
         self.next_impl::<false>(until_ms, &callback, None)
     }
+
     // Return the active variant directly in the slot borrowed by the forward scan.
     #[inline(never)]
     fn next_with(
@@ -607,10 +634,12 @@ impl storage::VectorCursor for Cursor<'_> {
         }
         self.next_typed_with(until_ms, row)
     }
+
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
         let callback = checked::Callback::new(control, self.owner.provider.account);
         self.release_impl(from_ms, &callback)
     }
+
     fn release_with(
         &mut self,
         from_ms: i64,
@@ -618,9 +647,11 @@ impl storage::VectorCursor for Cursor<'_> {
     ) -> Result<(), StorageError> {
         self.release_impl(from_ms, &row.callback)
     }
+
     fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
         self.window_impl(first_ms, control)
     }
+
     fn window_next(
         &mut self,
         until_ms: i64,
@@ -629,6 +660,7 @@ impl storage::VectorCursor for Cursor<'_> {
         let callback = checked::Callback::new(control, self.owner.provider.account);
         self.next_impl::<true>(until_ms, &callback, None)
     }
+
     fn window_next_with(
         &mut self,
         until_ms: i64,
@@ -643,12 +675,15 @@ unsafe fn spans<'a>(
 ) -> Result<Option<&'a [crate::histogram::Span]>, Invalid> {
     unsafe { checked::optional(value.data, value.len, value.present, value.reserved) }
 }
+
 unsafe fn floats<'a>(value: types::F64Array) -> Result<Option<&'a [f64]>, Invalid> {
     unsafe { checked::optional(value.data, value.len, value.present, value.reserved) }
 }
+
 unsafe fn integers<'a>(value: types::I64Array) -> Result<Option<&'a [i64]>, Invalid> {
     unsafe { checked::optional(value.data, value.len, value.present, value.reserved) }
 }
+
 pub(super) unsafe fn float_histogram<'a>(
     pointer: *const types::FloatHistogram,
 ) -> Result<FloatHistogramRef<'a>, Invalid> {
@@ -669,6 +704,7 @@ pub(super) unsafe fn float_histogram<'a>(
     };
     Ok(h)
 }
+
 unsafe fn histogram_value<'a>(value: types::Value) -> Result<SampleValueRef<'a>, Invalid> {
     Ok(match value.kind {
         types::VALUE_INTEGER_HISTOGRAM => {

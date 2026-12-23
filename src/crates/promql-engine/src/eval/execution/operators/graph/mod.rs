@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Composable per-tick operators with ordinal-owned labels and no time-indexed storage.
 use super::*;
+
 pub(super) mod graph_run;
 mod info;
+
 use crate::{
     base::statistics::ValueParts,
     eval::instant_select::ResumePoint,
@@ -23,9 +25,11 @@ impl<S: Series> crate::model::result::LabelSet for ProjectedLabels<'_, S> {
     fn label_count(&self) -> usize {
         self.0.label_count()
     }
+
     fn label_at(&self, index: usize) -> LabelRef<'_> {
         self.0.label(index)
     }
+
     fn keeps_label(&self, name: &[u8]) -> bool {
         self.1.keeps(name)
     }

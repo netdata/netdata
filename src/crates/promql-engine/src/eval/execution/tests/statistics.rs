@@ -271,6 +271,7 @@ fn failed_statistics_preserve_info_float_admission_before_histogram_error() {
         sample.value = crate::testing::samples::SampleValue::FloatHistogram(Default::default());
         sample
     }
+
     for page in [1, 17, 1024] {
         let engine = Engine::default();
         let control = Control::default();
@@ -495,11 +496,13 @@ fn matrix_copy_phase_keeps_exact_native_irate_operands_and_overlap() {
             ),
         }
     }
+
     fn buffered(index: usize) -> crate::testing::samples::Sample {
         let mut sample = exact(index);
         sample.time_ms = [500, 1500][index];
         sample
     }
+
     for page in [1, 17, 1024] {
         for (sample, expected) in [
             (
@@ -608,6 +611,7 @@ fn unvisited_native_statistics_preserve_reached_bounds_errors_and_query_reuse() 
             ),
         }
     }
+
     fn body(index: usize) -> crate::testing::samples::Sample {
         crate::testing::samples::Sample {
             time_ms: index as i64 * 1000,
@@ -615,6 +619,7 @@ fn unvisited_native_statistics_preserve_reached_bounds_errors_and_query_reuse() 
             value: crate::testing::samples::SampleValue::Float(11.0 + index as f64),
         }
     }
+
     for page in [1, 17, 1024] {
         for child in [
             "histogram_count(rate((h[2s])))",
@@ -978,6 +983,7 @@ fn samples_read_leaves_out_the_subquery_steps_between_two_windows() {
 fn the_work_of_a_query_does_not_grow_with_the_square_of_the_series() {
     use crate::histogram::FloatHistogram;
     use crate::testing::samples::{Sample, SampleValue};
+
     fn native(index: usize) -> Sample {
         Sample {
             value: SampleValue::FloatHistogram(FloatHistogram {
@@ -989,6 +995,7 @@ fn the_work_of_a_query_does_not_grow_with_the_square_of_the_series() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let provider = |count: usize| {
         let names = [
             "m",

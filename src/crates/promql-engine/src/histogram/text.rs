@@ -16,6 +16,7 @@ fn number(output: &mut Vec<u8>, value: f64, account: &QueryAccounting) {
         account,
     )
 }
+
 fn bucket(output: &mut Vec<u8>, value: Bucket, account: &QueryAccounting) {
     append_bytes_checked(
         output,

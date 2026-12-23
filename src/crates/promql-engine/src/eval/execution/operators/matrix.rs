@@ -471,12 +471,14 @@ mod tests {
                 value: SampleValue::Float(1.),
             }
         }
+
         fn present(index: usize) -> Sample {
             Sample {
                 time_ms: [1000, 2000][index],
                 ..absent(index)
             }
         }
+
         fn stale(index: usize) -> Sample {
             Sample {
                 value: SampleValue::Float(if index == 0 {
@@ -487,6 +489,7 @@ mod tests {
                 ..present(index)
             }
         }
+
         let query = compile(b"counter_total[2s]");
         for page in [1, 17, 1024] {
             for (sample, points) in [
@@ -564,6 +567,7 @@ mod tests {
                 value: SampleValue::Float(index as f64),
             }
         }
+
         let control = Control::default();
         let mut provider = FixtureProvider::new(5, 1, 1);
         provider.series[0].source.sample = sample;

@@ -7,6 +7,7 @@ pub(super) enum Error {
     Parse(Vec<u8>),
     Interrupted(Interrupted),
 }
+
 pub(super) fn status(value: &Result<(), Error>) -> u32 {
     match value {
         Ok(()) => types::OK,
@@ -71,17 +72,21 @@ export! {
         unsafe { out.write(u32::from(go_regex::is_print(value))) };
         Ok(types::OK)
     }
+
     fn netdata_promql_api_parse_time(engine: *const types::Engine, source: types::Bytes, raw_control: *const types::Control, out: *mut types::Timestamp, out_report: *mut *mut types::Report) {
         unsafe { parse(engine, source, raw_control, out, out_report, |source, account| {
             http::parse_time(source, account).map(|Timestamp { unix_seconds, nanoseconds }| types::Timestamp { unix_seconds, nanoseconds, reserved: 0 })
         }) }
     }
+
     fn netdata_promql_api_parse_duration(engine: *const types::Engine, source: types::Bytes, raw_control: *const types::Control, out: *mut i64, out_report: *mut *mut types::Report) {
         unsafe { parse(engine, source, raw_control, out, out_report, http::parse_duration) }
     }
+
     fn netdata_promql_api_parse_limit(engine: *const types::Engine, source: types::Bytes, raw_control: *const types::Control, out: *mut i64, out_report: *mut *mut types::Report) {
         unsafe { parse(engine, source, raw_control, out, out_report, http::parse_limit) }
     }
+
     fn netdata_promql_api_float_text(value_bits: u64, out: *mut types::NumericText) {
         let out = checked::object(out)?;
         let text = go_std::strconv::float_text(f64::from_bits(value_bits), go_std::strconv::FloatTextStyle::PrometheusApi);
@@ -91,6 +96,7 @@ export! {
         unsafe { out.write(value) };
         Ok(types::OK)
     }
+
     fn netdata_promql_api_scalar_float_text(value_bits: u64, out: *mut types::NumericText) {
         let out = checked::object(out)?;
         let mut value = types::NumericText::default();
@@ -98,6 +104,7 @@ export! {
         unsafe { out.write(value) };
         Ok(types::OK)
     }
+
     fn netdata_promql_api_scalar_timestamp_text(time_ms: i64, out: *mut types::NumericText) {
         let out = checked::object(out)?;
         let text = go_std::strconv::float_text(time_ms as f64 / 1000.0, go_std::strconv::FloatTextStyle::PrometheusApi);
@@ -107,6 +114,7 @@ export! {
         unsafe { out.write(value) };
         Ok(types::OK)
     }
+
     fn netdata_promql_api_timestamp_text(time_ms: i64, out: *mut types::NumericText) {
         let out = checked::object(out)?;
         let mut text = types::NumericText::default();

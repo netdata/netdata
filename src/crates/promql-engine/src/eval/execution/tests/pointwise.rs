@@ -6,6 +6,7 @@ use super::*;
 fn native_maps_preserve_results_and_apply_source_copy_between_operators() {
     use crate::histogram::{FloatHistogram, Span};
     use crate::testing::samples::{Sample, SampleValue};
+
     fn sample(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -24,6 +25,7 @@ fn native_maps_preserve_results_and_apply_source_copy_between_operators() {
             }),
         }
     }
+
     // Pinned Go Copy canonicalizes custom zero_count before each arithmetic operator.
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(3, page, 1);
@@ -104,6 +106,7 @@ fn native_maps_preserve_results_and_apply_source_copy_between_operators() {
 fn native_projections_filter_floats_and_preserve_source_metadata_policy() {
     use crate::histogram::{FloatHistogram, HistogramBounds, Span};
     use crate::testing::samples::{Sample, SampleValue};
+
     fn sample(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -130,6 +133,7 @@ fn native_projections_filter_floats_and_preserve_source_metadata_policy() {
             },
         }
     }
+
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(4, page, 1);
         provider.series[0].source.sample = sample;
@@ -214,6 +218,7 @@ fn numeric_map_parameters_keep_history_independent_working_memory() {
         sample.value = crate::testing::samples::SampleValue::Float(-13.7);
         sample
     }
+
     for page in [1, 17, 1024] {
         let mut peaks = Vec::new();
         for count in [2048, 100_000] {

@@ -16,6 +16,7 @@ pub struct Item<'a> {
     pub span: Span,
     pub value: Bytes<'a>,
 }
+
 impl Item<'_> {
     pub(super) fn copy_in(&self, work: Work<'_>) -> Self {
         Self {
@@ -78,18 +79,23 @@ pub struct Lexer<'a, 'w> {
 fn space(r: i32) -> bool {
     matches!(r, 32 | 9 | 10 | 13)
 }
+
 fn alpha(r: i32) -> bool {
     r == 95 || (65..=90).contains(&r) || (97..=122).contains(&r)
 }
+
 fn digit(r: i32) -> bool {
     (48..=57).contains(&r)
 }
+
 fn alphanumeric(r: i32) -> bool {
     alpha(r) || digit(r)
 }
+
 fn duration_start(r: i32) -> bool {
     matches!(r, 83 | 115 | 82 | 114 | 77 | 109)
 }
+
 fn digit_value(r: i32) -> u32 {
     match r {
         48..=57 => (r - 48) as u32,
@@ -140,6 +146,7 @@ const KEYWORDS: &[(&[u8], TokenKind)] = &[
     (b"inf", NUMBER),
     (b"nan", NUMBER),
 ];
+
 const HISTOGRAM_DESCRIPTORS: &[(&[u8], TokenKind)] = &[
     (b"sum", SUM_DESC),
     (b"count", COUNT_DESC),
@@ -153,12 +160,14 @@ const HISTOGRAM_DESCRIPTORS: &[(&[u8], TokenKind)] = &[
     (b"custom_values", CUSTOM_VALUES_DESC),
     (b"counter_reset_hint", COUNTER_RESET_HINT_DESC),
 ];
+
 const RESET_HINTS: &[(&[u8], TokenKind)] = &[
     (b"unknown", UNKNOWN_COUNTER_RESET),
     (b"reset", COUNTER_RESET),
     (b"not_reset", NOT_COUNTER_RESET),
     (b"gauge", GAUGE_TYPE),
 ];
+
 fn lookup(word: &[u8], table: &[(&[u8], TokenKind)]) -> Option<TokenKind> {
     table
         .iter()
@@ -175,6 +184,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     pub fn with_series_description(input: &'a [u8], series_description: bool) -> Self {
         Self::new_in(input, series_description, Work::default())
     }
+
     pub(super) fn new_in(input: &'a [u8], series_description: bool, work: Work<'w>) -> Self {
         Self {
             work,
@@ -202,14 +212,17 @@ impl<'a, 'w> Lexer<'a, 'w> {
         self.pos += width;
         r
     }
+
     fn backup(&mut self) {
         self.pos -= self.width;
     }
+
     fn peek(&mut self) -> i32 {
         let r = self.next_rune();
         self.backup();
         r
     }
+
     fn accept(&mut self, valid: &[u8]) -> bool {
         let r = self.next_rune();
 
@@ -220,22 +233,27 @@ impl<'a, 'w> Lexer<'a, 'w> {
             false
         }
     }
+
     fn is(&mut self, valid: &[u8]) -> bool {
         let r = self.peek();
         (0..128).contains(&r) && valid.contains(&(r as u8))
     }
+
     fn accept_run(&mut self, valid: &[u8]) {
         while self.accept(valid) {}
     }
+
     fn ignore(&mut self) {
         self.start = self.pos;
     }
+
     fn skip_spaces(&mut self) {
         while space(self.peek()) {
             self.next_rune();
         }
         self.ignore();
     }
+
     fn emit(&mut self, kind: TokenKind) {
         self.pending = Some(Item {
             kind,
@@ -247,6 +265,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         });
         self.start = self.pos;
     }
+
     fn error(&mut self, message: impl std::fmt::Display) -> State {
         self.pending = Some(Item {
             kind: ERROR,
@@ -258,6 +277,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         });
         State::Done
     }
+
     fn error_rune(&mut self, message: &str, r: i32) -> State {
         self.error(format_args!("{message}{}", quote::rune(r)))
     }
@@ -685,6 +705,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         self.skip_spaces();
         State::Statements
     }
+
     fn comment(&mut self) -> State {
         self.pos += 1;
         loop {
@@ -762,6 +783,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
         !alphanumeric(self.next_rune())
     }
+
     fn number(&mut self, allow_duration: bool) -> State {
         if self.scan_number() {
             self.emit(NUMBER);
@@ -835,6 +857,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
             false
         }
     }
+
     fn duration(&mut self) -> State {
         let r = self.next_rune();
         match r {
@@ -913,6 +936,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
             State::Done => State::Done,
         }
     }
+
     pub(super) fn next_in(&mut self) -> Option<Item<'a>> {
         self.pending = None;
         while self.state != State::Done && self.pending.is_none() {
@@ -925,6 +949,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
 #[cfg(any(test, feature = "fixtures"))]
 impl<'a, 'w> Iterator for Lexer<'a, 'w> {
     type Item = Item<'a>;
+
     fn next(&mut self) -> Option<Self::Item> {
         self.next_in()
     }

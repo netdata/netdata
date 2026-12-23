@@ -10,6 +10,7 @@ fn moving_windows_read_only_as_far_as_the_final_tick_requires() {
             ..crate::testing::test_storage::counter(i)
         }
     }
+
     fn with_successor(i: usize) -> Sample {
         let mut sample = exact(i);
         if i == 9 {
@@ -20,6 +21,7 @@ fn moving_windows_read_only_as_far_as_the_final_tick_requires() {
         }
         sample
     }
+
     let control = Control::default();
     let engine = Engine::default();
     for expr in [
@@ -689,6 +691,7 @@ fn a_stored_window_counts_completed_members_and_stages_only_productive_values() 
             ..crate::testing::test_storage::counter(i)
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     for (fixed, request, ticks) in [
@@ -1023,8 +1026,10 @@ fn prepared_range_supplies_the_provider_bounds_and_the_moving_window() {
         data: FixtureProvider,
         bounds: std::cell::Cell<Option<TimeBounds>>,
     }
+
     impl Provider for ObservedBounds {
         type Query<'a> = <FixtureProvider as Provider>::Query<'a>;
+
         fn open(
             &self,
             bounds: TimeBounds,
@@ -1034,6 +1039,7 @@ fn prepared_range_supplies_the_provider_bounds_and_the_moving_window() {
             self.data.open(bounds, control)
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     let query = engine
@@ -1103,6 +1109,7 @@ fn single_windows_credit_each_live_member_once() {
     fn native(index: usize) -> Sample {
         single_window_native(index, (index + 1) as f64)
     }
+
     fn mixed(index: usize) -> Sample {
         if index % 2 == 0 {
             single_window_float(index)
@@ -1110,6 +1117,7 @@ fn single_windows_credit_each_live_member_once() {
             native(index)
         }
     }
+
     fn stale_histograms(index: usize) -> Sample {
         if index == 0 {
             single_window_float(index)
@@ -1117,6 +1125,7 @@ fn single_windows_credit_each_live_member_once() {
             single_window_native(index, f64::from_bits(STALE_NAN_BITS))
         }
     }
+
     // Floats weigh 1 and these histograms 12 each (`statistics::weight`, as Prometheus counts a
     // histogram's buckets and fields); stale samples are not read. Floats: 8 - 1 stale = 7.
     // Native: 8 x 12 = 96. Mixed: 4 floats + 4 x 12 = 52. Stale histograms: the one float.
@@ -1791,16 +1800,19 @@ fn disjoint_float_average_reads_gap_points_without_folding_or_replaying_them() {
 #[test]
 fn overlapping_executions_of_one_compiled_query_keep_their_own_driver_and_grid() {
     use std::{sync::mpsc, time::Duration};
+
     struct Paused<'a> {
         source: &'a FixtureProvider,
         entered: mpsc::SyncSender<()>,
         resume: mpsc::Receiver<()>,
     }
+
     impl Provider for Paused<'_> {
         type Query<'a>
             = crate::testing::test_storage::FixtureQuery<'a>
         where
             Self: 'a;
+
         fn open(
             &self,
             bounds: TimeBounds,
@@ -1811,6 +1823,7 @@ fn overlapping_executions_of_one_compiled_query_keep_their_own_driver_and_grid()
             self.source.open(bounds, control)
         }
     }
+
     let engine = Engine::default();
     let q = engine
         .compile(
@@ -1913,6 +1926,7 @@ fn moving_timestamp_folds_keep_sample_times_across_types_and_ties() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let control = Control::default();
     let mut options = EngineOptions::default();
     options.parser.experimental_functions = true;
@@ -2251,6 +2265,7 @@ fn singletons_and_stale_points_have_separate_membership_and_read_counts() {
             value: SampleValue::Float(value),
         }
     }
+
     let engine = Engine::default();
     for function in [
         "min_over_time",

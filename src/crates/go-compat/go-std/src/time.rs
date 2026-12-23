@@ -15,6 +15,7 @@ pub enum CalendarFunction {
     Month,
     Year,
 }
+
 impl CalendarFunction {
     pub fn apply(self, seconds: i64) -> f64 {
         let absolute = seconds.wrapping_add(UNIX_TO_ABSOLUTE) as u64;
@@ -71,6 +72,7 @@ struct Date {
     day: u32,
     year_day: u32,
 }
+
 impl Date {
     fn from_days(days: u64) -> Self {
         let d = 4 * days + 3;
@@ -132,6 +134,7 @@ pub fn fixture(value: f64) -> (i64, [f64; 8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn source_extreme_seconds_keep_conversion_and_absolute_wrap() {
         let sample = f64::from_bits(0xc3df_ffff_ff87_1b4e);

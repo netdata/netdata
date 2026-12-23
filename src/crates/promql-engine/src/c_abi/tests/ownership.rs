@@ -132,8 +132,10 @@ fn owned_strings_and_completion_observations_survive_source_handle_release() {
 }
 
 struct SharedPointer<T>(*const T);
+
 // These tests share immutable handles; their final paired releases follow every worker join.
 unsafe impl<T: Send + Sync> Sync for SharedPointer<T> {}
+
 impl<T> SharedPointer<T> {
     fn get(&self) -> *const T {
         self.0
@@ -143,6 +145,7 @@ impl<T> SharedPointer<T> {
 #[test]
 fn concurrent_c_queries_share_a_plan_and_keep_the_cancellation_creator_owner() {
     fn send_sync<T: Send + Sync>() {}
+
     send_sync::<Engine>();
     send_sync::<CompiledQuery>();
     send_sync::<CoreControl>();

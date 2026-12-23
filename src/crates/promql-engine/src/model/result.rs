@@ -20,6 +20,7 @@ pub struct OwnedLabel {
 pub(crate) trait LabelSet {
     fn label_count(&self) -> usize;
     fn label_at(&self, index: usize) -> LabelRef<'_>;
+
     fn keeps_label(&self, _name: &[u8]) -> bool {
         true
     }
@@ -29,6 +30,7 @@ impl LabelSet for OwnedLabels {
     fn label_count(&self) -> usize {
         self.0.len()
     }
+
     fn label_at(&self, index: usize) -> LabelRef<'_> {
         let label = &self.0[index];
         LabelRef {
@@ -42,6 +44,7 @@ impl LabelSet for [LabelRef<'_>] {
     fn label_count(&self) -> usize {
         self.len()
     }
+
     fn label_at(&self, index: usize) -> LabelRef<'_> {
         self[index]
     }
@@ -72,9 +75,11 @@ pub(crate) fn label_position(
 /// that it would leave without a value. Only `signature` in `functions/info` pushes one, into a key.
 #[derive(Debug)]
 pub struct OwnedLabels(pub Vec<OwnedLabel>);
+
 pub(crate) fn append_bytes_checked(target: &mut Vec<u8>, bytes: &[u8], account: &QueryAccounting) {
     HistogramWork::new(account).extend(target, bytes)
 }
+
 fn copy_label_with(label: LabelRef<'_>, work: HistogramWork<'_>) -> OwnedLabel {
     debug_assert!(!label.value.is_empty(), "a label without a value");
     let mut name = Vec::with_capacity(label.name.len());
@@ -83,17 +88,21 @@ fn copy_label_with(label: LabelRef<'_>, work: HistogramWork<'_>) -> OwnedLabel {
     work.extend(&mut value, label.value);
     OwnedLabel { name, value }
 }
+
 impl OwnedLabels {
     pub fn new() -> Self {
         Self(Vec::new())
     }
+
     #[cfg(test)]
     pub fn copy_from(labels: LabelsRef<'_>) -> Self {
         Self::copy_labels_with(labels.iter().copied(), HistogramWork::default())
     }
+
     pub(crate) fn copy_from_checked(labels: LabelsRef<'_>, account: &QueryAccounting) -> Self {
         Self::copy_labels_with(labels.iter().copied(), HistogramWork::new(account))
     }
+
     fn copy_labels_with<'a>(
         labels: impl ExactSizeIterator<Item = LabelRef<'a>>,
         work: HistogramWork<'_>,
@@ -106,6 +115,7 @@ impl OwnedLabels {
         work.step(1);
         result
     }
+
     pub(crate) fn copy_filtered_checked(
         &self,
         account: &QueryAccounting,
@@ -128,11 +138,13 @@ impl OwnedLabels {
         work.step(1);
         result
     }
+
     #[cfg(test)]
     pub fn push(&mut self, name: &[u8], value: &[u8]) {
         let label = copy_label_with(LabelRef { name, value }, HistogramWork::default());
         self.0.push(label);
     }
+
     pub(crate) fn copy_checked(&self, account: &QueryAccounting) -> Self {
         Self::copy_labels_with(
             self.0.iter().map(|label| LabelRef {
@@ -142,13 +154,16 @@ impl OwnedLabels {
             HistogramWork::new(account),
         )
     }
+
     pub(crate) fn position(&self, name: &[u8], account: &QueryAccounting) -> Result<usize, usize> {
         label_position(self, name, account)
     }
+
     pub(crate) fn get_checked(&self, name: &[u8], account: &QueryAccounting) -> &[u8] {
         self.position(name, account)
             .map_or(&b""[..], |position| &self.0[position].value)
     }
+
     pub(crate) fn set(&mut self, name: &[u8], value: &[u8], account: &QueryAccounting) {
         let position = self.position(name, account);
         if value.is_empty() {
@@ -183,6 +198,7 @@ impl OwnedLabels {
             }
         }
     }
+
     pub(crate) fn views_checked<'a>(&'a self, account: &QueryAccounting) -> Vec<LabelRef<'a>> {
         let mut result = Vec::new();
         for label in &*self.0 {
@@ -194,6 +210,7 @@ impl OwnedLabels {
         }
         result
     }
+
     pub fn same(&self, other: &Self) -> bool {
         self.0.len() == other.0.len()
             && self
@@ -202,6 +219,7 @@ impl OwnedLabels {
                 .zip(other.0.iter())
                 .all(|(a, b)| *a.name == *b.name && *a.value == *b.value)
     }
+
     pub fn compare(&self, other: &Self) -> std::cmp::Ordering {
         for (left, right) in self.0.iter().zip(other.0.iter()) {
             let order = left
@@ -214,6 +232,7 @@ impl OwnedLabels {
         }
         self.0.len().cmp(&other.0.len())
     }
+
     pub(crate) fn compare_checked(
         &self,
         other: &Self,
@@ -229,6 +248,7 @@ impl OwnedLabels {
         }
         self.0.len().cmp(&other.0.len())
     }
+
     pub(crate) fn retain_labels_checked(
         &mut self,
         account: &QueryAccounting,
@@ -267,17 +287,21 @@ struct HistogramPayload {
 }
 
 struct HistogramMutation<'a>(&'a mut HistogramPayload);
+
 impl std::ops::Deref for HistogramMutation<'_> {
     type Target = HistogramPayload;
+
     fn deref(&self) -> &Self::Target {
         self.0
     }
 }
+
 impl std::ops::DerefMut for HistogramMutation<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.0
     }
 }
+
 impl Drop for HistogramMutation<'_> {
     fn drop(&mut self) {
         self.0.samples.resize(crate::base::statistics::weight(
@@ -285,6 +309,7 @@ impl Drop for HistogramMutation<'_> {
         ));
     }
 }
+
 impl OwnedHistogram {
     pub(crate) fn new(value: FloatHistogram, account: &QueryAccounting) -> Self {
         let samples = OwnedSamples::new(
@@ -295,12 +320,15 @@ impl OwnedHistogram {
             payload: Box::new(HistogramPayload { value, samples }),
         }
     }
+
     pub fn as_ref(&self) -> crate::histogram::FloatHistogramRef<'_> {
         self.payload.value.as_ref()
     }
+
     fn mutation(&mut self) -> HistogramMutation<'_> {
         HistogramMutation(&mut self.payload)
     }
+
     pub(crate) fn copy_from_sample_with(
         &mut self,
         source: SampleValueRef<'_>,
@@ -345,6 +373,7 @@ impl OwnedHistogram {
             .copy_to_schema_with(schema, crate::histogram::work::HistogramWork::new(account))?;
         Ok(Self::new(value, account))
     }
+
     pub(crate) fn arithmetic_with(
         &mut self,
         other: crate::histogram::FloatHistogramRef<'_>,
@@ -364,10 +393,12 @@ impl OwnedHistogram {
         let account = crate::base::accounting::EngineAccounting::default().query();
         self.copy_with(HistogramWork::new(&account))
     }
+
     #[cfg(test)]
     pub(crate) fn copy_checked(&self, account: &QueryAccounting) -> Self {
         self.copy_with(HistogramWork::new(account))
     }
+
     pub(crate) fn has_overflow_with(&self, work: HistogramWork<'_>) -> bool {
         self.as_ref().has_overflow_with(work)
     }
@@ -375,13 +406,16 @@ impl OwnedHistogram {
     pub(crate) fn copy_with(&self, work: HistogramWork<'_>) -> Self {
         Self::new(self.payload.value.copy_with(work), work.account())
     }
+
     pub(crate) fn normalize_copy_fields(&mut self) {
         self.mutation().value.normalize_copy_fields();
     }
+
     #[cfg(test)]
     pub(crate) fn div(&mut self, divisor: f64) {
         self.payload.value.div(divisor);
     }
+
     pub(crate) fn mul_with_work(&mut self, factor: f64, work: HistogramWork<'_>) {
         self.payload.value.mul_with(factor, work)
     }
@@ -395,9 +429,11 @@ impl OwnedHistogram {
         let payload = &mut *mutation;
         payload.value.compact_with(0, HistogramWork::new(account))
     }
+
     pub(crate) fn set_reset_hint(&mut self, hint: u8) {
         self.payload.value.reset_hint = hint;
     }
+
     pub(crate) fn trim_checked(
         &mut self,
         threshold: f64,
@@ -413,6 +449,7 @@ impl OwnedHistogram {
         )?;
         Ok(())
     }
+
     #[cfg(test)]
     pub(crate) fn kahan_add(
         &mut self,
@@ -423,6 +460,7 @@ impl OwnedHistogram {
         self.kahan_add_with(other, correction, HistogramWork::new(&account))
             .map_err(crate::histogram::work::HistogramEvaluationError::arithmetic)
     }
+
     pub(crate) fn kahan_add_with(
         &mut self,
         other: crate::histogram::FloatHistogramRef<'_>,
@@ -455,6 +493,7 @@ impl OwnedHistogram {
         result
     }
 }
+
 impl OwnedValue {
     pub(crate) fn clear_subquery_reset_hint(&mut self) {
         use crate::histogram::{COUNTER_RESET, NOT_RESET, UNKNOWN_RESET};
@@ -472,14 +511,17 @@ impl OwnedValue {
             Self::Histogram(_) => 2,
         }
     }
+
     #[cfg(test)]
     pub fn copy_from(value: SampleValueRef<'_>, account: &QueryAccounting) -> Self {
         Self::copy_from_checked(value, account)
     }
+
     #[cfg(test)]
     pub(crate) fn copy_from_checked(value: SampleValueRef<'_>, account: &QueryAccounting) -> Self {
         Self::copy_from_with(value, crate::histogram::work::HistogramWork::new(account))
     }
+
     pub(crate) fn copy_from_with(
         value: SampleValueRef<'_>,
         work: crate::histogram::work::HistogramWork<'_>,
@@ -496,6 +538,7 @@ impl OwnedValue {
         };
         Self::Histogram(OwnedHistogram::new(value, work.account()))
     }
+
     pub(crate) fn from_sample_with(value: SampleValueRef<'_>, work: HistogramWork<'_>) -> Self {
         let SampleValueRef::FloatHistogram(histogram) = value else {
             return Self::copy_from_with(value, work);
@@ -505,6 +548,7 @@ impl OwnedValue {
             work.account(),
         ))
     }
+
     pub fn as_ref(&self) -> SampleValueRef<'_> {
         match self {
             Self::Float(value) => SampleValueRef::Float(*value),
@@ -545,15 +589,18 @@ pub trait OutputSink {
     fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>>;
     fn commit(&mut self, observations: &QueryObservations) -> Result<(), Vec<u8>>;
     fn abort(&mut self);
+
     fn supports_final_identity(&self) -> bool {
         false
     }
+
     /// The sink retains the first labels for each series ID until commit or abort.
     /// Later chunks for that ID may then omit the identical labels.
     #[doc(hidden)]
     fn retains_series_labels(&self) -> bool {
         false
     }
+
     fn final_identity(
         &mut self,
         _source: usize,
@@ -564,6 +611,7 @@ pub trait OutputSink {
     ) -> Result<(), OutputError> {
         Err(OutputError::FinalIdentityUnavailable)
     }
+
     fn begin_checked(
         &mut self,
         header: OutputHeader,
@@ -572,6 +620,7 @@ pub trait OutputSink {
     ) -> Result<(), OutputError> {
         self.begin(header).map_err(OutputError::Failure)
     }
+
     fn chunk_checked(
         &mut self,
         chunk: OutputChunk<'_>,
@@ -581,6 +630,7 @@ pub trait OutputSink {
         control.check()?;
         self.chunk(chunk).map_err(OutputError::Failure)
     }
+
     fn commit_checked(
         &mut self,
         observations: &QueryObservations,
@@ -599,6 +649,7 @@ pub enum OutputError {
     Failure(Vec<u8>),
     Interrupted(Interrupted),
 }
+
 impl From<Interrupted> for OutputError {
     fn from(error: Interrupted) -> Self {
         Self::Interrupted(error)
@@ -610,12 +661,14 @@ pub struct OutputPoint {
     pub time_ms: i64,
     pub value: OwnedValue,
 }
+
 #[derive(Debug)]
 pub struct ResultSeries {
     pub series_id: usize,
     pub labels: OwnedLabels,
     pub points: Vec<OutputPoint>,
 }
+
 #[derive(Debug)]
 pub struct CollectedResult {
     pub header: OutputHeader,
@@ -633,6 +686,7 @@ pub struct Collector {
     positional_ids: bool,
     merged: bool,
 }
+
 impl Collector {
     pub fn new(account: &QueryAccounting) -> Self {
         Self {
@@ -643,6 +697,7 @@ impl Collector {
             merged: false,
         }
     }
+
     pub fn take(&mut self) -> Option<CollectedResult> {
         if self.committed {
             self.result.take()
@@ -650,6 +705,7 @@ impl Collector {
             None
         }
     }
+
     fn begin_output(&mut self, header: OutputHeader) {
         self.committed = false;
         self.positional_ids = true;
@@ -663,6 +719,7 @@ impl Collector {
             float_samples: OwnedSamples::new(&self.account, 0),
         });
     }
+
     fn chunk_with(&mut self, chunk: OutputChunk<'_>, account: &QueryAccounting) {
         let work = HistogramWork::new(account);
         work.step(1);
@@ -725,6 +782,7 @@ impl Collector {
             }
         }
     }
+
     fn commit_with(
         &mut self,
         control: Option<&Control>,
@@ -785,6 +843,7 @@ impl Collector {
         Ok(())
     }
 }
+
 // Merge backwards into the destination's final capacity. Source points keep their
 // existing histogram ownership and their signed millisecond timestamps.
 fn merge_result_points(
@@ -823,6 +882,7 @@ impl OutputSink for Collector {
     fn supports_final_identity(&self) -> bool {
         true
     }
+
     fn final_identity(
         &mut self,
         source: usize,
@@ -861,18 +921,21 @@ impl OutputSink for Collector {
         self.begin_output(header);
         Ok(())
     }
+
     fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
         // Output that no query produces counts into an account of its own.
         let account = crate::base::accounting::EngineAccounting::default().query();
         self.chunk_with(chunk, &account);
         Ok(())
     }
+
     fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
         let account = self.account.clone();
         self.commit_with(None, &account)
             .expect("inert output ordering");
         Ok(())
     }
+
     fn begin_checked(
         &mut self,
         header: OutputHeader,
@@ -882,6 +945,7 @@ impl OutputSink for Collector {
         self.begin_output(header);
         Ok(())
     }
+
     fn chunk_checked(
         &mut self,
         chunk: OutputChunk<'_>,
@@ -892,6 +956,7 @@ impl OutputSink for Collector {
         self.chunk_with(chunk, account);
         Ok(())
     }
+
     fn commit_checked(
         &mut self,
         _: &QueryObservations,
@@ -901,6 +966,7 @@ impl OutputSink for Collector {
         self.commit_with(Some(control), account)
             .map_err(OutputError::from)
     }
+
     fn abort(&mut self) {
         self.committed = false;
         self.result = None;
@@ -1356,6 +1422,7 @@ mod tests {
         drop(value);
         assert_eq!(account.current_samples(), 0);
     }
+
     use crate::{
         base::accounting::EngineAccounting,
         histogram::{CUSTOM_BUCKETS_SCHEMA, Span},
@@ -1629,6 +1696,7 @@ mod tests {
             panic!("empty labels do not invoke the predicate")
         });
     }
+
     #[test]
     fn collected_equal_label_rows_keep_source_sort_provenance_in_both_entry_points() {
         for checked in [false, true] {
@@ -1690,6 +1758,7 @@ mod tests {
             ..FloatHistogram::default()
         }
     }
+
     fn own(histogram: &FloatHistogram) -> OwnedHistogram {
         let OwnedValue::Histogram(owned) = OwnedValue::copy_from(
             SampleValueRef::FloatHistogram(histogram.as_ref()),

@@ -13,6 +13,7 @@ pub(crate) struct Grid {
     pub(crate) end_ms: i64,
     pub(crate) interval_ms: i64,
 }
+
 impl Grid {
     pub(crate) fn offset(self, offset_ms: i64) -> Option<Self> {
         Some(Self {
@@ -100,6 +101,7 @@ pub(crate) struct Traversal {
     current: Option<(i64, i64)>,
     shortcut: bool,
 }
+
 impl Traversal {
     pub(crate) fn new(grid: Grid, shortcut: bool) -> Self {
         Self {
@@ -108,9 +110,11 @@ impl Traversal {
             shortcut,
         }
     }
+
     pub(crate) fn current(&self) -> Option<(i64, i64)> {
         self.current
     }
+
     pub(crate) fn advance(&mut self) {
         let Some((time_ms, index)) = self.current else {
             return;
@@ -152,6 +156,7 @@ pub(crate) enum GridFault {
     NegativeStepCount,
     NegativeCapacity,
 }
+
 impl GridFault {
     pub(crate) fn message(self) -> &'static [u8] {
         match self {
@@ -172,6 +177,7 @@ struct Binding {
     ancestor_offset_ns: i64,
     ancestor_timestamp_ms: Option<i64>,
 }
+
 impl Binding {
     fn new(epoch_ms: i64) -> Self {
         Self {
@@ -180,6 +186,7 @@ impl Binding {
             ancestor_timestamp_ms: None,
         }
     }
+
     fn offset(self, original_ns: i64, timestamp_ms: Option<i64>) -> i64 {
         let Some(timestamp_ms) = timestamp_ms else {
             return original_ns;
@@ -198,6 +205,7 @@ impl Binding {
             .wrapping_mul(1_000_000);
         original_ns.wrapping_add(fixed.wrapping_sub(ancestor))
     }
+
     fn enter_subquery(mut self, original_ns: i64, timestamp_ms: Option<i64>) -> Self {
         self.ancestor_offset_ns = self.ancestor_offset_ns.wrapping_add(original_ns);
         if let Some(timestamp) = timestamp_ms {
@@ -219,6 +227,7 @@ struct Scope {
 }
 
 pub(crate) struct Scopes(Vec<Scope>);
+
 impl Scopes {
     pub(crate) fn new(
         expression: &ParsedExpression,
@@ -306,12 +315,15 @@ impl Scopes {
     pub(crate) fn value(&self, node: NodeId) -> Grid {
         self.0[node.0].value
     }
+
     pub(crate) fn tracking(&self, node: NodeId) -> Option<i64> {
         self.0[node.0].tracking
     }
+
     pub(crate) fn offset(&self, node: NodeId) -> i64 {
         self.0[node.0].offset_ns
     }
+
     pub(crate) fn child(&self, node: NodeId) -> Result<Grid, GridFault> {
         self.0[node.0].child.expect("typed subquery scope")
     }
@@ -366,6 +378,7 @@ mod tests {
         shortcut.advance();
         assert_eq!(shortcut.current(), None);
     }
+
     use crate::{
         base::accounting::EngineAccounting, frontend::ast::ParserOptions,
         plan::preprocess::preprocess,

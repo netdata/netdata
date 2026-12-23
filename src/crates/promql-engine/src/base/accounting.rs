@@ -18,6 +18,7 @@ fn add(value: &mut u64, amount: u64, overflowed: &mut bool) {
         }
     }
 }
+
 /// Add to a figure that several threads change. Returns the new value, or `None` when the figure
 /// overflowed and stays at the maximum.
 fn add_shared(figure: &AtomicU64, amount: u64, order: Ordering) -> Option<u64> {
@@ -27,11 +28,13 @@ fn add_shared(figure: &AtomicU64, amount: u64, order: Ordering) -> Option<u64> {
     }
     next
 }
+
 fn subtract_shared(figure: &AtomicU64, amount: u64) {
     if figure.fetch_sub(amount, Ordering::Relaxed) < amount {
         figure.store(0, Ordering::Relaxed);
     }
 }
+
 fn raise_peak(peak: &AtomicU64, current: u64) {
     // Most changes stay below the peak, and a load costs less than an atomic maximum.
     if current > peak.load(Ordering::Relaxed) {
@@ -50,6 +53,7 @@ pub struct QueryObservations {
     pub elapsed: Duration,
     pub counter_overflowed: bool,
 }
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct EngineObservations {
     pub active_executions: u64,
@@ -58,6 +62,7 @@ pub struct EngineObservations {
     pub elapsed: Duration,
     pub counter_overflowed: bool,
 }
+
 /// The figures of an engine that change too rarely to need atomics.
 #[derive(Debug, Default)]
 struct EngineCounters {
@@ -67,6 +72,7 @@ struct EngineCounters {
     elapsed: Duration,
     counter_overflowed: bool,
 }
+
 /// The figures of a query that change too rarely to need atomics.
 #[derive(Debug, Default)]
 struct QueryCounters {
@@ -79,11 +85,14 @@ struct QueryCounters {
     elapsed: Duration,
     counter_overflowed: bool,
 }
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
+
 #[derive(Clone, Debug, Default)]
 pub struct EngineAccounting(Arc<Mutex<EngineCounters>>);
+
 impl EngineAccounting {
     pub fn snapshot(&self) -> EngineObservations {
         let counters = lock(&self.0);
@@ -95,6 +104,7 @@ impl EngineAccounting {
             counter_overflowed: counters.counter_overflowed,
         }
     }
+
     pub fn query(&self) -> QueryAccounting {
         QueryAccounting(Arc::new(QueryState {
             engine: self.clone(),
@@ -107,6 +117,7 @@ impl EngineAccounting {
         }))
     }
 }
+
 #[derive(Debug)]
 struct QueryState {
     engine: EngineAccounting,
@@ -117,13 +128,16 @@ struct QueryState {
     reads_unused: AtomicBool,
     timers: Mutex<[TimerState; PHASES]>,
 }
+
 #[derive(Clone, Copy, Debug, Default)]
 struct TimerState {
     start: Option<Instant>,
     active: u64,
 }
+
 #[derive(Clone, Debug)]
 pub struct QueryAccounting(Arc<QueryState>);
+
 impl QueryAccounting {
     /// While other threads change figures, a snapshot can combine figures of different moments.
     pub fn snapshot(&self) -> QueryObservations {
@@ -146,6 +160,7 @@ impl QueryAccounting {
             counter_overflowed: counters.counter_overflowed,
         }
     }
+
     pub(crate) fn phase(&self, phase: Phase) -> PhaseObservation {
         let mut timers = lock(&self.0.timers);
         let timer = &mut timers[phase as usize];
@@ -158,15 +173,18 @@ impl QueryAccounting {
             phase,
         }
     }
+
     /// Whether a subquery evaluates a step that no outer window holds. Go does not count the
     /// samples that such a step reads (query_stats.go MergeSamplesReadFromSubquery).
     pub(crate) fn reads_unused(&self) -> bool {
         self.0.reads_unused.load(Ordering::Relaxed)
     }
+
     /// While a row is open, call `Row::set_reads_unused` instead.
     pub(crate) fn set_reads_unused(&self, unused: bool) {
         self.0.reads_unused.store(unused, Ordering::Relaxed);
     }
+
     pub(crate) fn row_observations(&self, calls: u64, fetched: u64, read: u64, overflow: bool) {
         let read = if self.reads_unused() { 0 } else { read };
         if calls == 0 && fetched == 0 && read == 0 && !overflow {
@@ -179,12 +197,15 @@ impl QueryAccounting {
         add(&mut counters.samples_read, read, &mut overflow);
         counters.counter_overflowed = overflow;
     }
+
     pub(crate) fn queryable_samples(&self, units: u64) {
         lock(&self.0.counters).total_queryable_samples = units;
     }
+
     pub(crate) fn statistics_overflow(&self) {
         lock(&self.0.counters).counter_overflowed = true;
     }
+
     pub(crate) fn resize_samples(&self, previous: u64, next: u64) {
         let current = &self.0.current_samples;
         if next > previous {
@@ -197,10 +218,12 @@ impl QueryAccounting {
             subtract_shared(current, previous - next);
         }
     }
+
     #[cfg(test)]
     pub(crate) fn current_samples(&self) -> u64 {
         self.0.current_samples.load(Ordering::Relaxed)
     }
+
     pub fn execution(&self) -> ExecutionObservation {
         let mut engine = lock(&self.0.engine.0);
         engine.active_executions += 1;
@@ -210,22 +233,27 @@ impl QueryAccounting {
             start: Instant::now(),
         }
     }
+
     pub(crate) fn compilation(&self) -> CompilationObservation {
         CompilationObservation {
             query: self.clone(),
             start: Instant::now(),
         }
     }
+
     pub fn provider_call(&self) {
         self.count(|s| &mut s.provider_calls, 1);
     }
+
     pub fn samples_fetched(&self, samples: usize) {
         self.count(|s| &mut s.samples_fetched, samples as u64);
     }
+
     #[cfg(test)]
     pub(crate) fn test_identity(&self) -> usize {
         (&*self.0 as *const QueryState) as usize
     }
+
     pub fn work(&self, amount: u64) {
         // `try_update` replaces `fetch_update` only from Rust 1.95; the workspace MSRV is 1.91.
         #[allow(deprecated)]
@@ -247,9 +275,11 @@ impl QueryAccounting {
         #[cfg(test)]
         crate::testing::test_storage::units_observed(amount);
     }
+
     pub fn output(&self, amount: u64) {
         self.count(|s| &mut s.output_samples, amount);
     }
+
     fn count(&self, field: impl FnOnce(&mut QueryCounters) -> &mut u64, amount: u64) {
         let mut counters = lock(&self.0.counters);
         let mut overflowed = counters.counter_overflowed;
@@ -263,10 +293,12 @@ pub struct ExecutionObservation {
     query: QueryAccounting,
     start: Instant,
 }
+
 pub(crate) struct PhaseObservation {
     query: QueryAccounting,
     phase: Phase,
 }
+
 impl Drop for PhaseObservation {
     fn drop(&mut self) {
         let elapsed = {
@@ -288,6 +320,7 @@ pub(crate) struct CompilationObservation {
     query: QueryAccounting,
     start: Instant,
 }
+
 impl Drop for CompilationObservation {
     fn drop(&mut self) {
         let elapsed = self.start.elapsed();
@@ -301,6 +334,7 @@ impl ExecutionObservation {
         self.start.elapsed()
     }
 }
+
 impl Drop for ExecutionObservation {
     fn drop(&mut self) {
         let elapsed = self.start.elapsed();
@@ -318,6 +352,7 @@ impl Drop for ExecutionObservation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn work_counter_preserves_exact_boundaries_and_other_observations() {
         for (start, amount, was_overflowed) in [

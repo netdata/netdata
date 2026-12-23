@@ -6,6 +6,7 @@ use crate::math::sqrt;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 const NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
+
 const SIN: [f64; 6] = [
     f64::from_bits(0x3de5_d8fd_1fd1_9ccd),
     f64::from_bits(0xbe5a_e5e5_a929_1f5d),
@@ -14,6 +15,7 @@ const SIN: [f64; 6] = [
     f64::from_bits(0x3f81_1111_1110_f7d0),
     f64::from_bits(0xbfc5_5555_5555_5548),
 ];
+
 const COS: [f64; 6] = [
     f64::from_bits(0xbda8_fa49_a086_1a9b),
     f64::from_bits(0x3e21_ee9d_7b4e_3f05),
@@ -22,6 +24,7 @@ const COS: [f64; 6] = [
     f64::from_bits(0xbf56_c16c_16c1_4f91),
     f64::from_bits(0x3fa5_5555_5555_554b),
 ];
+
 const FOUR_OVER_PI: [u64; 20] = [
     0x0000000000000001,
     0x45f306dc9c882a53,
@@ -48,6 +51,7 @@ const FOUR_OVER_PI: [u64; 20] = [
 fn right(value: u64, shift: u64) -> u64 {
     if shift < 64 { value >> shift } else { 0 }
 }
+
 fn left(value: u64, shift: u64) -> u64 {
     if shift < 64 { value << shift } else { 0 }
 }
@@ -147,6 +151,7 @@ fn circular(value: f64, cosine: bool) -> f64 {
 pub fn sin(value: f64) -> f64 {
     circular(value, false)
 }
+
 pub fn cos(value: f64) -> f64 {
     circular(value, true)
 }
@@ -287,6 +292,7 @@ pub fn asin(value: f64) -> f64 {
     };
     if value < 0.0 { -result } else { result }
 }
+
 pub fn acos(value: f64) -> f64 {
     if value.is_nan() {
         crate::math::quiet_nan(value)
@@ -298,6 +304,7 @@ pub fn acos(value: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn source_huge_reduction_and_underflow_quadrant_are_preserved() {
         assert_eq!(sin(f64::MAX).to_bits(), 0x3f74_52fc_98b3_4eb0);

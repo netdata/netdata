@@ -71,6 +71,7 @@ impl Matcher {
             }
         }
     }
+
     pub(crate) fn copy_for(&self, account: Option<&QueryAccounting>) -> Self {
         let work = super::work::Work::new(account);
         Self {
@@ -278,6 +279,7 @@ impl Arena {
 
 impl std::ops::Index<NodeId> for Arena {
     type Output = Node;
+
     fn index(&self, id: NodeId) -> &Self::Output {
         &self.nodes[id.0]
     }

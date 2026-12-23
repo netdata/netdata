@@ -33,6 +33,7 @@ pub(crate) enum RateFunction {
     Extrapolated(RateKind),
     Instant { counter: bool },
 }
+
 impl RateFunction {
     pub(crate) fn checks_counter_name(self) -> bool {
         matches!(
@@ -49,6 +50,7 @@ pub(crate) struct RateOutput {
     pub(crate) annotations: [Option<AnnotationKind>; 6],
     pub(crate) nonempty: bool,
 }
+
 impl RateOutput {
     pub(crate) fn from_float(result: RateResult, nonempty: bool) -> Self {
         let mut output = Self {
@@ -77,12 +79,14 @@ impl RateOutput {
                 .and_then(|value| crate::base::statistics::hold_float(account, value.as_ref()));
         }
     }
+
     pub(crate) fn into_parts(self) -> Option<crate::base::statistics::ValueParts> {
         self.value.map(|value| crate::base::statistics::ValueParts {
             value,
             float_samples: self.float_samples,
         })
     }
+
     pub(crate) fn note(&mut self, kind: AnnotationKind) {
         if self.annotations.contains(&Some(kind)) {
             return;
@@ -93,6 +97,7 @@ impl RateOutput {
             .find(|slot| slot.is_none())
             .expect("source rate annotation set") = Some(kind);
     }
+
     fn only(kind: AnnotationKind) -> Self {
         let mut result = Self::default();
         result.note(kind);
@@ -109,6 +114,7 @@ pub(crate) enum Step {
     Native(NativeStep),
     Instant(InstantStep),
 }
+
 impl Step {
     pub(crate) fn for_histograms(input: RateInput, kind: RateKind) -> Self {
         Self::Native(NativeStep::new(input, kind))
@@ -126,6 +132,7 @@ impl Step {
             }
         }
     }
+
     #[cfg(test)]
     pub(crate) fn receive(
         &mut self,
@@ -217,6 +224,7 @@ pub(crate) struct HistogramPoint {
     start: i64,
     value: OwnedHistogram,
 }
+
 impl HistogramPoint {
     pub(crate) fn shared(
         sample: SampleRef<'_>,
@@ -278,6 +286,7 @@ pub(crate) struct NativeStep {
     mismatch: bool,
     output: RateOutput,
 }
+
 impl NativeStep {
     fn new(input: RateInput, kind: RateKind) -> Self {
         Self {
@@ -300,6 +309,7 @@ impl NativeStep {
             output: RateOutput::default(),
         }
     }
+
     fn last(&self) -> &HistogramPoint {
         self.last
             .as_ref()
@@ -307,11 +317,13 @@ impl NativeStep {
             .or(self.first.as_ref())
             .expect("native endpoint")
     }
+
     fn effective_first(&self) -> &OwnedHistogram {
         self.zero
             .as_ref()
             .unwrap_or(&self.first.as_ref().expect("native first").value)
     }
+
     #[cfg(test)]
     fn receive(
         &mut self,
@@ -479,6 +491,7 @@ impl NativeStep {
             .min(self.effective_first().as_ref().schema);
         Ok(true)
     }
+
     fn subtract(&mut self, account: &QueryAccounting) -> Result<bool, StorageError> {
         let mut value = self
             .last()
@@ -506,6 +519,7 @@ impl NativeStep {
         self.value = Some(value);
         Ok(true)
     }
+
     fn finish_pass(
         &mut self,
         account: &QueryAccounting,
@@ -568,6 +582,7 @@ impl NativeStep {
         }
         self.finish(account).map(Some)
     }
+
     fn finish(&mut self, account: &QueryAccounting) -> Result<RateOutput, StorageError> {
         let first = self.first.as_ref().expect("native first");
         if uses_first_start(self.input, self.kind, first.time, first.start) {
@@ -877,12 +892,14 @@ struct HeldInstantPoint {
     point: InstantPoint,
     float_samples: Option<crate::base::statistics::OwnedSamples>,
 }
+
 pub(crate) struct InstantStep {
     counter: bool,
     start_timestamps: bool,
     floats: [Option<HeldInstantPoint>; 2],
     histograms: [Option<HeldInstantPoint>; 2],
 }
+
 impl InstantStep {
     pub(crate) fn new(counter: bool, start_timestamps: bool) -> Self {
         Self {
@@ -966,6 +983,7 @@ impl InstantStep {
             float_samples,
         });
     }
+
     pub(crate) fn finish_window(
         &mut self,
         consume_through: i64,
@@ -1038,6 +1056,7 @@ fn instant_operands(times: [Option<i64>; 4]) -> [Option<usize>; 2] {
     }
     operands
 }
+
 impl InstantPoint {
     pub(crate) fn time_ms(&self) -> i64 {
         self.time
@@ -1193,6 +1212,7 @@ mod tests {
 
     impl live_window::WindowKernel for Step {
         type Output = RateOutput;
+
         fn receive(
             &mut self,
             sample: SampleRef<'_>,
@@ -1200,6 +1220,7 @@ mod tests {
         ) -> Result<(), StorageError> {
             Step::receive(self, sample, account)
         }
+
         fn finish_pass(
             &mut self,
             account: &QueryAccounting,
@@ -1715,6 +1736,7 @@ mod tests {
             }),
         }
     }
+
     fn window(count: usize) -> RateWindow {
         RateWindow {
             start_ms: 0,
@@ -1739,6 +1761,7 @@ mod tests {
                 ..crate::testing::test_storage::counter(index)
             }
         }
+
         for page in [1, 17, 1024] {
             for kind in [RateKind::Rate, RateKind::Increase] {
                 for (sample, single) in
@@ -1781,6 +1804,7 @@ mod tests {
             native(index)
         }
     }
+
     fn stale_histogram_acquisition(index: usize) -> Sample {
         let mut value = mixed_acquisition(index);
         if let SampleValue::FloatHistogram(histogram) = &mut value.value {
@@ -2334,6 +2358,7 @@ mod tests {
                 }),
             }
         }
+
         for page in [1, 17, 1024] {
             let source = GeneratedSeries::new(1, page, sample);
             let account = EngineAccounting::default().query();

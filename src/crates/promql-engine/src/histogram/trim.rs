@@ -134,6 +134,7 @@ fn trim_infinite_bucket(bucket: Bucket, rhs: f64, upper_trim: bool) -> (f64, f64
     fn zero_if_infinite(value: f64) -> f64 {
         if value.is_infinite() { 0.0 } else { value }
     }
+
     if bucket.lower == f64::NEG_INFINITY {
         if upper_trim {
             if rhs >= bucket.upper {

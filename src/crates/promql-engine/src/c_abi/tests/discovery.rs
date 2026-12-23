@@ -16,7 +16,9 @@ struct Rows {
     token: *const types::Control,
     committed: Cell<Option<types::QueryObservations>>,
 }
+
 type LabelRow = Vec<(Vec<u8>, Vec<u8>)>;
+
 impl Rows {
     fn table(&mut self) -> types::Output {
         types::Output {
@@ -28,6 +30,7 @@ impl Rows {
             abort: Some(abort),
         }
     }
+
     unsafe fn status(
         &self,
         stage: usize,
@@ -54,9 +57,11 @@ impl Rows {
         }
     }
 }
+
 unsafe fn rows<'a>(context: *mut c_void) -> &'a Rows {
     unsafe { &*context.cast::<Rows>() }
 }
+
 unsafe extern "C" fn begin(
     context: *mut c_void,
     header: *const types::OutputHeader,
@@ -75,6 +80,7 @@ unsafe extern "C" fn begin(
     );
     unsafe { rows(context).status(1, control, error) }
 }
+
 unsafe extern "C" fn chunk(
     context: *mut c_void,
     value: *const types::Chunk,
@@ -107,6 +113,7 @@ unsafe extern "C" fn chunk(
         status
     }
 }
+
 unsafe extern "C" fn commit(
     context: *mut c_void,
     value: *const types::QueryObservations,
@@ -119,10 +126,12 @@ unsafe extern "C" fn commit(
     assert_eq!((value.samples_fetched, value.output_samples), (0, 0));
     unsafe { rows.status(3, control, error) }
 }
+
 unsafe extern "C" fn abort(context: *mut c_void) {
     let rows = unsafe { rows(context) };
     rows.calls[3].set(rows.calls[3].get() + 1);
 }
+
 unsafe extern "C" fn open(
     context: *mut c_void,
     bounds: types::Bounds,
@@ -136,6 +145,7 @@ unsafe extern "C" fn open(
     );
     unsafe { query_open(context, bounds, control, handle, error) }
 }
+
 unsafe extern "C" fn select(
     context: *mut c_void,
     query: *mut c_void,
@@ -152,6 +162,7 @@ unsafe extern "C" fn select(
     assert_eq!((request_value.step_ms, request_value.range_ms), (0, 0));
     unsafe { selection_open(context, query, request, control, handle, error) }
 }
+
 unsafe extern "C" fn next_with_late_cancel(
     context: *mut c_void,
     handle: *mut c_void,
@@ -166,6 +177,7 @@ unsafe extern "C" fn next_with_late_cancel(
     }
     status
 }
+
 unsafe fn selector(engine: *const types::Engine, source: &[u8]) -> *mut types::Selector {
     let mut value = ptr::null_mut();
     let mut report = ptr::null_mut();
@@ -184,6 +196,7 @@ unsafe fn selector(engine: *const types::Engine, source: &[u8]) -> *mut types::S
     assert_eq!(unsafe { netdata_promql_report_release(report) }, types::OK);
     value
 }
+
 fn provider(fixture: &mut Fixture) -> types::Provider {
     let mut table = fixture.table();
     table.query_open = Some(open);

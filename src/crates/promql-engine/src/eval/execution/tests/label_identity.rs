@@ -5,6 +5,7 @@ use super::*;
 fn mixed_alias_provider(page: usize) -> FixtureProvider {
     use crate::histogram::FloatHistogram;
     use crate::testing::samples::{Sample, SampleValue};
+
     fn float(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -16,6 +17,7 @@ fn mixed_alias_provider(page: usize) -> FixtureProvider {
             }),
         }
     }
+
     fn histogram(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -27,6 +29,7 @@ fn mixed_alias_provider(page: usize) -> FixtureProvider {
             }),
         }
     }
+
     let mut provider = FixtureProvider::new(3, page, 2);
     for (index, name) in [b"a", b"b"].into_iter().enumerate() {
         provider.series[index].labels = vec![
@@ -204,6 +207,7 @@ fn highest_invariant_boundary_checks_a_mixed_row_after_enclosing_consumers() {
 #[test]
 fn vector_consumers_keep_histograms_before_the_first_collision_and_block_later_heads() {
     use crate::testing::samples::{Sample, SampleValue};
+
     fn float(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 - 1) * 1000,
@@ -215,6 +219,7 @@ fn vector_consumers_keep_histograms_before_the_first_collision_and_block_later_h
             }),
         }
     }
+
     fn histogram(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 - 1) * 1000,
@@ -226,6 +231,7 @@ fn vector_consumers_keep_histograms_before_the_first_collision_and_block_later_h
             }),
         }
     }
+
     for page in [1, 17, 1024] {
         let mut provider = mixed_alias_provider(page);
         provider.series[0].source.sample = float;
@@ -427,6 +433,7 @@ fn unequal_labels_with_the_same_full_hash_keep_separate_timelines() {
     // Go mergeSeriesWithSameLabelset keys only on Hash. The embedding preserves distinct labels on a true 64-bit alias.
     let [first_value, second_value] =
         crate::testing::test_storage::FULL_LABEL_HASH_COLLISION_VALUES;
+
     fn first(index: usize) -> crate::testing::samples::Sample {
         crate::testing::samples::Sample {
             time_ms: [1000, 2000][index],
@@ -438,6 +445,7 @@ fn unequal_labels_with_the_same_full_hash_keep_separate_timelines() {
             }),
         }
     }
+
     fn second(index: usize) -> crate::testing::samples::Sample {
         crate::testing::samples::Sample {
             time_ms: [1000, 3000][index],
@@ -449,6 +457,7 @@ fn unequal_labels_with_the_same_full_hash_keep_separate_timelines() {
             })),
         }
     }
+
     let engine = Engine::default();
     let account = engine.accounting.query();
     let control = Control::default();
@@ -541,6 +550,7 @@ fn histogram_hash_aliases_preserve_call_and_publication_boundaries() {
             ),
         }
     }
+
     fn first(index: usize) -> crate::testing::samples::Sample {
         let mut sample = native(index);
         if index == 1 {
@@ -550,6 +560,7 @@ fn histogram_hash_aliases_preserve_call_and_publication_boundaries() {
         }
         sample
     }
+
     fn second(index: usize) -> crate::testing::samples::Sample {
         let mut sample = native(index);
         sample.time_ms = [1000, 3000][index];
@@ -560,6 +571,7 @@ fn histogram_hash_aliases_preserve_call_and_publication_boundaries() {
         }
         sample
     }
+
     let values = crate::testing::test_storage::FULL_LABEL_HASH_COLLISION_VALUES;
     let engine = Engine::default();
     let control = Control::default();
@@ -758,11 +770,13 @@ fn mapped_range_order_is_deterministic_but_instant_and_fixed_order_are_preserved
         sample.value = crate::testing::samples::SampleValue::Float(0.0);
         sample
     }
+
     fn negative_zero(index: usize) -> crate::testing::samples::Sample {
         let mut sample = positive_zero(index);
         sample.value = crate::testing::samples::SampleValue::Float(-0.0);
         sample
     }
+
     fn native_positive(index: usize) -> crate::testing::samples::Sample {
         let mut sample = native_range_sample(index);
         let crate::testing::samples::SampleValue::FloatHistogram(histogram) = &mut sample.value
@@ -772,6 +786,7 @@ fn mapped_range_order_is_deterministic_but_instant_and_fixed_order_are_preserved
         histogram.sum = 0.0;
         sample
     }
+
     fn native_negative(index: usize) -> crate::testing::samples::Sample {
         let mut sample = native_positive(index);
         let crate::testing::samples::SampleValue::FloatHistogram(histogram) = &mut sample.value
@@ -781,6 +796,7 @@ fn mapped_range_order_is_deterministic_but_instant_and_fixed_order_are_preserved
         histogram.sum = -0.0;
         sample
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for native in [false, true] {
@@ -870,11 +886,13 @@ fn mapped_ranges_merge_disjoint_projected_aliases_at_the_source_boundary() {
         };
         sample
     }
+
     fn late(_: usize) -> crate::testing::samples::Sample {
         let mut sample = early(0);
         sample.time_ms = 3000;
         sample
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for distinct_units in [false, true] {
@@ -1055,6 +1073,7 @@ fn a_group_first_productive_later_still_precedes_a_first_step_group() {
             value: crate::testing::samples::SampleValue::Float(0.0),
         }
     }
+
     fn negative(_: usize) -> crate::testing::samples::Sample {
         crate::testing::samples::Sample {
             time_ms: 0,
@@ -1062,6 +1081,7 @@ fn a_group_first_productive_later_still_precedes_a_first_step_group() {
             value: crate::testing::samples::SampleValue::Float(-0.0),
         }
     }
+
     fn positive(_: usize) -> crate::testing::samples::Sample {
         crate::testing::samples::Sample {
             time_ms: 0,
@@ -1069,6 +1089,7 @@ fn a_group_first_productive_later_still_precedes_a_first_step_group() {
             value: crate::testing::samples::SampleValue::Float(0.0),
         }
     }
+
     fn last(_: usize) -> crate::testing::samples::Sample {
         crate::testing::samples::Sample {
             time_ms: 1000,
@@ -1076,6 +1097,7 @@ fn a_group_first_productive_later_still_precedes_a_first_step_group() {
             value: crate::testing::samples::SampleValue::Float(1.0),
         }
     }
+
     // The other 62 groups have no sample at the first step. Few groups are put in order in another
     // way than many.
     let mut provider = FixtureProvider::new(1, 1, 65);

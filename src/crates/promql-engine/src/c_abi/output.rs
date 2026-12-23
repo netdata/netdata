@@ -20,6 +20,7 @@ pub(crate) fn value_type(value: crate::frontend::ast::ValueType) -> u32 {
         crate::frontend::ast::ValueType::Invalid => 0,
     }
 }
+
 pub(crate) fn header(value: OutputHeader) -> types::OutputHeader {
     types::OutputHeader {
         value_type: value_type(value.value_type),
@@ -29,6 +30,7 @@ pub(crate) fn header(value: OutputHeader) -> types::OutputHeader {
         step_ms: value.step_ms,
     }
 }
+
 fn spans(value: Option<&[crate::histogram::Span]>) -> types::SpanArray {
     value.map_or_else(types::SpanArray::default, |value| types::SpanArray {
         data: value.as_ptr(),
@@ -37,6 +39,7 @@ fn spans(value: Option<&[crate::histogram::Span]>) -> types::SpanArray {
         reserved: 0,
     })
 }
+
 fn floats(value: Option<&[f64]>) -> types::F64Array {
     value.map_or_else(types::F64Array::default, |value| types::F64Array {
         data: value.as_ptr(),
@@ -45,6 +48,7 @@ fn floats(value: Option<&[f64]>) -> types::F64Array {
         reserved: 0,
     })
 }
+
 fn integers(value: Option<&[i64]>) -> types::I64Array {
     value.map_or_else(types::I64Array::default, |value| types::I64Array {
         data: value.as_ptr(),
@@ -53,6 +57,7 @@ fn integers(value: Option<&[i64]>) -> types::I64Array {
         reserved: 0,
     })
 }
+
 fn float_value(value: f64) -> types::Value {
     types::Value {
         kind: types::VALUE_FLOAT,
@@ -62,6 +67,7 @@ fn float_value(value: f64) -> types::Value {
         },
     }
 }
+
 pub(crate) fn float_histogram(
     value: crate::histogram::FloatHistogramRef<'_>,
 ) -> types::FloatHistogram {
@@ -79,6 +85,7 @@ pub(crate) fn float_histogram(
         custom_values: floats(value.custom_values),
     }
 }
+
 fn integer_histogram(value: crate::histogram::IntegerHistogramRef<'_>) -> types::IntegerHistogram {
     types::IntegerHistogram {
         reset_hint: value.reset_hint as u32,
@@ -94,6 +101,7 @@ fn integer_histogram(value: crate::histogram::IntegerHistogramRef<'_>) -> types:
         custom_values: floats(value.custom_values),
     }
 }
+
 pub(crate) fn annotation(value: crate::model::annotations::AnnotationRef<'_>) -> types::Annotation {
     types::Annotation {
         severity: match value.severity {
@@ -144,6 +152,7 @@ pub(crate) struct Sink {
     finished: bool,
     labels: Option<Vec<types::Label>>,
 }
+
 impl Sink {
     pub(crate) unsafe fn new(table: *const types::Output) -> Result<Self, Invalid> {
         let pointer = table;
@@ -170,6 +179,7 @@ impl Sink {
             labels: None,
         })
     }
+
     pub(crate) fn metadata_row(
         &mut self,
         series_id: u64,
@@ -207,6 +217,7 @@ impl Sink {
         unsafe { self.status(status, error, account) }?;
         Ok(true)
     }
+
     unsafe fn status(
         &self,
         status: u32,
@@ -225,6 +236,7 @@ pub(super) unsafe fn callback_status(
     fn invalid(message: &'static str) -> Vec<u8> {
         message.as_bytes().to_vec()
     }
+
     match status {
         types::OK => Ok(()),
         types::CANCELLED => Err(Interrupted::Cancelled.into()),
@@ -241,6 +253,7 @@ pub(super) unsafe fn callback_status(
         ))),
     }
 }
+
 impl Drop for Sink {
     fn drop(&mut self) {
         if !self.finished {
@@ -248,6 +261,7 @@ impl Drop for Sink {
         }
     }
 }
+
 impl OutputSink for Sink {
     fn retains_series_labels(&self) -> bool {
         self.retains_series_labels
@@ -256,6 +270,7 @@ impl OutputSink for Sink {
     fn supports_final_identity(&self) -> bool {
         self.final_identity.is_some()
     }
+
     fn final_identity(
         &mut self,
         source: usize,
@@ -292,12 +307,15 @@ impl OutputSink for Sink {
     fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
         panic!("foreign output requires checked delivery")
     }
+
     fn chunk(&mut self, _: OutputChunk<'_>) -> Result<(), Vec<u8>> {
         panic!("foreign output requires checked delivery")
     }
+
     fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
         panic!("foreign output requires checked delivery")
     }
+
     fn abort(&mut self) {
         self.labels = None;
         if !self.finished {
@@ -305,6 +323,7 @@ impl OutputSink for Sink {
             unsafe { self.table.abort.expect("validated output abort")(self.table.context) };
         }
     }
+
     fn begin_checked(
         &mut self,
         value: OutputHeader,
@@ -323,6 +342,7 @@ impl OutputSink for Sink {
         };
         unsafe { self.status(status, error, account) }
     }
+
     fn chunk_checked(
         &mut self,
         value: OutputChunk<'_>,
@@ -480,6 +500,7 @@ impl OutputSink for Sink {
         }
         unsafe { self.status(status, error, account) }
     }
+
     fn commit_checked(
         &mut self,
         value: &QueryObservations,

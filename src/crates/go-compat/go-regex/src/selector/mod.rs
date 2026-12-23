@@ -637,6 +637,7 @@ fn suffix_fold(subject: &[u8], suffix: &[u8]) -> Option<usize> {
         }
         unreachable!()
     }
+
     let (mut position, mut pattern) = (subject.len(), suffix.len());
     while pattern > 0 {
         if position == 0 {

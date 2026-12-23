@@ -14,6 +14,7 @@ fn start_timestamp_preserves_raw_start_time_and_independent_flags() {
     // Pinned functions.go:1920-1946 casts the start timestamp before division, including zero.
     use crate::testing::samples::{IntegerHistogram, Sample, SampleValue};
     use crate::{histogram::FloatHistogram, model::value::STALE_NAN_BITS};
+
     fn float<const START: i64>(_: usize) -> Sample {
         Sample {
             time_ms: 1000,
@@ -21,30 +22,35 @@ fn start_timestamp_preserves_raw_start_time_and_independent_flags() {
             value: SampleValue::Float(1.0),
         }
     }
+
     fn nan(_: usize) -> Sample {
         Sample {
             value: SampleValue::Float(f64::from_bits(0x7ff8_0000_0000_0042)),
             ..float::<777>(0)
         }
     }
+
     fn integer(_: usize) -> Sample {
         Sample {
             value: SampleValue::IntegerHistogram(IntegerHistogram::default()),
             ..float::<333>(0)
         }
     }
+
     fn native(_: usize) -> Sample {
         Sample {
             value: SampleValue::FloatHistogram(FloatHistogram::default()),
             ..float::<201>(0)
         }
     }
+
     fn stale(_: usize) -> Sample {
         Sample {
             value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
             ..float::<100>(0)
         }
     }
+
     fn stale_integer(_: usize) -> Sample {
         Sample {
             value: SampleValue::IntegerHistogram(IntegerHistogram {
@@ -54,6 +60,7 @@ fn start_timestamp_preserves_raw_start_time_and_independent_flags() {
             ..float::<100>(0)
         }
     }
+
     fn stale_native(_: usize) -> Sample {
         Sample {
             value: SampleValue::FloatHistogram(FloatHistogram {
@@ -63,6 +70,7 @@ fn start_timestamp_preserves_raw_start_time_and_independent_flags() {
             ..float::<100>(0)
         }
     }
+
     type Generator = fn(usize) -> Sample;
     let cases: [(Generator, Option<i64>); 10] = [
         (float::<0>, Some(0)),
@@ -123,6 +131,7 @@ fn start_timestamp_distinguishes_raw_fixed_and_derived_clocks() {
             value: crate::testing::samples::SampleValue::Float(2.0),
         }
     }
+
     type Times = &'static [(i64, f64)];
     let cases: &[(&[u8], Times)] = &[
         (
@@ -305,6 +314,7 @@ fn resets_observes_enabled_start_timestamps_without_changing_changes() {
         sample.value = crate::testing::samples::SampleValue::Float(5.0);
         sample
     }
+
     for page_size in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(2, page_size, 1);
         provider.series[0].labels = vec![(b"__name__".to_vec(), b"m".to_vec())];

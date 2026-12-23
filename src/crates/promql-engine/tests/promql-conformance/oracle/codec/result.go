@@ -21,6 +21,7 @@ func Error(phase string, err error) *wire.Failure {
 	}
 	return out
 }
+
 func Result(id, query string, v *promql.Result) wire.Result {
 	warnings, infos := v.Warnings.AsStrings(query, 0, 0)
 	out := wire.Result{ID: id, Rows: []wire.Series{}, Warnings: wire.ByteMessages(warnings), Infos: wire.ByteMessages(infos)}

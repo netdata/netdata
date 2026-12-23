@@ -22,6 +22,7 @@ pub(crate) struct QueryContext {
     range_ns: i64,
     same_time: bool,
 }
+
 impl QueryContext {
     fn timing(timing: Timing) -> Self {
         Self {
@@ -32,6 +33,7 @@ impl QueryContext {
             same_time: timing.same_time,
         }
     }
+
     pub(crate) fn scalar(self, name: &str) -> Option<f64> {
         Some(match name {
             "start" => self.start_ms as f64 / 1000.0,
@@ -53,6 +55,7 @@ struct RootClock {
     duration_ns: i64,
     instant: bool,
 }
+
 impl RootClock {
     fn timing(timing: Timing) -> Self {
         let duration_ns = timing.interval_ns;
@@ -61,9 +64,11 @@ impl RootClock {
             instant: timing.same_time && duration_ns == 0,
         }
     }
+
     fn statement_interval(self) -> i64 {
         self.duration_ns / 1_000_000
     }
+
     fn evaluator_interval(self) -> i64 {
         if self.instant {
             1
@@ -78,6 +83,7 @@ pub(crate) struct SelectorReference {
     pub(crate) timestamp_ms: Option<i64>,
     pub(crate) offset_ns: i64,
 }
+
 impl SelectorReference {
     fn equal(self, other: Self) -> bool {
         match (self.timestamp_ms, other.timestamp_ms) {
@@ -101,6 +107,7 @@ pub(crate) struct Prepared<'p> {
     request_flags: Option<crate::plan::preprocess::EvaluationFlags>,
     pub(crate) scopes: Option<crate::plan::scopes::Scopes>,
 }
+
 impl<'p> Prepared<'p> {
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn new(
@@ -119,13 +126,16 @@ impl<'p> Prepared<'p> {
             account,
         )
     }
+
     pub(crate) fn lookback_ns(&self, fallback_ms: i64) -> i64 {
         self.lookback_ns
             .unwrap_or_else(|| fallback_ms.wrapping_mul(1_000_000))
     }
+
     pub(crate) fn lookback_ms(&self, fallback_ms: i64) -> i64 {
         self.lookback_ns.map_or(fallback_ms, |ns| ns / 1_000_000)
     }
+
     pub(crate) fn with_timing(
         expression: &ParsedExpression,
         preprocessing: &'p crate::plan::preprocess::Preprocessing,
@@ -298,26 +308,31 @@ impl<'p> Prepared<'p> {
         crate::model::result::append_bytes_checked(&mut message, fault.message(), account);
         EvaluationError::WrappedRuntime(message)
     }
+
     pub(crate) fn flags(&self) -> &crate::plan::preprocess::EvaluationFlags {
         self.request_flags
             .as_ref()
             .unwrap_or(&self.preprocessing.flags)
     }
+
     pub(crate) fn range(&self, node: NodeId, value: i64) -> i64 {
         self.durations
             .as_ref()
             .map_or(value, |values| values[node.0][RANGE_SLOT])
     }
+
     pub(crate) fn offset(&self, node: NodeId, value: i64) -> i64 {
         self.durations
             .as_ref()
             .map_or(value, |values| values[node.0][OFFSET_SLOT])
     }
+
     pub(crate) fn step(&self, node: NodeId, value: i64) -> i64 {
         self.durations
             .as_ref()
             .map_or(value, |values| values[node.0][STEP_SLOT])
     }
+
     pub(crate) fn timestamp(&self, node: NodeId, modifiers: &SelectorModifiers) -> Option<i64> {
         modifiers
             .timestamp
@@ -506,6 +521,7 @@ impl<'p> Prepared<'p> {
             Visit(NodeId, SelectorReference),
             Finish(usize, bool),
         }
+
         let mut tasks = Vec::new();
         let mut values = Vec::new();
         tasks.push(Task::Visit(root, SelectorReference::default()));

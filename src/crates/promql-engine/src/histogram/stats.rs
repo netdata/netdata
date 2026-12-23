@@ -58,6 +58,7 @@ pub(crate) enum Projection {
         sum: f64,
     },
 }
+
 impl Projection {
     pub(crate) fn as_ref(self) -> SampleValueRef<'static> {
         match self {
@@ -82,6 +83,7 @@ impl Projection {
             }),
         }
     }
+
     fn histogram(histogram: FloatHistogramRef<'_>, hint: u8) -> Self {
         Self::Histogram {
             hint,
@@ -97,10 +99,12 @@ pub(crate) struct StatisticsDecoder {
     last: Option<OwnedHistogram>,
     last_is_current: bool,
 }
+
 impl StatisticsDecoder {
     pub(crate) fn moved(&mut self) {
         self.last_is_current = false;
     }
+
     pub(crate) fn clear(&mut self) {
         self.last = None;
         self.last_is_current = false;
@@ -323,6 +327,7 @@ mod tests {
                 _ => histogram(4000, 4.0, 0),
             }
         }
+
         // The reader decodes every sample it reads in source order; only 4000 is a member.
         let engine = EngineAccounting::default();
         let account = engine.query();

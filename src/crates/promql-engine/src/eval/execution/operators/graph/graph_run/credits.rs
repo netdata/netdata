@@ -111,6 +111,7 @@ where
             time: i64,
             credit: Credit,
         }
+
         enum Visit {
             Read(Request),
             Add(Request),
@@ -127,6 +128,7 @@ where
                 sum: u64,
             },
         }
+
         let root = runs.len();
         let account = self.run.account;
         let mut stack = Vec::new();

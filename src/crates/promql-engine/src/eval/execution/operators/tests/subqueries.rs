@@ -320,6 +320,7 @@ fn a_fixed_subquery_passes_the_samples_before_the_end_that_no_step_reads() {
             }),
         }
     }
+
     let options = EngineOptions {
         lookback_ms: 1000,
         ..Default::default()
@@ -370,6 +371,7 @@ fn a_range_function_reads_the_rows_of_a_subquery_in_the_order_of_its_matrix() {
             value: SampleValue::Float(1.0),
         }
     }
+
     let samples: [fn(usize) -> Sample; 4] = [after::<9>, after::<3>, after::<1>, after::<2>];
     let provider = |page| {
         let mut provider = FixtureProvider::new(5, page, 4);
@@ -505,6 +507,7 @@ fn a_joined_row_stands_at_the_first_of_its_members_for_the_whole_query() {
             value: SampleValue::Float(1.0),
         }
     }
+
     let rows = [(true, "0"), (true, "1"), (false, "0"), (false, "2")];
     let earlier: [fn(usize) -> Sample; 4] = [after::<1>, after::<3>, after::<6>, after::<2>];
     // The first series has its points last, so before them the engine cannot know the place of the
@@ -703,6 +706,7 @@ fn vector_sourced_scalar_uses_one_value_per_tick_for_maps_rules_and_windows() {
             value: SampleValue::Float(index as f64 / 2.0),
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     for (expression, values, units) in [
@@ -848,6 +852,7 @@ fn grouped_clock_fixture(page_size: usize) -> FixtureProvider {
             value: SampleValue::Float(value),
         }
     }
+
     let mut provider = FixtureProvider::new(11, page_size, 2);
     provider.series[0].source.sample = |i| {
         point(
@@ -1422,6 +1427,7 @@ fn disjoint_subquery_releases_gap_ticks_before_each_five_second_window() {
 #[test]
 fn computed_window_histogram_hints_describe_the_sampled_subquery() {
     use crate::histogram::{COUNTER_RESET, FloatHistogram, GAUGE, NOT_RESET, UNKNOWN_RESET};
+
     fn counter_histogram(index: usize) -> Sample {
         let (time_ms, count, reset_hint) = [
             (3000, 109.0, UNKNOWN_RESET),
@@ -1441,6 +1447,7 @@ fn computed_window_histogram_hints_describe_the_sampled_subquery() {
             }),
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     let mut provider = FixtureProvider::new(4, 1, 1);
@@ -1459,6 +1466,7 @@ fn computed_window_histogram_hints_describe_the_sampled_subquery() {
     };
     assert_eq!(value.as_ref().count, 25.0);
     drop((answer, query));
+
     fn with_hint<const H: u8>(i: usize) -> Sample {
         let mut sample = counter_histogram(0);
         sample.time_ms = 1000 * (i as i64 + 1);
@@ -1468,6 +1476,7 @@ fn computed_window_histogram_hints_describe_the_sampled_subquery() {
         h.reset_hint = H;
         sample
     }
+
     let fixtures: [(fn(usize) -> Sample, u8, u8); 4] = [
         (with_hint::<COUNTER_RESET>, COUNTER_RESET, UNKNOWN_RESET),
         (with_hint::<NOT_RESET>, NOT_RESET, UNKNOWN_RESET),

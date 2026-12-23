@@ -33,11 +33,13 @@ struct InfoRow {
     hash: u64,
     signature: usize,
 }
+
 /// Distinct label hashes, numbered in the order of their first use. Go keys its maps by them.
 struct Hashes {
     values: Vec<u64>,
     index: PositionIndex,
 }
+
 impl Hashes {
     fn new() -> Self {
         Self {
@@ -70,6 +72,7 @@ struct Texts {
     values: Vec<Vec<u8>>,
     index: PositionIndex,
 }
+
 impl Texts {
     fn new() -> Self {
         Self {
@@ -104,11 +107,13 @@ struct Binding {
     drop_name: bool,
     source: usize,
 }
+
 pub(crate) struct Cache {
     /// By the number of the hash of their labels.
     bindings: Vec<Binding>,
     hashes: Hashes,
 }
+
 impl Cache {
     pub(crate) fn new() -> Self {
         Self {
@@ -149,6 +154,7 @@ impl Cache {
         (binding.source, binding.drop_name)
     }
 }
+
 pub(crate) struct Plan {
     rows: Vec<Descriptor>,
     base_hashes: Hashes,
@@ -163,6 +169,7 @@ pub(crate) struct Plan {
     data_matchers: Vec<Option<Matcher>>,
     reference: SelectorReference,
 }
+
 impl Plan {
     fn setup(
         rows: Vec<Descriptor>,
@@ -317,6 +324,7 @@ impl Plan {
         }
         Ok((result, notes))
     }
+
     /// Bind the next base row to its hash. `replaces`: whether the row takes the place of the owner
     /// that the hash has.
     fn bind_base(
@@ -587,6 +595,7 @@ struct Winner {
     row: usize,
     timestamp: i64,
 }
+
 pub(crate) struct Step<'a> {
     plan: &'a Plan,
     /// By signature.
@@ -595,6 +604,7 @@ pub(crate) struct Step<'a> {
     seen: Hashes,
     duplicate: bool,
 }
+
 impl<'a> Step<'a> {
     pub(crate) fn new(plan: &'a Plan) -> Self {
         let winners = vec![None; plan.signatures.values.len()];
@@ -606,6 +616,7 @@ impl<'a> Step<'a> {
             duplicate: false,
         }
     }
+
     fn output_labels(
         &mut self,
         row: usize,

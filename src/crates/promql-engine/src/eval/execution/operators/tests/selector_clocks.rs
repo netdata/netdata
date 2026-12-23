@@ -367,6 +367,7 @@ fn a_fixed_request_boundary_uses_the_requested_time_even_between_output_ticks() 
             ..counter(i)
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     let request = QueryRequest::Range {
@@ -419,6 +420,7 @@ fn a_fixed_request_boundary_uses_the_requested_time_even_between_output_ticks() 
 fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks() {
     use crate::histogram::{FloatHistogram, Span};
     use crate::testing::samples::SampleValue;
+
     fn histogram(i: usize) -> Sample {
         Sample {
             value: SampleValue::FloatHistogram(FloatHistogram {
@@ -435,14 +437,17 @@ fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks(
             ..counter(i)
         }
     }
+
     struct HistogramSink {
         first: i64,
         points: i64,
     }
+
     impl OutputSink for HistogramSink {
         fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
             Ok(())
         }
+
         fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
             if let OutputChunk::Series { labels, points, .. } = chunk {
                 assert!(labels.iter().any(|label| label.name == b"__name__"));
@@ -457,13 +462,16 @@ fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks(
             }
             Ok(())
         }
+
         fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
             Ok(())
         }
+
         fn abort(&mut self) {
             panic!("fixed histogram aborted")
         }
     }
+
     let control = Control::default();
     let query = Engine::default()
         .compile(b"counter_total @ 1", EngineOptions::default(), &control)
@@ -785,6 +793,7 @@ fn direct_clocks_reuse_sparse_predecessors_and_stop_after_the_final_hit() {
             ..counter(index)
         }
     }
+
     let control = Control::default();
     let query = Engine::default()
         .compile(
@@ -867,6 +876,7 @@ fn a_sparse_value_selector_delivers_each_forward_point_once_without_seeking() {
             ..counter(i)
         }
     }
+
     let control = Control::default();
     let query = Engine::default()
         .compile(
@@ -911,6 +921,7 @@ fn a_sparse_value_selector_delivers_each_forward_point_once_without_seeking() {
 fn histogram_map_errors_follow_the_completed_input_and_the_evaluation_clock() {
     use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span};
     use crate::testing::samples::SampleValue;
+
     fn histogram<const BAD_AT: usize, const INDEX: i32>(i: usize) -> Sample {
         Sample {
             time_ms: (i as i64 + 1) * 1000,
@@ -929,6 +940,7 @@ fn histogram_map_errors_follow_the_completed_input_and_the_evaluation_clock() {
             }),
         }
     }
+
     let control = Control::default();
     for expression in [
         "histogram_stdvar(counter_total)",

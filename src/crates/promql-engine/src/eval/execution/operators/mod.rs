@@ -19,20 +19,29 @@ use std::ops::ControlFlow;
 mod graph;
 mod group;
 mod labels;
+
 use crate::frontend::bytes::Bytes;
 use labels::SeriesRoot;
+
 mod maps;
 mod matrix;
+
 use maps::{Map, MapEffects, map_labels, projection_collisions};
+
 mod numeric;
 mod parameter_aggregates;
+
 use numeric::NumericWindow;
+
 mod stored_window;
+
 use stored_window::StoredWindow;
+
 mod subquery;
 mod window;
 
 mod graph_compile;
+
 use graph_compile::{BinaryParents, Fragment, compile_operands};
 
 #[cfg(test)]

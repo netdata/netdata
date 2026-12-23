@@ -2,14 +2,21 @@
 //! Runtime state for an operand chain on the root evaluation clock.
 use super::*;
 use crate::plan::rules::is_reserved_name_failure;
+
 pub(crate) mod binary;
+
 pub(crate) use binary::BinaryState;
+
 mod arguments;
+
 pub(super) use arguments::Arguments;
 
 mod credits;
+
 use credits::Credit;
+
 mod dispatch;
+
 use dispatch::TickFrame;
 
 // Root cleanup can join disjoint bindings. The operator already owns each binding's labels.
@@ -1391,6 +1398,7 @@ where
             Operands(usize),
             Local,
         }
+
         struct Frame {
             chain: usize,
             publish: bool,
@@ -1400,6 +1408,7 @@ where
             // before the operation, so the operands' notes and those of a window's arguments merge first.
             own: Option<AnnotationBuilder>,
         }
+
         impl Frame {
             fn new(chain: usize, publish: bool) -> Self {
                 Self {
@@ -1411,6 +1420,7 @@ where
                 }
             }
         }
+
         let root = runs.len();
         let mut stack = Vec::new();
         let mut current = Frame::new(root, false);

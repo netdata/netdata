@@ -43,6 +43,7 @@ pub fn selection_order_fixture(
         swaps: u64,
         hash: u64,
     }
+
     impl Trace {
         fn record(&mut self, kind: u8, left: usize, right: usize) {
             self.hash = (self.hash ^ u64::from(kind)).wrapping_mul(1099511628211);
@@ -52,6 +53,7 @@ pub fn selection_order_fixture(
                 }
             }
         }
+
         fn drive(
             &mut self,
             mut program: Program,
@@ -85,6 +87,7 @@ pub fn selection_order_fixture(
             }
         }
     }
+
     fn bits(value: &serde_json::Value) -> Result<u64, &'static str> {
         let text = value
             .as_str()
@@ -94,6 +97,7 @@ pub fn selection_order_fixture(
         }
         u64::from_str_radix(text, 16).map_err(|_| "invalid ordering value")
     }
+
     let mut data = request["values"]
         .as_array()
         .ok_or("missing ordering values")?

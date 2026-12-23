@@ -20,10 +20,12 @@ type samplerInput struct {
 	Labels wire.Labelset `json:"labels"`
 	Hash   *string       `json:"hash"`
 }
+
 type samplerThreshold struct {
 	Ratio    wire.Binary64 `json:"ratio"`
 	Selected bool          `json:"selected"`
 }
+
 type samplerOutput struct {
 	ID         string             `json:"id"`
 	Hash       string             `json:"hash"`

@@ -24,6 +24,7 @@ impl SampleValueRef<'_> {
             Self::IntegerHistogram(_) | Self::FloatHistogram(_) => 2,
         }
     }
+
     pub fn is_stale(self) -> bool {
         match self {
             Self::Float(value) => value.to_bits() == STALE_NAN_BITS,

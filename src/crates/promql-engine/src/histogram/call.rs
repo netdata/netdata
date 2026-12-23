@@ -27,6 +27,7 @@ pub(crate) enum Function {
     Quantiles,
     Fraction,
 }
+
 impl Function {
     pub(crate) fn parse(name: &str) -> Option<Self> {
         Some(match name {
@@ -36,6 +37,7 @@ impl Function {
             _ => return None,
         })
     }
+
     pub(crate) fn vector_argument(self) -> usize {
         match self {
             Self::Quantile => 1,
@@ -43,6 +45,7 @@ impl Function {
             Self::Fraction => 2,
         }
     }
+
     fn scalar_argument(self, index: usize) -> usize {
         if matches!(self, Self::Quantiles) {
             index + 2
@@ -50,6 +53,7 @@ impl Function {
             index
         }
     }
+
     pub(crate) fn scalar_index(self, argument: usize) -> Option<usize> {
         match self {
             Self::Quantile => (argument == 0).then_some(argument),
@@ -67,6 +71,7 @@ pub(crate) struct Arguments<'a> {
     vector_span: Span,
     destination: Option<&'a Expr>,
 }
+
 impl<'a> Arguments<'a> {
     pub(crate) fn new(
         function: Function,
@@ -144,19 +149,23 @@ impl<'a> Arguments<'a> {
         result
     }
 }
+
 struct Row {
     bound: Option<f64>,
     group: Option<usize>,
     native_group: Option<usize>,
 }
+
 struct Group {
     labels: OwnedLabels,
 }
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BindingKey {
     Classic(usize),
     Native(usize),
 }
+
 pub(crate) struct Binding {
     key: BindingKey,
     occurrence: usize,
@@ -171,6 +180,7 @@ pub(crate) struct Binding {
     /// The last step that gave a row with this hash. Only the twin's is kept.
     step: u64,
 }
+
 struct NativePending {
     key: Vec<u8>,
     hash: u64,
@@ -362,6 +372,7 @@ impl Plan {
         &self.rows[ordinal].labels
     }
 }
+
 /// What the cache knows of a classic group between the steps.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Live {
@@ -370,6 +381,7 @@ enum Live {
     /// Its name, type and unit are gone.
     Dropped,
 }
+
 pub(crate) const DUPLICATE_LABELSET: &str = "vector cannot contain metrics with the same labelset";
 
 pub(crate) struct Cache {
@@ -382,6 +394,7 @@ pub(crate) struct Cache {
     step: u64,
     pub(crate) callbacks: crate::model::annotations::CallbackAnnotations,
 }
+
 impl Cache {
     pub(crate) fn with_callbacks(
         callbacks: crate::model::annotations::CallbackAnnotations,
@@ -410,16 +423,19 @@ impl Cache {
         self.bindings.len()
     }
 }
+
 #[derive(Clone, Copy)]
 pub(crate) struct Preparation<'a> {
     pub(crate) cache: &'a RefCell<Cache>,
 }
+
 #[derive(Clone, Copy)]
 struct Active {
     row: usize,
     kind: u8,
     skip: bool,
 }
+
 struct ActiveGroup {
     group: usize,
     bounds: Range<usize>,
@@ -444,6 +460,7 @@ fn lookup_active_group(
     }
     index.find(group, |position| groups[position].group, account)
 }
+
 #[derive(Clone, Copy)]
 enum Phase {
     StartScalar(usize),
@@ -462,6 +479,7 @@ enum Phase {
     },
     Finished,
 }
+
 pub(crate) enum Action<'a> {
     Child {
         argument: usize,
@@ -470,6 +488,7 @@ pub(crate) enum Action<'a> {
     Sample(EvaluatedSample<'a>),
     Done(Option<AnnotationBuilder>),
 }
+
 pub(crate) struct Step<'a> {
     plan: &'a Plan,
     arguments: Arguments<'a>,
@@ -491,6 +510,7 @@ pub(crate) struct Step<'a> {
     notes: Option<AnnotationBuilder>,
     duplicate: bool,
 }
+
 impl<'a> Step<'a> {
     pub(crate) fn new_current(
         plan: &'a Plan,
@@ -561,6 +581,7 @@ impl<'a> Step<'a> {
             _ => unreachable!("histogram phase consumes child"),
         }
     }
+
     fn begin(
         &mut self,
         options: EvaluationOptions,
@@ -779,6 +800,7 @@ impl<'a> Step<'a> {
         self.phase = Phase::Choose;
         Ok(())
     }
+
     fn enumerate_groups(&mut self, account: &QueryAccounting) {
         // Freeze each source enumeration before its emitted groups drop metadata.
         self.groups.sort_unstable_by(|left, right| {
@@ -792,6 +814,7 @@ impl<'a> Step<'a> {
             .then_with(|| left.group.cmp(&right.group))
         })
     }
+
     fn choose(&mut self, account: &QueryAccounting) -> bool {
         loop {
             while self.position < self.active.len() + self.groups.len() {
@@ -822,6 +845,7 @@ impl<'a> Step<'a> {
         }
         false
     }
+
     fn labels(
         &self,
         options: EvaluationOptions,
@@ -845,12 +869,14 @@ impl<'a> Step<'a> {
         }
         Ok(result)
     }
+
     fn destination(&self) -> Option<&[u8]> {
         match self.arguments.destination {
             Some(Expr::String(name)) => Some(name),
             _ => None,
         }
     }
+
     fn binding_matches(
         &self,
         entry: &Binding,
@@ -874,6 +900,7 @@ impl<'a> Step<'a> {
         }
         true
     }
+
     fn place(&self, key: BindingKey, occurrence: usize, account: &QueryAccounting) -> u64 {
         let row = match key {
             BindingKey::Classic(group) => 2 * group,
@@ -889,6 +916,7 @@ impl<'a> Step<'a> {
         );
         place ^ label_hash::bytes(text.as_bytes(), account)
     }
+
     fn occurrence(&self, account: &QueryAccounting) -> usize {
         let mut count = 0;
         let current = float_text(
@@ -902,6 +930,7 @@ impl<'a> Step<'a> {
         }
         count
     }
+
     #[allow(clippy::too_many_arguments)]
     fn bind(
         &self,
@@ -948,6 +977,7 @@ impl<'a> Step<'a> {
         }
         Ok(ordinal)
     }
+
     fn emit(
         &mut self,
         value: f64,
@@ -992,6 +1022,7 @@ impl<'a> Step<'a> {
             drop_name: true,
         })
     }
+
     fn drop_live(
         &mut self,
         position: usize,
@@ -1004,6 +1035,7 @@ impl<'a> Step<'a> {
             preparation.cache.borrow_mut().live[entry.group] = Live::Dropped;
         }
     }
+
     pub(crate) fn advance(
         &mut self,
         options: EvaluationOptions,

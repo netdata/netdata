@@ -613,6 +613,7 @@ impl MovingScan {
             Extended(crate::functions::range::extended::ForwardRange),
             Smooth(crate::functions::range::extended::ForwardSmooth),
         }
+
         let reducer = match operator {
             WindowOperator::Rolling(RollingOperator::Extended { kind, smoothed }) => {
                 Reducer::Extended(crate::functions::range::extended::ForwardRange::new(

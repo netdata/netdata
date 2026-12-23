@@ -34,18 +34,22 @@ static netdata_promql_bytes_t bytes(const void *data, uint64_t len) {
     value.len = len;
     return value;
 }
+
 static netdata_promql_bytes_t text(const char *value) {
     return bytes(value, strlen(value));
 }
+
 static netdata_promql_engine_observations_t engine_observations(netdata_promql_engine_t *engine) {
     netdata_promql_engine_observations_t value;
     assert(netdata_promql_engine_observations(engine, &value) == NETDATA_PROMQL_OK);
     return value;
 }
+
 static int duration_order(netdata_promql_duration_t a, netdata_promql_duration_t b) {
     if (a.seconds != b.seconds) return a.seconds < b.seconds ? -1 : 1;
     return a.nanoseconds < b.nanoseconds ? -1 : a.nanoseconds > b.nanoseconds;
 }
+
 static void statistics_valid(const netdata_promql_statistics_t *s) {
     const netdata_promql_duration_t phases[] = {
         s->timings.eval_total_time, s->timings.query_preparation_time,
@@ -59,6 +63,7 @@ static void statistics_valid(const netdata_promql_statistics_t *s) {
     assert(duration_order(s->timings.eval_total_time, s->timings.query_preparation_time) >= 0);
     assert(duration_order(s->timings.eval_total_time, s->timings.inner_eval_time) >= 0);
 }
+
 static void statistics_equal(const netdata_promql_statistics_t *a, const netdata_promql_statistics_t *b) {
     statistics_valid(a); statistics_valid(b);
     const netdata_promql_duration_t left[] = {
@@ -74,11 +79,13 @@ static void statistics_equal(const netdata_promql_statistics_t *a, const netdata
     assert(a->samples.samples_read == b->samples.samples_read);
     assert(a->samples.peak_samples == b->samples.peak_samples);
 }
+
 static uint32_t checked_control(const netdata_promql_callback_control_t *control) {
     netdata_promql_control_state_t state;
     uint32_t status = netdata_promql_callback_control_state(control, &state);
     return status == NETDATA_PROMQL_OK ? state.status : status;
 }
+
 static uint32_t returned(fixture *f, unsigned stage, netdata_promql_bytes_t *error) {
     static const uint8_t message[] = {'p','r','o','v','i','d','e','r',0,255,'f','a','i','l','u','r','e'};
     if (f->cancel_at == stage) {
@@ -90,6 +97,7 @@ static uint32_t returned(fixture *f, unsigned stage, netdata_promql_bytes_t *err
     *error = bytes(f->error, sizeof(message));
     return NETDATA_PROMQL_PROVIDER_ERROR;
 }
+
 static uint32_t query_open(void *context, netdata_promql_bounds_t bounds,
                            const netdata_promql_callback_control_t *control, void **out,
                            netdata_promql_bytes_t *error) {
@@ -103,12 +111,14 @@ static uint32_t query_open(void *context, netdata_promql_bounds_t bounds,
     *out = NULL;
     return NETDATA_PROMQL_OK;
 }
+
 static void query_close(void *context, void *handle) {
     fixture *f = (fixture *)context;
     (void)handle;
     f->closed[0]++;
     memset(f->error, 'X', sizeof(f->error));
 }
+
 static uint32_t selection_open(void *context, void *query,
                                const netdata_promql_selection_request_t *request,
                                const netdata_promql_callback_control_t *control, void **out,
@@ -124,12 +134,14 @@ static uint32_t selection_open(void *context, void *query,
     *out = calloc(1, 1);
     return *out ? NETDATA_PROMQL_OK : NETDATA_PROMQL_PROVIDER_ERROR;
 }
+
 static void selection_close(void *context, void *handle) {
     fixture *f = (fixture *)context;
     f->closed[1]++;
     free(handle);
     memset(f->error, 'X', sizeof(f->error));
 }
+
 static uint32_t selection_next(void *context, void *handle,
                                const netdata_promql_callback_control_t *control,
                                netdata_promql_series_open_t *out,
@@ -150,12 +162,14 @@ static uint32_t selection_next(void *context, void *handle,
     out->labels.len = f->label_count;
     return NETDATA_PROMQL_OK;
 }
+
 static void series_close(void *context, void *handle) {
     fixture *f = (fixture *)context;
     (void)handle;
     f->closed[2]++;
     memset(f->error, 'X', sizeof(f->error));
 }
+
 static uint32_t cursor_open(void *context, void *series, netdata_promql_bounds_t bounds,
                             const netdata_promql_callback_control_t *control,
                             netdata_promql_cursor_open_t *out, netdata_promql_bytes_t *error) {
@@ -176,6 +190,7 @@ static uint32_t cursor_open(void *context, void *series, netdata_promql_bounds_t
     out->handle = c;
     return NETDATA_PROMQL_OK;
 }
+
 static void cursor_close(void *context, void *handle) {
     fixture *f = (fixture *)context;
     cursor *c = (cursor *)handle;
@@ -183,6 +198,7 @@ static void cursor_close(void *context, void *handle) {
     free(c);
     memset(f->error, 'X', sizeof(f->error));
 }
+
 static void cursor_fill(cursor *c, uint64_t index, netdata_promql_sample_t *sample) {
     fixture *f = c->owner;
     memset(sample, 0, sizeof(*sample));
@@ -278,6 +294,7 @@ static void init_fixture(fixture *f, uint64_t rows, uint64_t maximum) {
     f->labels[1].name = bytes(zone, sizeof(zone) - 1);
     f->labels[1].value = bytes(value, sizeof(value));
 }
+
 static netdata_promql_provider_t provider(fixture *f) {
     netdata_promql_provider_t p;
     memset(&p, 0, sizeof(p));
@@ -293,12 +310,14 @@ static netdata_promql_provider_t provider(fixture *f) {
     p.cursor_window = cursor_window; p.cursor_window_next = cursor_window_next;
     return p;
 }
+
 static void released(const fixture *f) {
     for (unsigned i = 0; i < 4; i++) {
         uint64_t failed = (f->failure == 1 && i == 0) || (f->failure == 2 && i == 1) || (f->failure == 4 && i == 3);
         assert(f->opened[i] == f->closed[i] + failed);
     }
 }
+
 static netdata_promql_query_t *compile(netdata_promql_engine_t *engine, const char *text) {
     netdata_promql_query_t *query = NULL;
     netdata_promql_report_t *report = NULL;
@@ -312,6 +331,7 @@ static netdata_promql_query_t *compile(netdata_promql_engine_t *engine, const ch
     assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
     return query;
 }
+
 static netdata_promql_request_t instant(int64_t time_ms) {
     netdata_promql_request_t value;
     memset(&value, 0, sizeof(value));
@@ -321,9 +341,11 @@ static netdata_promql_request_t instant(int64_t time_ms) {
     value.start_ms = time_ms;
     return value;
 }
+
 static void idle(netdata_promql_engine_t *engine) {
     assert(engine_observations(engine).active_executions == 0);
 }
+
 static uint64_t quantile_window(netdata_promql_engine_t *engine, uint64_t rows, uint64_t maximum, int derived) {
     netdata_promql_query_t *query = compile(engine, derived ?
         "quantile_over_time(0.5,(m or m)[16s:1s])" : "quantile_over_time(0.5,m[100000s])");
@@ -372,6 +394,7 @@ static uint64_t quantile_window(netdata_promql_engine_t *engine, uint64_t rows, 
     } else printf("{\"quantile_rows\":%" PRIu64 ",\"page_size\":%" PRIu64 "}\n", rows, maximum);
     return observed.statistics.samples.peak_samples;
 }
+
 static void completed_count_windows(netdata_promql_engine_t *engine) {
     const uint64_t pages[] = {1, 17, 1024};
     for (unsigned page = 0; page < 3; page++) {
@@ -419,6 +442,7 @@ static void completed_count_windows(netdata_promql_engine_t *engine) {
     }
     puts("{\"completed_count_windows\":\"pass\",\"cases\":6}");
 }
+
 static uint64_t long_window(netdata_promql_engine_t *engine, uint64_t rows, uint64_t maximum) {
     char text[80];
     assert(snprintf(text, sizeof(text), "sum_over_time(m[%" PRIu64 "s])", rows) > 0);
@@ -450,6 +474,7 @@ static uint64_t long_window(netdata_promql_engine_t *engine, uint64_t rows, uint
            rows, maximum, observed.samples_fetched);
     return observed.statistics.samples.peak_samples;
 }
+
 static void error_phases(netdata_promql_engine_t *engine) {
     for (unsigned stage = 1; stage <= 6; stage++) {
         /* A matrix requires a physical Seek; this instant lookup's Seek is a no-op. */
@@ -479,6 +504,7 @@ static void error_phases(netdata_promql_engine_t *engine) {
         assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
     }
 }
+
 static void basic_statistics_cases(netdata_promql_engine_t *engine) {
     const char *sources[] = {"42", "\"text\"", "m", "m", "m[3s]", "sum_over_time(m[3s])", "m @ 3"};
     const uint64_t totals[] = {0, 0, 1, 3, 3, 3, 3};
@@ -519,6 +545,7 @@ static void basic_statistics_cases(netdata_promql_engine_t *engine) {
     }
     puts("{\"basic_statistics\":\"pass\",\"cases\":21,\"page_sizes\":3}");
 }
+
 static void absence_parameter_edges(netdata_promql_engine_t *engine) {
     const char *expressions[] = {
         "topk(scalar(absent((missing{job=\"a\"})) + on(job) vector(1)), m)",
@@ -610,12 +637,14 @@ static void range_result(netdata_promql_engine_t *engine) {
     }
     assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
 }
+
 typedef struct {
     uint32_t failure, cancel_at, calls[4];
     netdata_promql_control_t *control;
     uint8_t error[5];
     netdata_promql_statistics_t committed_statistics;
 } delivery;
+
 static uint32_t output_status(delivery *d, uint32_t phase,
                               const netdata_promql_callback_control_t *control,
                               netdata_promql_bytes_t *error) {
@@ -628,6 +657,7 @@ static uint32_t output_status(delivery *d, uint32_t phase,
     *error = bytes(d->error, sizeof(message));
     return NETDATA_PROMQL_OUTPUT_ERROR;
 }
+
 static uint32_t output_begin(void *context, const netdata_promql_output_header_t *header,
                              const netdata_promql_callback_control_t *control,
                              netdata_promql_bytes_t *error) {
@@ -635,6 +665,7 @@ static uint32_t output_begin(void *context, const netdata_promql_output_header_t
     assert(header->start_ms == 3000 && header->end_ms == 3000 && header->step_ms == 0);
     return output_status((delivery *)context, 1, control, error);
 }
+
 static uint32_t output_chunk(void *context, const netdata_promql_chunk_t *chunk,
                              const netdata_promql_callback_control_t *control,
                              netdata_promql_bytes_t *error) {
@@ -649,6 +680,7 @@ static uint32_t output_chunk(void *context, const netdata_promql_chunk_t *chunk,
     assert(series->points.data[0].value.payload.float_bits == netdata_promql_double_bits(3));
     return output_status((delivery *)context, 2, control, error);
 }
+
 static uint32_t output_commit(void *context, const netdata_promql_query_observations_t *observations,
                               const netdata_promql_callback_control_t *control,
                               netdata_promql_bytes_t *error) {
@@ -660,11 +692,13 @@ static uint32_t output_commit(void *context, const netdata_promql_query_observat
     ((delivery *)context)->committed_statistics = observations->statistics;
     return output_status((delivery *)context, 3, control, error);
 }
+
 static void output_abort(void *context) {
     delivery *d = (delivery *)context;
     d->calls[3]++;
     memset(d->error, 'X', sizeof(d->error));
 }
+
 static netdata_promql_output_t delivery_table(delivery *d) {
     netdata_promql_output_t output;
     memset(&output, 0, sizeof(output));
@@ -1451,6 +1485,7 @@ static void histogram_delivery_cases(netdata_promql_engine_t *engine) {
     }
     puts("{\"histogram_buckets\":\"pass\",\"cases\":7}");
 }
+
 typedef struct {
     delivery base;
     unsigned kind, comparisons;
@@ -1571,6 +1606,7 @@ static void foreign_early_abort(netdata_promql_engine_t *engine) {
     }
     puts("{\"foreign_early_abort\":\"pass\",\"cases\":11}");
 }
+
 static void label_field_boundary(netdata_promql_engine_t *engine) {
     const size_t boundary = ((size_t)1) << 24;
     static const char message[] = "String too long to encode as label.";
@@ -1615,6 +1651,7 @@ static void label_field_boundary(netdata_promql_engine_t *engine) {
     free(field);
     puts("{\"label_field_boundary\":\"pass\",\"cases\":6}");
 }
+
 static void precise_requests(netdata_promql_engine_t *engine) {
     netdata_promql_precise_request_t request;
     memset(&request, 0, sizeof(request));
@@ -1656,6 +1693,7 @@ static void precise_requests(netdata_promql_engine_t *engine) {
     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
     puts("{\"precise_requests\":\"pass\",\"cases\":2}");
 }
+
 static void protocol_primitives(netdata_promql_engine_t *engine) {
     const uint32_t runes[] = {0, 0x1f, 0x20, 0x7e, 0x7f, 0xa0, 0xa1, 0x200b, 0x20000, 0xd800, 0x110000, UINT32_MAX};
     const uint32_t printability[] = {0, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0};

@@ -401,6 +401,7 @@ struct Point {
     value: OwnedValue,
     float_samples: Option<crate::base::statistics::OwnedSamples>,
 }
+
 impl Point {
     fn into_parts(self) -> crate::base::statistics::ValueParts {
         crate::base::statistics::ValueParts {
@@ -695,6 +696,7 @@ struct Description {
     penultimate_time: Option<i64>,
     last_time: Option<i64>,
 }
+
 #[derive(Clone, Copy)]
 struct Selected {
     first: u64,
@@ -702,6 +704,7 @@ struct Selected {
     first_time: i64,
     last_time: i64,
 }
+
 impl Description {
     fn observe(&mut self, index: u64, sample: SampleRef<'_>, input: RateInput) {
         self.floats |= matches!(sample.value, SampleValueRef::Float(_));
@@ -739,6 +742,7 @@ impl Description {
             last_time,
         })
     }
+
     fn matrix_ends(&self, input: RateInput, smoothed: bool) -> Option<Selected> {
         self.endpoints(smoothed)
             .filter(|selected| selected.last_time > input.range_start_ms)

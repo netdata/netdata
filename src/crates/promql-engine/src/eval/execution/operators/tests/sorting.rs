@@ -86,15 +86,19 @@ fn label_sort_reads_an_empty_label_name_as_empty() {
     // 1s to 3s. Expected order and values: Prometheus v0.315.0 through the oracle.
     const ONE: u64 = 0x3ff0_0000_0000_0000;
     const TWO: u64 = 0x4000_0000_0000_0000;
+
     fn le_one(index: usize) -> Sample {
         float_sample(index, 1.0)
     }
+
     fn le_two(index: usize) -> Sample {
         float_sample(index, 2.0)
     }
+
     fn le_inf(index: usize) -> Sample {
         float_sample(index, 4.0)
     }
+
     fn float_sample(index: usize, value: f64) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -102,6 +106,7 @@ fn label_sort_reads_an_empty_label_name_as_empty() {
             value: SampleValue::Float(value),
         }
     }
+
     let quantiles = r#"histogram_quantiles(m, "", .25, .75)"#;
     let low = |instance| {
         (

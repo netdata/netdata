@@ -16,11 +16,13 @@ import (
 type Native struct{ ID, Shape, Op, A, B string }
 type Reduction struct{ ID, Op, A, B string }
 type Function struct{ ID, Function, A, B, Scope string }
+
 type Width struct {
 	ID, Mode, A, Op, Text, Origin string
 	Exponent                      int64
 	Offset                        int32
 }
+
 type Input struct {
 	Native    []Native
 	Reduction []Reduction
@@ -35,10 +37,13 @@ func f(s string) float64 {
 	}
 	return math.Float64frombits(u)
 }
+
 func bits(v float64) string { return fmt.Sprintf("%016x", math.Float64bits(v)) }
+
 func h(v float64) *histogram.FloatHistogram {
 	return &histogram.FloatHistogram{Schema: 0, ZeroThreshold: .001, ZeroCount: v, Count: v, Sum: v, PositiveSpans: []histogram.Span{{Offset: 0, Length: 2}}, PositiveBuckets: []float64{v, v}, NegativeSpans: []histogram.Span{{Offset: 0, Length: 1}}, NegativeBuckets: []float64{v}}
 }
+
 func spanSnapshot(s []histogram.Span) []histogram.Span {
 	if s == nil {
 		return nil
@@ -47,6 +52,7 @@ func spanSnapshot(s []histogram.Span) []histogram.Span {
 	copy(out, s)
 	return out
 }
+
 func state(h *histogram.FloatHistogram) any {
 	if h == nil {
 		return nil
@@ -63,6 +69,7 @@ func state(h *histogram.FloatHistogram) any {
 	}
 	return map[string]any{"zero_count": bits(h.ZeroCount), "count": bits(h.Count), "sum": bits(h.Sum), "zero_threshold": bits(h.ZeroThreshold), "schema": h.Schema, "hint": h.CounterResetHint, "positive": p, "negative": n, "positive_spans": spanSnapshot(h.PositiveSpans), "negative_spans": spanSnapshot(h.NegativeSpans), "custom": c}
 }
+
 func native(r Native) (out map[string]any) {
 	out = map[string]any{"id": r.ID, "input": r}
 	defer func() {
@@ -123,6 +130,7 @@ func native(r Native) (out map[string]any) {
 	out["compact"] = state(a.Copy().Compact(0))
 	return
 }
+
 func reduction(r Reduction) (out map[string]any) {
 	out = map[string]any{"id": r.ID, "input": r}
 	defer func() {
@@ -148,6 +156,7 @@ func reduction(r Reduction) (out map[string]any) {
 	out["input_after"] = state(a)
 	return
 }
+
 func call(r Function) (out map[string]any) {
 	out = map[string]any{"id": r.ID, "input": r}
 	defer func() {
@@ -198,6 +207,7 @@ func call(r Function) (out map[string]any) {
 	out["annotations"] = len(ann)
 	return
 }
+
 func width(r Width) (out map[string]any) {
 	out = map[string]any{"id": r.ID, "input": r, "int_width": strconv.IntSize}
 	defer func() {
@@ -255,6 +265,7 @@ func width(r Width) (out map[string]any) {
 	}
 	return
 }
+
 func main() {
 	raw, e := os.ReadFile(os.Args[1])
 	if e != nil {

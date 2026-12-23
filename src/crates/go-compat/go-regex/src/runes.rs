@@ -3,6 +3,7 @@
 use super::unicode::{self, Table};
 
 pub const MAX_RUNE: u32 = 0x10ffff;
+
 pub type Class = Vec<(u32, u32)>;
 
 /// The first rune of `bytes` and its width, as Go's `utf8.DecodeRune` returns them: U+FFFD and 1 for a malformed

@@ -40,6 +40,7 @@ pub(super) fn compile_operands<'q>(
         Assemble(Fragment<'q>),
         Arguments(graph::Graph<'q>, usize),
     }
+
     let mut chains = Vec::new();
     let mut pending = Vec::new();
     let mut results = Vec::new();

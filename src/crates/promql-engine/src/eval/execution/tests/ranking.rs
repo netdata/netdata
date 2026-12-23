@@ -26,6 +26,7 @@ fn ranking_winner_subset_provider(bottom: bool, page: usize) -> FixtureProvider 
             }),
         }
     }
+
     fn provider<const BOTTOM: bool>(page: usize) -> FixtureProvider {
         let mut result = FixtureProvider::new(3, page, 6);
         let samples: [fn(usize) -> crate::testing::samples::Sample; 6] = [
@@ -43,6 +44,7 @@ fn ranking_winner_subset_provider(bottom: bool, page: usize) -> FixtureProvider 
         result.series.reverse();
         result
     }
+
     if bottom {
         provider::<true>(page)
     } else {
@@ -69,6 +71,7 @@ impl OutputSink for RankingSubsetSink<'_> {
         );
         self.output.begin(header)
     }
+
     fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
         let OutputChunk::Series {
             series_id,
@@ -132,11 +135,13 @@ impl OutputSink for RankingSubsetSink<'_> {
         }
         Ok(())
     }
+
     fn commit(&mut self, observations: &QueryObservations) -> Result<(), Vec<u8>> {
         assert_eq!(observations.output_samples, 6);
         assert_eq!(observations.statistics.samples.total_queryable_samples, 18);
         self.output.commit(observations)
     }
+
     fn abort(&mut self) {
         self.output.abort();
     }
@@ -381,10 +386,12 @@ fn completed_ranking_machine_preserves_provider_failures_at_actual_delivery_phas
         cancel_after: Option<usize>,
         control: &'a Control,
     }
+
     impl OutputSink for Sink<'_> {
         fn begin(&mut self, header: OutputHeader) -> Result<(), Vec<u8>> {
             self.output.begin(header)
         }
+
         fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
             assert!(matches!(chunk, OutputChunk::Series { .. }));
             self.output.chunk(chunk)?;
@@ -400,13 +407,16 @@ fn completed_ranking_machine_preserves_provider_failures_at_actual_delivery_phas
             }
             Ok(())
         }
+
         fn commit(&mut self, observations: &QueryObservations) -> Result<(), Vec<u8>> {
             self.output.commit(observations)
         }
+
         fn abort(&mut self) {
             self.output.abort();
         }
     }
+
     let provider = |page| {
         let mut input = FixtureProvider::new(2, page, 3);
         for row in &mut input.series {
@@ -523,6 +533,7 @@ fn aggregate_quantile_keeps_singleton_ieee_operations() {
             value: crate::testing::samples::SampleValue::Float(f64::from_bits(BITS)),
         }
     }
+
     for (sample, expected) in [
         (
             point::<0x8000_0000_0000_0000> as fn(usize) -> _,
@@ -573,6 +584,7 @@ fn aggregate_quantile_scans_histogram_only_bodies_before_invalid_parameter_resul
             ),
         }
     }
+
     for (parameter, warning, body_column) in
         [("2", true, 16), ("NaN", true, 18), ("0.5", false, 18)]
     {
@@ -748,6 +760,7 @@ fn nested_selection_reads_grow_below_the_known_cardinality_factor() {
             value: crate::testing::samples::SampleValue::Float(1.0),
         }
     }
+
     for operator in ["topk", "bottomk", "limitk", "limit_ratio"] {
         let mut reads = Vec::new();
         for depth in [1, 4] {

@@ -34,15 +34,18 @@ type event struct {
 	Diff       string `json:"diff"`
 	Q          string `json:"q"`
 }
+
 type request struct {
 	ID     string  `json:"id"`
 	Query  string  `json:"query"`
 	Events []event `json:"events"`
 }
+
 type span struct {
 	Start int64 `json:"start"`
 	End   int64 `json:"end"`
 }
+
 type note struct {
 	Raw         string `json:"raw"`
 	Message     string `json:"message"`
@@ -50,6 +53,7 @@ type note struct {
 	Span        *span  `json:"span"`
 	Occurrences int64  `json:"occurrences"`
 }
+
 type result struct {
 	ID    string `json:"id"`
 	Notes []note `json:"notes"`
@@ -62,6 +66,7 @@ func decode(text string) string {
 	}
 	return string(raw)
 }
+
 func float(text string) float64 {
 	bits, err := strconv.ParseUint(text, 16, 64)
 	if err != nil || len(text) != 16 {
@@ -83,6 +88,7 @@ func (e *opaque) Error() string {
 	}
 	return fmt.Sprintf("%s (%s)", e.Raw, e.Position.StartPosInput(e.Query, 0))
 }
+
 func (e *opaque) Unwrap() error {
 	if e.Severity == "info" {
 		return annotations.PromQLInfo
@@ -92,6 +98,7 @@ func (e *opaque) Unwrap() error {
 	}
 	panic("invalid opaque severity")
 }
+
 func (e *opaque) SetQuery(query string) { e.Query = query }
 func (e *opaque) Merge(_ error) error   { return e }
 
@@ -123,6 +130,7 @@ func makeNote(e event) error {
 		panic("unknown annotation kind")
 	}
 }
+
 func capture(req request) result {
 	var parent, child annotations.Annotations
 	for _, event := range req.Events {
@@ -178,6 +186,7 @@ func capture(req request) result {
 	}
 	return out
 }
+
 func main() {
 	var requests []request
 	decoder := json.NewDecoder(os.Stdin)

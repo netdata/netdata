@@ -12,6 +12,7 @@ pub(super) struct Selector {
     expression: ParsedExpression,
     account: QueryAccounting,
 }
+
 impl Selector {
     pub(super) fn matchers(&self) -> &[Option<Matcher>] {
         let Expr::Selector(selector) = &self.expression.arena[self.expression.root].expression
@@ -20,6 +21,7 @@ impl Selector {
         };
         &selector.matchers
     }
+
     pub(super) fn source(&self) -> &[u8] {
         &self.expression.source
     }
@@ -49,13 +51,16 @@ export! {
         unsafe { give_report(out_report, Outcome::Compile(outcome), account.snapshot(), Annotations::default()) };
         Ok(status)
     }
+
     fn netdata_promql_selector_release(value: *mut types::Selector) { unsafe { release::<Selector, _>(value) } }
+
     fn netdata_promql_selector_matcher_count(value: *const types::Selector, out: *mut u64) {
         let out = checked::object(out)?;
         let selector = unsafe { borrow::<Selector, _>(value) }?;
         unsafe { out.write(selector.matchers().iter().flatten().count() as u64) };
         Ok(types::OK)
     }
+
     fn netdata_promql_selector_matcher(value: *const types::Selector, index: u64, out: *mut types::Matcher) {
         let out = checked::object(out)?;
         let selector = unsafe { borrow::<Selector, _>(value) }?;
@@ -63,6 +68,7 @@ export! {
         unsafe { out.write(types::Matcher { kind: matcher.kind as u32, reserved: 0, name: types::Bytes::of(&matcher.name), value: types::Bytes::of(&matcher.value) }) };
         Ok(types::OK)
     }
+
     fn netdata_promql_selector_nonempty(value: *const types::Selector, raw_control: *const types::Control, out: *mut u32) {
         let out = checked::object(out)?;
         unsafe { out.write(0) };
@@ -77,6 +83,7 @@ export! {
         }
         Ok(types::OK)
     }
+
     fn netdata_promql_selector_matches(value: *const types::Selector, labels: types::Labels, raw_control: *const types::Control, out: *mut u32) {
         let out = checked::object(out)?;
         unsafe { out.write(0) };

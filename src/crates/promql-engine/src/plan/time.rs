@@ -11,6 +11,7 @@ pub struct Timestamp {
     pub unix_seconds: i64,
     pub nanoseconds: u32,
 }
+
 impl Timestamp {
     pub fn from_unix_parts(seconds: i64, nanoseconds: i64) -> Self {
         Self {
@@ -18,23 +19,28 @@ impl Timestamp {
             nanoseconds: nanoseconds.rem_euclid(SECOND) as u32,
         }
     }
+
     pub fn unix_milliseconds(self) -> i64 {
         self.unix_seconds
             .wrapping_mul(1000)
             .wrapping_add(i64::from(self.nanoseconds) / 1_000_000)
     }
+
     pub fn evaluator_milliseconds(self) -> i64 {
         self.unix_seconds
             .wrapping_mul(SECOND)
             .wrapping_add(i64::from(self.nanoseconds))
             / 1_000_000
     }
+
     fn internal_seconds(self) -> i64 {
         self.unix_seconds.wrapping_add(UNIX_TO_INTERNAL)
     }
+
     pub fn before(self, other: Self) -> bool {
         (self.internal_seconds(), self.nanoseconds) < (other.internal_seconds(), other.nanoseconds)
     }
+
     fn add_duration(self, duration_ns: i64) -> Self {
         let nanos = i64::from(self.nanoseconds) + duration_ns % SECOND;
         let seconds = (duration_ns / SECOND) + nanos.div_euclid(SECOND);
@@ -52,6 +58,7 @@ impl Timestamp {
             nanoseconds: nanos.rem_euclid(SECOND) as u32,
         }
     }
+
     pub fn duration_since(self, other: Self) -> i64 {
         let duration = self
             .internal_seconds()
@@ -66,6 +73,7 @@ impl Timestamp {
             i64::MAX
         }
     }
+
     fn validate(self) -> Result<(), EvaluationError> {
         if self.nanoseconds >= SECOND as u32 {
             Err(EvaluationError::Invalid(
@@ -97,11 +105,13 @@ pub(crate) enum Request {
     Milliseconds(crate::eval::execution::QueryRequest),
     Precise(PreciseQueryRequest),
 }
+
 impl From<crate::eval::execution::QueryRequest> for Request {
     fn from(request: crate::eval::execution::QueryRequest) -> Self {
         Self::Milliseconds(request)
     }
 }
+
 impl From<PreciseQueryRequest> for Request {
     fn from(request: PreciseQueryRequest) -> Self {
         Self::Precise(request)
@@ -119,6 +129,7 @@ pub(crate) struct Timing {
     pub(crate) same_time: bool,
     pub(crate) lookback_ns: Option<i64>,
 }
+
 impl Timing {
     pub(crate) fn milliseconds(header: OutputHeader) -> Self {
         let range = (i128::from(header.end_ms) - i128::from(header.start_ms)) * 1_000_000;
@@ -133,6 +144,7 @@ impl Timing {
             lookback_ns: None,
         }
     }
+
     pub(crate) fn precise(request: PreciseQueryRequest) -> Result<Self, EvaluationError> {
         let (start, end, interval_ns, lookback_ns) = match request {
             PreciseQueryRequest::Instant { time, lookback_ns } => (time, time, 0, lookback_ns),

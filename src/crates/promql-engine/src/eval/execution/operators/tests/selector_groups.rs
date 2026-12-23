@@ -210,6 +210,7 @@ fn raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms() {
             }),
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     let query = engine
@@ -916,6 +917,7 @@ fn grouped_member_failures_keep_roster_order_and_forward_reads_are_counted() {
             value: SampleValue::Float(index as f64 + 1.0),
         }
     }
+
     fn member_b(index: usize) -> Sample {
         let time_ms = (index as i64 + 1) * 1000;
         Sample {
@@ -1067,6 +1069,7 @@ fn grouped_window_keeps_float_order_across_a_mixed_tick() {
             )
             .unwrap();
         let mut provider = FixtureProvider::new(3, 1, 3);
+
         fn point<const N: usize>(i: usize) -> Sample {
             Sample {
                 time_ms: (i as i64 + 1) * 1000,
@@ -1078,6 +1081,7 @@ fn grouped_window_keeps_float_order_across_a_mixed_tick() {
                 },
             }
         }
+
         provider.series[0].source.sample = point::<1>;
         provider.series[1].source.sample = point::<2>;
         provider.series[2].source.sample = point::<3>;

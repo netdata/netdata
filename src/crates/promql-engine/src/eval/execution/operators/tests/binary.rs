@@ -228,6 +228,7 @@ fn fixed_child_credits_precede_delayed_duplicate_cleanup() {
 fn binary_matching_failure_consumes_both_operand_matrices() {
     let control = Control::default();
     let engine = Engine::default();
+
     fn ends_stale(index: usize) -> Sample {
         let mut sample = crate::testing::test_storage::counter(index);
         if index == 2 {
@@ -235,6 +236,7 @@ fn binary_matching_failure_consumes_both_operand_matrices() {
         }
         sample
     }
+
     for (expression, duplicate_right) in [("lhs > on(job) rhs", false), ("rhs > on(job) lhs", true)]
     {
         let query = engine
@@ -297,12 +299,14 @@ fn set_matching_uses_full_delayed_labels_and_the_first_productive_mark() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     fn falling(index: usize) -> Sample {
         Sample {
             value: SampleValue::Float(if index == 0 { 2.0 } else { 0.0 }),
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     let options = EngineOptions {
@@ -563,6 +567,7 @@ fn computed_range_identity_is_checked_after_the_outer_window() {
             value: SampleValue::Float(10.0 + index as f64 * 2.0),
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     let mut provider = binary_provider(2, 1, &[b"m_total", b"m_total"]);
@@ -716,6 +721,7 @@ fn vector_binary_arithmetic_comparisons_and_parent_composition() {
 fn binary_positions_follow_the_filtered_tick_on_both_sides() {
     let engine = Engine::default();
     let mut provider = binary_provider(2, 1, &[b"left", b"left", b"right", b"right"]);
+
     // Only instance 1 survives on the left at 1s and only instance 0 at 2s.
     // The right roster lists 1 before 0.
     fn point<const SERIES: usize>(i: usize) -> Sample {
@@ -725,6 +731,7 @@ fn binary_positions_follow_the_filtered_tick_on_both_sides() {
             value: SampleValue::Float([[0., 4.], [3., 0.], [10., 10.], [20., 20.]][SERIES][i]),
         }
     }
+
     provider.series[0].source.sample = point::<0>;
     provider.series[1].source.sample = point::<1>;
     provider.series[2].source.sample = point::<2>;

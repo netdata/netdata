@@ -17,6 +17,7 @@ struct Points<'a> {
     aborts: Cell<u64>,
     checksum: Cell<u64>,
 }
+
 impl Points<'_> {
     fn table(&mut self) -> types::Output {
         types::Output {
@@ -29,6 +30,7 @@ impl Points<'_> {
         }
     }
 }
+
 unsafe extern "C" fn begin(
     _: *mut c_void,
     _: *const types::OutputHeader,
@@ -37,6 +39,7 @@ unsafe extern "C" fn begin(
 ) -> u32 {
     types::OK
 }
+
 unsafe extern "C" fn commit(
     _: *mut c_void,
     _: *const types::QueryObservations,
@@ -45,6 +48,7 @@ unsafe extern "C" fn commit(
 ) -> u32 {
     types::OK
 }
+
 unsafe extern "C" fn abort(context: *mut c_void) {
     let points = unsafe { &*context.cast::<Points<'_>>() };
     points.aborts.set(points.aborts.get() + 1);
@@ -66,6 +70,7 @@ unsafe fn floats(actual: types::F64Array, expected: Option<&[f64]>) {
         assert!(actual.data.is_null());
     }
 }
+
 unsafe fn spans(actual: types::SpanArray, expected: Option<&[Span]>) {
     assert_eq!(actual.present, u32::from(expected.is_some()));
     assert_eq!(actual.reserved, 0);
@@ -79,6 +84,7 @@ unsafe fn spans(actual: types::SpanArray, expected: Option<&[Span]>) {
         assert!(actual.data.is_null());
     }
 }
+
 unsafe fn point(actual: &types::Sample, expected: SampleRef<'_>) {
     assert_eq!(actual.time_ms, expected.time_ms);
     assert_eq!(actual.start_time_ms, expected.start_time_ms);
@@ -162,6 +168,7 @@ unsafe fn point(actual: &types::Sample, expected: SampleRef<'_>) {
         }
     }
 }
+
 unsafe extern "C" fn chunk(
     context: *mut c_void,
     value: *const types::Chunk,
@@ -288,6 +295,7 @@ const LABELS: [LabelRef<'_>; 2] = [
         value: b"",
     },
 ];
+
 fn float(time_ms: i64, start_time_ms: i64, bits: u64) -> SampleRef<'static> {
     SampleRef {
         time_ms,

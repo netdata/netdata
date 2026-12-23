@@ -10,6 +10,7 @@ pub(crate) fn duration(value: std::time::Duration) -> types::Duration {
         reserved: 0,
     }
 }
+
 pub(crate) fn query(value: &accounting::QueryObservations) -> types::QueryObservations {
     types::QueryObservations {
         statistics: types::Statistics {
@@ -35,6 +36,7 @@ pub(crate) fn query(value: &accounting::QueryObservations) -> types::QueryObserv
         reserved: 0,
     }
 }
+
 pub(crate) fn engine(value: &accounting::EngineObservations) -> types::EngineObservations {
     types::EngineObservations {
         active_executions: value.active_executions,

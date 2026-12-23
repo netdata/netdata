@@ -16,6 +16,7 @@ type sample struct{ Point }
 
 func (s sample) T() int64  { return s.Time }
 func (s sample) ST() int64 { return s.StartTime }
+
 func (s sample) Type() chunkenc.ValueType {
 	switch s.Kind {
 	case "float":
@@ -26,14 +27,17 @@ func (s sample) Type() chunkenc.ValueType {
 		return chunkenc.ValFloatHistogram
 	}
 }
+
 func (s sample) F() float64              { return s.Float.Value() }
 func (s sample) H() *histogram.Histogram { return s.Histogram.Decode() }
+
 func (s sample) FH() *histogram.FloatHistogram {
 	if s.Histogram != nil {
 		return s.Histogram.Decode().ToFloat(nil)
 	}
 	return s.FloatHistogram.Decode()
 }
+
 func (s sample) Copy() chunks.Sample {
 	copy := s
 	if s.Float != nil {

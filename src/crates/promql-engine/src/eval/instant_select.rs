@@ -13,6 +13,7 @@ pub(crate) struct InstantWindow {
     pub(crate) delta_ms: i64,
     pub(crate) data_bounds: TimeBounds,
 }
+
 impl InstantWindow {
     pub(crate) fn for_selector(
         lookup_ms: i64,
@@ -50,6 +51,7 @@ pub(crate) struct ResumePoint<T> {
     units: u64,
     interval_ms: i64,
 }
+
 impl<T> ResumePoint<T> {
     fn from_selected(point: SelectedPoint<T>) -> Self {
         let Point {
@@ -66,6 +68,7 @@ impl<T> ResumePoint<T> {
             interval_ms,
         }
     }
+
     fn into_point(self) -> Point<T> {
         Point {
             time_ms: self.time_ms,
@@ -76,12 +79,15 @@ impl<T> ResumePoint<T> {
             interval_ms: self.interval_ms,
         }
     }
+
     pub(crate) fn parts(&self) -> (i64, i64, &T) {
         (self.time_ms, 0, &self.value)
     }
+
     pub(crate) fn into_value(self) -> T {
         self.value
     }
+
     pub(crate) fn units(&self) -> u64 {
         self.units
     }
@@ -92,14 +98,17 @@ pub(crate) struct ProjectedSeed<T> {
     last_time_ms: i64,
     seek_on_resume: bool,
 }
+
 impl<T> ProjectedSeed<T> {
     pub(crate) fn selected(&self) -> Option<&ResumePoint<T>> {
         self.point.as_ref()
     }
+
     /// Move the selected value into a tick vector while retaining resume metadata.
     pub(crate) fn take_selected(&mut self) -> Option<ResumePoint<T>> {
         self.point.take()
     }
+
     pub(crate) fn restore_selected(&mut self, point: ResumePoint<T>) {
         debug_assert!(self.point.is_none());
         self.point = Some(point);
@@ -132,18 +141,24 @@ pub(crate) trait ScheduledInput<E> {
 pub(crate) trait Projector {
     /// Statistics decoders can change state even when the current future point is not elected.
     const ACCESS_UNSELECTED: bool = true;
+
     type Value;
     type Error: From<StorageError>;
+
     fn moved(&mut self) {}
+
     fn clear(&mut self) {}
+
     fn sample_units(&self, _: &Self::Value, source: SampleValueRef<'_>) -> u64 {
         crate::base::statistics::weight(source)
     }
+
     fn project(
         &mut self,
         value: SampleValueRef<'_>,
         account: &QueryAccounting,
     ) -> Result<Self::Value, Self::Error>;
+
     fn project_with(
         &mut self,
         value: SampleValueRef<'_>,
@@ -152,19 +167,25 @@ pub(crate) trait Projector {
         self.project(value, work.account())
     }
 }
+
 impl<P: Projector> Projector for &mut P {
     const ACCESS_UNSELECTED: bool = P::ACCESS_UNSELECTED;
+
     type Value = P::Value;
     type Error = P::Error;
+
     fn moved(&mut self) {
         (**self).moved();
     }
+
     fn clear(&mut self) {
         (**self).clear();
     }
+
     fn sample_units(&self, value: &Self::Value, source: SampleValueRef<'_>) -> u64 {
         (**self).sample_units(value, source)
     }
+
     fn project(
         &mut self,
         value: SampleValueRef<'_>,
@@ -172,6 +193,7 @@ impl<P: Projector> Projector for &mut P {
     ) -> Result<Self::Value, Self::Error> {
         (**self).project(value, account)
     }
+
     fn project_with(
         &mut self,
         value: SampleValueRef<'_>,
@@ -180,7 +202,9 @@ impl<P: Projector> Projector for &mut P {
         (**self).project_with(value, work)
     }
 }
+
 pub(crate) struct Plain<F>(pub(crate) F);
+
 impl<T, E, F> Projector for Plain<F>
 where
     E: From<StorageError>,
@@ -188,10 +212,12 @@ where
 {
     type Value = T;
     type Error = E;
+
     fn project(&mut self, value: SampleValueRef<'_>, _: &QueryAccounting) -> Result<T, E> {
         self.0(value)
     }
 }
+
 struct Point<T> {
     time_ms: i64,
     start_time_ms: i64,
@@ -200,6 +226,7 @@ struct Point<T> {
     units: u64,
     interval_ms: i64,
 }
+
 impl<T> Point<T> {
     fn valid_ref(&self, lookup_ms: i64, window: InstantWindow) -> Option<&Self> {
         let lookback_ms = window.lookback_ms.max(self.interval_ms);
@@ -208,13 +235,16 @@ impl<T> Point<T> {
             && !self.stale)
             .then_some(self)
     }
+
     fn valid(self, lookup_ms: i64, window: InstantWindow) -> Option<Self> {
         self.valid_ref(lookup_ms, window).is_some().then_some(self)
     }
+
     fn tuple(self) -> (i64, i64, T) {
         (self.time_ms, self.start_time_ms, self.value)
     }
 }
+
 fn access<P: Projector>(
     projector: &mut P,
     sample: SampleRef<'_>,
@@ -416,6 +446,7 @@ mod tests {
         assert_eq!(restored.units, 3);
         assert_eq!(restored.interval_ms, 500);
     }
+
     /// One lookup through the product's input and row (`eval/series/scheduled.rs`).
     fn select<T>(
         series: &GeneratedSeries,
@@ -426,6 +457,7 @@ mod tests {
     ) -> Result<Selected<T>, StorageError> {
         crate::eval::series::select_scheduled(series, window, control, account, Plain(project))
     }
+
     fn owned(
         series: &GeneratedSeries,
         lookup_ms: i64,
@@ -442,6 +474,7 @@ mod tests {
             |value| Ok(OwnedValue::copy_from_checked(value, account)),
         )
     }
+
     fn assert_closed(series: &GeneratedSeries) {
         assert_eq!(series.counters.active.load(Ordering::Relaxed), 0);
         assert_eq!(

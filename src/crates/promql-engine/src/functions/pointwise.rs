@@ -27,6 +27,7 @@ pub(crate) enum PointwiseFunction {
     HistogramStdDev,
     Float(FloatFunction, [f64; 2]),
 }
+
 impl PointwiseFunction {
     pub(crate) fn parse(name: &str) -> Option<Self> {
         Some(match name {

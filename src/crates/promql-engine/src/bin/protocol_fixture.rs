@@ -17,6 +17,7 @@ fn bytes(value: &[u8]) -> types::Bytes {
         len: value.len() as u64,
     }
 }
+
 unsafe fn borrowed<'a>(value: types::Bytes) -> &'a [u8] {
     if value.len == 0 {
         &[]
@@ -24,6 +25,7 @@ unsafe fn borrowed<'a>(value: types::Bytes) -> &'a [u8] {
         unsafe { std::slice::from_raw_parts(value.data, value.len as usize) }
     }
 }
+
 unsafe fn evaluate(engine: *const types::Engine, request: &Value) -> Result<Value, Error> {
     let id = request["id"].as_str().ok_or("missing protocol id")?;
     let op = request["op"].as_str().ok_or("missing protocol operation")?;
@@ -235,6 +237,7 @@ unsafe fn evaluate(engine: *const types::Engine, request: &Value) -> Result<Valu
     }
     Ok(result)
 }
+
 fn main() -> Result<(), Error> {
     let mut engine = ptr::null_mut();
     assert_eq!(

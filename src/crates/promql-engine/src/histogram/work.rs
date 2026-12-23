@@ -7,6 +7,7 @@ pub(crate) struct HistogramWork<'a> {
     account: Option<&'a QueryAccounting>,
     row: Option<&'a crate::eval::series::Row<'a>>,
 }
+
 impl<'a> HistogramWork<'a> {
     pub(crate) fn new(account: &'a QueryAccounting) -> Self {
         Self {
@@ -14,18 +15,22 @@ impl<'a> HistogramWork<'a> {
             row: None,
         }
     }
+
     pub(crate) fn streaming(row: &'a crate::eval::series::Row<'a>) -> Self {
         Self {
             account: Some(row.account),
             row: Some(row),
         }
     }
+
     pub(crate) fn account(self) -> &'a QueryAccounting {
         self.account.expect("histogram work account")
     }
+
     pub(crate) fn is_streaming(self) -> bool {
         self.row.is_some()
     }
+
     pub(crate) fn step(self, units: usize) {
         if let Some(row) = self.row {
             row.work(units as u64);
@@ -33,10 +38,12 @@ impl<'a> HistogramWork<'a> {
             account.work(units as u64);
         }
     }
+
     pub(crate) fn extend<T: Copy>(self, target: &mut Vec<T>, source: &[T]) {
         self.step(source.len());
         target.extend_from_slice(source);
     }
+
     pub(crate) fn source(
         self,
         arguments: std::fmt::Arguments<'_>,
@@ -49,6 +56,7 @@ impl<'a> HistogramWork<'a> {
         };
         HistogramEvaluationError::Source(StorageError::Runtime { wrapped, message })
     }
+
     pub(crate) fn index_error(self, index: i64, length: usize) -> HistogramEvaluationError {
         if index < 0 {
             self.source(
@@ -62,6 +70,7 @@ impl<'a> HistogramWork<'a> {
             )
         }
     }
+
     fn diagnostic(self, arguments: std::fmt::Arguments<'_>) -> Vec<u8> {
         match self.account {
             Some(account) => crate::model::label_sets::formatted(arguments, account),
@@ -75,11 +84,13 @@ pub(crate) enum HistogramEvaluationError {
     Arithmetic(HistogramError),
     Source(StorageError),
 }
+
 impl From<HistogramError> for HistogramEvaluationError {
     fn from(error: HistogramError) -> Self {
         Self::Arithmetic(error)
     }
 }
+
 impl HistogramEvaluationError {
     pub(crate) fn source_arithmetic(self, work: HistogramWork<'_>) -> Self {
         match self {
@@ -87,6 +98,7 @@ impl HistogramEvaluationError {
             error => error,
         }
     }
+
     pub(crate) fn arithmetic(self) -> HistogramError {
         match self {
             Self::Arithmetic(error) => error,
@@ -97,6 +109,7 @@ impl HistogramEvaluationError {
         }
     }
 }
+
 impl From<HistogramEvaluationError> for StorageError {
     fn from(error: HistogramEvaluationError) -> Self {
         match error {
@@ -107,6 +120,7 @@ impl From<HistogramEvaluationError> for StorageError {
         }
     }
 }
+
 impl From<HistogramEvaluationError> for crate::plan::rules::EvaluationError {
     fn from(error: HistogramEvaluationError) -> Self {
         StorageError::from(error).into()

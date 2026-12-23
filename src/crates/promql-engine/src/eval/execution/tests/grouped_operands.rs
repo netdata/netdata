@@ -126,6 +126,7 @@ fn grouped_float_joins_keep_results_without_repeated_all_row_reads() {
             ),
         }
     }
+
     let mut growth = Vec::new();
     for (expression, swapped) in [
         ("a / on(job) group_left(site) b", false),
@@ -963,6 +964,7 @@ fn empty_group_owners_keep_productive_singleton_joins_and_later_rows() {
             }),
         }
     }
+
     for window in [false, true] {
         let m = if window {
             "rate(m_total[2s])"

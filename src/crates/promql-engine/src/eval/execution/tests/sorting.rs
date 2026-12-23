@@ -5,6 +5,7 @@ use super::*;
 #[test]
 fn sort_preserves_owned_and_parent_input_order() {
     use crate::testing::samples::{Sample, SampleValue};
+
     fn negative(_: usize) -> Sample {
         Sample {
             time_ms: 0,
@@ -12,6 +13,7 @@ fn sort_preserves_owned_and_parent_input_order() {
             value: SampleValue::Float(-4.0),
         }
     }
+
     fn zero(_: usize) -> Sample {
         Sample {
             time_ms: 0,
@@ -19,6 +21,7 @@ fn sort_preserves_owned_and_parent_input_order() {
             value: SampleValue::Float(0.0),
         }
     }
+
     fn positive(_: usize) -> Sample {
         Sample {
             time_ms: 0,
@@ -26,6 +29,7 @@ fn sort_preserves_owned_and_parent_input_order() {
             value: SampleValue::Float(2.0),
         }
     }
+
     for page_size in [1, 17, 1024] {
         for (expression, expected) in [
             ("sort(m)", [b"negative".as_slice(), b"zero", b"positive"]),
@@ -190,6 +194,7 @@ fn nested_sort_prefix_preserves_preparation_reset_suffix_and_selected_failures()
                 value: crate::testing::samples::SampleValue::Float(value),
             }
         }
+
         let values: [fn(usize) -> crate::testing::samples::Sample; 4] = [
             |_| sample(2.0),
             |_| sample(4.0),
@@ -203,6 +208,7 @@ fn nested_sort_prefix_preserves_preparation_reset_suffix_and_selected_failures()
         }
         input
     }
+
     let request = QueryRequest::Range {
         start_ms: 1000,
         end_ms: 1001,

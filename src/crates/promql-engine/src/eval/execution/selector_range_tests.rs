@@ -77,6 +77,7 @@ fn a_fixed_parameter_finds_no_sample_after_its_own_time() {
             ..counter(index)
         }
     }
+
     let request = range(8000, 10_000, 1000);
     for page in [1, 17, 1024] {
         let mut provider = provider(3, page);
@@ -114,6 +115,7 @@ fn a_fixed_parameter_that_moves_past_the_query_leaves_its_later_samples_unread()
             }),
         }
     }
+
     for page in [1, 17, 1024] {
         let mut provider = provider(2, page);
         for series in &mut provider.series {

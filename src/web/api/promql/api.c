@@ -554,18 +554,23 @@ static int dispatch(struct web_client *client, PROMQL_API_KIND kind) {
 int api_v1_promql_query(RRDHOST *host __maybe_unused, struct web_client *client, char *query_string __maybe_unused) {
     return dispatch(client, PROMQL_API_QUERY);
 }
+
 int api_v1_promql_query_range(RRDHOST *host __maybe_unused, struct web_client *client, char *query_string __maybe_unused) {
     return dispatch(client, PROMQL_API_RANGE);
 }
+
 int api_v1_promql_labels(RRDHOST *host __maybe_unused, struct web_client *client, char *query_string __maybe_unused) {
     return dispatch(client, PROMQL_API_LABELS);
 }
+
 int api_v1_promql_label_values(RRDHOST *host __maybe_unused, struct web_client *client, char *query_string __maybe_unused) {
     return dispatch(client, PROMQL_API_VALUES);
 }
+
 int api_v1_promql_series(RRDHOST *host __maybe_unused, struct web_client *client, char *query_string __maybe_unused) {
     return dispatch(client, PROMQL_API_SERIES);
 }
+
 int api_v1_promql_metadata(RRDHOST *host __maybe_unused, struct web_client *client, char *query_string __maybe_unused) {
     return dispatch(client, PROMQL_API_METADATA);
 }

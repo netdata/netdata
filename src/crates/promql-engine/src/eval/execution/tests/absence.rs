@@ -82,6 +82,7 @@ fn absent_infers_labels_with_source_matcher_history() {
 #[test]
 fn absent_label_inference_respects_visited_argument_edges() {
     use crate::testing::samples::{Sample, SampleValue};
+
     fn point(index: usize, value: f64) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -89,6 +90,7 @@ fn absent_label_inference_respects_visited_argument_edges() {
             value: SampleValue::Float(value),
         }
     }
+
     let samples: [fn(usize) -> Sample; 3] = [
         |index| point(index, 1.0),
         |index| point(index, 2.0),
@@ -198,6 +200,7 @@ fn absent_label_inference_respects_visited_argument_edges() {
 fn absent_counts_every_nonstale_kind_and_exhausts_its_child() {
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{histogram::FloatHistogram, model::value::STALE_NAN_BITS};
+
     fn zero(_: usize) -> Sample {
         Sample {
             time_ms: 1000,
@@ -205,12 +208,14 @@ fn absent_counts_every_nonstale_kind_and_exhausts_its_child() {
             value: SampleValue::Float(0.0),
         }
     }
+
     fn nan(_: usize) -> Sample {
         Sample {
             value: SampleValue::Float(f64::from_bits(0x7ff8_0000_0000_0042)),
             ..zero(0)
         }
     }
+
     fn histogram(_: usize) -> Sample {
         Sample {
             value: SampleValue::FloatHistogram(FloatHistogram {
@@ -221,12 +226,14 @@ fn absent_counts_every_nonstale_kind_and_exhausts_its_child() {
             ..zero(0)
         }
     }
+
     fn stale(_: usize) -> Sample {
         Sample {
             value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
             ..zero(0)
         }
     }
+
     for page_size in [1, 17, 1024] {
         for delayed in [false, true] {
             for (sample, empty) in [
@@ -279,9 +286,11 @@ fn absent_range_checks_all_input_ordinals_at_each_step() {
     fn early(_: usize) -> crate::testing::samples::Sample {
         crate::testing::test_storage::counter(0)
     }
+
     fn late(_: usize) -> crate::testing::samples::Sample {
         crate::testing::test_storage::counter(2)
     }
+
     for page_size in [1, 17, 1024] {
         for delayed in [false, true] {
             let engine = Engine::default();
@@ -351,9 +360,11 @@ fn absent_range_checks_all_input_ordinals_at_each_step() {
 fn absent_over_time_combines_windows_and_infers_labels() {
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{histogram::FloatHistogram, model::value::STALE_NAN_BITS};
+
     fn early(_: usize) -> Sample {
         crate::testing::test_storage::counter(0)
     }
+
     fn late(_: usize) -> Sample {
         Sample {
             time_ms: 3000,
@@ -361,6 +372,7 @@ fn absent_over_time_combines_windows_and_infers_labels() {
             value: SampleValue::FloatHistogram(FloatHistogram::default()),
         }
     }
+
     fn stale(_: usize) -> Sample {
         Sample {
             time_ms: 2000,
@@ -368,6 +380,7 @@ fn absent_over_time_combines_windows_and_infers_labels() {
             value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
         }
     }
+
     for page_size in [1, 17, 1024] {
         for delayed in [false, true] {
             let engine = Engine::default();

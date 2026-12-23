@@ -134,11 +134,13 @@ pub enum EvaluationError {
     Regex(Vec<u8>),
     Expansion(Vec<u8>),
 }
+
 impl From<Interrupted> for EvaluationError {
     fn from(value: Interrupted) -> Self {
         Self::Interrupted(value)
     }
 }
+
 impl From<StorageError> for EvaluationError {
     fn from(value: StorageError) -> Self {
         Self::Storage(value)
@@ -174,6 +176,7 @@ pub(crate) struct EvaluatedSample<'a> {
     pub source_start_time_ms: i64,
     pub drop_name: bool,
 }
+
 pub(crate) fn metadata(name: &[u8]) -> bool {
     matches!(name, b"__name__" | b"__type__" | b"__unit__")
 }
@@ -274,6 +277,7 @@ mod filter_tests {
             histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span},
             testing::test_storage::FixtureProvider,
         };
+
         fn point<const BAD: bool>(index: usize) -> Sample {
             Sample {
                 time_ms: (index as i64 + 1) * 1000,
@@ -292,6 +296,7 @@ mod filter_tests {
                 }),
             }
         }
+
         for function in ["histogram_stdvar", "histogram_stddev"] {
             for page in [1, 17, 1024] {
                 for delayed in [false, true] {

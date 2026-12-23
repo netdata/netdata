@@ -27,14 +27,17 @@ pub(crate) fn is_count(expression: &Expr) -> bool {
         }
     )
 }
+
 struct Binding {
     labels: OwnedLabels,
 }
+
 pub(crate) struct Plan {
     destination: Vec<u8>,
     grouping: Vec<Vec<u8>>,
     without: bool,
 }
+
 impl Plan {
     pub(crate) fn prepare(
         expression: &ParsedExpression,
@@ -88,6 +91,7 @@ impl Plan {
             without: *without,
         })
     }
+
     fn hash(&self, labels: &OwnedLabels, account: &QueryAccounting) -> u64 {
         if !self.without && self.grouping.is_empty() {
             0
@@ -101,6 +105,7 @@ pub(crate) struct Cache {
     entries: Vec<Binding>,
     lookup: Option<Box<PositionIndex>>,
 }
+
 impl Cache {
     pub(crate) fn new() -> Self {
         Self {
@@ -108,6 +113,7 @@ impl Cache {
             lookup: None,
         }
     }
+
     pub(crate) fn binding_labels(&self, ordinal: usize) -> Option<&OwnedLabels> {
         self.entries.get(ordinal).map(|entry| &entry.labels)
     }
@@ -132,6 +138,7 @@ impl Cache {
         }
         None
     }
+
     fn insert(
         &mut self,
         hash: u64,
@@ -159,6 +166,7 @@ impl Cache {
         ordinal
     }
 }
+
 #[derive(Clone, Copy)]
 pub(crate) struct Preparation<'a> {
     pub(crate) cache: &'a RefCell<Cache>,
@@ -171,12 +179,14 @@ struct Group {
     count: i64,
     ordinal: usize,
 }
+
 pub(crate) struct Step<'a> {
     plan: &'a Plan,
     groups: Vec<Group>,
     lookup: Option<Box<PositionIndex>>,
     position: usize,
 }
+
 impl<'a> Step<'a> {
     pub(crate) fn new(plan: &'a Plan) -> Self {
         Self {
@@ -186,6 +196,7 @@ impl<'a> Step<'a> {
             position: 0,
         }
     }
+
     pub(crate) fn receive(
         &mut self,
         sample: EvaluatedSample<'_>,
@@ -240,6 +251,7 @@ impl<'a> Step<'a> {
         self.groups.push(group);
         Ok(())
     }
+
     fn group_labels(
         &self,
         source: &OwnedLabels,
@@ -287,6 +299,7 @@ impl<'a> Step<'a> {
         }
         Ok(labels)
     }
+
     pub(crate) fn finish_in_order(
         &mut self,
         options: EvaluationOptions,
@@ -323,6 +336,7 @@ impl<'a> Step<'a> {
         }
         Ok(())
     }
+
     pub(crate) fn next(
         &mut self,
         time_ms: i64,
@@ -533,6 +547,7 @@ mod tests {
         assert_eq!(step.groups.len(), 9);
         assert!(step.groups.iter().all(|group| group.count == 1));
     }
+
     #[test]
     fn count_values_keeps_the_grouping_label_and_drops_a_large_payload() {
         let engine = EngineAccounting::default();

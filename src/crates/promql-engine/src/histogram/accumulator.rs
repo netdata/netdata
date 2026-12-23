@@ -30,6 +30,7 @@ pub(crate) struct NativeAccumulator {
     not_reset_seen: bool,
     reconciled: bool,
 }
+
 impl NativeAccumulator {
     pub(crate) fn new(average: bool, sum: OwnedHistogram) -> Self {
         let hint = sum.as_ref().reset_hint;

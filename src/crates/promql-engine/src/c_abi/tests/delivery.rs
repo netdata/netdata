@@ -14,6 +14,7 @@ struct Delivery {
     commit_observations: Cell<Option<types::QueryObservations>>,
     errors: RefCell<Vec<u8>>,
 }
+
 impl Delivery {
     fn table(&mut self) -> types::Output {
         types::Output {
@@ -25,6 +26,7 @@ impl Delivery {
             abort: Some(abort),
         }
     }
+
     unsafe fn called(
         &self,
         index: usize,
@@ -49,9 +51,11 @@ impl Delivery {
         }
     }
 }
+
 unsafe fn delivery<'a>(context: *mut c_void) -> &'a Delivery {
     unsafe { &*context.cast::<Delivery>() }
 }
+
 unsafe extern "C" fn begin(
     context: *mut c_void,
     _: *const types::OutputHeader,
@@ -60,6 +64,7 @@ unsafe extern "C" fn begin(
 ) -> u32 {
     unsafe { delivery(context).called(1, control, error) }
 }
+
 unsafe extern "C" fn chunk(
     context: *mut c_void,
     value: *const types::Chunk,
@@ -109,6 +114,7 @@ unsafe extern "C" fn chunk(
     }
     unsafe { delivery.called(2, control, error) }
 }
+
 unsafe extern "C" fn commit(
     context: *mut c_void,
     observations: *const types::QueryObservations,
@@ -121,6 +127,7 @@ unsafe extern "C" fn commit(
         .set(Some(unsafe { observations.read() }));
     unsafe { delivery.called(3, control, error) }
 }
+
 unsafe extern "C" fn abort(context: *mut c_void) {
     let delivery = unsafe { delivery(context) };
     delivery.calls[3].set(delivery.calls[3].get() + 1);

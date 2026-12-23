@@ -26,10 +26,12 @@ pub(crate) struct EvaluationFlags {
     pub(crate) invariants: Vec<bool>,
     pub(crate) boundaries: Vec<bool>,
 }
+
 pub(crate) struct Preprocessing {
     pub(crate) visited: Vec<bool>,
     pub(crate) flags: EvaluationFlags,
 }
+
 impl Preprocessing {
     pub(crate) fn child(
         &self,

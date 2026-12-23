@@ -23,6 +23,7 @@ pub(crate) enum RangeFunction {
     Fold(FoldKind),
     Numeric(NumericRangeFunction),
 }
+
 impl RangeFunction {
     pub(crate) fn parse(name: &str) -> Option<Self> {
         use FoldKind::*;
@@ -77,6 +78,7 @@ pub(crate) enum FoldKind {
     Changes,
     Resets,
 }
+
 /// Prometheus uses zero for either missing sample kind, including before the epoch.
 pub(crate) fn last_timestamp_seconds(float: Option<i64>, histogram: Option<i64>) -> f64 {
     float.unwrap_or(0).max(histogram.unwrap_or(0)) as f64 / 1000.0
@@ -86,9 +88,11 @@ impl FoldKind {
     pub(crate) fn preserves_name(self) -> bool {
         matches!(self, Self::First | Self::Last)
     }
+
     fn extrema(self) -> bool {
         matches!(self, Self::Min | Self::Max | Self::TsMin | Self::TsMax)
     }
+
     pub(crate) fn replaces_extremum(self, current: f64, next: f64) -> bool {
         current.is_nan()
             || match self {
@@ -99,6 +103,7 @@ impl FoldKind {
                 _ => unreachable!("extrema comparison"),
             }
     }
+
     pub(crate) fn float_transition(self, previous: Point, current: Point) -> bool {
         match self {
             Self::Changes => {
@@ -117,9 +122,11 @@ impl FoldKind {
             _ => unreachable!("float transition requires changes or resets"),
         }
     }
+
     fn previous(self) -> bool {
         matches!(self, Self::Changes | Self::Resets)
     }
+
     fn variance(self) -> bool {
         matches!(self, Self::Stdvar | Self::Stddev)
     }
@@ -136,6 +143,7 @@ struct NativeFold {
     accumulator: NativeAccumulator,
     count: u64,
 }
+
 impl NativeFold {
     fn new(kind: FoldKind, sum: OwnedHistogram) -> Self {
         Self {
@@ -143,6 +151,7 @@ impl NativeFold {
             count: 1,
         }
     }
+
     #[cfg(test)]
     fn add(
         &mut self,
@@ -390,6 +399,7 @@ pub(crate) enum NumericalFold {
     Average(Average),
     Variance(Variance),
 }
+
 impl NumericalFold {
     pub(crate) fn new(kind: FoldKind) -> Option<Self> {
         Some(match kind {
@@ -449,12 +459,14 @@ impl NumericalFold {
         }
     }
 }
+
 pub(crate) struct Previous {
     value: OwnedValue,
     time_ms: i64,
     start_time_ms: i64,
     float_samples: Option<crate::base::statistics::OwnedSamples>,
 }
+
 impl Previous {
     pub(crate) fn time_ms(&self) -> i64 {
         self.time_ms
@@ -568,16 +580,19 @@ pub(crate) enum FoldError {
     Storage(StorageError),
     NonAdvancingMerge { kind: FoldKind, time_ms: i64 },
 }
+
 impl From<Interrupted> for FoldError {
     fn from(value: Interrupted) -> Self {
         Self::Interrupted(value)
     }
 }
+
 impl From<HistogramEvaluationError> for FoldError {
     fn from(error: HistogramEvaluationError) -> Self {
         Self::Storage(error.into())
     }
 }
+
 #[cfg(test)]
 impl FoldError {
     fn storage(self) -> StorageError {
@@ -672,6 +687,7 @@ pub(crate) struct FoldStep {
     native: HistogramCandidate,
     forward_native: bool,
 }
+
 impl FoldStep {
     pub(crate) fn new(kind: FoldKind, start_timestamps: bool) -> Self {
         Self {
@@ -1294,6 +1310,7 @@ mod tests {
 
     impl live_window::WindowKernel for FoldStep {
         type Output = FoldResult;
+
         fn receive(
             &mut self,
             sample: SampleRef<'_>,
@@ -1301,6 +1318,7 @@ mod tests {
         ) -> Result<(), StorageError> {
             FoldStep::receive(self, sample, account).map_err(FoldError::storage)
         }
+
         fn finish_pass(
             &mut self,
             account: &QueryAccounting,
@@ -1328,6 +1346,7 @@ mod tests {
             value: SampleValue::Float(index as f64 + 1.0),
         }
     }
+
     fn average_native(index: usize) -> Sample {
         Sample {
             value: SampleValue::FloatHistogram(FloatHistogram {
@@ -1338,6 +1357,7 @@ mod tests {
             ..average_pair(index)
         }
     }
+
     fn average_mixed(index: usize) -> Sample {
         if index == 0 {
             average_pair(index)
@@ -1345,6 +1365,7 @@ mod tests {
             average_native(index)
         }
     }
+
     fn average_stale_histogram(index: usize) -> Sample {
         if index == 0 {
             average_pair(index)
@@ -1557,6 +1578,7 @@ mod tests {
         const STALE: u64 = crate::model::value::STALE_NAN_BITS;
         const NAN1: u64 = 0x7ff8_0000_0000_1234;
         const NAN2: u64 = 0x7ff8_0000_0000_5678;
+
         const INPUTS: [[u64; 2]; 12] = [
             [f64::MAX.to_bits(), f64::MAX.to_bits()],
             [(-0.0f64).to_bits(), (-0.0f64).to_bits()],
@@ -1571,12 +1593,14 @@ mod tests {
             [0x7ff0_0000_0000_1234, 1.0f64.to_bits()],
             [(-1.0f64).to_bits(), 1.0f64.to_bits()],
         ];
+
         fn sample<const CASE: usize>(index: usize) -> Sample {
             Sample {
                 value: SampleValue::Float(f64::from_bits(INPUTS[CASE][index])),
                 ..average_pair(index)
             }
         }
+
         let samples: [fn(usize) -> Sample; 12] = [
             sample::<0>,
             sample::<1>,
@@ -1739,6 +1763,7 @@ mod tests {
             histogram.sum = f64::from_bits(crate::model::value::STALE_NAN_BITS);
             sample
         }
+
         for page in [1, 17, 1024] {
             let source = GeneratedSeries::new(2, page, stale);
             let account = EngineAccounting::default().query();
@@ -2123,12 +2148,14 @@ mod tests {
                 ..average_pair(index)
             }
         }
+
         fn negative_zero(index: usize) -> Sample {
             Sample {
                 value: SampleValue::Float(-0.0),
                 ..average_pair(index)
             }
         }
+
         fn nan(index: usize) -> Sample {
             Sample {
                 value: SampleValue::Float(if index == 0 {
@@ -2139,6 +2166,7 @@ mod tests {
                 ..average_pair(index)
             }
         }
+
         fn stale(index: usize) -> Sample {
             Sample {
                 value: SampleValue::Float(if index == 0 {
@@ -2149,12 +2177,14 @@ mod tests {
                 ..average_pair(index)
             }
         }
+
         fn empty(index: usize) -> Sample {
             Sample {
                 value: SampleValue::Float(f64::from_bits(crate::model::value::STALE_NAN_BITS)),
                 ..average_pair(index)
             }
         }
+
         for page in [1, 17, 1024] {
             for (sample, expected, live) in [
                 (

@@ -20,11 +20,14 @@ fn compilation_counts_into_the_account_it_is_given() {
 #[test]
 fn provider_failure_keeps_its_bytes_despite_concurrent_cancellation() {
     use std::cell::RefCell;
+
     struct FailingOpen {
         error: RefCell<Option<Vec<u8>>>,
     }
+
     impl Provider for FailingOpen {
         type Query<'a> = <FixtureProvider as Provider>::Query<'a>;
+
         fn open(&self, _: TimeBounds, control: &Control) -> Result<Self::Query<'_>, StorageError> {
             control.cancellation.cancel();
             Err(StorageError::Provider(
@@ -32,6 +35,7 @@ fn provider_failure_keeps_its_bytes_despite_concurrent_cancellation() {
             ))
         }
     }
+
     let bytes = b"provider\0\xfffailure".to_vec();
     let pointer = bytes.as_ptr();
     let provider = FailingOpen {
@@ -112,6 +116,7 @@ fn checked_output_preserves_returned_error_and_successful_commit_precedence() {
         fail: bool,
         calls: [usize; 4],
     }
+
     impl Sink<'_> {
         fn callback(&mut self, phase: usize) -> Result<(), Vec<u8>> {
             self.calls[phase] += 1;
@@ -124,20 +129,25 @@ fn checked_output_preserves_returned_error_and_successful_commit_precedence() {
             Ok(())
         }
     }
+
     impl OutputSink for Sink<'_> {
         fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
             self.callback(0)
         }
+
         fn chunk(&mut self, _: OutputChunk<'_>) -> Result<(), Vec<u8>> {
             self.callback(1)
         }
+
         fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
             self.callback(2)
         }
+
         fn abort(&mut self) {
             self.calls[3] += 1;
         }
     }
+
     for (phase, fail) in [(0, true), (1, true), (2, true), (2, false)] {
         let engine = Engine::default();
         let control = Control::default();
@@ -382,16 +392,20 @@ fn provider_failures_and_panics_close_every_opened_scope() {
         storage::SelectionRequest,
         testing::test_storage::{FixtureQuery, FixtureSelection},
     };
+
     struct HeldProvider {
         inner: FixtureProvider,
         failure: u8,
     }
+
     struct HeldQuery<'a> {
         inner: FixtureQuery<'a>,
         provider: &'a HeldProvider,
     }
+
     impl Provider for HeldProvider {
         type Query<'a> = HeldQuery<'a>;
+
         fn open(
             &self,
             bounds: TimeBounds,
@@ -406,11 +420,13 @@ fn provider_failures_and_panics_close_every_opened_scope() {
             })
         }
     }
+
     impl QueryProvider for HeldQuery<'_> {
         type Selection<'a>
             = FixtureSelection<'a>
         where
             Self: 'a;
+
         fn select(
             &self,
             request: SelectionRequest<'_>,
@@ -422,9 +438,11 @@ fn provider_failures_and_panics_close_every_opened_scope() {
             self.inner.select(request, control)
         }
     }
+
     fn panic_sample(_: usize) -> crate::testing::samples::Sample {
         panic!("synthetic raw provider panic")
     }
+
     for failure in 0..6 {
         let engine = Engine::default();
         let control = Control::default();
@@ -527,6 +545,7 @@ fn panic_discards_context_and_later_execution_still_works() {
         assert_ne!(index, 4, "injected query panic");
         crate::testing::test_storage::counter(index)
     }
+
     let engine = Engine::default();
     let mut provider = FixtureProvider::new(10, 1, 1);
     provider.series[0].source.sample = sample;
@@ -597,14 +616,17 @@ fn a_panic_after_provisional_chunks_aborts_and_releases_the_context() {
 #[test]
 fn immutable_dynamic_plan_preserves_original_contexts_during_concurrent_executions() {
     use std::sync::{Arc, Mutex, mpsc};
+
     struct GatedProvider {
         provider: FixtureProvider,
         entered: mpsc::SyncSender<()>,
         resume: Mutex<mpsc::Receiver<()>>,
         opens: std::sync::atomic::AtomicUsize,
     }
+
     impl Provider for GatedProvider {
         type Query<'a> = crate::testing::test_storage::FixtureQuery<'a>;
+
         fn open(
             &self,
             bounds: TimeBounds,
@@ -621,6 +643,7 @@ fn immutable_dynamic_plan_preserves_original_contexts_during_concurrent_executio
             self.provider.open(bounds, control)
         }
     }
+
     let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let (resume_tx, resume_rx) = mpsc::sync_channel(1);
     let provider = Arc::new(GatedProvider {
@@ -685,6 +708,7 @@ fn immutable_dynamic_plan_preserves_original_contexts_during_concurrent_executio
 fn native_points_are_copied_into_histograms_that_outlive_the_provider() {
     use crate::histogram::Span;
     use crate::testing::samples::{IntegerHistogram, Sample, SampleValue};
+
     fn native(index: usize) -> Sample {
         let mut spans = Vec::with_capacity(9);
         spans.push(Span {
@@ -707,6 +731,7 @@ fn native_points_are_copied_into_histograms_that_outlive_the_provider() {
             }),
         }
     }
+
     let mut provider = FixtureProvider::new(2, 1, 1);
     provider.series[0].source.sample = native;
     let engine = Engine::default();

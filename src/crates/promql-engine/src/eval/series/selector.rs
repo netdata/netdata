@@ -86,6 +86,7 @@ pub(crate) struct FullValue;
 impl crate::eval::instant_select::Projector for FullValue {
     // A validated future value has no decoder history. Copy it only when the selector needs it.
     const ACCESS_UNSELECTED: bool = false;
+
     type Value = ValueParts;
     type Error = ExecutionError;
 
@@ -99,6 +100,7 @@ impl crate::eval::instant_select::Projector for FullValue {
             account,
         ))
     }
+
     fn project_with(
         &mut self,
         value: crate::model::value::SampleValueRef<'_>,
@@ -121,12 +123,15 @@ impl crate::eval::instant_select::Projector for HeaderValue {
     fn moved(&mut self) {
         self.0.moved();
     }
+
     fn clear(&mut self) {
         self.0.clear();
     }
+
     fn sample_units(&self, value: &ValueParts, _: crate::model::value::SampleValueRef<'_>) -> u64 {
         statistics::weight(value.as_ref())
     }
+
     fn project(
         &mut self,
         value: crate::model::value::SampleValueRef<'_>,
@@ -134,6 +139,7 @@ impl crate::eval::instant_select::Projector for HeaderValue {
     ) -> Result<ValueParts, ExecutionError> {
         self.project_with(value, crate::histogram::work::HistogramWork::new(account))
     }
+
     fn project_with(
         &mut self,
         value: crate::model::value::SampleValueRef<'_>,
@@ -262,9 +268,11 @@ fn clock_sample(time_ms: i64, start_time_ms: i64) -> SampleRef<'static> {
 
 #[derive(Default)]
 struct ClockProjection;
+
 impl crate::eval::instant_select::Projector for ClockProjection {
     type Value = ();
     type Error = ExecutionError;
+
     fn project(
         &mut self,
         _value: crate::model::value::SampleValueRef<'_>,
@@ -612,6 +620,7 @@ mod tests {
     #[test]
     fn stale_values_clear_predecessors_and_late_samples_do_not_fill_gaps() {
         const NAN_BITS: u64 = 0xfff8_0000_0000_1234;
+
         fn sample(index: usize) -> Sample {
             let (time_ms, value) = match index {
                 0 => (1000, SampleValue::Float(-0.0)),
@@ -633,6 +642,7 @@ mod tests {
                 value,
             }
         }
+
         for page_size in [1, 17, 1024] {
             let series = GeneratedSeries::new(6, page_size, sample);
             let account = EngineAccounting::default().query();
@@ -794,6 +804,7 @@ mod tests {
                 }),
             }
         }
+
         for cancel in [false, true] {
             let account = EngineAccounting::default().query();
             let control = Control::default();
@@ -886,6 +897,7 @@ mod tests {
                 }),
             }
         }
+
         for page in [1, 17] {
             let account = EngineAccounting::default().query();
             let control = Control::default();

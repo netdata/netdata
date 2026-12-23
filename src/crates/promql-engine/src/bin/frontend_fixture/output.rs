@@ -35,9 +35,11 @@ pub fn bytes(input: &[u8]) -> String {
 fn span(span: Span) -> Value {
     json!({"Start": span.start, "End": span.end})
 }
+
 fn float(value: f64) -> Value {
     json!({"float_bits": format!("{:016x}", value.to_bits())})
 }
+
 fn labels(value: &Option<Vec<Vec<u8>>>) -> Value {
     value.as_ref().map_or(Value::Null, |labels| {
         json!(labels.iter().map(|label| bytes(label)).collect::<Vec<_>>())

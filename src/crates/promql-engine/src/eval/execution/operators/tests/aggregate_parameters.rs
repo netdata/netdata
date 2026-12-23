@@ -12,6 +12,7 @@ fn aggregate_parameter_windows_keep_their_first_matrix_and_move_their_range() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     // Go never preprocesses a parameter: the matrix is read at the first tick, and the
@@ -109,6 +110,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     // Go reads the subquery's matrix at the first tick and calls the function on every tick;
@@ -186,6 +188,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
             );
         }
     }
+
     // The kept matrix does not delay a cancellation: it lands on a later tick.
     fn p_long(index: usize) -> Sample {
         Sample {
@@ -193,6 +196,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let request = range(3000, 202_000, 1000);
     for source in [
         format!("quantile(scalar(rate(p[2s:500ms] @ 3)) / 10, {body})"),
@@ -295,6 +299,7 @@ fn aggregated_anchored_and_smoothed_rates_use_their_extended_windows() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     let mut options = EngineOptions::default();
@@ -376,6 +381,7 @@ fn aggregated_extended_windows_fixed_with_at_keep_their_extension() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     let mut options = EngineOptions::default();
@@ -453,6 +459,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     let mut options = EngineOptions::default();
@@ -611,6 +618,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
         provider.assert_closed();
     }
     drop(query);
+
     // The calls on later ticks stop when cancelled, and the kept windows do not grow with the
     // number of ticks.
     fn p_long(index: usize) -> Sample {
@@ -619,6 +627,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let request = range(3000, 202_000, 1000);
     for source in [
         format!("quantile(scalar(sum(rate(p[50s] @ 100))) / 10, {body})"),
@@ -696,6 +705,7 @@ fn step_invariant_aggregates_evaluate_parameter_windows_once() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     // Go evaluates a step-invariant aggregation, parameter included, only at its first tick, so
@@ -831,6 +841,7 @@ fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     // Go resolves start() and end() while it preprocesses, which never visits a parameter:
@@ -957,12 +968,15 @@ fn timestamp_reads_the_step_time_unless_its_argument_is_a_selector() {
     fn m0(index: usize) -> Sample {
         m(index, 0.0)
     }
+
     fn m1(index: usize) -> Sample {
         m(index, 1.0)
     }
+
     fn m2(index: usize) -> Sample {
         m(index, 2.0)
     }
+
     fn m(index: usize, value: f64) -> Sample {
         Sample {
             time_ms: index as i64 * 1000,
@@ -970,6 +984,7 @@ fn timestamp_reads_the_step_time_unless_its_argument_is_a_selector() {
             value: SampleValue::Float(value),
         }
     }
+
     fn p(index: usize) -> Sample {
         Sample {
             time_ms: 500 + index as i64 * 1000,
@@ -977,6 +992,7 @@ fn timestamp_reads_the_step_time_unless_its_argument_is_a_selector() {
             value: SampleValue::Float(index as f64 + 1.0),
         }
     }
+
     let instant = QueryRequest::Instant { time_ms: 2000 };
     let (half, three_quarters, one) = (0.5f64.to_bits(), 0.75f64.to_bits(), 1f64.to_bits());
     let cases: [(&str, QueryRequest, &[(i64, u64)]); 6] = [
@@ -1034,6 +1050,7 @@ fn step_invariant_aggregates_evaluate_their_parameter_once_at_the_first_tick() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     enum Expect {
         Series(
             &'static [&'static [(i64, u64)]],
@@ -1041,6 +1058,7 @@ fn step_invariant_aggregates_evaluate_their_parameter_once_at_the_first_tick() {
         ),
         Error(bool, &'static str),
     }
+
     const INF: u64 = 0x7ff0_0000_0000_0000;
     const FOUR: u64 = 0x4010_0000_0000_0000;
     let control = Control::default();
@@ -1184,6 +1202,7 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let body = r#"(counter_total{instance="0"} * 0 or counter_total{instance="1"} * 0 + 10)"#;
     // (total queryable samples, samples read) on 3 and on 200 ticks. The parameter of a
     // step-invariant aggregation is read once. Go evaluates it once as well, reads its samples
@@ -1367,6 +1386,7 @@ fn maps_above_a_recomputed_step_invariant_input_apply_at_every_tick() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     let at = |value: u64| [1000, 2000, 3000].map(|time| (time, value));
@@ -1483,6 +1503,7 @@ fn maps_above_a_binary_operation_follow_whether_its_operands_repeat() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     let ticks = range(1000, 3000, 1000);
@@ -1622,6 +1643,7 @@ fn maps_above_a_step_invariant_absence_apply_at_every_tick() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     let ticks = range(1000, 3000, 1000);
@@ -1694,12 +1716,14 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     fn bucket<const RATE: usize>(index: usize) -> Sample {
         Sample {
             value: SampleValue::Float(((index + 1) * RATE) as f64),
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     let ticks = range(1000, 3000, 1000);

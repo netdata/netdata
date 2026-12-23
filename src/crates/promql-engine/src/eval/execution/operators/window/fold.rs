@@ -372,6 +372,7 @@ impl MovingFold {
             return Ok(());
         }
         let units = weight(sample.value);
+
         macro_rules! feed {
             ($state:expr) => {
                 receive(
@@ -379,6 +380,7 @@ impl MovingFold {
                 )
             };
         }
+
         match self {
             Self::Count(slots) => feed!(slots),
             Self::Present(slots) => feed!(slots),
@@ -427,6 +429,7 @@ trait FoldSlots: Sized {
     type Completed;
 
     fn open(capacity: usize, kind: FoldKind) -> Result<Self, ExecutionError>;
+
     fn feed(
         &mut self,
         offsets: std::ops::Range<usize>,
@@ -435,7 +438,9 @@ trait FoldSlots: Sized {
         units: u64,
         row: &Row,
     );
+
     fn close(&mut self, kind: FoldKind) -> Self::Completed;
+
     fn finish(
         done: Self::Completed,
         kind: FoldKind,

@@ -117,6 +117,7 @@ fn completed_float_map_join_avoids_repeated_operand_reads() {
             value: crate::testing::samples::SampleValue::Float(-(index as f64 + 1.0)),
         }
     }
+
     let mut observations = Vec::new();
     for (function, left) in [
         ("abs", "abs(counter_total)"),
@@ -249,6 +250,7 @@ fn completed_float_map_join_preserves_sparse_native_membership_and_wrapper_ordin
             },
         }
     }
+
     for (function, parameters) in [
         ("abs", ""),
         ("ceil", ""),
@@ -515,6 +517,7 @@ fn nested_set_case(
             value: crate::testing::samples::SampleValue::Float(1.0),
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     let mut provider = FixtureProvider::new(3, page_size, count);
@@ -702,6 +705,7 @@ fn instant_histogram_set_replay_avoids_repeated_full_discovery() {
             value: crate::testing::samples::SampleValue::Float(VALUE as f64),
         }
     }
+
     let buckets = "label_replace(fixture_http{netdata_dimension_id=\"gauge\"},\"le\",\"1\",\"netdata_dimension_id\",\"gauge\") or label_replace(fixture_http{netdata_dimension_id=\"gauge\"},\"le\",\"+Inf\",\"netdata_dimension_id\",\"gauge\")";
     let grouped = ["a", "b", "c"]
         .map(|group| format!("label_replace(({buckets}),\"fixture_group\",\"{group}\",\"netdata_dimension_id\",\"gauge\")"))
@@ -806,6 +810,7 @@ fn ordinary_histogram_contributors_bound_unrelated_groups() {
             ),
         }
     }
+
     let child = "sum by(job,le)(rate(request_duration_seconds_bucket[3s]))";
     let consumers = [
         (format!("histogram_quantile(.5,{child})"), 2.0),
@@ -905,6 +910,7 @@ fn ordered_literal_histograms_do_not_restart_for_every_group() {
             ),
         }
     }
+
     let child = "sum by(job,le)(rate(request_duration_seconds_bucket[3s]))";
     for (consumer, expected) in [
         (format!("histogram_quantile(.5,{child})"), 2.0),
@@ -1440,6 +1446,7 @@ fn label_heavy_join_discards_output_with_exact_series_and_statistics() {
         committed: bool,
         aborted: bool,
     }
+
     impl OutputSink for Discard {
         fn begin(&mut self, header: OutputHeader) -> Result<(), Vec<u8>> {
             assert_eq!(
@@ -1448,6 +1455,7 @@ fn label_heavy_join_discards_output_with_exact_series_and_statistics() {
             );
             Ok(())
         }
+
         fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
             let OutputChunk::Series {
                 series_id,
@@ -1480,6 +1488,7 @@ fn label_heavy_join_discards_output_with_exact_series_and_statistics() {
             self.next += 1;
             Ok(())
         }
+
         fn commit(&mut self, observations: &QueryObservations) -> Result<(), Vec<u8>> {
             assert_eq!(self.next, 2 * self.count);
             assert!(self.per_tick.iter().all(|&count| count == 2));
@@ -1498,10 +1507,12 @@ fn label_heavy_join_discards_output_with_exact_series_and_statistics() {
             self.committed = true;
             Ok(())
         }
+
         fn abort(&mut self) {
             self.aborted = true;
         }
     }
+
     for page_size in [1, 17, 1024] {
         for count in [32, 128] {
             let mut provider = FixtureProvider::new(1, page_size, count);
@@ -1658,6 +1669,7 @@ fn instant_root_numeric_fold_bounds_reads_of_the_dropped_native_series() {
         sample.value = crate::testing::samples::SampleValue::FloatHistogram(Default::default());
         sample
     }
+
     for page_size in [1, 17, 1024] {
         for native_first in [false, true] {
             let mut provider = FixtureProvider::new(4096, page_size, 2);
@@ -1782,6 +1794,7 @@ fn grouped_join_work(expression: &str, page_size: usize, reversed: bool) -> u64 
             value: crate::testing::samples::SampleValue::Float(((MEMBER + 1) * (index + 1)) as f64),
         }
     }
+
     let generators: [fn(usize) -> crate::testing::samples::Sample; 4] =
         [point::<0>, point::<1>, point::<2>, point::<3>];
     let mut provider = FixtureProvider::new(2, page_size, 64);
@@ -2134,6 +2147,7 @@ fn direct_rate_join_preserves_membership_order_and_mixed_operands() {
             }),
         }
     }
+
     let cases = [
         (
             b"rate(a_total[2s]) / on(instance) rate(b_total[2s])".as_slice(),
@@ -2282,6 +2296,7 @@ fn unique_root_binary_replay_fetches_linear_samples() {
             value: crate::testing::samples::SampleValue::Float(1.0),
         }
     }
+
     let mut reads = Vec::new();
     for page_size in [1, 17, 1024] {
         for count in [16, 32, 64] {
@@ -2363,6 +2378,7 @@ fn unique_root_binary_replay_preserves_changing_membership_and_operand_positions
             }),
         }
     }
+
     let cases = [
         (
             b"a - on(instance) b".as_slice(),
@@ -2479,12 +2495,14 @@ fn unique_root_binary_replay_keeps_raw_workspace_independent_of_history() {
         committed: bool,
         aborted: bool,
     }
+
     impl OutputSink for Discard {
         fn begin(&mut self, header: OutputHeader) -> Result<(), Vec<u8>> {
             assert_eq!(header.start_ms, self.start_ms);
             assert_eq!(header.end_ms, self.start_ms + 1000);
             Ok(())
         }
+
         fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
             let OutputChunk::Series { labels, points, .. } = chunk else {
                 panic!("series output");
@@ -2503,16 +2521,19 @@ fn unique_root_binary_replay_keeps_raw_workspace_independent_of_history() {
             self.points += 1;
             Ok(())
         }
+
         fn commit(&mut self, observations: &QueryObservations) -> Result<(), Vec<u8>> {
             assert_eq!(self.points, 8);
             assert_eq!(observations.output_samples, 8);
             self.committed = true;
             Ok(())
         }
+
         fn abort(&mut self) {
             self.aborted = true;
         }
     }
+
     for page_size in [1, 17, 1024] {
         let mut peaks = Vec::new();
         for history in [2048, 8192] {
@@ -2642,6 +2663,7 @@ struct OutputIdSink<'a> {
     committed: bool,
     aborted: bool,
 }
+
 impl<'a> OutputIdSink<'a> {
     fn new(control: &'a Control, stop: Option<(usize, bool)>) -> Self {
         Self {
@@ -2654,10 +2676,12 @@ impl<'a> OutputIdSink<'a> {
         }
     }
 }
+
 impl OutputSink for OutputIdSink<'_> {
     fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
         Ok(())
     }
+
     fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
         let OutputChunk::Series {
             series_id,
@@ -2692,10 +2716,12 @@ impl OutputSink for OutputIdSink<'_> {
         }
         Ok(())
     }
+
     fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
         self.committed = true;
         Ok(())
     }
+
     fn abort(&mut self) {
         self.aborted = true;
         self.rows.clear();
@@ -2713,6 +2739,7 @@ fn output_identity_generic_callbacks_keep_first_productive_ids() {
         }
         sample
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             let mut provider = FixtureProvider::new(4, page, 8);
@@ -2831,6 +2858,7 @@ fn output_identity_callback_error_or_cancel_aborts_and_allows_fresh_reuse() {
 fn output_identity_full_hash_alias_after_growth_keeps_distinct_labels() {
     use crate::model::value::STALE_NAN_BITS;
     use crate::testing::samples::{Sample, SampleValue};
+
     fn first(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -2842,6 +2870,7 @@ fn output_identity_full_hash_alias_after_growth_keeps_distinct_labels() {
             }),
         }
     }
+
     fn second(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -2853,6 +2882,7 @@ fn output_identity_full_hash_alias_after_growth_keeps_distinct_labels() {
             }),
         }
     }
+
     let values = crate::testing::test_storage::FULL_LABEL_HASH_COLLISION_VALUES;
     for page in [1, 17, 1024] {
         for delayed in [false, true] {

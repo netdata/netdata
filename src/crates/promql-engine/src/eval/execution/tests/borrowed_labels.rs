@@ -629,6 +629,7 @@ fn mapped_reducers_borrow_labels_with_independent_values_and_membership() {
 #[test]
 fn mapped_reducers_preserve_mixed_diagnostics_and_native_counts() {
     use crate::model::annotations::AnnotationKind;
+
     fn sample<const STATE: u8>(index: usize) -> crate::testing::samples::Sample {
         let mut point = native_range_sample(index % 3);
         point.time_ms = (index as i64 + 1) * 1000;
@@ -642,6 +643,7 @@ fn mapped_reducers_preserve_mixed_diagnostics_and_native_counts() {
         }
         point
     }
+
     for function in [
         "min_over_time",
         "max_over_time",
@@ -871,6 +873,7 @@ fn mapped_ranges_preserve_window_diagnostics_and_absent_native_results() {
         sample.start_time_ms = [100, 500, 1500, 2500][index];
         sample
     }
+
     for function in [
         "rate",
         "increase",
@@ -961,6 +964,7 @@ fn comparison_maps_borrow_complete_labels_with_exact_membership_and_metadata() {
         });
         sample
     }
+
     let mut pairs = 0;
     for operator in ["==", "!=", ">", "<", ">=", "<="] {
         for scalar_left in [false, true] {
@@ -1099,6 +1103,7 @@ fn comparison_label_borrows_preserve_parameter_diagnostics_and_failures() {
             value: crate::testing::samples::SampleValue::Float(2.0),
         }
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for mode in 0..3 {
@@ -1229,6 +1234,7 @@ fn scalar_arithmetic_label_borrows_preserve_parameter_diagnostics_and_failures()
             value: crate::testing::samples::SampleValue::Float(2.0),
         }
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for mode in 0..3 {
@@ -1394,6 +1400,7 @@ fn float_map_label_borrows_preserve_filtering_native_and_parameter_diagnostics()
             }),
         }
     }
+
     fn zero(index: usize) -> crate::testing::samples::Sample {
         crate::testing::samples::Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -1401,6 +1408,7 @@ fn float_map_label_borrows_preserve_filtering_native_and_parameter_diagnostics()
             value: crate::testing::samples::SampleValue::Float(0.0),
         }
     }
+
     fn mixed(index: usize) -> crate::testing::samples::Sample {
         if index == 3 {
             native_range_sample(index)
@@ -1410,6 +1418,7 @@ fn float_map_label_borrows_preserve_filtering_native_and_parameter_diagnostics()
             point
         }
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for mode in 0..6 {
@@ -1664,6 +1673,7 @@ fn count_over_time_group_sums_native_and_mixed_inputs() {
         }
         value
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for kind in 0..5 {

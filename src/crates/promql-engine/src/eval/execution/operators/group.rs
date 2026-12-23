@@ -93,6 +93,7 @@ struct FoldProjection;
 
 impl crate::eval::instant_select::Projector for FoldProjection {
     const ACCESS_UNSELECTED: bool = false;
+
     type Value = FoldSeed;
     type Error = ExecutionError;
 
@@ -192,7 +193,9 @@ pub(super) trait MemberInput: Sized {
         plan: &Plan,
         series: &'a impl Series,
     ) -> (Self, Self::State<'a>);
+
     fn reader_bounds(series: &impl Series, bounds: TimeBounds, width: i64) -> TimeBounds;
+
     fn advance<S: SeriesSource>(
         plan: &Plan,
         ordinal: usize,
@@ -205,6 +208,7 @@ pub(super) trait MemberInput: Sized {
         row: &mut Row,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError>;
+
     fn before_examined(
         _member: &mut Member<'_, Self>,
         _ordinal: usize,
@@ -333,9 +337,11 @@ impl MemberInput for WindowInput {
             (series.label_count() > 0).then(|| series.label(0).name),
         )
     }
+
     fn reader_bounds(_series: &impl Series, bounds: TimeBounds, _width: i64) -> TimeBounds {
         bounds
     }
+
     fn advance<S: SeriesSource>(
         plan: &Plan,
         ordinal: usize,
@@ -380,9 +386,11 @@ impl<T: RawSelection> MemberInput for RawSelector<T> {
         };
         (raw, ())
     }
+
     fn reader_bounds(series: &impl Series, bounds: TimeBounds, width: i64) -> TimeBounds {
         series.native_selector_span().read_bounds(bounds, width)
     }
+
     fn advance<S: SeriesSource>(
         plan: &Plan,
         ordinal: usize,
@@ -1624,12 +1632,15 @@ where
     pub(super) fn output(&self) -> &super::graph::TickVector {
         self.output.as_ref().expect("clock output")
     }
+
     pub(super) fn output_mut(&mut self) -> &mut super::graph::TickVector {
         self.output.as_mut().expect("clock output")
     }
+
     pub(super) fn take_output(&mut self) -> super::graph::TickVector {
         self.output.take().expect("clock output")
     }
+
     pub(super) fn restore_output(&mut self, output: super::graph::TickVector) {
         self.output = Some(output);
     }
@@ -1874,12 +1885,15 @@ where
     pub(super) fn output(&self) -> &super::graph::TickVector {
         self.output.as_ref().expect("smooth output")
     }
+
     pub(super) fn output_mut(&mut self) -> &mut super::graph::TickVector {
         self.output.as_mut().expect("smooth output")
     }
+
     pub(super) fn take_output(&mut self) -> super::graph::TickVector {
         self.output.take().expect("smooth output")
     }
+
     pub(super) fn restore_output(&mut self, output: super::graph::TickVector) {
         self.output = Some(output);
     }

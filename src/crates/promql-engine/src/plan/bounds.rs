@@ -182,6 +182,7 @@ pub(crate) fn selection_sites<'a>(
         by: bool,
         grouping: Option<&'a [Vec<u8>]>,
     }
+
     let options = EvaluationOptions {
         start_ms: prepared.context.start_ms,
         end_ms: prepared.context.end_ms,

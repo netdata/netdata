@@ -14,12 +14,14 @@ pub fn physical_index(index: u64, length: usize) -> usize {
     assert!(index < length, "sort index exceeds physical buffer");
     index
 }
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Hint {
     Unknown,
     Increasing,
     Decreasing,
 }
+
 #[derive(Clone, Copy, Debug)]
 enum Return {
     Unit,
@@ -29,6 +31,7 @@ enum Return {
     Pivot(u64, Hint),
     Median(u64, usize),
 }
+
 #[derive(Clone, Copy)]
 struct Pdq {
     a: u64,
@@ -40,6 +43,7 @@ struct Pdq {
     hint: Hint,
     phase: u8,
 }
+
 #[derive(Clone, Copy)]
 struct Insertion {
     a: u64,
@@ -48,6 +52,7 @@ struct Insertion {
     j: u64,
     waiting: bool,
 }
+
 #[derive(Clone, Copy)]
 struct Partition {
     a: u64,
@@ -58,6 +63,7 @@ struct Partition {
     untouched: bool,
     phase: u8,
 }
+
 #[derive(Clone, Copy)]
 struct Partial {
     a: u64,
@@ -67,6 +73,7 @@ struct Partial {
     attempts: u8,
     phase: u8,
 }
+
 #[derive(Clone, Copy)]
 struct Pivot {
     a: u64,
@@ -77,6 +84,7 @@ struct Pivot {
     swaps: usize,
     phase: u8,
 }
+
 #[derive(Clone, Copy)]
 struct Median {
     a: u64,
@@ -85,6 +93,7 @@ struct Median {
     swaps: usize,
     phase: u8,
 }
+
 #[derive(Clone, Copy)]
 struct Heap {
     a: u64,
@@ -92,6 +101,7 @@ struct Heap {
     i: u64,
     phase: u8,
 }
+
 #[derive(Clone, Copy)]
 struct Sift {
     first: u64,
@@ -100,6 +110,7 @@ struct Sift {
     child: u64,
     phase: u8,
 }
+
 #[derive(Clone, Copy)]
 struct Patterns {
     a: u64,
@@ -107,6 +118,7 @@ struct Patterns {
     position: usize,
     random: u64,
 }
+
 #[derive(Clone, Copy)]
 struct Down {
     initial: u64,
@@ -115,6 +127,7 @@ struct Down {
     child: u64,
     phase: u8,
 }
+
 #[derive(Clone, Copy)]
 enum Frame {
     Idle,
@@ -132,6 +145,7 @@ enum Frame {
     Down(Down),
     Fix { root: u64, length: u64, phase: u8 },
 }
+
 impl Frame {
     fn pdq(a: u64, b: u64, limit: u32) -> Self {
         Self::Pdq(Pdq {
@@ -145,6 +159,7 @@ impl Frame {
             phase: 0,
         })
     }
+
     fn insertion(a: u64, b: u64) -> Self {
         Self::Insertion(Insertion {
             a,
@@ -154,6 +169,7 @@ impl Frame {
             waiting: false,
         })
     }
+
     fn partition(a: u64, b: u64, pivot: u64, equal: bool) -> Self {
         Self::Partition(Partition {
             a,
@@ -165,6 +181,7 @@ impl Frame {
             phase: 0,
         })
     }
+
     fn partial(a: u64, b: u64) -> Self {
         Self::Partial(Partial {
             a,
@@ -175,6 +192,7 @@ impl Frame {
             phase: 0,
         })
     }
+
     fn pivot(a: u64, b: u64) -> Self {
         let quarter = (b - a) / 4;
         Self::Pivot(Pivot {
@@ -187,6 +205,7 @@ impl Frame {
             phase: 0,
         })
     }
+
     fn median(a: u64, b: u64, c: u64) -> Self {
         Self::Median(Median {
             a,
@@ -196,6 +215,7 @@ impl Frame {
             phase: 0,
         })
     }
+
     fn heap(a: u64, b: u64) -> Self {
         Self::Heap(Heap {
             a,
@@ -204,6 +224,7 @@ impl Frame {
             phase: 0,
         })
     }
+
     fn sift(first: u64, root: u64, hi: u64) -> Self {
         Self::Sift(Sift {
             first,
@@ -213,12 +234,14 @@ impl Frame {
             phase: 0,
         })
     }
+
     fn reverse(a: u64, b: u64) -> Self {
         Self::Reverse {
             i: a,
             j: b.saturating_sub(1),
         }
     }
+
     fn patterns(a: u64, b: u64) -> Self {
         Self::Patterns(Patterns {
             a,
@@ -231,12 +254,14 @@ impl Frame {
 
 // Every recursive PDQ child has at most half its parent's length; helpers add at most two frames.
 const FRAMES: usize = 64 + 3;
+
 pub struct Program {
     frames: [Frame; FRAMES],
     depth: usize,
     returned: Return,
     waiting: bool,
 }
+
 impl Program {
     fn new(frame: Frame) -> Self {
         let mut frames = [Frame::Idle; FRAMES];
@@ -248,9 +273,11 @@ impl Program {
             waiting: false,
         }
     }
+
     pub fn sort(length: u64) -> Self {
         Self::new(Frame::pdq(0, length, u64::BITS - length.leading_zeros()))
     }
+
     pub fn heap_push(length: u64) -> Self {
         assert!(length > 0, "heap Push follows an append");
         Self::new(Frame::Up {
@@ -258,6 +285,7 @@ impl Program {
             waiting: false,
         })
     }
+
     pub fn heap_fix(root: u64, length: u64) -> Self {
         assert!(root < length, "heap Fix needs an existing item");
         Self::new(Frame::Fix {
@@ -266,22 +294,27 @@ impl Program {
             phase: 0,
         })
     }
+
     fn save(&mut self, frame: Frame) {
         self.frames[self.depth - 1] = frame;
     }
+
     fn step(&mut self, frame: Frame) -> Operation {
         self.save(frame);
         Operation::Step
     }
+
     fn less(&mut self, frame: Frame, a: u64, b: u64) -> Operation {
         self.save(frame);
         self.waiting = true;
         Operation::Less(a, b)
     }
+
     fn swap(&mut self, frame: Frame, a: u64, b: u64) -> Operation {
         self.save(frame);
         Operation::Swap(a, b)
     }
+
     fn call(&mut self, parent: Frame, child: Frame) -> Operation {
         self.save(parent);
         assert!(
@@ -292,12 +325,14 @@ impl Program {
         self.depth += 1;
         Operation::Step
     }
+
     fn finish(&mut self, result: Return) -> Operation {
         self.depth -= 1;
         self.frames[self.depth] = Frame::Idle;
         self.returned = result;
         Operation::Step
     }
+
     /// The caller answers Less once, and applies Swap before it resumes.
     pub fn next(&mut self, reply: Option<bool>) -> Operation {
         assert_eq!(self.waiting, reply.is_some(), "comparison reply lifecycle");
@@ -869,6 +904,7 @@ impl Program {
             },
         }
     }
+
     #[cfg(any(test, feature = "fixtures"))]
     pub fn phase(name: &str, length: u64, pivot: u64) -> Self {
         Self::new(match name {
@@ -883,6 +919,7 @@ impl Program {
             _ => unreachable!("declared original ordering phase"),
         })
     }
+
     #[cfg(feature = "fixtures")]
     pub fn result(&self) -> Option<Vec<u64>> {
         assert_eq!(self.depth, 0);

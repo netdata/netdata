@@ -83,6 +83,7 @@ fn nested_aggregations_evaluate_without_recursion() {
 fn aggregation_diagnostics_use_the_preprocessed_binary_child_span() {
     use crate::histogram::{FloatHistogram, Span};
     use crate::testing::samples::{Sample, SampleValue};
+
     fn point<const DERIVED: bool>(index: usize) -> Sample {
         Sample {
             time_ms: 900 + index as i64 * 1000,
@@ -103,6 +104,7 @@ fn aggregation_diagnostics_use_the_preprocessed_binary_child_span() {
             },
         }
     }
+
     let mut provider = FixtureProvider::new(2, 1, 2);
     provider.filter_selectors = true;
     for (index, series) in provider.series.iter_mut().enumerate() {
@@ -253,6 +255,7 @@ fn native_vector_aggregations_preserve_owned_payloads_and_ignored_input_infos() 
 fn a_group_with_only_ignored_samples_at_one_step_has_a_result_at_the_next() {
     use crate::histogram::FloatHistogram;
     use crate::testing::samples::{Sample, SampleValue};
+
     fn at(time_ms: i64, value: SampleValue) -> Sample {
         Sample {
             time_ms,
@@ -260,6 +263,7 @@ fn a_group_with_only_ignored_samples_at_one_step_has_a_result_at_the_next() {
             value,
         }
     }
+
     let mut provider = FixtureProvider::new(1, 1, 3);
     // At the first step the histogram reaches group `a` after a float has reached group `b`.
     let samples: [(&[u8], fn(usize) -> Sample); 3] = [

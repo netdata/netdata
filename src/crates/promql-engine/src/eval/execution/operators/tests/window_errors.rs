@@ -108,6 +108,7 @@ fn fractional_offsets_keep_physical_membership_and_rate_extrapolation_distinct()
             value: SampleValue::Float([5., 20., 23., 7., 11., 30.][index]),
         }
     }
+
     let engine = Engine::default();
     let mut provider = FixtureProvider::new(6, 1, 1);
     provider.series[0].source.sample = dense;
@@ -194,6 +195,7 @@ fn smoothing_factor_errors_follow_member_order_across_ticks() {
         }
         sample
     }
+
     fn early(i: usize) -> Sample {
         let mut sample = doubled_counter(i);
         if i != 3 {
@@ -201,6 +203,7 @@ fn smoothing_factor_errors_follow_member_order_across_ticks() {
         }
         sample
     }
+
     let control = Control::default();
     let mut options = EngineOptions::default();
     options.parser.experimental_functions = true;
@@ -258,6 +261,7 @@ fn smoothing_fault_priority_follows_matrix_and_scalar_argument_phases() {
             value: SampleValue::Float(0.5),
         }
     }
+
     let control = Control::default();
     let mut options = EngineOptions::default();
     options.parser.experimental_functions = true;
@@ -362,6 +366,7 @@ fn parenthesized_matrix_arguments_fail_in_source_order() {
             value: SampleValue::Float(0.5),
         }
     }
+
     const RANGE_MATRIX: &str = "cannot do range evaluation of matrix selector";
     const EXPANSION: &str = "empty label name";
     let control = Control::default();
@@ -460,6 +465,7 @@ fn smoothing_computed_matrix_order_and_late_producer_error() {
             value: SampleValue::Float(1.),
         }
     }
+
     fn sparse_b(_: usize) -> Sample {
         Sample {
             time_ms: 2000,
@@ -467,6 +473,7 @@ fn smoothing_computed_matrix_order_and_late_producer_error() {
             value: SampleValue::Float(1.),
         }
     }
+
     let control = Control::default();
     let mut options = EngineOptions::default();
     options.parser.experimental_functions = true;

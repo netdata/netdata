@@ -931,12 +931,15 @@ impl SubqueryState {
     pub(super) fn output(&self) -> &super::graph::TickVector {
         self.output.as_ref().expect("subquery output")
     }
+
     pub(super) fn output_mut(&mut self) -> &mut super::graph::TickVector {
         self.output.as_mut().expect("subquery output")
     }
+
     pub(super) fn take_output(&mut self) -> super::graph::TickVector {
         self.output.take().expect("subquery output")
     }
+
     pub(super) fn restore_output(&mut self, output: super::graph::TickVector) {
         self.output = Some(output);
     }
@@ -954,6 +957,7 @@ fn repeats_series(
     fn is_reserved(label: &OwnedLabel) -> bool {
         !LabelProjection::DropReserved.keeps(&label.name)
     }
+
     fn views<'a>(
         row: &'a TypedRow,
         keeps: impl Fn(&OwnedLabel) -> bool,
@@ -961,6 +965,7 @@ fn repeats_series(
         let labels = row.labels.0.iter().filter(move |label| keeps(label));
         labels.map(|label| (&label.name[..], &label.value[..]))
     }
+
     let mut first = None;
     let mut possible = false;
     for row in rows.iter().filter(|row| row.produced) {
@@ -1377,12 +1382,15 @@ impl ComputedWindowState {
     pub(super) fn output(&self) -> &super::graph::TickVector {
         self.output.as_ref().expect("computed window output")
     }
+
     pub(super) fn output_mut(&mut self) -> &mut super::graph::TickVector {
         self.output.as_mut().expect("computed window output")
     }
+
     pub(super) fn take_output(&mut self) -> super::graph::TickVector {
         self.output.take().expect("computed window output")
     }
+
     pub(super) fn restore_output(&mut self, output: super::graph::TickVector) {
         self.output = Some(output);
     }

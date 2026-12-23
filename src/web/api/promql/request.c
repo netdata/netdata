@@ -123,6 +123,7 @@ static netdata_promql_bytes_t trim_space(netdata_promql_bytes_t value) {
 
 static bool tspecial(uint8_t byte) { return byte && byte < 0x80 && strchr("()<>@,;:\\\"/[]?=", byte) != NULL; }
 static bool token_byte(uint8_t byte) { return byte > 32 && byte < 127 && !tspecial(byte); }
+
 static size_t token_length(netdata_promql_bytes_t value) {
     size_t length = 0;
     while(length < (size_t)value.len && token_byte(value.data[length])) length++;

@@ -17,16 +17,21 @@ type integerHistogram = wire.IntegerHistogram
 type point = wire.Point
 
 func encodeLabels(ls labels.Labels) labelset { return wire.EncodeLabels(ls) }
+
 func encodeIntegerHistogram(h *histogram.Histogram) *integerHistogram {
 	return wire.EncodeIntegerHistogram(h)
 }
+
 func floatPoint(t int64, f float64) point { return wire.FloatPoint(t, f) }
+
 func fixture(name string, points ...point) dataset {
 	return dataset{schemaVersion, []series{{encodeLabels(labels.FromStrings("__name__", name, "instance", "test")), points}}}
 }
+
 func instant(query string, t int64) request {
 	return request{ID: "test", Query: query, Profile: "server-default", Mode: "instant", Time: t}
 }
+
 func assertFloat(t *testing.T, r result, want float64) {
 	t.Helper()
 	if r.Error != nil {
@@ -39,6 +44,7 @@ func assertFloat(t *testing.T, r result, want float64) {
 		t.Fatalf("got %.17g (%x), want %.17g (%x)", got, math.Float64bits(got), want, math.Float64bits(want))
 	}
 }
+
 func TestWirePreservesAllFloatBitsAndBytes(t *testing.T) {
 	for _, raw := range []uint64{0, 1, 1 << 63, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff0000000000002, 0x7ff8000000000123, 0xffffffffffffffff} {
 		f := binary64(raw)
@@ -57,6 +63,7 @@ func TestWirePreservesAllFloatBitsAndBytes(t *testing.T) {
 		}
 	}
 }
+
 func TestHistogramCopiesAndTypedResults(t *testing.T) {
 	h := &histogram.FloatHistogram{CounterResetHint: histogram.GaugeType, Schema: 0, Count: 2, Sum: 1.5,
 		PositiveSpans: []histogram.Span{{Offset: 0, Length: 1}}, PositiveBuckets: []float64{2}}
@@ -83,6 +90,7 @@ func TestHistogramCopiesAndTypedResults(t *testing.T) {
 	d = fixture("ih", point{Time: 600000, Kind: "histogram", Histogram: encodeIntegerHistogram(integer)})
 	assertFloat(t, evaluate(d, instant("histogram_count(ih)", 600000)), 2)
 }
+
 func TestMixedTimelineAndStaleness(t *testing.T) {
 	h := &histogram.FloatHistogram{Schema: 0, Count: 2, Sum: 1.5, PositiveSpans: []histogram.Span{{Offset: 0, Length: 1}}, PositiveBuckets: []float64{2}}
 	d := fixture("m", floatPoint(1000, 1), point{Time: 2000, Kind: "float_histogram", FloatHistogram: encodeFloatHistogram(h)}, floatPoint(3000, 3))
@@ -107,6 +115,7 @@ func TestMixedTimelineAndStaleness(t *testing.T) {
 		t.Fatal("ordinary NaN treated as stale")
 	}
 }
+
 func TestStringsProfilesAndDiagnostics(t *testing.T) {
 	d := dataset{Schema: schemaVersion}
 	r := evaluate(d, instant(`"\xff\x00"`, 0))
@@ -138,6 +147,7 @@ func TestStringsProfilesAndDiagnostics(t *testing.T) {
 		t.Fatal("syntax position lost")
 	}
 }
+
 func TestSampleTimestampAndRangeContext(t *testing.T) {
 	d := fixture("m", floatPoint(1000, 1), floatPoint(2000, 2), floatPoint(3000, 3))
 	assertFloat(t, evaluate(d, instant("timestamp(m)", 2500)), 2)
@@ -157,6 +167,7 @@ func TestSampleTimestampAndRangeContext(t *testing.T) {
 	}
 	assertFloat(t, evaluate(d, instant("m offset -1s", 2000)), 3)
 }
+
 func TestThresholdAndBoolAreExact(t *testing.T) {
 	d := fixture("m", floatPoint(0, 0.6))
 	assertFloat(t, evaluate(d, instant("m >= 0.6", 0)), 0.6)
@@ -168,6 +179,7 @@ func TestThresholdAndBoolAreExact(t *testing.T) {
 	}
 	assertFloat(t, evaluate(d, instant("m >= bool 0.6", 0)), 0)
 }
+
 func TestRateOperationOrderThresholdRegression(t *testing.T) {
 	// The retained B049 fixture exercises extrapolation where operation order changes one bit.
 	d := fixture("counter_total", floatPoint(480000, 100), floatPoint(600000, 220))
@@ -175,6 +187,7 @@ func TestRateOperationOrderThresholdRegression(t *testing.T) {
 	assertFloat(t, evaluate(d, instant("rate(counter_total[5m]) >= 0.6", 600000)), 0.6)
 	assertFloat(t, evaluate(d, instant("rate(counter_total[5m]) >= bool 0.6", 600000)), 1)
 }
+
 func TestRejectsAmbiguousInput(t *testing.T) {
 	d := fixture("m", floatPoint(1, 1), floatPoint(1, 2))
 	if d.Validate() == nil {
@@ -199,6 +212,7 @@ func TestRejectsAmbiguousInput(t *testing.T) {
 		t.Fatal("lossy float input accepted")
 	}
 }
+
 func TestStorageDropsLabelsWithAnEmptyValue(t *testing.T) {
 	d := fixture("m", floatPoint(0, 1))
 	want := d.Series[0].Labels
@@ -216,6 +230,7 @@ func TestStorageDropsLabelsWithAnEmptyValue(t *testing.T) {
 		}
 	}
 }
+
 func TestStorageServesOnlyTheRangeOfTheSelector(t *testing.T) {
 	// The answers are those of a real TSDB. In both queries the evaluator moves the lookup of the fixed selector with
 	// the step, so only the storage keeps the later samples from it.
@@ -242,6 +257,7 @@ func TestStorageServesOnlyTheRangeOfTheSelector(t *testing.T) {
 		}
 	}
 }
+
 func TestDelayedNameRemovalFollowsRequest(t *testing.T) {
 	// The metric name is visible to label_replace only while its removal is delayed.
 	d := fixture("m", floatPoint(0, 1))

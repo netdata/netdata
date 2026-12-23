@@ -17,7 +17,9 @@ pub struct LabelRef<'a> {
     pub name: &'a [u8],
     pub value: &'a [u8],
 }
+
 pub type LabelsRef<'a> = &'a [LabelRef<'a>];
+
 pub fn matches_checked(
     labels: LabelsRef<'_>,
     matchers: &[Option<Matcher>],
@@ -50,26 +52,32 @@ pub fn matches_checked(
 
 #[derive(Clone, Debug, Default)]
 pub struct Cancellation(Arc<AtomicBool>);
+
 impl Cancellation {
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }
+
     pub fn cancelled(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
 }
+
 #[derive(Clone, Debug, Default)]
 pub struct Control {
     pub cancellation: Cancellation,
     pub deadline: Option<Instant>,
 }
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Interrupted {
     Cancelled,
     Deadline,
 }
+
 /// Steps of a long loop between two checks of the control.
 pub(crate) const CONTROL_STRIDE: u32 = 1024;
+
 impl Control {
     /// Whether the query goes on. The rare places that call this are in CONTROL_POLLING.md; code below
     /// them computes and knows no control.
@@ -78,10 +86,12 @@ impl Control {
         crate::testing::test_storage::control_checked();
         self.check_remaining().0
     }
+
     /// The status and the time left, from one observation of the clock.
     pub(crate) fn check_remaining(&self) -> (Result<(), Interrupted>, Option<Duration>) {
         self.check_remaining_with(Instant::now)
     }
+
     fn check_remaining_with(
         &self,
         now: impl FnOnce() -> Instant,
@@ -100,11 +110,13 @@ impl Control {
         (status, remaining)
     }
 }
+
 /// Checks the control once per `CONTROL_STRIDE` steps of a loop that can be long.
 pub(crate) struct ControlStride<'a> {
     control: &'a Control,
     left: Cell<u32>,
 }
+
 impl<'a> ControlStride<'a> {
     pub(crate) fn new(control: &'a Control) -> Self {
         Self {
@@ -112,9 +124,11 @@ impl<'a> ControlStride<'a> {
             left: Cell::new(CONTROL_STRIDE),
         }
     }
+
     pub(crate) fn step(&self) -> Result<(), Interrupted> {
         self.steps(1)
     }
+
     /// Checks at most once, however many steps there are.
     #[inline]
     pub(crate) fn steps(&self, count: usize) -> Result<(), Interrupted> {
@@ -127,6 +141,7 @@ impl<'a> ControlStride<'a> {
         self.control.check()
     }
 }
+
 #[derive(Debug, Eq, PartialEq)]
 pub enum StorageError {
     Interrupted(Interrupted),
@@ -138,16 +153,19 @@ pub enum StorageError {
         message: Vec<u8>,
     },
 }
+
 impl From<Interrupted> for StorageError {
     fn from(value: Interrupted) -> Self {
         Self::Interrupted(value)
     }
 }
+
 #[derive(Clone, Copy, Debug)]
 pub struct TimeBounds {
     pub start_ms: i64,
     pub end_ms: i64,
 }
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SelectionHints<'a> {
     pub step_ms: i64,
@@ -156,6 +174,7 @@ pub struct SelectionHints<'a> {
     pub by: bool,
     pub grouping: Option<&'a [Vec<u8>]>,
 }
+
 #[derive(Clone, Copy, Debug)]
 pub struct SelectionRequest<'a> {
     pub matchers: &'a [Option<Matcher>],
@@ -163,25 +182,31 @@ pub struct SelectionRequest<'a> {
     /// Hints borrow the compiled plan for this callback; retained copies belong to the provider.
     pub hints: SelectionHints<'a>,
 }
+
 /// Each successful scope, selection, series or cursor releases its resource on Drop.
 pub trait Provider {
     type Query<'a>: QueryProvider
     where
         Self: 'a;
+
     /// Inclusive original query bounds, before adjusted evaluation offsets.
     fn open(&self, bounds: TimeBounds, control: &Control) -> Result<Self::Query<'_>, StorageError>;
 }
+
 pub trait QueryProvider {
     #[doc(hidden)]
     fn requests_tier_plan(&self) -> bool {
         false
     }
+
     #[doc(hidden)]
     fn can_use_tier_lookback(&self) -> bool {
         false
     }
+
     #[doc(hidden)]
     fn set_tier_plan(&self, _ceiling_ms: i64, _last_ms: i64, _counter: bool, _average: bool) {}
+
     #[doc(hidden)]
     fn set_tier_plan_with_lookback(
         &self,
@@ -193,17 +218,21 @@ pub trait QueryProvider {
     ) {
         self.set_tier_plan(ceiling_ms, last_ms, counter, average);
     }
+
     /// Private native integration. Positive step selects a float-only forward range plan.
     /// The Netdata matrix sink orders the finished rows by their labels.
     #[doc(hidden)]
     fn set_forward_range(&self, _first_ms: i64, _step_ms: i64, _window_ms: i64) -> bool {
         false
     }
+
     #[doc(hidden)]
     fn forward_range_work(&self, _folds: u64, _max_windows: u64, _max_resets: u64) {}
+
     type Selection<'a>: SeriesSelection + 'a
     where
         Self: 'a;
+
     fn select(
         &self,
         request: SelectionRequest<'_>,
@@ -213,11 +242,14 @@ pub trait QueryProvider {
 
 pub trait SeriesSelection {
     type Series: Series;
+
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError>;
+
     /// Terminal diagnostics are observed after metadata exhaustion, including a returned error.
     fn diagnostic_count(&self) -> usize {
         0
     }
+
     /// The view cannot escape its callback; severity is independent of message text.
     fn diagnostic<R>(
         &self,
@@ -227,12 +259,14 @@ pub trait SeriesSelection {
         panic!("selection has no diagnostics")
     }
 }
+
 #[derive(Clone, Copy, Debug)]
 pub struct ProviderDiagnosticRef<'a> {
     pub message: &'a [u8],
     pub severity: crate::model::annotations::Severity,
     pub position: Option<crate::frontend::Span>,
 }
+
 /// Bounds for finding predecessors. A returned rollup page supplies the actual record interval.
 #[derive(Clone, Copy, Default)]
 #[doc(hidden)]
@@ -241,10 +275,12 @@ pub struct SelectorSpan {
     pub first_ms: i64,
     pub widest_ms: i64,
 }
+
 impl SelectorSpan {
     pub(crate) fn scan_width(self, configured_ms: i64) -> i64 {
         configured_ms.max(self.widest_ms)
     }
+
     pub(crate) fn read_bounds(self, mut bounds: TimeBounds, configured_ms: i64) -> TimeBounds {
         if self.widest_ms > configured_ms {
             bounds.start_ms = bounds.start_ms.min(self.first_ms);
@@ -252,24 +288,30 @@ impl SelectorSpan {
         bounds
     }
 }
+
 pub trait Series {
     #[doc(hidden)]
     fn native_selector_span(&self) -> SelectorSpan {
         SelectorSpan::default()
     }
+
     type Vector<'a>: VectorCursor
     where
         Self: 'a;
+
     /// Label names are unique and sorted by raw bytes until this handle is released. A provider may deliver a label
     /// with an empty value; `accept_labels` drops it.
     fn label_count(&self) -> usize;
+
     fn label(&self, index: usize) -> LabelRef<'_>;
+
     /// Already resident descriptors in label order. Walking them must not call the
     /// provider or change its resources. Other providers keep the checked getters.
     #[doc(hidden)]
     fn borrowed_labels(&self) -> Option<LabelsRef<'_>> {
         None
     }
+
     fn label_views_checked<'a>(&'a self, account: &QueryAccounting) -> Vec<LabelRef<'a>> {
         let mut views = Vec::new();
         for index in 0..self.label_count() {
@@ -278,6 +320,7 @@ pub trait Series {
         }
         views
     }
+
     /// The first walk of a series' labels: validates them as the provider delivered them and returns the ones the
     /// engine uses. Evaluation and discovery accept a series before they read its labels in any other way.
     fn accept_labels<'a>(
@@ -288,6 +331,7 @@ pub trait Series {
         validate_labels_checked(&labels, account)?;
         Ok(labels)
     }
+
     /// Open the bounded-point cursor that the series readers use.
     fn vector_cursor(
         &self,
@@ -295,6 +339,7 @@ pub trait Series {
         control: &Control,
     ) -> Result<Self::Vector<'_>, StorageError>;
 }
+
 /// One bounded result from the C-owned disk-vector position.
 #[doc(hidden)]
 pub enum CursorNext<'a> {
@@ -307,6 +352,7 @@ pub enum CursorNext<'a> {
 #[doc(hidden)]
 pub trait VectorCursor {
     fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError>;
+
     fn next_with(
         &mut self,
         until_ms: i64,
@@ -318,8 +364,10 @@ pub trait VectorCursor {
         }
         Ok(next)
     }
+
     /// Retain positions at or after from_ms; backward release is a no-op and never rewinds either decoder.
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError>;
+
     fn release_with(
         &mut self,
         from_ms: i64,
@@ -327,7 +375,9 @@ pub trait VectorCursor {
     ) -> Result<(), StorageError> {
         self.release(from_ms, row.control)
     }
+
     fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError>;
+
     fn window_with(
         &mut self,
         first_ms: i64,
@@ -335,11 +385,13 @@ pub trait VectorCursor {
     ) -> Result<(), StorageError> {
         self.window(first_ms, row.control)
     }
+
     fn window_next(
         &mut self,
         until_ms: i64,
         control: &Control,
     ) -> Result<CursorNext<'_>, StorageError>;
+
     fn window_next_with(
         &mut self,
         until_ms: i64,
@@ -352,16 +404,19 @@ pub trait VectorCursor {
         Ok(next)
     }
 }
+
 #[cfg(test)]
 pub fn validate_labels(labels: LabelsRef<'_>) -> Result<(), StorageError> {
     validate_labels_with(labels, None)
 }
+
 pub(crate) fn validate_labels_checked(
     labels: LabelsRef<'_>,
     account: &QueryAccounting,
 ) -> Result<(), StorageError> {
     validate_labels_with(labels, Some(account))
 }
+
 fn validate_labels_with(
     labels: LabelsRef<'_>,
     account: Option<&QueryAccounting>,

@@ -16,11 +16,13 @@ pub(crate) enum Diagnostic {
     // Unrecognized source errors still overwrite the preceding pair's annotation.
     Silent,
 }
+
 pub(crate) struct Pair {
     pub(crate) value: Option<OwnedValue>,
     pub(crate) keep: bool,
     pub(crate) diagnostic: Option<Diagnostic>,
 }
+
 impl Pair {
     fn valid(value: OwnedValue, keep: bool, diagnostic: Option<Diagnostic>) -> Self {
         Self {
@@ -29,6 +31,7 @@ impl Pair {
             diagnostic,
         }
     }
+
     fn invalid(diagnostic: Diagnostic) -> Self {
         Self {
             value: None,

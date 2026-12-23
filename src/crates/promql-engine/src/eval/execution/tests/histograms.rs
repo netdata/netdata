@@ -6,6 +6,7 @@ use super::*;
 fn native_range_folds_keep_integer_stale_compensated_and_overflow_outcomes() {
     use crate::testing::samples::{IntegerHistogram, Sample, SampleValue};
     use crate::{histogram::Span, model::value::STALE_NAN_BITS};
+
     fn integer(index: usize) -> Sample {
         let mut sample = native_range_sample(index);
         sample.value = SampleValue::IntegerHistogram(IntegerHistogram {
@@ -23,6 +24,7 @@ fn native_range_folds_keep_integer_stale_compensated_and_overflow_outcomes() {
         });
         sample
     }
+
     fn stale(index: usize) -> Sample {
         let mut sample = native_range_sample(index);
         if index == 1 {
@@ -33,6 +35,7 @@ fn native_range_folds_keep_integer_stale_compensated_and_overflow_outcomes() {
         }
         sample
     }
+
     fn precision(index: usize) -> Sample {
         let mut sample = native_range_sample(index);
         let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
@@ -41,6 +44,7 @@ fn native_range_folds_keep_integer_stale_compensated_and_overflow_outcomes() {
         histogram.sum = [1e100, 1.0, 1.0, -1e100][index];
         sample
     }
+
     fn overflow(index: usize) -> Sample {
         let mut sample = native_range_sample(index);
         let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
@@ -49,6 +53,7 @@ fn native_range_folds_keep_integer_stale_compensated_and_overflow_outcomes() {
         histogram.sum = [1e308, 1e308, -1e308][index];
         sample
     }
+
     type NativeCase = (fn(usize) -> Sample, usize, usize, [u64; 2]);
     // Compensated and overflow sum fields are also independently captured from pinned Go.
     let cases: [NativeCase; 5] = [
@@ -256,6 +261,7 @@ fn histogram_statistics_decoding_detects_resets_only_on_safe_paths() {
         }
         sample
     }
+
     for page_size in [1, 17, 1024] {
         for delayed in [false, true] {
             let mut provider = FixtureProvider::new(2, page_size, 1);
@@ -309,6 +315,7 @@ fn histogram_statistics_decoding_detects_resets_only_on_safe_paths() {
 fn a_sample_before_the_window_gives_no_reset_warning_when_another_selector_reaches_it() {
     use crate::histogram::{FloatHistogram, NOT_RESET};
     use crate::testing::samples::{Sample, SampleValue};
+
     fn sample(index: usize) -> Sample {
         let count = [8.0, 16.0, 4.0][index];
         Sample {
@@ -323,6 +330,7 @@ fn a_sample_before_the_window_gives_no_reset_warning_when_another_selector_reach
             }),
         }
     }
+
     fn anchor(_: usize) -> Sample {
         Sample {
             time_ms: 0,
@@ -330,6 +338,7 @@ fn a_sample_before_the_window_gives_no_reset_warning_when_another_selector_reach
             value: SampleValue::Float(1.0),
         }
     }
+
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(3, page, 2);
         provider.series[0].labels[0].1 = b"m".to_vec();
@@ -410,6 +419,7 @@ fn histogram_statistics_preprocessing_respects_every_bucket_dependency() {
 fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
     use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span};
     use crate::testing::samples::{Sample, SampleValue};
+
     fn point(index: usize) -> Sample {
         Sample {
             time_ms: [500, 1500][index],
@@ -426,6 +436,7 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
             }),
         }
     }
+
     fn lowering(index: usize) -> Sample {
         let mut sample = point(index);
         let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
@@ -437,11 +448,13 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
         }
         sample
     }
+
     fn raising(index: usize) -> Sample {
         let mut sample = lowering(1 - index);
         sample.time_ms = [500, 1500][index];
         sample
     }
+
     fn custom(index: usize) -> Sample {
         let mut sample = point(index);
         let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
@@ -454,6 +467,7 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
         }
         sample
     }
+
     fn wide_custom(index: usize) -> Sample {
         let mut sample = custom(index);
         if index == 0 {
@@ -473,6 +487,7 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
         }
         sample
     }
+
     fn empty_receiver(index: usize) -> Sample {
         let mut sample = point(index);
         if index == 0 {
@@ -483,31 +498,37 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
         }
         sample
     }
+
     fn custom_left(_: usize) -> Sample {
         let mut sample = custom(0);
         sample.time_ms = 2000;
         sample
     }
+
     fn custom_right(_: usize) -> Sample {
         let mut sample = custom(1);
         sample.time_ms = 2000;
         sample
     }
+
     fn wide_left(_: usize) -> Sample {
         let mut sample = wide_custom(0);
         sample.time_ms = 2000;
         sample
     }
+
     fn empty_left(_: usize) -> Sample {
         let mut sample = empty_receiver(0);
         sample.time_ms = 2000;
         sample
     }
+
     fn ordinary_right(_: usize) -> Sample {
         let mut sample = point(1);
         sample.time_ms = 2000;
         sample
     }
+
     let mut failures = Vec::new();
     for page in [1, 17, 1024] {
         for (samples, expected) in [
@@ -627,6 +648,7 @@ fn native_range_diagnostics_keep_original_hints_and_source_precedence() {
         model::annotations::{AnnotationKind, HistogramOperation},
         model::value::STALE_NAN_BITS,
     };
+
     fn original_hints(index: usize) -> Sample {
         let mut sample = native_range_sample(index);
         let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
@@ -635,6 +657,7 @@ fn native_range_diagnostics_keep_original_hints_and_source_precedence() {
         histogram.reset_hint = [1, 0, 2][index];
         sample
     }
+
     fn custom_collision(index: usize) -> Sample {
         let mut sample = native_range_sample(index);
         let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
@@ -656,6 +679,7 @@ fn native_range_diagnostics_keep_original_hints_and_source_precedence() {
         );
         sample
     }
+
     fn schema_after_notes(index: usize) -> Sample {
         if index < 2 {
             custom_collision(index)
@@ -663,6 +687,7 @@ fn native_range_diagnostics_keep_original_hints_and_source_precedence() {
             native_range_sample(index)
         }
     }
+
     fn float_after_schema(index: usize) -> Sample {
         if index < 3 {
             schema_after_notes(index)
@@ -670,6 +695,7 @@ fn native_range_diagnostics_keep_original_hints_and_source_precedence() {
             diagnostic_sample(index)
         }
     }
+
     fn stale_float_after_notes(index: usize) -> Sample {
         if index < 2 {
             custom_collision(index)
@@ -679,6 +705,7 @@ fn native_range_diagnostics_keep_original_hints_and_source_precedence() {
             sample
         }
     }
+
     let collision = AnnotationKind::HistogramCounterResetCollision(HistogramOperation::Aggregation);
     let reconcile = AnnotationKind::MismatchedCustomBuckets(HistogramOperation::Aggregation);
     type DiagnosticCase = (fn(usize) -> Sample, usize, bool, Vec<AnnotationKind>);

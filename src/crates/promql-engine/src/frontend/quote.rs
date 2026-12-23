@@ -28,7 +28,9 @@ fn write_escaped(r: u32, delimiter: char, out: &mut impl std::fmt::Write) -> std
         _ => write!(out, "\\U{r:08x}"),
     }
 }
+
 pub(super) struct Rune(i32);
+
 impl fmt::Display for Rune {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let rune = char::from_u32(self.0 as u32).map_or(0xfffd, |c| c as u32);
@@ -37,10 +39,13 @@ impl fmt::Display for Rune {
         out.write_char('\'')
     }
 }
+
 pub(super) fn rune(rune: i32) -> Rune {
     Rune(rune)
 }
+
 pub(super) struct UnicodeRune(i32);
+
 impl fmt::Display for UnicodeRune {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let rune = self.0;
@@ -56,16 +61,19 @@ impl fmt::Display for UnicodeRune {
         }
     }
 }
+
 pub(super) fn unicode_rune(rune: i32) -> UnicodeRune {
     UnicodeRune(rune)
 }
 
 pub(super) struct Quoted<'a>(&'a [u8]);
+
 impl fmt::Display for Quoted<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_bytes(self.0, out)
     }
 }
+
 pub(super) fn quoted(bytes: &[u8]) -> Quoted<'_> {
     Quoted(bytes)
 }

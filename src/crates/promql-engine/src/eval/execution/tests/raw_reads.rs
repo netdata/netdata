@@ -63,6 +63,7 @@ fn initial_raw_read_errors_follow_scalar_indexing_and_empty_range_acquisition() 
             value: crate::testing::samples::SampleValue::Float(2.0),
         }
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for mode in 0..3 {
@@ -249,6 +250,7 @@ fn raw_initialization_closes_before_scalar_replay_and_output_failure_cleanup() {
 #[test]
 fn range_helper_errors_follow_series_before_step_order() {
     use crate::testing::samples::{Sample, SampleValue};
+
     fn late(_: usize) -> Sample {
         Sample {
             time_ms: 5000,
@@ -256,12 +258,14 @@ fn range_helper_errors_follow_series_before_step_order() {
             value: SampleValue::Float(7.0),
         }
     }
+
     fn early(index: usize) -> Sample {
         Sample {
             time_ms: 1000,
             ..late(index)
         }
     }
+
     for page in [1, 17, 1024] {
         for late_first in [true, false] {
             let mut provider = FixtureProvider::new(1, page, 2);
@@ -326,6 +330,7 @@ fn scheduled_projection_follows_sorted_ordinals_to_distinct_source_values() {
             crate::testing::samples::SampleValue::Float((index + 1) as f64 * f64::from(FACTOR));
         sample
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             let mut provider = FixtureProvider::new(4, page, 2);

@@ -9,21 +9,28 @@ use crate::{
 use std::ops::ControlFlow;
 
 mod cursor;
+
 pub(crate) use cursor::{CursorSource, discard_matrix, open_cursor};
 pub(crate) use cursor::{
     MatrixInterval, MatrixStream, open_matrix, open_matrix_observed, open_window_cursor,
     read_matrix, visit_extended_once,
 };
+
 mod memory;
+
 #[cfg(test)]
 pub(crate) use memory::computed_floats;
 pub(crate) use memory::{DirectValueReader, TickLanes, direct_values};
+
 mod scheduled;
+
 #[cfg(test)]
 pub(crate) use scheduled::{select_scheduled, storage_error};
 pub(crate) use scheduled::{visit_once_row, visit_retained_histogram_row, visit_selected_row};
+
 pub(crate) mod selector;
 mod vector;
+
 #[cfg(test)]
 pub(crate) use crate::model::point::checked_point;
 pub use crate::model::point::{Point, Row};
@@ -47,14 +54,17 @@ pub(crate) trait SeriesSource {
     fn window_companion(&self) -> Option<Point<'_>> {
         None
     }
+
     fn exhausted(&self) -> bool {
         false
     }
+
     fn next_point(
         &mut self,
         bounds: TimeBounds,
         row: &mut Row,
     ) -> Result<CursorNext<'_>, ExecutionError>;
+
     /// Let forward scans consume a borrowed point before returning through the adapters.
     #[inline(always)]
     fn map_next_point<'a, T>(
@@ -66,16 +76,20 @@ pub(crate) trait SeriesSource {
         let next = self.next_point(bounds, row)?;
         Ok(map(&next, row))
     }
+
     /// The first retained computed successor, if one exists. Disk successors remain C-owned.
     fn next_sample_ms(&self) -> Option<i64> {
         None
     }
+
     /// A computed producer finishes its interval before a scheduled Stop becomes visible.
     fn scheduled_terminal(&mut self) -> Option<ExecutionError> {
         None
     }
+
     fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), ExecutionError>;
     fn window(&mut self, first_ms: i64, row: &mut Row) -> Result<(), ExecutionError>;
+
     fn window_next(
         &mut self,
         until_ms: i64,

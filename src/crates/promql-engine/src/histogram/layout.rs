@@ -39,6 +39,7 @@ impl fmt::Display for HistogramError {
 trait ReductionBuffer<T: Copy> {
     fn source_len(&self) -> usize;
     fn source(&self, index: usize) -> T;
+
     fn source_checked(
         &self,
         index: usize,
@@ -49,6 +50,7 @@ trait ReductionBuffer<T: Copy> {
         }
         Ok(self.source(index))
     }
+
     fn target(&self, index: usize) -> T;
     fn write(&mut self, index: usize, value: T, work: HistogramWork<'_>);
 }
@@ -59,12 +61,15 @@ impl<T: Copy> ReductionBuffer<T> for Reused<'_, T> {
     fn source_len(&self) -> usize {
         self.0.len()
     }
+
     fn source(&self, index: usize) -> T {
         self.0[index]
     }
+
     fn target(&self, index: usize) -> T {
         self.0[index]
     }
+
     fn write(&mut self, index: usize, value: T, _: HistogramWork<'_>) {
         self.0[index] = value;
     }
@@ -79,12 +84,15 @@ impl<T: Copy> ReductionBuffer<T> for Copied<'_, T> {
     fn source_len(&self) -> usize {
         self.source.len()
     }
+
     fn source(&self, index: usize) -> T {
         self.source[index]
     }
+
     fn target(&self, index: usize) -> T {
         self.target.as_ref().unwrap()[index]
     }
+
     fn write(&mut self, index: usize, value: T, work: HistogramWork<'_>) {
         let target = self.target.get_or_insert_default();
         if index == target.len() {
@@ -569,13 +577,16 @@ impl ReductionBuffer<f64> for ZeroCopied {
     fn source_len(&self) -> usize {
         self.source_len
     }
+
     fn source(&self, index: usize) -> f64 {
         assert!(index < self.source_len);
         0.0
     }
+
     fn target(&self, index: usize) -> f64 {
         self.target.as_ref().unwrap()[index]
     }
+
     fn write(&mut self, index: usize, value: f64, work: HistogramWork<'_>) {
         let target = self.target.get_or_insert_default();
         if index == target.len() {

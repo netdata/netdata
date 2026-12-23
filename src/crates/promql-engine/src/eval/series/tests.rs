@@ -231,9 +231,11 @@ impl SeriesSource for Pages<'_> {
 fn bounds(start_ms: i64, end_ms: i64) -> TimeBounds {
     TimeBounds { start_ms, end_ms }
 }
+
 fn ignore(_: SampleRef<'_>, _: i64) -> Result<(), ExecutionError> {
     Ok(())
 }
+
 fn record(sample: SampleRef<'_>) -> (i64, i64, Datum) {
     let datum = match sample.value {
         SampleValueRef::Float(value) => Datum::Float(value.to_bits()),

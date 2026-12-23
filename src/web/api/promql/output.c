@@ -9,6 +9,7 @@
 typedef struct { int64_t time; uint64_t bits; } FLOAT_POINT;
 typedef struct { int64_t time; PROMQL_BODY *json; } HISTOGRAM_POINT;
 typedef struct { void *points; size_t count, capacity; } POINT_LANE;
+
 typedef struct {
     uint64_t id, key_length;
     PROMQL_BODY *labels;

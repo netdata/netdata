@@ -30,6 +30,7 @@ pub(crate) struct RateInput {
     pub(crate) range_end_ms: i64,
     pub(crate) data_bounds: Option<TimeBounds>,
 }
+
 impl From<RateWindow> for RateInput {
     fn from(window: RateWindow) -> Self {
         Self {
@@ -40,6 +41,7 @@ impl From<RateWindow> for RateInput {
         }
     }
 }
+
 impl RateInput {
     pub(crate) fn for_offset(window: RateWindow, request_ms: i64, offset_ns: i64) -> Self {
         Self {
@@ -86,6 +88,7 @@ pub(crate) struct Point {
     pub(crate) start: i64,
     pub(crate) value: f64,
 }
+
 impl Point {
     pub(crate) fn from_sample(sample: SampleRef<'_>, value: f64, use_start: bool) -> Self {
         Self {
@@ -94,6 +97,7 @@ impl Point {
             value,
         }
     }
+
     pub(crate) fn instant_value(self, last: Self, counter: bool) -> Option<f64> {
         let interval = last.time.wrapping_sub(self.time);
         if interval == 0 {
@@ -231,10 +235,12 @@ pub(crate) struct FloatStep {
     result: f64,
     overlap: bool,
 }
+
 impl FloatStep {
     pub(crate) fn nonempty(&self) -> bool {
         self.count != 0 || self.histograms
     }
+
     pub(crate) fn new(input: RateInput, kind: RateKind) -> Self {
         Self {
             samples: None,
@@ -250,6 +256,7 @@ impl FloatStep {
             overlap: false,
         }
     }
+
     #[cfg(test)]
     pub(crate) fn receive(
         &mut self,
@@ -362,6 +369,7 @@ mod tests {
             0x3ff1_e353_f7ce_d916
         );
     }
+
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::EngineAccounting,
@@ -372,6 +380,7 @@ mod tests {
 
     impl live_window::WindowKernel for FloatStep {
         type Output = RateResult;
+
         fn receive(
             &mut self,
             sample: SampleRef<'_>,
@@ -379,6 +388,7 @@ mod tests {
         ) -> Result<(), StorageError> {
             FloatStep::receive(self, sample, account)
         }
+
         fn finish_pass(&mut self, _: &QueryAccounting) -> Result<Option<RateResult>, StorageError> {
             Ok(FloatStep::finish_pass(self))
         }
@@ -482,6 +492,7 @@ mod tests {
                 value: SampleValue::Float([18_014_398_509_481_984.0, 0.0, 1.0, 0.0][index]),
             }
         }
+
         for page_size in [1, 2, 1024] {
             let source = GeneratedSeries::new(4, page_size, sample);
             let account = EngineAccounting::default().query();
@@ -506,6 +517,7 @@ mod tests {
                 value: SampleValue::Float(7.0),
             }
         }
+
         let source = GeneratedSeries::new(1, 1, sample);
         let account = EngineAccounting::default().query();
         let mut window = window(10_000);

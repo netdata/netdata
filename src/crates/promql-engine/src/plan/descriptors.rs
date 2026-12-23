@@ -20,6 +20,7 @@ pub(crate) struct Descriptor {
 impl Descriptor {
     // The low two bits are sample kinds. This metadata-only slot can produce neither kind.
     const UNAVAILABLE: u8 = 4;
+
     pub(crate) fn unavailable(ordinal: usize) -> Self {
         Self {
             ordinal,
@@ -44,6 +45,7 @@ impl Descriptor {
 pub(crate) struct MergeGuard {
     hashes: Vec<u64>,
 }
+
 impl MergeGuard {
     pub(crate) fn new(mut hashes: Vec<u64>, account: &QueryAccounting) -> Self {
         account.work(hashes.len() as u64);
@@ -64,9 +66,11 @@ impl MergeGuard {
         hashes.truncate(end);
         Self { hashes }
     }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.hashes.is_empty()
     }
+
     pub(crate) fn checks(&self, hash: u64, account: &QueryAccounting) -> bool {
         let (mut left, mut right) = (0, self.hashes.len());
         while left < right {
@@ -233,6 +237,7 @@ mod tests {
 
     use super::*;
     use crate::base::accounting::EngineAccounting;
+
     #[test]
     fn copied_group_keys_keep_named_metadata_and_source_order() {
         let engine = EngineAccounting::default();

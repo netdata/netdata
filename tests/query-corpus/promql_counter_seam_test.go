@@ -159,6 +159,7 @@ func openPromTierFixture(t *testing.T, dir string, grouping int) *daemon.Daemon 
 	})
 	return d
 }
+
 func waitPromFixtureTier(t *testing.T, d *daemon.Daemon, host, metric string, tier int, first, last int64) []daemon.Retention {
 	t.Helper()
 	limit := time.Now().Add(30 * time.Second)
@@ -179,6 +180,7 @@ func waitPromFixtureTier(t *testing.T, d *daemon.Daemon, host, metric string, ti
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
 func copyPromFixtureCatalogue(t *testing.T, from, to string) {
 	t.Helper()
 	for _, name := range []string{"netdata-meta.db", "context-meta.db"} {

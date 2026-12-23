@@ -34,6 +34,7 @@ pub(crate) struct Plan {
     pub(crate) ordinals: [u64; 2],
     weight: f64,
 }
+
 impl Plan {
     pub(crate) fn new(q: f64, count: u64) -> Self {
         assert!(count > 0 && (0.0..=1.0).contains(&q));
@@ -94,6 +95,7 @@ pub(crate) struct Selector {
     seen: u8,
     common_length: u8,
 }
+
 impl Selector {
     pub(crate) fn new(plan: Plan) -> Self {
         Self {

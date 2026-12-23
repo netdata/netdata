@@ -30,6 +30,7 @@ struct Membership {
     zero_signs: u8,
     first_nan_samples: Option<crate::base::statistics::OwnedSamples>,
 }
+
 impl Membership {
     fn receive(&mut self, value: f64, account: &QueryAccounting) -> Result<u64, StorageError> {
         let count = self
@@ -98,16 +99,19 @@ pub(crate) struct Step {
     plan: Option<Plan>,
     phase: Phase,
 }
+
 #[derive(Clone, Copy)]
 pub(crate) struct Backing {
     pub(crate) count: u64,
     pub(crate) plan: Plan,
 }
+
 pub(crate) enum Pass {
     Replay,
     Complete(NumericRangeOutput),
     Backing(Backing),
 }
+
 impl Step {
     pub(crate) fn new(quantile: f64, account: &QueryAccounting) -> Self {
         Self {
@@ -304,6 +308,7 @@ impl Step {
             }
         }
     }
+
     pub(crate) fn backed_output(
         &self,
         value: f64,
@@ -376,18 +381,21 @@ mod tests {
         };
         Some(value.to_bits())
     }
+
     fn nan(index: usize) -> Sample {
         Sample {
             value: SampleValue::Float(f64::from_bits(0x7ff8_0000_0000_0001 + index as u64)),
             ..counter(index)
         }
     }
+
     fn histogram(index: usize) -> Sample {
         Sample {
             value: SampleValue::FloatHistogram(FloatHistogram::default()),
             ..counter(index)
         }
     }
+
     fn mixed(index: usize) -> Sample {
         if index == 0 {
             counter(index)
@@ -395,12 +403,14 @@ mod tests {
             histogram(index)
         }
     }
+
     fn stale(index: usize) -> Sample {
         Sample {
             value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
             ..counter(index)
         }
     }
+
     fn zero(index: usize) -> Sample {
         Sample {
             value: SampleValue::Float(if index.is_multiple_of(2) { -0.0 } else { 0.0 }),
@@ -415,6 +425,7 @@ mod tests {
             0x8000_0000_0000_0000,
             0,
         ];
+
         Sample {
             value: SampleValue::Float(f64::from_bits(BITS[index])),
             ..counter(index)
@@ -436,6 +447,7 @@ mod tests {
             0xc008_0000_0000_0000,
             0,
         ];
+
         Sample {
             value: SampleValue::Float(f64::from_bits(BITS[index])),
             ..counter(index)

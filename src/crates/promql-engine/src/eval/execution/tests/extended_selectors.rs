@@ -78,6 +78,7 @@ fn anchored_transition_folds_select_one_anchor_across_widened_pages() {
             value: crate::testing::samples::SampleValue::Float(value),
         }
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for count in [3, 5] {
@@ -143,6 +144,7 @@ fn extended_rates_preserve_boundary_interpolation_and_reset_correction() {
             value: crate::testing::samples::SampleValue::Float(value),
         }
     }
+
     fn native(index: usize) -> crate::testing::samples::Sample {
         let mut sample = sample(index);
         let crate::testing::samples::SampleValue::Float(value) = sample.value else {
@@ -163,6 +165,7 @@ fn extended_rates_preserve_boundary_interpolation_and_reset_correction() {
         );
         sample
     }
+
     for page_size in [1, 17, 1024] {
         for histograms in [false, true] {
             for delayed in [false, true] {
@@ -243,6 +246,7 @@ fn bare_smoothed_selectors_preserve_interpolation_and_direct_clock_delegation() 
             value: crate::testing::samples::SampleValue::Float(value),
         }
     }
+
     fn native(index: usize) -> crate::testing::samples::Sample {
         let mut sample = sample(index);
         let crate::testing::samples::SampleValue::Float(value) = sample.value else {
@@ -263,6 +267,7 @@ fn bare_smoothed_selectors_preserve_interpolation_and_direct_clock_delegation() 
         );
         sample
     }
+
     fn gauge(index: usize) -> crate::testing::samples::Sample {
         let mut sample = native(index);
         let crate::testing::samples::SampleValue::FloatHistogram(value) = &mut sample.value else {
@@ -271,6 +276,7 @@ fn bare_smoothed_selectors_preserve_interpolation_and_direct_clock_delegation() 
         value.reset_hint = crate::histogram::GAUGE;
         sample
     }
+
     for page_size in [1, 17, 1024] {
         for mode in 0..3 {
             let engine = Engine::default();
@@ -385,6 +391,7 @@ fn bare_smoothed_history_keeps_constant_workspace_and_releases_cancelled_queries
         );
         sample
     }
+
     for page_size in [1, 1024] {
         for histograms in [false, true] {
             let mut prior = None;
@@ -481,6 +488,7 @@ fn bare_smoothed_mixed_warnings_survive_empty_rows_and_derived_parents() {
             },
         }
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             let engine = Engine::default();
@@ -611,6 +619,7 @@ fn extended_matrices_preserve_scalar_boundaries_and_histogram_error_phases() {
             value: crate::testing::samples::SampleValue::Float(value),
         }
     }
+
     fn native(index: usize) -> crate::testing::samples::Sample {
         let mut sample = sample(index);
         sample.value = crate::testing::samples::SampleValue::FloatHistogram(
@@ -623,6 +632,7 @@ fn extended_matrices_preserve_scalar_boundaries_and_histogram_error_phases() {
         );
         sample
     }
+
     fn stale(index: usize) -> crate::testing::samples::Sample {
         let mut sample = native(index);
         let crate::testing::samples::SampleValue::FloatHistogram(value) = &mut sample.value else {
@@ -631,6 +641,7 @@ fn extended_matrices_preserve_scalar_boundaries_and_histogram_error_phases() {
         value.sum = f64::from_bits(crate::model::value::STALE_NAN_BITS);
         sample
     }
+
     type MatrixCase<'a> = (&'a [u8], &'a [(i64, f64)]);
     let cases: &[MatrixCase<'_>] = &[
         (
@@ -750,6 +761,7 @@ fn extended_rates_keep_constant_history_workspace_and_release_cancelled_queries(
         );
         sample
     }
+
     for page_size in [1, 1024] {
         for histograms in [false, true] {
             for smoothed in [false, true] {

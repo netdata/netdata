@@ -70,6 +70,7 @@ mod tests {
                 }),
             }
         }
+
         fn exponential(index: usize) -> Sample {
             let mut sample = custom(index);
             let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
@@ -78,6 +79,7 @@ mod tests {
             histogram.schema = 0;
             sample
         }
+
         for end_ms in [2000, 3000] {
             for make in [custom as fn(usize) -> Sample, exponential] {
                 let mut count = 0;

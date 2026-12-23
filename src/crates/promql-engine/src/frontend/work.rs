@@ -7,33 +7,40 @@ use std::fmt;
 pub(super) struct Work<'a> {
     pub(super) account: Option<&'a QueryAccounting>,
 }
+
 impl<'a> Work<'a> {
     pub(super) fn new(account: Option<&'a QueryAccounting>) -> Self {
         Work { account }
     }
+
     pub(super) fn step(self, units: usize) {
         if let Some(account) = self.account {
             account.work(units as u64);
         }
     }
+
     pub(super) fn copy(self, bytes: &[u8]) -> Vec<u8> {
         self.step(bytes.len());
         bytes.to_vec()
     }
+
     pub(super) fn extend(self, target: &mut Vec<u8>, bytes: &[u8]) {
         self.step(bytes.len());
         target.extend_from_slice(bytes);
     }
+
     pub(super) fn contains(self, bytes: &[u8], byte: u8) -> bool {
         self.step(bytes.len());
         bytes.contains(&byte)
     }
+
     pub(super) fn equal(self, left: &[u8], right: &[u8]) -> bool {
         if left.len() == right.len() {
             self.step(left.len());
         }
         left == right
     }
+
     pub(super) fn valid_utf8(self, bytes: &[u8]) -> bool {
         match std::str::from_utf8(bytes) {
             Ok(_) => {
@@ -46,6 +53,7 @@ impl<'a> Work<'a> {
             }
         }
     }
+
     pub(super) fn format(self, arguments: fmt::Arguments<'_>) -> Vec<u8> {
         let text = fmt::format(arguments).into_bytes();
         self.step(text.len());

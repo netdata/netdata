@@ -109,6 +109,7 @@ trait Endpoint {
     fn new(capacity: usize, account: &QueryAccounting) -> Result<Self, ExecutionError>
     where
         Self: Sized;
+
     fn receive(
         &mut self,
         sample: SampleRef<'_>,
@@ -117,6 +118,7 @@ trait Endpoint {
         live: usize,
         row: &Row,
     ) -> Result<(), ExecutionError>;
+
     fn settle(
         &mut self,
         next_lower: Option<i64>,

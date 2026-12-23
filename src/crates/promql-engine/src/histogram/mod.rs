@@ -43,25 +43,31 @@ pub const GAUGE: u8 = 3;
 /// Immutable bounds, which the copies of a histogram share.
 #[derive(Clone, Debug)]
 pub struct HistogramBounds(Arc<Vec<f64>>);
+
 impl HistogramBounds {
     #[cfg(test)]
     pub(crate) fn from_slice(values: &[f64]) -> Self {
         values.to_vec().into()
     }
+
     fn from_slice_with(values: &[f64], work: HistogramWork<'_>) -> Self {
         copy_slice_with(values, work).into()
     }
+
     #[cfg(test)]
     pub fn same_allocation(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }
+
 impl std::ops::Deref for HistogramBounds {
     type Target = [f64];
+
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
+
 impl From<Vec<f64>> for HistogramBounds {
     fn from(values: Vec<f64>) -> Self {
         Self(Arc::new(values))
@@ -373,6 +379,7 @@ impl<'a> FloatHistogramRef<'a> {
         )?;
         Ok(result)
     }
+
     pub(crate) fn copy_fields_to_with(
         self,
         destination: &mut FloatHistogram,
@@ -423,11 +430,13 @@ impl<'a> FloatHistogramRef<'a> {
         self.copy_to_with(&mut result, work);
         result
     }
+
     pub(crate) fn to_owned_fields_with(self, work: HistogramWork<'_>) -> FloatHistogram {
         let mut result = FloatHistogram::default();
         self.retain_fields_to_with(&mut result, work);
         result
     }
+
     pub(crate) fn retain_fields_to_with(
         self,
         destination: &mut FloatHistogram,
@@ -531,6 +540,7 @@ impl IntegerHistogramRef<'_> {
     pub fn to_float(self) -> FloatHistogram {
         self.to_float_with(HistogramWork::default())
     }
+
     pub(crate) fn to_float_with(self, work: HistogramWork<'_>) -> FloatHistogram {
         let mut result = FloatHistogram::default();
         self.to_float_into_with(&mut result, work);

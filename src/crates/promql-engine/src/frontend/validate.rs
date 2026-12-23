@@ -50,6 +50,7 @@ fn error(errors: &mut Vec<ParseError>, span: Span, message: impl AsRef<[u8]>, wo
         message: work.copy(message.as_ref()),
     });
 }
+
 fn error_fmt(
     errors: &mut Vec<ParseError>,
     span: Span,

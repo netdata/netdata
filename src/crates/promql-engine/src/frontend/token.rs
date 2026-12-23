@@ -120,21 +120,26 @@ impl TokenKind {
     pub const fn is_operator(self) -> bool {
         (self as u32) > 57382 && (self as u32) < 57404
     }
+
     pub const fn is_aggregator(self) -> bool {
         (self as u32) > 57405 && (self as u32) < 57420
     }
+
     pub const fn is_keyword(self) -> bool {
         (self as u32) > 57421 && (self as u32) < 57435
     }
+
     pub const fn is_comparison(self) -> bool {
         matches!(
             self,
             Self::EQLC | Self::NEQ | Self::LTE | Self::LSS | Self::GTE | Self::GTR
         )
     }
+
     pub const fn is_set(self) -> bool {
         matches!(self, Self::LAND | Self::LOR | Self::LUNLESS)
     }
+
     pub const fn takes_parameter(self) -> bool {
         matches!(
             self,
@@ -146,9 +151,11 @@ impl TokenKind {
                 | Self::LIMIT_RATIO
         )
     }
+
     pub const fn is_experimental_aggregator(self) -> bool {
         matches!(self, Self::LIMITK | Self::LIMIT_RATIO)
     }
+
     pub const fn is_metric_identifier(self) -> bool {
         self.is_aggregator()
             || matches!(
@@ -174,6 +181,7 @@ impl TokenKind {
                     | Self::MIN_OF
             )
     }
+
     pub const fn is_grouping_label(self) -> bool {
         self.is_metric_identifier() && !matches!(self, Self::WITHOUT)
             || matches!(
@@ -186,6 +194,7 @@ impl TokenKind {
                     | Self::ATAN2
             )
     }
+
     pub const fn is_function_identifier(self) -> bool {
         matches!(
             self,

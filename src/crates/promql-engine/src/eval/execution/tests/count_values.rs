@@ -5,6 +5,7 @@ use super::*;
 #[test]
 fn count_values_preserves_distinct_text_and_changing_output_identities() {
     use crate::testing::samples::{Sample, SampleValue};
+
     fn first(index: usize) -> Sample {
         Sample {
             time_ms: index as i64 * 1000,
@@ -12,12 +13,14 @@ fn count_values_preserves_distinct_text_and_changing_output_identities() {
             value: SampleValue::Float([0.0, 1.0, -0.0][index]),
         }
     }
+
     fn second(index: usize) -> Sample {
         Sample {
             value: SampleValue::Float([1.0, 1.0, f64::from_bits(0xfff8_0000_0000_0042)][index]),
             ..first(index)
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     for page in [1, 17, 1024] {
@@ -130,6 +133,7 @@ fn count_values_invalid_name_precedes_child_expansion_and_retains_quoted_bytes()
 fn count_values_preserves_raw_custom_histogram_fields_until_string_evaluation() {
     use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span};
     use crate::testing::samples::{Sample, SampleValue};
+
     fn zero(_: usize) -> Sample {
         Sample {
             time_ms: 0,
@@ -143,6 +147,7 @@ fn count_values_preserves_raw_custom_histogram_fields_until_string_evaluation() 
             }),
         }
     }
+
     fn nan(_: usize) -> Sample {
         let mut result = zero(0);
         let SampleValue::FloatHistogram(histogram) = &mut result.value else {
@@ -151,6 +156,7 @@ fn count_values_preserves_raw_custom_histogram_fields_until_string_evaluation() 
         histogram.zero_count = f64::from_bits(0xfff8_0000_0000_0042);
         result
     }
+
     fn negative(_: usize) -> Sample {
         let mut result = zero(0);
         let SampleValue::FloatHistogram(histogram) = &mut result.value else {
@@ -164,6 +170,7 @@ fn count_values_preserves_raw_custom_histogram_fields_until_string_evaluation() 
         histogram.negative_buckets = Some(vec![0.0]);
         result
     }
+
     let engine = Engine::default();
     let control = Control::default();
     for page in [1, 17, 1024] {
@@ -205,6 +212,7 @@ fn count_values_preserves_raw_custom_histogram_fields_until_string_evaluation() 
 fn count_values_plural_results_precede_lookup_work_bound() {
     use crate::testing::samples::{Sample, SampleValue};
     use std::collections::BTreeMap;
+
     fn sample(index: usize) -> Sample {
         Sample {
             time_ms: index as i64 * 1000,
@@ -212,6 +220,7 @@ fn count_values_plural_results_precede_lookup_work_bound() {
             value: SampleValue::Float(if index == 1 { 8.0 } else { 7.0 }),
         }
     }
+
     let mut growth = Vec::new();
     let mut complete = 0;
     for count in [0, 1, 2, 16, 64, 128, 256] {

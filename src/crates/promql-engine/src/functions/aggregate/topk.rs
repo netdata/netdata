@@ -23,9 +23,11 @@ use std::sync::Arc;
 fn sample_offset(hash: u64) -> f64 {
     (hash as f64) / (u64::MAX as f64)
 }
+
 fn ratio_contains(ratio: f64, offset: f64) -> bool {
     (ratio >= 0.0 && offset < ratio) || (ratio < 0.0 && offset >= 1.0 + ratio)
 }
+
 #[cfg(feature = "fixtures")]
 pub fn ratio_sampler_fixture(hash: u64, ratio: f64) -> (f64, bool) {
     let offset = sample_offset(hash);
@@ -98,6 +100,7 @@ impl Parameters {
             samples: None,
         }
     }
+
     pub(crate) fn push(&mut self, value: f64, account: &QueryAccounting) {
         self.samples.get_or_insert_with(|| {
             crate::base::statistics::OwnedSamples::new(account, if self.constant { 3 } else { 2 })
@@ -112,6 +115,7 @@ impl Parameters {
         self.nan |= value.is_nan();
         self.present = true;
     }
+
     pub(crate) fn add_quantile_annotations(
         &self,
         annotations: &mut AnnotationBuilder,
@@ -134,6 +138,7 @@ impl Parameters {
             annotations.add_invalid_quantile(self.minimum, span, source, account);
         }
     }
+
     pub(crate) fn add_selection_annotations(
         &self,
         operator: TokenKind,
@@ -199,6 +204,7 @@ impl Parameters {
 struct Binding {
     group: usize,
 }
+
 pub(crate) struct Plan {
     operator: TokenKind,
     inputs: Vec<Descriptor>,
@@ -206,6 +212,7 @@ pub(crate) struct Plan {
     hashes: Vec<u64>,
     index: PositionIndex,
 }
+
 impl Plan {
     pub(crate) fn new(operator: TokenKind) -> Self {
         Self {
@@ -216,6 +223,7 @@ impl Plan {
             index: PositionIndex::new(),
         }
     }
+
     pub(crate) fn input_count(&self) -> usize {
         self.inputs.len()
     }
@@ -297,11 +305,13 @@ impl Plan {
 struct Heap {
     indices: Vec<usize>,
 }
+
 struct Snapshot {
     /// Each with its group.
     heaps: Vec<(usize, Heap)>,
     ignored: bool,
 }
+
 #[derive(Clone, Copy)]
 enum Stage {
     Scan,
@@ -311,28 +321,33 @@ enum Stage {
     Emit,
     Done,
 }
+
 #[derive(Clone, Copy)]
 enum Resume {
     Scan,
     Sort,
 }
+
 struct Comparison {
     inputs: [usize; 2],
     values: [f64; 2],
     position: usize,
     samples: [Option<crate::base::statistics::OwnedSamples>; 2],
 }
+
 enum Pending {
     Empty,
     Float(f64),
     Histogram,
 }
+
 pub(crate) enum Action<'a> {
     Continue,
     Child { ordinal: &'a usize },
     Sample(EvaluatedSample<'a>),
     Done(Option<AnnotationKind>),
 }
+
 pub(crate) struct Step<'a> {
     plan: &'a Plan,
     options: EvaluationOptions,
@@ -361,6 +376,7 @@ pub(crate) struct Step<'a> {
     emitted: Option<EvaluatedSample<'a>>,
     follow_presence: bool,
 }
+
 impl<'a> Step<'a> {
     pub(crate) fn new_current(
         plan: &'a Plan,
@@ -414,12 +430,14 @@ impl<'a> Step<'a> {
             (parameter as usize).min(plan.inputs.len())
         }
     }
+
     fn native(&self) -> bool {
         matches!(
             self.plan.operator,
             TokenKind::LIMITK | TokenKind::LIMIT_RATIO
         )
     }
+
     fn request(&mut self, input: usize) -> Action<'a> {
         self.waiting = true;
         self.expected = Some(input);
@@ -429,6 +447,7 @@ impl<'a> Step<'a> {
             ordinal: &self.plan.inputs[input].ordinal,
         }
     }
+
     pub(crate) fn receive(&mut self, sample: EvaluatedSample<'a>, account: &QueryAccounting) {
         account.work(1);
         let input = self.expected.expect("requested selection input");
@@ -445,6 +464,7 @@ impl<'a> Step<'a> {
             self.pending_samples = sample.float_samples;
         }
     }
+
     fn float(&mut self) -> Result<f64, EvaluationError> {
         match std::mem::replace(&mut self.pending, Pending::Empty) {
             Pending::Float(value) => Ok(value),
@@ -453,6 +473,7 @@ impl<'a> Step<'a> {
             )),
         }
     }
+
     fn comparison_value(&mut self) -> Result<f64, EvaluationError> {
         if self.native() && matches!(self.pending, Pending::Histogram) {
             self.pending = Pending::Empty;
@@ -462,12 +483,14 @@ impl<'a> Step<'a> {
             self.float()
         }
     }
+
     fn start_program(&mut self, program: Program, group: usize, resume: Resume) {
         self.program = Some(program);
         self.group = group;
         self.resume = resume;
         self.stage = Stage::Program;
     }
+
     fn publish(&mut self, account: &QueryAccounting) {
         let heaps = std::mem::replace(&mut self.heaps, StepGroups::new())
             .finish(self.follow_presence, account);
@@ -478,6 +501,7 @@ impl<'a> Step<'a> {
         self.snapshot = Some(snapshot);
         self.stage = Stage::Emit;
     }
+
     fn next_winner(&mut self, account: &QueryAccounting) -> Option<usize> {
         let snapshot = self
             .snapshot
@@ -495,6 +519,7 @@ impl<'a> Step<'a> {
             return Some(input);
         }
     }
+
     #[cfg(test)]
     fn advance(&mut self, account: &QueryAccounting) -> Result<Action<'a>, EvaluationError> {
         let count = self.plan.inputs.len();
@@ -741,7 +766,9 @@ mod emission_tests {
     #[test]
     fn ranking_snapshots_are_shared_between_threads() {
         fn send<T: Send>() {}
+
         fn shared<T: Send + Sync>() {}
+
         send::<Plan>();
         shared::<Snapshot>();
         shared::<Arc<Snapshot>>();
@@ -939,6 +966,7 @@ mod emission_tests {
             deliveries: Vec<(Vec<usize>, Vec<usize>)>,
             work: Vec<u64>,
         }
+
         let mut observations = Vec::new();
         for operator in [TokenKind::TOPK, TokenKind::BOTTOMK] {
             for members in [1, 5] {
@@ -1245,6 +1273,7 @@ mod preparation_tests {
             }
         }
     }
+
     #[test]
     fn preparation_groups_rows_before_the_parameter_is_validated() {
         for parameter in [0.0, f64::NAN, f64::INFINITY] {

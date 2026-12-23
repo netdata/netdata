@@ -469,9 +469,11 @@ fn matrix_reset_errors_precede_replay_start_errors_and_release_the_cursor() {
             }
             self.cursor.next(until_ms, control)
         }
+
         fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
             self.cursor.release(from_ms, control)
         }
+
         fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
             assert_eq!(first_ms, 1);
             // Replay may be re-armed by the consumer; the first start must not move forward state.
@@ -481,6 +483,7 @@ fn matrix_reset_errors_precede_replay_start_errors_and_release_the_cursor() {
             }
             self.cursor.window(first_ms, control)
         }
+
         fn window_next(
             &mut self,
             until_ms: i64,

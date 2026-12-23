@@ -71,6 +71,7 @@ mod tests {
         status: u32,
         cancel: bool,
     }
+
     unsafe extern "C" fn receive(
         context: *mut std::ffi::c_void,
         bucket: *const types::HistogramBucket,
@@ -94,6 +95,7 @@ mod tests {
         };
         receiver.status
     }
+
     fn call(
         histogram: *const types::FloatHistogram,
         control: &CoreControl,
@@ -113,6 +115,7 @@ mod tests {
         };
         (status, report)
     }
+
     fn simple_histogram() -> FloatHistogram {
         FloatHistogram {
             schema: 0,
@@ -126,6 +129,7 @@ mod tests {
             ..FloatHistogram::default()
         }
     }
+
     #[test]
     fn buckets_keep_zero_counts() {
         let engine = EngineAccounting::default();
@@ -157,6 +161,7 @@ mod tests {
         }
         assert_eq!(unsafe { netdata_promql_report_release(report) }, types::OK);
     }
+
     #[test]
     fn callback_error_precedes_cancellation_and_owns_its_bytes() {
         let engine = EngineAccounting::default();
@@ -191,6 +196,7 @@ mod tests {
             assert_eq!(unsafe { netdata_promql_report_release(report) }, types::OK);
         }
     }
+
     #[test]
     fn invalid_array_shapes_leave_no_report() {
         let engine = EngineAccounting::default();

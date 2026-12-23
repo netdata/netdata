@@ -17,11 +17,13 @@ use std::cell::{Cell, OnceCell, RefCell};
 
 pub(crate) type SelectedSeries<'q, Q> =
     BoundedSeries<<<Q as QueryProvider>::Selection<'q> as SeriesSelection>::Series>;
+
 enum SiteSelection<'q, Q: QueryProvider + 'q> {
     Unopened,
     Open(BoundedSelection<Q::Selection<'q>>),
     Failed(Option<Vec<u8>>),
 }
+
 /// A selection of the provider and the series that it gave.
 pub(crate) struct Site<'q, Q: QueryProvider + 'q> {
     // Retained descendants release before the provider selection and query.
@@ -53,11 +55,13 @@ pub(crate) struct Catalog<'q, Q: QueryProvider + 'q> {
     query: &'q Q,
     sites: Vec<Option<Site<'q, Q>>>,
 }
+
 #[derive(Clone, Copy)]
 enum ExpansionMode {
     Ordinary,
     Info,
 }
+
 pub(crate) struct ExpansionFailure {
     pub(crate) error: EvaluationError,
     pub(crate) annotations: AnnotationBuilder,

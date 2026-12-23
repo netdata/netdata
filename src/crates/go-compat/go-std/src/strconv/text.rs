@@ -99,6 +99,7 @@ struct Decimal {
     negative: bool,
     special: Option<&'static [u8]>,
 }
+
 impl Decimal {
     fn new(value: f64, is_shortest: bool) -> Self {
         let bits = value.to_bits();
@@ -210,6 +211,7 @@ fn render_fixed<E>(
     }
     Ok(())
 }
+
 fn fixed_zeros<E>(
     mut count: usize,
     append: &mut impl FnMut(&[u8]) -> Result<(), E>,

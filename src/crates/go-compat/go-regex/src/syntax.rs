@@ -7,6 +7,7 @@ use crate::{
 
 pub type Id = usize;
 pub type Flags = u16;
+
 pub const FOLD_CASE: Flags = 1;
 pub const LITERAL: Flags = 2;
 pub const CLASS_NL: Flags = 4;
@@ -92,6 +93,7 @@ pub struct Tree {
     pub root: Id,
     pub names: Vec<Vec<u8>>,
 }
+
 #[derive(Debug)]
 pub struct Error {
     pub code: &'static str,
@@ -105,6 +107,7 @@ impl Error {
             expression: expression.to_vec(),
         }
     }
+
     pub fn bytes(&self) -> Vec<u8> {
         let mut result = Vec::new();
         for bytes in [

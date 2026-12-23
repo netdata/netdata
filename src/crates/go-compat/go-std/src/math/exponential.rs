@@ -11,6 +11,7 @@ pub(super) fn exp_kernel(value: f64, fused: bool) -> f64 {
     const LN_2_UPPER: f64 = f64::from_bits(0x3fe6_2e42_fefa_3000);
     const LN_2_LOWER: f64 = f64::from_bits(0x3d53_de6a_f278_ece6);
     const OVERFLOW: f64 = f64::from_bits(0x4086_2e42_fefa_39ef);
+
     const COEFFICIENTS: [f64; 8] = [
         f64::from_bits(0x3efa_01a0_1a01_a01a),
         f64::from_bits(0x3f2a_01a0_1a01_a01a),
@@ -21,6 +22,7 @@ pub(super) fn exp_kernel(value: f64, fused: bool) -> f64 {
         0.5,
         1.0,
     ];
+
     if value.to_bits() & !(1 << 63) >= f64::INFINITY.to_bits() {
         return if value == f64::NEG_INFINITY {
             0.0

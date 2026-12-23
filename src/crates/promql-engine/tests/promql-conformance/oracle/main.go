@@ -30,6 +30,7 @@ func parserOptions(profile string) (parser.Options, error) {
 		return parser.Options{}, fmt.Errorf("unknown profile %q", profile)
 	}
 }
+
 func newEngine(profile string, subqueryStep int64, delayedNameRemoval *bool) (*promql.Engine, error) {
 	options, err := parserOptions(profile)
 	if err != nil {
@@ -51,8 +52,10 @@ func newEngine(profile string, subqueryStep int64, delayedNameRemoval *bool) (*p
 		UseStartTimestamps: profile == "upstream-tests", NoStepSubqueryIntervalFn: func(int64) int64 { return subqueryStep },
 		Parser: parser.NewParser(options)}), nil
 }
+
 func encodeError(phase string, err error) *failure           { return codec.Error(phase, err) }
 func encodeResult(id, query string, v *promql.Result) result { return codec.Result(id, query, v) }
+
 func evaluate(d dataset, r request) result {
 	out := result{ID: r.ID, Kind: "error", Rows: []series{}, Warnings: [][]byte{}, Infos: [][]byte{}}
 	query, err := r.Text()
@@ -151,6 +154,7 @@ func analyze(r request) analysis {
 	sort.Strings(out.Operators)
 	return out
 }
+
 func readJSON(path string, v any) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -288,6 +292,7 @@ func validateRequestIDs(requests []request) error {
 	}
 	return nil
 }
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)

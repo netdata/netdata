@@ -48,6 +48,7 @@ impl MovingRate {
         let kind = rate_kind(operator);
         let first_live = !first.value.is_stale();
         let first_is_float = first_live && matches!(first.value, SampleValueRef::Float(_));
+
         macro_rules! feed {
             ($state:expr) => {{
                 if first_live {
@@ -90,6 +91,7 @@ impl MovingRate {
                 first.time_ms
             }};
         }
+
         Ok(match self {
             Self::Plain(state) => feed!(state),
             Self::Started(state) => feed!(state),

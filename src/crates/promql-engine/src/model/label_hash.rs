@@ -12,20 +12,24 @@ const P2: u64 = 14_029_467_366_897_019_727;
 const P3: u64 = 1_609_587_929_392_839_161;
 const P4: u64 = 9_650_029_242_287_828_579;
 const P5: u64 = 2_870_177_450_012_600_261;
+
 fn round(acc: u64, input: u64) -> u64 {
     acc.wrapping_add(input.wrapping_mul(P2))
         .rotate_left(31)
         .wrapping_mul(P1)
 }
+
 fn merge(acc: u64, input: u64) -> u64 {
     (acc ^ round(0, input)).wrapping_mul(P1).wrapping_add(P4)
 }
+
 struct Digest {
     lanes: [u64; 4],
     total: u64,
     buffer: [u8; 32],
     used: usize,
 }
+
 impl Digest {
     fn new() -> Self {
         Self {
@@ -35,6 +39,7 @@ impl Digest {
             used: 0,
         }
     }
+
     fn block(&mut self, bytes: &[u8]) {
         for (lane, chunk) in self.lanes.iter_mut().zip(bytes.chunks_exact(8)) {
             *lane = round(
@@ -43,6 +48,7 @@ impl Digest {
             );
         }
     }
+
     fn write(&mut self, mut bytes: &[u8]) {
         self.total = self.total.wrapping_add(bytes.len() as u64);
         if self.used + bytes.len() < 32 {
@@ -65,6 +71,7 @@ impl Digest {
         self.buffer[..bytes.len()].copy_from_slice(bytes);
         self.used = bytes.len();
     }
+
     fn finish(&self) -> u64 {
         let mut h = if self.total >= 32 {
             let [a, b, c, d] = self.lanes;
@@ -102,16 +109,19 @@ impl Digest {
         }
         avalanche(h)
     }
+
     fn field(&mut self, bytes: &[u8], account: &QueryAccounting) {
         account.work(bytes.len() as u64);
         self.write(bytes);
     }
+
     fn grouping_label(&mut self, label: LabelRef<'_>, account: &QueryAccounting) {
         self.field(label.name, account);
         self.write(&[255]);
         self.field(label.value, account);
         self.write(&[255]);
     }
+
     fn sized_field(
         &mut self,
         bytes: &[u8],
@@ -124,6 +134,7 @@ impl Digest {
         Ok(())
     }
 }
+
 pub(crate) fn avalanche(mut hash: u64) -> u64 {
     hash ^= hash >> 33;
     hash = hash.wrapping_mul(P2);
@@ -131,11 +142,13 @@ pub(crate) fn avalanche(mut hash: u64) -> u64 {
     hash = hash.wrapping_mul(P3);
     hash ^ (hash >> 32)
 }
+
 pub(crate) fn bytes(bytes: &[u8], account: &QueryAccounting) -> u64 {
     let mut digest = Digest::new();
     digest.field(bytes, account);
     digest.finish()
 }
+
 pub(crate) fn grouping(labels: &OwnedLabels, account: &QueryAccounting) -> u64 {
     let mut digest = Digest::new();
     for label in labels.0.iter() {
@@ -149,6 +162,7 @@ pub(crate) fn grouping(labels: &OwnedLabels, account: &QueryAccounting) -> u64 {
     }
     digest.finish()
 }
+
 pub(crate) fn grouping_filtered<'a>(
     labels: impl Iterator<Item = LabelRef<'a>>,
     account: &QueryAccounting,
@@ -163,12 +177,14 @@ pub(crate) fn grouping_filtered<'a>(
     }
     digest.finish()
 }
+
 pub(crate) fn full(
     labels: &OwnedLabels,
     account: &QueryAccounting,
 ) -> Result<u64, EvaluationError> {
     full_iter(labels.0.iter(), account)
 }
+
 pub(crate) fn full_pair(
     left: &OwnedLabels,
     right: &OwnedLabels,
@@ -176,6 +192,7 @@ pub(crate) fn full_pair(
 ) -> Result<u64, EvaluationError> {
     full_iter(left.0.iter().chain(right.0.iter()), account)
 }
+
 pub(crate) fn full_filtered(
     labels: &OwnedLabels,
     account: &QueryAccounting,
@@ -191,6 +208,7 @@ pub(crate) fn full_filtered(
     }
     Ok(digest.finish())
 }
+
 fn full_iter<'a>(
     labels: impl Iterator<Item = &'a OwnedLabel>,
     account: &QueryAccounting,
@@ -203,6 +221,7 @@ fn full_iter<'a>(
         account,
     )
 }
+
 pub(crate) fn full_views<'a>(
     labels: impl Iterator<Item = LabelRef<'a>>,
     account: &QueryAccounting,
@@ -218,6 +237,7 @@ pub(crate) fn full_views<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn original_zero_seed_digest_vectors_keep_every_chunk_partition() {
         // Pinned xxhash_test.go TestAll zero-seed assertions.

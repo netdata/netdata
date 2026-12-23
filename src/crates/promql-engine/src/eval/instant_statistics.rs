@@ -27,6 +27,7 @@ pub(crate) struct OwnedProjection {
     )]
     samples: crate::base::statistics::OwnedSamples,
 }
+
 impl OwnedProjection {
     pub(crate) fn as_ref(&self) -> SampleValueRef<'_> {
         self.value.as_ref()
@@ -44,23 +45,29 @@ impl OwnedProjection {
 }
 
 pub(crate) struct ScheduledProjection<E>(StatisticsDecoder, std::marker::PhantomData<E>);
+
 impl<E> Default for ScheduledProjection<E> {
     fn default() -> Self {
         Self(StatisticsDecoder::default(), std::marker::PhantomData)
     }
 }
+
 impl<E: From<StorageError>> Projector for ScheduledProjection<E> {
     type Value = OwnedProjection;
     type Error = E;
+
     fn moved(&mut self) {
         self.0.moved();
     }
+
     fn clear(&mut self) {
         self.0.clear();
     }
+
     fn sample_units(&self, value: &OwnedProjection, _: SampleValueRef<'_>) -> u64 {
         crate::base::statistics::weight(value.value.as_ref())
     }
+
     fn project(
         &mut self,
         value: SampleValueRef<'_>,
@@ -71,6 +78,7 @@ impl<E: From<StorageError>> Projector for ScheduledProjection<E> {
             .map(|value| OwnedProjection::new(value, account))
             .map_err(Into::into)
     }
+
     fn project_with(
         &mut self,
         value: SampleValueRef<'_>,
@@ -195,6 +203,7 @@ mod tests {
             }),
         }
     }
+
     fn window() -> InstantWindow {
         InstantWindow {
             lookup_ms: 5000,
@@ -206,6 +215,7 @@ mod tests {
             },
         }
     }
+
     fn assert_closed(source: &GeneratedSeries) {
         assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
         assert_eq!(
@@ -219,6 +229,7 @@ mod tests {
         fn lookahead(index: usize) -> Sample {
             histogram([900, 5000][index], [8.0, 4.0][index], [NOT_RESET, 0][index])
         }
+
         fn endpoint(index: usize) -> Sample {
             histogram(
                 [1000, 5000][index],
@@ -226,6 +237,7 @@ mod tests {
                 [NOT_RESET, 0][index],
             )
         }
+
         fn moving(index: usize) -> Sample {
             histogram(
                 [900, 2000, 5000][index],
@@ -233,6 +245,7 @@ mod tests {
                 [NOT_RESET, 0, 0][index],
             )
         }
+
         for page in [1, 17, 1024] {
             for (count, sample, expected) in [
                 (2, lookahead as fn(usize) -> Sample, COUNTER_RESET),
@@ -281,6 +294,7 @@ mod tests {
                 _ => histogram(5000, 4.0, 0),
             }
         }
+
         for page in [1, 17, 1024] {
             let source = GeneratedSeries::new(4, page, sample);
             let account = EngineAccounting::default().query();
@@ -316,6 +330,7 @@ mod tests {
         fn sample(_: usize) -> Sample {
             histogram(1000, 8.0, NOT_RESET)
         }
+
         for page in [1, 17, 1024] {
             for (lookup_ms, exists) in [(1000, true), (1499, true), (1500, false), (5000, false)] {
                 let source = GeneratedSeries::new(1, page, sample);

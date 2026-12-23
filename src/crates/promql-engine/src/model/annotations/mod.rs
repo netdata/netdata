@@ -22,6 +22,7 @@ pub enum HistogramOperation {
     Subtraction,
     Aggregation,
 }
+
 impl HistogramOperation {
     fn name(self) -> &'static str {
         match self {
@@ -62,6 +63,7 @@ pub enum AnnotationKind {
     NativeHistogramFractionNaNs,
     SortInRangeQuery,
 }
+
 impl AnnotationKind {
     /// Whether two annotations with one text become one that counts both.
     fn counts_occurrences(self) -> bool {
@@ -98,6 +100,7 @@ impl AnnotationKind {
             | Self::SortInRangeQuery => Severity::Warning,
         }
     }
+
     fn prefix(self) -> &'static str {
         match self {
             Self::Provider(_) => "",
@@ -163,6 +166,7 @@ impl AnnotationKind {
             }
         }
     }
+
     fn operation(self) -> Option<HistogramOperation> {
         match self {
             Self::HistogramCounterResetCollision(operation)
@@ -170,6 +174,7 @@ impl AnnotationKind {
             _ => None,
         }
     }
+
     fn optional_metric_name(self) -> bool {
         matches!(
             self,
@@ -189,6 +194,7 @@ pub(crate) struct Monotonicity {
     max_bucket: f64,
     max_diff: f64,
 }
+
 impl Monotonicity {
     pub(crate) fn new(ts: i64, min_bucket: f64, max_bucket: f64, max_diff: f64) -> Self {
         Self {
@@ -199,6 +205,7 @@ impl Monotonicity {
             max_diff,
         }
     }
+
     fn merge(&mut self, incoming: &Self) {
         self.min_ts = self.min_ts.min(incoming.min_ts);
         self.max_ts = self.max_ts.max(incoming.max_ts);
@@ -243,6 +250,7 @@ struct Annotation {
     occurrences: i64,
     monotonicity: Option<Box<Monotonicity>>,
 }
+
 impl Annotation {
     /// Whether the part of the query that raised this holds the part that raised `other`. A window over a subquery
     /// has the default span. In a graph it is the innermost part: `one_graph` tells that both are from one.
@@ -291,6 +299,7 @@ impl Annotation {
         }
         self.message = message;
     }
+
     fn as_ref(&self) -> AnnotationRef<'_> {
         AnnotationRef {
             kind: self.kind,
@@ -308,10 +317,12 @@ impl Annotation {
 pub struct Annotations {
     entries: Option<Arc<Vec<Annotation>>>,
 }
+
 impl Annotations {
     pub(crate) fn get(&self, index: usize) -> Option<AnnotationRef<'_>> {
         self.entries.as_deref()?.get(index).map(Annotation::as_ref)
     }
+
     pub fn iter(&self) -> impl Iterator<Item = AnnotationRef<'_>> {
         self.entries
             .as_deref()
@@ -319,9 +330,11 @@ impl Annotations {
             .iter()
             .map(Annotation::as_ref)
     }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_none()
     }
+
     pub fn len(&self) -> usize {
         self.entries.as_ref().map_or(0, |entries| entries.len())
     }
@@ -346,6 +359,7 @@ struct CallbackCount {
     shared_excess: i64,
     unshared_sum: i64,
 }
+
 impl CallbackAnnotations {
     pub(crate) fn deferred() -> Self {
         Self {
@@ -494,6 +508,7 @@ impl AnnotationBuilder {
         }
         self.add_generated(kind, raw_message, span, query, account, None)
     }
+
     pub(crate) fn add_invalid_quantile(
         &mut self,
         q: f64,
@@ -513,6 +528,7 @@ impl AnnotationBuilder {
         });
         self.add_generated(kind, raw, span, query, account, None)
     }
+
     pub(crate) fn add_invalid_ratio(
         &mut self,
         ratio: f64,
@@ -534,6 +550,7 @@ impl AnnotationBuilder {
         });
         self.add_generated(kind, raw, span, query, account, None)
     }
+
     pub(crate) fn add_bad_bucket(
         &mut self,
         metric: &[u8],
@@ -550,6 +567,7 @@ impl AnnotationBuilder {
         write_metric_name(metric, &mut raw, account);
         self.add_generated(kind, raw, span, query, account, None)
     }
+
     pub(crate) fn add_monotonicity(
         &mut self,
         metric: &[u8],
@@ -564,6 +582,7 @@ impl AnnotationBuilder {
         write_metric_name(metric, &mut raw, account);
         self.add_generated(kind, raw, span, query, account, Some(details))
     }
+
     #[allow(clippy::too_many_arguments)]
     fn add_generated(
         &mut self,
@@ -595,6 +614,7 @@ impl AnnotationBuilder {
         entry.format(query, account);
         self.merge_at(found, entry, query, account, true)
     }
+
     pub(crate) fn add_provider(
         &mut self,
         diagnostic: crate::storage::ProviderDiagnosticRef<'_>,
@@ -624,6 +644,7 @@ impl AnnotationBuilder {
             false,
         )
     }
+
     fn merge_one(
         &mut self,
         incoming: Annotation,
@@ -670,12 +691,14 @@ impl AnnotationBuilder {
             self.entries.push(incoming);
         }
     }
+
     pub(crate) fn merge(&mut self, child: Self, query: &[u8], account: &QueryAccounting) {
         for entry in child.entries {
             account.work(1);
             self.merge_one(entry, query, account, false);
         }
     }
+
     pub(crate) fn finish(self) -> Annotations {
         Annotations {
             entries: if self.entries.is_empty() {
@@ -690,6 +713,7 @@ impl AnnotationBuilder {
 fn append(out: &mut Vec<u8>, bytes: &[u8], account: &QueryAccounting) {
     crate::model::result::append_bytes_checked(out, bytes, account);
 }
+
 fn write_with(
     out: &mut Vec<u8>,
     account: &QueryAccounting,
@@ -697,6 +721,7 @@ fn write_with(
 ) {
     crate::model::label_sets::write_checked(out, account, write)
 }
+
 fn write_metric_name(metric: &[u8], raw: &mut Vec<u8>, account: &QueryAccounting) {
     if !metric.is_empty() {
         append(raw, b" for metric name ", account);
@@ -731,6 +756,7 @@ fn position(
     }
     Some((line, column))
 }
+
 fn render_position(position: Option<(usize, usize)>, out: &mut impl Write) -> fmt::Result {
     match position {
         None => Ok(()),
@@ -738,6 +764,7 @@ fn render_position(position: Option<(usize, usize)>, out: &mut impl Write) -> fm
         Some((line, column)) => write!(out, " ({line}:{column})"),
     }
 }
+
 fn write_position_suffix_with(
     query: &[u8],
     start: isize,
@@ -807,6 +834,7 @@ mod tests {
             == b"PromQL warning: quantile value should be between 0 and 1, got -Inf (1:3)"));
         assert!(notes.iter().any(|note| note.message == b"PromQL warning: bucket label \"le\" is missing or has a malformed value of \"\\xff\\n\" (1:3)"));
     }
+
     #[test]
     fn monotonicity_keeps_the_original_position_and_precise_payload() {
         let engine = EngineAccounting::default();
@@ -845,6 +873,7 @@ mod tests {
         assert!(entry.message.ends_with(b", from buckets 1 to 6, with a max diff of 5, over 3 samples from 1969-12-31T23:59:59Z to 1970-01-01T00:00:03Z (1:1)"));
         assert_eq!(size_of::<Option<Box<Monotonicity>>>(), size_of::<usize>());
     }
+
     #[test]
     fn monotonicity_strict_comparisons_and_empty_query_retain_original_bits() {
         let engine = EngineAccounting::default();
@@ -865,6 +894,7 @@ mod tests {
         assert_eq!(entry.occurrences, 2);
         assert_eq!(&*entry.message, &*entry.raw_message);
     }
+
     #[test]
     fn opaque_replacement_restarts_the_monotonicity_payload() {
         let engine = EngineAccounting::default();
@@ -899,6 +929,7 @@ mod tests {
         assert_eq!(builder.entries[0].span, Some(Span { start: 4, end: 5 }));
         assert_eq!(builder.entries[0].occurrences, 1);
     }
+
     #[test]
     fn a_generated_text_replaces_the_same_text_of_a_provider_at_the_same_place() {
         let engine = EngineAccounting::default();
@@ -930,6 +961,7 @@ mod tests {
         assert_eq!(builder.entries.len(), 1);
         assert_eq!(builder.entries[0].kind, kind);
     }
+
     #[test]
     fn opaque_overlap_text_is_replaced_by_a_new_generated_overlap() {
         let engine = EngineAccounting::default();
@@ -988,6 +1020,7 @@ mod tests {
                 .ends_with(b" (2 occurrences) (1:5)")
         );
     }
+
     #[test]
     fn histogram_operation_notes_deduplicate_without_the_metric_name() {
         let engine = EngineAccounting::default();
@@ -1027,6 +1060,7 @@ mod tests {
         assert!(notes[2].message.ends_with(b"metric name \"a\" (1:1)"));
         assert!(notes[3].message.ends_with(b"metric name \"b\" (1:3)"));
     }
+
     #[test]
     fn raw_dedup_keeps_last_generic_position_and_first_overlap_position() {
         let engine = EngineAccounting::default();

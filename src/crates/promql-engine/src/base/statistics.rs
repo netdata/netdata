@@ -36,6 +36,7 @@ pub(crate) struct PrimaryProgress<'a> {
     units: std::cell::Cell<u64>,
     failure: std::cell::Cell<Option<u64>>,
 }
+
 impl<'a> PrimaryProgress<'a> {
     pub(crate) fn new(account: &'a QueryAccounting, base: u64, publish: bool) -> Self {
         Self {
@@ -47,6 +48,7 @@ impl<'a> PrimaryProgress<'a> {
             failure: std::cell::Cell::new(None),
         }
     }
+
     pub(crate) fn add(&self, units: u64) {
         let mut next = self.units.get();
         add_units(&mut next, units, self.account);
@@ -57,24 +59,30 @@ impl<'a> PrimaryProgress<'a> {
             self.publish_total(total);
         }
     }
+
     pub(crate) fn units(&self) -> u64 {
         self.units.get()
     }
+
     pub(crate) fn set_publish(&self, publish: bool) {
         self.publish.set(publish);
     }
+
     pub(crate) fn keep_private(&mut self) {
         self.private = true;
     }
+
     pub(crate) fn publish_total(&self, units: u64) {
         if !self.private {
             self.account.queryable_samples(units);
         }
     }
+
     pub(crate) fn fail(&self, units: u64) {
         self.failure.set(Some(units));
         self.publish_total(units);
     }
+
     pub(crate) fn failure(&self) -> Option<u64> {
         self.failure.get()
     }
@@ -88,7 +96,9 @@ pub(crate) enum Phase {
     Inner,
     Execution,
 }
+
 pub(crate) const PHASES: usize = 4;
+
 impl Timings {
     pub(crate) fn add(&mut self, phase: Phase, elapsed: Duration) {
         let field = match phase {
@@ -104,12 +114,14 @@ impl Timings {
 fn len<T>(slice: Option<&[T]>) -> u64 {
     slice.map_or(0, |slice| slice.len() as u64)
 }
+
 fn histogram_weight(lengths: [u64; 5]) -> u64 {
     // Pinned Go AMD64 FloatHistogram.Size(), with the HPoint timestamp and two float fields per unit.
     lengths.into_iter().fold(176_u64, |bytes, length| {
         bytes.saturating_add(length.saturating_mul(8))
     }) / 16
 }
+
 pub(crate) fn histogram_header_weight() -> u64 {
     histogram_weight([0; 5])
 }
@@ -123,6 +135,7 @@ pub(crate) fn numeric_input_weight(value: SampleValueRef<'_>, headers_only: bool
         weight(value)
     }
 }
+
 pub(crate) fn weight(value: SampleValueRef<'_>) -> u64 {
     match value {
         SampleValueRef::Float(_) => 1,
@@ -149,6 +162,7 @@ pub(crate) fn weight(value: SampleValueRef<'_>) -> u64 {
         }
     }
 }
+
 pub(crate) fn add_units(total: &mut u64, units: u64, account: &QueryAccounting) {
     if let Some(next) = total.checked_add(units) {
         *total = next;
@@ -157,6 +171,7 @@ pub(crate) fn add_units(total: &mut u64, units: u64, account: &QueryAccounting) 
         account.statistics_overflow();
     }
 }
+
 pub(crate) fn repeated_units(units: u64, copies: i64, account: &QueryAccounting) -> u64 {
     units.checked_mul(copies.max(0) as u64).unwrap_or_else(|| {
         account.statistics_overflow();
@@ -169,6 +184,7 @@ pub(crate) struct OwnedSamples {
     account: QueryAccounting,
     units: u64,
 }
+
 impl OwnedSamples {
     pub(crate) fn new(account: &QueryAccounting, units: u64) -> Self {
         let mut samples = Self {
@@ -180,6 +196,7 @@ impl OwnedSamples {
         crate::testing::test_storage::sample_owner_created(account);
         samples
     }
+
     pub(crate) fn resize(&mut self, units: u64) {
         let previous = self.units;
         self.account.resize_samples(previous, units);
@@ -187,26 +204,32 @@ impl OwnedSamples {
         #[cfg(test)]
         crate::testing::test_storage::sample_owner_resized(&self.account, previous, units);
     }
+
     pub(crate) fn add(&mut self, units: u64) {
         let mut next = self.units;
         add_units(&mut next, units, &self.account);
         self.resize(next);
     }
+
     pub(crate) fn units(&self) -> u64 {
         self.units
     }
+
     pub(crate) fn copy(&self) -> Self {
         Self::new(self.accounting(), self.units)
     }
+
     pub(crate) fn accounting(&self) -> &QueryAccounting {
         &self.account
     }
+
     pub(crate) fn absorb(&mut self, mut source: Self) {
         let units = source.units();
         source.resize(0);
         self.add(units);
     }
 }
+
 impl Drop for OwnedSamples {
     fn drop(&mut self) {
         self.resize(0);
@@ -225,12 +248,15 @@ pub(crate) struct ValueParts {
     pub(crate) value: crate::model::result::OwnedValue,
     pub(crate) float_samples: Option<OwnedSamples>,
 }
+
 impl std::ops::Deref for ValueParts {
     type Target = crate::model::result::OwnedValue;
+
     fn deref(&self) -> &Self::Target {
         &self.value
     }
 }
+
 impl ValueParts {
     pub(crate) fn new(value: crate::model::result::OwnedValue, account: &QueryAccounting) -> Self {
         Self {
@@ -360,13 +386,16 @@ mod tests {
         committed: Option<Statistics>,
         aborted: bool,
     }
+
     impl crate::model::result::OutputSink for Discard {
         fn begin(&mut self, _: crate::model::result::OutputHeader) -> Result<(), Vec<u8>> {
             Ok(())
         }
+
         fn chunk(&mut self, _: crate::model::result::OutputChunk<'_>) -> Result<(), Vec<u8>> {
             Ok(())
         }
+
         fn commit(
             &mut self,
             observations: &crate::base::accounting::QueryObservations,
@@ -374,6 +403,7 @@ mod tests {
             self.committed = Some(observations.statistics);
             Ok(())
         }
+
         fn abort(&mut self) {
             self.aborted = true;
         }

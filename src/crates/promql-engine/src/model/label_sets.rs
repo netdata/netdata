@@ -15,6 +15,7 @@ use std::fmt::{self, Write};
 pub(crate) fn compare(left: &[u8], right: &[u8], account: &QueryAccounting) -> std::cmp::Ordering {
     compare_with(left, right, Some(account))
 }
+
 pub(crate) fn compare_with(
     left: &[u8],
     right: &[u8],
@@ -108,6 +109,7 @@ pub(crate) struct MatchingPart {
     end: usize,
     filtered: bool,
 }
+
 impl MatchingPart {
     pub(crate) fn new(
         labels: &OwnedLabels,
@@ -155,6 +157,7 @@ pub(crate) struct MatchingLabels<'a> {
     labels: &'a [OwnedLabel],
     filtered: bool,
 }
+
 impl<'a> MatchingLabels<'a> {
     fn next_checked(
         &mut self,
@@ -177,6 +180,7 @@ impl<'a> MatchingLabels<'a> {
         }
         None
     }
+
     pub(crate) fn same(
         mut self,
         mut right: Self,
@@ -368,6 +372,7 @@ pub(crate) struct Writer<'a> {
     bytes: &'a mut Vec<u8>,
     account: &'a QueryAccounting,
 }
+
 impl Write for Writer<'_> {
     fn write_str(&mut self, value: &str) -> fmt::Result {
         append_bytes_checked(self.bytes, value.as_bytes(), self.account);
@@ -401,6 +406,7 @@ pub(crate) fn render(labels: &OwnedLabels, account: &QueryAccounting) -> std::ve
     bytes.push(b'}');
     bytes
 }
+
 pub(crate) fn quoted(bytes: &mut Vec<u8>, value: &[u8], account: &QueryAccounting) {
     write_checked(bytes, account, |writer| quote::write_bytes(value, writer))
 }

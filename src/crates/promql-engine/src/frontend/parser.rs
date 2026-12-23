@@ -183,10 +183,12 @@ impl<'a, 'w> Parser<'a, 'w> {
             self.errors.push(ParseError { span, message });
         }
     }
+
     fn error_fmt(&mut self, span: Span, message: fmt::Arguments<'_>) {
         let message = self.work.format(message);
         self.error_owned(span, message)
     }
+
     fn error(&mut self, span: Span, message: impl AsRef<[u8]>) {
         let message = self.work.copy(message.as_ref());
         self.error_owned(span, message)
@@ -1623,9 +1625,11 @@ fn starts_expression(kind: TokenKind) -> bool {
 }
 
 struct Description<'a, 'b>(&'a Item<'b>);
+
 fn description<'a, 'b>(item: &'a Item<'b>) -> Description<'a, 'b> {
     Description(item)
 }
+
 impl fmt::Display for Description<'_, '_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let item = self.0;
@@ -1686,6 +1690,7 @@ impl fmt::Display for Description<'_, '_> {
 }
 
 struct Timestamp(f64);
+
 impl fmt::Display for Timestamp {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let value = self.0;

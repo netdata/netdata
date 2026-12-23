@@ -350,6 +350,7 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
             value: SampleValue::Float(value),
         }
     }
+
     fn alternate_b(index: usize) -> Sample {
         let value = if index % 2 == 0 {
             -(index as f64 + 3.0)
@@ -362,6 +363,7 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
             value: SampleValue::Float(value),
         }
     }
+
     fn every_a(index: usize) -> Sample {
         Sample {
             time_ms: index as i64 * 1000,
@@ -369,6 +371,7 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
             value: SampleValue::Float(index as f64 + 1.0),
         }
     }
+
     fn every_b_histogram(index: usize) -> Sample {
         Sample {
             time_ms: index as i64 * 1000,
@@ -382,6 +385,7 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
             }),
         }
     }
+
     let provider = |page, a: fn(usize) -> Sample, b: fn(usize) -> Sample, b_count| {
         let mut provider = FixtureProvider::new(7, page, 2);
         for (member, name) in provider.series.iter_mut().zip([b"a", b"b"]) {
@@ -575,6 +579,7 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
             value: SampleValue::Float(value),
         }
     }
+
     fn alternate_b(index: usize) -> Sample {
         let value = if index % 2 == 0 {
             -(index as f64 + 3.0)
@@ -587,6 +592,7 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
             value: SampleValue::Float(value),
         }
     }
+
     fn every_a(index: usize) -> Sample {
         Sample {
             time_ms: index as i64 * 1000,
@@ -594,6 +600,7 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
             value: SampleValue::Float(index as f64 + 1.0),
         }
     }
+
     fn small_a(index: usize) -> Sample {
         Sample {
             time_ms: index as i64 * 1000,
@@ -601,6 +608,7 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
             value: SampleValue::Float(1.0),
         }
     }
+
     let provider = |page, a: fn(usize) -> Sample| {
         let mut provider = FixtureProvider::new(7, page, 2);
         for (member, name) in provider.series.iter_mut().zip([b"a", b"b"]) {
@@ -987,6 +995,7 @@ fn a_delayed_sum_uses_the_contributors_to_its_last_emitted_tick() {
         });
         sample
     }
+
     let engine = Engine::default();
     let control = Control::default();
     for rate_first in [false, true] {
@@ -1090,6 +1099,7 @@ fn filters_and_sets_inherit_the_completed_aggregate_name() {
             ..crate::testing::test_storage::counter(i)
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     let mut provider = FixtureProvider::new(2, 1, 2);
@@ -1138,12 +1148,14 @@ fn a_label_merge_applies_its_new_representative_to_the_current_subquery_tick() {
             ..crate::testing::test_storage::counter(i)
         }
     }
+
     fn stale(i: usize) -> Sample {
         Sample {
             value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
             ..crate::testing::test_storage::counter(i)
         }
     }
+
     fn preceding(i: usize) -> Sample {
         let value = [3., 8., 2., 7., 5., 11., 13., f64::from_bits(STALE_NAN_BITS)][i];
         Sample {
@@ -1151,6 +1163,7 @@ fn a_label_merge_applies_its_new_representative_to_the_current_subquery_tick() {
             ..crate::testing::test_storage::counter(i)
         }
     }
+
     let control = Control::default();
     let matched = r#"(last_over_time((label_join(label_replace(label_replace(sum_over_time(m[1s]), "__name__", "", "env", "A"), "__type__", "gauge", "", ".*"), "env", "", "missing"))[1s:1s])) and on(__type__) label_replace(vector(1), "__type__", "gauge", "", ".*")"#;
     let engine = Engine::default();
@@ -1226,6 +1239,7 @@ fn oversized_label_calls_preserve_the_other_members_dense_ordinals() {
             ..crate::testing::test_storage::counter(i)
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     let mut provider = binary_provider(1, 1, &[b"m", b"m", b"r", b"bucket", b"bucket", b"bucket"]);
@@ -1699,6 +1713,7 @@ fn label_merge_keeps_the_first_productive_inputs_name_mark() {
             ..crate::testing::test_storage::counter(i)
         }
     }
+
     fn second(i: usize) -> Sample {
         Sample {
             value: SampleValue::Float(if i == 0 {
@@ -1709,12 +1724,14 @@ fn label_merge_keeps_the_first_productive_inputs_name_mark() {
             ..crate::testing::test_storage::counter(i)
         }
     }
+
     fn stale(i: usize) -> Sample {
         Sample {
             value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
             ..crate::testing::test_storage::counter(i)
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     let expression = br#"label_join(label_replace(sum_over_time(counter_total[1s]), "__name__", "counter_total", "instance", "0"), "instance", "", "missing")"#;
@@ -2017,6 +2034,7 @@ fn histogram_functions_keep_a_type_that_a_label_call_wrote() {
             }),
         }
     }
+
     const TWO: u64 = 0x4000_0000_0000_0000;
     const MINUS_SIX: u64 = 0xc018_0000_0000_0000;
     let written = r#"label_replace(h * 2, "__type__", "gauge", "", "")"#;
@@ -2112,6 +2130,7 @@ fn an_empty_named_label_fails_no_label_call_or_binary_operation() {
     const THREE: u64 = 0x4008_0000_0000_0000;
     const FOUR: u64 = 0x4010_0000_0000_0000;
     const SIX: u64 = 0x4018_0000_0000_0000;
+
     fn bucket(value: f64) -> Sample {
         Sample {
             time_ms: 0,
@@ -2119,24 +2138,28 @@ fn an_empty_named_label_fails_no_label_call_or_binary_operation() {
             value: SampleValue::Float(value),
         }
     }
+
     fn le_one(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
             ..bucket(1.0)
         }
     }
+
     fn le_two(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
             ..bucket(2.0)
         }
     }
+
     fn le_inf(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
             ..bucket(4.0)
         }
     }
+
     let quantiles = r#"histogram_quantiles(m, "", .25, .75)"#;
     type Rows = &'static [(&'static [&'static str], &'static [(i64, u64)])];
     // (query, rows with delayed removal (None: not asked), rows without it)
@@ -2240,6 +2263,7 @@ fn a_parameter_lookup_past_the_stored_end_selects_nothing() {
             value: SampleValue::Float(index as f64 + 1.0),
         }
     }
+
     let control = Control::default();
     let engine = Engine::default();
     let options = EngineOptions {

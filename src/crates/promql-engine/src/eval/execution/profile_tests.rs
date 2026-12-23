@@ -10,11 +10,13 @@ use crate::testing::{
 };
 
 const INSTANT: QueryRequest = QueryRequest::Instant { time_ms: 10_000 };
+
 const ONE_STEP: QueryRequest = QueryRequest::Range {
     start_ms: 10_000,
     end_ms: 10_000,
     step_ms: 1000,
 };
+
 const BETWEEN: QueryRequest = QueryRequest::Instant { time_ms: 9500 };
 const RANGE: QueryRequest = range(1000);
 const WIDE_RANGE: QueryRequest = range(2000);

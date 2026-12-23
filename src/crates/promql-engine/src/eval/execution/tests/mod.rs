@@ -42,6 +42,7 @@ fn local_grouped_operand_provider(page: usize, groups: usize) -> FixtureProvider
             ),
         }
     }
+
     let mut provider = FixtureProvider::new(5, page, groups * 4);
     provider.filter_selectors = true;
     for (position, series) in provider.series.iter_mut().enumerate() {
@@ -90,6 +91,7 @@ fn ordered_binary_provider(page: usize, count: usize) -> FixtureProvider {
             ),
         }
     }
+
     let mut provider = FixtureProvider::new(3, page, count * 2);
     provider.filter_selectors = true;
     for (position, series) in provider.series.iter_mut().enumerate() {
@@ -183,6 +185,7 @@ impl OutputSink for RecordingSink {
         }
         Ok(())
     }
+
     fn chunk(&mut self, _: OutputChunk<'_>) -> Result<(), Vec<u8>> {
         self.assert_reference_live();
         self.chunks += 1;
@@ -197,6 +200,7 @@ impl OutputSink for RecordingSink {
         }
         Ok(())
     }
+
     fn commit(&mut self, _observations: &QueryObservations) -> Result<(), Vec<u8>> {
         self.assert_reference_live();
         if self.fail_commit {
@@ -205,6 +209,7 @@ impl OutputSink for RecordingSink {
         self.committed = true;
         Ok(())
     }
+
     fn abort(&mut self) {
         self.assert_reference_live();
         self.committed = false;
@@ -311,6 +316,7 @@ fn mapped_group_provider(page: usize, groups: usize) -> FixtureProvider {
             ),
         }
     }
+
     let mut provider = FixtureProvider::new(5, page, groups * 2);
     for (index, series) in provider.series.iter_mut().enumerate() {
         let group = groups - 1 - index / 2;
@@ -361,6 +367,7 @@ fn native_group_provider<const BUCKETS: bool>(page: usize, groups: usize) -> Fix
             ),
         }
     }
+
     let mut provider = mapped_group_provider(page, groups);
     for (index, series) in provider.series.iter_mut().enumerate() {
         let group = groups - 1 - index / 2;

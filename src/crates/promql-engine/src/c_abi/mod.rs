@@ -2,20 +2,25 @@
 //! Synchronous C embedding. See include/netdata-promql.h for pointer and paired-release contracts.
 pub(crate) mod checked;
 mod discovery;
+
 #[cfg(any(test, feature = "fixtures"))]
 pub use discovery::netdata_promql_discover;
+
 mod getters;
 mod histogram;
+
 #[cfg(feature = "fixtures")]
 pub use getters::{netdata_promql_report_error, netdata_promql_report_error_count};
 #[cfg(feature = "fixtures")]
 pub use histogram::netdata_promql_callback_histogram_buckets;
+
 mod observations;
 mod output;
 mod protocol;
 pub(crate) mod provider;
 mod selection;
 mod sort;
+
 #[cfg(feature = "fixtures")]
 pub use protocol::netdata_promql_api_float_text;
 #[cfg(any(test, feature = "fixtures"))]
@@ -33,6 +38,7 @@ pub use selection::{
 };
 #[cfg(feature = "fixtures")]
 pub use sort::netdata_promql_callback_sort_indices;
+
 #[cfg(test)]
 mod tests;
 pub mod types;
@@ -57,11 +63,13 @@ struct Engine {
     core: CoreEngine,
     options: EngineOptions,
 }
+
 enum Outcome {
     Compile(Result<(), CompileError>),
     Execute(Result<(), ExecutionError>),
     Protocol(Result<(), protocol::Error>),
 }
+
 struct Report {
     outcome: Outcome,
     observations: QueryObservations,
@@ -72,6 +80,7 @@ struct Report {
 unsafe fn give<T, H>(out: NonNull<*mut H>, value: T) {
     unsafe { out.write(Box::into_raw(Box::new(value)).cast()) };
 }
+
 unsafe fn give_report(
     out: NonNull<*mut types::Report>,
     outcome: Outcome,
@@ -102,6 +111,7 @@ fn contain(operation: impl FnOnce() -> Result<u32, Invalid>) -> u32 {
         }
     }
 }
+
 macro_rules! export {
     ($(fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $body:block)*) => {$ (
         #[doc = "# Safety\nAll accessed pointers/handles must satisfy the live, initialized, nonracing, correct-type and paired-release contracts in include/netdata-promql.h."]
@@ -111,6 +121,7 @@ macro_rules! export {
         }
     )*};
 }
+
 pub(super) use export;
 
 // Private to Netdata's HTTP sink and synchronous cursor. Public callback tables stay unchanged.
@@ -140,18 +151,22 @@ unsafe fn borrow<'a, T, H>(value: *const H) -> Result<&'a T, Invalid> {
     let value = checked::object(value.cast::<T>().cast_mut())?;
     Ok(unsafe { value.as_ref() })
 }
+
 unsafe fn release<T, H>(value: *mut H) -> Result<u32, Invalid> {
     let value = value.cast::<T>();
     checked::region(value, 1)?;
     drop(unsafe { Box::<T>::from_raw(value) });
     Ok(types::OK)
 }
+
 enum CallControl<'a> {
     Borrowed(&'a CoreControl),
     Private(CoreControl),
 }
+
 impl std::ops::Deref for CallControl<'_> {
     type Target = CoreControl;
+
     fn deref(&self) -> &CoreControl {
         match self {
             Self::Borrowed(value) => value,
@@ -159,6 +174,7 @@ impl std::ops::Deref for CallControl<'_> {
         }
     }
 }
+
 unsafe fn control<'a>(value: *const types::Control) -> Result<CallControl<'a>, Invalid> {
     if value.is_null() {
         Ok(CallControl::Private(CoreControl::default()))
@@ -168,6 +184,7 @@ unsafe fn control<'a>(value: *const types::Control) -> Result<CallControl<'a>, I
         }?))
     }
 }
+
 fn control_state(value: &CoreControl) -> types::ControlState {
     let (status, remaining) = value.check_remaining();
     types::ControlState {
@@ -176,12 +193,14 @@ fn control_state(value: &CoreControl) -> types::ControlState {
         remaining: observations::duration(remaining.unwrap_or_default()),
     }
 }
+
 fn interrupted_status(value: Interrupted) -> u32 {
     match value {
         Interrupted::Cancelled => types::CANCELLED,
         Interrupted::Deadline => types::DEADLINE,
     }
 }
+
 fn compile_status(value: &Result<(), CompileError>) -> u32 {
     match value {
         Ok(()) => types::OK,
@@ -191,6 +210,7 @@ fn compile_status(value: &Result<(), CompileError>) -> u32 {
         Err(CompileError::Internal) => types::INTERNAL_ERROR,
     }
 }
+
 fn execution_status(value: &Result<(), ExecutionError>) -> u32 {
     match value {
         Ok(()) => types::OK,
@@ -207,6 +227,7 @@ fn execution_status(value: &Result<(), ExecutionError>) -> u32 {
         },
     }
 }
+
 fn request(value: types::Request) -> Result<QueryRequest, Invalid> {
     if value.reserved != 0 {
         return Err(Invalid("nonzero reserved request field"));
@@ -223,10 +244,12 @@ fn request(value: types::Request) -> Result<QueryRequest, Invalid> {
         _ => Err(Invalid("invalid request tag")),
     }
 }
+
 enum RawRequest {
     Milliseconds(*const types::Request),
     Precise(*const types::PreciseRequest),
 }
+
 impl RawRequest {
     unsafe fn read(self) -> Result<crate::plan::time::Request, Invalid> {
         match self {
@@ -324,6 +347,7 @@ unsafe fn execute(
     };
     Ok(status)
 }
+
 unsafe fn collect(
     query: *const types::Query,
     raw_provider: *const types::Provider,
@@ -367,17 +391,20 @@ unsafe fn collect(
 
 export! {
     fn netdata_promql_abi_version() { Ok(types::ABI_VERSION) }
+
     fn netdata_promql_engine_options_default(out: *mut types::EngineOptions) {
         let out = checked::object(out)?;
         let options = EngineOptions::default();
         unsafe { out.write(types::EngineOptions { header: types::Header::of::<types::EngineOptions>(), flags: types::DURATION_EXPRESSIONS, reserved: 0, lookback_ms: options.lookback_ms, no_step_subquery_interval_ms: options.no_step_subquery_interval_ms }) };
         Ok(types::OK)
     }
+
     fn netdata_promql_control_options_default(out: *mut types::ControlOptions) {
         let out = checked::object(out)?;
         unsafe { out.write(types::ControlOptions { header: types::Header::of::<types::ControlOptions>(), ..types::ControlOptions::default() }) };
         Ok(types::OK)
     }
+
     fn netdata_promql_engine_create(options: *const types::EngineOptions, out: *mut *mut types::Engine) {
         let out = checked::object(out)?;
         unsafe { out.write(std::ptr::null_mut()) };
@@ -386,7 +413,9 @@ export! {
         unsafe { give(out, Engine { core, options }) };
         Ok(types::OK)
     }
+
     fn netdata_promql_engine_release(value: *mut types::Engine) { unsafe { release::<Engine, _>(value) } }
+
     fn netdata_promql_control_create(engine: *const types::Engine, options: *const types::ControlOptions, out: *mut *mut types::Control) {
         let out = checked::object(out)?;
         unsafe { out.write(std::ptr::null_mut()) };
@@ -399,23 +428,28 @@ export! {
         unsafe { give(out, CoreControl { cancellation: Default::default(), deadline }) };
         Ok(types::OK)
     }
+
     fn netdata_promql_control_cancel(value: *const types::Control) {
         unsafe { borrow::<CoreControl, _>(value) }?.cancellation.cancel();
         Ok(types::OK)
     }
+
     fn netdata_promql_control_state(value: *const types::Control, out: *mut types::ControlState) {
         let out = checked::object(out)?;
         let value = control_state(unsafe { borrow::<CoreControl, _>(value) }?);
         unsafe { out.write(value) };
         Ok(types::OK)
     }
+
     fn netdata_promql_callback_control_state(value: *const types::CallbackControl, out: *mut types::ControlState) {
         let out = checked::object(out)?;
         let value = control_state(unsafe { checked::callback(value) }?.control);
         unsafe { out.write(value) };
         Ok(types::OK)
     }
+
     fn netdata_promql_control_release(value: *mut types::Control) { unsafe { release::<CoreControl, _>(value) } }
+
     fn netdata_promql_compile(engine: *const types::Engine, source: types::Bytes, raw_control: *const types::Control, out_query: *mut *mut types::Query, out_report: *mut *mut types::Report) {
         let (out_query, out_report) = checked::distinct_outputs(out_query, out_report)?;
         unsafe { out_query.write(std::ptr::null_mut()); out_report.write(std::ptr::null_mut()); }
@@ -429,19 +463,25 @@ export! {
         unsafe { give_report(out_report, Outcome::Compile(outcome), account.snapshot(), Annotations::default()) };
         Ok(status)
     }
+
     fn netdata_promql_query_release(value: *mut types::Query) { unsafe { release::<CompiledQuery, _>(value) } }
+
     fn netdata_promql_execute(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::Request, raw_control: *const types::Control, raw_output: *const types::Output, out_report: *mut *mut types::Report) {
         unsafe { execute(query, raw_provider, RawRequest::Milliseconds(raw_request), raw_control, raw_output, out_report, None) }
     }
+
     fn netdata_promql_execute_precise(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::PreciseRequest, raw_control: *const types::Control, raw_output: *const types::Output, out_report: *mut *mut types::Report) {
         unsafe { execute(query, raw_provider, RawRequest::Precise(raw_request), raw_control, raw_output, out_report, None) }
     }
+
     fn netdata_promql_collect(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::Request, raw_control: *const types::Control, out_result: *mut *mut types::ResultHandle, out_report: *mut *mut types::Report) {
         unsafe { collect(query, raw_provider, RawRequest::Milliseconds(raw_request), raw_control, out_result, out_report) }
     }
+
     fn netdata_promql_collect_precise(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::PreciseRequest, raw_control: *const types::Control, out_result: *mut *mut types::ResultHandle, out_report: *mut *mut types::Report) {
         unsafe { collect(query, raw_provider, RawRequest::Precise(raw_request), raw_control, out_result, out_report) }
     }
+
     fn netdata_promql_report_release(value: *mut types::Report) { unsafe { release::<Report, _>(value) } }
     fn netdata_promql_result_release(value: *mut types::ResultHandle) { unsafe { release::<CollectedResult, _>(value) } }
 }

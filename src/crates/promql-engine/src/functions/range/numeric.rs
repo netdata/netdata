@@ -22,6 +22,7 @@ pub(crate) enum NumericRangeFunction {
     Mad,
     Quantile,
 }
+
 impl NumericRangeFunction {
     pub(crate) fn parameters(self) -> usize {
         match self {
@@ -56,12 +57,14 @@ pub(crate) enum NumericRangeError {
         value: f64,
     },
 }
+
 #[cfg(test)]
 impl From<StorageError> for NumericRangeError {
     fn from(error: StorageError) -> Self {
         Self::Storage(error)
     }
 }
+
 impl NumericRangeError {
     pub(crate) fn message(trend: bool, value: f64) -> Vec<u8> {
         let mut out = Vec::new();
@@ -96,6 +99,7 @@ pub(crate) struct Regression {
     constant: bool,
     intercept_time: i64,
 }
+
 impl Regression {
     pub(crate) fn add(&mut self, time: i64, value: f64, intercept_time: Option<i64>) {
         if self.count == 0 {
@@ -113,6 +117,7 @@ impl Regression {
         (self.xy, self.cxy) = compensated_add(source_mul(x, value), self.xy, self.cxy);
         (self.x2, self.cx2) = compensated_add(x * x, self.x2, self.cx2);
     }
+
     fn finish(mut self) -> (f64, f64) {
         if self.constant {
             return if self.initial.is_infinite() {
@@ -162,6 +167,7 @@ struct Smoothing {
     current: f64,
     trend: f64,
 }
+
 impl Smoothing {
     fn add(&mut self, value: f64, sf: f64, tf: f64) {
         if self.count == 0 {
@@ -200,6 +206,7 @@ pub(crate) struct NumericStep {
     _parameters_samples: crate::base::statistics::OwnedSamples,
     state_samples: Option<crate::base::statistics::OwnedSamples>,
 }
+
 impl NumericStep {
     pub(crate) fn new(
         function: NumericRangeFunction,
@@ -337,6 +344,7 @@ mod tests {
     // The kernel finishes by value; the driver holds it until its single pass completes.
     impl live_window::WindowKernel for Option<NumericStep> {
         type Output = Result<NumericRangeOutput, NumericRangeError>;
+
         fn receive(
             &mut self,
             sample: SampleRef<'_>,
@@ -347,6 +355,7 @@ mod tests {
                 .receive(sample, account);
             Ok(())
         }
+
         fn finish_pass(
             &mut self,
             account: &QueryAccounting,
@@ -402,12 +411,14 @@ mod tests {
             value: SampleValue::Float(2.0 * index as f64 + 7.0),
         }
     }
+
     fn constant(index: usize) -> Sample {
         Sample {
             value: SampleValue::Float(7.0),
             ..linear(index)
         }
     }
+
     fn window(count: usize) -> TimeBounds {
         TimeBounds {
             start_ms: 0,
@@ -418,12 +429,14 @@ mod tests {
     fn acquisition_linear(index: usize) -> Sample {
         linear(index + 1)
     }
+
     fn acquisition_native(index: usize) -> Sample {
         Sample {
             value: SampleValue::FloatHistogram(FloatHistogram::default()),
             ..acquisition_linear(index)
         }
     }
+
     fn acquisition_last_native(index: usize) -> Sample {
         if index == 2 {
             acquisition_native(index)
@@ -431,6 +444,7 @@ mod tests {
             acquisition_linear(index)
         }
     }
+
     fn acquisition_one_float(index: usize) -> Sample {
         if index == 0 {
             acquisition_linear(index)
@@ -438,12 +452,14 @@ mod tests {
             acquisition_native(index)
         }
     }
+
     fn acquisition_stale(index: usize) -> Sample {
         Sample {
             value: SampleValue::Float(f64::from_bits(crate::model::value::STALE_NAN_BITS)),
             ..acquisition_linear(index)
         }
     }
+
     fn assert_acquisition_closed(source: &GeneratedSeries, account: &QueryAccounting) {
         assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
         assert_eq!(
@@ -634,6 +650,7 @@ mod tests {
                 )),
             }
         }
+
         // Original registered Go functions retain the sample NaN through prediction.
         for page in [1, 17, 1024] {
             let engine = EngineAccounting::default();
@@ -745,6 +762,7 @@ mod tests {
                 ..linear(index)
             }
         }
+
         fn mixed(index: usize) -> Sample {
             if index == 0 {
                 constant(index)
@@ -755,12 +773,14 @@ mod tests {
                 }
             }
         }
+
         fn histogram(index: usize) -> Sample {
             Sample {
                 value: SampleValue::FloatHistogram(FloatHistogram::default()),
                 ..linear(index)
             }
         }
+
         for page in [1, 17, 1024] {
             let account = EngineAccounting::default().query();
             let source = GeneratedSeries::new(4, page, changing);
@@ -835,6 +855,7 @@ mod tests {
                 ..linear(index)
             }
         }
+
         for page in [1, 17, 1024] {
             let engine = EngineAccounting::default();
             let account = engine.query();

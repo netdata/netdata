@@ -181,6 +181,7 @@ fn parenthesized_extended_matrices_in_parameters_reject_histograms_in_the_widene
     // 2906-2942) before the function's nil-matrix call. h holds histograms at 1s to 3s, n holds
     // 1, 2, 3; lookback 1s. Expected values: Prometheus v0.315.0 through the oracle.
     use crate::testing::samples::{Sample, SampleValue};
+
     fn native(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -192,6 +193,7 @@ fn parenthesized_extended_matrices_in_parameters_reject_histograms_in_the_widene
             }),
         }
     }
+
     let mut settings = EngineOptions::default();
     settings.parser.extended_range_selectors = true;
     settings.lookback_ms = 1000;
@@ -408,6 +410,7 @@ fn parenthesized_range_arguments_keep_values_and_source_positions() {
         sample.value = crate::testing::samples::SampleValue::Float((index + 1) as f64);
         sample
     }
+
     // Pinned Go ordinary-selector capture also checks the extrapolated rate values.
     let cases: [(&str, f64); 19] = [
         ("rate", 0.625),

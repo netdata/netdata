@@ -14,6 +14,7 @@ pub(crate) struct Producers {
     values: Vec<f64>,
     samples: crate::base::statistics::OwnedSamples,
 }
+
 impl Producers {
     pub(crate) fn new(account: &QueryAccounting) -> Self {
         Self {
@@ -21,6 +22,7 @@ impl Producers {
             samples: crate::base::statistics::OwnedSamples::new(account, 0),
         }
     }
+
     fn push(&mut self, value: f64, samples: Option<crate::base::statistics::OwnedSamples>) {
         self.values.push(value);
         if let Some(samples) = samples {
@@ -29,13 +31,16 @@ impl Producers {
             self.samples.add(1);
         }
     }
+
     #[cfg(test)]
     fn accounting(&self) -> &QueryAccounting {
         self.samples.accounting()
     }
 }
+
 impl std::ops::Deref for Producers {
     type Target = [f64];
+
     fn deref(&self) -> &Self::Target {
         &self.values
     }

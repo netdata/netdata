@@ -32,12 +32,14 @@ struct FixtureSeries {
     labels: Vec<(Vec<u8>, Vec<u8>)>,
     points: Vec<Sample>,
 }
+
 struct FixtureProvider {
     id: String,
     series: Vec<FixtureSeries>,
     page_size: usize,
     faults: Vec<Fault>,
 }
+
 struct Fault {
     metric: Vec<u8>,
     series: Option<Vec<u8>>,
@@ -47,6 +49,7 @@ struct Fault {
     fail_at: i64,
     phase: Option<CursorFault>,
 }
+
 struct CursorFault {
     next_times: Vec<i64>,
     seek_targets: Vec<i64>,
@@ -54,6 +57,7 @@ struct CursorFault {
     seek_eof: bool,
     message: Vec<u8>,
 }
+
 impl FixtureProvider {
     fn decode(request: &Value) -> Result<Self, Error> {
         let data = &request["dataset"];
@@ -187,18 +191,22 @@ impl FixtureProvider {
         })
     }
 }
+
 struct FixtureQuery<'a>(&'a FixtureProvider);
+
 struct FixtureSelection<'a> {
     provider: &'a FixtureProvider,
     index: usize,
     selector: &'a [u8],
     fault: Option<&'a Fault>,
 }
+
 struct FixtureHandle<'a> {
     series: &'a FixtureSeries,
     page_size: usize,
     fault: Option<&'a Fault>,
 }
+
 /// Bounded-point owner. It retains page identities, never a decoded page array.
 struct FixtureVector<'a> {
     points: &'a [Sample],
@@ -283,8 +291,10 @@ impl FixtureVector<'_> {
         })
     }
 }
+
 impl Provider for FixtureProvider {
     type Query<'a> = FixtureQuery<'a>;
+
     fn open(
         &self,
         _bounds: TimeBounds,
@@ -294,11 +304,13 @@ impl Provider for FixtureProvider {
         Ok(FixtureQuery(self))
     }
 }
+
 impl QueryProvider for FixtureQuery<'_> {
     type Selection<'a>
         = FixtureSelection<'a>
     where
         Self: 'a;
+
     fn select(
         &self,
         request: SelectionRequest<'_>,
@@ -331,8 +343,10 @@ impl QueryProvider for FixtureQuery<'_> {
         })
     }
 }
+
 impl<'a> SeriesSelection for FixtureSelection<'a> {
     type Series = FixtureHandle<'a>;
+
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError> {
         control.check()?;
         let Some(series) = self.provider.series.get(self.index) else {
@@ -359,6 +373,7 @@ impl<'a> SeriesSelection for FixtureSelection<'a> {
             fault,
         }))
     }
+
     fn diagnostic_count(&self) -> usize {
         usize::from(
             self.fault
@@ -366,6 +381,7 @@ impl<'a> SeriesSelection for FixtureSelection<'a> {
                 .is_some(),
         )
     }
+
     fn diagnostic<R>(
         &self,
         index: usize,
@@ -382,18 +398,22 @@ impl<'a> SeriesSelection for FixtureSelection<'a> {
         })
     }
 }
+
 impl Series for FixtureHandle<'_> {
     type Vector<'a>
         = FixtureVector<'a>
     where
         Self: 'a;
+
     fn label_count(&self) -> usize {
         self.series.labels.len()
     }
+
     fn label(&self, index: usize) -> LabelRef<'_> {
         let (name, value) = &self.series.labels[index];
         LabelRef { name, value }
     }
+
     fn vector_cursor(
         &self,
         bounds: TimeBounds,
@@ -419,6 +439,7 @@ impl Series for FixtureHandle<'_> {
         })
     }
 }
+
 impl VectorCursor for FixtureVector<'_> {
     fn next(&mut self, until_ms: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
         if let Some(message) = &self.failed {
@@ -530,6 +551,7 @@ fn messages(annotations: &Annotations, severity: Severity) -> Vec<String> {
     messages.sort();
     messages
 }
+
 fn result_rows(result: &CollectedResult) -> Vec<Value> {
     if let Some((time, value)) = result.scalar {
         return vec![
@@ -553,13 +575,16 @@ fn result_rows(result: &CollectedResult) -> Vec<Value> {
         json!({"labels": labels, "points": points})
     }).collect()
 }
+
 fn observations(observed: &QueryObservations) -> Value {
     let samples = observed.statistics.samples;
     json!({"statistics": {"total_queryable_samples": samples.total_queryable_samples, "samples_read": samples.samples_read, "peak_samples": samples.peak_samples}, "samples_fetched": observed.samples_fetched, "work": observed.work, "provider_calls": observed.provider_calls, "output_samples": observed.output_samples, "elapsed_ns": observed.elapsed.as_nanos().to_string(), "counter_overflowed": observed.counter_overflowed})
 }
+
 fn failure(phase: &str, kind: &str, message: &[u8]) -> Value {
     json!({"phase": phase, "type": kind, "message": encoded_bytes(message)})
 }
+
 fn parse_failure(source: &[u8], errors: &[ParseError]) -> Value {
     let first = &errors[0];
     let position = if source.is_empty() {
@@ -581,6 +606,7 @@ fn parse_failure(source: &[u8], errors: &[ParseError]) -> Value {
     result["parse_errors"] = json!(errors.iter().map(|e| json!({"start": e.span.start, "end": e.span.end, "line_offset": 0, "message": encoded_bytes(&e.message)})).collect::<Vec<_>>());
     result
 }
+
 fn precise_request(request: &Value) -> Result<Option<PreciseQueryRequest>, Error> {
     let Some(precise) = request.get("precise") else {
         return Ok(None);
@@ -615,6 +641,7 @@ fn precise_request(request: &Value) -> Result<Option<PreciseQueryRequest>, Error
         _ => return Err("unknown precise query mode".into()),
     }))
 }
+
 fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error> {
     let id = request["id"].as_str().ok_or("missing query id")?;
     if request["dataset_id"].as_str() != Some(&provider.id) {
@@ -770,6 +797,7 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
         None => json!({"id": id, "result": result, "observations": observed}),
     })
 }
+
 fn main() -> Result<(), Error> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut provider = None;

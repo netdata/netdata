@@ -16,10 +16,12 @@ use crate::{
     storage::Control,
     support::position_index::{PositionIndex, SignatureIndex},
 };
+
 pub(crate) struct Side {
     pub(crate) rows: Vec<Descriptor>,
     signatures: Vec<usize>,
 }
+
 /// The labels that a match reads, as the first row with them has them.
 struct Signature {
     side: usize,
@@ -27,22 +29,27 @@ struct Signature {
     part: label_sets::MatchingPart,
     hash: u64,
 }
+
 enum CacheKey {
     // Original-side positions remain valid for this Plan's immutable labels.
     Rows([usize; 2]),
     Encoded(Vec<u8>),
 }
+
 // One entry for each result row.
 const _: () = assert!(size_of::<CacheKey>() == size_of::<Vec<u8>>());
+
 struct CacheEntry {
     key: CacheKey,
     hash: u64,
     labels: OwnedLabels,
 }
+
 pub(crate) struct Cache {
     entries: Vec<CacheEntry>,
     index: PositionIndex,
 }
+
 impl Cache {
     pub(crate) fn new() -> Self {
         Self {
@@ -50,6 +57,7 @@ impl Cache {
             index: PositionIndex::new(),
         }
     }
+
     fn position(
         &self,
         sides: &[Side; 2],
@@ -90,11 +98,13 @@ impl Cache {
         Ok((hash, position))
     }
 }
+
 pub(crate) struct Plan {
     pub(crate) sides: [Side; 2],
     signatures: Vec<Signature>,
     index: PositionIndex,
 }
+
 impl Plan {
     pub(crate) fn new(
         rows: [Vec<Descriptor>; 2],
@@ -179,6 +189,7 @@ struct Active {
     row: usize,
     reserved: bool,
 }
+
 #[derive(Clone, Copy)]
 struct Operand {
     side: usize,
@@ -186,6 +197,7 @@ struct Operand {
     position: usize,
     fill: Option<f64>,
 }
+
 #[derive(Clone, Copy)]
 enum Choice {
     Set(Operand),
@@ -195,6 +207,7 @@ enum Choice {
         signature: usize,
     },
 }
+
 #[derive(Clone, Copy)]
 enum Phase {
     StartLeft,
@@ -210,6 +223,7 @@ enum Phase {
     Emit,
     Finished,
 }
+
 pub(crate) enum Action<'a> {
     Child {
         side: usize,
@@ -222,6 +236,7 @@ pub(crate) enum Action<'a> {
     },
     Done(Option<Diagnostic>),
 }
+
 pub(crate) struct Step<'a> {
     plan: &'a Plan,
     matching: &'a VectorMatching,
@@ -242,6 +257,7 @@ pub(crate) struct Step<'a> {
     values: [Option<crate::base::statistics::ValueParts>; 2],
     last_diagnostic: Option<Diagnostic>,
 }
+
 impl<'a> Step<'a> {
     pub(crate) fn new(
         plan: &'a Plan,
@@ -312,15 +328,18 @@ impl<'a> Step<'a> {
     fn signature(&self, side: usize, active: Active) -> usize {
         self.plan.sides[side].signatures[active.row]
     }
+
     fn operand(&self, index: usize) -> Option<Operand> {
         match self.choice.expect("current binary choice") {
             Choice::Set(value) => (index == 0).then_some(value),
             Choice::Pair { left, right, .. } => Some(if index == 0 { left } else { right }),
         }
     }
+
     fn swapped(&self) -> bool {
         self.matching.cardinality == Cardinality::OneToMany
     }
+
     fn record_seen(&mut self, hash: u64, account: &QueryAccounting) {
         if self
             .seen_index
@@ -335,6 +354,7 @@ impl<'a> Step<'a> {
                 .insert_new(hash, position, |prior| self.seen[prior], account);
         }
     }
+
     fn labels(&self, operand: Operand, account: &QueryAccounting) -> SampleLabels<'a> {
         let labels = &self.plan.sides[operand.side].rows[operand.row].labels;
         if operand.fill.is_some() {
@@ -343,6 +363,7 @@ impl<'a> Step<'a> {
             SampleLabels::Borrowed(labels)
         }
     }
+
     fn result_labels(
         &self,
         cache: &mut Cache,
@@ -476,10 +497,12 @@ impl<'a> Step<'a> {
         self.active[reserved_side][reserved_position].reserved = true;
         Ok(())
     }
+
     fn reserved(&self, signature: usize, account: &QueryAccounting) -> bool {
         let (side, position) = self.reservation_position(signature, account);
         self.active[side][position].reserved
     }
+
     fn validate(&self, account: &QueryAccounting) -> Result<(), EvaluationError> {
         if self.operator.is_set() {
             return Ok(());
@@ -521,9 +544,11 @@ impl<'a> Step<'a> {
         }
         Ok(())
     }
+
     fn present(&self, side: usize, signature: usize, account: &QueryAccounting) -> bool {
         self.first_active(side, signature, account).is_some()
     }
+
     fn choose(&mut self, account: &QueryAccounting) -> bool {
         loop {
             account.work(1);
@@ -615,6 +640,7 @@ impl<'a> Step<'a> {
             return true;
         }
     }
+
     pub(crate) fn advance<'b>(
         &mut self,
         options: EvaluationOptions,
@@ -796,6 +822,7 @@ impl<'a> Step<'a> {
         }
     }
 }
+
 fn reservation_hash(signature: usize, hash: u64) -> u64 {
     label_hash::avalanche(signature as u64) ^ hash.rotate_left(17)
 }

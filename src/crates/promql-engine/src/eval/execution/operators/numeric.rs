@@ -681,6 +681,7 @@ mod tests {
             }
             linear(i)
         }
+
         for kind in [NumericRangeFunction::Deriv, NumericRangeFunction::Quantile] {
             let account = EngineAccounting::default().query();
             let window = NumericWindow {
@@ -725,6 +726,7 @@ mod tests {
                 }
             }
         }
+
         for (kind, parameters, values, replay) in [
             (
                 NumericRangeFunction::Quantile,
@@ -808,6 +810,7 @@ mod tests {
                 linear(index)
             }
         }
+
         for (kind, values) in [
             (NumericRangeFunction::Mad, [Some(0.), Some(2.)]),
             (NumericRangeFunction::Deriv, [None, Some(2.)]),
@@ -861,6 +864,7 @@ mod tests {
             }
             sample
         }
+
         let window = NumericWindow {
             kind: NumericRangeFunction::Smoothing,
             parameters: [-0., 0.5],
@@ -914,6 +918,7 @@ mod tests {
             replayed: &'a Cell<usize>,
             replay_at: i64,
         }
+
         impl SeriesSource for InterruptedRank<'_> {
             fn next_point(
                 &mut self,
@@ -933,13 +938,16 @@ mod tests {
                 )
                 .map(CursorNext::Point)
             }
+
             fn release(&mut self, _: i64, _: &mut Row) -> Result<(), ExecutionError> {
                 Ok(())
             }
+
             fn window(&mut self, first_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
                 self.replay_at = first_ms;
                 Ok(())
             }
+
             fn window_next(
                 &mut self,
                 until_ms: i64,
@@ -967,6 +975,7 @@ mod tests {
                 .map(CursorNext::Point)
             }
         }
+
         for cancelled in [false, true] {
             let account = EngineAccounting::default().query();
             let control = Control::default();

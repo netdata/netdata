@@ -197,6 +197,7 @@ impl Program {
             self.instructions[edge / 2].arg
         }
     }
+
     fn set_edge(&mut self, edge: usize, value: usize) {
         if edge & 1 == 0 {
             self.instructions[edge / 2].out = value;
@@ -204,6 +205,7 @@ impl Program {
             self.instructions[edge / 2].arg = value;
         }
     }
+
     fn patch(&mut self, mut exits: Link, destination: usize) {
         while exits.head != 0 {
             let next = self.edge(exits.head);
@@ -211,6 +213,7 @@ impl Program {
             exits.head = next;
         }
     }
+
     fn append(&mut self, left: Link, right: Link) -> Link {
         if left.head == 0 {
             return right;
@@ -224,6 +227,7 @@ impl Program {
             tail: right.tail,
         }
     }
+
     fn outgoing(&mut self, code: Code, arg: usize) -> Fragment {
         let mut fragment = self.instruction(code);
         self.instructions[fragment.start].arg = arg;
@@ -233,6 +237,7 @@ impl Program {
         };
         fragment
     }
+
     fn concat(&mut self, left: Fragment, right: Fragment) -> Fragment {
         if left.start == 0 || right.start == 0 {
             return Fragment::default();
@@ -244,6 +249,7 @@ impl Program {
             nullable: left.nullable && right.nullable,
         }
     }
+
     fn alternate(&mut self, left: Fragment, right: Fragment) -> Fragment {
         if left.start == 0 {
             return right;
@@ -258,6 +264,7 @@ impl Program {
         result.nullable = left.nullable || right.nullable;
         result
     }
+
     fn question(&mut self, body: Fragment, lazy: bool) -> Fragment {
         let mut result = self.instruction(Code::Alt);
         let exit = result.start * 2 + usize::from(!lazy);
@@ -271,6 +278,7 @@ impl Program {
         );
         result
     }
+
     fn plus(&mut self, body: Fragment, lazy: bool) -> Fragment {
         let choice = self.loop_fragment(body, lazy);
         Fragment {
@@ -279,6 +287,7 @@ impl Program {
             nullable: body.nullable,
         }
     }
+
     fn loop_fragment(&mut self, body: Fragment, lazy: bool) -> Fragment {
         let mut result = self.instruction(Code::Alt);
         let exit = result.start * 2 + usize::from(!lazy);
@@ -290,6 +299,7 @@ impl Program {
         };
         result
     }
+
     fn rune(&mut self, runes: Vec<u32>, flags: u16) -> Fragment {
         let fold = flags & FOLD_CASE != 0 && runes.len() == 1 && runes::fold(runes[0]) != runes[0];
         let code = if !fold && (runes.len() == 1 || runes.len() == 2 && runes[0] == runes[1]) {

@@ -180,6 +180,7 @@ fn moving_source_timestamps_publish_the_complete_rewritten_row_on_every_callback
         fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
             Ok(())
         }
+
         fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
             if let OutputChunk::Series {
                 series_id,
@@ -205,9 +206,11 @@ fn moving_source_timestamps_publish_the_complete_rewritten_row_on_every_callback
             }
             Ok(())
         }
+
         fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
             Ok(())
         }
+
         fn abort(&mut self) {
             self.points.clear();
         }

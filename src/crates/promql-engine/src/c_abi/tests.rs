@@ -33,6 +33,7 @@ struct Fixture {
     diagnostics: Vec<types::ProviderDiagnostic>,
     gates: Option<std::sync::Arc<(std::sync::Barrier, std::sync::Barrier)>>,
 }
+
 impl Fixture {
     fn new() -> Self {
         Self {
@@ -73,6 +74,7 @@ impl Fixture {
             gates: None,
         }
     }
+
     fn table(&mut self) -> types::Provider {
         types::Provider {
             header: types::Header::of::<types::Provider>(),
@@ -93,23 +95,28 @@ impl Fixture {
             series_selector_span: None,
         }
     }
+
     fn opened(&self, index: usize) {
         self.opened[index].set(self.opened[index].get() + 1);
     }
+
     fn closed(&self, index: usize) {
         self.closed[index].set(self.closed[index].get() + 1);
     }
+
     fn cancel(&self, stage: usize) {
         if self.cancel_stage == stage {
             self.cancelled_status
                 .set(unsafe { netdata_promql_control_cancel(self.cancellation) });
         }
     }
+
     /// Returned error bytes expire at the next provider call.
     fn invalidate_error(&self) {
         self.error_bytes.borrow_mut().fill(b'X');
     }
 }
+
 struct Cursor {
     bounds: types::Bounds,
     from_ms: i64,
@@ -119,15 +126,18 @@ struct Cursor {
     replay: usize,
     replay_first: i64,
 }
+
 impl Cursor {
     /// The engine asks a cursor for no time outside its opening bounds; a real provider can refuse one.
     fn within_opening(&self, time_ms: i64) -> bool {
         (self.bounds.start_ms..=self.bounds.end_ms).contains(&time_ms)
     }
 }
+
 unsafe fn fixture<'a>(context: *mut c_void) -> &'a Fixture {
     unsafe { &*context.cast::<Fixture>() }
 }
+
 unsafe fn failure(context: *mut c_void, stage: usize, error: *mut types::Bytes) -> bool {
     if unsafe { fixture(context) }.failure == stage {
         unsafe { fixture(context) }.cancel(stage);
@@ -141,6 +151,7 @@ unsafe fn failure(context: *mut c_void, stage: usize, error: *mut types::Bytes) 
         false
     }
 }
+
 unsafe extern "C" fn query_open(
     context: *mut c_void,
     _: types::Bounds,
@@ -160,11 +171,13 @@ unsafe extern "C" fn query_open(
     unsafe { fixture(context) }.cancel(1);
     types::OK
 }
+
 unsafe extern "C" fn query_close(context: *mut c_void, _: *mut c_void) {
     let fixture = unsafe { fixture(context) };
     fixture.closed(0);
     fixture.invalidate_error();
 }
+
 unsafe extern "C" fn selection_open(
     context: *mut c_void,
     _: *mut c_void,
@@ -181,12 +194,14 @@ unsafe extern "C" fn selection_open(
     unsafe { fixture(context) }.cancel(2);
     types::OK
 }
+
 unsafe extern "C" fn selection_close(context: *mut c_void, value: *mut c_void) {
     let fixture = unsafe { fixture(context) };
     fixture.closed(1);
     fixture.invalidate_error();
     drop(unsafe { Box::from_raw(value.cast::<bool>()) });
 }
+
 unsafe extern "C" fn selection_next(
     context: *mut c_void,
     value: *mut c_void,
@@ -232,11 +247,13 @@ unsafe extern "C" fn selection_next(
     fixture.cancel(3);
     types::OK
 }
+
 unsafe extern "C" fn series_close(context: *mut c_void, _: *mut c_void) {
     let fixture = unsafe { fixture(context) };
     fixture.closed(2);
     fixture.invalidate_error();
 }
+
 unsafe extern "C" fn cursor_open(
     context: *mut c_void,
     _: *mut c_void,
@@ -272,12 +289,14 @@ unsafe extern "C" fn cursor_open(
     fixture.cancel(4);
     types::OK
 }
+
 unsafe extern "C" fn cursor_close(context: *mut c_void, value: *mut c_void) {
     let fixture = unsafe { fixture(context) };
     fixture.closed(3);
     fixture.invalidate_error();
     drop(unsafe { Box::from_raw(value.cast::<Cursor>()) });
 }
+
 unsafe fn cursor_lower_bound(fixture: &Fixture, time_ms: i64) -> usize {
     fixture
         .points
@@ -438,6 +457,7 @@ unsafe fn engine() -> *mut types::Engine {
     );
     value
 }
+
 unsafe fn compiled(engine: *mut types::Engine, source: &[u8]) -> *mut types::Query {
     let mut query = ptr::null_mut();
     let mut report = ptr::null_mut();
@@ -456,6 +476,7 @@ unsafe fn compiled(engine: *mut types::Engine, source: &[u8]) -> *mut types::Que
     assert_eq!(unsafe { netdata_promql_report_release(report) }, types::OK);
     query
 }
+
 fn instant(time_ms: i64) -> types::Request {
     types::Request {
         header: types::Header::of::<types::Request>(),
@@ -600,6 +621,7 @@ fn foreign_failures_keep_bytes_and_close_only_successful_opens() {
 fn prefixes_of_another_version_are_rejected_before_table_access() {
     #[repr(align(16))]
     struct Prefix(types::Header);
+
     // Only the 8-byte header exists: another version must be refused before anything past it is read.
     for version in [0, types::ABI_VERSION + 1] {
         let prefix = Prefix(types::Header {
@@ -645,8 +667,10 @@ fn prefixes_of_another_version_are_rejected_before_table_access() {
 fn provider_tables_of_another_version_or_a_short_size_are_rejected() {
     let engine = crate::base::accounting::EngineAccounting::default();
     let account = engine.query();
+
     #[repr(align(16))]
     struct Prefix(types::Header);
+
     for (version, size) in [
         (0, u32::MAX),
         (types::ABI_VERSION + 1, u32::MAX),
@@ -740,6 +764,7 @@ fn owned_and_borrowed_control_snapshots_preserve_status_and_remaining_time() {
 fn short_prefixes_and_invalid_deadlines_reject_before_full_access() {
     #[repr(align(16))]
     struct Prefix(types::Header);
+
     unsafe {
         let prefix = Prefix(types::Header {
             abi_version: types::ABI_VERSION,
@@ -802,17 +827,21 @@ fn short_prefixes_and_invalid_deadlines_reject_before_full_access() {
 export! {
 fn netdata_promql_test_unwind(cleaned: *const Cell<u32>, entered: *mut u32) {
     struct Guard<'a>(&'a Cell<u32>);
+
     impl Drop for Guard<'_> {
         fn drop(&mut self) {
             self.0.set(self.0.get() + 1);
         }
     }
+
     struct Payload;
+
     impl Drop for Payload {
         fn drop(&mut self) {
             panic!("secondary payload drop");
         }
     }
+
     let _guard = Guard(unsafe { &*cleaned });
     unsafe { *entered = 1 };
     std::panic::panic_any(Payload)

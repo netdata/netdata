@@ -41,6 +41,7 @@ uint64_t promql_body_length(const PROMQL_BODY *body) { return body ? body->lengt
 uint64_t promql_body_plain_length(const PROMQL_BODY *body) {
     return body ? (body->gzip ? body->plain_length : body->length) : 0;
 }
+
 bool promql_body_is_sealed(const PROMQL_BODY *body) { return body && body->sealed; }
 bool promql_body_is_gzip(const PROMQL_BODY *body) { return body && body->gzip; }
 

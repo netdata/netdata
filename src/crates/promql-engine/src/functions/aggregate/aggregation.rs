@@ -70,13 +70,16 @@ impl Group {
             native: None,
         }
     }
+
     /// Whether this is the first sample that reaches the group.
     pub(crate) fn reach(&mut self) -> bool {
         !std::mem::replace(&mut self.reached, true)
     }
+
     pub(crate) fn is_reached(&self) -> bool {
         self.reached
     }
+
     #[cfg(test)]
     pub(crate) fn add(
         &mut self,
@@ -269,6 +272,7 @@ impl Group {
         }
         Ok(None)
     }
+
     pub(crate) fn finish<'a>(
         mut self,
         labels: &'a OwnedLabels,

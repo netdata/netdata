@@ -9,6 +9,7 @@ pub enum Bytes<'a> {
     Borrowed(&'a [u8]),
     Owned(Vec<u8>),
 }
+
 impl Bytes<'_> {
     pub(super) fn copy_in(&self, work: Work<'_>) -> Self {
         match self {
@@ -16,6 +17,7 @@ impl Bytes<'_> {
             Self::Owned(bytes) => Self::Owned(work.copy(bytes)),
         }
     }
+
     pub(super) fn into_owned(self, work: Work<'_>) -> Vec<u8> {
         match self {
             Self::Borrowed(bytes) => work.copy(bytes),
@@ -23,8 +25,10 @@ impl Bytes<'_> {
         }
     }
 }
+
 impl Deref for Bytes<'_> {
     type Target = [u8];
+
     fn deref(&self) -> &[u8] {
         match self {
             Self::Borrowed(bytes) => bytes,
@@ -32,14 +36,17 @@ impl Deref for Bytes<'_> {
         }
     }
 }
+
 impl AsRef<[u8]> for Bytes<'_> {
     fn as_ref(&self) -> &[u8] {
         self
     }
 }
+
 impl PartialEq for Bytes<'_> {
     fn eq(&self, other: &Self) -> bool {
         **self == **other
     }
 }
+
 impl Eq for Bytes<'_> {}

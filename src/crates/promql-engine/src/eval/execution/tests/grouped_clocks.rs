@@ -39,6 +39,7 @@ fn grouped_histogram_provider(page: usize, groups: usize) -> FixtureProvider {
             value: crate::testing::samples::SampleValue::Float(value as f64 * f64::from(SCALE)),
         }
     }
+
     let mut provider = FixtureProvider::new(16, page, groups * 4);
     provider.filter_selectors = true;
     for (position, series) in provider.series.iter_mut().enumerate() {
@@ -175,6 +176,7 @@ fn nested_grouped_clocks_unequal_members() {
         sample.value = crate::testing::samples::SampleValue::Float((index + 1) as f64);
         sample
     }
+
     for page in [1, 17, 1024] {
         for groups in [4, 16] {
             for leaf in ["m_total", "rate(m_total[3s])"] {
@@ -1763,6 +1765,7 @@ fn dry_progress_preserves_first_final_and_later_child_failures() {
         }
         provider
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             let engine = Engine::default();

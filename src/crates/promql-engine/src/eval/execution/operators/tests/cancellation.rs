@@ -10,6 +10,7 @@ fn aggregate_parameter_and_extended_windows_stop_on_later_ticks_when_cancelled()
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let body = r#"(counter_total{instance="0"} * 0 or counter_total{instance="1"} * 0 + 10)"#;
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
@@ -93,6 +94,7 @@ fn aggregate_parameter_and_extended_windows_stop_on_later_ticks_when_cancelled()
 // hundred for each series in one pass over all of them. The test storage's own checks do not count.
 const WORK_PER_STRIDE: u64 = 8 * 1024;
 const WORK_PER_SERIES: u64 = 400;
+
 const SHAPES: &[&str] = &[
     r#"counter_total"#,
     r#"sum(counter_total)"#,
@@ -329,6 +331,7 @@ fn window_quantile_sort_observes_cancellation_inside_the_sort() {
             value: SampleValue::Float([-1.0, -0.0, 0.0, 1.0][index % 4]),
         }
     }
+
     let engine = Engine::default();
     let mut provider = FixtureProvider::new(20_000, 20_000, 1);
     provider.series[0].source.sample = signed_zero_point;

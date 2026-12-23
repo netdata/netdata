@@ -22,6 +22,7 @@ pub(crate) struct Plan {
     bindings: Vec<usize>,
     index: PositionIndex,
 }
+
 impl Plan {
     pub(crate) fn new() -> Self {
         Self {
@@ -30,6 +31,7 @@ impl Plan {
             index: PositionIndex::new(),
         }
     }
+
     pub(crate) fn input_group(&self, ordinal: usize) -> usize {
         self.bindings[ordinal]
     }
@@ -124,11 +126,13 @@ struct Group {
     indices: Vec<usize>,
     drop_name: bool,
 }
+
 struct Snapshot {
     /// Each with its ordinal.
     groups: Vec<(usize, Group)>,
     ignored: bool,
 }
+
 #[derive(Clone, Copy)]
 enum Stage {
     Scan,
@@ -137,23 +141,27 @@ enum Stage {
     Emit,
     Done,
 }
+
 struct Comparison {
     inputs: [usize; 2],
     values: [f64; 2],
     position: usize,
     samples: [Option<crate::base::statistics::OwnedSamples>; 2],
 }
+
 enum Pending {
     Empty,
     Float(f64),
     Histogram,
 }
+
 pub(crate) enum Action<'a> {
     Continue,
     Child { ordinal: &'a usize },
     Sample(EvaluatedSample<'a>),
     Done(Option<AnnotationKind>),
 }
+
 pub(crate) struct Step<'a> {
     plan: &'a Plan,
     descriptors: &'a [GroupDescriptor],
@@ -178,6 +186,7 @@ pub(crate) struct Step<'a> {
     ignored: bool,
     follow_presence: bool,
 }
+
 impl<'a> Step<'a> {
     pub(crate) fn new_current(
         plan: &'a Plan,
@@ -226,6 +235,7 @@ impl<'a> Step<'a> {
             ordinal: &self.plan.inputs[input].ordinal,
         }
     }
+
     pub(crate) fn receive(&mut self, sample: EvaluatedSample<'_>, account: &QueryAccounting) {
         account.work(1);
         let input = self.expected.expect("requested quantile input");
@@ -239,6 +249,7 @@ impl<'a> Step<'a> {
             self.pending_samples = sample.float_samples;
         }
     }
+
     fn float(&mut self) -> Result<f64, EvaluationError> {
         match std::mem::replace(&mut self.pending, Pending::Empty) {
             Pending::Float(value) => Ok(value),
@@ -247,6 +258,7 @@ impl<'a> Step<'a> {
             )),
         }
     }
+
     fn publish(&mut self, account: &QueryAccounting) {
         let groups = std::mem::replace(&mut self.groups, StepGroups::new())
             .finish(self.follow_presence, account);
@@ -258,6 +270,7 @@ impl<'a> Step<'a> {
         self.group = 0;
         self.stage = Stage::Emit;
     }
+
     fn emit(&mut self, value: f64, account: &QueryAccounting) -> Action<'a> {
         let snapshot = self.snapshot.as_ref().expect("quantile snapshot");
         let (ordinal, ref group) = snapshot.groups[self.group];
@@ -274,6 +287,7 @@ impl<'a> Step<'a> {
             drop_name: step_flag,
         })
     }
+
     #[cfg(test)]
     fn advance(&mut self, account: &QueryAccounting) -> Result<Action<'a>, EvaluationError> {
         let count = self.plan.inputs.len();

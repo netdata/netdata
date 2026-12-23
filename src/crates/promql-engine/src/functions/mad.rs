@@ -24,6 +24,7 @@ struct Median {
     plan: Plan,
     selector: Selector,
 }
+
 impl Median {
     fn deviations(count: u64, center: f64, account: &QueryAccounting) -> Self {
         let plan = Plan::new(0.5, count);
@@ -34,11 +35,13 @@ impl Median {
             selector: Selector::new(plan),
         }
     }
+
     fn receive_with(&mut self, value: f64, work: crate::histogram::work::HistogramWork<'_>) -> f64 {
         let value = self.center.map_or(value, |median| deviation(value, median));
         self.selector.receive_with(value, work);
         value
     }
+
     fn finish_pass(&mut self, account: &QueryAccounting) -> Result<Option<[u64; 2]>, StorageError> {
         self.selector.finish_pass(account)
     }
@@ -66,6 +69,7 @@ pub(crate) struct Step {
     first_nan: Option<u64>,
     mixed_nan: bool,
 }
+
 impl Step {
     pub(crate) fn new_current() -> Self {
         Self {
@@ -223,6 +227,7 @@ mod tests {
 
     impl live_window::WindowKernel for Step {
         type Output = NumericRangeOutput;
+
         fn receive(
             &mut self,
             sample: SampleRef<'_>,
@@ -231,6 +236,7 @@ mod tests {
             Step::receive(self, sample, account);
             Ok(())
         }
+
         fn finish_pass(
             &mut self,
             account: &QueryAccounting,
@@ -286,12 +292,14 @@ mod tests {
                 _ => unreachable!("declared source IEEE cases"),
             }
         }
+
         fn sample<const CASE: usize>(index: usize) -> Sample {
             Sample {
                 value: SampleValue::Float(f64::from_bits(bits(CASE)[index])),
                 ..counter(index)
             }
         }
+
         // Original registered Go outcomes include positive and negative generated NaNs.
         type SourceCase = (fn(usize) -> Sample, u64);
         let cases: [SourceCase; 8] = [
@@ -340,12 +348,14 @@ mod tests {
                 ..counter(index)
             }
         }
+
         fn stale(index: usize) -> Sample {
             Sample {
                 value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
                 ..counter(index)
             }
         }
+
         fn mixed(index: usize) -> Sample {
             if index == 0 {
                 counter(index)
@@ -353,6 +363,7 @@ mod tests {
                 histogram(index)
             }
         }
+
         for page in [1, 17, 1024] {
             for (count, sample, expected, note) in [
                 (0, counter as fn(usize) -> Sample, None, None),
@@ -520,6 +531,7 @@ mod tests {
                 counter(index)
             }
         }
+
         for page in [1, 17, 1024] {
             let engine = EngineAccounting::default();
             let account = engine.query();

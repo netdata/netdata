@@ -59,10 +59,12 @@ impl<T> StepGroups<T> {
 
 impl<T> std::ops::Index<usize> for StepGroups<T> {
     type Output = T;
+
     fn index(&self, place: usize) -> &T {
         &self.reached[place].1
     }
 }
+
 impl<T> std::ops::IndexMut<usize> for StepGroups<T> {
     fn index_mut(&mut self, place: usize) -> &mut T {
         &mut self.reached[place].1

@@ -6,6 +6,7 @@ use super::*;
 fn fractional_rate_offset_does_not_cross_the_source_alert_threshold() {
     use crate::histogram::{FloatHistogram, Span};
     use crate::testing::samples::{Sample, SampleValue};
+
     fn sample(index: usize) -> Sample {
         Sample {
             time_ms: 500 + index as i64 * 1000,
@@ -13,12 +14,14 @@ fn fractional_rate_offset_does_not_cross_the_source_alert_threshold() {
             value: SampleValue::Float(10.0 + index as f64 * 5.0),
         }
     }
+
     fn with_start(index: usize) -> Sample {
         Sample {
             start_time_ms: -498,
             ..sample(index)
         }
     }
+
     fn native(index: usize) -> Sample {
         let mut point = sample(index);
         let SampleValue::Float(value) = point.value else {
@@ -36,12 +39,14 @@ fn fractional_rate_offset_does_not_cross_the_source_alert_threshold() {
         });
         point
     }
+
     fn native_with_start(index: usize) -> Sample {
         Sample {
             start_time_ms: -498,
             ..native(index)
         }
     }
+
     for page in [1, 17, 1024] {
         for (make_sample, expression) in [
             (
@@ -86,6 +91,7 @@ fn fractional_rate_offset_does_not_cross_the_source_alert_threshold() {
 #[test]
 fn fixed_fractional_offsets_preserve_scan_and_original_storage_bounds() {
     use crate::testing::samples::{Sample, SampleValue};
+
     fn sample(index: usize) -> Sample {
         Sample {
             time_ms: [5999, 6000, 6001, 6500, 8500, 9999, 10000][index],
@@ -93,6 +99,7 @@ fn fixed_fractional_offsets_preserve_scan_and_original_storage_bounds() {
             value: SampleValue::Float(10.0 + 5.0 * index as f64),
         }
     }
+
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(7, page, 1);
         provider.series[0].source.sample = sample;
@@ -299,6 +306,7 @@ fn range_parameter_exhaustion_uses_completed_scalar_length() {
             value: crate::testing::samples::SampleValue::Float(2.0),
         }
     }
+
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(1, page, 1);
         provider.series[0].source.sample = singleton;
@@ -364,6 +372,7 @@ fn direct_timestamp_keeps_the_generic_singleton_shortcut() {
             value: crate::testing::samples::SampleValue::Float(7.0),
         }
     }
+
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(1, page, 1);
         provider.series[0].source.sample = predecessor;
@@ -401,6 +410,7 @@ fn direct_timestamp_keeps_the_generic_singleton_shortcut() {
 #[test]
 fn fixed_direct_clocks_freeze_wrapped_lookups_at_the_scope_start() {
     use crate::testing::samples::{Sample, SampleValue};
+
     fn sample<const TIME: i64>(_: usize) -> Sample {
         Sample {
             time_ms: TIME,
@@ -408,6 +418,7 @@ fn fixed_direct_clocks_freeze_wrapped_lookups_at_the_scope_start() {
             value: SampleValue::Float(7.0),
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     for page in [1, 17, 1024] {
@@ -467,6 +478,7 @@ fn a_fixed_clock_whose_lookup_wraps_selects_nothing() {
     // query. The range of the selector does not wrap, so the storage gives no sample for it: the ones at the fixed
     // times are in that range, and the lookup never asks for them.
     use crate::testing::samples::{Sample, SampleValue};
+
     fn sample(index: usize) -> Sample {
         let time_ms = (index as i64 - 1) * 18_446_744_073_709;
         Sample {
@@ -475,6 +487,7 @@ fn a_fixed_clock_whose_lookup_wraps_selects_nothing() {
             value: SampleValue::Float(7.0),
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     for page in [1, 17, 1024] {
@@ -533,6 +546,7 @@ fn a_fixed_clock_whose_lookup_wraps_selects_nothing() {
 fn a_fixed_time_at_the_first_millisecond_has_an_empty_range() {
     // The start of the range wraps to the far future. Prometheus's storage has nothing in a reversed range.
     use crate::testing::samples::{Sample, SampleValue};
+
     fn sample(_: usize) -> Sample {
         Sample {
             time_ms: 0,
@@ -540,6 +554,7 @@ fn a_fixed_time_at_the_first_millisecond_has_an_empty_range() {
             value: SampleValue::Float(7.0),
         }
     }
+
     let mut provider = FixtureProvider::new(1, 1, 1);
     provider.series[0].source.sample = sample;
     let engine = Engine::default();
@@ -643,6 +658,7 @@ fn fixed_range_calls_emit_one_logical_overlap_and_every_output_step() {
         sample.start_time_ms = [100, 500, 1500, 2500][index];
         sample
     }
+
     for page_size in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(4, page_size, 1);
         provider.series[0].labels = vec![(b"__name__".to_vec(), b"m".to_vec())];
@@ -726,6 +742,7 @@ fn zero_lookback_uses_the_source_default_and_fractional_rate_keeps_threshold_bit
             value: crate::testing::samples::SampleValue::Float(index as f64),
         }
     }
+
     let mut provider = FixtureProvider::new(1, 1, 1);
     let engine = Engine::default();
     let control = Control::default();

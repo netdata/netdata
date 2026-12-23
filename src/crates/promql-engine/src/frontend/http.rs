@@ -7,6 +7,7 @@ pub const MIN_TIME: Timestamp = Timestamp {
     unix_seconds: -9_223_309_901_257_974,
     nanoseconds: 0,
 };
+
 pub const MAX_TIME: Timestamp = Timestamp {
     unix_seconds: 9_223_309_901_257_974,
     nanoseconds: 999_999_999,

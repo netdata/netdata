@@ -44,6 +44,7 @@ pub struct Header {
     pub abi_version: u32,
     pub struct_size: u32,
 }
+
 impl Header {
     pub fn of<T>() -> Self {
         Self {
@@ -52,12 +53,14 @@ impl Header {
         }
     }
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Bytes {
     pub data: *const u8,
     pub len: u64,
 }
+
 impl Bytes {
     pub(crate) fn of(value: &[u8]) -> Self {
         Self {
@@ -66,18 +69,21 @@ impl Bytes {
         }
     }
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Label {
     pub name: Bytes,
     pub value: Bytes,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Labels {
     pub data: *const Label,
     pub len: u64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Matcher {
@@ -86,19 +92,23 @@ pub struct Matcher {
     pub name: Bytes,
     pub value: Bytes,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Matchers {
     pub data: *const Matcher,
     pub len: u64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ByteArray {
     pub data: *const Bytes,
     pub len: u64,
 }
+
 pub type Span = crate::histogram::Span;
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct SpanArray {
@@ -107,6 +117,7 @@ pub struct SpanArray {
     pub present: u32,
     pub reserved: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct I64Array {
@@ -115,6 +126,7 @@ pub struct I64Array {
     pub present: u32,
     pub reserved: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct F64Array {
@@ -123,6 +135,7 @@ pub struct F64Array {
     pub present: u32,
     pub reserved: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct IntegerHistogram {
@@ -138,6 +151,7 @@ pub struct IntegerHistogram {
     pub negative_buckets: I64Array,
     pub custom_values: F64Array,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct FloatHistogram {
@@ -153,6 +167,7 @@ pub struct FloatHistogram {
     pub negative_buckets: F64Array,
     pub custom_values: F64Array,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct HistogramBucket {
@@ -162,6 +177,7 @@ pub struct HistogramBucket {
     pub lower_inclusive: u32,
     pub upper_inclusive: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub union ValuePayload {
@@ -169,11 +185,13 @@ pub union ValuePayload {
     pub integer_histogram: *const IntegerHistogram,
     pub float_histogram: *const FloatHistogram,
 }
+
 impl Default for ValuePayload {
     fn default() -> Self {
         Self { float_bits: 0 }
     }
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Value {
@@ -181,6 +199,7 @@ pub struct Value {
     pub reserved: u32,
     pub payload: ValuePayload,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Sample {
@@ -188,24 +207,28 @@ pub struct Sample {
     pub start_time_ms: i64,
     pub value: Value,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Samples {
     pub data: *const Sample,
     pub len: u64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Bounds {
     pub start_ms: i64,
     pub end_ms: i64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Position {
     pub start: u64,
     pub end: u64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ProviderDiagnostic {
@@ -214,12 +237,14 @@ pub struct ProviderDiagnostic {
     pub position: Position,
     pub message: Bytes,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ProviderDiagnostics {
     pub data: *const ProviderDiagnostic,
     pub len: u64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Annotation {
@@ -230,12 +255,14 @@ pub struct Annotation {
     pub raw_message: Bytes,
     pub message: Bytes,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Annotations {
     pub data: *const Annotation,
     pub len: u64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct SelectionRequest {
@@ -248,17 +275,20 @@ pub struct SelectionRequest {
     pub grouping_present: u32,
     pub grouping: ByteArray,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct SeriesOpen {
     pub handle: *mut c_void,
     pub labels: Labels,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct CursorOpen {
     pub handle: *mut c_void,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Point {
@@ -266,6 +296,7 @@ pub struct Point {
     pub rollup_interval_s: u32,
     pub reserved: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct SelectorSpan {
@@ -274,6 +305,7 @@ pub struct SelectorSpan {
 }
 
 macro_rules! opaque { ($($name:ident),*) => { $(#[repr(C)] pub struct $name { _private: [u8; 0] })* }; }
+
 opaque!(
     Engine,
     Query,
@@ -285,6 +317,7 @@ opaque!(
 );
 
 pub type Close = unsafe extern "C" fn(*mut c_void, *mut c_void);
+
 pub type QueryOpenCallback = unsafe extern "C" fn(
     *mut c_void,
     Bounds,
@@ -292,6 +325,7 @@ pub type QueryOpenCallback = unsafe extern "C" fn(
     *mut *mut c_void,
     *mut Bytes,
 ) -> u32;
+
 pub type SelectionOpenCallback = unsafe extern "C" fn(
     *mut c_void,
     *mut c_void,
@@ -300,6 +334,7 @@ pub type SelectionOpenCallback = unsafe extern "C" fn(
     *mut *mut c_void,
     *mut Bytes,
 ) -> u32;
+
 pub type SelectionNextCallback = unsafe extern "C" fn(
     *mut c_void,
     *mut c_void,
@@ -308,6 +343,7 @@ pub type SelectionNextCallback = unsafe extern "C" fn(
     *mut ProviderDiagnostics,
     *mut Bytes,
 ) -> u32;
+
 pub type CursorOpenCallback = unsafe extern "C" fn(
     *mut c_void,
     *mut c_void,
@@ -316,6 +352,7 @@ pub type CursorOpenCallback = unsafe extern "C" fn(
     *mut CursorOpen,
     *mut Bytes,
 ) -> u32;
+
 pub type NextCallback = unsafe extern "C" fn(
     *mut c_void,
     *mut c_void,
@@ -324,10 +361,13 @@ pub type NextCallback = unsafe extern "C" fn(
     *mut Point,
     *mut Bytes,
 ) -> u32;
+
 pub type ReleaseCallback =
     unsafe extern "C" fn(*mut c_void, *mut c_void, i64, *const CallbackControl, *mut Bytes) -> u32;
+
 pub type WindowCallback =
     unsafe extern "C" fn(*mut c_void, *mut c_void, i64, *const CallbackControl, *mut Bytes) -> u32;
+
 pub type TierPlanCallback = unsafe extern "C" fn(*mut c_void, i64, i64, bool, bool, i64);
 pub type SelectorSpanCallback = unsafe extern "C" fn(*mut c_void) -> SelectorSpan;
 
@@ -351,6 +391,7 @@ pub struct Provider {
     pub query_tier_plan: Option<TierPlanCallback>,
     pub series_selector_span: Option<SelectorSpanCallback>,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct EngineOptions {
@@ -360,6 +401,7 @@ pub struct EngineOptions {
     pub lookback_ms: i64,
     pub no_step_subquery_interval_ms: i64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ControlOptions {
@@ -368,6 +410,7 @@ pub struct ControlOptions {
     pub nanoseconds: u32,
     pub seconds: u64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Duration {
@@ -375,6 +418,7 @@ pub struct Duration {
     pub nanoseconds: u32,
     pub reserved: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ControlState {
@@ -382,6 +426,7 @@ pub struct ControlState {
     pub deadline_present: u32,
     pub remaining: Duration,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Request {
@@ -392,6 +437,7 @@ pub struct Request {
     pub end_ms: i64,
     pub step_ms: i64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Timestamp {
@@ -399,6 +445,7 @@ pub struct Timestamp {
     pub nanoseconds: u32,
     pub reserved: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct NumericText {
@@ -406,6 +453,7 @@ pub struct NumericText {
     pub reserved: u32,
     pub bytes: [u8; 384],
 }
+
 impl Default for NumericText {
     fn default() -> Self {
         Self {
@@ -415,6 +463,7 @@ impl Default for NumericText {
         }
     }
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct PreciseRequest {
@@ -426,6 +475,7 @@ pub struct PreciseRequest {
     pub interval_ns: i64,
     pub lookback_ns: i64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct OutputHeader {
@@ -435,18 +485,21 @@ pub struct OutputHeader {
     pub end_ms: i64,
     pub step_ms: i64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Scalar {
     pub time_ms: i64,
     pub value_bits: u64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StringValue {
     pub time_ms: i64,
     pub value: Bytes,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct SeriesChunk {
@@ -454,6 +507,7 @@ pub struct SeriesChunk {
     pub labels: Labels,
     pub points: Samples,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub union ChunkPayload {
@@ -462,6 +516,7 @@ pub union ChunkPayload {
     pub string: StringValue,
     pub series: SeriesChunk,
 }
+
 impl Default for ChunkPayload {
     fn default() -> Self {
         Self {
@@ -469,6 +524,7 @@ impl Default for ChunkPayload {
         }
     }
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Chunk {
@@ -476,6 +532,7 @@ pub struct Chunk {
     pub reserved: u32,
     pub payload: ChunkPayload,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StatisticsTimings {
@@ -485,6 +542,7 @@ pub struct StatisticsTimings {
     pub exec_queue_time: Duration,
     pub exec_total_time: Duration,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StatisticsSamples {
@@ -492,12 +550,14 @@ pub struct StatisticsSamples {
     pub samples_read: u64,
     pub peak_samples: u64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Statistics {
     pub timings: StatisticsTimings,
     pub samples: StatisticsSamples,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct QueryObservations {
@@ -510,6 +570,7 @@ pub struct QueryObservations {
     pub counter_overflowed: u32,
     pub reserved: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct EngineObservations {
@@ -520,27 +581,33 @@ pub struct EngineObservations {
     pub counter_overflowed: u32,
     pub reserved: u32,
 }
+
 pub type BeginCallback = unsafe extern "C" fn(
     *mut c_void,
     *const OutputHeader,
     *const CallbackControl,
     *mut Bytes,
 ) -> u32;
+
 pub type ChunkCallback =
     unsafe extern "C" fn(*mut c_void, *const Chunk, *const CallbackControl, *mut Bytes) -> u32;
+
 pub type CommitCallback = unsafe extern "C" fn(
     *mut c_void,
     *const QueryObservations,
     *const CallbackControl,
     *mut Bytes,
 ) -> u32;
+
 pub type AbortCallback = unsafe extern "C" fn(*mut c_void);
+
 pub type HistogramBucketCallback = unsafe extern "C" fn(
     *mut c_void,
     *const HistogramBucket,
     *const CallbackControl,
     *mut Bytes,
 ) -> u32;
+
 pub type SortCompareCallback = unsafe extern "C" fn(
     *mut c_void,
     u64,
@@ -549,6 +616,7 @@ pub type SortCompareCallback = unsafe extern "C" fn(
     *mut i32,
     *mut Bytes,
 ) -> u32;
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Output {
@@ -559,6 +627,7 @@ pub struct Output {
     pub commit: Option<CommitCallback>,
     pub abort: Option<AbortCallback>,
 }
+
 pub type FinalIdentityCallback =
     unsafe extern "C" fn(*mut c_void, u64, u64, Labels, *const CallbackControl, *mut Bytes) -> u32;
 
@@ -569,6 +638,7 @@ pub struct OutputWithIdentity {
     pub prefix: Output,
     pub final_identity: Option<FinalIdentityCallback>,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Error {
@@ -577,6 +647,7 @@ pub struct Error {
     pub position: Position,
     pub message: Bytes,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ResultInfo {
@@ -586,6 +657,7 @@ pub struct ResultInfo {
     pub series_count: u64,
     pub annotation_count: u64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct SeriesInfo {
@@ -593,6 +665,7 @@ pub struct SeriesInfo {
     pub label_count: u64,
     pub point_count: u64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct PointInfo {

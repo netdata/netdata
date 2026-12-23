@@ -88,6 +88,7 @@ mod tests {
         status: u32,
         cancel: bool,
     }
+
     unsafe extern "C" fn compare(
         context: *mut std::ffi::c_void,
         left: u64,
@@ -117,6 +118,7 @@ mod tests {
         }
         receiver.status
     }
+
     fn call(
         data: *mut u64,
         count: u64,
@@ -138,6 +140,7 @@ mod tests {
         };
         (status, report)
     }
+
     fn receiver(keys: Vec<u64>) -> Comparator {
         Comparator {
             keys,

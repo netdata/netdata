@@ -5,31 +5,40 @@ use super::*;
 #[test]
 fn failed_selection_positions_count_work_without_replacing_provider_error() {
     use crate::storage::{ProviderDiagnosticRef, SelectionRequest, SeriesSelection};
+
     #[derive(Clone, Copy)]
     struct FailedSelection {
         position: usize,
     }
+
     impl Provider for FailedSelection {
         type Query<'a> = Self;
+
         fn open(&self, _: TimeBounds, _: &Control) -> Result<Self, StorageError> {
             Ok(*self)
         }
     }
+
     impl QueryProvider for FailedSelection {
         type Selection<'a> = Self;
+
         fn select(&self, _: SelectionRequest<'_>, _: &Control) -> Result<Self, StorageError> {
             Ok(*self)
         }
     }
+
     impl SeriesSelection for FailedSelection {
         type Series = crate::testing::test_storage::FixtureHandle<'static>;
+
         fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError> {
             control.cancellation.cancel();
             Err(StorageError::Provider(b"selection failure".to_vec()))
         }
+
         fn diagnostic_count(&self) -> usize {
             1
         }
+
         fn diagnostic<R>(
             &self,
             _: usize,
@@ -45,6 +54,7 @@ fn failed_selection_positions_count_work_without_replacing_provider_error() {
             })
         }
     }
+
     let engine = Engine::default();
     let source = format!("{}counter_total", " ".repeat(32_768));
     let query = engine
@@ -155,6 +165,7 @@ fn cancellation_while_labels_are_read_stops_the_query() {
 #[test]
 fn selection_input_cancellation_and_partial_output_close_the_provider() {
     use crate::testing::test_storage::counter as sample;
+
     fn native_sample(index: usize) -> crate::testing::samples::Sample {
         let mut point = sample(index);
         point.value = crate::testing::samples::SampleValue::FloatHistogram(
@@ -170,6 +181,7 @@ fn selection_input_cancellation_and_partial_output_close_the_provider() {
         );
         point
     }
+
     for (operator, native) in [
         ("topk", false),
         ("bottomk", false),

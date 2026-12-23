@@ -26,7 +26,9 @@ func f(s string) float64 {
 	}
 	return math.Float64frombits(u)
 }
+
 func bits(v float64) string { return fmt.Sprintf("%016x", math.Float64bits(v)) }
+
 func spanSnapshot(s []histogram.Span) []histogram.Span {
 	if s == nil {
 		return nil
@@ -35,6 +37,7 @@ func spanSnapshot(s []histogram.Span) []histogram.Span {
 	copy(out, s)
 	return out
 }
+
 func floatsSnapshot(s []float64) []string {
 	if s == nil {
 		return nil
@@ -45,12 +48,14 @@ func floatsSnapshot(s []float64) []string {
 	}
 	return out
 }
+
 func state(h *histogram.FloatHistogram) any {
 	if h == nil {
 		return nil
 	}
 	return map[string]any{"zero_count": bits(h.ZeroCount), "count": bits(h.Count), "sum": bits(h.Sum), "zero_threshold": bits(h.ZeroThreshold), "schema": h.Schema, "hint": h.CounterResetHint, "positive": floatsSnapshot(h.PositiveBuckets), "negative": floatsSnapshot(h.NegativeBuckets), "positive_spans": spanSnapshot(h.PositiveSpans), "negative_spans": spanSnapshot(h.NegativeSpans), "custom": floatsSnapshot(h.CustomValues)}
 }
+
 func run(c Case) (out map[string]any) {
 	out = map[string]any{"id": c.ID, "request": c}
 	defer func() {
@@ -69,6 +74,7 @@ func run(c Case) (out map[string]any) {
 	out["after"] = state(h)
 	return
 }
+
 func main() {
 	raw, e := os.ReadFile(os.Args[1])
 	if e != nil {

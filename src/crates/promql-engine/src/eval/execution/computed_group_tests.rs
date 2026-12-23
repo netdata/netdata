@@ -182,6 +182,7 @@ fn scalar_operand_subquery_windows_match_go_reference_with_special_values() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for body in [
@@ -247,6 +248,7 @@ fn fixed_scalar_windows_preserve_name_projection_and_native_fallback() {
         }
         sample
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for mode in 0..3 {
@@ -426,6 +428,7 @@ fn computed_selector_points_preserve_mixed_values_source_clocks_and_logical_stat
             },
         }
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for expression in [
@@ -481,6 +484,7 @@ fn completed_windows_materialize_exact_nan_and_zero_bits_for_temporal_sort() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             let engine = Engine::default();
@@ -580,6 +584,7 @@ fn dry_progress_preserves_sparse_stale_windows_and_annotations() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for expression in [

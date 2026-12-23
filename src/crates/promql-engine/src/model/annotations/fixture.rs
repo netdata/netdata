@@ -14,15 +14,18 @@ fn bytes(value: &Value, key: &str) -> Result<Vec<u8>, String> {
         .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|e| e.to_string()))
         .collect()
 }
+
 fn float(value: &Value, key: &str) -> Result<f64, String> {
     let bytes: [u8; 8] = bytes(value, key)?
         .try_into()
         .map_err(|_| "expected binary64 bytes")?;
     Ok(f64::from_bits(u64::from_be_bytes(bytes)))
 }
+
 fn integer(value: &Value, key: &str) -> i64 {
     value.get(key).and_then(Value::as_i64).unwrap_or(0)
 }
+
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut out = String::new();

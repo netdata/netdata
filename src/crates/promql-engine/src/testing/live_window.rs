@@ -31,11 +31,13 @@ use crate::{
 /// completion check that may ask for another pass over the same retained window.
 pub(crate) trait WindowKernel {
     type Output;
+
     fn receive(
         &mut self,
         sample: SampleRef<'_>,
         account: &QueryAccounting,
     ) -> Result<(), StorageError>;
+
     /// None requests another pass over the same window.
     fn finish_pass(
         &mut self,

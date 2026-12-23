@@ -35,6 +35,7 @@ enum Event {
     SelectionClosed(usize),
     QueryClosed,
 }
+
 struct Source {
     data: FixtureProvider,
     events: RefCell<Vec<Event>>,
@@ -44,6 +45,7 @@ struct Source {
     cancel_metadata: Option<(usize, usize)>,
     notes: Vec<(usize, Severity, Vec<u8>)>,
 }
+
 impl Source {
     fn new() -> Self {
         let mut data = FixtureProvider::new(4, 1, 2);
@@ -61,6 +63,7 @@ impl Source {
             notes: Vec::new(),
         }
     }
+
     fn select_names(&self) -> Vec<Vec<u8>> {
         self.events
             .borrow()
@@ -71,6 +74,7 @@ impl Source {
             })
             .collect()
     }
+
     fn assert_closed(&self) {
         self.data.assert_closed();
         let events = self.events.borrow();
@@ -98,24 +102,29 @@ impl Source {
         }
     }
 }
+
 struct Query<'a> {
     source: &'a Source,
     inner: FixtureQuery<'a>,
 }
+
 struct Selection<'a> {
     source: &'a Source,
     inner: FixtureSelection<'a>,
     site: usize,
     index: usize,
 }
+
 struct Handle<'a> {
     source: &'a Source,
     inner: FixtureHandle<'a>,
     site: usize,
     index: usize,
 }
+
 impl Provider for Source {
     type Query<'a> = Query<'a>;
+
     fn open(&self, bounds: TimeBounds, control: &Control) -> Result<Self::Query<'_>, StorageError> {
         self.events.borrow_mut().push(Event::Open {
             start_ms: bounds.start_ms,
@@ -127,11 +136,13 @@ impl Provider for Source {
         })
     }
 }
+
 impl QueryProvider for Query<'_> {
     type Selection<'a>
         = Selection<'a>
     where
         Self: 'a;
+
     fn select(
         &self,
         request: SelectionRequest<'_>,
@@ -161,8 +172,10 @@ impl QueryProvider for Query<'_> {
         })
     }
 }
+
 impl<'a> SeriesSelection for Selection<'a> {
     type Series = Handle<'a>;
+
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError> {
         self.source.events.borrow_mut().push(Event::Metadata {
             site: self.site,
@@ -184,6 +197,7 @@ impl<'a> SeriesSelection for Selection<'a> {
             index,
         }))
     }
+
     fn diagnostic_count(&self) -> usize {
         self.source
             .notes
@@ -191,6 +205,7 @@ impl<'a> SeriesSelection for Selection<'a> {
             .filter(|(site, _, _)| *site == self.site)
             .count()
     }
+
     fn diagnostic<R>(
         &self,
         index: usize,
@@ -210,17 +225,21 @@ impl<'a> SeriesSelection for Selection<'a> {
         })
     }
 }
+
 impl Series for Handle<'_> {
     type Vector<'a>
         = crate::testing::test_storage::GeneratedVector<'a>
     where
         Self: 'a;
+
     fn label_count(&self) -> usize {
         self.inner.label_count()
     }
+
     fn label(&self, index: usize) -> LabelRef<'_> {
         self.inner.label(index)
     }
+
     fn vector_cursor(
         &self,
         bounds: TimeBounds,
@@ -237,6 +256,7 @@ impl Series for Handle<'_> {
         self.inner.vector_cursor(bounds, control)
     }
 }
+
 impl Drop for Handle<'_> {
     fn drop(&mut self) {
         self.source.events.borrow_mut().push(Event::SeriesClosed {
@@ -245,6 +265,7 @@ impl Drop for Handle<'_> {
         });
     }
 }
+
 impl Drop for Selection<'_> {
     fn drop(&mut self) {
         self.source
@@ -253,6 +274,7 @@ impl Drop for Selection<'_> {
             .push(Event::SelectionClosed(self.site));
     }
 }
+
 impl Drop for Query<'_> {
     fn drop(&mut self) {
         self.source.events.borrow_mut().push(Event::QueryClosed);
@@ -277,6 +299,7 @@ fn info_source() -> Source {
     ];
     source
 }
+
 fn info_options() -> EngineOptions {
     let mut options = EngineOptions::default();
     options.parser.experimental_functions = true;

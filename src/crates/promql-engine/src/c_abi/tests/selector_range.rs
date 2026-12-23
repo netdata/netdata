@@ -59,6 +59,7 @@ fn a_foreign_cursor_opens_with_the_range_of_its_selector() {
             widest_ms: 500_000,
         }
     }
+
     unsafe {
         let engine = engine();
         // timestamp() looks up 9 s, and the range of its selector ends at 8 s.

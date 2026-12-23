@@ -133,6 +133,7 @@ typedef struct netdata_promql_byte_array_t {
     const netdata_promql_bytes_t * data;
     uint64_t len;
 } netdata_promql_byte_array_t;
+
 typedef struct netdata_promql_span_t { int32_t offset; uint32_t length; } netdata_promql_span_t;
 
 typedef struct netdata_promql_span_array_t {
@@ -532,6 +533,7 @@ typedef struct netdata_promql_point_info_t {
 static inline uint64_t netdata_promql_double_bits(double value) {
     uint64_t bits; memcpy(&bits, &value, sizeof(bits)); return bits;
 }
+
 static inline double netdata_promql_double_from_bits(uint64_t bits) {
     double value; memcpy(&value, &bits, sizeof(value)); return value;
 }

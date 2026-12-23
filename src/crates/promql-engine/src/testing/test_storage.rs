@@ -259,42 +259,50 @@ struct UnitInterruption {
     after: Option<u64>,
     cancellation: crate::storage::Cancellation,
 }
+
 thread_local! {
     static UNIT_INTERRUPTION: std::cell::RefCell<Option<UnitInterruption>> = const { std::cell::RefCell::new(None) };
     static UNIT_TRANSFER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
+
 /// A look of the test storage at the control. It does not count as one of the engine: a provider may
 /// have none.
 fn provider_check(control: &Control) -> Result<(), crate::storage::Interrupted> {
     control.check_remaining().0
 }
+
 thread_local! {
     /// The work of this thread since the engine last looked at a control, and the most there was.
     static STRETCH: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
     static CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
+
 pub(crate) fn control_checked() {
     STRETCH.set((0, STRETCH.get().1));
     CHECKS.set(CHECKS.get() + 1);
 }
+
 /// Returns the operation's result and how often it looked at a control.
 pub(crate) fn control_checks<R>(operation: impl FnOnce() -> R) -> (R, u64) {
     let before = CHECKS.get();
     let result = operation();
     (result, CHECKS.get() - before)
 }
+
 /// Returns the operation's result and the most work it did without a look at the control.
 pub(crate) fn longest_stretch<R>(operation: impl FnOnce() -> R) -> (R, u64) {
     STRETCH.set((0, 0));
     let result = operation();
     (result, STRETCH.get().1)
 }
+
 /// Adds to the stretch what a loop does without counting it as work.
 pub(crate) fn stretched(amount: u64) {
     let (stretch, longest) = STRETCH.get();
     let stretch = stretch.saturating_add(amount);
     STRETCH.set((stretch, longest.max(stretch)));
 }
+
 pub(crate) fn units_observed(amount: u64) {
     if UNIT_TRANSFER.get() != 0 {
         return;
@@ -313,17 +321,21 @@ pub(crate) fn units_observed(amount: u64) {
         }
     });
 }
+
 /// Work moved between counters (row flush and absorb) was observed when it was charged.
 pub(crate) struct UnitTransfer;
+
 impl Drop for UnitTransfer {
     fn drop(&mut self) {
         UNIT_TRANSFER.set(UNIT_TRANSFER.get() - 1);
     }
 }
+
 pub(crate) fn unit_transfer() -> UnitTransfer {
     UNIT_TRANSFER.set(UNIT_TRANSFER.get() + 1);
     UnitTransfer
 }
+
 /// Returns the operation's result and the work charged after the cancellation, if it landed.
 pub(crate) fn interrupt_after_units<R>(
     control: &Control,
@@ -348,9 +360,11 @@ struct WorkInterruption {
     remaining: u64,
     cancellation: crate::storage::Cancellation,
 }
+
 thread_local! {
     static WORK_INTERRUPTION: std::cell::RefCell<Option<WorkInterruption>> = const { std::cell::RefCell::new(None) };
 }
+
 pub(crate) fn work_observed(account: &QueryAccounting, amount: u64) {
     WORK_INTERRUPTION.with_borrow_mut(|entry| {
         if let Some(entry) = entry
@@ -379,11 +393,13 @@ pub(crate) fn interrupt_after_work<R>(
     operation: impl FnOnce() -> R,
 ) -> R {
     struct Restore(Option<WorkInterruption>);
+
     impl Drop for Restore {
         fn drop(&mut self) {
             WORK_INTERRUPTION.with_borrow_mut(|entry| *entry = self.0.take());
         }
     }
+
     // Inject at actual observed work, independently of worker scheduling.
     let previous = WORK_INTERRUPTION.with_borrow_mut(|entry| {
         entry.replace(WorkInterruption {
@@ -402,26 +418,31 @@ pub(crate) struct SampleOwnerCounts {
     pub created: u64,
     pub released: u64,
 }
+
 #[cfg(test)]
 struct SampleOwnerObservation {
     query: usize,
     counts: SampleOwnerCounts,
 }
+
 #[cfg(test)]
 thread_local! {
     static SAMPLE_OWNER_OBSERVATION: std::cell::RefCell<Option<SampleOwnerObservation>> = const { std::cell::RefCell::new(None) };
 }
+
 #[cfg(test)]
 pub(crate) fn observe_sample_owners<R>(
     account: &QueryAccounting,
     operation: impl FnOnce() -> R,
 ) -> (R, SampleOwnerCounts) {
     struct Restore(Option<SampleOwnerObservation>);
+
     impl Drop for Restore {
         fn drop(&mut self) {
             SAMPLE_OWNER_OBSERVATION.with_borrow_mut(|entry| *entry = self.0.take());
         }
     }
+
     let previous = SAMPLE_OWNER_OBSERVATION.with_borrow_mut(|entry| {
         entry.replace(SampleOwnerObservation {
             query: account.test_identity(),
@@ -433,6 +454,7 @@ pub(crate) fn observe_sample_owners<R>(
     let counts = SAMPLE_OWNER_OBSERVATION.with_borrow(|entry| entry.as_ref().unwrap().counts);
     (value, counts)
 }
+
 #[cfg(test)]
 pub(crate) fn sample_owner_created(account: &QueryAccounting) {
     SAMPLE_OWNER_OBSERVATION.with_borrow_mut(|entry| {
@@ -443,6 +465,7 @@ pub(crate) fn sample_owner_created(account: &QueryAccounting) {
         }
     });
 }
+
 #[cfg(test)]
 pub(crate) fn sample_owner_resized(account: &QueryAccounting, previous: u64, next: u64) {
     if previous == 0 || next != 0 {
@@ -463,10 +486,12 @@ struct LabelObservation {
     cancel_at: Option<usize>,
     reads: usize,
 }
+
 #[cfg(test)]
 thread_local! {
     static LABEL_OBSERVATION: std::cell::RefCell<Option<LabelObservation>> = const { std::cell::RefCell::new(None) };
 }
+
 #[cfg(test)]
 pub(crate) fn observe_label_reads<R>(
     control: &Control,
@@ -474,11 +499,13 @@ pub(crate) fn observe_label_reads<R>(
     operation: impl FnOnce() -> R,
 ) -> (R, usize) {
     struct Restore(Option<LabelObservation>);
+
     impl Drop for Restore {
         fn drop(&mut self) {
             LABEL_OBSERVATION.with_borrow_mut(|entry| *entry = self.0.take());
         }
     }
+
     let previous = LABEL_OBSERVATION.with_borrow_mut(|entry| {
         entry.replace(LabelObservation {
             cancellation: control.cancellation.clone(),
@@ -491,6 +518,7 @@ pub(crate) fn observe_label_reads<R>(
     let reads = LABEL_OBSERVATION.with_borrow(|entry| entry.as_ref().unwrap().reads);
     (value, reads)
 }
+
 #[cfg(test)]
 fn label_observed() {
     LABEL_OBSERVATION.with_borrow_mut(|entry| {
@@ -936,12 +964,15 @@ impl Drop for GeneratedVector<'_> {
 
 impl Series for GeneratedSeries {
     type Vector<'a> = GeneratedVector<'a>;
+
     fn label_count(&self) -> usize {
         0
     }
+
     fn label(&self, _: usize) -> LabelRef<'_> {
         panic!("unlabelled generated series")
     }
+
     fn vector_cursor(
         &self,
         bounds: TimeBounds,
@@ -1066,6 +1097,7 @@ impl ScriptedVector<'_> {
         self.next_calls += 1;
         VectorOperation::Next(self.ordinal, self.next_calls - 1)
     }
+
     fn window_next_operation(&mut self) -> VectorOperation {
         self.window_next_calls += 1;
         VectorOperation::WindowNext(self.ordinal, self.window_next_calls - 1)
@@ -1155,12 +1187,15 @@ impl Drop for ScriptedVector<'_> {
 #[cfg(test)]
 impl Series for ScriptedSeries {
     type Vector<'a> = ScriptedVector<'a>;
+
     fn label_count(&self) -> usize {
         0
     }
+
     fn label(&self, _: usize) -> LabelRef<'_> {
         panic!("unlabelled scripted series")
     }
+
     fn vector_cursor(
         &self,
         bounds: TimeBounds,
@@ -1253,18 +1288,22 @@ pub(crate) struct FixtureCounts {
     #[cfg(test)]
     pub max_windows: std::sync::atomic::AtomicU64,
 }
+
 pub(crate) struct FixtureSeries {
     pub labels: Vec<(Vec<u8>, Vec<u8>)>,
     pub source: GeneratedSeries,
 }
+
 pub(crate) struct FixtureProvider {
     pub series: Vec<FixtureSeries>,
     pub counts: Arc<FixtureCounts>,
     pub filter_selectors: bool,
 }
+
 pub(crate) struct FixtureQuery<'a> {
     provider: &'a FixtureProvider,
 }
+
 pub(crate) struct FixtureSelection<'a> {
     provider: &'a FixtureProvider,
     index: usize,
@@ -1272,6 +1311,7 @@ pub(crate) struct FixtureSelection<'a> {
     /// The matching of the test storage is not work of the query.
     account: QueryAccounting,
 }
+
 pub(crate) struct FixtureHandle<'a> {
     data: &'a FixtureSeries,
     counts: &'a FixtureCounts,
@@ -1279,6 +1319,7 @@ pub(crate) struct FixtureHandle<'a> {
 
 impl crate::storage::Provider for FixtureProvider {
     type Query<'a> = FixtureQuery<'a>;
+
     fn open(
         &self,
         _bounds: crate::storage::TimeBounds,
@@ -1289,11 +1330,13 @@ impl crate::storage::Provider for FixtureProvider {
         Ok(FixtureQuery { provider: self })
     }
 }
+
 impl crate::storage::QueryProvider for FixtureQuery<'_> {
     type Selection<'a>
         = FixtureSelection<'a>
     where
         Self: 'a;
+
     #[cfg(test)]
     fn forward_range_work(&self, folds: u64, max_windows: u64, _: u64) {
         self.provider
@@ -1305,6 +1348,7 @@ impl crate::storage::QueryProvider for FixtureQuery<'_> {
             .max_windows
             .fetch_max(max_windows, Ordering::Relaxed);
     }
+
     fn select(
         &self,
         request: crate::storage::SelectionRequest<'_>,
@@ -1339,8 +1383,10 @@ impl crate::storage::QueryProvider for FixtureQuery<'_> {
         Ok(selection)
     }
 }
+
 impl<'a> crate::storage::SeriesSelection for FixtureSelection<'a> {
     type Series = FixtureHandle<'a>;
+
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError> {
         loop {
             provider_check(control)?;
@@ -1372,14 +1418,17 @@ impl<'a> crate::storage::SeriesSelection for FixtureSelection<'a> {
         }
     }
 }
+
 impl Series for FixtureHandle<'_> {
     type Vector<'a>
         = GeneratedVector<'a>
     where
         Self: 'a;
+
     fn label_count(&self) -> usize {
         self.data.labels.len()
     }
+
     fn label(&self, index: usize) -> LabelRef<'_> {
         #[cfg(test)]
         label_observed();
@@ -1388,6 +1437,7 @@ impl Series for FixtureHandle<'_> {
             value: &self.data.labels[index].1,
         }
     }
+
     fn vector_cursor(
         &self,
         bounds: TimeBounds,
@@ -1396,6 +1446,7 @@ impl Series for FixtureHandle<'_> {
         self.data.source.vector_cursor(bounds, control)
     }
 }
+
 impl Drop for FixtureQuery<'_> {
     fn drop(&mut self) {
         self.provider
@@ -1404,6 +1455,7 @@ impl Drop for FixtureQuery<'_> {
             .fetch_add(1, Ordering::Relaxed);
     }
 }
+
 impl Drop for FixtureSelection<'_> {
     fn drop(&mut self) {
         self.provider
@@ -1412,11 +1464,13 @@ impl Drop for FixtureSelection<'_> {
             .fetch_add(1, Ordering::Relaxed);
     }
 }
+
 impl Drop for FixtureHandle<'_> {
     fn drop(&mut self) {
         self.counts.series_closed.fetch_add(1, Ordering::Relaxed);
     }
 }
+
 impl FixtureProvider {
     pub(crate) fn new(count: usize, page_size: usize, series_count: usize) -> Self {
         let cursors = Arc::new(CursorCounts::default());
@@ -1440,6 +1494,7 @@ impl FixtureProvider {
             filter_selectors: false,
         }
     }
+
     pub(crate) fn assert_closed(&self) {
         assert_eq!(
             self.counts.scopes_opened.load(Ordering::Relaxed),
@@ -1502,6 +1557,7 @@ mod generated_vector_release_tests {
 mod work_injection_tests {
     use super::*;
     use crate::{base::accounting::EngineAccounting, storage::Interrupted};
+
     #[test]
     fn injection_is_query_specific_nested_and_unwind_scoped() {
         let engine = EngineAccounting::default();

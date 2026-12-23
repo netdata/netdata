@@ -17,6 +17,7 @@ fn literal_filters_on_rates_keep_matches_and_read_each_point_once() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for start_timestamps in [false, true] {
@@ -789,6 +790,7 @@ fn literal_rate_preparation_keeps_late_input_errors_before_duplicates() {
         }
         sample
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for suffix in ["+ 2", "> bool 0"] {
@@ -852,6 +854,7 @@ fn derived_float_completion_avoids_nested_restarts_after_complete_results() {
         sample.value = crate::testing::samples::SampleValue::Float(1.0);
         sample
     }
+
     let mut measured = Vec::new();
     for delayed in [false, true] {
         for count in [16_usize, 64] {

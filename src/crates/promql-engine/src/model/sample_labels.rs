@@ -26,6 +26,7 @@ impl From<OwnedLabels> for SampleLabels<'_> {
 
 impl Deref for SampleLabels<'_> {
     type Target = OwnedLabels;
+
     fn deref(&self) -> &OwnedLabels {
         self.as_ref()
     }

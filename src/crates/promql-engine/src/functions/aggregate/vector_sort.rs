@@ -15,6 +15,7 @@ enum Function {
     Numeric(bool),
     Labels(bool),
 }
+
 impl Function {
     fn parse(name: &str) -> Option<Self> {
         Some(match name {
@@ -26,6 +27,7 @@ impl Function {
         })
     }
 }
+
 pub(crate) fn numeric_less(descending: bool, left: f64, right: f64) -> bool {
     right.is_nan()
         || if descending {
@@ -100,6 +102,7 @@ impl Order {
         }
         Ok(())
     }
+
     pub(crate) fn compare_labels(
         &self,
         expression: &ParsedExpression,
@@ -178,6 +181,7 @@ fn compare_full_labels(
         }
     }
 }
+
 fn chunk_end(value: &[u8], start: usize, account: &QueryAccounting) -> usize {
     let digits = value[start].is_ascii_digit();
     let mut end = start;
@@ -187,6 +191,7 @@ fn chunk_end(value: &[u8], start: usize, account: &QueryAccounting) -> usize {
     }
     end
 }
+
 fn chunk_integer(value: &[u8], account: &QueryAccounting) -> Option<i64> {
     let mut number = 0_i64;
     for &byte in value {
@@ -201,6 +206,7 @@ fn chunk_integer(value: &[u8], account: &QueryAccounting) -> Option<i64> {
     }
     Some(number)
 }
+
 fn natural_before(a: &[u8], b: &[u8], account: &QueryAccounting) -> bool {
     let (mut left, mut right) = (0, 0);
     while left < a.len() {

@@ -133,6 +133,7 @@ impl OutputSink for Transaction {
         self.begins += 1;
         Ok(())
     }
+
     fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
         if let OutputChunk::Series {
             series_id,
@@ -156,10 +157,12 @@ impl OutputSink for Transaction {
         }
         Ok(())
     }
+
     fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
         self.commits += 1;
         Ok(())
     }
+
     fn abort(&mut self) {
         self.aborts += 1;
     }

@@ -22,6 +22,7 @@ pub(crate) struct Output {
     pub(crate) annotations: [Option<AnnotationKind>; 6],
     pub(crate) nonempty: bool,
 }
+
 impl Output {
     pub(crate) fn check_counter_name(&mut self, function: RangeFunction, metric: &[u8]) {
         if let RangeFunction::Rate(kind) = function
@@ -37,6 +38,7 @@ impl Output {
         }
     }
 }
+
 impl From<rates::RateOutput> for Output {
     fn from(result: rates::RateOutput) -> Self {
         Self {
@@ -79,6 +81,7 @@ pub(crate) enum Pass {
     Complete(Output),
     Backing(temporal_quantile::Backing),
 }
+
 pub(crate) enum Kernel {
     Fold(FoldStep),
     Rate(rates::Step),
@@ -86,6 +89,7 @@ pub(crate) enum Kernel {
     Mad(mad::Step),
     Quantile(temporal_quantile::Step),
 }
+
 impl Kernel {
     pub(crate) fn new(
         function: RangeFunction,

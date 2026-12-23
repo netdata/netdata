@@ -79,6 +79,7 @@ fn nested_label_replay_retains_disjoint_merged_rows_and_payload_bits() {
             }),
         }
     }
+
     fn second(index: usize) -> crate::testing::samples::Sample {
         crate::testing::samples::Sample {
             time_ms: [1000, 3000][index],
@@ -90,6 +91,7 @@ fn nested_label_replay_retains_disjoint_merged_rows_and_payload_bits() {
             })),
         }
     }
+
     let expression = b"label_replace(label_join(label_replace(counter_total,\"instance\",\"\",\"instance\",\".*\"),\"x\",\"/\",\"job\",\"missing\"),\"job\",\"renamed\",\"job\",\".*\")";
     for page in [1, 17, 1024] {
         for delayed in [false, true] {

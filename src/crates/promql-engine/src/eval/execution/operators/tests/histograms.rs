@@ -402,6 +402,7 @@ fn histogram_graph_classic_monotonicity_counts_shared_callbacks() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let mut provider = FixtureProvider::new(3, 1, 3);
     let buckets: [(&[u8], fn(usize) -> Sample); 3] = [
         (b"1", bucket::<2>),
@@ -455,6 +456,7 @@ fn general_map_classic_and_plural_histogram_calls() {
             value: SampleValue::Float(1.0),
         }
     }
+
     fn three(_: usize) -> Sample {
         Sample {
             time_ms: 1000,
@@ -462,6 +464,7 @@ fn general_map_classic_and_plural_histogram_calls() {
             value: SampleValue::Float(3.0),
         }
     }
+
     fn four(_: usize) -> Sample {
         Sample {
             time_ms: 1000,
@@ -469,6 +472,7 @@ fn general_map_classic_and_plural_histogram_calls() {
             value: SampleValue::Float(4.0),
         }
     }
+
     fn classic_histogram() -> FixtureProvider {
         let mut provider = FixtureProvider::new(1, 1, 3);
         let samples: [fn(usize) -> Sample; 3] = [one, three, four];
@@ -615,12 +619,15 @@ fn delayed_cleanup_failure_keeps_the_annotations_of_the_whole_evaluation() {
             value: SampleValue::Float(value),
         }
     }
+
     fn full(index: usize) -> Sample {
         point(index, 3.0)
     }
+
     fn alternating(index: usize) -> Sample {
         point(index, [2.0, 3.0][index % 2])
     }
+
     let provider = |page| {
         let mut provider = FixtureProvider::new(6, page, 3);
         let samples: [fn(usize) -> Sample; 3] = [full, alternating, full];
@@ -755,6 +762,7 @@ fn histogram_maps_over_grouped_windows_use_the_compiled_bucket_projection() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     let mut provider = binary_provider(4, 1, &[b"m_total", b"m_total"]);
@@ -793,6 +801,7 @@ fn histogram_window_rate_groups_classic_buckets_at_every_clock() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     let mut provider = FixtureProvider::new(4, 1, 3);
@@ -850,6 +859,7 @@ fn histogram_window_rate_groups_classic_buckets_at_every_clock() {
 #[test]
 fn histogram_group_statistics_decode_each_series_before_aggregation() {
     use crate::histogram::{FloatHistogram, Span};
+
     fn histogram<const EARLY: bool>(i: usize) -> Sample {
         let count = if EARLY {
             [3.0, 2.0, 2.0, 3.0]
@@ -871,6 +881,7 @@ fn histogram_group_statistics_decode_each_series_before_aggregation() {
             }),
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     let mut provider = FixtureProvider::new(4, 1, 2);
@@ -916,6 +927,7 @@ fn histogram_group_statistics_decode_each_series_before_aggregation() {
 fn statistics_windows_forget_the_previous_histogram_where_go_seeks() {
     use crate::histogram::{FloatHistogram, NOT_RESET, UNKNOWN_RESET};
     use crate::model::annotations::HistogramOperation;
+
     // fold_geometry `geometry-reset-hint-*`: P (count 8) precedes the window (4000, 5000]
     // whose first histogram (count 4) has an unknown hint and the second a not-reset hint.
     // Go derives the unknown hint from the previous histogram it read, unless its
@@ -937,17 +949,22 @@ fn statistics_windows_forget_the_previous_histogram_where_go_seeks() {
             },
         }
     }
+
     const WINDOW: [(i64, f64, Option<u8>); 2] =
         [(4100, 4., Some(UNKNOWN_RESET)), (5000, 5., Some(NOT_RESET))];
+
     fn lookahead(index: usize) -> Sample {
         point(index, &[(2600, 8., Some(NOT_RESET)), WINDOW[0], WINDOW[1]])
     }
+
     fn endpoint(index: usize) -> Sample {
         point(index, &[(3000, 8., Some(NOT_RESET)), WINDOW[0], WINDOW[1]])
     }
+
     fn gap(index: usize) -> Sample {
         point(index, &[(3500, 8., Some(NOT_RESET)), WINDOW[0], WINDOW[1]])
     }
+
     fn seek_to_lower(index: usize) -> Sample {
         point(
             index,
@@ -959,6 +976,7 @@ fn statistics_windows_forget_the_previous_histogram_where_go_seeks() {
             ],
         )
     }
+
     let aggregation = [AnnotationKind::HistogramCounterResetCollision(
         HistogramOperation::Aggregation,
     )];

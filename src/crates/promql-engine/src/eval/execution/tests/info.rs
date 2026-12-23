@@ -74,6 +74,7 @@ fn info_replay_keeps_history_independent_raw_workspace_and_one_cursor() {
 fn info_checks_native_samples_without_a_simultaneous_base_but_skips_empty_step_join_duplicates() {
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{histogram::FloatHistogram, model::value::STALE_NAN_BITS};
+
     fn base(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -85,6 +86,7 @@ fn info_checks_native_samples_without_a_simultaneous_base_but_skips_empty_step_j
             }),
         }
     }
+
     fn native_then_float(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -96,6 +98,7 @@ fn info_checks_native_samples_without_a_simultaneous_base_but_skips_empty_step_j
             },
         }
     }
+
     for native in [false, true] {
         let mut provider = FixtureProvider::new(2, 1, 3);
         provider.series[0].source.sample = base;
@@ -162,6 +165,7 @@ fn info_checks_native_samples_without_a_simultaneous_base_but_skips_empty_step_j
 fn a_histogram_function_meets_no_row_of_a_step_whose_info_join_failed() {
     use crate::histogram::FloatHistogram;
     use crate::testing::samples::{Sample, SampleValue};
+
     fn native(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -169,6 +173,7 @@ fn a_histogram_function_meets_no_row_of_a_step_whose_info_join_failed() {
             value: SampleValue::FloatHistogram(FloatHistogram::default()),
         }
     }
+
     // Without its name, `target_info` has the labels that the other series gets from it.
     let mut provider = FixtureProvider::new(3, 1, 2);
     provider.series[0].source.sample = native;

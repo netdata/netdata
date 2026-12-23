@@ -15,6 +15,7 @@ pub fn log1p(value: f64) -> f64 {
     const HALF_SQRT_2_MINUS_1: f64 = -2.928932188134524755992e-01;
     const LN_2_HIGH: f64 = f64::from_bits(0x3fe6_2e42_fee0_0000);
     const LN_2_LOW: f64 = f64::from_bits(0x3dea_39ef_3579_3c76);
+
     const LP: [f64; 7] = [
         f64::from_bits(0x3fe5_5555_5555_5593),
         f64::from_bits(0x3fd9_9999_9997_fa04),
@@ -24,6 +25,7 @@ pub fn log1p(value: f64) -> f64 {
         f64::from_bits(0x3fc3_9a09_d078_c69f),
         f64::from_bits(0x3fc2_f112_df3e_5244),
     ];
+
     if value < -1.0 || value.is_nan() {
         return NAN;
     }
@@ -140,6 +142,7 @@ fn sinh_kernel(value: f64, fused: bool) -> f64 {
     };
     if value < 0.0 { -result } else { result }
 }
+
 pub fn sinh(value: f64) -> f64 {
     sinh_kernel(value, true)
 }
@@ -155,6 +158,7 @@ fn cosh_kernel(value: f64, fused: bool) -> f64 {
     let exponential = exp_kernel(magnitude, fused);
     (exponential + 1.0 / exponential) * 0.5
 }
+
 pub fn cosh(value: f64) -> f64 {
     cosh_kernel(value, true)
 }
@@ -184,6 +188,7 @@ fn tanh_kernel(value: f64, fused: bool) -> f64 {
             / (((square + 1.12811678491632931402e2) * square + 2.23548839060100448583e3) * square
                 + 4.84406305325125486048e3)
 }
+
 pub fn tanh(value: f64) -> f64 {
     tanh_kernel(value, true)
 }

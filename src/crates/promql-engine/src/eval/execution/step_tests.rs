@@ -10,6 +10,7 @@ use crate::testing::{
 };
 
 const INSTANT: QueryRequest = QueryRequest::Instant { time_ms: 10_000 };
+
 const RANGE: QueryRequest = QueryRequest::Range {
     start_ms: 8000,
     end_ms: 10_000,
@@ -40,9 +41,11 @@ fn provider(page: usize) -> FixtureProvider {
             native(index, 0)
         }
     }
+
     fn size(index: usize) -> Sample {
         native(index, CUSTOM_BUCKETS_SCHEMA)
     }
+
     let mut provider = FixtureProvider::new(11, page, 4);
     let samples: [fn(usize) -> Sample; 4] = [blend, counter, counter, size];
     let names: [&[u8]; 4] = [b"blend", b"m", b"p", b"size"];
@@ -350,9 +353,11 @@ fn a_failed_read_below_a_scalar_operation_returns_its_error() {
         sample.time_ms = second as i64 * 1000;
         sample
     }
+
     fn sparse(index: usize) -> Sample {
         at(index + usize::from(index > 3))
     }
+
     let mut failures = 0;
     for (page, position) in [1, 2, 17]
         .into_iter()

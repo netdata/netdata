@@ -269,6 +269,7 @@ fn root_delayed_join_keeps_simultaneous_and_disjoint_name_aliases() {
             }),
         }
     }
+
     let expression = b"{__name__=~\"m|n\"} == bool on(__name__,id,job) {__name__=~\"m|n\"}";
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
@@ -584,6 +585,7 @@ fn computed_group_final_read_failures(expression: &str, delayed: bool) {
         }
         input
     }
+
     let request = QueryRequest::Range {
         start_ms: 2000,
         end_ms: 4000,
@@ -661,6 +663,7 @@ fn completed_selector_pages_preserve_results_and_required_failure_boundaries() {
         }
         provider
     }
+
     fn acquisitions(provider: &FixtureProvider) -> Vec<usize> {
         provider
             .series
@@ -668,6 +671,7 @@ fn completed_selector_pages_preserve_results_and_required_failure_boundaries() {
             .map(|series| series.source.counters.next_calls.load(Ordering::Relaxed))
             .collect()
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for expression in [
@@ -1753,6 +1757,7 @@ fn binary_cache_retains_false_first_writer_across_range_steps() {
             )),
         }
     }
+
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             let mut provider = FixtureProvider::new(2, page, 4);
@@ -1874,6 +1879,7 @@ fn binary_histogram_pairs_do_not_retain_a_vector_of_native_payloads() {
     use crate::histogram::{FloatHistogram, GAUGE, Span};
     use crate::testing::samples::{Sample, SampleValue};
     const BUCKETS: usize = 10_000;
+
     fn sample(_: usize) -> Sample {
         Sample {
             time_ms: 1000,
@@ -1892,6 +1898,7 @@ fn binary_histogram_pairs_do_not_retain_a_vector_of_native_payloads() {
             }),
         }
     }
+
     for metrics in [4, 32] {
         let mut provider = FixtureProvider::new(1, 1, metrics);
         for series in &mut provider.series {
@@ -2079,6 +2086,7 @@ fn scalar_requires_one_float_and_ignores_histograms_in_either_encounter_order() 
         );
         sample
     }
+
     for page_size in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(1, page_size, 3);
         provider.series[0].labels = vec![
@@ -2185,6 +2193,7 @@ fn left_child_finishes_before_a_right_scalar_is_read() {
     fn panic_sample(_: usize) -> crate::testing::samples::Sample {
         panic!("right child must not be read");
     }
+
     let mut provider = FixtureProvider::new(1, 1, 2);
     provider.series[0].source.fail_page = Some(0);
     provider.series[1].labels = vec![(b"__name__".to_vec(), b"other_total".to_vec())];

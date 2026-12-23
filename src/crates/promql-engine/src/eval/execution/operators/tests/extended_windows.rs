@@ -61,6 +61,7 @@ fn extended_selectors_preserve_the_value_and_source_clocks() {
             value: SampleValue::Float(value),
         }
     }
+
     let engine = Engine::default();
     let mut options = EngineOptions {
         lookback_ms: 1000,
@@ -212,6 +213,7 @@ fn smoothed_selector_interpolates_once_on_its_source_clock() {
             ..crate::testing::test_storage::counter(index)
         }
     }
+
     let engine = Engine::default();
     let mut options = EngineOptions {
         lookback_ms: 1000,
@@ -660,6 +662,7 @@ fn anchored_transitions_count_the_widened_matrix_and_compare_only_its_last_basel
             ..crate::testing::test_storage::counter(i)
         }
     }
+
     let engine = Engine::default();
     let control = Control::default();
     let mut options = EngineOptions {

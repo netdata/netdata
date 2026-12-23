@@ -71,6 +71,7 @@ pub struct EngineOptions {
     pub start_timestamps: bool,
     pub delayed_name_removal: bool,
 }
+
 impl EngineOptions {
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
         if self.no_step_subquery_interval_ms < 1 {
@@ -79,6 +80,7 @@ impl EngineOptions {
         Ok(())
     }
 }
+
 impl Default for EngineOptions {
     fn default() -> Self {
         Self {
@@ -110,6 +112,7 @@ pub enum ExecutionError {
     Sink(Vec<u8>),
     Internal,
 }
+
 impl ExecutionError {
     /// Whether the query was cancelled or passed its deadline.
     pub(crate) fn is_interruption(&self) -> bool {
@@ -122,6 +125,7 @@ impl ExecutionError {
         )
     }
 }
+
 impl From<OutputError> for ExecutionError {
     fn from(error: OutputError) -> Self {
         match error {
@@ -137,16 +141,19 @@ impl From<OutputError> for ExecutionError {
         }
     }
 }
+
 impl From<EvaluationError> for ExecutionError {
     fn from(value: EvaluationError) -> Self {
         Self::Evaluation(value)
     }
 }
+
 impl From<StorageError> for ExecutionError {
     fn from(value: StorageError) -> Self {
         EvaluationError::from(value).into()
     }
 }
+
 impl From<Interrupted> for ExecutionError {
     fn from(value: Interrupted) -> Self {
         EvaluationError::from(value).into()
@@ -159,6 +166,7 @@ pub struct ExecutionReport<T> {
     pub observations: QueryObservations,
     pub annotations: Annotations,
 }
+
 #[derive(Clone, Copy, Debug)]
 pub enum QueryRequest {
     Instant {
@@ -231,12 +239,15 @@ impl CompiledQuery {
     pub(crate) fn execution_accounting(&self) -> QueryAccounting {
         self.engine.query()
     }
+
     pub fn source(&self) -> &[u8] {
         &self.expression.source
     }
+
     pub fn value_type(&self) -> ValueType {
         self.expression.arena[self.expression.root].value_type
     }
+
     /// Test-only projection of preprocessing, including matrix roots in range contexts.
     #[cfg(feature = "fixtures")]
     pub fn preparation_fixture(
@@ -279,6 +290,7 @@ impl CompiledQuery {
         snapshot["bounds"] = serde_json::json!([bounds.start_ms, bounds.end_ms]);
         Ok(snapshot)
     }
+
     /// Test-only transport projection before metadata expansion or evaluation.
     #[cfg(feature = "fixtures")]
     pub fn selection_fixture(
@@ -327,6 +339,7 @@ impl CompiledQuery {
         }).collect();
         Ok(json!({"bounds": [bounds.start_ms, bounds.end_ms], "selections": selections}))
     }
+
     #[cfg(test)]
     pub fn execute<P: Provider, S: OutputSink>(
         &self,
@@ -338,6 +351,7 @@ impl CompiledQuery {
         let report = self.execute_reported(provider, request, control, sink);
         report.result.map(|()| report.observations)
     }
+
     #[cfg(test)]
     pub fn execute_reported<P: Provider, S: OutputSink>(
         &self,
@@ -349,6 +363,7 @@ impl CompiledQuery {
         let account = self.execution_accounting();
         self.execute_reported_in(provider, request, control, sink, &account)
     }
+
     #[cfg(test)]
     pub(crate) fn execute_reported_in<P: Provider, S: OutputSink>(
         &self,
@@ -382,6 +397,7 @@ impl CompiledQuery {
             annotations,
         }
     }
+
     #[cfg(test)]
     pub fn collect<P: Provider>(
         &self,
@@ -392,6 +408,7 @@ impl CompiledQuery {
         let report = self.collect_reported(provider, request, control);
         report.result.map(|result| (result, report.observations))
     }
+
     pub(crate) fn collect_reported_in<P: Provider>(
         &self,
         provider: &P,
@@ -401,6 +418,7 @@ impl CompiledQuery {
     ) -> ExecutionReport<CollectedResult> {
         self.collect_request_reported_in(provider, request.into(), control, account)
     }
+
     pub(crate) fn collect_precise_reported_in<P: Provider>(
         &self,
         provider: &P,
@@ -443,6 +461,7 @@ impl CompiledQuery {
             annotations,
         }
     }
+
     #[allow(clippy::too_many_arguments)]
     fn execute_accounted<P: Provider, S: OutputSink>(
         &self,
@@ -532,6 +551,7 @@ impl CompiledQuery {
         drop(observation);
         outcome.map(|()| account.snapshot())
     }
+
     fn request_timing(
         &self,
         request: TimedRequest,
@@ -562,6 +582,7 @@ impl CompiledQuery {
             }
         }
     }
+
     fn header(&self, request: QueryRequest) -> Result<OutputHeader, EvaluationError> {
         let value_type = self.expression.arena[self.expression.root].value_type;
         match request {
@@ -593,6 +614,7 @@ impl CompiledQuery {
             }
         }
     }
+
     fn grouping_drops_metadata(
         grouping: Option<&[Vec<u8>]>,
         without: bool,

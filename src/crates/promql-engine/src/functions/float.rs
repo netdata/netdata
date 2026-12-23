@@ -34,6 +34,7 @@ pub(crate) enum FloatFunction {
     ClampMax,
     Calendar(CalendarFunction),
 }
+
 fn calendar_function(name: &str) -> Option<CalendarFunction> {
     Some(match name {
         "days_in_month" => CalendarFunction::DaysInMonth,
@@ -84,6 +85,7 @@ impl FloatFunction {
             _ => Self::Calendar(calendar_function(name)?),
         })
     }
+
     pub(crate) fn at_time(self, time_ms: i64) -> Option<f64> {
         if let Self::Calendar(function) = self {
             Some(function.apply(time_ms / 1000))
@@ -91,6 +93,7 @@ impl FloatFunction {
             None
         }
     }
+
     pub(crate) fn apply(self, value: f64, parameters: [f64; 2]) -> Option<f64> {
         use std::f64::consts::PI;
         Some(match self {

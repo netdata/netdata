@@ -282,6 +282,7 @@ impl<'a> FloatBucketIterator<'a> {
         self.at_with(HistogramWork::default())
             .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
     }
+
     pub(crate) fn at_with(
         &self,
         work: HistogramWork<'_>,
@@ -325,6 +326,7 @@ pub(crate) struct ProductiveReverse<'a> {
     current_index: i32,
     current_count: f64,
 }
+
 impl ProductiveReverse<'_> {
     pub(crate) fn advance_with(&mut self, work: crate::histogram::work::HistogramWork<'_>) -> bool {
         work.step(1);
@@ -345,6 +347,7 @@ impl ProductiveReverse<'_> {
         self.current_count = self.layout.buckets[self.remaining];
         true
     }
+
     pub(crate) fn at_with(
         &self,
         work: HistogramWork<'_>,
@@ -466,6 +469,7 @@ impl<'a> ReverseFloatBucketIterator<'a> {
         self.at_with(HistogramWork::default())
             .unwrap_or_else(|error| panic!("{}", error.arithmetic()))
     }
+
     pub(crate) fn at_with(
         &self,
         work: HistogramWork<'_>,

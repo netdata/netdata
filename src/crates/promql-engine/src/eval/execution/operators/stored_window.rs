@@ -630,6 +630,7 @@ impl FoldRun<'_> {
                 Window(Kernel),
                 Extended(ForwardRange),
             }
+
             let input = if window.anchored_transition
                 || matches!(
                     window.function,

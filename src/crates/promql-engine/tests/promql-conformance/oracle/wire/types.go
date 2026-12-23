@@ -22,9 +22,11 @@ type Binary64 uint64
 
 func Number(f float64) Binary64   { return Binary64(math.Float64bits(f)) }
 func (f Binary64) Value() float64 { return math.Float64frombits(uint64(f)) }
+
 func (f Binary64) MarshalJSON() ([]byte, error) {
 	return json.Marshal(fmt.Sprintf("%016x", uint64(f)))
 }
+
 func (f *Binary64) UnmarshalJSON(b []byte) error {
 	var s string
 	if err := json.Unmarshal(b, &s); err != nil {
@@ -46,6 +48,7 @@ type Label struct {
 	Name  []byte `json:"name"`
 	Value []byte `json:"value"`
 }
+
 type Labelset []Label
 
 func EncodeLabels(ls labels.Labels) Labelset {
@@ -53,6 +56,7 @@ func EncodeLabels(ls labels.Labels) Labelset {
 	ls.Range(func(l labels.Label) { out = append(out, Label{[]byte(l.Name), []byte(l.Value)}) })
 	return out
 }
+
 func (ls Labelset) Decode() (labels.Labels, error) {
 	strings := make([]string, 0, len(ls)*2)
 	seen := map[string]bool{}
@@ -80,6 +84,7 @@ type FloatHistogram struct {
 	NegativeBuckets []Binary64                 `json:"negative_buckets"`
 	CustomValues    []Binary64                 `json:"custom_values"`
 }
+
 type IntegerHistogram struct {
 	ResetHint       histogram.CounterResetHint `json:"reset_hint"`
 	Schema          int32                      `json:"schema"`
@@ -104,6 +109,7 @@ func EncodeNumbers(fs []float64) []Binary64 {
 	}
 	return out
 }
+
 func DecodeNumbers(fs []Binary64) []float64 {
 	if fs == nil {
 		return nil
@@ -114,12 +120,14 @@ func DecodeNumbers(fs []Binary64) []float64 {
 	}
 	return out
 }
+
 func EncodeFloatHistogram(h *histogram.FloatHistogram) *FloatHistogram {
 	return &FloatHistogram{h.CounterResetHint, h.Schema, Number(h.ZeroThreshold), Number(h.ZeroCount),
 		Number(h.Count), Number(h.Sum), append([]histogram.Span(nil), h.PositiveSpans...),
 		append([]histogram.Span(nil), h.NegativeSpans...), EncodeNumbers(h.PositiveBuckets),
 		EncodeNumbers(h.NegativeBuckets), EncodeNumbers(h.CustomValues)}
 }
+
 func (h *FloatHistogram) Decode() *histogram.FloatHistogram {
 	return &histogram.FloatHistogram{CounterResetHint: h.ResetHint, Schema: h.Schema,
 		ZeroThreshold: h.ZeroThreshold.Value(), ZeroCount: h.ZeroCount.Value(), Count: h.Count.Value(),
@@ -127,11 +135,13 @@ func (h *FloatHistogram) Decode() *histogram.FloatHistogram {
 		NegativeSpans: append([]histogram.Span(nil), h.NegativeSpans...), PositiveBuckets: DecodeNumbers(h.PositiveBuckets),
 		NegativeBuckets: DecodeNumbers(h.NegativeBuckets), CustomValues: DecodeNumbers(h.CustomValues)}
 }
+
 func EncodeIntegerHistogram(h *histogram.Histogram) *IntegerHistogram {
 	return &IntegerHistogram{h.CounterResetHint, h.Schema, Number(h.ZeroThreshold), h.ZeroCount, h.Count,
 		Number(h.Sum), append([]histogram.Span(nil), h.PositiveSpans...), append([]histogram.Span(nil), h.NegativeSpans...),
 		append([]int64(nil), h.PositiveBuckets...), append([]int64(nil), h.NegativeBuckets...), EncodeNumbers(h.CustomValues)}
 }
+
 func (h *IntegerHistogram) Decode() *histogram.Histogram {
 	return &histogram.Histogram{CounterResetHint: h.ResetHint, Schema: h.Schema, ZeroThreshold: h.ZeroThreshold.Value(),
 		ZeroCount: h.ZeroCount, Count: h.Count, Sum: h.Sum.Value(), PositiveSpans: append([]histogram.Span(nil), h.PositiveSpans...),
@@ -158,6 +168,7 @@ type Series struct {
 	Labels Labelset `json:"labels"`
 	Points []Point  `json:"points"`
 }
+
 type Dataset struct {
 	Schema int      `json:"schema_version"`
 	Series []Series `json:"series"`
@@ -249,12 +260,14 @@ type ParseFailure struct {
 	LineOffset int    `json:"line_offset"`
 	Message    []byte `json:"message"`
 }
+
 type Failure struct {
 	Phase       string         `json:"phase"`
 	Type        string         `json:"type"`
 	Message     []byte         `json:"message"`
 	ParseErrors []ParseFailure `json:"parse_errors,omitempty"`
 }
+
 type Result struct {
 	ID       string   `json:"id"`
 	Kind     string   `json:"kind"`

@@ -16,6 +16,7 @@ fn subquery_count_keeps_fixed_float_and_native_children_in_one_slot() {
         );
         sample
     }
+
     for page_size in [1, 17, 1024] {
         for histogram in [false, true] {
             let mut peaks = vec![];
@@ -132,6 +133,7 @@ fn subquery_first_productive_tick_limits_remaining_ring_slots() {
         sample.time_ms = 1_024_000;
         sample
     }
+
     let engine = Engine::default();
     let control = Control::default();
     let mut provider = FixtureProvider::new(1, 1, 1);

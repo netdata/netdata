@@ -111,6 +111,7 @@ struct ScalarSource {
     time: i64,
     cursor: scalar::BindingCursor,
 }
+
 pub(super) struct TickFrame {
     chain: usize,
     time: i64,
@@ -194,6 +195,7 @@ where
         fn bind<T: ?Sized, R>(finish: impl FnOnce(&mut T) -> R, runs: &mut T) -> R {
             finish(runs)
         }
+
         let external_id = runs.len();
         let mut stack = external.as_mut().map_or_else(Vec::new, |owner| {
             std::mem::take(&mut owner.evaluation_stack)

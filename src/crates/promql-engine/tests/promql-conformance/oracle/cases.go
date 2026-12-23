@@ -76,6 +76,7 @@ func (s *faultSet) At() storage.Series {
 	}
 	return &faultSeries{base, fault}
 }
+
 func (s *faultSet) Err() error {
 	err := s.SeriesSet.Err()
 	if msg := s.faults[s.name].SetError; msg != "" {
@@ -83,6 +84,7 @@ func (s *faultSet) Err() error {
 	}
 	return err
 }
+
 func (s *faultSet) Warnings() annotations.Annotations {
 	warnings := s.SeriesSet.Warnings()
 	if msg := s.faults[s.name].Warning; msg != "" {
@@ -118,6 +120,7 @@ func member(xs []int64, t int64) bool {
 	}
 	return false
 }
+
 func (p *faultIterator) Next() chunkenc.ValueType {
 	if p.failed != "" {
 		return chunkenc.ValNone
@@ -130,6 +133,7 @@ func (p *faultIterator) Next() chunkenc.ValueType {
 	}
 	return v
 }
+
 func (p *faultIterator) Seek(t int64) chunkenc.ValueType {
 	if p.failed != "" {
 		return chunkenc.ValNone
@@ -141,6 +145,7 @@ func (p *faultIterator) Seek(t int64) chunkenc.ValueType {
 	}
 	return v
 }
+
 func (p *faultIterator) Err() error {
 	err := p.Iterator.Err()
 	if p.failed != "" {
@@ -178,6 +183,7 @@ type caseDatasetRow struct {
 	Dataset   dataset              `json:"dataset"`
 	Faults    map[string]caseFault `json:"faults"`
 }
+
 type caseRequestRow struct {
 	Op        string  `json:"op"`
 	DatasetID string  `json:"dataset_id"`

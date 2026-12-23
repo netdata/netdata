@@ -15,6 +15,7 @@ fn a_group_of_groups_moves_to_the_place_of_its_first_member() {
             value: SampleValue::Float((second * FACTOR) as f64),
         }
     }
+
     let members: [(&str, usize, fn(usize) -> Sample); 3] = [
         ("X", 1, line::<9, 1>),
         ("Y", 9, line::<1, 2>),
@@ -266,24 +267,30 @@ fn one_step_aggregations_order_groups_by_their_first_present_series() {
             value: SampleValue::Float(value),
         }
     }
+
     fn z0(index: usize) -> Sample {
         point(
             index as i64 * 1000,
             [4.0, f64::from_bits(STALE_NAN_BITS)][index],
         )
     }
+
     fn z1(index: usize) -> Sample {
         point(index as i64 * 1000, [1.0, 1.0][index])
     }
+
     fn z2(index: usize) -> Sample {
         point(index as i64 * 1000, [2.0, 1.0][index])
     }
+
     fn z3(index: usize) -> Sample {
         point(index as i64 * 1000, [3.0, 2.0][index])
     }
+
     fn z4(index: usize) -> Sample {
         point(index as i64 * 1000, [5.0, 2.0][index])
     }
+
     let provider = |page| {
         let mut provider = FixtureProvider::new(2, page, 5);
         let samples: [fn(usize) -> Sample; 5] = [z0, z1, z2, z3, z4];
@@ -616,6 +623,7 @@ fn computed_aggregates_bind_the_initial_child_cardinality() {
             value: SampleValue::Float(2.0),
         }
     }
+
     let query = engine
         .compile(
             b"count(topk(1000,counter_total))",
