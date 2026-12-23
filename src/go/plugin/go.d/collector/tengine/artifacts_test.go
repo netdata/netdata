@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package tengine
+
+import (
+	"testing"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+)
+
+func TestArtifacts(t *testing.T) {
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, []byte(readFile(t, "metadata.yaml")), chartTemplateYAML, nil)
+}

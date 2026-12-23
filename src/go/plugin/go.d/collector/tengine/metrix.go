@@ -4,19 +4,21 @@ package tengine
 
 import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-type collectorMetrics [len(reqstatFields)]metrix.SnapshotCounter
+// collectorMetrics has an instrument for each of reqstatCounters, in the same order.
+type collectorMetrics [len(reqstatCounters)]metrix.SnapshotCounter
 
 func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 	meter := store.Write().SnapshotMeter("")
-	var metrics collectorMetrics
-	for i, name := range reqstatFields {
-		metrics[i] = meter.Counter(name)
+
+	var m collectorMetrics
+	for i, name := range reqstatCounters {
+		m[i] = meter.Counter(name)
 	}
-	return metrics
+	return m
 }
 
 func (m *collectorMetrics) observe(totals *reqstatTotals) {
-	for i, counter := range m {
-		counter.ObserveTotal(float64(totals[i]))
+	for i, total := range totals {
+		m[i].ObserveTotal(float64(total))
 	}
 }

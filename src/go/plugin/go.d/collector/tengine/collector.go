@@ -50,7 +50,7 @@ func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
 	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("config: %w", err)
+		return fmt.Errorf("config validation: %w", err)
 	}
 
 	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
@@ -59,22 +59,21 @@ func (c *Collector) Init(ctx context.Context) error {
 	}
 	c.httpClient = httpClient
 
-	c.Debugf("using URL: %s", c.RedactedURL())
-	c.Debugf("using timeout: %s", c.Timeout)
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.fetchStatus(ctx)
+	_, err := c.fetchReqstat(ctx)
 	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	totals, err := c.fetchStatus(ctx)
+	totals, err := c.fetchReqstat(ctx)
 	if err != nil {
 		return err
 	}
 	c.metrics.observe(totals)
+
 	return nil
 }
 
