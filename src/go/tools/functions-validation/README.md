@@ -107,7 +107,7 @@ Set `MSSQL_DSN` for a test SQL Server with metric collection and Function read p
 
 ```bash
 go test -tags=integration -race -count=1 -p 1 -v \
-  -run 'TestIntegration_(TopQueriesSQL|QueryHistory|RunningQueries|SessionTotals|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
+  -run 'TestIntegration_(TopQueriesSQL|QueryHistory|RunningQueries|SessionTotals|SessionSampler|BlockingHistory|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
   ./plugin/go.d/collector/mssql/...
 ```
 
@@ -131,6 +131,18 @@ SQL Server makes the database list that Functions of the other package read wait
 The session-totals test checks the blocking and open transaction metrics against real locks, so nothing else may run on
 the server. The running-queries test compares the number of blocked sessions that the metrics count with the rows that
 name a blocker.
+
+The session-sampler and blocking-history tests need the same server for themselves. The sampler test exercises
+parallel workers with different wait types and durations. On SQL Server 2016 only the report recovery subtest
+is skipped. On SQL Server 2017 and later that subtest enables advanced options, sets `blocked process threshold`
+to 5 seconds and creates an Extended Events session. Cleanup restores both previous settings and drops the session.
+Its small event file stays in the SQL Server log folder. Allow about two minutes. The test waits for a real report,
+then releases the lock before the next live sample. It also checks that a blocker seen in reports and live
+samples receives credit only once.
+
+Run the MSSQL unit tests as well. They cover interrupted fills, retention during recovery and queries, and more
+independent blocking trees than the 200-row sample limit. A complete read covers the reports available to the
+Agent. SQL Server reports on a best-effort basis, so a successful read cannot prove that every lock wait was reported.
 
 The timeout test briefly occupies each Function's pool with `WAITFOR`, then calls the Function with a shorter metrics
 timeout. It verifies that waiting for a connection uses the Function budget. The Running Queries connection test

@@ -1,4 +1,5 @@
 {
+  "name": "local",
   "vnode": "test-vnode",
   "update_every": 15,
   "autodetection_retry": 15,
@@ -23,6 +24,14 @@
     "running_queries": {
       "disabled": true,
       "timeout": 25
+    },
+    "session_history": {
+      "enabled": true,
+      "event_session_name": "blocked_processes",
+      "retention": {
+        "max_size": "1GB",
+        "max_duration": "7d"
+      }
     },
     "deadlock_info": {
       "disabled": false,

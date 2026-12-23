@@ -21,17 +21,31 @@ var configSchema string
 //go:embed charts.yaml
 var chartTemplateYAML string
 
-func init() {
-	collectorapi.Register("mssql", collectorapi.Creator{
+// Creator registers the mssql collector. Jobs write session history to history if their options turn it on.
+func Creator(history *SessionHistory) collectorapi.Creator {
+	if history == nil {
+		panic("mssql Creator requires a non-nil session history")
+	}
+	return collectorapi.Creator{
 		JobConfigSchema: configSchema,
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: 10,
 		},
-		CreateV2:        func() collectorapi.CollectorV2 { return New() },
+		CreateV2: func() collectorapi.CollectorV2 {
+			c := New()
+			c.sessionHistory = history
+			return c
+		},
 		Config:          func() any { return &Config{} },
 		SharedFunctions: mssqlfunc.Methods,
-		MethodHandler:   mssqlFunctionHandler,
-	})
+		AgentFunctions:  func() []funcapi.FunctionConfig { return mssqlfunc.HistoryMethods(history.Available) },
+		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+			if job == nil { // Agent Functions run without a job.
+				return mssqlfunc.NewHistoryHandler(history)
+			}
+			return mssqlFunctionHandler(job)
+		},
+	}
 }
 
 func New() *Collector {
@@ -67,6 +81,9 @@ type Collector struct {
 	agentJobs map[string]agentJob
 
 	funcRouter funcapi.MethodHandler
+
+	// sessionHistory is nil in tests that construct the collector directly.
+	sessionHistory *SessionHistory
 }
 
 func (c *Collector) Configuration() any { return c.Config }
@@ -107,6 +124,16 @@ func (c *Collector) Check(ctx context.Context) error {
 }
 
 func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }
+
+// Run samples what the sessions do when the job keeps a session history.
+func (c *Collector) Run(ctx context.Context, ready func()) error {
+	ready()
+	if c.Functions.SessionHistory.Enabled && c.sessionHistory != nil {
+		c.recordSessions(ctx)
+	}
+	<-ctx.Done() // returning earlier would fail the job
+	return nil
+}
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 

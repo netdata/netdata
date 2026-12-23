@@ -1,3 +1,4 @@
+name: local
 vnode: "test-vnode"
 update_every: 15
 autodetection_retry: 15
@@ -18,6 +19,12 @@ functions:
   running_queries:
     disabled: yes
     timeout: 25
+  session_history:
+    enabled: yes
+    event_session_name: "blocked_processes"
+    retention:
+      max_size: 1GB
+      max_duration: 7d
   error_info:
     disabled: no
     session_name: "netdata_errors"

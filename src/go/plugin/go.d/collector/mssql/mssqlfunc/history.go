@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package mssqlfunc
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
+)
+
+// paramServer selects the mssql job whose history a Function reads.
+const paramServer = "server"
+
+// HistoryMethods returns the Functions over the stored sessions. They belong to the module and not to a job, so they
+// answer while a job or its server is down.
+func HistoryMethods(available func() bool) []funcapi.FunctionConfig {
+	methods := []funcapi.FunctionConfig{
+		blockingHistoryFunctionConfig(),
+		sessionHistoryFunctionConfig(),
+	}
+	for i := range methods {
+		methods[i].FunctionName = "mssql:" + methods[i].ID
+		methods[i].UpdateEvery = 10
+		methods[i].RequireCloud = true
+		methods[i].RawRequest = true
+		methods[i].Available = available
+	}
+	return methods
+}
+
+type historyHandler struct {
+	store *sessionhistory.Store
+}
+
+// NewHistoryHandler answers the requests for HistoryMethods.
+func NewHistoryHandler(store *sessionhistory.Store) funcapi.MethodHandler {
+	return &historyHandler{
+		store: store,
+	}
+}
+
+var _ funcapi.RawMethodHandler = (*historyHandler)(nil)
+
+func (h *historyHandler) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
+	return nil, fmt.Errorf("method %s takes raw requests", method)
+}
+
+func (h *historyHandler) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	return funcapi.NotFoundResponse(method)
+}
+
+func (h *historyHandler) Cleanup(context.Context) {
+	// The process service owns the store and closes it after all jobs stop.
+}
+
+func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	// The Agent passes the command and JSON payload separately. Either can
+	// request discovery, which must never return the recorded statements.
+	if !req.Info && len(req.Payload) > 0 {
+		var payload struct {
+			Info bool `json:"info"`
+		}
+		if err := json.Unmarshal(req.Payload, &payload); err != nil {
+			return funcapi.ErrorResponse(400, "invalid history request: %v", err)
+		}
+		req.Info = payload.Info
+	}
+	switch req.Method {
+	case blockingHistoryMethodID:
+		return h.blockingHistory(ctx, req)
+	case sessionHistoryMethodID:
+		return h.sessionHistory(ctx, req)
+	default:
+		return funcapi.NotFoundResponse(req.Method)
+	}
+}
+
+// selectStream returns the history that the request asks for, or the first one, and the selector of all of them.
+// The response is not nil when there is no such history.
+func (h *historyHandler) selectStream(
+	req funcapi.RawMethodRequest,
+	params funcapi.RawParams,
+) (*sessionhistory.Stream, funcapi.ParamConfig, *funcapi.FunctionResponse) {
+	selector := funcapi.ParamConfig{
+		ID:              paramServer,
+		Name:            "Server",
+		Help:            "The mssql job whose history to show. A removed job stays here until its history expires.",
+		UniqueView:      true,
+		UnsetOnNotFound: true,
+	}
+	streams, err := h.store.Streams()
+	if err != nil {
+		return nil, selector, funcapi.ErrorResponse(500, "cannot read the session history: %v", err)
+	}
+	if len(streams) == 0 {
+		return nil, selector, funcapi.UnavailableResponse(
+			"There is no session history yet. Turn it on with functions.session_history.enabled in an mssql job.",
+		)
+	}
+	for _, stream := range streams {
+		selector.Options = append(selector.Options, funcapi.ParamOption{
+			ID:   stream.Job,
+			Name: stream.Job,
+		})
+	}
+	selector.Options[0].Default = true
+
+	job, err := params.String(paramServer)
+	if err != nil {
+		return nil, selector, funcapi.ErrorResponse(400, "%s", err)
+	}
+	if job == "" || req.Info {
+		return streams[0], selector, nil // the first request of the dashboard has no selection
+	}
+	i := slices.IndexFunc(streams, func(s *sessionhistory.Stream) bool { return s.Job == job })
+	if i < 0 {
+		return nil, selector, funcapi.ErrorResponse(404, "there is no session history for %q", job)
+	}
+	return streams[i], selector, nil
+}

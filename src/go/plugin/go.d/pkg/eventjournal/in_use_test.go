@@ -40,7 +40,7 @@ func refuseRemoval(path string) error {
 func writeTestStreamFiles(t *testing.T, names ...string) (dir string, paths []string) {
 	t.Helper()
 	dir = t.TempDir()
-	machine := filepath.Join(dir, "machine")
+	machine := filepath.Join(dir, newTestHost().MachineID().String())
 	require.NoError(t, os.Mkdir(machine, 0o750))
 	for _, name := range names {
 		path := filepath.Join(machine, name)
@@ -126,18 +126,25 @@ func TestInUseFilesLogFilesThatStayInUse(t *testing.T) {
 }
 
 func TestInUseFilesFindEarlierFiles(t *testing.T) {
-	dir, paths := writeTestStreamFiles(t, "old.journal", "current.journal")
-	files, _ := newTestInUseFiles(false)
-	require.Equal(t, refusalSetAside, files.resolve(refuseRemoval(paths[0])))
-
-	next, _ := newTestInUseFiles(false)
-	require.NoError(t, next.find(dir))
-	assert.Equal(t, 1, len(next.setAside))
-	require.NoError(t, next.deleteSetAside())
-	entries, err := os.ReadDir(filepath.Dir(paths[0]))
-	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	assert.Equal(t, "current.journal", entries[0].Name())
+	for name, tc := range map[string]struct {
+		scope RetentionScope
+		old   string
+	}{
+		"owner":    {scope: OwnerRetention, old: "old.journal"},
+		"machine":  {scope: MachineRetention, old: "old@00112233445566778899aabbccddeeff-0000000000000001-0006635329fac680.journal"},
+		"disposed": {scope: MachineRetention, old: "old@00112233445566778899aabbccddeeff-1-2@3-4.journal~"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, paths := writeTestStreamFiles(t, tc.old, "current.journal", "deleted-notes")
+			files, _ := newTestInUseFiles(false)
+			require.Equal(t, refusalSetAside, files.resolve(refuseRemoval(paths[0])))
+			next, _ := newTestInUseFiles(false)
+			require.NoError(t, next.find(dir, "old", tc.scope))
+			require.Len(t, next.setAside, 1)
+			require.NoError(t, next.deleteSetAside())
+			assert.ElementsMatch(t, []string{"current.journal", "deleted-notes"}, machineFiles(t, dir))
+		})
+	}
 }
 
 type retentionTestCase struct {

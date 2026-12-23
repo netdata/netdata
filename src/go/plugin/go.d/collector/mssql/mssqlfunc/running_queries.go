@@ -115,18 +115,11 @@ var runningQueriesColumns = slices.Concat(shown(
 		func(r *sessionRow) string { return r.wait.resource },
 	)),
 	runningQueriesColumn{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name: "Query",
-			Tooltip: "The statement that runs now. For an idle session, the last text it ran, which may not be the " +
+		ColumnMeta: queryColumnMeta(
+			"Query",
+			"The statement that runs now. For an idle session, the last text it ran, which may not be the "+
 				"statement that took the lock. The command for a request without text. Empty if a blocker resumed between reads.",
-			Type:      funcapi.FieldTypeString,
-			Transform: funcapi.FieldTransformSQL,
-			Sort:      funcapi.FieldSortAscending,
-			Summary:   funcapi.FieldSummaryCount,
-			Filter:    funcapi.FieldFilterNone,
-			FullWidth: true,
-			Wrap:      true,
-		},
+		),
 		value: func(r *sessionRow) any { return optional(runningQueryText(r)) },
 	},
 	textColumn(
@@ -170,17 +163,8 @@ var runningQueriesColumns = slices.Concat(shown(
 	),
 ), []runningQueriesColumn{
 	{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "Row ID",
-			Tooltip:   "Session and request ID, or only the session ID when no request was sampled",
-			Type:      funcapi.FieldTypeString,
-			Transform: funcapi.FieldTransformNone,
-			Sort:      funcapi.FieldSortAscending,
-			Summary:   funcapi.FieldSummaryCount,
-			Filter:    funcapi.FieldFilterNone,
-			UniqueKey: true,
-		},
-		value: func(r *sessionRow) any { return runningQueryRowID(r) },
+		ColumnMeta: keyColumnMeta("Row ID", "Session and request ID, or only the session ID when no request was sampled"),
+		value:      func(r *sessionRow) any { return runningQueryRowID(r) },
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -272,50 +256,21 @@ var runningQueriesColumns = slices.Concat(shown(
 
 func textColumn(name, tooltip string, value func(*sessionRow) string) runningQueriesColumn {
 	return runningQueriesColumn{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:      name,
-			Tooltip:   tooltip,
-			Type:      funcapi.FieldTypeString,
-			Transform: funcapi.FieldTransformNone,
-			Sort:      funcapi.FieldSortAscending,
-			Sortable:  true,
-			Summary:   funcapi.FieldSummaryCount,
-			Filter:    funcapi.FieldFilterMultiselect,
-		},
-		value: func(r *sessionRow) any { return optional(value(r)) },
+		ColumnMeta: textColumnMeta(name, tooltip),
+		value:      func(r *sessionRow) any { return optional(value(r)) },
 	}
 }
 
 func countColumn(name, tooltip string, value func(*sessionRow) any) runningQueriesColumn {
 	return runningQueriesColumn{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:      name,
-			Tooltip:   tooltip,
-			Type:      funcapi.FieldTypeInteger,
-			Transform: funcapi.FieldTransformNumber,
-			Sort:      funcapi.FieldSortDescending,
-			Sortable:  true,
-			Summary:   funcapi.FieldSummaryMax,
-			Filter:    funcapi.FieldFilterRange,
-		},
-		value: value,
+		ColumnMeta: countColumnMeta(name, tooltip),
+		value:      value,
 	}
 }
 
 func durationColumn(name, tooltip string, value func(*sessionRow) (time.Duration, bool)) runningQueriesColumn {
 	return runningQueriesColumn{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:          name,
-			Tooltip:       tooltip,
-			Type:          funcapi.FieldTypeDuration,
-			Units:         "milliseconds",
-			Transform:     funcapi.FieldTransformDuration,
-			DecimalPoints: 2,
-			Sort:          funcapi.FieldSortDescending,
-			Sortable:      true,
-			Summary:       funcapi.FieldSummaryMax,
-			Filter:        funcapi.FieldFilterRange,
-		},
+		ColumnMeta: durationColumnMeta(name, tooltip),
 		value: func(r *sessionRow) any {
 			if d, ok := value(r); ok {
 				return d.Milliseconds()
@@ -327,22 +282,91 @@ func durationColumn(name, tooltip string, value func(*sessionRow) (time.Duration
 
 func timeColumn(name, tooltip string, value func(*sessionRow) time.Time) runningQueriesColumn {
 	return runningQueriesColumn{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:      name,
-			Tooltip:   tooltip,
-			Type:      funcapi.FieldTypeTimestamp,
-			Transform: funcapi.FieldTransformDatetime,
-			Sort:      funcapi.FieldSortDescending,
-			Sortable:  true,
-			Summary:   funcapi.FieldSummaryMax,
-			Filter:    funcapi.FieldFilterRange,
-		},
-		value: func(r *sessionRow) any {
-			if t := value(r); !t.IsZero() {
-				return t.UnixMilli()
-			}
-			return nil
-		},
+		ColumnMeta: timeColumnMeta(name, tooltip),
+		value:      func(r *sessionRow) any { return optionalTime(value(r)) },
+	}
+}
+
+func textColumnMeta(name, tooltip string) funcapi.ColumnMeta {
+	return funcapi.ColumnMeta{
+		Name:      name,
+		Tooltip:   tooltip,
+		Type:      funcapi.FieldTypeString,
+		Transform: funcapi.FieldTransformNone,
+		Sort:      funcapi.FieldSortAscending,
+		Sortable:  true,
+		Summary:   funcapi.FieldSummaryCount,
+		Filter:    funcapi.FieldFilterMultiselect,
+	}
+}
+
+func countColumnMeta(name, tooltip string) funcapi.ColumnMeta {
+	return funcapi.ColumnMeta{
+		Name:      name,
+		Tooltip:   tooltip,
+		Type:      funcapi.FieldTypeInteger,
+		Transform: funcapi.FieldTransformNumber,
+		Sort:      funcapi.FieldSortDescending,
+		Sortable:  true,
+		Summary:   funcapi.FieldSummaryMax,
+		Filter:    funcapi.FieldFilterRange,
+	}
+}
+
+// durationColumnMeta describes a column with milliseconds.
+func durationColumnMeta(name, tooltip string) funcapi.ColumnMeta {
+	return funcapi.ColumnMeta{
+		Name:          name,
+		Tooltip:       tooltip,
+		Type:          funcapi.FieldTypeDuration,
+		Units:         "milliseconds",
+		Transform:     funcapi.FieldTransformDuration,
+		DecimalPoints: 2,
+		Sort:          funcapi.FieldSortDescending,
+		Sortable:      true,
+		Summary:       funcapi.FieldSummaryMax,
+		Filter:        funcapi.FieldFilterRange,
+	}
+}
+
+func timeColumnMeta(name, tooltip string) funcapi.ColumnMeta {
+	return funcapi.ColumnMeta{
+		Name:      name,
+		Tooltip:   tooltip,
+		Type:      funcapi.FieldTypeTimestamp,
+		Transform: funcapi.FieldTransformDatetime,
+		Sort:      funcapi.FieldSortDescending,
+		Sortable:  true,
+		Summary:   funcapi.FieldSummaryMax,
+		Filter:    funcapi.FieldFilterRange,
+	}
+}
+
+func queryColumnMeta(name, tooltip string) funcapi.ColumnMeta {
+	return funcapi.ColumnMeta{
+		Name:      name,
+		Tooltip:   tooltip,
+		Type:      funcapi.FieldTypeString,
+		Transform: funcapi.FieldTransformSQL,
+		Sort:      funcapi.FieldSortAscending,
+		Summary:   funcapi.FieldSummaryCount,
+		Filter:    funcapi.FieldFilterNone,
+		FullWidth: true,
+		Wrap:      true,
+	}
+}
+
+// keyColumnMeta describes the column that identifies a row.
+func keyColumnMeta(name, tooltip string) funcapi.ColumnMeta {
+	return funcapi.ColumnMeta{
+		Name:      name,
+		Tooltip:   tooltip,
+		Type:      funcapi.FieldTypeString,
+		Transform: funcapi.FieldTransformNone,
+		Sort:      funcapi.FieldSortAscending,
+		Summary:   funcapi.FieldSummaryCount,
+		Filter:    funcapi.FieldFilterNone,
+		UniqueKey: true,
 	}
 }
 
@@ -380,6 +404,13 @@ func optional(s string) any {
 	return s
 }
 
+func optionalTime(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t.UnixMilli()
+}
+
 // runningQueryRowID identifies a row within one response.
 func runningQueryRowID(r *sessionRow) string {
 	if r.sessionOnly {
@@ -407,7 +438,7 @@ func runningQueryBlockedBy(r *sessionRow) string {
 	return strings.Join(names, ", ")
 }
 
-// blockerName explains the IDs that sys.dm_exec_requests uses when it cannot name the session.
+// blockerName explains the IDs that stand for a blocker without a name.
 func blockerName(sessionID int) string {
 	switch sessionID {
 	case -2:
@@ -416,6 +447,8 @@ func blockerName(sessionID int) string {
 		return "deferred recovery transaction (-3)"
 	case -4:
 		return "latch owner in transition (-4)"
+	case unknownBlocker:
+		return "unknown session"
 	default:
 		return strconv.Itoa(sessionID)
 	}

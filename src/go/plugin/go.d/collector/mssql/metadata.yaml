@@ -53,11 +53,17 @@ modules:
           | Replication: publication status, warnings, latency, subscriptions | When the instance is a distributor and the login can read the `distribution` database |
           | Always On Availability Groups: group, replica, database replica, WSFC cluster health, automatic page repair | When Always On is enabled on the instance; the group, replica and database replica charts need `VIEW ANY DEFINITION` |
 
-          Five Functions add on-demand troubleshooting from the dashboard: `top-queries` lists the most expensive query
-          patterns from Query Store or the plan cache. `query-history` ranks queries that may have overlapped the
-          selected timeframe by time, CPU, reads or lock waits. `running-queries` shows what runs now and which session
-          blocks which. `deadlock-info` shows the most recent deadlock graph, and `error-info` lists recent SQL errors
-          from an Extended Events session. See Live Data below.
+          Seven Functions add troubleshooting from the dashboard. See Live Data below.
+
+          | Question | Function |
+          |:---------|:---------|
+          | Which queries cost the most? | `top-queries`, from Query Store or the plan cache |
+          | Which queries may have overlapped the selected timeframe? | `query-history`, ranked by time, CPU, reads or lock waits from Query Store |
+          | What runs now, and which session blocks which? | `running-queries` |
+          | Which session blocked others in a timeframe, and for how long? | `blocking-history`, when `functions.session_history.enabled` is on |
+          | What did the sessions do in a timeframe? | `session-history`, when `functions.session_history.enabled` is on |
+          | What was the latest deadlock? | `deadlock-info` |
+          | Which SQL errors were raised? | `error-info`, from an Extended Events session |
         method_description: |
           The collector connects to the instance over TCP with the Tabular Data Stream (TDS) protocol, using the `dsn`
           connection string. It authenticates with a SQL Server login, with Windows integrated authentication when the
@@ -80,6 +86,11 @@ modules:
           others share. A slow diagnostic query therefore delays neither the metrics nor the list of running queries.
           They still share SQL Server CPU, I/O and locks. The collector never writes to the server: it creates no
           objects, changes no settings, and leaves the Extended Events sessions it reads untouched.
+
+          With `functions.session_history.enabled`, a job also records the running, blocked and blocking sessions every 10
+          seconds, on a connection of its own, and stores them on the disk of the Agent. After a time when it could not
+          record, it reads the blocked process reports that SQL Server wrote meanwhile, if an administrator has set them
+          up.
       default_behavior:
         auto_detection:
           description: ""
@@ -114,6 +125,10 @@ modules:
               keeps (30 days by default). It returns at most `functions.query_history.limit` queries (500).
             - `running-queries` returns at most 500 rows, including blockers. A row is skipped if its required
               blockers do not fit. See [Running Queries](#running-queries) for how the limit applies to each row.
+            - Session history holds what it found every 10 seconds. A block that ends between two samples is not in it. A
+              sample stores up to 200 rows, prioritizing the heads of blocking trees, other blockers, blocked requests
+              and then running requests. Totals include rows beyond the limit. `blocking-history` warns when some heads
+              are missing and returns at most 500 blockers.
         performance_impact:
           description: |
             Negligible on the Agent host. On the monitored instance, each collection runs about 20 to 30 lightweight
@@ -129,6 +144,16 @@ modules:
             which for the built-in `system_health` session can hold about 1 GB. They do not use the metrics connection but
             compete with your workload for SQL Server CPU and I/O. Lower `functions.top_queries.time_window_days`, or set
             `functions.<name>.disabled: yes` for Functions you do not need.
+
+            Session history is off by default. When it is on, every sample takes SQL Server about 10 ms, 25 ms with 200
+            sessions that wait for a lock, and 80 ms with 1000. The Functions `blocking-history` and `session-history` read
+            only the disk of the Agent. The disk space depends on how many sessions are active:
+
+            | Active sessions, all day | Per day | 2 GB hold |
+            |:-------------------------|:--------|:----------|
+            | 1 | 15 MB | the default 30 days, in 0.4 GB |
+            | 12 | 100 MB | 20 days |
+            | 100 | 1 GB | 2 days |
       additional_permissions:
         description: |
           The monitoring login needs these grants. `VIEW SERVER STATE` is the only mandatory one; without an optional
@@ -432,6 +457,49 @@ modules:
                 Use it where event files cannot be stored, such as a managed instance without Azure Blob Storage. The
                 session must be running. Its events are lost on restart or failover, and reading them costs the server
                 more CPU.
+            - name: functions.session_history.enabled
+              description: Record the running, blocked and blocking sessions, with their query text, on the disk of this Agent.
+              default_value: false
+              required: false
+              group: Functions
+              detailed_description: |
+                Turns on [Blocking History](#blocking-history) and [Session History](#session-history). The history is stored
+                under `mssql/session-history` in the log directory of Netdata, separately for every job. It holds raw query
+                text, which can contain personal or business data, and the login and host name of each session.
+
+                On Windows, only `SYSTEM` and `Administrators` can read this directory. Netdata restricts it, because every
+                local user can read the log directory around it. If you give the directory permissions of its own, Netdata
+                keeps them.
+
+                Turning the option off, or removing the job, stops the recording. What is stored stays readable until it
+                reaches `functions.session_history.retention.max_duration`. Renaming a job starts a new history.
+            - name: functions.session_history.event_session_name
+              description: Name of the server-scoped Extended Events session that captures `blocked_process_report` events. They fill the times when Netdata could not record.
+              default_value: netdata_blocked_processes
+              required: false
+              group: Functions
+              detailed_description: |
+                Create the session as described under [Blocking History](#blocking-history), or enter the name of one that you
+                have already. It needs an `event_file` target. If its event has a filter (`WHERE`), Netdata cannot tell
+                whether reports are missing. Without the session Netdata still records; only the times when the Agent or
+                the connection was down stay empty.
+            - name: functions.session_history.retention.max_size
+              description: Disk space for the history of this job, such as `2GB`. At least 256MB.
+              default_value: 2GB
+              required: false
+              group: Functions
+              detailed_description: |
+                The table under Performance Impact shows how long this space lasts. Allow additional disk space for
+                one damaged journal file per job for up to 7 days and, on Windows, files still open by readers.
+                These files can exceed the limit even after the job is removed or the limit is lowered.
+            - name: functions.session_history.retention.max_duration
+              description: How long to keep the history of this job, such as `30d`. At least 1 day.
+              default_value: 30d
+              required: false
+              group: Functions
+              detailed_description: |
+                Older history is deleted, also after the job was removed. History can be deleted earlier when it reaches
+                `functions.session_history.retention.max_size`.
         examples:
           folding:
             title: Config
@@ -511,6 +579,20 @@ modules:
                         disabled: yes
                       error_info:
                         disabled: yes
+            - name: Session history
+              description: |
+                Records blocked and running sessions for `blocking-history` and `session-history`. The history of this job
+                can use up to 5 GB and is kept for 60 days at most.
+              config: |
+                jobs:
+                  - name: local
+                    dsn: "sqlserver://netdata_user:password@localhost:1433"
+                    functions:
+                      session_history:
+                        enabled: yes
+                        retention:
+                          max_size: 5GB
+                          max_duration: 60d
             - name: Custom Extended Events session for error-info
               description: |
                 The error capture session was created under a name other than `netdata_errors`, with a ring_buffer
@@ -702,6 +784,33 @@ modules:
               The monitoring login lacks the server-level state permission. The same grant feeds the metrics.
             fix: |
               Run the `GRANT` statement from the message as an administrator.
+          - error: "Blocking History and Session History are not in the list of Functions, or return `There is no session history yet. Turn it on with functions.session_history.enabled in an mssql job.`"
+            cause: |
+              No job of this Agent has recorded sessions. Session history is off by default.
+            fix: |
+              Set `functions.session_history.enabled: yes` in the job. The Functions appear within a minute after the
+              job has started.
+          - error: "Blocking History shows `Not recorded` rows"
+            cause: |
+              The `Note` explains what is missing and which reports were available for the interval.
+
+              - The 200-row limit left out some blockers, or part of a sample is no longer stored.
+              - The Agent or the job did not run, or the sample failed.
+              - The time is before session history was turned on, or its history was deleted to stay within the limits.
+              - The Extended Events session does not exist, does not run, or started after that time.
+              - The blocked process threshold is 0, so SQL Server writes no reports. That is the default.
+              - Some reports can be missing: the threshold or a clock was changed, the Extended Events session has a
+                filter or has dropped events, or its files or the stored history have reached their limits.
+              - The history could not be written, for example because the disk was full. The Netdata log has the reason.
+                Recording goes on by itself when there is free space.
+              - A file of the history was damaged, for example by a power failure. Netdata goes on without the samples in
+                that file, and its log names the file.
+              - Netdata cannot read a file of the history, for example because of its permissions. Its log names the
+                file. Until the file can be read again, or you delete it, nothing is recorded, and old rows stay longer
+                than `functions.session_history.retention.max_duration`.
+            fix: |
+              Follow [Record blocked processes while Netdata is down](#record-blocked-processes-while-netdata-is-down), so
+              that later gaps are filled. A past time cannot be filled when SQL Server wrote no reports.
           - error: "`deadlock-info requires VIEW SERVER STATE permission. Grant with: GRANT VIEW SERVER STATE TO [netdata_user];`"
             when: |
               Opening `deadlock-info` in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message
@@ -765,6 +874,10 @@ modules:
         [Running Queries](#running-queries) shows what runs now and which session blocks which,
         [Deadlock Info](#deadlock-info) explains the latest deadlock, and [Error Info](#error-info) lists recent SQL
         errors.
+
+        Two more read what a job with `functions.session_history.enabled` has recorded, also while SQL Server is down:
+        [Blocking History](#blocking-history) ranks the sessions that blocked others, and
+        [Session History](#session-history) lists everything that was recorded.
       list:
         - id: top-queries
           name: Top Queries
@@ -1619,7 +1732,8 @@ modules:
             The 500-row limit includes each row and its direct and indirect blockers. If that group exceeds 500 rows,
             the row still needs its parent chain. Each parent must also keep all its blockers if its own group fits the
             limit. Rows are skipped when the remaining space cannot hold the required group.
-            For queries that have finished, see [Query History](#query-history).
+            For queries that have finished, see [Query History](#query-history). For blocks that are over, see
+            [Blocking History](#blocking-history).
           parameters:
             - id: __job
               name: Instance
@@ -1784,6 +1898,521 @@ modules:
                   even with the server grant.
           availability: |
             Needs SQL Server 2012 or later, or Azure SQL Managed Instance, and no more than the grants of the monitoring login. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned off, and HTTP 504 when the server does not answer within `functions.running_queries.timeout`, for example because blocked requests use all its worker threads.
+          require_cloud: true
+        - id: blocking-history
+          name: Blocking History
+          description: |
+            Lists the sessions that blocked others in the timeframe selected in the dashboard, with the one that caused the
+            most waiting first. Use it after an incident, when the block is over and
+            [Running Queries](#running-queries) no longer shows it. Turn it on with
+            `functions.session_history.enabled`.
+
+            Each row is one session at the top of a blocking chain: it blocked others and waited for nobody itself. The row
+            has the application, host and login to contact, and what the session ran.
+
+            - `Blocked Session Time` adds up the time of all sessions that waited, so a blocker that stopped 50 sessions for
+              one minute ranks above one that stopped a single session for ten minutes.
+            - `Blocking Time` counts for as long as anybody waited. It includes clients that cancel at their timeout and try
+              again, which no single wait shows.
+            - Times are estimates. Netdata samples every 10 seconds and can miss blocks that end between samples.
+              Each interval counts only within the selection. Where reports and samples overlap, the time counts once.
+            - SQL Server reports can miss lock waits and underestimate their duration.
+            - Some blocks have no session at the top, and their row says so: an orphaned distributed transaction, sessions
+              that wait for each other, or a parallel query while more than 250 tasks wait for locks.
+
+            Rows named `Not recorded` come first. Read `Note` to see which intervals have gaps or missing blockers.
+            A complete read means Netdata detected no loss in the available reports. SQL Server can miss waits,
+            and a threshold or filter change that was reversed during an outage can go undetected. To see the blocked
+            requests, open [Session History](#session-history) for the same server and timeframe.
+          parameters:
+            - id: server
+              name: Server
+              type: select
+              description: Select the SQL Server collection job. A removed job stays in the list until its history expires.
+              required: false
+              default: First job with a history
+              options: []
+            - id: after
+              name: After
+              description: Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe.
+              type: integer
+              required: false
+              default: 1 hour before the end
+              options: []
+            - id: before
+              name: Before
+              description: End of the timeframe in Unix seconds. Zero or a negative value is relative to now.
+              type: integer
+              required: false
+              default: Now
+              options: []
+          returns:
+            description: One row per blocker, up to 500, after any rows about gaps or missing blockers.
+            columns:
+              - name: Blocker
+                type: string
+                unit: ""
+                description: "The session that blocked others and waited for nobody. When the blocker is not a session, this tells what it is."
+              - name: Blocked Session Time
+                type: duration
+                unit: "milliseconds"
+                description: "Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 minutes. The rows are in this order."
+              - name: Blocked Sessions
+                type: integer
+                unit: ""
+                description: "Highest number of sessions that waited for the blocker at one time, directly or through another session."
+              - name: Blocking Time
+                type: duration
+                unit: "milliseconds"
+                description: "Estimated time spent blocking others within the selection, counting overlapping intervals once."
+              - name: Longest Wait
+                type: duration
+                unit: "milliseconds"
+                description: "The longest single wait. A client that gives up and tries again starts a new wait, so a block can last longer."
+              - name: First Seen
+                type: timestamp
+                unit: ""
+                description: "First sample in the timeframe in which the blocker blocked others."
+              - name: Last Seen
+                type: timestamp
+                unit: ""
+                description: "Last sample in the timeframe in which the blocker blocked others."
+              - name: Application
+                type: string
+                unit: ""
+                description: "Application name from the connection string of the blocker."
+              - name: Host
+                type: string
+                unit: ""
+                description: "Name of the client computer of the blocker, as the client reports it."
+              - name: Login
+                type: string
+                unit: ""
+                description: "SQL Server login that the blocker runs as."
+              - name: Database
+                type: string
+                unit: ""
+                description: "The database that the blocker used in its last sample."
+              - name: Query
+                type: string
+                unit: ""
+                description: "What the blocker ran in its last sample. For an idle session, the last text it ran, which may not be the statement that took the lock."
+              - name: Note
+                type: string
+                unit: ""
+                description: "What is known about a time without samples."
+              - name: Status
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Status of the blocker in its last sample, sleeping for a session that ran nothing."
+              - name: Open Transactions
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Transactions that the blocker had open in its last sample."
+              - name: Transaction Start
+                type: timestamp
+                unit: ""
+                visibility: hidden
+                description: "When the oldest open transaction of the blocker began."
+              - name: Login Time
+                type: timestamp
+                unit: ""
+                visibility: hidden
+                description: "When the blocker logged in."
+              - name: Client Address
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Network address that the blocker connected from."
+              - name: Source
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Netdata samples or SQL Server reports. Reports can miss lock waits and underestimate their duration."
+              - name: Row ID
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Server instance and session, or the time without samples."
+          performance: |
+            Reads only the history on the disk of the Agent: about 0.1 seconds for a week of a busy server, and up to 2 seconds when the files are not in memory. The recording itself is described under Performance Impact.
+          security: |
+            Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata.
+          prerequisites:
+            list:
+              - title: Record blocked processes while Netdata is down
+                description: |
+                  Optional, on SQL Server 2017 and later and Azure SQL Managed Instance. Netdata cannot sample while the Agent is
+                  stopped or the connection is down. SQL Server can write a report about every long block to files, and Netdata
+                  reads them when it is back. Run this as an administrator; the monitoring login needs no further grant:
+
+                  ```sql
+                  EXEC sp_configure 'show advanced options', 1;
+                  RECONFIGURE;
+                  EXEC sp_configure 'blocked process threshold (s)', 10;
+                  RECONFIGURE;
+                  GO
+
+                  CREATE EVENT SESSION [netdata_blocked_processes] ON SERVER
+                  ADD EVENT sqlserver.blocked_process_report
+                  ADD TARGET package0.event_file(
+                    SET filename=N'netdata_blocked_processes',
+                        max_file_size=100,
+                        max_rollover_files=5
+                  )
+                  WITH (MAX_MEMORY = 16 MB, MAX_DISPATCH_LATENCY = 5 SECONDS, STARTUP_STATE = ON);
+                  GO
+
+                  ALTER EVENT SESSION [netdata_blocked_processes] ON SERVER STATE = START;
+                  GO
+                  ```
+
+                  - [SQL Server reports on a best-effort basis](https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/blocked-process-threshold-server-configuration-option).
+                    Twice the threshold (20 seconds here) is an estimate of how long a single lock wait may need
+                    to last to appear in a report. Even longer waits can be missed. Each client retry starts a new
+                    wait. For clients that time out, consider a threshold below half their timeout.
+                  - The threshold applies to the whole server. If it is set already, keep it: other tools can depend on it.
+                    [Microsoft recommends](https://learn.microsoft.com/en-us/sql/relational-databases/policy-based-management/increase-or-disable-blocked-process-threshold)
+                    at least 5 seconds.
+                  - Every report has 5 to 15 KB for each waiting session. The 500 MB from this example hold about a day of 5 waiting
+                    sessions, or about 10 minutes of 500.
+                  - A file name without a folder puts the files into the log folder of SQL Server. On Azure SQL Managed Instance,
+                    use a blob URL as described under [Error Info](#error-info).
+
+                  If you named the session differently, set `functions.session_history.event_session_name`.
+
+                  To verify, stop the job or the Agent, let one session block another one for 30 seconds, and start it again. The
+                  blocker should appear after about a minute with `SQL Server reports` in the hidden column `Source`.
+                  If it does not, check the `Note` for that interval and the event files.
+          availability: |
+            Appears when a job with the option has started, and answers while the job, or SQL Server, is down. Sampling needs the same versions and grants as `running-queries`. Returns HTTP 503 when there is no history, HTTP 404 when the selected job has none, and HTTP 504 when reading takes longer than 30 seconds.
+          require_cloud: true
+        - id: session-history
+          name: Session History
+          description: |
+            Lists what the sessions of SQL Server did in the timeframe selected in the dashboard: which requests ran, which
+            sessions were blocked, by whom, and what they waited for. It opens in the Logs view, with filters and a histogram.
+            Turn it on with
+            `functions.session_history.enabled`.
+
+            To see who waited for a blocker that you found in [Blocking History](#blocking-history), select the same server and
+            timeframe, and filter by its application, host, login or session under `Root Blocker`.
+
+            The histogram groups rows by role by default. A custom histogram can show up to 1,000 distinct
+            values. If the selection exceeds that limit, shorten the timeframe or filter the rows first.
+
+            | Event | Row |
+            |:---|:---|
+            | `session` | One row per request in a live sample, plus blockers with no active request. A report groups requests by session. |
+            | `sample` | Totals before the row limit, the number of stored rows and the number of distinct blocked sessions. |
+            | `failed` | The first sample that failed, and every change of the reason. |
+            | `gap` | A time without samples: one row when it is found, and one that tells whether reports of SQL Server filled it. |
+
+            - A live sample can include several requests from the same session. Idle sessions appear only when
+              they block others. Compare `Sessions` with `Stored Sessions` to see whether the 200-row limit applied.
+            - Rows with the source `report` come from [reports of SQL Server](#record-blocked-processes-while-netdata-is-down)
+              during gaps in sampling. They lack request counters and login times. Reporting is best effort.
+              A `complete` gap means Netdata detected no loss while reading available reports. Check the warning
+              above the rows for missing history after retention.
+            - Query text is cut at 4096 UTF-8 bytes. For an idle session it is the last text that it ran, which may not be the
+              statement that took the lock.
+          parameters:
+            - id: server
+              name: Server
+              type: select
+              description: Select the SQL Server collection job. A removed job stays in the list until its history expires.
+              required: false
+              default: First job with a history
+              options: []
+          returns:
+            description: |
+              Requests and blockers, newest first, along with sample totals, failures and gaps. The histogram counts rows by role. Each column's description names its journal field.
+            columns:
+              - name: Message
+                type: string
+                unit: ""
+                description: "Field `MESSAGE`: the row in one line, such as `Session 71 waits 12.5s for 64`."
+              - name: Role
+                type: string
+                unit: ""
+                description: "Field `MSSQL_ROLE`: `root blocker`, `blocked and blocking`, `blocked`, or `running` for a request that blocks nobody and is not blocked."
+              - name: Application
+                type: string
+                unit: ""
+                description: "Field `MSSQL_APPLICATION`: application name from the connection string."
+              - name: Host
+                type: string
+                unit: ""
+                description: "Field `MSSQL_HOST`: name of the client computer, as the client reports it."
+              - name: Login
+                type: string
+                unit: ""
+                description: "Field `MSSQL_LOGIN`: SQL Server login that the session runs as."
+              - name: Database
+                type: string
+                unit: ""
+                description: "Field `MSSQL_DATABASE`: database that the session uses."
+              - name: Wait Type
+                type: string
+                unit: ""
+                description: "Field `MSSQL_WAIT_TYPE`: what the session waits for, such as LCK_M_X for an exclusive lock."
+              - name: Query
+                type: string
+                unit: ""
+                description: "Field `MSSQL_QUERY`: the statement that runs, or for an idle session the last text it ran."
+              - name: Event
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_EVENT`: `session`, `sample`, `failed` or `gap`."
+              - name: Source
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_SOURCE`: `agent` for a sample of Netdata, `report` for blocked process reports of SQL Server."
+              - name: Job
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_JOB`: the mssql job."
+              - name: Server
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_SERVER`: name of the SQL Server instance."
+              - name: Server Start
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_SERVER_START`: when the instance started, in its local time."
+              - name: Server Time
+                type: timestamp
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_SERVER_TIME`: time of the sample on the clock of SQL Server."
+              - name: Sample
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_SAMPLE_ID`: shared by all rows of a sample. Failures and gaps use `-`."
+              - name: Sample Interval (ms)
+                type: integer
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Field `MSSQL_INTERVAL_MS`: the time before the sample that it stands for."
+              - name: Sessions
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_SESSIONS`: request and blocker rows found before the limit applies."
+              - name: Blocking Tree Heads
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_TREE_HEADS`: heads of blocking trees found before the row limit applies."
+              - name: Stored Sessions
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_STORED_SESSIONS`: request and blocker rows stored in the sample, 200 at most."
+              - name: Blocked Process Threshold (ms)
+                type: integer
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Field `MSSQL_BLOCKED_PROCESS_THRESHOLD_MS`: for a sample, the setting of SQL Server, 0 when it writes no reports. For a gap, the setting if it was the same before and after."
+              - name: Session
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_SESSION_ID`: session ID."
+              - name: Request
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_REQUEST_ID`: request ID, for a session that runs one."
+              - name: Login Time
+                type: timestamp
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_LOGIN_TIME`: when the session logged in."
+              - name: Client Address
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_CLIENT_ADDRESS`: network address that the session connects from."
+              - name: Status
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_STATUS`: status of the request, or sleeping."
+              - name: Command
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_COMMAND`: kind of command that runs, such as SELECT or BACKUP DATABASE."
+              - name: Wait Category
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_WAIT_CATEGORY`: group of the wait type, the same as in the wait charts."
+              - name: Wait Time (ms)
+                type: integer
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Field `MSSQL_WAIT_TIME_MS`: how long the session has been in this wait."
+              - name: Wait Resource
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_WAIT_RESOURCE`: the lock, page or other resource that it waits for."
+              - name: Blocked By
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_BLOCKED_BY`: every session that this one waits for."
+              - name: Blocked Sessions
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_BLOCKED_SESSIONS`: sessions that wait for this one, directly or through another session; for a sample, all blocked sessions."
+              - name: Blocked Sessions in Group
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_GROUP_BLOCKED_SESSIONS` counts distinct sessions waiting on blockers of the same unnamed type in this sample. Each tree of that type shows the same total. A session with multiple waiting requests counts once."
+              - name: Top of the Tree
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_TREE_HEAD`: for the first row of a blocking chain, what is at its top: `session`, `distributed transaction`, `deferred recovery`, `latch in transition`, `unknown session` or `circle`."
+              - name: Longest Wait (ms)
+                type: integer
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Field `MSSQL_LONGEST_WAIT_MS`: for the first row of a blocking chain, the longest wait in it."
+              - name: Root Blocker Session
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_ROOT_SESSION_ID`: for a blocked session, the session at the top of the chain."
+              - name: Root Blocker Application
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_ROOT_APPLICATION`: application of that session."
+              - name: Root Blocker Host
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_ROOT_HOST`: client computer of that session."
+              - name: Root Blocker Login
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_ROOT_LOGIN`: login of that session."
+              - name: Request Start
+                type: timestamp
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_REQUEST_START`: when the request started."
+              - name: Duration (ms)
+                type: integer
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Field `MSSQL_DURATION_MS`: time since the request started or, for an idle session, since its last request ended."
+              - name: CPU Time (ms)
+                type: integer
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Field `MSSQL_CPU_TIME_MS`: CPU time of the request so far."
+              - name: Logical Reads
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_LOGICAL_READS`: pages read from memory by the request so far."
+              - name: Writes
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_WRITES`: pages written by the request so far."
+              - name: Open Transactions
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_OPEN_TRANSACTIONS`: transactions that are open."
+              - name: Transaction ID
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_TRANSACTION_ID`: ID of the oldest open transaction."
+              - name: Transaction Start
+                type: timestamp
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_TRANSACTION_START`: when that transaction began."
+              - name: Isolation Level
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_ISOLATION_LEVEL`: transaction isolation level."
+              - name: Query Hash
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_QUERY_HASH`: hash that queries with the same logic share. Top Queries and Query History show it too."
+              - name: Reason
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_REASON`: for a failed sample or a gap, why."
+              - name: SQL Server Error
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_ERROR_NUMBER`: for a failed sample, the error number of SQL Server."
+              - name: Gap Start
+                type: timestamp
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_GAP_FROM`: first moment without samples."
+              - name: Gap End
+                type: timestamp
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_GAP_TO`: last moment without samples."
+              - name: Gap Start (Server Time)
+                type: timestamp
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_GAP_SERVER_FROM`: the same on the clock of SQL Server."
+              - name: Gap End (Server Time)
+                type: timestamp
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_GAP_SERVER_TO`: the same on the clock of SQL Server."
+              - name: Gap Result
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_GAP_RESULT`: `open` while waiting for reports, `complete` when read without detected loss, `incomplete` if reports may be missing, or `not filled` when unavailable."
+              - name: Samples From Reports
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_GAP_SAMPLES`: samples that were made from reports for this gap."
+              - name: Estimated Wait (ms)
+                type: integer
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Field `MSSQL_GAP_MIN_WAIT_MS`: twice the blocked process threshold. This estimates the length of a lock wait likely to be reported. SQL Server can miss longer waits."
+          performance: |
+            Reads the journal on the Agent. Wider timeframes include more samples to verify and can take longer. The recording cost is described under Performance Impact.
+          security: |
+            Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata.
+          availability: |
+            Appears when a job with the option has started, and answers while the job, or SQL Server, is down. Sampling needs the same versions and grants as `running-queries`. Returns HTTP 503 when there is no history or the journal read could not be verified, and HTTP 404 when the selected job has none. Retry a failed read.
           require_cloud: true
         - id: deadlock-info
           name: Deadlock Info

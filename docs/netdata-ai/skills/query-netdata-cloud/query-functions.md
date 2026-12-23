@@ -279,6 +279,14 @@ session a row waits for, `Parent` holds the `Row ID` of the first one, and
 `Blocked Sessions` counts the sessions nested below the row. A session that
 waits for several others counts only below the first, so use `Blocked By`
 to find every blocker.
+`mssql:blocking-history` ranks blockers by estimated blocked session time
+between `after` and `before` (default last hour). Check `Note` on each
+`Not recorded` row for gaps or missing blockers. SQL Server reports are
+best effort, so an empty result cannot rule out blocking.
+`mssql:session-history` (logs) shows requests and blockers sampled every
+10 seconds, plus recovered reports. Both Functions use `server` instead
+of `__job` and serve retained history even after a job is disabled or
+removed. Enable recording with `functions.session_history.enabled`.
 `postgres:query-plan` returns a plan of one statement: one the server
 recorded, or the estimated generic plan. Its `info` response lists
 candidates for the `statement` parameter, leaves out statements that can

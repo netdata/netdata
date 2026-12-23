@@ -359,6 +359,47 @@
                 "default": false
               }
             }
+          },
+          "session_history": {
+            "title": "Session history",
+            "description": "Stores what the sessions of SQL Server do every 10 seconds, for `blocking-history` and `session-history`.",
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "title": "Enabled",
+                "description": "Record the running, blocked and blocking sessions, with their query text, on the disk of this Agent.",
+                "type": "boolean",
+                "default": false
+              },
+              "event_session_name": {
+                "title": "Event session name",
+                "description": "Name of the server-scoped Extended Events session that captures `blocked_process_report` events. They fill the times when Netdata could not record.",
+                "type": "string",
+                "minLength": 1,
+                "default": "netdata_blocked_processes"
+              },
+              "retention": {
+                "title": "Retention",
+                "description": "How much history to keep for this job. The oldest rows go first, at whichever limit comes first.",
+                "type": "object",
+                "properties": {
+                  "max_size": {
+                    "title": "Maximum size",
+                    "description": "Disk space for the history of this job, such as `2GB`. At least 256MB.",
+                    "type": "string",
+                    "minLength": 1,
+                    "default": "2GB"
+                  },
+                  "max_duration": {
+                    "title": "Maximum age",
+                    "description": "How long to keep the history of this job, such as `30d`. At least 1 day.",
+                    "type": "string",
+                    "minLength": 1,
+                    "default": "30d"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -483,6 +524,19 @@
         },
         "use_ring_buffer": {
           "ui:help": "Use it where event files cannot be stored, such as a managed instance without Azure Blob Storage. The session must be running. Its events are lost on restart or failover, and reading them costs the server more CPU."
+        }
+      },
+      "session_history": {
+        "enabled": {
+          "ui:help": "The history holds raw query text, which can contain personal or business data, and the login and host name of each session. It is stored in the log directory of Netdata. On Windows, only SYSTEM and Administrators can read it.\n\nTurning it off stops the recording. What is stored stays readable until it reaches the maximum age."
+        },
+        "event_session_name": {
+          "ui:help": "Netdata does not create the session: an administrator does. The statements are on the integration page. If its event has a filter, Netdata cannot tell whether reports are missing.\n\nWithout it Netdata still records. Only the times when the Agent or the connection was down stay empty."
+        },
+        "retention": {
+          "max_size": {
+            "ui:help": "2 GB hold about 30 days of a quiet server, 20 days with 12 active sessions at any time, and 2 days with 100. More space also makes older timeframes slower to open."
+          }
         }
       }
     },

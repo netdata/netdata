@@ -6,6 +6,7 @@ import (
 	"maps"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp/ddsnmp"
@@ -81,7 +82,6 @@ import (
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/meraki"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mongodb"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/monit"
-	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mysql"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/nats"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/nginx"
@@ -160,9 +160,12 @@ type Services struct {
 	SNMPPublisher *snmpdiag.Publisher
 	// PlanHistory is the postgres plan history journal stream.
 	PlanHistory *postgres.PlanHistory
+	// SessionHistory holds the mssql session history, one journal stream per job.
+	SessionHistory *mssql.SessionHistory
 }
 
-// NewRegistry gives each Agent its own shared SNMP state and publisher, and its own postgres plan history.
+// NewRegistry gives each Agent its own shared SNMP state and publisher, and its own postgres plan history and mssql
+// session history.
 func NewRegistry(stateDir string) (collectorapi.Registry, Services) {
 	registry := maps.Clone(collectorapi.DefaultRegistry)
 
@@ -186,9 +189,13 @@ func NewRegistry(stateDir string) (collectorapi.Registry, Services) {
 	planHistory := postgres.NewPlanHistory()
 	registry["postgres"] = postgres.Creator(planHistory)
 
+	sessionHistory := mssql.NewSessionHistory()
+	registry["mssql"] = mssql.Creator(sessionHistory)
+
 	services := Services{
-		SNMPPublisher: publisher,
-		PlanHistory:   planHistory,
+		SNMPPublisher:  publisher,
+		PlanHistory:    planHistory,
+		SessionHistory: sessionHistory,
 	}
 	return registry, services
 }

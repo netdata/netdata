@@ -100,7 +100,7 @@ func rowsOf(columns int, values [][]driver.Value) *sqlmock.Rows {
 func (f sessionFixture) expect(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery("dm_os_waiting_tasks").WillReturnRows(rowsOf(10, f.waits))
 	mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(25, f.requests))
-	mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(3, f.transactions))
+	mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(4, f.transactions))
 	mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(15, f.sessions))
 }
 
@@ -199,11 +199,11 @@ func TestSessionReader_ReadSessions(t *testing.T) {
 			}.values(),
 		},
 		transactions: [][]driver.Value{
-			{57, serverNow.Add(-9 * time.Second), localAgo(time.Hour)},
-			{61, serverNow.Add(-30 * time.Minute), localAgo(time.Hour)},
-			{62, serverNow.Add(-time.Second), localAgo(time.Hour)},
-			{64, serverNow.Add(-time.Millisecond), localAgo(time.Hour)},
-			{7, serverNow.Add(-time.Second), localAgo(time.Hour)},
+			{57, serverNow.Add(-9 * time.Second), localAgo(time.Hour), 1000 + 57},
+			{61, serverNow.Add(-30 * time.Minute), localAgo(time.Hour), 1000 + 61},
+			{62, serverNow.Add(-time.Second), localAgo(time.Hour), 1000 + 62},
+			{64, serverNow.Add(-time.Millisecond), localAgo(time.Hour), 1000 + 64},
+			{7, serverNow.Add(-time.Second), localAgo(time.Hour), 1000 + 7},
 		},
 		sessions: [][]driver.Value{
 			fixtureSession(5, false, "system", 0),
@@ -314,6 +314,7 @@ func TestSessionReader_ReadSessions(t *testing.T) {
 			databaseID:       7,
 			openTransactions: 1,
 			transactionStart: serverNow.Add(-9 * time.Second),
+			transactionID:    1057,
 			textKey: sessionTextKey{
 				handle: "02ab",
 				start:  6,
@@ -350,6 +351,7 @@ func TestSessionReader_ReadSessions(t *testing.T) {
 			databaseID:       7,
 			openTransactions: 1,
 			transactionStart: serverNow.Add(-30 * time.Minute),
+			transactionID:    1061,
 		},
 		{
 			sessionID:        63,
@@ -612,7 +614,7 @@ func TestSessionReader_ReassignedBlocker(t *testing.T) {
 		requests: [][]driver.Value{
 			fixtureRequest{id: 57, blockedBy: 60, started: 8 * time.Second}.values(),
 		},
-		transactions: [][]driver.Value{{60, serverNow.Add(-time.Minute), localAgo(time.Hour)}},
+		transactions: [][]driver.Value{{60, serverNow.Add(-time.Minute), localAgo(time.Hour), 1000 + 60}},
 		sessions: [][]driver.Value{
 			fixtureSessionStatus(57, true, "running", "worker", 0), replacement,
 		},
