@@ -6,10 +6,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/md5"
 	"encoding/binary"
+	"errors"
 	"net"
+	"os"
 	"runtime"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -161,7 +165,7 @@ func TestClient_StatusErrors(t *testing.T) {
 
 func TestClient_StatusConnectionRefused(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("Windows reports a refused UDP request with its own error code")
+		t.Skip("Go does not report refused UDP requests on Windows")
 	}
 
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -175,6 +179,44 @@ func TestClient_StatusConnectionRefused(t *testing.T) {
 	public, ok := dyncfg.PublicMessage(err)
 	require.True(t, ok, "%v has no public message", err)
 	assert.Equal(t, "the status request failed: connection refused", public)
+}
+
+func TestClient_ExplainExchangeError(t *testing.T) {
+	tests := map[string]struct {
+		err        error
+		wantPublic string
+	}{
+		"host unreachable": {
+			err:        &net.OpError{Op: "read", Net: "udp", Err: os.NewSyscallError("read", syscall.EHOSTUNREACH)},
+			wantPublic: "the status request failed: the server is unreachable",
+		},
+		"network unreachable": {
+			err:        &net.OpError{Op: "dial", Net: "udp", Err: os.NewSyscallError("connect", syscall.ENETUNREACH)},
+			wantPublic: "the status request failed: the server is unreachable",
+		},
+		"unknown host": {
+			err: &net.OpError{
+				Op:  "dial",
+				Net: "udp",
+				Err: &net.DNSError{Err: "no such host", Name: "radius.example", IsNotFound: true},
+			},
+			wantPublic: "the status request failed: cannot resolve the host name",
+		},
+		"unknown cause": {
+			err: errors.New("other failure"),
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := New(Config{}).explainExchangeError(test.err)
+
+			require.ErrorIs(t, err, test.err)
+			assert.ErrorContains(t, err, test.err.Error())
+			public, _ := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
+		})
+	}
 }
 
 func TestClient_StatusCancellation(t *testing.T) {
@@ -241,10 +283,16 @@ func addStatistics(t *testing.T, resp *radius.Packet, value func(typ byte) uint3
 	}
 }
 
+// assertMessageAuthenticator checks the attribute as a server does: its value is the HMAC-MD5 of the packet with the
+// attribute set to zeros.
 func assertMessageAuthenticator(t *testing.T, packet *radius.Packet) {
 	t.Helper()
 
 	got := bytes.Clone(rfc2869.MessageAuthenticator_Get(packet))
-	require.NoError(t, signPacket(packet))
-	assert.True(t, hmac.Equal(got, rfc2869.MessageAuthenticator_Get(packet)), "invalid Message-Authenticator")
+	require.NoError(t, rfc2869.MessageAuthenticator_Set(packet, make([]byte, 16)))
+	data, err := packet.Encode()
+	require.NoError(t, err)
+	mac := hmac.New(md5.New, []byte(testSecret))
+	_, _ = mac.Write(data)
+	assert.Equal(t, mac.Sum(nil), got)
 }

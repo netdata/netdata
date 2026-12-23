@@ -67,18 +67,11 @@ func (c *Client) exchange(ctx context.Context, req *radius.Packet) (*radius.Pack
 	defer cancel()
 
 	resp, err := c.radius.Exchange(reqCtx, req, c.address)
-	switch {
-	case err == nil:
-	case ctx.Err() != nil:
+	if ctx.Err() != nil {
 		return nil, ctx.Err()
-	case errors.Is(err, context.DeadlineExceeded):
-		noResponse := dyncfg.NewPublicError("no response to the status request", err)
-		return nil, fmt.Errorf("%w from %s within %s", noResponse, c.address, c.timeout)
-	case errors.Is(err, syscall.ECONNREFUSED):
-		refused := dyncfg.NewPublicError("the status request failed: connection refused", err)
-		return nil, fmt.Errorf("%w by %s", refused, c.address)
-	default:
-		return nil, fmt.Errorf("the status request failed: %w", err)
+	}
+	if err != nil {
+		return nil, c.explainExchangeError(err)
 	}
 
 	if resp.Code != radius.CodeAccessAccept {
@@ -90,6 +83,29 @@ func (c *Client) exchange(ctx context.Context, req *radius.Packet) (*radius.Pack
 		return nil, dyncfg.NewPublicError(err.Error(), err)
 	}
 	return resp, nil
+}
+
+func (c *Client) explainExchangeError(err error) error {
+	var message string
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		noResponse := dyncfg.NewPublicError("no response to the status request", err)
+		return fmt.Errorf("%w from %s within %s", noResponse, c.address, c.timeout)
+	case errors.Is(err, syscall.ECONNREFUSED):
+		message = "the status request failed: connection refused"
+	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
+		message = "the status request failed: the server is unreachable"
+	case isDNSError(err):
+		message = "the status request failed: cannot resolve the host name"
+	default:
+		return fmt.Errorf("the status request failed: %w", err)
+	}
+	return fmt.Errorf("%w: %v", dyncfg.NewPublicError(message, err), err)
+}
+
+func isDNSError(err error) bool {
+	_, ok := errors.AsType[*net.DNSError](err)
+	return ok
 }
 
 // newStatusRequest returns a Status-Server packet that asks for all statistics.
