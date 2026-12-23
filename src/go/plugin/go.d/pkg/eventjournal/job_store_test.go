@@ -76,9 +76,6 @@ func TestJobStore_CanceledAppend(t *testing.T) {
 			}
 			return err
 		},
-		"maintenance": func(ctx context.Context, store *JobStore[*testEvent], old *JobRecorder[*testEvent]) error {
-			return store.maintainStream(ctx, JobStreamName(old.Stream.Job))
-		},
 		"inventory": func(ctx context.Context, _ *JobStore[*testEvent], old *JobRecorder[*testEvent]) error {
 			_, err := old.Stream.Inventory(ctx)
 			return err
@@ -376,6 +373,8 @@ func TestJobStore_RestrictedRoot(t *testing.T) {
 	entries, err := os.ReadDir(root)
 	require.NoError(t, err)
 	assert.Empty(t, entries)
+	require.NoError(t, store.Maintain(t.Context()))
+	assert.Empty(t, store.streams, "the failed first open left no directory to maintain")
 
 	// The process starts again and finds a stream.
 	dir := filepath.Join(root, JobStreamName("local"))
@@ -457,4 +456,145 @@ func TestJobStore_ClosedRetention(t *testing.T) {
 		require.NoError(t, live.Write(ctx, newTestEvent("new")))
 		require.NoError(t, live.Flush(ctx))
 	})
+}
+
+func TestJobStore_CanceledReactivation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	store := newTestJobStore(t, t.TempDir())
+	rec := newTestJobRecorder(t, store, "retired", testJobPolicy())
+	require.NoError(t, rec.Write(ctx, newTestEvent("kept")))
+	require.NoError(t, rec.Release(ctx))
+	// Stop the job between claiming the directory and opening the journal.
+	store.cfg.RestrictRoot = func(string) error {
+		cancel()
+		return nil
+	}
+	_, err := store.Record(ctx, "retired", testJobPolicy())
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, rec.Stream.Flush(t.Context()))
+	inv, err := rec.Stream.Inventory(t.Context())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, inv.Summary().Rows)
+}
+
+func TestJobStore_BusyJobDoesNotDelayExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		store := newTestJobStore(t, t.TempDir())
+		recorder := newTestJobRecorder(t, store, "a", testJobPolicy())
+		retired := newTestJobRecorder(t, store, "b", testJobPolicy())
+		require.NoError(t, retired.Release(ctx))
+		blocked, resume := make(chan struct{}), make(chan struct{})
+		defer close(resume)
+		go func() {
+			_ = recorder.use(ctx, func(w *Writer[*testEvent]) error {
+				close(blocked)
+				<-resume
+				return w.Write(newTestEvent("pending"))
+			})
+		}()
+		<-blocked
+		deadline, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		require.NoError(t, store.Maintain(deadline))
+		require.NoDirExists(t, retired.Stream.Dir())
+	})
+}
+
+func TestJobStore_PreserveUnrelatedFiles(t *testing.T) {
+	store := newTestJobStore(t, t.TempDir())
+	r := newTestJobRecorder(t, store, "local", testJobPolicy())
+	require.NoError(t, r.Release(t.Context()))
+	dir := r.Stream.Dir()
+	machine := filepath.Join(dir, newTestHost().MachineID().String())
+	unrelated := filepath.Join(dir, "other")
+	require.NoError(t, os.MkdirAll(machine, 0o750))
+	require.NoError(t, os.MkdirAll(unrelated, 0o750))
+	paths := []string{
+		filepath.Join(unrelated, "damaged-"+testSource+".journal.1"),
+		filepath.Join(machine, "damaged-notes.1"),
+		filepath.Join(machine, "damaged-another.journal.1"),
+		filepath.Join(machine, "deleted-notes"),
+		filepath.Join(machine, "deleted-another.journal.1"),
+	}
+	for _, path := range paths {
+		require.NoError(t, os.WriteFile(path, []byte("keep"), 0o600))
+	}
+	require.NoError(t, store.Maintain(t.Context()))
+	for _, path := range paths {
+		assert.FileExists(t, path)
+	}
+}
+
+func TestJobStore_AmbiguousCandidate(t *testing.T) {
+	store := newTestJobStore(t, t.TempDir())
+	r := newTestJobRecorder(t, store, "job", testJobPolicy())
+	require.NoError(t, r.Release(t.Context()))
+	machine := filepath.Join(r.Stream.Dir(), newTestHost().MachineID().String())
+	require.NoError(t, os.MkdirAll(machine, 0o750))
+	path := filepath.Join(machine, testSource+".journal.notes")
+	require.NoError(t, os.WriteFile(path, []byte("keep"), 0o600))
+	// The SDK treats it as a candidate, but it isn't an owned journal.
+	assert.Error(t, store.Maintain(t.Context()))
+	assert.FileExists(t, path)
+}
+
+func TestJobStore_UnknownDirectory(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "unrelated", "policy.json")
+	require.NoError(t, os.Mkdir(filepath.Dir(p), 0o750))
+	require.NoError(t, os.WriteFile(p, []byte("keep"), 0o600))
+	store := newTestJobStore(t, root)
+	require.NoError(t, store.Maintain(t.Context()))
+	assert.FileExists(t, p)
+	assert.False(t, store.Available())
+}
+
+func TestJobStore_AbandonedWriter(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		ctx := t.Context()
+		root := t.TempDir()
+		rec := newTestJobRecorder(t, newTestJobStore(t, root), "job", testJobPolicy())
+		row := newTestEvent("first")
+		require.NoError(t, rec.Write(ctx, row))
+		active, err := rec.Stream.Inventory(ctx)
+		require.NoError(t, err)
+		require.Len(t, active.Files, 1)
+		require.True(t, active.Files[0].Active)
+
+		// The next process may run on another machine after an unclean stop.
+		next := newTestJobStore(t, copyOpenStream(t, root))
+		require.NoError(t, rec.Release(ctx))
+		if changed {
+			next.cfg.Host = newHostIdentity(
+				func() HostConfig { return HostConfig{} },
+				func(HostConfig) (Host, error) { return newTestHost(), nil },
+			)
+		}
+		require.NoError(t, next.Maintain(ctx))
+		streams, err := next.Streams()
+		require.NoError(t, err)
+		require.Len(t, streams, 1)
+		closed, err := streams[0].Inventory(ctx)
+		require.NoError(t, err)
+		require.Len(t, closed.Files, 1)
+		require.False(t, closed.Files[0].Active)
+		require.Equal(t, active.Summary().LastJournalUsec, closed.Summary().LastJournalUsec)
+
+		// A backfilled row must advance the cursor even though it predates the first.
+		rec = newTestJobRecorder(t, next, "job", testJobPolicy())
+		require.NoError(
+			t,
+			rec.Write(ctx, &testEvent{
+				message:  "later",
+				realtime: row.realtime - time.Minute.Microseconds(),
+			}),
+		)
+		require.NoError(t, rec.Release(ctx))
+		resumed, err := streams[0].Inventory(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 2, resumed.Summary().Rows)
+		require.Greater(t, resumed.Summary().LastJournalUsec, closed.Summary().LastJournalUsec)
+	}
 }

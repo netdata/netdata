@@ -577,7 +577,8 @@ it through a logs Function, such as received SNMP traps.
     `MonotonicUsec` for the batch. `Write` handles a full queue. `Flush` confirms pending rows.
     After failure call `Open` and check for already persisted rows before resuming.
   - `Release` closes the writer even if cancellation ends the caller's wait. A successor waits for outstanding
-    work on the same stream. The process checks closed histories at startup and hourly using their saved limits.
+    work on the same stream. The process checks idle histories at startup and hourly using their saved limits.
+    Each pass skips busy streams and reuses observed time ranges for unchanged archives.
     It removes the job directory only when no retained, set-aside or unknown files remain.
   - Use `Streams` for discovery, including removed jobs. `JobStream.Inventory` confirms file headers for
     paging without starting a writer. A terminal without the service can only serve read-only snapshots.

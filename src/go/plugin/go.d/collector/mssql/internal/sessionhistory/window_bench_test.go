@@ -21,7 +21,7 @@ func BenchmarkStream_WindowOldHour(b *testing.B) {
 	start := time.Now().Add(-29 * 24 * time.Hour).Truncate(time.Second)
 	const interval = 10 * time.Second
 	root := b.TempDir()
-	dir := filepath.Join(root, "local")
+	dir := filepath.Join(root, eventjournal.JobStreamName("local"))
 	host := eventjournal.NewHostIdentity(func() eventjournal.HostConfig {
 		return eventjournal.HostConfig{
 			StateDir: b.TempDir(),

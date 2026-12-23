@@ -345,7 +345,7 @@ func newTestDamagedFiles(policy Policy) (*damagedFiles, *bytes.Buffer) {
 
 func machineFiles(t *testing.T, dir string) []string {
 	t.Helper()
-	entries, err := os.ReadDir(filepath.Join(dir, "machine"))
+	entries, err := os.ReadDir(filepath.Join(dir, newTestHost().MachineID().String()))
 	require.NoError(t, err)
 	var names []string
 	for _, entry := range entries {
@@ -363,7 +363,7 @@ func TestDamagedFilesKeepOnlyTheNewest(t *testing.T) {
 
 	// The next writer of the stream finds it.
 	files, _ = newTestDamagedFiles(Policy{})
-	require.NoError(t, files.find(dir))
+	require.NoError(t, files.find(dir, "first"))
 	require.Len(t, files.kept, 1)
 	require.NoError(t, files.setAside(paths[1], errors.New("bad index")))
 	names := machineFiles(t, dir)
@@ -390,7 +390,7 @@ func TestDamagedFilesExpire(t *testing.T) {
 			since := files.kept[0].since
 
 			files, _ = newTestDamagedFiles(test.policy)
-			require.NoError(t, files.find(dir))
+			require.NoError(t, files.find(dir, "first"))
 			files.expire(since.Add(test.maxAge - time.Nanosecond))
 			assert.Len(t, machineFiles(t, dir), 1)
 			files.expire(since.Add(test.maxAge))
@@ -403,7 +403,7 @@ func TestDamagedFilesExpire(t *testing.T) {
 func TestDamagedFilesRetryFailedDeletion(t *testing.T) {
 	dir, paths := writeTestStreamFiles(t, "damaged-first.journal.1")
 	files, log := newTestDamagedFiles(Policy{})
-	require.NoError(t, files.find(dir))
+	require.NoError(t, files.find(dir, "first"))
 	// No system deletes a directory that is not empty.
 	require.NoError(t, os.Remove(paths[0]))
 	require.NoError(t, os.MkdirAll(filepath.Join(paths[0], "content"), 0o750))

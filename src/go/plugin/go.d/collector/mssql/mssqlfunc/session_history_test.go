@@ -374,7 +374,7 @@ func TestSessionHistory_InterruptedSample(t *testing.T) {
 	})
 	host, err := identity.Fresh()
 	require.NoError(t, err)
-	dir := filepath.Join(root, "lab")
+	dir := filepath.Join(root, eventjournal.JobStreamName("lab"))
 	appendRows := func(rows ...string) {
 		t.Helper()
 		writer, err := eventjournal.OpenWriter(t.Context(), eventjournal.WriterConfig[string]{

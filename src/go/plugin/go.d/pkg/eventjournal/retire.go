@@ -9,8 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-
-	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 )
 
 // RetireEmptyStream removes a closed owner-retention stream after its last
@@ -66,8 +64,7 @@ func removeEmptyStreamContents(dir string, ownerFiles []string) (bool, error) {
 		path := filepath.Join(dir, name)
 		switch {
 		case entry.IsDir():
-			machine, err := sdkjournal.ParseUUID(name)
-			if err != nil || machine == (sdkjournal.UUID{}) || machine.String() != name {
+			if !machineDirectory(name) {
 				return false, nil
 			}
 			children, err := os.ReadDir(path)

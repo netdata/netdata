@@ -135,7 +135,7 @@ func (e testFieldsEncoder) Encode(values map[string]string, fields *eventjournal
 func writeTestFields(t *testing.T, at time.Time, values map[string]string) *Stream {
 	t.Helper()
 	root := t.TempDir()
-	dir := filepath.Join(root, "local")
+	dir := filepath.Join(root, eventjournal.JobStreamName("local"))
 	host, err := testHost(t).Fresh()
 	require.NoError(t, err)
 	writer, err := eventjournal.OpenWriter(t.Context(), eventjournal.WriterConfig[map[string]string]{

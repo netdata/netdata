@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/safefile"
@@ -65,6 +66,9 @@ func savePolicy(dir string, policy storedPolicy) error {
 	return safefile.SyncDir(dir)
 }
 
+// Only directories in the job layout participate in discovery and retirement.
+var jobStreamDirectory = regexp.MustCompile(`^[a-z0-9_-]{1,24}-[0-9a-f]{8}$`)
+
 // JobStreamName returns the directory name for a job. The hash keeps names apart that differ only in what the readable
 // part loses, and keeps clear of the names that Windows reserves. The readable part is short, because the path of a
 // journal file adds about 150 characters to it, and Windows Server 2016 allows 259 in all.
@@ -116,6 +120,9 @@ func (r *JobRecorder[T]) saveLimits(dir string, policy Policy) (Policy, error) {
 	if stored.Job != "" && stored.Job != r.Stream.Job {
 		return Policy{}, errors.New("journal directory belongs to another job")
 	}
+	// This callback runs under the file lease, immediately before the
+	// first possible mutation. Failed preparation leaves prior reads valid.
+	r.slot.confirmed = false
 	wanted := storedPolicy{
 		Version: policyVersion,
 		Job:     r.Stream.Job,

@@ -44,6 +44,7 @@ type JobStore[T any] struct {
 	*logger.Logger
 	cfg     JobStoreConfig[T]
 	running chan struct{}
+	sweep   chan struct{}
 
 	mu      sync.Mutex
 	closed  bool
@@ -61,6 +62,7 @@ func NewJobStore[T any](cfg JobStoreConfig[T]) *JobStore[T] {
 		Logger:  logger.New().With("journal", cfg.Source),
 		cfg:     cfg,
 		running: make(chan struct{}),
+		sweep:   make(chan struct{}, 1),
 		streams: make(map[string]*jobSlot[T]),
 	}
 }
@@ -107,7 +109,8 @@ func (s *JobStore[T]) Finalize(ctx context.Context) error {
 	})
 }
 
-// Maintain waits for Run and checks every stream in the namespace once.
+// Maintain waits for Run and checks idle streams once. Live writers manage
+// their own retention. A busy stream can be checked on the next pass.
 // A failure in one stream does not prevent maintenance of the others.
 func (s *JobStore[T]) Maintain(ctx context.Context) error {
 	select {
@@ -115,12 +118,24 @@ func (s *JobStore[T]) Maintain(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	select {
+	case s.sweep <- struct{}{}:
+		defer func() { <-s.sweep }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	names, err := s.names()
 	if err != nil {
 		return err
 	}
+	// Also revisit slots whose first open failed before creating a directory.
+	s.mu.Lock()
+	for name := range s.streams {
+		names[name] = struct{}{}
+	}
+	s.mu.Unlock()
 	var errs []error
-	for _, name := range names {
+	for name := range names {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -132,24 +147,25 @@ func (s *JobStore[T]) Maintain(ctx context.Context) error {
 }
 
 func (s *JobStore[T]) maintainStream(ctx context.Context, name string) error {
-	slot, err := s.acquire(ctx, name, true)
-	if err != nil {
-		return err
+	// Never queue behind a producer, a slow close, or an active reader.
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return ErrClosed
 	}
-	defer slot.unlock()
-	if slot.owner.Load() != nil {
-		// Leave recovery of a failed writer to its recorder.
-		if slot.writer == nil {
-			return nil
-		}
-		return slot.flush()
+	slot := s.ensureSlot(name)
+	select {
+	case slot.busy <- struct{}{}:
+		s.mu.Unlock()
+		defer slot.unlock()
+	default:
+		s.mu.Unlock()
+		return nil
 	}
-	// A canceled Release can still be waiting for this reservation.
-	if err := slot.close(); err != nil {
-		return err
+	if slot.owner.Load() != nil || slot.writer != nil {
+		return nil
 	}
-	slot.confirmed = false
-	// A concurrent pass may already have retired the directory we listed.
+	// A failed first open can leave a reservation without a directory.
 	if _, err := os.Lstat(slot.dir); errors.Is(err, fs.ErrNotExist) {
 		s.forget(name)
 		return nil
@@ -163,7 +179,8 @@ func (s *JobStore[T]) maintainStream(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := maintainClosed(ctx, slot.dir, s.cfg.Source, s.cfg.DefaultPolicy, host); err != nil {
+	slot.confirmed = false
+	if err := slot.maintainClosed(ctx, s.cfg.Source, s.cfg.DefaultPolicy, host); err != nil {
 		return err
 	}
 	retired, err := RetireEmptyStream(slot.dir, policyName)
@@ -180,10 +197,10 @@ func (s *JobStore[T]) maintainStream(ctx context.Context, name string) error {
 
 // The lazy SDK log performs normal recovery, checkpointing and retention
 // under the writer lease without creating a worker, queue or empty successor.
-func maintainClosed(ctx context.Context, dir, source string, policy Policy, host Host) error {
+func (o *jobSlot[T]) maintainClosed(ctx context.Context, source string, policy Policy, host Host) error {
 	sink, err := openSink(
 		ctx,
-		dir,
+		o.dir,
 		source,
 		policy,
 		OwnerRetention,
@@ -192,6 +209,7 @@ func maintainClosed(ctx context.Context, dir, source string, policy Policy, host
 		sinkOpen{
 			mode:          sdkjournal.LogOpenLazy,
 			resolvePolicy: retainedJobPolicy,
+			archiveCache:  &o.archiveCache,
 		},
 	)
 	if err != nil {
@@ -218,15 +236,29 @@ func (s *JobStore[T]) restrictRoot() error {
 // A slot serializes maintenance, handoff and writer operations for one
 // directory. A released slot retains no writer resources after close.
 type jobSlot[T any] struct {
-	dir       string
-	busy      chan struct{}
-	owner     atomic.Pointer[JobRecorder[T]]
-	writer    *Writer[T]
-	binding   *jobBinding
-	confirmed bool // successful close or recovery of an unowned stream
+	dir          string
+	busy         chan struct{}
+	owner        atomic.Pointer[JobRecorder[T]]
+	writer       *Writer[T]
+	binding      *jobBinding
+	archiveCache archiveCache
+	confirmed    bool // successful close or recovery of an unowned stream
 }
 
 func (o *jobSlot[T]) unlock() { <-o.busy }
+
+// The caller holds mu.
+func (s *JobStore[T]) ensureSlot(name string) *jobSlot[T] {
+	slot := s.streams[name]
+	if slot == nil {
+		slot = &jobSlot[T]{
+			dir:  filepath.Join(s.cfg.Root, name),
+			busy: make(chan struct{}, 1),
+		}
+		s.streams[name] = slot
+	}
+	return slot
+}
 
 // acquire never holds the registry lock across disk I/O or a wait for another job.
 func (s *JobStore[T]) acquire(ctx context.Context, name string, create bool) (*jobSlot[T], error) {
@@ -238,11 +270,7 @@ func (s *JobStore[T]) acquire(ctx context.Context, name string, create bool) (*j
 		}
 		slot := s.streams[name]
 		if slot == nil && create {
-			slot = &jobSlot[T]{
-				dir:  filepath.Join(s.cfg.Root, name),
-				busy: make(chan struct{}, 1),
-			}
-			s.streams[name] = slot
+			slot = s.ensureSlot(name)
 		}
 		s.mu.Unlock()
 		if slot == nil {
@@ -268,18 +296,15 @@ func (s *JobStore[T]) acquire(ctx context.Context, name string, create bool) (*j
 	}
 }
 
-func (s *JobStore[T]) names() ([]string, error) {
+func (s *JobStore[T]) names() (map[string]struct{}, error) {
 	entries, err := os.ReadDir(s.cfg.Root)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	var names []string
+	names := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() {
-			names = append(names, entry.Name())
+		if entry.IsDir() && jobStreamDirectory.MatchString(entry.Name()) {
+			names[entry.Name()] = struct{}{}
 		}
 	}
 	return names, nil
@@ -298,7 +323,7 @@ func (s *JobStore[T]) Streams() ([]JobStream[T], error) {
 		return nil, fmt.Errorf("list the journal streams: %w", err)
 	}
 	streams := make([]JobStream[T], 0, len(names))
-	for _, name := range names {
+	for name := range names {
 		dir := filepath.Join(s.cfg.Root, name)
 		job := name
 		if policy, err := readPolicy(dir); err == nil {

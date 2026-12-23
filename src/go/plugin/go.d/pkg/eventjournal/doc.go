@@ -64,8 +64,10 @@
 // process service. Record grants a single producer access to one job. Release
 // drains and closes its writer. Retained jobs remain discoverable through
 // Streams, with no worker or open journal between maintenance passes. Run
-// checks existing directories at startup and hourly, using the job's saved
-// limits. It removes an unowned directory only after its files have expired.
+// checks job directories at startup and hourly, using the job's saved limits.
+// A busy stream is skipped until the next pass. Only the timestamps of
+// immutable archives are cached between passes. An unowned directory is
+// removed only after its files have expired.
 // Without Run, the store can discover streams for read-only scans, but cannot
 // confirm a paging cursor.
 //

@@ -65,7 +65,6 @@ func (s *JobStore[T]) Record(ctx context.Context, job string, policy Policy) (*J
 		if err := slot.close(); err != nil {
 			return err
 		}
-		slot.confirmed = false
 		if err := r.open(ctx); err != nil {
 			return err
 		}
@@ -130,7 +129,13 @@ func (r *JobRecorder[T]) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	writer, err := openWriter(ctx, WriterConfig[T]{
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// After the lease is acquired an open can change the journal. Finish it
+	// under the reservation even if the caller has stopped waiting. Release
+	// then archives the result, leaving the stream readable.
+	writer, err := openWriter(context.WithoutCancel(ctx), WriterConfig[T]{
 		Dir:                 r.slot.dir,
 		Source:              cfg.Source,
 		Policy:              r.policy,
@@ -142,6 +147,7 @@ func (r *JobRecorder[T]) open(ctx context.Context) error {
 	}, sinkOpen{
 		mode:          sdkjournal.LogOpenEager,
 		resolvePolicy: r.saveLimits,
+		archiveCache:  &r.slot.archiveCache,
 	})
 	if err != nil {
 		return err

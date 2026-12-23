@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
@@ -105,8 +106,13 @@ func inspectRecoveredStream(
 	inventory, err := sdkjournal.InspectRootRetention(dir, source)
 	if err != nil {
 		var fileErr *sdkjournal.RootRetentionFileError
-		if errors.As(err, &fileErr) && fileErr.Damaged {
-			return sdkjournal.RootRetentionInventory{}, &journalDamage{path: fileErr.Path, err: fileErr.Err}, nil
+		// The SDK reports malformed source-prefixed candidates too. Only
+		// move files with names that this stream could have written.
+		if errors.As(err, &fileErr) && fileErr.Damaged && ownerJournalName(filepath.Base(fileErr.Path), source) {
+			return sdkjournal.RootRetentionInventory{}, &journalDamage{
+				path: fileErr.Path,
+				err:  fileErr.Err,
+			}, nil
 		}
 		return sdkjournal.RootRetentionInventory{}, nil, fmt.Errorf("inspect journal stream %s: %w", dir, err)
 	}
@@ -292,6 +298,51 @@ func readJournalHeader(path string, need headerRequirement) (online bool, tail c
 		}
 	}
 	return header[stateOffset] == stateOnline, tail, nil
+}
+
+func machineDirectory(name string) bool {
+	machine, err := sdkjournal.ParseUUID(name)
+	return err == nil && machine != (sdkjournal.UUID{}) && machine.String() == name
+}
+
+// Strict owner archives use lowercase, fixed-width hexadecimal fields.
+var ownerArchiveTail = regexp.MustCompile(`^[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{16}\.journal$`)
+
+func ownerJournalName(name, source string) bool {
+	if name == source+journalSuffix {
+		return true
+	}
+	tail, ok := strings.CutPrefix(name, source+"@")
+	return ok && ownerArchiveTail.MatchString(tail)
+}
+
+// Only the stream's own journal names with a decimal rename timestamp are
+// eligible for cleanup. A matching prefix alone does not establish ownership.
+func forEachSetAside(dir, source, prefix string, scope RetentionScope, visit func(string, int64)) error {
+	return forEachMachineFile(dir, prefix, func(path string) {
+		if !machineDirectory(filepath.Base(filepath.Dir(path))) {
+			return
+		}
+		name := strings.TrimPrefix(filepath.Base(path), prefix)
+		dot := strings.LastIndexByte(name, '.')
+		if dot < 0 {
+			return
+		}
+		nanos, err := strconv.ParseInt(name[dot+1:], 10, 64)
+		if err != nil || nanos <= 0 || strconv.FormatInt(nanos, 10) != name[dot+1:] {
+			return
+		}
+		name = name[:dot]
+		if scope == MachineRetention {
+			tail, ok := strings.CutPrefix(name, source+"@")
+			if !ok || !machineJournalName.MatchString(tail) {
+				return
+			}
+		} else if !ownerJournalName(name, source) {
+			return
+		}
+		visit(path, nanos)
+	})
 }
 
 // forEachMachineFile visits the regular files with a prefix in every machine directory of a stream.

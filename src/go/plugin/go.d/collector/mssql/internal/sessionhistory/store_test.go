@@ -276,7 +276,8 @@ func TestStore_Record(t *testing.T) {
 		assert.False(t, reopened)
 
 		require.NoError(t, recorder.add(t.Context(), &row{}), "the row is only queued")
-		require.ErrorContains(t, store.Maintain(t.Context()), "empty session history row")
+		// A reader can discover a failed writer before the producer does.
+		require.ErrorContains(t, recorder.Stream.Flush(t.Context()), "empty session history row")
 		require.NoError(t, store.Maintain(t.Context()))
 		assert.Equal(t, eventjournal.ErrJournalReplaced, recorder.AddSample(t.Context(), sample, nil))
 		assert.Equal(t, eventjournal.ErrJournalReplaced, recorder.Flush(t.Context()), "the queued row is lost")
