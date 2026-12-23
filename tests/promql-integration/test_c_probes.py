@@ -16,10 +16,10 @@ def run(toolbox, request, module, name):
 
 
 def test_journal_lookup(toolbox, request):
-    """The journal metric lookup of src/database/engine/demand.c (JOURNAL_METRIC_LOOKUP.md)."""
+    """The journal metric lookup of src/database/engine/demand.c."""
     run(toolbox, request, journal_lookup, "journal-lookup")
 
 
 def test_journal_pages(toolbox, request):
-    """The journal page search of src/database/engine/demand.c (JOURNAL_PAGE_SEARCH.md)."""
+    """The journal page search of src/database/engine/demand.c."""
     run(toolbox, request, journal_pages, "journal-pages")

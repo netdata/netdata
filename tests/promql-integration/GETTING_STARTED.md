@@ -4,24 +4,7 @@ This guide builds the `master` branch of the Netdata repository, installs a priv
 against data collected on that machine. It uses a separate directory and a loopback HTTP port. Run it as an
 ordinary user.
 
-## What has been implemented
-
-- An independent Rust PromQL parser, validator and evaluator, included in the Netdata source with a versioned C API.
-  Operators, functions, vector matching, range selectors and subqueries are checked against the pinned Go engine.
-  The expression core also supports native histograms; the Netdata storage adapter currently supplies floats.
-- Live Agent and Parent queries using the existing contexts metadata and DBengine pages. Original metadata strings
-  are retained by reference. Raw samples stay paged across metrics and time; results are held in RAM.
-- Counter-only page formats at every tier: one 8-byte anchor per page, with retained reset/gap flags. Historical
-  counter data remains queryable through approximate cumulative reconstruction. Netdata units and interpolation stay
-  in use; this does not recreate original Prometheus scrape samples.
-- Six APIs: instant query, range query, series, label names, label values and metric descriptions. Existing host prefixes select one host;
-  an unprefixed request includes retained fleet hosts. Local HTTP, ACLK and WebRTC have bounded response delivery.
-- Query sample, storage and selection counts, explicit deadlines and cancellation, conformance checks and real storage/HTTP/peer tests.
-  Implicit resource limits remain disabled pending adaptive policy.
-
-Distributed Cloud evaluation, a separate alert-rule lifecycle and Alertmanager are later or excluded work.
-See the [API reference](../../src/web/api/promql/README.md) and [design decisions](../../src/web/api/promql/DESIGN.md)
-for the detailed contract and qualification boundaries.
+The [API reference](../../src/web/api/promql/README.md) describes the endpoints and the limits of this version.
 
 ## Prerequisites
 

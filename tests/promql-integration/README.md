@@ -48,8 +48,8 @@ path as the tests to run, and then stops at the unknown option.
 |---|---|---|
 | `test_agent.py::test_storage[CODEC-PHASE]` | `agent` | DBengine storage, the provider, the API and delivery, in five phases per codec |
 | `test_agent.py::test_live[CODEC]` | `agent` | The ordinary HTTP server over collected DBengine data |
-| `test_c_probes.py::test_journal_lookup` | `cc` | [Journal metric lookup](JOURNAL_METRIC_LOOKUP.md) in `src/database/engine/demand.c` |
-| `test_c_probes.py::test_journal_pages` | `cc` | [Journal page search](JOURNAL_PAGE_SEARCH.md) in `src/database/engine/demand.c` |
+| `test_c_probes.py::test_journal_lookup` | `cc` | The [journal metric lookup](#journal-metric-lookup) in `src/database/engine/demand.c` |
+| `test_c_probes.py::test_journal_pages` | `cc` | The [journal page search](#journal-page-search) in `src/database/engine/demand.c` |
 | `grafana/test_workloads.py` | `helpers` for two tests | [The Grafana dashboards](grafana/README.md), their catalogue and generator |
 | `test_live.py`, `test_live_lifecycle.py`, `test_performance.py` | nothing | The Python code that starts an Agent |
 | `test_driver_rules.py`, `test_python_files.py` | nothing | The rules of the driver and of the Python files |
@@ -149,7 +149,37 @@ the statistics envelope of `performance.py`.
 
 `test_journal_lookup` and `test_journal_pages` extract functions from the production sources, compile them with a
 fixture and run it. When the extracted code calls a static function of `demand.c` that the extraction does not copy,
-the test fails with the name of that function. Their documents describe the cases.
+the test fails with the name of that function. The surrounding types, locks and references are shims.
+
+`CC` selects the compiler. Run both tests with GCC and with Clang when you change the code that they extract:
+
+```bash
+CC=gcc python3 -m pytest tests/promql-integration -k test_c_probes
+CC=clang python3 -m pytest tests/promql-integration -k test_c_probes
+```
+
+### Journal metric lookup
+
+`test_journal_lookup` finds metric UUIDs in a sorted journal directory. The cases are:
+
+- empty directories, directories with one metric and larger directories;
+- all the UUIDs that are present, and absent UUIDs between them;
+- incorrect geometry;
+- a page that cannot be read after a successful probe. The lookup must fail, close its access context and restore the
+  signal mask. The next lookup must succeed.
+
+### Journal page search
+
+`test_journal_pages` finds the page descriptor for a time. For each case it checks the result, the selected descriptor,
+the file references, the locks and the number of operation polls. The cases are:
+
+- empty lists, lists with one page, and the first, middle and last page, a gap, and a time after the end;
+- the search must keep the correct page, which is not always the last page that it probed. With the page ends 10, 20,
+  30 and 40, a search for 25 must select 30, and a search for 20 must select 20;
+- cancellation at the second probe. A search polls its operation one time for each probe, so a linear scan fails;
+- incorrect extent indices in selected pages and in pages that the search does not select;
+- two journals in turn: the reader must verify the checksum of the page list one time only;
+- an incorrect checksum in a third file.
 
 ## Checks with an Agent
 
@@ -186,8 +216,9 @@ limit of the product.
 - The `journal-order` phase creates two persisted journals in fresh storage, with relative time ranges `[200,250]`
   and `[100,300]`. Ordinary and checked journal lookup must find the second journal for time 100, and the demand
   reader must decode its stored value after cache eviction.
-
-The fixture's own document describes one part in more detail: [context prefilters](CONTEXT_PREFILTERS.md).
+- The `context-prefilters` case checks the matchers for name, context and host, which the Agent applies one time to each
+  context before it reads the instances. A metadata error in a context that the selector excludes does not fail the
+  query. When a chart moves to an excluded context, a series that the query already has keeps its original labels.
 
 #### Stored page formats
 
@@ -253,9 +284,8 @@ fleet gauge, local counter rate, fleet average and six-group histogram expressio
 ### Timing calibration
 
 `calibrate.py --binary BUILD/netdata` starts a private seeded Agent for every block and alternates the two sides as
-AB, BA, AB, BA. It checks the complete result and diagnostics of the frozen `cheap-constant` range control from
-[the frozen baseline workload](grafana/README.md#frozen-baseline-workload) and requires zero catalogue visits and
-storage readers. After one warm-up per block it records 1,000 HTTP timings per block. The receipt gives the pooled
+AB, BA, AB, BA. It checks the complete result and diagnostics of the range query `vector(1)`, which reads no
+stored data, and requires zero catalogue visits and storage readers. After one warm-up per block it records 1,000 HTTP timings per block. The receipt gives the pooled
 p95 of each side, their difference and the range of the paired block differences.
 
 Give `--compare-binary` to compare a second build with the same procedure.
