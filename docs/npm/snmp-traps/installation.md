@@ -218,6 +218,8 @@ If the listener does not start, check:
 - SNMPv3 credentials, engine IDs, and dynamic engine ID discovery settings are consistent.
 - OTLP is reachable when `otlp.enabled: true`.
 
+After you fix the cause, the listener starts by itself within 60 seconds (`autodetection_retry`). An invalid configuration is not retried: correct it and restart the job.
+
 ## What's next
 
 - [Quick Start](/docs/npm/snmp-traps/quick-start.md) - Configure one listener, send one test trap, and prove it arrived.

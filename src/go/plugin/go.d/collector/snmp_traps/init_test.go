@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -19,6 +20,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	frameworkjobruntime "github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp/ddsnmp"
 	snmptopology "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_topology"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/catalog"
@@ -1081,6 +1083,71 @@ func TestCollectorRun_EngineStateStatErrorIsTemporaryError(t *testing.T) {
 	c.Cleanup(t.Context())
 	assert.Nil(t, c.job)
 	assert.FileExists(t, root, "pre-existing invalid state root must not be removed")
+}
+
+func TestCollectorCreatorRetriesOnlyTemporaryStartFailures(t *testing.T) {
+	tests := map[string]struct {
+		prepare   func(t *testing.T, c *Collector)
+		wantRetry bool
+	}{
+		"SNMPv3 engine state cannot be saved": {
+			prepare: func(t *testing.T, c *Collector) {
+				root := filepath.Join(t.TempDir(), "state-root")
+				require.NoError(t, os.WriteFile(root, []byte("not a directory"), 0o644))
+				c.services.engineStateRoot = func() string { return root }
+				c.Versions = []string{"v3"}
+				c.USMUsers = []USMUserConfig{{Username: "fixture", EngineID: testEngineIDHex}}
+				c.EngineIDWhitelist = []string{testEngineIDHex}
+			},
+			wantRetry: true,
+		},
+		"UDP port is in use": {
+			prepare: func(t *testing.T, c *Collector) {
+				conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = conn.Close() })
+				c.Listen.Endpoints[0].Port = conn.LocalAddr().(*net.UDPAddr).Port
+			},
+			wantRetry: true,
+		},
+		"invalid configuration": {
+			prepare: func(_ *testing.T, c *Collector) { c.Versions = []string{"v4"} },
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			manager := setMinimalProfileDir(t)
+			withTestCacheDir(t)
+
+			creator := Creator(ddsnmp.NewDeviceStore(), snmptopology.NewTrapEnrichmentHandle(), newTestReverseDNSResolver())
+			c := creator.CreateV2().(*Collector)
+			c.services.catalog = manager
+			c.Name = "retry"
+			c.Listen.Endpoints = []EndpointConfig{{Protocol: "udp", Address: "127.0.0.1", Port: freeUDPPort(t)}}
+			test.prepare(t, c)
+
+			job := frameworkjobruntime.NewJobV2(frameworkjobruntime.JobV2Config{
+				PluginName:      "go.d",
+				Name:            c.Name,
+				ModuleName:      "snmp_traps",
+				FullName:        "snmp_traps_" + c.Name,
+				Module:          c,
+				Out:             io.Discard,
+				UpdateEvery:     creator.UpdateEvery,
+				AutoDetectEvery: creator.AutoDetectionRetry,
+			})
+			t.Cleanup(job.Cleanup)
+
+			if err := job.AutoDetectionManaged(t.Context()); err == nil {
+				run := frameworkjobruntime.NewManagedRun(t.Context(), nil)
+				job.StartManaged(run)
+				require.Error(t, run.StartupErr())
+				require.True(t, run.Failure().Retryable())
+			}
+			assert.Equal(t, test.wantRetry, job.RetryAutoDetection())
+		})
+	}
 }
 
 func TestCollectorCleanupIsIdempotent(t *testing.T) {

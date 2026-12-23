@@ -340,7 +340,7 @@ Common causes:
 
 While the disk is full, the job keeps running, but the journal does not store the traps it receives. It records again by itself when there is free space and a new trap arrives, at most 10 seconds after the last attempt. You do not need to restart the job.
 
-A job that accepts SNMPv3 cannot start while the disk is full, because it saves its engine boots at every start. This affects a job that starts or restarts during that time, for example with the Netdata Agent. Restart it when there is free space, or set `autodetection_retry` so that it tries again by itself.
+A job that accepts SNMPv3 cannot start while the disk is full, because it saves its engine boots at every start. This affects a job that starts or restarts during that time, for example with the Netdata Agent. It receives no traps until then. It tries again every 60 seconds (`autodetection_retry`) and starts when there is free space.
 
 If the Netdata Agent or the host stopped uncleanly and damaged the newest journal file, Netdata renames that file to `*.journal~` and continues in a new one. The logs Function still shows the rows it can read from the renamed file. Retention deletes that file before the others.
 
