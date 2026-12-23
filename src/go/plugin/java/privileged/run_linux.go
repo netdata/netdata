@@ -155,10 +155,7 @@ func attach(ctx context.Context, req protocol.AttachRequest) protocol.AttachResu
 	cmd := exec.Command("/proc/self/exe", "worker")
 	cmd.Env = []string{"LANG=C", "LC_ALL=C"}
 	cmd.Dir = "/"
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setsid:     true,
-		Credential: &syscall.Credential{Uid: req.UID, Gid: req.GID, Groups: []uint32{}},
-	}
+	credentials := &syscall.Credential{Uid: req.UID, Gid: req.GID, Groups: []uint32{}}
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return result(protocol.Blocked, "Cannot start worker")
@@ -182,7 +179,7 @@ func attach(ctx context.Context, req protocol.AttachRequest) protocol.AttachResu
 		return result(protocol.Blocked, "Cannot restrict attachment privileges")
 	}
 	r := result(protocol.Blocked, "Worker failed before attachment")
-	err = supervise(ctx, cmd, func() {
+	err = supervise(ctx, cmd, credentials, func() {
 		defer input.Close()
 		if json.NewEncoder(input).Encode(req) != nil {
 			return

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -131,5 +132,16 @@ func runWorker(input io.Reader) error {
 		"-cp", filepath.Join(bundle(), "helper"), "NetdataAttach", strconv.Itoa(req.PID), bundle(), config}
 	// Only the two one-word grants remain on stdin. The target's JVM reads
 	// credentials from the sealed files, never argv or the environment.
-	return syscall.Exec(java, args, []string{"LANG=C", "LC_ALL=C"})
+	return execWorker(java, args)
+}
+
+func execWorker(path string, args []string) error {
+	// Linux tracks the parent-death signal per thread. Go may exec the JVM
+	// on a different thread from the one created by the supervisor.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(syscall.SIGKILL), 0, 0, 0); err != nil {
+		return err
+	}
+	return syscall.Exec(path, args, []string{"LANG=C", "LC_ALL=C"})
 }
