@@ -10,5 +10,7 @@ import "os"
 var systemDeletion = deletionRules{
 	remove:     os.Remove,
 	mayBeInUse: func(error) bool { return false },
-	isInUse:    func(error) bool { return false },
+	isInUse:    isInUse,
 }
+
+func isInUse(error) bool { return false }

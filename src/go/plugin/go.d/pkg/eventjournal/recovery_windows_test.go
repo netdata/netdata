@@ -5,6 +5,7 @@ package eventjournal
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,25 +23,44 @@ func TestOpenKeepsFileInUse(t *testing.T) {
 			handle, err := windows.CreateFile(path, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
 			require.NoError(t, err)
 
-			sink, err := openSDKSink(t.Context(), dir, testSource, testPolicy, tc.scope, newTestHost(), tc.uniqueOwnerRealtime)
-			if tc.scope == OwnerRetention {
-				require.ErrorIs(t, err, windows.ERROR_SHARING_VIOLATION)
-			} else {
-				require.NoError(t, err, "the SDK skips the file")
-				require.NoError(t, sink.close())
-			}
+			sw := newTestSharedWriter(dir, testPolicy, nil, nil)
+			sw.cfg.RetentionScope = tc.scope
+			sw.cfg.UniqueOwnerRealtime = tc.uniqueOwnerRealtime
+			now := time.Now()
+			sw.now = func() time.Time { return now }
+			t.Cleanup(func() { _ = sw.Close() })
+			err = sw.Open(t.Context())
 			require.NoError(t, windows.CloseHandle(handle))
-			assert.Empty(t, setAsideFiles(t, dir))
-			after := directoryContent(t, dir)
-			for file, content := range before {
-				assert.Equal(t, content, after[file], "%s", file)
-			}
+			require.ErrorIs(t, err, windows.ERROR_SHARING_VIOLATION)
+			assert.True(t, IsStorageFailure(err))
+			assert.ErrorIs(t, sw.Write(t.Context(), newTestEvent("blocked")), windows.ERROR_SHARING_VIOLATION)
+			require.Equal(t, before, directoryContent(t, dir))
 
-			sink = tc.open(t, dir, testPolicy)
-			require.NoError(t, sink.close())
-			assert.Subset(t, streamMessages(t, dir), []string{"active row 0", "active row 1"})
+			now = now.Add(reopenInterval)
+			require.NoError(t, sw.Write(t.Context(), newTestEvent("resumed")))
+			require.NoError(t, sw.Close())
+			assert.ElementsMatch(t, []string{"archived row 0", "archived row 1", "active row 0", "active row 1", "resumed"}, streamMessages(t, dir))
 		})
 	}
+}
+
+// A byte-range lock lets the file open but prevents the header read.
+func TestOpenWaitsForLockedHeader(t *testing.T) {
+	tc := retentionModes["machine"]
+	dir, active := abandonedStream(t, tc)
+	before := directoryContent(t, dir)
+	f, err := os.Open(active)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = f.Close() })
+	flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK | windows.LOCKFILE_FAIL_IMMEDIATELY)
+	require.NoError(t, windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, &windows.Overlapped{}))
+	_, err = openSDKSink(t.Context(), dir, testSource, Policy{MaxSize: 1}, tc.scope, newTestHost(), false)
+	require.ErrorIs(t, err, windows.ERROR_LOCK_VIOLATION)
+	assert.True(t, IsStorageFailure(err))
+	require.NoError(t, f.Close())
+	require.Equal(t, before, directoryContent(t, dir))
+	sink := tc.open(t, dir, testPolicy)
+	require.NoError(t, sink.close())
 }
 
 // A damaged file that cannot be renamed yet does not stop the stream for good.

@@ -64,7 +64,7 @@ func (r *logRecorder) logger() Logger {
 	}
 }
 
-// Nothing starts the job again when its start fails, so it would never record traps after a full disk.
+// A temporary storage outage must not delay the listener until a later job start.
 func TestJobStartsWithoutWorkingDisk(t *testing.T) {
 	diskFull := error(syscall.ENOSPC)
 	if runtime.GOOS == "windows" {
@@ -81,6 +81,10 @@ func TestJobStartsWithoutWorkingDisk(t *testing.T) {
 		"disk is full, copy on write": {
 			err:        fmt.Errorf("open journal: %w", errors.Join(sdkjournal.ErrWriterFailed, errors.New("memory fault"))),
 			wantStarts: true,
+		},
+		"sharing violation on Windows": {
+			err:        &fs.PathError{Op: "open", Path: "journal", Err: syscall.Errno(32)}, // ERROR_SHARING_VIOLATION
+			wantStarts: runtime.GOOS == "windows",
 		},
 		"no permission":  {err: fs.ErrPermission},
 		"stream is busy": {err: eventjournal.ErrStreamBusy},
@@ -114,9 +118,9 @@ func TestJobStartsWithoutWorkingDisk(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Len(t, log.lines, 1)
-			assert.Contains(t, log.lines[0], `SNMP trap journal of job "local" cannot record traps until the disk works again`)
+			assert.Contains(t, log.lines[0], `SNMP trap journal of job "local" cannot record traps until storage is available`)
 
-			// The disk works again.
+			// The next open succeeds.
 			packet := readColdStartUDPPacket(t)
 			job.handleDatagram(testDatagram(packet.Payload, packet.Peer, nil, nil))
 			job.Cleanup()

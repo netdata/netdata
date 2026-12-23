@@ -288,16 +288,19 @@ func TestOpenKeepsUnreadableFile(t *testing.T) {
 	for name, tc := range retentionModes {
 		t.Run(name, func(t *testing.T) {
 			dir, active := abandonedStream(t, tc)
+			before := directoryContent(t, dir)
 			require.NoError(t, os.Chmod(active, 0))
 			sink, err := openSDKSink(t.Context(), dir, testSource, testPolicy, tc.scope, newTestHost(), tc.uniqueOwnerRealtime)
-			if tc.scope == OwnerRetention {
-				require.ErrorIs(t, err, fs.ErrPermission)
-			} else {
-				require.NoError(t, err, "the SDK skips the file")
+			require.NoError(t, os.Chmod(active, 0o644))
+			if sink != nil {
 				require.NoError(t, sink.close())
 			}
-			assert.FileExists(t, active)
-			assert.Empty(t, setAsideFiles(t, dir))
+			require.ErrorIs(t, err, fs.ErrPermission)
+			assert.False(t, IsStorageFailure(err))
+			assert.Equal(t, before, directoryContent(t, dir))
+			sink = tc.open(t, dir, testPolicy)
+			require.NoError(t, sink.close())
+			assert.Contains(t, streamMessages(t, dir), "active row 0")
 		})
 	}
 }
@@ -692,51 +695,81 @@ func TestOwnerCursorSurvivesInterruptedHeaderPublication(t *testing.T) {
 	require.Len(t, scan.Response.RawResponse["data"], 1)
 }
 
-// An existing active file can become readable after recovery's directory
-// scan, just before the SDK performs its own scan.
+// If the lock clears between scans, the SDK can select the damaged file
+// and prune the good archive before NewLog returns.
 func TestMachineRecoveryLateFile(t *testing.T) {
-	for name, damaged := range map[string]bool{"valid": false, "damaged": true} {
-		t.Run(name, func(t *testing.T) {
-			tc := retentionModes["machine"]
-			dir, active := abandonedStream(t, tc)
-			_, last, _ := journalPosition(t, active)
-			if damaged {
-				// The final object and header remain readable, but a DATA object
-				// no longer matches the hash index. Opening for append alone accepts it.
-				raw, err := os.ReadFile(active)
-				require.NoError(t, err)
-				offset := bytes.Index(raw, []byte("MESSAGE=active row 0"))
-				require.Positive(t, offset)
-				overwriteFile(t, active, int64(offset+len("MESSAGE=")), []byte("X"))
-				require.True(t, isDamage(sdkjournal.VerifyIndex(t.Context(), active)))
-			}
-			hidden := active + ".hidden"
-			require.NoError(t, os.Rename(active, hidden))
-			orig := newSDKLog
-			t.Cleanup(func() { newSDKLog = orig })
-			newSDKLog = func(dir string, cfg sdkjournal.LogConfig) (*sdkjournal.Log, error) {
-				newSDKLog = orig
-				require.NoError(t, os.Rename(hidden, active))
-				return orig(dir, cfg)
-			}
-			sink := tc.open(t, dir, testPolicy)
-			writeObservedTestRow(t, sink, time.Now(), "new append")
-			require.NoError(t, sink.sync())
-			path := sink.log.ActivePath()
-			require.NoError(t, sink.close())
-			assert.NotEqual(t, active, path)
-			if damaged {
-				assert.Len(t, setAsideFiles(t, dir), 1)
-			} else {
-				assert.Empty(t, setAsideFiles(t, dir))
-				assert.Contains(t, streamMessages(t, dir), "active row 0")
-			}
-			assert.NoError(t, sdkjournal.VerifyIndex(t.Context(), path))
-			head, tail, _ := journalPosition(t, path)
-			assert.Equal(t, last.id, tail.id)
-			assert.Equal(t, last.seqnum+1, head)
-		})
+	if os.Geteuid() <= 0 {
+		t.Skip("root reads every file, and Windows has no such mode")
 	}
+	tc := retentionModes["machine"]
+	dir, active := abandonedStream(t, tc)
+	_, last, _ := journalPosition(t, active)
+
+	// A DATA object no longer matches the index, but opening for append alone accepts it.
+	raw, err := os.ReadFile(active)
+	require.NoError(t, err)
+	offset := bytes.Index(raw, []byte("MESSAGE=active row 0"))
+	require.Positive(t, offset)
+	overwriteFile(t, active, int64(offset+len("MESSAGE=")), []byte("X"))
+	require.True(t, isDamage(sdkjournal.VerifyIndex(t.Context(), active)))
+	before := directoryContent(t, dir)
+	require.NoError(t, os.Chmod(active, 0))
+	orig := newSDKLog
+	t.Cleanup(func() { newSDKLog = orig })
+	newSDKLog = func(dir string, cfg sdkjournal.LogConfig) (*sdkjournal.Log, error) {
+		newSDKLog = orig
+		require.NoError(t, os.Chmod(active, 0o644))
+		return orig(dir, cfg)
+	}
+	sink, err := openSDKSink(t.Context(), dir, testSource, Policy{MaxSize: 1}, tc.scope, newTestHost(), false)
+	newSDKLog = orig
+	if sink != nil {
+		require.NoError(t, sink.close())
+	}
+	assert.ErrorIs(t, err, fs.ErrPermission)
+	assert.Len(t, streamFiles(t, dir), 2, "retention must not run while the active file is unreadable")
+	require.FileExists(t, active)
+	require.NoError(t, os.Chmod(active, 0o644))
+	require.Equal(t, before, directoryContent(t, dir))
+
+	sink = tc.open(t, dir, testPolicy)
+	writeObservedTestRow(t, sink, time.Now(), "new append")
+	require.NoError(t, sink.sync())
+	path := sink.log.ActivePath()
+	require.NoError(t, sink.close())
+	assert.NotEqual(t, active, path)
+	require.Len(t, setAsideFiles(t, dir), 1)
+	assert.NoError(t, sdkjournal.VerifyIndex(t.Context(), path))
+	head, tail, _ := journalPosition(t, path)
+	assert.Equal(t, last.id, tail.id)
+	assert.Equal(t, last.seqnum+1, head)
+	assert.Contains(t, streamMessages(t, dir), "archived row 0")
+}
+
+// A file may also become unreadable only during the SDK scan. The new
+// file must follow the last verified entry even when the SDK cannot see it.
+func TestMachineRecoveryHiddenAfterScan(t *testing.T) {
+	tc := retentionModes["machine"]
+	dir, active := abandonedStream(t, tc)
+	_, last, _ := journalPosition(t, active)
+	orig := newSDKLog
+	t.Cleanup(func() { newSDKLog = orig })
+	newSDKLog = func(dir string, cfg sdkjournal.LogConfig) (*sdkjournal.Log, error) {
+		newSDKLog = orig
+		hidden := active + ".hidden"
+		require.NoError(t, os.Rename(active, hidden))
+		log, err := orig(dir, cfg)
+		require.NoError(t, os.Rename(hidden, active))
+		return log, err
+	}
+	sink := tc.open(t, dir, testPolicy)
+	writeObservedTestRow(t, sink, time.Now(), "new append")
+	require.NoError(t, sink.sync())
+	head, tail, _ := journalPosition(t, sink.log.ActivePath())
+	require.NoError(t, sink.close())
+	assert.Equal(t, last.id, tail.id)
+	assert.Equal(t, last.seqnum+1, head)
+	assert.Subset(t, streamMessages(t, dir), []string{"active row 1", "new append"})
 }
 
 func TestOwnerRecoveryMissingInventory(t *testing.T) {

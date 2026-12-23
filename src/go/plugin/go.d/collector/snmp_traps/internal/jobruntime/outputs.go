@@ -40,9 +40,9 @@ func (j *Job) openJournal(ctx context.Context, prepared *preparedOutputs) error 
 	)
 	err = openJournalWriter(prepared.journal, ctx)
 	if eventjournal.IsStorageFailure(err) {
-		// The journal tries again by itself. A job that fails to start does not, unless autodetection_retry is set.
+		// Keep receiving traps. A later write retries the journal open.
 		j.deps.Log.warningf(
-			"SNMP trap journal of job %q cannot record traps until the disk works again or has free space: %v",
+			"SNMP trap journal of job %q cannot record traps until storage is available: %v",
 			j.policy.jobName,
 			err,
 		)

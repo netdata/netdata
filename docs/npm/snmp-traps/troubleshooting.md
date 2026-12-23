@@ -338,7 +338,9 @@ Common causes:
 - Retention or rotation removed older rows.
 - The job is OTLP-only, so local journal files are intentionally absent.
 
-If the journal runs out of space, the listener keeps running. Free space on the filesystem that holds the journal. A new write triggers the reopen. After a failed attempt, the journal waits at least 10 seconds and tries again on the first write after that wait. With no traffic, there is no retry timer. You do not need to restart the job. Traps lost during the outage are not replayed.
+If the journal runs out of space, free space on the filesystem that holds it. On Windows, another program can temporarily block reads of a journal file. The listener can still start, but the journal waits until it can read the file header before appending entries or deleting old files.
+
+A new write triggers the reopen. After a failed attempt, the journal waits at least 10 seconds and tries again on the first write after that wait. With no traffic, there is no retry timer. You do not need to restart the job. The listener keeps running, but traps lost from the journal during the outage are not replayed.
 
 A job that accepts SNMPv3 must also save its engine boots counter at every start. Check the filesystem containing `<state-dir>/snmp-trap/<job>/engine-boots` (normally under `/var/lib/netdata`, configurable with `NETDATA_LIB_DIR`). It can be separate from the log filesystem. If the job cannot save the counter, it receives no traps until startup succeeds. Netdata retries temporary startup failures every 60 seconds by default (`autodetection_retry`).
 

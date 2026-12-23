@@ -657,8 +657,8 @@ modules:
               boots at a restart, lose traps this way until the job restarts; give each device its own engine ID.
           - name: traps are received but not stored (journal_write_failed)
             description: |
-              The journal cannot write, for example because the disk is full. The job keeps running, and traps that arrive meanwhile are not stored in the journal.
-              Free disk space or fix the permissions of the per-job journal directory. A write triggers the next reopen. After a failed reopen, the journal waits at least 10 seconds, then retries on the next write.
+              The listener keeps running when the journal runs out of space or another program temporarily blocks journal access on Windows. Traps that arrive during the outage are lost from the journal.
+              Free disk space, check the permissions of the per-job journal directory or let the other program release the file. A write triggers the next reopen. After a failed attempt, the journal waits at least 10 seconds, then retries on the next write.
               `journal_write_failed` includes failed decode error records and deduplication summaries. Only failed traps increase the pipeline's `write_failed` counter for the journal.
               SNMPv3 jobs must save the engine boots counter in the Netdata state directory at startup. If that filesystem is full, the job cannot start. It may be separate from the journal filesystem. Netdata retries temporary startup failures every 60 seconds by default (`autodetection_retry`).
           - name: journal retention eating disk space

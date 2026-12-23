@@ -22,7 +22,8 @@ func mayBeInUse(err error) bool {
 	return errors.Is(err, windows.ERROR_ACCESS_DENIED) || isInUse(err)
 }
 
-// isInUse reports whether Windows refused to delete or rename a file only because of its use.
+// isInUse reports a sharing conflict, a byte-range lock or an active mapping.
 func isInUse(err error) bool {
-	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_USER_MAPPED_FILE)
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
+		errors.Is(err, windows.ERROR_USER_MAPPED_FILE)
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -96,12 +97,14 @@ func openSDKSink(
 	}
 	sink.damaged.expire(time.Now())
 
-	var lost chainPosition
+	var position chainPosition
 	if ownerRetention {
-		lost, err = sink.recoverOwnerStream(ctx, dir, source, uniqueOwnerRealtime)
-		if err != nil {
-			return nil, err
-		}
+		position, err = sink.recoverOwnerStream(ctx, dir, source, uniqueOwnerRealtime)
+	} else {
+		position, err = sink.recoverMachineStream(ctx, filepath.Join(dir, host.MachineID().String()), source)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -126,6 +129,8 @@ func openSDKSink(
 
 	if ownerRetention {
 		logCfg.Lifecycle = sdkjournal.LogLifecycleObserverFunc(sink.observeLifecycle)
+	} else {
+		logCfg.Lifecycle = sdkjournal.LogLifecycleObserverFunc(sink.observeArchive)
 	}
 	if uniqueOwnerRealtime && policy.MaxSize > 0 {
 		// Implicit SDK retention can delete the last file backing the cursor.
@@ -143,16 +148,11 @@ func openSDKSink(
 		logCfg.RetentionPolicy.MaxAge = nil
 		logCfg.RotationPolicy = logCfg.RotationPolicy.WithMaxDuration(time.Duration(sink.observedAge.rotation) * time.Microsecond)
 	}
-	var log *sdkjournal.Log
-	if ownerRetention {
-		openCfg := logCfg
-		lost.continueIn(&openCfg.Options) // not in logCfg, which also serves later rotations
+	openCfg := logCfg
+	position.continueIn(&openCfg.Options) // logCfg also serves later rotations.
+	log, err := newSDKLog(dir, openCfg)
+	for sink.inUse.resolve(err) == refusalSetAside {
 		log, err = newSDKLog(dir, openCfg)
-		for sink.inUse.resolve(err) == refusalSetAside {
-			log, err = newSDKLog(dir, openCfg)
-		}
-	} else {
-		log, err = sink.openMachineLog(ctx, dir, logCfg)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open journal log %s: %w", dir, err)
