@@ -207,6 +207,7 @@ READ_CASES = {
     "discovery_case": DISCOVERY_CASES,
     "metadata_ref_case": METADATA_REF_CASES,
     "metadata_description_case": DESCRIPTION_CASES,
+    "gzip_case": {"interrupted"},
     "aclk_source_case": ACLK_SOURCE_CASES,
     "native_case": NATIVE_CASES,
     "mqtt_source_case": MQTT_SOURCE_CASES,

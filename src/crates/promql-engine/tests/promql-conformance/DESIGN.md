@@ -408,8 +408,9 @@ of the repository.
     set no limits.
 - **Without memory.** The points and the JSON of an answer grow with `try_reserve` (`http/output.rs`; `Writer::step` and
   `Writer::room`, `http/json.rs`): when the system refuses the memory, the answer is 500, "not enough memory for the
-  answer". Any other refused allocation ends the process, as everywhere in the Agent. The exception is the JSON of one
-  histogram, which the Agent's data does not have. Pinned by `an_answer_without_memory_is_an_error_of_its_request`,
+  answer". Any other refused allocation ends the process, as everywhere in the Agent. The exceptions are small: the
+  value of a string query and the text of an error, which the size of a request limits, and the JSON of one histogram,
+  which the Agent's data does not have. Pinned by `an_answer_without_memory_is_an_error_of_its_request`,
   `the_end_of_an_answer_without_memory_is_an_error_too` and `a_long_item_without_memory_is_an_error`.
   - This is a small help only. By default Linux grants the memory and kills the process when it uses too much, and so
     does the memory limit of a container or service.

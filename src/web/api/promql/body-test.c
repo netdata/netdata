@@ -216,7 +216,7 @@ static int interrupted_gzip(void) {
     errors += !body || none;
     promql_body_release(body);
     freez(text);
-    printf("{\"interrupted_gzip\":true,\"errors\":%d}\n", errors);
+    printf("{\"gzip_case\":\"interrupted\",\"errors\":%d}\n", errors);
     return errors;
 }
 

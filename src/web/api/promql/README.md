@@ -266,6 +266,7 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
 
 If execution started and its report is available, an error response requested with `stats=all` includes
 `stats.netdata` at the top level, with `snapshot: "execution-report"`. This later snapshot includes any output work
-performed before failure. Parse/parameter failures need not have execution statistics. Success and failure snapshots
+performed before failure. Parse/parameter failures need not have execution statistics. An error during the compression of
+the finished response has none. Success and failure snapshots
 have different lifecycle positions; compare those positions explicitly. Client concurrency and end-to-end response
 latency must be measured by the caller.
