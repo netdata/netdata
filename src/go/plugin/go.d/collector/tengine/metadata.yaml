@@ -6,45 +6,130 @@ modules:
       module_name: tengine
       monitored_instance:
         name: Tengine
-        description: "Monitor Tengine bandwidth, connections, requests, response codes, and upstream activity."
         link: https://tengine.taobao.org/
         icon_filename: tengine.jpeg
         categories:
           - data-collection.web-servers-and-proxies
       keywords:
         - tengine
-        - web
+        - ngx_http_reqstat_module
+        - reqstat
+        - req_status
+        - web server
         - webserver
+        - http server
+        - reverse proxy
+        - load balancer
+        - nginx
       related_resources:
         integrations:
-          list: []
+          list:
+            - plugin_name: go.d.plugin
+              module_name: nginx
+            - plugin_name: go.d.plugin
+              module_name: web_log
+            - plugin_name: go.d.plugin
+              module_name: httpcheck
+      alternative_monitored_instances: []
       info_provided_to_referring_integrations:
         description: ""
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Tengine servers.
-        method_description: ""
+          Monitor the traffic, connections, requests, and response codes of Tengine web servers.
+
+          You see how much traffic Tengine handles, which response codes its clients get, how many requests it passes to upstream servers, and how often these servers answer with an error.
+
+          The charts show the sum of all sites. For numbers per site or URL, and for response times, also monitor the access log with the [web server log collector](/src/go/plugin/go.d/collector/weblog/integrations/web_server_log_files.md). For the number of open connections, use the [NGINX collector](/src/go/plugin/go.d/collector/nginx/integrations/nginx.md), which also reads the `stub_status` page of Tengine.
+        method_description: |
+          Every time Netdata collects data, it reads the request status page of Tengine, usually `/us`. The page comes from the Tengine module [ngx_http_reqstat_module](https://tengine.taobao.org/document/http_reqstat.html), and you must enable it once. Netdata only reads the page and changes nothing in Tengine.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration defines no jobs. For Tengine in a container, the Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically: the `docker` discoverer matches containers of an image whose name ends in `/tengine`, such as `ghcr.io/alibaba/tengine`, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+
+            This job looks for the status page at `/us` on the ports that the container exposes or publishes, over plain HTTP and without credentials. The official image exposes ports 80 and 443. The page must also accept requests from the address of Netdata. If your page has another path or port, uses HTTPS, or requires a login, add a job yourself.
+
+            Netdata does not detect the status page of a Tengine that runs directly on a host. Add a job to `go.d/tengine.conf`, as the examples show.
         limits:
-          description: ""
+          description: |
+            - The status page must use the default line format. Netdata rejects a page with `req_status_show_field` or `req_status_zone_add_indicator`.
+            - Netdata adds up all lines of the page. If the page shows several zones that count the same requests, the charts count these requests several times. Show only one zone, as Prerequisites shows.
         performance_impact:
-          description: ""
+          description: |
+            Tengine answers one small request every second by default. To send fewer requests, raise `update_every`.
     setup:
       prerequisites:
         list:
-          - title: Enable ngx_http_reqstat_module module.
+          - title: Enable the Tengine request status page
             description: |
-              To enable the module, see the [official documentation](ngx_http_reqstat_module](https://tengine.taobao.org/document/http_reqstat.html).
-              The default line format is the only supported format.
+              Netdata reads its data from the request status page, which Tengine does not have by default. These steps add the page on its own port, 8080, so your sites are not affected.
+
+              Before version 3.2.0, the command is `nginx` instead of `tengine`, and the configuration file is `nginx.conf` instead of `tengine.conf`.
+
+              1. Create the file `/etc/tengine/conf.d/netdata.conf`. If your Tengine has no such directory, add the lines to the `http` block of its configuration file. If Tengine or another program already uses port 8080, choose another port.
+
+                 ```nginx
+                 req_status_zone netdata "$server_name:$server_port" 1M;
+                 req_status netdata;
+
+                 server {
+                     listen 127.0.0.1:8080;
+
+                     location = /us {
+                         req_status_show netdata;
+                         access_log off;
+                         allow 127.0.0.1;
+                         deny all;
+                     }
+                 }
+                 ```
+
+                 The page accepts only requests from the same host. If Netdata runs on another host, or Tengine runs in a container, change the `listen` line to `listen 8080;`, and in `allow` enter the address that the requests of Netdata come from. For a container, also expose or publish the port. Service discovery then finds the page.
+
+              2. Skip this step if your configuration had no `req_status` lines before. Otherwise, add the zone to each of them, for example `req_status my_zone netdata;`. A `server` or `location` block with its own line ignores the one in the new file, so its requests would be missing from the charts.
+
+                 If the `http` block already had such a line, remove `req_status netdata;` from the new file.
+
+              3. Check the configuration and reload Tengine. The reload does not interrupt requests in progress:
+
+                 ```bash
+                 sudo tengine -t && sudo tengine -s reload
+                 ```
+
+                 With the error `unknown directive "req_status_zone"`, your Tengine does not include the module. The official packages and container images include it. If you build Tengine 2.3.0 or later from source, add the option `--add-module=./modules/ngx_http_reqstat_module` to `./configure`.
+
+              4. Request the page from the Netdata host, with the address of Tengine if it runs elsewhere. Do this twice, because the first answer can be empty:
+
+                 ```bash
+                 curl http://127.0.0.1:8080/us
+                 ```
+
+                 Every line starts with the name and port of a site, followed by 29 numbers. The line that starts with `:8080` is the status page itself:
+
+                 ```text
+                 :8080,89,145,1,1,1,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+                 www.example.com:80,178,290,2,2,2,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+                 ```
+
+                 If there is no answer, or it looks different, search the Tengine error log for `bind()`. The message `Address already in use` means that another program uses the port, and Tengine still runs with its previous configuration.
+
+              5. Add a job with the address of the page to `go.d/tengine.conf`, as the examples show, and restart Netdata. If Tengine and Netdata start at the same time, for example after a reboot, use the example with `autodetection_retry`: the page is empty until Tengine receives its first request.
+
+              :::tip
+
+              If you choose another key than `$server_name:$server_port`, avoid values that clients can choose, such as `$host` or `$uri`. Every new value adds a line to the page. When the zone is full, Tengine no longer counts some of the requests. Some values also make the page unreadable for Netdata.
+
+              :::
       configuration:
         file:
           name: go.d/tengine.conf
@@ -55,109 +140,104 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the Tengine request status page, which the directive `req_status_show` enables.
               default_value: http://127.0.0.1/us
               required: true
               group: Target
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 2
               required: false
               group: Target
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values. `Host` replaces the host name that the request asks for. Use it when only one of your sites has the status page:
+
+                ```yaml
+                headers:
+                  Host: status.example.com
+                ```
+
+                See [secrets](/src/collectors/SECRETS.md) for the other ways to refer to a secret.
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if Tengine can start later than Netdata, or at the same time. The status page is empty until Tengine receives its first request, and a job fails to start while it is empty. Without retries, it stays failed until you restart it.
+
+                Jobs that service discovery creates never retry. To give one a retry, add a job with the same name, its `url`, and `autodetection_retry` to `go.d/tengine.conf`; it replaces the discovered job.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -174,50 +254,186 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: An example configuration.
+              description: Tengine on the same host, with the status page from Prerequisites.
+              folding:
+                enabled: false
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1/us
+                    url: http://127.0.0.1:8080/us
+            - name: Tengine that starts later
+              description: Tengine can start later than Netdata. If the job cannot start, Netdata tries again every minute.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8080/us
+                    autodetection_retry: 60
             - name: HTTP authentication
-              description: Local server with basic HTTP authentication.
+              description: The status page requires a login. The password comes from the environment of the Netdata service.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1/us
-                    username: foo
-                    password: bar
+                    url: http://127.0.0.1:8080/us
+                    username: netdata
+                    password: ${env:TENGINE_STATUS_PASSWORD}
             - name: HTTPS with self-signed certificate
-              description: Tengine with enabled HTTPS and self-signed certificate.
+              description: Tengine serves the status page over HTTPS, and uses a self-signed certificate.
               config: |
                 jobs:
                   - name: local
-                    url: https://127.0.0.1/us
+                    url: https://127.0.0.1:8443/us
                     tls_skip_verify: yes
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
 
-                Local and remote instances.
+                Collecting metrics from local and remote instances.
               config: |
                 jobs:
-                 - name: local
-                   url: http://127.0.0.1/us
+                  - name: local
+                    url: http://127.0.0.1:8080/us
 
-                 - name: remote
-                   url: http://203.0.113.10/us
+                  - name: remote
+                    url: http://192.0.2.10:8080/us
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "the status page is empty: Tengine has not counted any request yet"
+            cause: |
+              The status page works, but it has no lines: Tengine has not counted a request in the zone that the page shows since it started. The first request after a start of Tengine always gets an empty page.
+            fix: |
+              If the job was already running, ignore a single message after a start of Tengine. The next data collection succeeds.
+
+              Otherwise, request the page twice with `curl`, as Prerequisites shows:
+
+              - If the second answer has lines, restart Netdata. To let the job start by itself the next time, set `autodetection_retry`, for example to 60 seconds. If service discovery created the job, first add it to `go.d/tengine.conf` with the same name and its `url`.
+              - If the second answer is empty too, no `req_status` line has the zone in `req_status_show`, or the sites with this line received no request yet. Add the zone to these lines, as Prerequisites shows, and reload Tengine. Then restart Netdata.
+          - error: "the response is not a Tengine request status page in the default format: line `number`: `reason`"
+            cause: |
+              - `url` points at another page, for example the start page of a site. Many sites return it for every path that does not exist.
+              - The page has another line format, because the Tengine configuration uses `req_status_show_field` or `req_status_zone_add_indicator`.
+              - The key of the zone ends with a number after a comma, for example `$host,$server_port`. Netdata then cannot tell the key from the counters.
+            fix: |
+              Request the page with `curl`, as Prerequisites shows. If it is another page, correct `url`, or enable the status page.
+
+              If it has another format, add a zone and a `location` for Netdata, as Prerequisites shows. You can keep the page that you have: both directives affect only their own `location` or zone.
+          - error: "GET '`url`' returned HTTP status code: 204"
+            cause: |
+              Tengine has the status page, but counts no requests: its configuration has no `req_status` line.
+            fix: |
+              Add the lines `req_status_zone` and `req_status`, as Prerequisites shows, and reload Tengine. Then restart Netdata.
+          - error: "GET '`url`' returned HTTP status code: 403"
+            cause: |
+              Tengine does not allow requests for the status page from the address of Netdata. `allow 127.0.0.1` accepts only requests from the same host, so it also rejects Netdata when Tengine runs in a container.
+            fix: |
+              In the `location` block of the status page, add an `allow` line with the address that the requests come from, above `deny all`. The Tengine error log shows this address next to the message `access forbidden by rule`. Reload Tengine, and restart Netdata.
+          - error: "GET '`url`' returned HTTP status code: 404"
+            cause: |
+              The status page is not enabled, has another path, or belongs to another site of the same Tengine.
+            fix: |
+              Search the Tengine configuration for the page:
+
+              ```bash
+              sudo tengine -T | grep -B 5 req_status_show
+              ```
+
+              - If nothing is found, follow the steps under Prerequisites.
+              - If the page has another path, set it in `url`.
+              - If only one of your sites has the page, set the `Host` header to the name of that site in `headers`.
+
+              Then restart Netdata.
+          - error: "GET '`url`' returned HTTP status code: 401"
+            cause: |
+              The status page requires a login, and `username` and `password` are missing or wrong.
+            fix: |
+              Set `username` and `password`, and restart Netdata.
+          - error: "GET '`url`' returned HTTP status code: 400"
+            cause: |
+              `url` starts with `http://`, but Tengine uses HTTPS on this port.
+            fix: |
+              Start `url` with `https://`, or use the HTTP port of Tengine.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but Tengine uses plain HTTP on this port.
+            fix: |
+              Start `url` with `http://`, or use the HTTPS port of Tengine.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`: Tengine is down, it uses another port or address, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the address that Tengine listens on, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep -E 'tengine|nginx'
+              ```
+
+              If Tengine starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              Tengine did not answer within `timeout`. The message can also start with `net/http: request canceled`. Often the address in `url` is wrong, or a firewall drops the requests of Netdata.
+            fix: |
+              Run the `curl` command from Prerequisites with the address in `url`. If it does not finish, check the address, the port, and the firewall. If it succeeds slowly, raise `timeout`.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Correct the host name, or use the IP address of Tengine. If several sites share this address, also set the `Host` header in `headers`.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              Tengine uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the Tengine certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of Tengine.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            cause: |
+              `url` contains an IP address, but the certificate of Tengine is valid only for host names. With a host name that the certificate does not include, the message is ``certificate is valid for `name`, not `host` ``.
+            fix: |
+              Use a host name from the certificate in `url`, such as `https://www.example.com/us`. The Netdata host must be able to resolve it.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8080/us`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:8080/us`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:8080/us`.
+            fix: |
+              Start `url` with `http://`: `http://localhost:8080/us`.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:TENGINE_STATUS_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret.
+            fix: |
+              To see the full message, copy the job to `go.d/tengine.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              If the copy fails only with HTTP status code 401, Netdata reaches Tengine, and Tengine rejects the made-up value. The original job then probably fails for the same reason: check the value of the secret.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        Tengine counts every response in one of the groups `2xx` to `5xx`, or in `other` if its code is outside these groups.
+
+        The detailed chart has a dimension for a fixed list of codes. All codes that are not in this list, such as 201, 301, 400, or 429, are in `other`. Two dimensions need an explanation:
+
+        - `419` shows the responses with code 416 (Range Not Satisfiable). Tengine has no counter for the code 419.
+        - `499` means that the client closed the connection before Tengine sent the response.
+
+        The upstream charts show the requests that Tengine passes to an upstream server. If a server fails, Tengine can try another one, so there can be more calls than requests. The response codes are those of the last server that Tengine tried, and only codes from 400 up are counted. If this server did not answer, the code is 502 or 504.
+
+        With the configuration from Prerequisites, the requests of Netdata are part of the values. Without other clients, the charts show one request each time Netdata collects data.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The Tengine server that a job monitors.
           labels: []
           metrics:
             - name: tengine.bandwidth_total
@@ -245,9 +461,9 @@ modules:
               chart_type: stacked
               dimensions:
                 - name: 2xx
+                - name: 5xx
                 - name: 3xx
                 - name: 4xx
-                - name: 5xx
                 - name: other
             - name: tengine.requests_per_response_code_detailed_total
               description: Requests Per Response Code Detailed
