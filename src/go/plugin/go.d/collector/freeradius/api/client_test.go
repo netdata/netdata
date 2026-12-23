@@ -84,7 +84,9 @@ func TestClient_Status(t *testing.T) {
 
 	req := <-requests
 	assert.Equal(t, radius.CodeStatusServer, req.Code)
-	assert.Equal(t, FreeRADIUSStatisticsType_Value_All, FreeRADIUSStatisticsType_Get(req))
+	// Vendor 11344 (FreeRADIUS), attribute 127 (Statistics-Type), length 6, value 31 (All).
+	wantStatisticsType := radius.Attribute{0x00, 0x00, 0x2c, 0x50, 127, 6, 0, 0, 0, 31}
+	assert.Equal(t, wantStatisticsType, req.Get(rfc2865.VendorSpecific_Type))
 	assertMessageAuthenticator(t, req)
 }
 

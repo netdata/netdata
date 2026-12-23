@@ -112,7 +112,7 @@ func isDNSError(err error) bool {
 // https://wiki.freeradius.org/config/Status#status-of-freeradius-server
 func newStatusRequest(secret []byte) (*radius.Packet, error) {
 	packet := radius.New(radius.CodeStatusServer, secret)
-	if err := FreeRADIUSStatisticsType_Set(packet, FreeRADIUSStatisticsType_Value_All); err != nil {
+	if err := addFreeRADIUSInteger(packet, attrStatisticsType, statisticsTypeAll); err != nil {
 		return nil, err
 	}
 	if err := signPacket(packet); err != nil {

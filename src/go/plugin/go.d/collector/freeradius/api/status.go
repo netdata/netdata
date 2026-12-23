@@ -41,50 +41,56 @@ var errNoStatistics = errors.New("the response to the status request has no Free
 // decodeStatus fails if the response has no statistics. That is what the authentication port returns while the `status`
 // virtual server is off.
 func decodeStatus(resp *radius.Packet) (*Status, error) {
-	if _, err := FreeRADIUSTotalAccessRequests_Lookup(resp); err != nil {
+	attrs := freeRADIUSAttributes(resp)
+	if _, err := radius.Integer(attrs.Get(attrTotalAccessRequests)); err != nil {
 		return nil, errNoStatistics
+	}
+
+	total := func(typ radius.Type) uint32 {
+		value, _ := radius.Integer(attrs.Get(typ))
+		return value
 	}
 
 	return &Status{
 		Server: Traffic{
-			AccessRequests:        uint32(FreeRADIUSTotalAccessRequests_Get(resp)),
-			AccessAccepts:         uint32(FreeRADIUSTotalAccessAccepts_Get(resp)),
-			AccessRejects:         uint32(FreeRADIUSTotalAccessRejects_Get(resp)),
-			AccessChallenges:      uint32(FreeRADIUSTotalAccessChallenges_Get(resp)),
-			AuthResponses:         uint32(FreeRADIUSTotalAuthResponses_Get(resp)),
-			AuthDuplicateRequests: uint32(FreeRADIUSTotalAuthDuplicateRequests_Get(resp)),
-			AuthMalformedRequests: uint32(FreeRADIUSTotalAuthMalformedRequests_Get(resp)),
-			AuthInvalidRequests:   uint32(FreeRADIUSTotalAuthInvalidRequests_Get(resp)),
-			AuthDroppedRequests:   uint32(FreeRADIUSTotalAuthDroppedRequests_Get(resp)),
-			AuthUnknownTypes:      uint32(FreeRADIUSTotalAuthUnknownTypes_Get(resp)),
+			AccessRequests:        total(attrTotalAccessRequests),
+			AccessAccepts:         total(attrTotalAccessAccepts),
+			AccessRejects:         total(attrTotalAccessRejects),
+			AccessChallenges:      total(attrTotalAccessChallenges),
+			AuthResponses:         total(attrTotalAuthResponses),
+			AuthDuplicateRequests: total(attrTotalAuthDuplicateRequests),
+			AuthMalformedRequests: total(attrTotalAuthMalformedRequests),
+			AuthInvalidRequests:   total(attrTotalAuthInvalidRequests),
+			AuthDroppedRequests:   total(attrTotalAuthDroppedRequests),
+			AuthUnknownTypes:      total(attrTotalAuthUnknownTypes),
 
-			AccountingRequests:    uint32(FreeRADIUSTotalAccountingRequests_Get(resp)),
-			AccountingResponses:   uint32(FreeRADIUSTotalAccountingResponses_Get(resp)),
-			AcctDuplicateRequests: uint32(FreeRADIUSTotalAcctDuplicateRequests_Get(resp)),
-			AcctMalformedRequests: uint32(FreeRADIUSTotalAcctMalformedRequests_Get(resp)),
-			AcctInvalidRequests:   uint32(FreeRADIUSTotalAcctInvalidRequests_Get(resp)),
-			AcctDroppedRequests:   uint32(FreeRADIUSTotalAcctDroppedRequests_Get(resp)),
-			AcctUnknownTypes:      uint32(FreeRADIUSTotalAcctUnknownTypes_Get(resp)),
+			AccountingRequests:    total(attrTotalAccountingRequests),
+			AccountingResponses:   total(attrTotalAccountingResponses),
+			AcctDuplicateRequests: total(attrTotalAcctDuplicateRequests),
+			AcctMalformedRequests: total(attrTotalAcctMalformedRequests),
+			AcctInvalidRequests:   total(attrTotalAcctInvalidRequests),
+			AcctDroppedRequests:   total(attrTotalAcctDroppedRequests),
+			AcctUnknownTypes:      total(attrTotalAcctUnknownTypes),
 		},
 		Proxy: Traffic{
-			AccessRequests:        uint32(FreeRADIUSTotalProxyAccessRequests_Get(resp)),
-			AccessAccepts:         uint32(FreeRADIUSTotalProxyAccessAccepts_Get(resp)),
-			AccessRejects:         uint32(FreeRADIUSTotalProxyAccessRejects_Get(resp)),
-			AccessChallenges:      uint32(FreeRADIUSTotalProxyAccessChallenges_Get(resp)),
-			AuthResponses:         uint32(FreeRADIUSTotalProxyAuthResponses_Get(resp)),
-			AuthDuplicateRequests: uint32(FreeRADIUSTotalProxyAuthDuplicateRequests_Get(resp)),
-			AuthMalformedRequests: uint32(FreeRADIUSTotalProxyAuthMalformedRequests_Get(resp)),
-			AuthInvalidRequests:   uint32(FreeRADIUSTotalProxyAuthInvalidRequests_Get(resp)),
-			AuthDroppedRequests:   uint32(FreeRADIUSTotalProxyAuthDroppedRequests_Get(resp)),
-			AuthUnknownTypes:      uint32(FreeRADIUSTotalProxyAuthUnknownTypes_Get(resp)),
+			AccessRequests:        total(attrTotalProxyAccessRequests),
+			AccessAccepts:         total(attrTotalProxyAccessAccepts),
+			AccessRejects:         total(attrTotalProxyAccessRejects),
+			AccessChallenges:      total(attrTotalProxyAccessChallenges),
+			AuthResponses:         total(attrTotalProxyAuthResponses),
+			AuthDuplicateRequests: total(attrTotalProxyAuthDuplicateRequests),
+			AuthMalformedRequests: total(attrTotalProxyAuthMalformedRequests),
+			AuthInvalidRequests:   total(attrTotalProxyAuthInvalidRequests),
+			AuthDroppedRequests:   total(attrTotalProxyAuthDroppedRequests),
+			AuthUnknownTypes:      total(attrTotalProxyAuthUnknownTypes),
 
-			AccountingRequests:    uint32(FreeRADIUSTotalProxyAccountingRequests_Get(resp)),
-			AccountingResponses:   uint32(FreeRADIUSTotalProxyAccountingResponses_Get(resp)),
-			AcctDuplicateRequests: uint32(FreeRADIUSTotalProxyAcctDuplicateRequests_Get(resp)),
-			AcctMalformedRequests: uint32(FreeRADIUSTotalProxyAcctMalformedRequests_Get(resp)),
-			AcctInvalidRequests:   uint32(FreeRADIUSTotalProxyAcctInvalidRequests_Get(resp)),
-			AcctDroppedRequests:   uint32(FreeRADIUSTotalProxyAcctDroppedRequests_Get(resp)),
-			AcctUnknownTypes:      uint32(FreeRADIUSTotalProxyAcctUnknownTypes_Get(resp)),
+			AccountingRequests:    total(attrTotalProxyAccountingRequests),
+			AccountingResponses:   total(attrTotalProxyAccountingResponses),
+			AcctDuplicateRequests: total(attrTotalProxyAcctDuplicateRequests),
+			AcctMalformedRequests: total(attrTotalProxyAcctMalformedRequests),
+			AcctInvalidRequests:   total(attrTotalProxyAcctInvalidRequests),
+			AcctDroppedRequests:   total(attrTotalProxyAcctDroppedRequests),
+			AcctUnknownTypes:      total(attrTotalProxyAcctUnknownTypes),
 		},
 	}, nil
 }
