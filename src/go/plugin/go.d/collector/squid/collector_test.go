@@ -77,7 +77,6 @@ func TestCollector_Collect(t *testing.T) {
 				"client_http.kbytes_out":     16081,
 				"client_http.hit_kbytes_out": 11,
 				"server.all.requests":        0,
-				"server.all.errors":          0,
 				"server.all.kbytes_in":       0,
 				"server.all.kbytes_out":      0,
 			},

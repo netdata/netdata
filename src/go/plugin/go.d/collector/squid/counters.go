@@ -23,7 +23,6 @@ var chartedCounters = []string{
 	"client_http.kbytes_out",
 	"client_http.hit_kbytes_out",
 	"server.all.requests",
-	"server.all.errors",
 	"server.all.kbytes_in",
 	"server.all.kbytes_out",
 }
