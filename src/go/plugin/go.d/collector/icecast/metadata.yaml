@@ -284,7 +284,7 @@ modules:
 
               One such title or name affects all streams of the server. A job cannot start in this state, and the charts of a running job have a gap.
             fix: |
-              Change the song title in the software that sends the stream, or rename the stream as Prerequisites shows. Icecast 2.5.0 and later write these values correctly.
+              Change the song title in the software that sends the stream, or rename the stream as Prerequisites shows. Icecast 2.5.0 and later write valid JSON in these cases.
           - error: "error on parsing response from '`url`/status-json.xsl': invalid character `'<'` looking for beginning of value"
             cause: |
               Another web server answered with an HTML page: `url` points at a server other than Icecast, or a proxy between them returned its own page, such as a login page.
