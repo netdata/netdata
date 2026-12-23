@@ -17,7 +17,22 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
 )
 
-const streamLockName = "eventjournal"
+const (
+	streamLockName = "eventjournal"
+	streamLockFile = streamLockName + ".collector.lock" // filelock's on-disk name
+)
+
+func lockStream(dir string) (*filelock.Locker, error) {
+	lease := filelock.New(dir)
+	locked, err := lease.Lock(streamLockName)
+	if err != nil {
+		return nil, fmt.Errorf("lock journal stream %s: %w", dir, err)
+	}
+	if !locked {
+		return nil, fmt.Errorf("%w: %s", ErrStreamBusy, dir)
+	}
+	return lease, nil
+}
 
 var newSDKLog = sdkjournal.NewLog // replaced by tests that make the deletions of machine retention fail
 
@@ -64,13 +79,9 @@ func openSDKSink(
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("create journal stream directory %s: %w", dir, err)
 	}
-	lease := filelock.New(dir)
-	locked, err := lease.Lock(streamLockName)
+	lease, err := lockStream(dir)
 	if err != nil {
-		return nil, fmt.Errorf("lock journal stream %s: %w", dir, err)
-	}
-	if !locked {
-		return nil, fmt.Errorf("%w: %s", ErrStreamBusy, dir)
+		return nil, err
 	}
 	opened := false
 	defer func() {

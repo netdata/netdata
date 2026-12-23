@@ -72,6 +72,8 @@
 // directory and uses the newest saved entry to determine a file's age. Implicit maintenance errors surface at
 // startup, as worker failures on rotation, or in the result of Close. MachineRetention preserves the earlier
 // machine-local SDK policy.
+// RetireEmptyStream removes a closed owner-retention stream after its journal files have expired.
+// Keep new writer opens excluded until it returns, including removal of the released lease file.
 //
 // Files in use: queries map the files they read, and Windows can refuse to delete a mapped file. Retention then renames
 // the file to deleted-<name>.<number>, which takes it out of the stream, and deletes it within about a minute after the

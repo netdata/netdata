@@ -3,8 +3,10 @@
 package sessionhistory
 
 import (
+	"bytes"
 	"context"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -31,7 +33,11 @@ func TestStore_RecorderOwnership(t *testing.T) {
 	first.Release()
 	_, err = first.Open(ctx)
 	assert.ErrorIs(t, err, eventjournal.ErrClosed)
-	sample := Sample{ID: "late", Source: SourceAgent, Time: time.Now()}
+	sample := Sample{
+		ID:     "late",
+		Source: SourceAgent,
+		Time:   time.Now(),
+	}
 	assert.ErrorIs(t, first.AddSample(ctx, sample, nil), eventjournal.ErrClosed)
 	assert.ErrorIs(t, first.Flush(ctx), eventjournal.ErrClosed)
 	store.maintain(ctx)
@@ -75,7 +81,13 @@ func TestStore_CanceledAppend(t *testing.T) {
 				ctx := t.Context()
 				store := newTestStore(t, t.TempDir())
 				old := newTestRecorder(t, store, "local", DefaultPolicy())
-				sample := Sample{ID: "first", Time: time.Now(), Source: SourceAgent}
+				at := time.Now()
+				sample := Sample{
+					ID:         "first",
+					Time:       at,
+					ServerTime: at,
+					Source:     SourceAgent,
+				}
 				blocked, resume := make(chan struct{}), make(chan struct{})
 				writeCtx, cancel := context.WithCancel(ctx)
 				defer cancel()
@@ -84,7 +96,10 @@ func TestStore_CanceledAppend(t *testing.T) {
 					result <- old.use(writeCtx, func(w *journalWriter) error {
 						close(blocked)
 						<-resume
-						return w.Write(&row{job: old.Job, sample: &sample})
+						return w.Write(&row{
+							job:    old.Job,
+							sample: &sample,
+						})
 					})
 				}()
 				<-blocked
@@ -136,10 +151,12 @@ func TestStore_RecordDuringRemoval(t *testing.T) {
 			r, err := store.Record(ctx, "local", DefaultPolicy())
 			if err == nil {
 				defer r.Release()
+				at := time.Now()
 				err = r.AddSample(ctx, Sample{
-					ID:     "first",
-					Time:   time.Now(),
-					Source: SourceAgent,
+					ID:         "first",
+					Time:       at,
+					ServerTime: at,
+					Source:     SourceAgent,
 				}, nil)
 			}
 			done <- err
@@ -174,10 +191,12 @@ func TestStore_ReducedSizeLimit(t *testing.T) {
 		defer r.Release()
 		now := time.Now()
 		for i := samples; i > 0; i-- {
+			at := now.Add(-time.Duration(i) * 2 * time.Second)
 			sample := Sample{
-				ID:     strconv.Itoa(i),
-				Time:   now.Add(-time.Duration(i) * 2 * time.Second),
-				Source: SourceAgent,
+				ID:         strconv.Itoa(i),
+				Time:       at,
+				ServerTime: at,
+				Source:     SourceAgent,
 			}
 			require.NoError(t, r.AddSample(ctx, sample, nil))
 		}
@@ -232,6 +251,128 @@ func TestStore_ReducedSizeLimit(t *testing.T) {
 	for _, stream := range streams {
 		checkLimit(stream)
 	}
+}
+
+func TestRetiredPolicyRetry(t *testing.T) {
+	const day = 24 * time.Hour
+	for name, tc := range map[string]struct {
+		policyAge time.Duration
+		sampleAge time.Duration
+		expired   bool
+	}{
+		"short": {policyAge: day, sampleAge: 2 * day, expired: true},
+		"long":  {policyAge: 60 * day, sampleAge: 45 * day},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			root := t.TempDir()
+			store := newTestStore(t, root)
+			policy := DefaultPolicy()
+			policy.MaxDuration = 60 * day
+			r := newTestRecorder(t, store, "retired", policy)
+			at := time.Now().Add(-tc.sampleAge)
+			require.NoError(t, r.AddSample(ctx, Sample{
+				ID:         "first",
+				Time:       at,
+				ServerTime: at,
+				Source:     SourceAgent,
+			}, nil))
+			r.Release()
+			require.NoError(t, store.Finalize(ctx))
+
+			policy.MaxDuration = tc.policyAge
+			stored := storedPolicy{
+				Version: policyVersion,
+				Job:     r.Job,
+				Policy:  policy,
+			}
+			require.NoError(t, savePolicy(r.Dir(), stored))
+			path := filepath.Join(r.Dir(), policyName)
+			saved := filepath.Join(root, "saved-policy")
+			require.NoError(t, os.Rename(path, saved))
+			// A nonregular file yields a deterministic read error on every platform.
+			require.NoError(t, os.Mkdir(path, 0o750))
+
+			restarted := newTestStore(t, root)
+			assert.Error(t, restarted.maintainStream(ctx, streamName(r.Job)))
+			_, err := (&Stream{
+				dir:   r.Dir(),
+				store: restarted,
+			}).Inventory(ctx)
+			assert.ErrorIs(t, err, errJournalReplaced, "maintenance must leave the writer closed")
+			last, err := r.LastSample(ctx)
+			require.NoError(t, err)
+			assert.NotNil(t, last, "unreadable policy cannot cause eviction")
+
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, os.Rename(saved, path))
+			require.NoError(t, restarted.maintainStream(ctx, streamName(r.Job)))
+			if tc.expired {
+				assert.NoDirExists(t, r.Dir())
+			} else {
+				last, err = r.LastSample(ctx)
+				require.NoError(t, err)
+				require.NotNil(t, last)
+				assert.Equal(t, "first", last.ID)
+			}
+		})
+	}
+}
+
+func TestRetiredPolicyFallback(t *testing.T) {
+	for name, policyData := range map[string][]byte{
+		"missing":   nil,
+		"malformed": []byte("{"),
+		"oversized": bytes.Repeat([]byte(" "), maxPolicySize+1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			root := t.TempDir()
+			store := newTestStore(t, root)
+			policy := DefaultPolicy()
+			policy.MaxDuration *= 2
+			r := newTestRecorder(t, store, "retired", policy)
+			require.NoError(t, r.AddSample(ctx, Sample{
+				ID:     "first",
+				Time:   time.Now().Add(-policy.MaxDuration * 3 / 4),
+				Source: SourceAgent,
+			}, nil))
+			r.Release()
+			require.NoError(t, store.Finalize(ctx))
+
+			path := filepath.Join(r.Dir(), policyName)
+			if policyData == nil {
+				require.NoError(t, os.Remove(path))
+			} else {
+				require.NoError(t, os.WriteFile(path, policyData, 0o640))
+			}
+			restarted := newTestStore(t, root)
+			require.NoError(t, restarted.maintainStream(ctx, streamName(r.Job)))
+			assert.NoDirExists(t, r.Dir())
+		})
+	}
+}
+
+func TestStore_RetirementPreservesUnknownFiles(t *testing.T) {
+	ctx := t.Context()
+	store := newTestStore(t, t.TempDir())
+	recorder := newTestRecorder(t, store, "local", DefaultPolicy())
+	recorder.Release()
+
+	path := filepath.Join(recorder.Dir(), policyName+".unowned")
+	require.NoError(t, os.WriteFile(path, []byte("preserve"), 0o600))
+	require.NoError(t, store.maintainStream(ctx, streamName(recorder.Job)))
+	assert.FileExists(t, filepath.Join(recorder.Dir(), policyName))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "preserve", string(data))
+	inventory, err := recorder.Inventory(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, inventory.Summary().Rows)
+
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, store.maintainStream(ctx, streamName(recorder.Job)))
+	assert.NoDirExists(t, recorder.Dir())
 }
 
 func TestStore_FailedHandoff(t *testing.T) {
@@ -312,7 +453,9 @@ func TestStore_CanceledShutdown(t *testing.T) {
 func BenchmarkRecorderSample(b *testing.B) {
 	hostDir := b.TempDir()
 	host := eventjournal.NewHostIdentity(func() eventjournal.HostConfig {
-		return eventjournal.HostConfig{StateDir: hostDir}
+		return eventjournal.HostConfig{
+			StateDir: hostDir,
+		}
 	})
 	store := NewStore(b.TempDir(), host)
 	close(store.running)
@@ -323,9 +466,17 @@ func BenchmarkRecorderSample(b *testing.B) {
 	defer recorder.Release()
 	sessions := make([]Session, 200)
 	for i := range sessions {
-		sessions[i] = Session{ID: 51 + i, Role: RoleRootBlocker, Head: HeadSession}
+		sessions[i] = Session{
+			ID:   51 + i,
+			Role: RoleRootBlocker,
+			Head: HeadSession,
+		}
 	}
-	sample := Sample{ID: "sample", Source: SourceAgent, Interval: 10 * time.Second}
+	sample := Sample{
+		ID:       "sample",
+		Source:   SourceAgent,
+		Interval: 10 * time.Second,
+	}
 	b.ReportAllocs()
 	for b.Loop() {
 		sample.Time = time.Now()

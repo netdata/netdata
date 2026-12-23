@@ -574,6 +574,10 @@ it through a logs Function, such as received SNMP traps.
   preserve existing filename and eviction behavior.
   On Windows, a file that a query still reads is renamed to `deleted-*`, so running queries do not stop recording. It is
   deleted after the query ends, or at the next open if the writer closed before that.
+- To retire an empty stream in the default storage mode, exclude new opens and directory changes, close the
+  writer and call `RetireEmptyStream` with the exact names of any collector-owned state files. The helper
+  checks the writer lease and leaves the stream in place if journal files or unrecognized entries remain.
+  Resume maintenance when the stream still has files waiting for deletion.
 - Reading: `NewLogsHandler` answers one raw logs method over the namespace directory, with one source per owner.
   `LogsConfig.CompareColumns` declares column pairs that hold an earlier and a later version of one value, so the
   dashboard can offer a comparison (`compare_with`). `LogsConfig.SQLColumns` declares columns that hold SQL text (the

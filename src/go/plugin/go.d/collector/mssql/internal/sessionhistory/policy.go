@@ -7,10 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io/fs"
-	"os"
+	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -30,6 +28,8 @@ const (
 	maxPolicySize = 64 << 10
 )
 
+var errInvalidPolicy = errors.New("invalid session history policy")
+
 // storedPolicy is what a stream needs when its job is gone: the name to show and the limits to keep.
 type storedPolicy struct {
 	Version int                 `json:"version"`
@@ -47,16 +47,17 @@ func DefaultPolicy() eventjournal.Policy {
 
 func readPolicy(dir string) (storedPolicy, error) {
 	data, err := safefile.ReadNoFollow(filepath.Join(dir, policyName), maxPolicySize)
+	if errors.Is(err, safefile.ErrTooLarge) {
+		return storedPolicy{}, fmt.Errorf("%w: %w", errInvalidPolicy, err)
+	}
 	if err != nil {
 		return storedPolicy{}, err
 	}
 	var stored storedPolicy
-	if err := json.Unmarshal(data, &stored); err != nil {
-		return storedPolicy{}, err
-	}
-	if stored.Version != policyVersion || stored.Job == "" || stored.Policy.MaxSize == 0 ||
+	if err := json.Unmarshal(data, &stored); err != nil ||
+		stored.Version != policyVersion || stored.Job == "" || stored.Policy.MaxSize == 0 ||
 		stored.Policy.MaxDuration <= 0 {
-		return storedPolicy{}, errors.New("invalid session history policy")
+		return storedPolicy{}, errInvalidPolicy
 	}
 	return stored, nil
 }
@@ -96,60 +97,4 @@ func streamName(job string) string {
 	}, job)
 	sum := sha256.Sum256([]byte(job))
 	return readable[:min(len(readable), maxReadable)] + "-" + hex.EncodeToString(sum[:4])
-}
-
-// hasSetAsideFiles reports whether the journal has files that it took out of the stream: a damaged one, or one that a
-// program still reads on Windows. It deletes them later, and only while the stream is open.
-func hasSetAsideFiles(dir string) (bool, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false, err
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		files, err := os.ReadDir(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			return false, err
-		}
-		if slices.ContainsFunc(files, func(f fs.DirEntry) bool { return !strings.HasPrefix(f.Name(), journalName) }) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// removeStream removes the files of a stream that is closed and has no rows, and its directory if nothing else is in
-// there.
-func removeStream(dir string) error {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	var errs []error
-	remove := func(path string) {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, err)
-		}
-	}
-	for _, entry := range entries {
-		path := filepath.Join(dir, entry.Name())
-		switch name := entry.Name(); {
-		case entry.IsDir():
-			// The journal files are in a directory for each machine ID.
-			files, err := os.ReadDir(path)
-			errs = append(errs, err)
-			for _, file := range files {
-				if strings.HasPrefix(file.Name(), journalName) {
-					remove(filepath.Join(path, file.Name()))
-				}
-			}
-			remove(path)
-		case name == policyName, strings.HasPrefix(name, policyName+"."), strings.HasPrefix(name, "eventjournal"):
-			remove(path)
-		}
-	}
-	remove(dir)
-	return errors.Join(errs...)
 }

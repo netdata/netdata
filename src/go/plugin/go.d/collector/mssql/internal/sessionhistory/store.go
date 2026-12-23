@@ -139,17 +139,22 @@ func (s *Store) maintainStream(ctx context.Context, name string) error {
 	if err != nil || inventory.Summary().Rows > 0 || stream.owner.Load() != nil {
 		return err
 	}
-	if setAside, err := hasSetAsideFiles(stream.dir); err != nil || setAside {
-		return err
-	}
 	if err := stream.close(); err != nil {
 		return err
 	}
-	err = removeStream(stream.dir)
+	retired, err := eventjournal.RetireEmptyStream(stream.dir, policyName)
+	if err != nil {
+		return err
+	}
+	if !retired {
+		// Held files and damaged history still need the writer's maintenance.
+		_, err := stream.open(ctx)
+		return err
+	}
 	s.mu.Lock()
 	delete(s.streams, name)
 	s.mu.Unlock()
-	return err
+	return nil
 }
 
 // acquire reserves one stream. Store.mu protects only the registry, never a
@@ -306,9 +311,8 @@ func (o *openStream) configure(
 		Job:     job,
 		Policy:  policy,
 	}
-	if o.policy == (storedPolicy{}) {
-		// The stream is not open yet. Without a readable file there is nothing to keep.
-		o.policy, _ = readPolicy(o.dir)
+	if err := o.loadPolicy(); err != nil {
+		return nil, err
 	}
 	if o.policy != wanted {
 		if err := o.close(); err != nil {
@@ -341,13 +345,13 @@ func (o *openStream) open(ctx context.Context) (*journalWriter, error) {
 	if err := o.restrictRoot(); err != nil {
 		return nil, err
 	}
+	if err := o.loadPolicy(); err != nil {
+		return nil, err
+	}
+	policy := o.policy.Policy
 	if o.policy == (storedPolicy{}) {
-		policy, err := readPolicy(o.dir)
-		if err != nil {
-			// Whatever the file said, history with query text must not stay forever.
-			policy.Policy = DefaultPolicy()
-		}
-		o.policy = policy
+		// A missing or malformed policy cannot keep query text around forever.
+		policy = DefaultPolicy()
 	}
 	host, err := o.host.Fresh()
 	if err != nil {
@@ -356,7 +360,7 @@ func (o *openStream) open(ctx context.Context) (*journalWriter, error) {
 	writer, err := eventjournal.OpenWriter(ctx, eventjournal.WriterConfig[*row]{
 		Dir:                 o.dir,
 		Source:              journalName,
-		Policy:              o.policy.Policy,
+		Policy:              policy,
 		UniqueOwnerRealtime: true,
 		Host:                host,
 		Encoder:             rowEncoder{},
@@ -371,6 +375,18 @@ func (o *openStream) open(ctx context.Context) (*journalWriter, error) {
 	}
 	o.writer, o.writerHost = writer, host
 	return writer, nil
+}
+
+func (o *openStream) loadPolicy() error {
+	if o.policy != (storedPolicy{}) {
+		return nil
+	}
+	policy, err := readPolicy(o.dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errInvalidPolicy) {
+		return fmt.Errorf("read the limits of the session history: %w", err)
+	}
+	o.policy = policy
+	return nil
 }
 
 // restrictRoot keeps other local users away from the query text of all streams. Nothing is written when that fails.
