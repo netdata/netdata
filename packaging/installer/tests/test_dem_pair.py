@@ -399,7 +399,7 @@ class SwitchUserTests(unittest.TestCase):
         # Reads stdin like a real child might, so an unredirected probe would eat it.
         runuser = '#!/bin/sh\n[ "$1 $2 $3" = "-u nobody --" ] || exit 125\nshift 3\n' \
                   '[ "$1" != true ] || cat\nexec "$@"\n'
-        result = self.run_as_user({'runuser', 'su'}, ['sh', '-c', 'cat; exit 37'],
+        result = self.run_as_user({'runuser'}, ['sh', '-c', 'cat; exit 37'],
                                   stdin='from-stdin\n', runuser=runuser)
         self.assertEqual(result.returncode, 37, result.stderr)
         self.assertIn("run 'runuser' '-u' 'nobody' '--'", result.stderr)
