@@ -12,10 +12,12 @@ import (
 func TestArtifacts(t *testing.T) {
 	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
 	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), chartTemplateYAML, nil)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
-	// The form retries detection, while a job in a file does not.
-	collecttest.AssertConfigSchemaDefaults(
-		t, collectorapi.DefaultRegistry["icecast"], New().Config, "autodetection_retry")
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["icecast"], New().Config)
 }

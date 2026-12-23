@@ -1,53 +1,93 @@
 plugin_name: go.d.plugin
 modules:
   - meta:
+      id: collector-go.d.plugin-icecast
       plugin_name: go.d.plugin
       module_name: icecast
       monitored_instance:
         name: Icecast
-        description: "Monitor Icecast listener counts for each source through the status-json.xsl statistics endpoint."
-        link: "https://icecast.org/"
+        link: https://icecast.org/
         categories:
           - data-collection.applications
-        icon_filename: "icecast.svg"
+        icon_filename: icecast.svg
       related_resources:
         integrations:
           list: []
+      alternative_monitored_instances: []
       info_provided_to_referring_integrations:
         description: ""
       keywords:
         - icecast
         - streaming
-        - media
+        - audio streaming
+        - internet radio
+        - radio
+        - listeners
+        - media server
     overview:
       data_collection:
-        metrics_description: "This collector monitors Icecast listener counts."
-        method_description: "It uses the Icecast server statistics `status-json.xsl` endpoint to retrieve the metrics."
+        metrics_description: |
+          Monitor the number of listeners of every stream on an Icecast server.
+
+          Each stream has its own chart, with the stream name in the `source` label. Use the charts to compare your stations, to see when their audience is largest, and to notice when a station suddenly loses its listeners.
+        method_description: |
+          Every time Netdata collects data, it sends one request to the [JSON status page](https://www.icecast.org/docs/icecast-2.4.1/server-stats.html) of Icecast, usually on port 8000: `GET /status-json.xsl`. By default, Icecast shows this page without a login. Netdata only reads the page and changes nothing in Icecast.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
-          description: By default, it detects Icecast instances running on localhost that are listening on port 8000.
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically for Icecast on the same host: the `net_listeners` discoverer matches a process named `icecast` or `icecast2` that listens on port 8000, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+
+            If Icecast listens on another port, serves this port over HTTPS, or runs on another host, add a job to `go.d/icecast.conf` as the examples show.
         limits:
           description: |
-            Netdata identifies each source by its `server_name` and skips unnamed sources. If several sources have the same name, Netdata uses the last listener count in the response.
-
-            Choose names that produce distinct chart IDs. Netdata replaces spaces, dots and backslashes with underscores, removes apostrophes and trims any remaining trailing whitespace. For example, `Rock\FM` and `Rock_FM` share an ID, as do `Rock'FM` and `RockFM`.
-
-            When different names share an ID, Netdata charts only the first source it finds and logs a warning. It never adds their listener counts together.
-
-            Keep the combined job and chart ID, such as `icecast_local.icecast_listeners_Rock_FM`, within 1,200 bytes. If any ID exceeds this limit, Netdata stops publishing listener counts for the entire job. Shorten the job or source name, or remove the affected source, to resume reporting.
+            - Streams with the same name share one chart, which shows the listeners of only one of them. This happens when a station has several mount points, for example one per audio format, and when several streams have no name: Icecast then calls each of them `Unspecified name`. Give every stream its own name, as Prerequisites shows.
+            - Names that differ only in dots, spaces, backslashes, underscores, or apostrophes also share a chart, for example `Rock.FM` and `Rock_FM`. Netdata then shows only one of these streams, and logs a warning that names both.
+            - A stream has no chart if its mount point is hidden (`<hidden>1</hidden>`), because Icecast leaves it out of the status page.
+            - The name of the job and the name of a stream can have at most 1,173 bytes together. If one stream exceeds this, Netdata shows no listeners for the whole job until you shorten its name.
         performance_impact:
-          description: ""
+          description: |
+            Icecast writes every request of Netdata to its access log, by default one line per second. It also counts Netdata as a client while it answers, within the limit of the `<clients>` setting. To send fewer requests, raise `update_every`.
     setup:
       prerequisites:
         list:
-          - title: "Icecast minimum version"
-            description: "Needs at least Icecast version >= 2.4.0"
+          - title: Use Icecast 2.4.0 or later
+            description: |
+              Older versions do not have the JSON status page. Check from the Netdata host that Icecast shows it:
+
+              ```bash
+              curl http://127.0.0.1:8000/status-json.xsl
+              ```
+
+              The answer must be a JSON object that starts with `{"icestats":`. It lists the streams in `source`, each with its name in `server_name`. If `source` is missing, no stream is running.
+          - title: Give every stream its own name
+            description: |
+              Skip this step if every stream in the answer has a different `server_name`.
+
+              Set the name in the software that sends the stream to Icecast, for example with the `ice_name` option of FFmpeg.
+
+              You can also set it in the Icecast configuration file, usually `/etc/icecast2/icecast.xml` or `/etc/icecast.xml`. This name replaces the one that the software sends:
+
+              ```xml
+              <mount type="normal">
+                  <mount-name>/rock.mp3</mount-name>
+                  <stream-name>Rock FM (MP3)</stream-name>
+              </mount>
+              ```
+
+              Then reload Icecast, which does not disconnect the listeners:
+
+              ```bash
+              sudo pkill -HUP -x 'icecast2?'
+              ```
       configuration:
         file:
           name: go.d/icecast.conf
@@ -55,112 +95,109 @@ modules:
           description: |
             The following options can be defined globally: update_every, autodetection_retry.
           folding:
-            title: "Config options"
+            title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the Icecast server.
               default_value: http://127.0.0.1:8000
               required: true
               group: Target
+              detailed_description: |
+                The address and port in the `<listen-socket>` setting of Icecast. Netdata adds `/status-json.xsl`, so leave out the path, unless a reverse proxy serves Icecast under one.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Set `username` and `password` only for a reverse proxy that requires a login. By default, Icecast shows its status page without one.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example for a reverse proxy that expects its own header:
+
+                ```yaml
+                headers:
+                  X-Proxy-Token: ${env:ICECAST_PROXY_TOKEN}
+                ```
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if Netdata can start before Icecast or before your first stream: a job fails to start while Icecast has no streams. Without retries, it stays failed until you restart it.
+
+                Jobs that service discovery creates never retry. To give one a retry, add a job with the same name, its `url`, and `autodetection_retry` to `go.d/icecast.conf`; it replaces the discovered job.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -173,17 +210,39 @@ modules:
                 A job is identified by the host and port of `url`.
         examples:
           folding:
-            enabled: true
             title: Config
+            enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: Icecast on the same host, with its default port.
               folding:
                 enabled: false
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8000
+            - name: Streams that start later
+              description: Your streams do not run all the time, or they start after Netdata. If the job cannot start, Netdata tries again every minute.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8000
+                    autodetection_retry: 60
+            - name: HTTPS with a self-signed certificate
+              description: Icecast has a `<listen-socket>` with TLS on port 8443, and uses a self-signed certificate.
+              config: |
+                jobs:
+                  - name: local
+                    url: https://127.0.0.1:8443
+                    tls_skip_verify: yes
+            - name: Reverse proxy with a login
+              description: Icecast behind a reverse proxy that adds HTTPS, a path, and a login. The password comes from the environment of the Netdata service.
+              config: |
+                jobs:
+                  - name: radio
+                    url: https://radio.example.com/icecast
+                    username: netdata
+                    password: ${env:ICECAST_PROXY_PASSWORD}
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
@@ -195,26 +254,138 @@ modules:
                     url: http://127.0.0.1:8000
 
                   - name: remote
-                    url: http://192.0.2.1:8000
+                    url: http://192.0.2.10:8000
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "Icecast reports no sources"
+            cause: |
+              No stream is running on the Icecast server, or all running streams have hidden mount points. A job cannot start in this state. If the job already runs, its charts have a gap until a stream returns.
+            fix: |
+              Start a stream, and restart Netdata. To make the job wait for streams instead, set `autodetection_retry`, for example to 60 seconds. If service discovery created the job, first add it to `go.d/icecast.conf` with the name `local` and its `url`.
+          - error: "Icecast reports no source with a name"
+            cause: |
+              Icecast reports only mount points that have no stream of their own. They pass their listeners on to a fallback mount point, which is hidden.
+            fix: |
+              Start the stream of one of these mount points, or remove `<hidden>` from the fallback mount point in the Icecast configuration. Then restart Netdata.
+          - error: "skipping source \"`name`\": its chart ID is taken by \"`other name`\""
+            cause: |
+              The names of two streams differ only in dots, spaces, backslashes, underscores, or apostrophes, for example `Rock.FM` and `Rock_FM`. Their charts would have the same ID, so Netdata shows only the second stream that the message names.
+            fix: |
+              Rename one of the streams, as Prerequisites shows.
+          - error: "chartemit: type.id exceeds max length (1200): `job`.`chart`"
+            cause: |
+              The name of the job and the name of a stream are too long together. Netdata then shows no listeners for the whole job.
+            fix: |
+              Shorten the name of the stream that the message shows, or the name of the job.
+          - error: "error on parsing response from '`url`/status-json.xsl': invalid character ',' in numeric literal"
+            cause: |
+              Icecast before 2.5.0 writes some song titles as invalid JSON, for example a title that is only a hyphen (`-`), or a number with a final dot. The charts of all streams have a gap until the title changes. The character in the message can differ.
+            fix: |
+              Change the song title in the software that sends the stream, or upgrade Icecast to 2.5.0 or later.
+          - error: "error on parsing response from '`url`/status-json.xsl': invalid character `'<'` looking for beginning of value"
+            cause: |
+              Another web server answered with an HTML page: `url` points at a server other than Icecast, or a proxy between them returned its own page, such as a login page.
+            fix: |
+              Set `url` to the address of Icecast, and check it with the `curl` command from Prerequisites.
+          - error: "the response is not an Icecast status page"
+            cause: |
+              The server at `url` answered with a JSON object that is not the Icecast status: `url` points at another server.
+            fix: |
+              Set `url` to the address of Icecast, and check it with the `curl` command from Prerequisites.
+          - error: "GET '`url`/status-json.xsl' returned HTTP status code: 403"
+            cause: |
+              Icecast has as many clients as its `<clients>` setting in `<limits>` allows, by default 100, and rejects new connections with `Icecast connection limit reached`. Listeners, streams, and requests such as the one from Netdata all count. New listeners are rejected too.
+
+              If a reverse proxy serves Icecast, the proxy can also reject the address of Netdata.
+            fix: |
+              Raise `<clients>` in the Icecast configuration, and restart Icecast. For a reverse proxy, allow the address of Netdata.
+          - error: "GET '`url`/status-json.xsl' returned HTTP status code: 404"
+            cause: |
+              - `url` has a path, such as `/status.xsl` or `/status-json.xsl`. Netdata adds the path itself.
+              - Icecast is older than 2.4.0.
+              - The `<webroot>` setting of Icecast points at a directory without its web pages.
+            fix: |
+              Set `url` without a path, for example `http://127.0.0.1:8000`. If it has none, upgrade Icecast, or correct `<webroot>`.
+          - error: "GET '`url`/status-json.xsl' returned HTTP status code: 401"
+            cause: |
+              A reverse proxy in front of Icecast requires a login, and `username` and `password` are missing or wrong.
+            fix: |
+              Set `username` and `password` to a login of the reverse proxy.
+          - error: "error on HTTP request to '`url`/status-json.xsl': Get \"`url`/status-json.xsl\": EOF"
+            cause: |
+              Icecast closed the connection without an answer. The message can also end with `connection reset by peer`.
+
+              - The `<deny-ip>` or `<allow-ip>` setting of Icecast blocks the address of Netdata.
+              - `url` starts with `http://`, but Icecast serves HTTPS on this port.
+            fix: |
+              Remove the address of Netdata from the `<deny-ip>` file, or add it to the `<allow-ip>` file. If the port serves HTTPS, start `url` with `https://`.
+          - error: "error on HTTP request to '`url`/status-json.xsl': Get \"`url`/status-json.xsl\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`: Icecast is down, it listens on another port or address, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the address that Icecast listens on, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep icecast
+              ```
+
+              If Icecast starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`/status-json.xsl': Get \"`url`/status-json.xsl\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              Icecast did not answer within `timeout`. The message can also start with `net/http: request canceled`.
+
+              - The address in `url` is wrong, or a firewall drops the requests of Netdata.
+              - `url` starts with `https://`, but Icecast serves plain HTTP on this port.
+            fix: |
+              Run the `curl` command from Prerequisites with the address in `url`. If it does not finish, check the address, the port, the scheme, and the firewall. If it succeeds slowly, raise `timeout`.
+          - error: "error on HTTP request to '`url`/status-json.xsl': Get \"`url`/status-json.xsl\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Correct the host name, or use the IP address of Icecast.
+          - error: "error on HTTP request to '`url`/status-json.xsl': Get \"`url`/status-json.xsl\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              Icecast, or the reverse proxy in front of it, uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of Icecast.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8000`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:8000`.
+            fix: |
+              Start `url` with `http://`: `http://localhost:8000`.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:ICECAST_PROXY_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret.
+            fix: |
+              To see the full message, copy the job to `go.d/icecast.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). A made-up password makes the copy fail with HTTP status 401, which is expected. Remove the copy when you have the reason.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        The chart of a stream disappears when Icecast no longer reports the stream, and returns when Icecast reports it again. While Icecast has no streams at all, the charts stay and have a gap.
       availability: []
       scopes:
         - name: Icecast source
-          description: "These metrics refer to an icecast source."
+          description: These metrics refer to the streams with the same name.
           labels:
             - name: source
-              description: Source name.
+              description: Name of the stream, as Icecast reports it in `server_name`.
           metrics:
             - name: icecast.listeners
               description: Icecast Listeners
-              unit: "listeners"
+              unit: listeners
               chart_type: line
               dimensions:
                 - name: listeners
