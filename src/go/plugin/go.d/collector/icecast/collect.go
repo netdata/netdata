@@ -4,63 +4,36 @@ package icecast
 
 import (
 	"context"
-	"errors"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"slices"
 )
 
-const (
-	urlPathServerStats = "/status-json.xsl" // https://icecast.org/docs/icecast-trunk/server_stats/
-)
-
-func (c *Collector) collect(ctx context.Context, checkOnly bool) error {
-	stats, err := c.queryServerStats(ctx)
+// check succeeds when Icecast reports a source that can have a chart.
+func (c *Collector) check(ctx context.Context) error {
+	sources, err := c.fetchSources(ctx)
 	if err != nil {
 		return err
 	}
-	if stats.IceStats == nil {
-		return errors.New("unexpected response: no icestats found")
-	}
-	if len(stats.IceStats.Source) == 0 {
-		return errors.New("no icecast sources found")
-	}
-
-	for _, src := range stats.IceStats.Source {
-		if src.ServerName == "" {
-			continue
-		}
-		source := c.trackSource(src.ServerName)
-		if source == nil {
-			continue
-		}
-		source.seen = true
-		if !checkOnly {
-			c.listeners.Observe(float64(src.Listeners), source.labels)
-		}
-	}
-
-	for key, source := range c.sources {
-		if !source.seen {
-			delete(c.sources, key)
-		}
-		source.seen = false
-	}
-	if checkOnly && len(c.sources) == 0 {
-		return errors.New("no metrics collected")
+	if !slices.ContainsFunc(sources, func(s sourceStats) bool { return s.Name != "" }) {
+		return publicError(errNoNamedSources)
 	}
 	return nil
 }
 
-func (c *Collector) queryServerStats(ctx context.Context) (*serverStats, error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathServerStats)
+func (c *Collector) collect(ctx context.Context) error {
+	sources, err := c.fetchSources(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	var stats serverStats
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &stats); err != nil {
-		return nil, err
+	for _, stats := range sources {
+		if stats.Name == "" {
+			continue
+		}
+		if src := c.trackSource(stats.Name); src != nil {
+			c.listeners.Observe(float64(stats.Listeners), src.labels)
+		}
 	}
+	c.forgetMissingSources()
 
-	return &stats, nil
+	return nil
 }

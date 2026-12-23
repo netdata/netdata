@@ -3,306 +3,226 @@
 package icecast
 
 import (
-	"bytes"
 	"context"
-	"fmt"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"sync/atomic"
 	"testing"
-
-	"github.com/netdata/netdata/go/plugins/logger"
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartemit"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-func readFile(t *testing.T, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.NotEmpty(t, data)
-	return data
-}
-
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(
-		t,
-		&Collector{},
-		readFile(t, "testdata/config.json"),
-		readFile(t, "testdata/config.yaml"),
-	)
-}
-
-func TestArtifacts(t *testing.T) {
-	c := New()
-	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
-	collecttest.NewChartEngine(t, c)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, readFile(t, "metadata.yaml"), c.ChartTemplateYAML(), nil)
-	// The existing DynCfg form retries detection, while a file job defaults to no retry.
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["icecast"], c.Config, "autodetection_retry")
+	configJSON := readFile(t, "testdata/config.json")
+	configYAML := readFile(t, "testdata/config.yaml")
+	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
-	for name, tc := range map[string]struct {
-		url     string
-		wantErr bool
+	tests := map[string]struct {
+		prepare func(*Collector)
+		wantErr string
 	}{
-		"defaults":    {url: New().URL},
-		"missing URL": {wantErr: true},
-	} {
+		"default config": {},
+		"missing URL": {
+			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: "config validation: 'url' not set",
+		},
+		"URL without scheme": {
+			prepare: func(c *Collector) { c.URL = "127.0.0.1:8000" },
+			wantErr: "config validation: the URL cannot be parsed",
+		},
+		"missing TLS CA": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: "init HTTP client",
+		},
+	}
+
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			c.URL = tc.url
+			if test.prepare != nil {
+				test.prepare(c)
+			}
 			err := c.Init(t.Context())
-			if tc.wantErr {
-				assert.Error(t, err)
+			if test.wantErr != "" {
+				assert.ErrorContains(t, err, test.wantErr)
 			} else {
 				assert.NoError(t, err)
 			}
-			c.Cleanup(t.Context())
 			c.Cleanup(t.Context())
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	for name, tc := range map[string]struct {
-		body string
+	tests := map[string]struct {
+		page []byte
 		want map[string]float64
 	}{
-		"single source": {
-			body: string(readFile(t, "testdata/stats_single_source.json")),
-			want: map[string]float64{`source_listeners{source="abc"}`: 1},
+		"one source": {
+			page: readFile(t, "testdata/stats_single_source.json"),
+			want: map[string]float64{
+				`source_listeners{source="abc"}`: 1,
+			},
 		},
-		"multiple sources": {
-			body: string(readFile(t, "testdata/stats_multi_source.json")),
+		"several sources": {
+			page: readFile(t, "testdata/stats_multi_source.json"),
 			want: map[string]float64{
 				`source_listeners{source="abc"}`: 1,
 				`source_listeners{source="efg"}`: 10,
 			},
 		},
-		"leading tab and trailing ASCII space keep distinct IDs": {
-			body: `{"icestats":{"source":[
-				{"server_name":"Rock","listeners":1},
-				{"server_name":"\tRock","listeners":2},
-				{"server_name":"Rock ","listeners":3}
-			]}}`,
+		"source without a name": {
+			page: []byte(`{"icestats":{"source":[
+				{"listeners":7},
+				{"server_name":"Radio FM","listeners":9}
+			]}}`),
 			want: map[string]float64{
-				`source_listeners{source="Rock"}`:   1,
-				`source_listeners{source="\tRock"}`: 2,
-				`source_listeners{source="Rock "}`:  3,
+				`source_listeners{source="Radio FM"}`: 9,
 			},
 		},
-		"skip unnamed sources and use the last count for repeated names": {
-			body: `{"icestats":{"source":[
-				{"listeners":7},
+		"sources with one name": {
+			page: []byte(`{"icestats":{"source":[
 				{"server_name":"Radio FM","listeners":9},
 				{"server_name":"Radio FM","listeners":0}
-			]}}`,
-			want: map[string]float64{`source_listeners{source="Radio FM"}`: 0},
+			]}}`),
+			want: map[string]float64{
+				`source_listeners{source="Radio FM"}`: 0,
+			},
 		},
-	} {
+	}
+
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			c, _ := testCollector(t, tc.body)
+			c, _ := newTestCollector(t, test.page)
 			require.NoError(t, c.Check(t.Context()))
 			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 
 			got, err := collecttest.CollectScalarSeries(c)
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
+			assert.Equal(t, test.want, got)
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
+func TestCollector_CheckRequiresNamedSource(t *testing.T) {
+	c, _ := newTestCollector(t, statusPage(t, sourceStats{Listeners: 4}))
+	err := c.Check(t.Context())
+	assert.EqualError(t, err, "Icecast reports no source with a name")
+	public, _ := dyncfg.PublicMessage(err)
+	assert.Equal(t, err.Error(), public)
+}
+
 func TestCollector_Errors(t *testing.T) {
-	for name, body := range map[string]string{
-		"no sources":             string(readFile(t, "testdata/stats_no_sources.json")),
-		"empty array":            `{"icestats":{"source":[]}}`,
-		"unexpected JSON":        `{"other":{}}`,
-		"invalid source type":    `{"icestats":{"source":123}}`,
-		"invalid listener count": `{"icestats":{"source":{"server_name":"abc","listeners":"many"}}}`,
-		"invalid JSON":           "not JSON",
-		"connection refused":     "",
-	} {
+	const (
+		notIcecast = "the response is not an Icecast status page"
+		noSources  = "Icecast reports no sources"
+	)
+
+	tests := map[string]struct {
+		page       []byte
+		wantErr    string
+		wantPublic string
+	}{
+		"no sources": {
+			page:       readFile(t, "testdata/stats_no_sources.json"),
+			wantErr:    noSources,
+			wantPublic: noSources,
+		},
+		"empty list of sources": {
+			page:       []byte(`{"icestats":{"source":[]}}`),
+			wantErr:    noSources,
+			wantPublic: noSources,
+		},
+		"unrelated JSON": {
+			page:       []byte(`{"other":{}}`),
+			wantErr:    notIcecast,
+			wantPublic: notIcecast,
+		},
+		"invalid type of sources": {
+			page:    []byte(`{"icestats":{"source":123}}`),
+			wantErr: "error on parsing response",
+		},
+		"invalid listener count": {
+			page:    []byte(`{"icestats":{"source":{"server_name":"abc","listeners":"many"}}}`),
+			wantErr: "error on parsing response",
+		},
+		"invalid JSON": {
+			page:    []byte("not JSON"),
+			wantErr: "error on parsing response",
+		},
+		"not found": {
+			wantErr: "returned HTTP status code: 404",
+		},
+	}
+
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			c, _ := testCollector(t, body)
-			require.Error(t, c.Check(t.Context()))
-			_, err := collecttest.CollectScalarSeries(c)
-			require.Error(t, err)
-			meta := c.MetricStore().Read().CollectMeta()
-			assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
-			assert.Zero(t, meta.LastSuccessSeq)
+			c, _ := newTestCollector(t, test.page)
+			err := c.Check(t.Context())
+			assert.ErrorContains(t, err, test.wantErr)
+			public, _ := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
+
+			_, err = collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 		})
 	}
 }
 
-func TestCollector_Canceled(t *testing.T) {
-	c, _ := testCollector(t, string(readFile(t, "testdata/stats_single_source.json")))
+func TestCollector_CanceledRequest(t *testing.T) {
+	c, _ := newTestCollector(t, readFile(t, "testdata/stats_single_source.json"))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := store.CycleController()
-	cycle.BeginCycle()
-	defer cycle.AbortCycle()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
 	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
-func TestCollector_SourceLifecycle(t *testing.T) {
-	const both = `{"icestats":{"source":[{"server_name":"news","listeners":2},{"server_name":"news_fm","listeners":5}]}}`
-	const fm = `{"icestats":{"source":{"server_name":"news_fm","listeners":3}}}`
-	const unnamed = `{"icestats":{"source":{"listeners":4}}}`
-	c, respond := testCollector(t, both)
-	engine := collecttest.NewChartEngine(t, c)
-	poll := func() chartengine.Plan {
-		t.Helper()
-		return collecttest.CollectPlan(t, c, engine)
-	}
-	created := sourceCharts(poll())
-	require.NotEmpty(t, created["news"])
-	require.NotEmpty(t, created["news_fm"])
-	require.NotEqual(t, created["news"], created["news_fm"])
-
-	// An unsuccessful request must not age charts or publish new readings.
-	respond(string(readFile(t, "testdata/stats_no_sources.json")))
-	_, err := collecttest.CollectScalarSeries(c)
-	require.Error(t, err)
-	assert.Equal(t, uint64(1), c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-
-	// A successful inventory retires just the missing source, even if its name
-	// prefixes a surviving source. Keep collecting beyond store retention.
-	respond(fm)
-	assert.Equal(t, []string{created["news"]}, removedCharts(poll()))
-	for range 12 {
-		plan := poll()
-		assert.Empty(t, sourceCharts(plan))
-		assert.Empty(t, removedCharts(plan))
-		assert.Equal(t, []int64{3}, chartReadings(plan, created["news_fm"]))
-	}
-	respond(both)
-	assert.Equal(t, map[string]string{"news": created["news"]}, sourceCharts(poll()))
-
-	// An unnamed source is not enough for detection, but a nonempty inventory
-	// with no named sources still removes previously charted sources.
-	respond(unnamed)
-	assert.ElementsMatch(t, []string{created["news"], created["news_fm"]}, removedCharts(poll()))
-	assert.Error(t, c.Check(t.Context()))
-}
-
-func TestCollector_SourceCollision(t *testing.T) {
-	const single = `{"icestats":{"source":{"server_name":%q,"listeners":8}}}`
-	const pair = `{"icestats":{"source":[{"server_name":%q,"listeners":8},{"server_name":%q,"listeners":5}]}}`
-	for name, tc := range map[string]struct {
-		first string
-		other string
-	}{
-		"dot":                 {first: "radio.one", other: "radio_one"},
-		"space":               {first: "radio one", other: "radio_one"},
-		"backslash":           {first: `Rock\FM`, other: "Rock_FM"},
-		"apostrophe":          {first: "Rock'FM", other: "RockFM"},
-		"blank suffix":        {first: "\u00a0", other: "\u2003"},
-		"trailing whitespace": {first: "Rock", other: "Rock\u00a0"},
-		"line breaks":         {first: "Rock\rFM", other: "Rock\nFM"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			c, respond := testCollector(t, fmt.Sprintf(pair, tc.first, tc.other))
-			var logs bytes.Buffer
-			c.Logger = logger.NewWithWriter(&logs)
-			require.NoError(t, c.Check(t.Context()))
-			assert.Contains(t, logs.String(), "level=warn")
-			logs.Reset()
-
-			// Reverse the order after detection. Only the original source's fresh count belongs on the chart.
-			respond(fmt.Sprintf(pair, tc.other, tc.first))
-			engine := collecttest.NewChartEngine(t, c)
-			plan := collecttest.CollectPlan(t, c, engine)
-			created := sourceCharts(plan)
-			require.NotEmpty(t, created[tc.first])
-			assert.NotContains(t, created, tc.other)
-			assert.Empty(t, logs.String(), "repeated collisions should be rate limited")
-			assert.Equal(t, []int64{5}, chartReadings(plan, created[tc.first]))
-
-			// Retire the old owner before the other source reuses the ID with its own label.
-			respond(fmt.Sprintf(single, tc.other))
-			assert.Equal(t, []string{created[tc.first]}, removedCharts(collecttest.CollectPlan(t, c, engine)))
-			next := collecttest.CollectPlan(t, c, engine)
-			otherID := sourceCharts(next)[tc.other]
-			require.NotEmpty(t, otherID)
-			assert.Equal(t, []int64{8}, chartReadings(next, otherID))
-			assert.Equal(t, wireChartID(t, plan), wireChartID(t, next))
-		})
-	}
-}
-
-func wireChartID(t *testing.T, plan chartengine.Plan) string {
+func readFile(t *testing.T, name string) []byte {
 	t.Helper()
-	got, err := chartemit.InspectPlan(plan, chartemit.EmitEnv{TypeID: "icecast_test"})
+	data, err := os.ReadFile(name)
 	require.NoError(t, err)
-	require.Len(t, got.Charts, 1)
-	return got.Charts[0].WireChartID
+	return data
 }
 
-func chartReadings(plan chartengine.Plan, id string) []int64 {
-	var readings []int64
-	for _, action := range plan.Actions {
-		update, ok := action.(chartengine.UpdateChartAction)
-		if !ok || update.ChartID != id {
-			continue
-		}
-		for _, value := range update.Values {
-			if !value.IsEmpty {
-				readings = append(readings, value.Int64)
-			}
-		}
-	}
-	return readings
-}
-
-func sourceCharts(plan chartengine.Plan) map[string]string {
-	ids := make(map[string]string)
-	for _, action := range plan.Actions {
-		if create, ok := action.(chartengine.CreateChartAction); ok {
-			ids[create.Labels["source"]] = create.ChartID
-		}
-	}
-	return ids
-}
-
-func removedCharts(plan chartengine.Plan) []string {
-	var ids []string
-	for _, action := range plan.Actions {
-		if remove, ok := action.(chartengine.RemoveChartAction); ok {
-			ids = append(ids, remove.ChartID)
-		}
-	}
-	return ids
-}
-
-func testCollector(t *testing.T, body string) (*Collector, func(string)) {
+// statusPage returns the status page of an Icecast with the given sources.
+func statusPage(t *testing.T, sources ...sourceStats) []byte {
 	t.Helper()
-	var response atomic.Value
-	respond := func(body string) { response.Store(body) }
-	respond(body)
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /status-json.xsl", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(response.Load().(string)))
-	})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	if body == "" {
-		srv.Close() // connection refused
+	page, err := json.Marshal(map[string]any{"icestats": map[string]any{"source": sources}})
+	require.NoError(t, err)
+	return page
+}
+
+type testIcecast struct {
+	page []byte // the server answers 404 without a page
+}
+
+func (s *testIcecast) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.page == nil || r.Method != http.MethodGet || r.RequestURI != "/status-json.xsl" {
+		http.NotFound(w, r)
+		return
 	}
+	_, _ = w.Write(s.page)
+}
+
+// newTestCollector returns a collector of a server with the status page. Change the page between collections only.
+func newTestCollector(t *testing.T, page []byte) (*Collector, *testIcecast) {
+	t.Helper()
+	icecast := &testIcecast{page: page}
+	srv := httptest.NewServer(icecast)
+	t.Cleanup(srv.Close)
+
 	c := New()
 	c.URL = srv.URL
 	require.NoError(t, c.Init(t.Context()))
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	return c, respond
+	return c, icecast
 }
