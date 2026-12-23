@@ -22,35 +22,16 @@ Before changing the frontend, the evaluator, the HTTP API, the interface or the 
 read [the conformance workflow](../../../.agents/skills/tests-promql-conformance/SKILL.md) and the affected contracts.
 Use the Netdata root's review and approval rules; source moves do not requalify historical binaries.
 
-## Source layout
+## Code rules
 
-`src/` is arranged by role.
-
-- `frontend/`: lexer, parser, AST, validation, number literals.
-- `model/`: values, points, owned results and output, sample labels, label sets with their hashing and encoding,
-  annotations.
-- `plan/`: query time, bounds, catalog, preparation and scopes; evaluation rules, preprocessing, series and group
-  descriptors.
-- `eval/`: `execution/` (`CompiledQuery`, the planner and operator graph under `operators/`, scalar operators),
-  `series/` (series readers and cursors), instant selection and its histogram statistics, matrix reading.
-- `functions/`: kernels by kind: `aggregate/`, `binary/`, `range/`, `info/`, `temporal_quantile/`; single files for
-  `absent`, label functions, `mad_over_time` and the functions of one sample (`pointwise.rs`, `float.rs`).
-- `histogram/`: native and classic histogram values and kernels.
-- `storage/`: the provider interface and its point cursor, control, and the bounds the engine puts on what it reads.
-- `base/`: observations (counts, timers, executions), statistics. `support/`: compensated sums, position
-  index.
-- What reproduces Go rather than PromQL is in [go-compat](../go-compat), in crates that must not depend on the engine:
-  `go-regex` (regexes and the label matcher built on them) and `go-std` (math, number text, sorting, dates).
-- `http/`: the Prometheus HTTP API, from the bytes of a request to its JSON. `agent/`: the boundary with the Agent:
-  `interface.rs` (what C sees), `reader.rs` (the Agent's data as the engine's storage), `mod.rs` (the call and the panic
-  containment). `../build.rs` makes the C header.
-- `testing/`: test storage, owned samples, fixtures and the helper programs' JSON codec.
-  `bin/`: the harness helper programs.
+- What reproduces Go rather than PromQL belongs in [go-compat](../go-compat), in crates that must not depend on the
+  engine: `go-regex` (regexes and the label matcher built on them) and `go-std` (math, number text, sorting, dates).
+- Each top-level module of `src/` says what it holds in the first line of its `mod.rs`. Keep that line true.
 - A test file sits beside the module whose private items it uses; crate-level tests are in `testing/`.
 - Visibility: modules are private; `fixtures` (the helper programs) makes them public, except `agent` and `http`;
   `testing` exists only in tests and with `fixtures`. A dev-profile build of the plain library fails on code that the
-  Agent's call does not reach, on unused imports or macros and on an unfulfilled `expect` (a release build only warns).
-  Remove such code, or:
+  Agent's call does not reach, on unused imports or macros and on an unfulfilled `expect` (a release build only warns):
+  `src/lib.rs` turns those compiler lints into errors. Remove such code, or:
   - only unit tests use it: `#[cfg(test)]`. A whole function or type only tests and helpers use:
     `#[cfg(any(test, feature = "fixtures"))]` (never `expect` a function: the code it calls goes unchecked).
   - product code writes or matches a field or variant that only tests or helpers read or build:

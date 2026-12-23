@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! Lexer, parser, syntax tree, validation, and the text of numbers, times and durations.
 
 pub mod ast;
 pub mod bytes;

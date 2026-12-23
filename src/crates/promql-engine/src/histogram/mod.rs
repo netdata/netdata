@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! Native and classic histograms: values, arithmetic, buckets and the functions over them.
 // Histogram value operations derive from the pinned Prometheus model; see NOTICE.
 pub(crate) mod accumulator;
 mod arithmetic;
