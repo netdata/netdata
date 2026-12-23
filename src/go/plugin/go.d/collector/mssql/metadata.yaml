@@ -791,14 +791,6 @@ modules:
             fix: |
               Set `functions.session_history.enabled: yes` in the job. The Functions appear within a minute after the
               job has started.
-          - error: "The session history stops, and the Netdata log repeats `session history:` with `inspect journal stream`, `verify recovered journal` or `cannot establish journal archive age`"
-            cause: |
-              A file of the history is damaged, for example after a power failure or a full disk. Netdata adds and
-              deletes nothing in a history that it cannot read completely, so the job records nothing and old rows stay
-              longer than `functions.session_history.retention.max_duration`.
-            fix: |
-              Delete the file that the message names. Only the rows in that file are lost, and recording goes on within
-              seconds.
           - error: "Blocking History shows `Not recorded` rows"
             cause: |
               Netdata has no samples of that time. The `Note` of the row tells why, and what is known nevertheless:
@@ -809,7 +801,10 @@ modules:
               - The blocked process threshold is 0, so SQL Server writes no reports. That is the default.
               - Some reports can be missing: the threshold or a clock was changed, the Extended Events session has a
                 filter or has dropped events, or its files or the stored history have reached their limits.
-              - The history could not be written. The Netdata log has the reason.
+              - The history could not be written, for example because the disk was full. The Netdata log has the reason.
+                Recording goes on by itself when there is free space.
+              - A file of the history was damaged, for example by a power failure. Netdata goes on without the samples in
+                that file, and its log names the file.
             fix: |
               Follow [Record blocked processes while Netdata is down](#record-blocked-processes-while-netdata-is-down), so
               that later gaps are filled. A past time cannot be filled when SQL Server wrote no reports.
