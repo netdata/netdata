@@ -57,27 +57,33 @@ func parseReqstat(r io.Reader) (*reqstatTotals, error) {
 	return &totals, nil
 }
 
+// addRow adds the counters of a row, which are its last fields. The fields before them are the key.
 func (t *reqstatTotals) addRow(row string) error {
-	var i int
-	for field := range strings.SplitSeq(row, ",") {
-		if i == len(t) {
-			return fmt.Errorf("expected %d counters, got more", len(t))
-		}
+	fields := strings.Split(row, ",")
+	keyLen := len(fields) - len(t)
+	if keyLen < 1 {
+		return fmt.Errorf("expected a key and %d counters, got %d fields", len(t), len(fields))
+	}
+
+	// Indicators of req_status_zone_add_indicator follow the default counters. The last field before the counters is
+	// then not a part of the key, but a counter. Only a key without commas can be a number.
+	if keyLen > 1 && isInteger(fields[keyLen-1]) {
+		return fmt.Errorf("more than %d counters", len(t))
+	}
+
+	for i, field := range fields[keyLen:] {
 		value, err := strconv.ParseInt(field, 10, 64)
 		if err != nil {
-			// The key (typically host and server address) precedes the first integer.
-			if i == 0 {
-				continue
-			}
 			return fmt.Errorf("invalid counter %s", reqstatCounters[i])
 		}
 		t[i] += value
-		i++
-	}
-	if i != len(t) {
-		return fmt.Errorf("expected %d counters, got %d", len(t), i)
 	}
 	return nil
+}
+
+func isInteger(s string) bool {
+	_, err := strconv.ParseInt(s, 10, 64)
+	return err == nil
 }
 
 // publicError keeps the message of an error visible for jobs that use secret references.

@@ -146,6 +146,15 @@ func TestCollector_Collect(t *testing.T) {
 			page: "," + counters + "\n",
 			want: wantCounters,
 		},
+		// The key usually has the host name that the client asks for, and clients can ask for any.
+		"key that is a number": {
+			page: "80," + counters + "\n",
+			want: wantCounters,
+		},
+		"key that starts with a number": {
+			page: "80,127.0.0.1:80," + counters + "\n",
+			want: wantCounters,
+		},
 	}
 
 	for name, test := range tests {
@@ -192,9 +201,19 @@ func TestCollector_Errors(t *testing.T) {
 			wantErr:    notReqstat + ": line 1",
 			wantPublic: notReqstat,
 		},
-		"too many counters": {
+		"added indicator": {
 			handler:    respond(status + ",1\n"),
 			wantErr:    notReqstat + ": line 3",
+			wantPublic: notReqstat,
+		},
+		"added indicator after a key that is a number": {
+			handler:    respond("80," + counters + ",30\n"),
+			wantErr:    notReqstat + ": line 1",
+			wantPublic: notReqstat,
+		},
+		"no key": {
+			handler:    respond(counters + "\n"),
+			wantErr:    notReqstat + ": line 1",
 			wantPublic: notReqstat,
 		},
 		"counter that is not a number": {
