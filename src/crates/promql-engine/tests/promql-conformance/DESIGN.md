@@ -24,7 +24,7 @@ of the repository.
 |---|---|
 | Running the harness, how answers are compared, the known differences | [the harness guide](README.md) |
 | The workflow and rules for an engine change | [the conformance workflow](../../../../../.agents/skills/tests-promql-conformance/SKILL.md) |
-| The pinned reference, the profiles and the numerical contract as data | [contract.json](contract.json) |
+| The pinned reference, the profiles and the rules of comparison | [Compatibility contract](#compatibility-contract) |
 | Where the engine checks its control | [CONTROL_POLLING.md](CONTROL_POLLING.md) |
 | What C and Rust share, each type and function | the comments of `src/agent/interface.rs` |
 | The Agent's provider and storage decisions | [the Agent's integration design](../../../../web/api/promql/DESIGN.md) |
@@ -86,8 +86,9 @@ of the repository.
 
 - **Reference.** Prometheus v3.15.0, module `github.com/prometheus/prometheus` v0.315.0, commit
   `5241a27fe3c6983549fccc32f6e65917408c63cd`, built with Go 1.27.1 for linux/amd64 (`GOAMD64=v1`), Unicode 17.0.0.
-  - Owners: `contract.json` (`reference`, `rust_frontend.reference_go`, `rust_frontend.reference_unicode`),
-    `oracle/go.mod`, `oracle/wire/types.go` (`ReferenceCommit`), `build.py` (`GO_PROFILE`).
+  - Owners: `oracle/go.mod` (the Prometheus release), `oracle/wire/types.go` (`ReferenceCommit`), `build.py`
+    (`GO_PROFILE`, the Go release, which brings its Unicode version). The driver and CI read the releases from there;
+    the checks of the stored references repeat them, because each reference records what made it.
   - Pinned by: `build.py` refuses another Go release; the group `upstream_inventory` checks that the replayed
     Prometheus test files are the pinned ones.
   - Reason: the release, the parser options, Go's arithmetic and its Unicode tables all change answers.
@@ -135,7 +136,7 @@ of the repository.
 | `changes()` and `resets()` return an error when a float and a histogram head share a timestamp and the merge cannot advance. | Upstream loops forever there. Earlier reads and errors keep their precedence; mixed samples in general are accepted. | `functions/range/step.rs`, `functions/range/reduce.rs` | `owned_fold_ties_preserve_finite_consumers_and_reject_only_nonadvancing_merges` |
 | A label name or value of 2^24 bytes or more is an error ("String too long to encode as label."). | The pinned label encoder corrupts the length at exactly 16 MiB. The check is per field, not a cap on a label set. | `model/label_encoding.rs` (`FIELD_BOUNDARY`) | `matching_views_validate_selected_fields_and_leave_omitted_fields_unencoded`, `count_values_lookup_hits_preserve_late_validation_errors` |
 
-`contract.json` (`approved_compatibility_exceptions`) records both as approved.
+The user approved both.
 
 ### An own parser and regex frontend
 
@@ -320,8 +321,7 @@ of the repository.
     cursor for each series).
 - **Reason.** A dbengine dataset can exceed RAM along time and along series.
 - **Consequence.** Replay trades provider work for memory. Descriptors, groups, histogram payloads, diagnostics and
-  owned output still grow with the data: paging does not bound total query memory (`contract.json`,
-  `raw_input_memory_contract`).
+  owned output still grow with the data: paging does not bound total query memory.
 - **Exact temporal quantiles.** `quantile_over_time` and `mad_over_time` select ranks by replaying the window: each
   pass resolves one 4-bit digit of the 64-bit order key, at most 16 passes, and a pass that proves a common leading
   prefix jumps past it (`functions/range/quantile_rank.rs`). Only when the ranks cannot select the value and the
@@ -401,9 +401,8 @@ of the repository.
   the raw samples a query holds ([Raw samples are paged](#raw-samples-are-paged-across-metrics-and-time)); the other
   buffers grow with the data.
 - **No caps.** The engine enforces no limit on memory, samples, work, regex size, cardinality, output, concurrency or
-  time. Cancellation and the deadline are the only controls (`contract.json`, `approved_core_runtime`). Not pinned by a
-  test. The HTTP API gives a query without a deadline the 2 minutes of Prometheus (`DEFAULT_TIMEOUT`, `http/mod.rs`).
-  Pinned by `the_earlier_of_two_deadlines_counts`.
+  time. Cancellation and the deadline are the only controls. Not pinned by a test. The HTTP API gives a query without a
+  deadline the 2 minutes of Prometheus (`DEFAULT_TIMEOUT`, `http/mod.rs`). Pinned by `the_earlier_of_two_deadlines_counts`.
   - Reason: one fixed profile is too much for a small device and too little for a large Parent; the user chose to
     set no limits.
 - **Without memory.** The points and the JSON of an answer grow with `try_reserve` (`http/output.rs`; `Writer::step` and

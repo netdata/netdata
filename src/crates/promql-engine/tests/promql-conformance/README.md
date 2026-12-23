@@ -8,8 +8,8 @@ Run every command in this guide from the crate directory, `src/crates/promql-eng
 The harness gives the same queries and data to Prometheus and to the Rust engine of this crate. Then it compares
 the answers. It does not need a running Netdata Agent.
 
-The Prometheus release is pinned. `contract.json` names it (`reference.release`, `reference.module`,
-`reference.commit`) and names the Go release that builds it (`rust_frontend.reference_go`).
+The Prometheus release is pinned in `oracle/go.mod`. The Go release that builds it is pinned in `build.py`
+(`GO_PROFILE`).
 
 A passing run tells you this:
 
@@ -154,7 +154,7 @@ The harness works offline. It never downloads Go, Prometheus or the test data. G
 
 ### Go
 
-The reference needs the Go release in `contract.json` (`rust_frontend.reference_go`). Another Go release can
+The reference needs the Go release that `build.py` names (`GO_PROFILE`). Another Go release can
 change the arithmetic and the Unicode tables of the reference.
 
 The run needs a `go` command on `PATH`. It runs `go env` to find the Go module cache. When that `go` is the pinned
@@ -322,12 +322,13 @@ the answers (`original.jsonl`).
 ## How answers are compared
 
 Each test group has a check, which states what it compares. The query comparisons (case lists,
-`upstream_evaluation` and the other query groups) use `compare.py`. `compare.py` applies these rules;
-`contract.json` (`numerical_contract`) states them.
+`upstream_evaluation` and the other query groups) use `compare.py`. `compare.py` applies these rules.
+[DESIGN.md](DESIGN.md#same-input-same-answer) gives the reasons.
 
 - **Exact fields.** Labels (as bytes), timestamps, sample types, series membership, strings, the warning and info
   sets and errors must be equal.
 - **Numbers.** Numbers use the tolerance of Prometheus's own tests (`util/almost.Equal`, relative epsilon `1e-6`).
+  The bucket boundaries of histograms must be equal.
 - **Exact numbers.** A case with `exact_numeric` compares numbers exactly. Set it for boolean, count and other
   discrete results. With `exact_numeric="analyze"` (the default of a case list), the oracle decides for each
   query (`oracle --analyze`).
@@ -700,7 +701,6 @@ The harness directory, by role:
 | `data/` | Small stored references and input lists, read by path. |
 | `oracle/` | The Go module of the oracle. `oracle/wire/types.go` defines the case format (see [Case format](#case-format)). |
 | `capture/` | Go programs, test overlays and templates that the captures use. |
-| `contract.json` | The pinned reference, the profiles and the numerical contract. |
 | `testdata.sha256` | The SHA-256 of each test data file. |
 | `pytest.ini` | pytest settings. |
 | `DESIGN.md` | The design decisions and contracts of the engine. |
@@ -719,7 +719,6 @@ The four tools:
 
 - [DESIGN.md](DESIGN.md): the design decisions and contracts of the engine.
 - [CONTROL_POLLING.md](CONTROL_POLLING.md): the places where the engine checks for a cancellation or a deadline.
-- `contract.json`: the pinned reference, the profiles and the numerical contract.
 - [The crate's README](../../README.md).
 - [PromQL integration tests](../../../../../tests/promql-integration/README.md): tests with a running Agent.
 

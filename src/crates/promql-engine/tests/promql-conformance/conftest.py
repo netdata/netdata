@@ -24,14 +24,12 @@ import unittest
 
 import pytest
 import build
-from build import directory, scratch_root
+from build import PROMETHEUS_MODULE, directory, scratch_root
 import layout
 
 # Every directory of harness modules goes on sys.path before pytest imports a test module.
 layout.importable()
-CONTRACT = json.loads((layout.ROOT / "contract.json").read_text())
-GO_VERSION = CONTRACT["rust_frontend"]["reference_go"]
-PROMETHEUS_MODULE = CONTRACT["reference"]["module"]
+GO_VERSION = build.GO_PROFILE["GOVERSION"]
 HELPERS = ("query", "kernel", "frontend", "protocol")
 # What a run can lack. Each maps to the checks that need it through the `needs` of a test group.
 INPUTS = ("helpers", "go", "prometheus", "testdata", "cargo", "rustfmt")

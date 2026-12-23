@@ -5,6 +5,7 @@ import difflib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -14,6 +15,9 @@ import layout
 
 # The Go build every stored reference was captured with; the oracle is built the same way.
 GO_PROFILE = {"GOVERSION": "go1.27.1", "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "GOEXPERIMENT": ""}
+# The pinned Prometheus, as its directory in the Go module cache; oracle/go.mod owns the version.
+PROMETHEUS_MODULE = "@".join(re.search(r"^require (github\.com/prometheus/prometheus) (v\S+)$",
+                                       (layout.ORACLE / "go.mod").read_text(), re.M).groups())
 
 
 def directory(path):

@@ -47,9 +47,10 @@ jobs:
           sparse-checkout: promql
       - name: Read the pinned Go release
         id: pins
+        working-directory: src/crates/promql-engine/tests/promql-conformance
         run: |
-          # contract.json owns the pin; another Go release changes the reference arithmetic and Unicode tables.
-          release="$(python3 -c 'import json; print(json.load(open("tests/promql-conformance/contract.json"))["rust_frontend"]["reference_go"])')"
+          # build.py owns the pin; another Go release changes the reference arithmetic and Unicode tables.
+          release="$(python3 -c 'import build; print(build.GO_PROFILE["GOVERSION"])')"
           echo "Pinned Go release: ${release}"
           echo "go=${release#go}" >> "${GITHUB_OUTPUT}"
       - name: Install Go

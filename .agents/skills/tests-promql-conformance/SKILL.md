@@ -21,8 +21,8 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
 | Owner | What it owns |
 |---|---|
 | `src/crates/promql-engine/tests/promql-conformance/README.md` | how to run, select, read failures, add cases, refresh references; the harness's words |
-| `src/crates/promql-engine/tests/promql-conformance/contract.json` | the reference pin, the profiles, the numerical contract, approved exceptions |
-| `src/crates/promql-engine/tests/promql-conformance/DESIGN.md` | engine decisions and contracts, one section each, with the code and tests that pin them |
+| `src/crates/promql-engine/tests/promql-conformance/oracle/go.mod`, `src/crates/promql-engine/tests/promql-conformance/build.py` (`GO_PROFILE`) | the pinned Prometheus and Go releases |
+| `src/crates/promql-engine/tests/promql-conformance/DESIGN.md` | the compatibility contract (profiles, tolerance, approved exceptions); engine decisions and contracts, one section each, with the code and tests that pin them |
 | `src/crates/promql-engine/tests/promql-conformance/CONTROL_POLLING.md` | the places where the engine checks its control, and their tests |
 | `src/crates/promql-engine/tests/promql-conformance/known_differences.json` | recorded differences from Prometheus and their classes |
 | `src/crates/promql-engine/src/agent/interface.rs` | what C and Rust share; the build makes the C header from it |
@@ -45,8 +45,7 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
 ## Contracts
 
 - Reference: the pinned Prometheus release and Go 1.27.1, with the retained AMD64 FMA-on numerical route on every
-  target. `src/crates/promql-engine/tests/promql-conformance/contract.json` owns the pin. The references are made on
-  linux/amd64 only.
+  target. The references are made on linux/amd64 only.
 - Profiles: `server-default` and `upstream-tests` differ. A case that passes under `upstream-tests` (an optional
   feature) does not qualify `server-default`.
 - Raw history MUST stay paged on both axes (metrics and time). Exact `quantile_over_time` and `mad_over_time` rank
@@ -102,8 +101,7 @@ Rules with no code owner:
   ranking expression.
 - Report every id you add to `src/crates/promql-engine/tests/promql-conformance/known_differences.json` as a difference
   from Prometheus, not as a pass.
-- Change a qualification claim (a status in `contract.json`, a statement in the guide or `DESIGN.md`) only with new
-  evidence from a run.
+- Change a qualification claim (a statement in the guide or `DESIGN.md`) only with new evidence from a run.
 - You MUST NOT replace bounded replay with a complete metric/time array or hidden RAM spill. The approved U2
   exception is an active-window vector, only for raw-bit-ambiguous quantile and MAD.
 - You MUST NOT apply native-host math where it changes the selected portable arithmetic contract.
@@ -114,7 +112,7 @@ Rules with no code owner:
 
 ## Engine changes
 
-1. Read `src/crates/promql-engine/tests/promql-conformance/contract.json` and the `DESIGN.md` sections that own the
+1. Read `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#compatibility-contract` and the sections that own the
    path you change. List them with `grep -n '^##' src/crates/promql-engine/tests/promql-conformance/DESIGN.md` from
    the repository root. Their contracts hold unless the user approves a change.
    - Keep `DESIGN.md` true in the same change:
