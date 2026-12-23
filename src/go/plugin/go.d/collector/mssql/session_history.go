@@ -507,9 +507,11 @@ func (r *sessionRecorder) gapBefore(sample sessionhistory.Sample) *sessionhistor
 	if r.last == nil {
 		// The event files of the server can go back to before the history was turned on.
 		gap.From, gap.ServerFrom = sample.Time.Add(-r.maxAge), sample.ServerTime.Add(-r.maxAge)
-		// An interrupted first write can leave just the open gap. Reuse its identity on restart.
-		if len(r.gaps) > 0 && !r.gaps[0].From.After(gap.From) {
-			gap.From = r.gaps[0].From
+		// An interrupted first write can leave just the open gap. Its start
+		// fixes the recovery boundary even if retention increased on restart.
+		// Preserve any earlier, separate gaps that survived a lost sample.
+		if len(r.gaps) > 0 {
+			gap.From = r.gaps[len(r.gaps)-1].From
 			gap.ServerFrom = sample.ServerTime.Add(gap.From.Sub(sample.Time))
 		}
 		return gap

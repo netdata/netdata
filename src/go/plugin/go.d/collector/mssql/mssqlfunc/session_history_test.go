@@ -3,6 +3,7 @@
 package mssqlfunc
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -236,6 +237,7 @@ func (p prefixEncoder) Encode(event string, fields *eventjournal.Fields) error {
 		}
 	case "interrupted":
 		id = "orphan"
+		fields.AddString(sessionhistory.FieldQuery, "unfinished statement")
 	}
 	if kind == sessionhistory.EventSession {
 		fields.AddString(sessionhistory.FieldRole, sessionhistory.RoleRunning)
@@ -308,6 +310,36 @@ func TestSessionHistory_InterruptedSample(t *testing.T) {
 		})
 	}
 	assert.Equal(t, 503, call(`"anchor":1`).Status)
+	t.Run("discovery by payload", func(t *testing.T) {
+		resp := call(`"info":true`)
+		require.NotNil(t, resp.RawResponse, resp.Message)
+		assert.NotContains(t, resp.RawResponse, "data")
+		assert.Contains(t, resp.RawResponse, "required_params")
+		info := handler.HandleRaw(t.Context(), funcapi.RawMethodRequest{
+			Method: blockingHistoryMethodID, Payload: []byte(`{"info":true}`),
+		})
+		require.Equal(t, 200, info.Status)
+		assert.Nil(t, info.Data)
+		assert.NotEmpty(t, info.RequiredParams)
+	})
+	for name, field := range map[string]string{"sample": "MSSQL_SAMPLE_ID", "statement": "MSSQL_QUERY"} {
+		t.Run(name+" facet and histogram", func(t *testing.T) {
+			resp := call(fmt.Sprintf(`"facets":["%[1]s"],"histogram":"%[1]s","selections":{"MSSQL_ROLE":["running"]}`, field))
+			raw := resp.RawResponse
+			require.NotNil(t, raw, resp.Message)
+			require.Equal(t, 200, raw["status"])
+			require.Len(t, raw["data"], 1)
+			for _, key := range []string{"facets", "histogram"} {
+				encoded, err := json.Marshal(raw[key])
+				require.NoError(t, err)
+				assert.False(t, bytes.Contains(encoded, []byte("orphan")), key)
+				assert.False(t, bytes.Contains(encoded, []byte("unfinished statement")), key)
+				if field == sessionhistory.FieldSampleID {
+					assert.True(t, bytes.Contains(encoded, []byte("saved")), key)
+				}
+			}
+		})
+	}
 	appendRows("malformed")
 	assert.Equal(t, 503, call(`"selections":{}`).Status, "a coverage error must not return apparently complete data")
 }

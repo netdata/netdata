@@ -1874,7 +1874,7 @@ modules:
               Each interval counts only within the selection. Where reports and samples overlap, the time counts once.
             - SQL Server reports can miss lock waits and underestimate their duration.
             - Some blocks have no session at the top, and their row says so: an orphaned distributed transaction, sessions
-              that wait for each other, or a parallel query while more than 250 sessions wait for locks.
+              that wait for each other, or a parallel query while more than 250 tasks wait for locks.
 
             Rows named `Not recorded` come first. Read `Note` to see which intervals have gaps or missing blockers.
             A complete read means Netdata detected no loss in the available reports. SQL Server can miss waits,

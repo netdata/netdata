@@ -287,8 +287,7 @@ func readBlockerLines(
 	if err != nil {
 		return nil, err
 	}
-	// Agent samples identify the sessions in reports. Group the reports by sample as an interrupted
-	// fill can have written the rows of a sample in two parts.
+	// Agent samples identify the sessions in reports. Process backfilled reports in time order.
 	slices.SortStableFunc(reported, func(a, b *sessionhistory.StoredSession) int {
 		return cmp.Or(a.Time.Compare(b.Time), strings.Compare(a.Sample.ID, b.Sample.ID))
 	})

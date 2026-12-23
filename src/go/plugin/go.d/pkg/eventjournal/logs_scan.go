@@ -82,13 +82,20 @@ func (s LogsScan) Check(before, after *QueryView, cursor uint64, checkCursor boo
 			return ScanAmbiguousPaging
 		}
 	}
-	files, _ := raw["_journal_files"].(map[string]any)
-	skipped, _ := files["skipped"].(uint64)
-	fileErrors, _ := files["errors"].([]string)
-	if raw["partial"] == true || skipped > 0 || len(fileErrors) > 0 || before != after {
+	if s.Incomplete() || before != after {
 		return ScanIncomplete
 	}
 	return ""
+}
+
+// Incomplete also checks for skipped files, which the SDK reports separately
+// from partial results. A terminal reader can check this without a writer.
+func (s LogsScan) Incomplete() bool {
+	raw := s.Response.RawResponse
+	files, _ := raw["_journal_files"].(map[string]any)
+	skipped, _ := files["skipped"].(uint64)
+	fileErrors, _ := files["errors"].([]string)
+	return raw["partial"] == true || skipped > 0 || len(fileErrors) > 0
 }
 
 func (issue ScanIssue) Message() string {

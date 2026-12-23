@@ -4,16 +4,19 @@ package eventjournal
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"iter"
+	"slices"
+	"strings"
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 )
 
 // ScanConfig selects the entries of a Scan.
 type ScanConfig struct {
-	// Dir is the directory of one stream.
+	// Dir is the directory of a single stream with UniqueOwnerRealtime.
 	Dir string
 	// Matches select entries by field value: several values of one field are alternatives, and an entry needs a match
 	// for every field named. Matches use the index of each file, so the cost follows the entries that match, not the
@@ -34,7 +37,7 @@ type FieldMatch struct {
 
 // ScanEntry is an entry of a Scan. It is valid until the scan moves on.
 type ScanEntry struct {
-	reader *sdkjournal.DirectoryReader
+	reader *sdkjournal.Reader
 }
 
 // Fields calls visit for each field of the entry, in no particular order. The slices are valid during the call only.
@@ -50,10 +53,8 @@ func (e ScanEntry) Fields(visit func(name, value []byte) error) error {
 	})
 }
 
-// Scan reads entries of a stream. It sees the files and entries that exist when it starts; flush the writer of the
-// stream first to include everything it has accepted. A file that cannot be opened is left out, and so are the rows of
-// a damaged file that the stream has set aside. After an error, which includes the end of ctx and a disk that cannot
-// read a file, the scan stops.
+// Scan reads entries in journal time order. Flush first to include all accepted
+// writes. A scan that fails to open or read a file ends with an error.
 func Scan(ctx context.Context, cfg ScanConfig) iter.Seq2[ScanEntry, error] {
 	return func(yield func(ScanEntry, error) bool) {
 		if err := scan(ctx, cfg, func(entry ScanEntry) bool { return yield(entry, nil) }); err != nil {
@@ -63,17 +64,87 @@ func Scan(ctx context.Context, cfg ScanConfig) iter.Seq2[ScanEntry, error] {
 }
 
 func scan(ctx context.Context, cfg ScanConfig, yield func(ScanEntry) bool) error {
-	// The SDK maps the files. The faults are caught here and in ScanEntry.Fields, not around the whole scan: yield runs
-	// the code of the caller, and an iterator must not recover its panics.
-	var reader *sdkjournal.DirectoryReader
-	err := catchFault(func() (err error) {
-		reader, err = sdkjournal.OpenDirectory(cfg.Dir)
+	if err := ctx.Err(); err != nil {
 		return err
-	})
+	}
+	paths, err := scanPaths(cfg.Dir)
 	if err != nil {
 		return fmt.Errorf("open journal stream %s: %w", cfg.Dir, err)
 	}
+	// The SDK directory reader skips files on open errors. A stream has
+	// disjoint journal times, so we can order its files by their headers
+	// and keep just one reader open, even after many rotations.
+	type file struct {
+		path string
+		tail chainPosition
+	}
+	files := make([]file, 0, len(paths))
+	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, tail, err := readJournalHeader(path, chainHeader)
+		if err != nil {
+			return fmt.Errorf("read journal header %s: %w", path, err)
+		}
+		files = append(files, file{path, tail})
+	}
+	// A rotation between listing and reading the active header can leave
+	// a replacement under the original name and an unlisted archive.
+	current, err := scanPaths(cfg.Dir)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(paths, current) {
+		return fmt.Errorf("journal files changed while opening %s", cfg.Dir)
+	}
+	slices.SortFunc(files, func(a, b file) int { return cmp.Compare(a.tail.headRealtime, b.tail.headRealtime) })
+	if cfg.NewestFirst {
+		slices.Reverse(files)
+	}
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		more, err := scanFile(ctx, cfg, file.path, file.tail, yield)
+		if err != nil {
+			return fmt.Errorf("read journal file %s: %w", file.path, err)
+		}
+		if !more {
+			break
+		}
+	}
+	return nil
+}
+
+func scanPaths(dir string) ([]string, error) {
+	var paths []string
+	err := forEachMachineFile(dir, "", func(path string) {
+		if strings.HasSuffix(path, journalSuffix) {
+			paths = append(paths, path)
+		}
+	})
+	return paths, err
+}
+
+func scanFile(ctx context.Context, cfg ScanConfig, path string, tail chainPosition, yield func(ScanEntry) bool) (bool, error) {
+	// The SDK maps the files. The faults are caught here and in ScanEntry.Fields, not around the whole scan: yield runs
+	// the code of the caller, and an iterator must not recover its panics.
+	var reader *sdkjournal.Reader
+	err := catchFault(func() (err error) {
+		reader, err = sdkjournal.OpenFile(path)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
 	defer func() { _ = reader.Close() }()
+
+	header := reader.Header()
+	if header.SeqnumID() != tail.id || header.HeadEntryRealtime() != tail.headRealtime ||
+		header.TailEntrySeqnum() < tail.seqnum {
+		return false, fmt.Errorf("journal file changed during scan")
+	}
 
 	for _, match := range cfg.Matches {
 		reader.AddMatch([]byte(match.Name + "=" + match.Value))
@@ -83,7 +154,7 @@ func scan(ctx context.Context, cfg ScanConfig, yield func(ScanEntry) bool) error
 		step, seek = reader.StepBack, reader.SeekTail
 	}
 	if err := catchFault(seek); err != nil {
-		return fmt.Errorf("seek in journal stream %s: %w", cfg.Dir, err)
+		return false, err
 	}
 	next := func() (ok bool, err error) {
 		err = catchFault(func() error {
@@ -99,17 +170,17 @@ func scan(ctx context.Context, cfg ScanConfig, yield func(ScanEntry) bool) error
 	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 		ok, err := next()
 		if err != nil {
-			return fmt.Errorf("read journal stream %s: %w", cfg.Dir, err)
+			return false, err
 		}
 		if !ok {
-			return nil
+			return true, nil
 		}
 		if !yield(ScanEntry{reader: reader}) {
-			return nil
+			return false, nil
 		}
 	}
 }

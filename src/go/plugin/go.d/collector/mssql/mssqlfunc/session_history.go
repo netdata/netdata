@@ -231,17 +231,40 @@ func readSessionLogs(
 	if raw == nil || raw["status"] != 200 {
 		return scan.Response
 	}
-	if readOnly {
-		if raw["partial"] == true {
-			return funcapi.UnavailableResponse(eventjournal.ScanIncomplete.Message())
+	scans := []eventjournal.LogsScan{scan}
+	if field, refresh := filterSessionFacets(raw, window.Committed); refresh {
+		// The SDK uses the facet vocabulary for histogram dimensions. It
+		// can also advance last_modified while counting a self-filtered
+		// facet. Read those two values without either affected facet.
+		req.Payload = query.chartPayload(field)
+		chart := eventjournal.ReadWithLiveMetadata(ctx, req, logs.HandleRawWithFiles)
+		if chart.Response.RawResponse["status"] != 200 {
+			return chart.Response
 		}
-	} else {
+		scans = append(scans, chart)
+		for _, key := range []string{"histogram", "histogram_delta", "last_modified"} {
+			if value, ok := chart.Response.RawResponse[key]; ok {
+				raw[key] = value
+			}
+		}
+	}
+	var current *eventjournal.QueryView
+	if !readOnly {
 		inventory, err := stream.Inventory(ctx)
 		if err != nil {
 			return funcapi.UnavailableResponse(eventjournal.ScanUnconfirmedCursor.Message())
 		}
+		current = before.WithFiles(inventory.Files)
+	}
+	for _, read := range scans {
+		if read.Incomplete() {
+			return funcapi.UnavailableResponse(eventjournal.ScanIncomplete.Message())
+		}
+		if readOnly {
+			continue
+		}
 		// Do not advance past an append whose marker was absent from our window.
-		if issue := scan.Check(before, before.WithFiles(inventory.Files), cursor, true); issue != "" {
+		if issue := read.Check(before, current, cursor, true); issue != "" {
 			return funcapi.UnavailableResponse(issue.Message())
 		}
 	}
@@ -252,6 +275,40 @@ func readSessionLogs(
 		describeUnsampled(raw, window.Unsampled)
 	}
 	return scan.Response
+}
+
+// The SDK pads facet options with values from the entire file. When
+// several filters are present it also ignores a facet's own filter while
+// counting it. Neither source proves that a sample was committed.
+func filterSessionFacets(raw map[string]any, committed map[string]bool) (string, bool) {
+	facets, _ := raw["facets"].([]any)
+	chart, _ := raw["histogram"].(map[string]any)
+	if facets == nil {
+		facets, _ = raw["facets_delta"].([]any)
+		chart, _ = raw["histogram_delta"].(map[string]any)
+	}
+	histogram, _ := chart["id"].(string)
+	var refresh bool
+	for _, item := range facets {
+		facet := item.(map[string]any)
+		key := facet["id"].(string)
+		options := facet["options"].([]any)
+		kept := options[:0]
+		for _, entry := range options {
+			option := entry.(map[string]any)
+			count := option["count"].(uint64)
+			id := option["id"].(string)
+			if count == 0 || key == sessionhistory.FieldSampleID && !committed[id] {
+				refresh = refresh || key == histogram || count > 0
+				continue
+			}
+			option["order"] = len(kept) + 1
+			kept = append(kept, option)
+		}
+		clear(options[len(kept):])
+		facet["options"] = kept
+	}
+	return histogram, refresh
 }
 
 type sessionQuery struct {
@@ -286,6 +343,20 @@ func (q sessionQuery) paging() bool {
 	anchor, _ := q.fields["anchor"].(float64)
 	since, _ := q.fields["if_modified_since"].(float64)
 	return anchor > 0 || since > 0 || q.fields["tail"] == true
+}
+
+func (q sessionQuery) chartPayload(histogram string) []byte {
+	// An empty list selects the defaults, which include the role histogram.
+	facet := sessionhistory.FieldJob
+	if histogram == facet {
+		facet = sessionhistory.FieldEvent
+	}
+	q.fields["facets"] = []string{facet}
+	if q.fields["data_only"] != true {
+		q.fields["last"] = 2 // Full analysis still counts all matches.
+	}
+	payload, _ := json.Marshal(q.fields)
+	return payload
 }
 
 func (q sessionQuery) committed(after, before int64, committed map[string]bool) []byte {

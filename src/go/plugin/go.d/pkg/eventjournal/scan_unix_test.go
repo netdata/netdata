@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,18 +32,25 @@ func TestScan_SurvivesUnreadableFile(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			writeTestStream(t, dir, "owner", "one", "red")
-			writeTestStream(t, dir, "owner", "two", "red")
+			dir := filepath.Join(t.TempDir(), "owner")
+			// Both entries must share a mapping. A second file would
+			// correctly fail at open after the truncation.
+			writer := openTestWriter(t, dir)
+			require.NoError(t, writer.Start())
+			for _, message := range []string{"one", "two"} {
+				require.NoError(t, writer.Write(&testEvent{message: message, kind: "red", realtime: time.Now().UnixMicro()}))
+			}
+			require.NoError(t, writer.Close())
+			require.Len(t, streamFiles(t, dir), 1)
 			var err error
 			for entry, scanErr := range Scan(t.Context(), ScanConfig{
-				Dir:         filepath.Join(dir, "owner"),
+				Dir:         dir,
 				NewestFirst: test.newestFirst,
 			}) {
 				if err = scanErr; err != nil {
 					break
 				}
-				for _, path := range streamFiles(t, filepath.Join(dir, "owner")) {
+				for _, path := range streamFiles(t, dir) {
 					require.NoError(t, os.Truncate(path, 0))
 				}
 				if test.read != nil {

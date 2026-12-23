@@ -4,6 +4,7 @@ package mssqlfunc
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -57,6 +58,17 @@ func (h *historyHandler) Cleanup(context.Context) {
 }
 
 func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	// The Agent passes the command and JSON payload separately. Either can
+	// request discovery, which must never return the recorded statements.
+	if !req.Info && len(req.Payload) > 0 {
+		var payload struct {
+			Info bool `json:"info"`
+		}
+		if err := json.Unmarshal(req.Payload, &payload); err != nil {
+			return funcapi.ErrorResponse(400, "invalid history request: %v", err)
+		}
+		req.Info = payload.Info
+	}
 	switch req.Method {
 	case blockingHistoryMethodID:
 		return h.blockingHistory(ctx, req)

@@ -3,9 +3,13 @@
 package mssqlfunc
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -46,15 +50,14 @@ type ReportGap struct {
 	sessionhistory.Gap
 	// A later sample can outlive an earlier one. Only the marker for this
 	// particular ID proves that the sample was committed.
-	stored []reportMarker // sorted by the server time that identifies each round
-	lost   bool
-	// sessions are the ones of samples that are not complete, by sample ID.
-	sessions map[string]map[int]bool
+	stored     []reportMarker // sorted by the server time that identifies each round
+	lost       bool
+	unfinished map[string]int // rows without a final marker, by attempt
 }
 
 type reportMarker struct {
 	id              string
-	at              time.Time
+	first, at       time.Time
 	sessions, heads int
 }
 
@@ -67,8 +70,8 @@ func ReportGaps(
 	byPrefix := make(map[string]*ReportGap, len(gaps))
 	for i, gap := range gaps {
 		found[i] = ReportGap{
-			Gap:      gap,
-			sessions: make(map[string]map[int]bool),
+			Gap:        gap,
+			unfinished: make(map[string]int),
 		}
 		byPrefix[gap.SampleIDPrefix()] = &found[i]
 	}
@@ -77,25 +80,33 @@ func ReportGaps(
 			return nil, err
 		}
 		id := row.Sample.ID
-		gap := byPrefix[id[:strings.LastIndexByte(id, '-')+1]]
+		prefix := id[:strings.LastIndexByte(id, '-')+1]
+		gap := byPrefix[prefix]
 		switch {
 		case gap == nil:
 		case row.Session.ID == 0: // the row of the sample, which is the last one
-			if len(gap.sessions[id]) != row.StoredSessions {
+			if gap.unfinished[id] != row.StoredSessions {
 				gap.lost = true
 			}
-			delete(gap.sessions, id)
+			delete(gap.unfinished, id)
+			round, _, _ := strings.Cut(id, "_")
+			first, _, hasStart := strings.Cut(round[len(prefix):], ".")
+			start, err := strconv.ParseInt(first, 36, 64)
+			// Old markers recorded only the last event. Treat the whole
+			// preceding interval as potentially already published.
+			from := gap.ServerFrom
+			if hasStart && err == nil && start <= row.ServerTime.UnixMicro() {
+				from = time.UnixMicro(start)
+			}
 			gap.stored = append(gap.stored, reportMarker{
-				id:       id,
+				id:       round,
+				first:    from,
 				at:       row.ServerTime,
 				sessions: row.Sessions,
 				heads:    row.Heads,
 			})
 		default:
-			if gap.sessions[id] == nil {
-				gap.sessions[id] = make(map[int]bool)
-			}
-			gap.sessions[id][row.Session.ID] = true
+			gap.unfinished[id]++
 		}
 	}
 	for i := range found {
@@ -443,6 +454,7 @@ func (s *reportSource) missing(gap ReportGap) string {
 // blockedProcessReport is one event.
 type blockedProcessReport struct {
 	at       time.Time
+	digest   [sha256.Size]byte
 	blocked  reportedProcess
 	blocking reportedProcess
 
@@ -505,7 +517,7 @@ WHERE object_name = N'blocked_process_report' AND (`)
 	parser := reportParser{
 		texts: make(map[string]string),
 	}
-	var bytes int
+	var readBytes int
 	errFull := errors.New("enough")
 	readCtx, cancel := context.WithTimeout(ctx, reportReadTimeout)
 	defer cancel()
@@ -517,10 +529,10 @@ WHERE object_name = N'blocked_process_report' AND (`)
 		if err := rows.Scan(&file, &at, &event); err != nil {
 			return err
 		}
-		if len(event) > f.maxBytes-bytes {
+		if len(event) > f.maxBytes-readBytes {
 			return errFull
 		}
-		bytes += len(event)
+		readBytes += len(event)
 		if !target.wrote(file) {
 			return nil
 		}
@@ -535,6 +547,7 @@ WHERE object_name = N'blocked_process_report' AND (`)
 			}
 		case isBlocker(report.blocker, report.waiter):
 			report.at = at
+			report.digest = sha256.Sum256([]byte(event))
 			read.reports = append(read.reports, report)
 		}
 		return nil
@@ -545,12 +558,17 @@ WHERE object_name = N'blocked_process_report' AND (`)
 		return nil, ctx.Err()
 	case errors.Is(err, errFull):
 		read.stopped = "there are too many reports to read all"
-	case errors.Is(readCtx.Err(), context.DeadlineExceeded) && bytes > 0:
+	case errors.Is(readCtx.Err(), context.DeadlineExceeded) && readBytes > 0:
 		read.stopped = "time ran out while reading the reports"
 	default:
 		return nil, err
 	}
-	slices.SortStableFunc(read.reports, func(a, b blockedProcessReport) int { return a.at.Compare(b.at) })
+	slices.SortFunc(read.reports, func(a, b blockedProcessReport) int {
+		if order := a.at.Compare(b.at); order != 0 {
+			return order
+		}
+		return bytes.Compare(a.digest[:], b.digest[:])
+	})
 	return read, nil
 }
 
@@ -638,6 +656,29 @@ func withoutElement(text, name string) string {
 	return out.String()
 }
 
+// The first timestamp and the marker's ServerTime bound the reports already
+// published. A different set of events can have the same endpoints and counts.
+func reportRoundID(prefix string, reports []blockedProcessReport) string {
+	h := sha256.New()
+	var timestamp [8]byte
+	for i := range reports {
+		binary.LittleEndian.PutUint64(timestamp[:], uint64(reports[i].at.UnixMicro()))
+		h.Write(timestamp[:])
+		h.Write(reports[i].digest[:])
+	}
+	return prefix + strconv.FormatInt(reports[0].at.UnixMicro(), 36) + "." + hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// Never publish a prefix written by a previous attempt. Its ranking can
+// differ and its journal timestamps can predate an already issued tail cursor.
+func (g *ReportGap) attemptID(round string) string {
+	id := round
+	for n := 1; g.unfinished[id] > 0; n++ {
+		id = round + "_" + strconv.Itoa(n)
+	}
+	return id
+}
+
 // fill makes the samples of a gap and closes it.
 func (s *reportSource) fill(
 	ctx context.Context,
@@ -676,39 +717,30 @@ func (s *reportSource) fill(
 			return GapFill{}, err
 		}
 		at := reports[n-1].at
-		sample.ID = prefix + strconv.FormatInt(at.UnixMicro(), 36)
+		id := reportRoundID(prefix, reports[:n])
 		sample.Time, sample.ServerTime = agentTime(at), at
 		sample.Interval = min(round, at.Sub(from))
 		reports, from = reports[n:], at
 		if sample.Heads > maxSampleSessions {
 			cut = true
 		}
-		// A truncated read can end in the middle of a round. A second read
-		// can change its last timestamp and hence its ID. Never append that
-		// round twice, even if only part of it was stored.
-		if len(markers) > 0 && markers[0].at.Before(end) {
+		// A truncated read can move either edge of a round. A stored
+		// interval can overlap several reconstructed rounds. Keep the
+		// marker until the new read has crossed its last event.
+		if len(markers) > 0 && !markers[0].first.After(at) {
 			stored := markers[0]
-			markers = markers[1:]
-			if stored.id != sample.ID || stored.sessions != sample.Sample.Sessions || stored.heads != sample.Heads {
+			if stored.id != id || stored.sessions != sample.Sample.Sessions || stored.heads != sample.Heads {
 				changed = true
+			}
+			if !stored.at.After(at) {
+				markers = markers[1:]
 			}
 			continue
 		}
+		sample.ID = gap.attemptID(id)
 		sample.Server.Name = s.server.Name
 		if !at.Before(s.serverStart) {
 			sample.Server.Start = s.server.Start // before that it was another instance
-		}
-		if stored := gap.sessions[sample.ID]; stored != nil {
-			expected := len(sample.Sessions)
-			sample.Sessions = slices.DeleteFunc(sample.Sessions, func(session sessionhistory.Session) bool {
-				return stored[session.ID]
-			})
-			sample.StoredSessions = expected - len(sample.Sessions)
-			if sample.StoredSessions != len(stored) {
-				// Do not commit unrelated rows left by a different report round.
-				changed = true
-				continue
-			}
 		}
 		fill.Samples = append(fill.Samples, sample)
 	}

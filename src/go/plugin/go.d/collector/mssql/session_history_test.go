@@ -866,6 +866,45 @@ func TestSessionRecorder_InterruptedRecovery(t *testing.T) {
 	}
 }
 
+func TestSessionRecorder_InterruptedFirstSampleWithLongerRetention(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := sessionhistorytest.Run(t)
+		policy := sessionhistory.DefaultPolicy()
+		policy.MaxDuration = 24 * time.Hour
+		first, err := store.Record(t.Context(), "local", policy)
+		require.NoError(t, err)
+		start := time.Now().Add(-policy.MaxDuration)
+		sampler := samplerFunc(func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
+			return sessionhistory.Sample{Source: sessionhistory.SourceAgent, ServerTime: time.Now()}, nil, nil
+		})
+		r := sessionRecorder{
+			Logger: logger.New(), sampler: sampler, maxAge: policy.MaxDuration,
+			stream: interruptedStream{Recorder: first},
+		}
+		r.record(t.Context())
+		require.NoError(t, first.Flush(t.Context()))
+		first.Release()
+		time.Sleep(sampleEvery)
+
+		policy.MaxDuration = 30 * 24 * time.Hour
+		next, err := store.Record(t.Context(), "local", policy)
+		require.NoError(t, err)
+		defer next.Release()
+		restarted := sessionRecorder{
+			Logger: logger.New(), sampler: sampler, maxAge: policy.MaxDuration, stream: next,
+		}
+		restarted.record(t.Context())
+		gaps, err := next.OpenGaps(t.Context(), time.Time{})
+		require.NoError(t, err)
+		require.Len(t, gaps, 1)
+		assert.True(t, gaps[0].From.Equal(start))
+		assert.True(t, gaps[0].To.Equal(time.Now()))
+		require.Len(t, restarted.gaps, 1)
+		assert.True(t, restarted.gaps[0].From.Equal(gaps[0].From))
+		assert.True(t, restarted.gaps[0].To.Equal(gaps[0].To))
+	})
+}
+
 func TestSessionRecorder_RetryPerGap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := sessionhistorytest.Run(t)

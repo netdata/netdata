@@ -4,6 +4,7 @@ package eventjournal
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -101,6 +102,24 @@ func TestScan(t *testing.T) {
 			assert.Equal(t, test.want, got)
 		})
 	}
+
+	t.Run("replacement at the active path", func(t *testing.T) {
+		var scanErr error
+		rotated := false
+		for _, err := range Scan(t.Context(), ScanConfig{Dir: dir}) {
+			if err != nil {
+				scanErr = err
+				break
+			}
+			if !rotated {
+				rotated = true
+				require.NoError(t, writer.Write(&testEvent{message: "f", kind: "red", realtime: at(59)}))
+				require.NoError(t, writer.Flush())
+			}
+		}
+		require.True(t, rotated)
+		require.ErrorContains(t, scanErr, "journal file changed during scan")
+	})
 }
 
 func TestScan_Errors(t *testing.T) {
@@ -122,4 +141,12 @@ func TestScan_Errors(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	assert.Equal(t, []error{context.Canceled}, scanErrors(ctx, filepath.Join(dir, "owner")))
+
+	files := streamFiles(t, filepath.Join(dir, "owner"))
+	require.NotEmpty(t, files)
+	bad := filepath.Join(filepath.Dir(files[0]), "unreadable.journal")
+	require.NoError(t, os.WriteFile(bad, []byte("invalid journal"), 0600))
+	errs = scanErrors(t.Context(), filepath.Join(dir, "owner"))
+	require.NotEmpty(t, errs)
+	assert.ErrorContains(t, errs[len(errs)-1], "unreadable.journal")
 }

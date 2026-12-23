@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory/sessionhistorytest"
 )
@@ -762,6 +763,93 @@ func TestGapFiller_ReplayAfterTruncatedRead(t *testing.T) {
 	})
 }
 
+func TestGapFiller_ChangedRoundOnReplay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gap := testGap(time.Now(), -1000, -100)
+		server := defaultReportServer()
+		server.reports = []serverReport{waits(-495, 52, 51, 25), waits(-490, 53, 51, 26)}
+		first, _, err := server.fill(t, openReportGaps(gap), reportReadMaxBytes)
+		require.NoError(t, err)
+		require.Len(t, first[0].Samples, 1)
+		stored := first[0].Samples[0]
+		// An unordered limited read missed the first event. A retry now groups the
+		// first two events together and the third one separately.
+		server.reports = append(server.reports, waits(-500, 54, 51, 27))
+		rec, err := sessionhistorytest.Run(t).Record(t.Context(), "local", sessionhistory.DefaultPolicy())
+		require.NoError(t, err)
+		defer rec.Release()
+		require.NoError(t, rec.AddGap(t.Context(), gap))
+		require.NoError(t, rec.AddSample(t.Context(), stored.Sample, stored.Sessions))
+		require.NoError(t, rec.Flush(t.Context()))
+		gaps, err := ReportGaps([]sessionhistory.Gap{gap}, rec.Reported(t.Context(), gap.From))
+		require.NoError(t, err)
+		resumed, _, err := server.fill(t, gaps, reportReadMaxBytes)
+		require.NoError(t, err)
+		assert.Empty(t, resumed[0].Samples, "both reconstructed rounds overlap the committed round")
+		assert.Equal(t, sessionhistory.GapIncomplete, resumed[0].Result)
+		assert.Equal(t, 1, resumed[0].Gap.Samples)
+	})
+}
+
+func TestGapFiller_InterruptedHeadOnReplay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gap := testGap(time.Now(), -1000, -100)
+		server := defaultReportServer()
+		server.reports = []serverReport{waits(-490, 52, 51, 25)}
+		first, _, err := server.fill(t, openReportGaps(gap), reportReadMaxBytes)
+		require.NoError(t, err)
+		sample := first[0].Samples[0]
+		require.Equal(t, 1, sample.Sessions[0].BlockedSessions)
+		gaps, err := ReportGaps([]sessionhistory.Gap{gap}, func(yield func(sessionhistory.StoredSession, error) bool) {
+			yield(sessionhistory.StoredSession{Sample: sample.Sample, Session: sample.Sessions[0]}, nil)
+		})
+		require.NoError(t, err)
+		server.reports = append(server.reports, waits(-490.1, 53, 51, 26))
+		resumed, _, err := server.fill(t, gaps, reportReadMaxBytes)
+		require.NoError(t, err)
+		require.Len(t, resumed[0].Samples, 1)
+		retry := resumed[0].Samples[0]
+		assert.NotEqual(t, sample.ID, retry.ID)
+		require.Len(t, retry.Sessions, 3)
+		assert.Equal(t, 2, retry.Sessions[0].BlockedSessions)
+		assert.Equal(t, sessionhistory.GapComplete, resumed[0].Result)
+
+		// The Agent published a live sample during backoff. A dashboard
+		// already tailing that sample must receive the entire recovered tree.
+		store := sessionhistorytest.Run(t)
+		rec, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
+		require.NoError(t, err)
+		defer rec.Release()
+		require.NoError(t, rec.AddSample(t.Context(), sessionhistory.Sample{
+			ID: "live", Source: sessionhistory.SourceAgent, Time: gap.To,
+		}, nil))
+		logs := NewHistoryHandler(store).(funcapi.RawMethodHandler)
+		page := logs.HandleRaw(t.Context(), funcapi.RawMethodRequest{
+			Method: sessionHistoryMethodID, Payload: []byte(`{"after":-1000}`),
+		})
+		require.NotNil(t, page.RawResponse, page.Message)
+		cursor, ok := page.RawResponse["last_modified"].(uint64)
+		require.True(t, ok)
+		require.NotZero(t, cursor)
+		require.NoError(t, rec.AddSample(t.Context(), retry.Sample, retry.Sessions))
+		tail := logs.HandleRaw(t.Context(), funcapi.RawMethodRequest{
+			Method:  sessionHistoryMethodID,
+			Payload: []byte(fmt.Sprintf(`{"after":-1000,"data_only":true,"tail":true,"if_modified_since":%d}`, cursor)),
+		})
+		require.NotNil(t, tail.RawResponse, tail.Message)
+		assert.Len(t, tail.RawResponse["data"], 4, "one marker, root and both waiters")
+
+		// A crash after the retry marker must not replay the new attempt.
+		gaps, err = ReportGaps([]sessionhistory.Gap{gap}, rec.Reported(t.Context(), gap.From))
+		require.NoError(t, err)
+		last, _, err := server.fill(t, gaps, reportReadMaxBytes)
+		require.NoError(t, err)
+		assert.Empty(t, last[0].Samples)
+		assert.Equal(t, sessionhistory.GapComplete, last[0].Result)
+		assert.Equal(t, 1, last[0].Gap.Samples)
+	})
+}
+
 func TestGapFiller_DamagedReportAffectsOnlyItsGap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
@@ -819,10 +907,12 @@ func TestGapFiller_ContinuesInterruptedFill(t *testing.T) {
 
 		require.Len(t, rest[0].Samples, 2)
 		third := all[0].Samples[2]
-		assert.Equal(t, third.Sample.ID, rest[0].Samples[0].Sample.ID)
+		// A tail cursor may already be past the unfinished row. Every row of
+		// the retry must follow that cursor, under a fresh identity.
+		assert.NotEqual(t, third.Sample.ID, rest[0].Samples[0].Sample.ID)
 		assert.Equal(t, third.Interval, rest[0].Samples[0].Interval)
-		assert.Equal(t, third.Sessions[1:], rest[0].Samples[0].Sessions)
-		assert.Equal(t, 1, rest[0].Samples[0].StoredSessions)
+		assert.Equal(t, third.Sessions, rest[0].Samples[0].Sessions)
+		assert.Zero(t, rest[0].Samples[0].StoredSessions)
 		assert.Equal(t, all[0].Samples[3], rest[0].Samples[1])
 		assert.Equal(t, all[0].Gap, rest[0].Gap, "the gap is closed as if nothing had happened")
 	})
