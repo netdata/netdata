@@ -65,42 +65,141 @@ func TestIntegration_QueryHistorySQL(t *testing.T) {
 	for _, row := range rows {
 		got[row.values[0].(string)] = row.values[1:]
 	}
-	row := func(first, last, start, end string, calls int64, time, cpu float64, reads int64, wait, lockWait any) []any {
+	type totals struct {
+		calls          int64
+		elapsed, cpu   float64
+		reads          int64
+		wait, lockWait any
+	}
+	row := func(first, last, start, end string, v totals) []any {
 		return []any{
 			at(first).UnixMilli(), at(last).UnixMilli(), at(start).UnixMilli(), at(end).UnixMilli(),
-			calls, time, cpu, reads, wait, lockWait,
+			v.calls, v.elapsed, v.cpu, v.reads, v.wait, v.lockWait,
 		}
 	}
 	assert.Equal(t, map[string][]any{
 		"in the timeframe": row(
-			"10:10:00", "10:50:00", "10:00:00", "11:00:00", 2, 8, 4, 20, 100.0, 70.0,
+			"10:10:00", "10:50:00", "10:00:00", "11:00:00", totals{
+				calls:    2,
+				elapsed:  8,
+				cpu:      4,
+				reads:    20,
+				wait:     100.0,
+				lockWait: 70.0,
+			},
 		),
 		"two hours long, finished in a later interval": row(
-			"12:30:00", "12:30:00", "12:00:00", "13:00:00", 1, 7_200_000, 2, 10, 7_190_000.0, 7_190_000.0,
+			"12:30:00", "12:30:00", "12:00:00", "13:00:00", totals{
+				calls:    1,
+				elapsed:  7_200_000,
+				cpu:      2,
+				reads:    10,
+				wait:     7_190_000.0,
+				lockWait: 7_190_000.0,
+			},
 		),
 		// The later interval has 1000 more executions, of up to 5 seconds.
 		"frequent": row(
-			"10:00:01", "10:59:59", "10:00:00", "11:00:00", 1000, 4000, 2000, 10000, 0.0, 0.0,
+			"10:00:01", "10:59:59", "10:00:00", "11:00:00", totals{
+				calls:    1000,
+				elapsed:  4000,
+				cpu:      2000,
+				reads:    10000,
+				wait:     0.0,
+				lockWait: 0.0,
+			},
 		),
 		"frequent and blocked at the end": row(
-			"10:15:00", "11:50:00", "10:00:00", "12:00:00", 4, 1_800_008, 8, 40, 1_790_000.0, 1_790_000.0,
+			"10:15:00", "11:50:00", "10:00:00", "12:00:00", totals{
+				calls:    4,
+				elapsed:  1_800_008,
+				cpu:      8,
+				reads:    40,
+				wait:     1_790_000.0,
+				lockWait: 1_790_000.0,
+			},
 		),
 		"several rows of one interval": row(
-			"10:32:00", "10:40:00", "10:00:00", "11:00:00", 5, 20, 10, 50, 60.0, 0.0,
+			"10:32:00", "10:40:00", "10:00:00", "11:00:00", totals{
+				calls:    5,
+				elapsed:  20,
+				cpu:      10,
+				reads:    50,
+				wait:     60.0,
+				lockWait: 0.0,
+			},
 		),
 		"without waits": row(
-			"10:20:00", "10:20:00", "10:00:00", "11:00:00", 1, 4, 2, 10, 0.0, 0.0,
+			"10:20:00", "10:20:00", "10:00:00", "11:00:00", totals{
+				calls:    1,
+				elapsed:  4,
+				cpu:      2,
+				reads:    10,
+				wait:     0.0,
+				lockWait: 0.0,
+			},
 		),
 		"no waits captured": row(
-			"09:30:00", "09:30:00", "09:00:00", "10:00:00", 1, 4, 2, 10, nil, nil,
+			"09:30:00", "09:30:00", "09:00:00", "10:00:00", totals{
+				calls:   1,
+				elapsed: 4,
+				cpu:     2,
+				reads:   10,
+			},
 		),
 		"waits captured in one of two intervals": row(
-			"09:30:00", "10:30:00", "09:00:00", "11:00:00", 2, 8, 4, 20, 25.0, nil,
+			"09:30:00", "10:30:00", "09:00:00", "11:00:00", totals{
+				calls:   2,
+				elapsed: 8,
+				cpu:     4,
+				reads:   20,
+				wait:    25.0,
+			},
 		),
 		"text with two IDs": row(
-			"10:05:00", "10:06:00", "10:00:00", "11:00:00", 2, 8, 4, 20, 9.0, 9.0,
+			"10:05:00", "10:06:00", "10:00:00", "11:00:00", totals{
+				calls:    2,
+				elapsed:  8,
+				cpu:      4,
+				reads:    20,
+				wait:     9.0,
+				lockWait: 9.0,
+			},
+		),
+		"split at the end": row(
+			"11:00:10", "11:05:00", "11:00:00", "12:00:00", totals{
+				calls:    2,
+				elapsed:  120004,
+				cpu:      4,
+				reads:    20,
+				wait:     300.0,
+				lockWait: 100.0,
+			},
 		),
 	}, got)
+	// A persisted execution before the window and an in-memory execution inside it
+	// become one row on flush. Their totals must agree on both sides of the flush.
+	for _, waits := range []bool{true, false} {
+		selected := slices.DeleteFunc(slices.Clone(cols), func(c queryColumn) bool {
+			return !waits && c.DBColumn == queryStoreWaitColumn
+		})
+		rows, err := reader.read(ctx, queryHistoryQuery{
+			sort:   "calls",
+			after:  at("08:05:00"),
+			before: at("08:10:00"),
+		}, selected, 100)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		want := row("08:01:00", "08:06:00", "08:00:00", "09:00:00", totals{
+			calls:    2,
+			elapsed:  30014,
+			cpu:      4,
+			reads:    20,
+			wait:     30000.0,
+			lockWait: 30000.0,
+		})
+		assert.Equal(t, append([]any{"split at the start"}, want[:len(selected)-1]...), rows[0].values)
+	}
 	assert.Empty(t, reader.missing)
 }
 
@@ -138,7 +237,9 @@ WITH fixture_options AS (
     (9, N'no waits captured'),
     (10, N'waits captured in one of two intervals'),
     (11, N'text with two IDs'),
-    (12, N'text with two IDs')
+    (12, N'text with two IDs'),
+    (13, N'split at the start'),
+    (14, N'split at the end')
   ) AS v(query_text_id, query_sql_text)
 ), fixture_queries AS (
   SELECT query_text_id AS query_id, query_text_id, CAST(CHECKSUM(query_sql_text) AS BINARY(8)) AS query_hash
@@ -149,7 +250,7 @@ WITH fixture_options AS (
   SELECT id AS runtime_stats_interval_id,
          DATEADD(hour, id, CAST('2026-01-01T00:00:00+00:00' AS datetimeoffset)) AS start_time,
          DATEADD(hour, id + 1, CAST('2026-01-01T00:00:00+00:00' AS datetimeoffset)) AS end_time
-  FROM (VALUES (9), (10), (11), (12)) AS v(id)
+  FROM (VALUES (8), (9), (10), (11), (12)) AS v(id)
 ), fixture_stats AS (
   SELECT ROW_NUMBER() OVER (ORDER BY plan_id, interval_id, first_end) AS runtime_stats_id,
          plan_id, interval_id AS runtime_stats_interval_id, execution_type,
@@ -175,7 +276,12 @@ WITH fixture_options AS (
     (10, 9, 0, '09:30:00', '09:30:00', 1, 4000, 4000),
     (10, 10, 0, '10:30:00', '10:30:00', 1, 4000, 4000),
     (11, 10, 0, '10:05:00', '10:05:00', 1, 4000, 4000),
-    (12, 10, 0, '10:06:00', '10:06:00', 1, 4000, 4000)
+    (12, 10, 0, '10:06:00', '10:06:00', 1, 4000, 4000),
+    (13, 8, 0, '08:01:00', '08:01:00', 1, 30010000, 30010000),
+    (13, 8, 0, '08:06:00', '08:06:00', 1, 4000, 4000),
+    (13, 8, 3, '08:01:00', '08:01:00', 1, 4000, 4000),
+    (14, 11, 0, '11:00:10', '11:00:10', 1, 4000, 4000),
+    (14, 11, 0, '11:05:00', '11:05:00', 1, 120000000, 120000000)
   ) AS v(plan_id, interval_id, execution_type, first_end, last_end, calls, avg_us, max_us)
 ), fixture_waits AS (
   SELECT * FROM (VALUES
@@ -186,7 +292,11 @@ WITH fixture_options AS (
     (7, 10, 0, N'CPU', 50),
     (7, 10, 3, N'CPU', 10),
     (10, 10, 0, N'CPU', 25),
-    (12, 10, 0, N'Lock', 9)
+    (12, 10, 0, N'Lock', 9),
+    (13, 8, 0, N'Lock', 30000),
+    (13, 8, 3, N'Lock', 2),
+    (14, 11, 0, N'Lock', 100),
+    (14, 11, 0, N'CPU', 200)
   ) AS v(plan_id, runtime_stats_interval_id, execution_type, wait_category_desc, total_query_wait_time_ms)
 )
 `

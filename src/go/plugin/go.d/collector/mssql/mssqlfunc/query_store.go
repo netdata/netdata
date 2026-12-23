@@ -36,20 +36,6 @@ WHERE is_query_store_on = 1
     AND (replica_id IS NULL OR CONVERT(NVARCHAR(60), DATABASEPROPERTYEX(name, 'Updateability')) <> N'READ_ONLY')
   ))`
 
-// queryStoreSource tells which runtime statistics (rs) to aggregate and what else each of their rows carries.
-// The zero value selects all history.
-type queryStoreSource struct {
-	where   string // condition on the runtime statistics and their intervals (rsi)
-	columns string // more columns of each row, each one followed by a comma
-	joins   string // joins that columns need
-}
-
-func queryStoreLastDays(days int) queryStoreSource {
-	return queryStoreSource{
-		where: fmt.Sprintf("WHERE rsi.start_time >= DATEADD(day, -%d, GETUTCDATE())", days),
-	}
-}
-
 // queryStore reads Query Store across the user databases of the instance.
 // What the server supports does not change while it is connected, so it is probed once. Each
 // probe has its own lock so they cannot block each other on the database round trip.
@@ -217,13 +203,17 @@ func databasePrefix(name string) string {
 }
 
 // buildSQL returns the statement that lists the limit highest queries of all databases by sortColumn.
-func (s *queryStore) buildSQL(cols []queryColumn, sortColumn string, source queryStoreSource, limit int) string {
+func (s *queryStore) buildSQL(cols []queryColumn, sortColumn string, timeWindowDays, limit int) string {
+	var where string
+	if timeWindowDays > 0 {
+		where = fmt.Sprintf("WHERE rsi.start_time >= DATEADD(day, -%d, GETUTCDATE())", timeWindowDays)
+	}
 	if s.deps.ServerInfo().AzureSQLDatabase {
-		selectSQL := queryStoreSelectSQL(cols, "DB_NAME()", "", source)
+		selectSQL := queryStoreSelectSQL(cols, "DB_NAME()", "", where)
 		return fmt.Sprintf("SELECT TOP %d * FROM (%s) AS combined ORDER BY [%s] DESC;", limit, selectSQL, sortColumn)
 	}
 
-	selectSQL := queryStoreSelectSQL(cols, "N' + QUOTENAME(name, '''') + N'", "' + QUOTENAME(name) + N'.", source)
+	selectSQL := queryStoreSelectSQL(cols, "N' + QUOTENAME(name, '''') + N'", "' + QUOTENAME(name) + N'.", where)
 	return fmt.Sprintf(`
 DECLARE @sql NVARCHAR(MAX) = N'';
 
@@ -242,15 +232,15 @@ EXEC sp_executesql @sql;
 `, selectSQL, queryStoreDatabases, limit, sortColumn)
 }
 
-// queryStoreSelectSQL aggregates the history of one database that source selects, one row per query.
-func queryStoreSelectSQL(cols []queryColumn, dbNameExpr, prefix string, source queryStoreSource) string {
+// queryStoreSelectSQL aggregates the history of one database selected by Top Queries, one row per query.
+func queryStoreSelectSQL(cols []queryColumn, dbNameExpr, prefix, where string) string {
 	selectExpr := strings.Join(queryStoreSelectExpressions(cols, dbNameExpr, prefix), ",\n  ")
 	// Canonicalize equal texts only for queries with matching history. The history sort
 	// then carries numeric IDs instead of repeated nvarchar(max) values through exchanges.
 	return fmt.Sprintf(`SELECT
   %s
 FROM (
-  SELECT rs.*, q.query_hash, q.query_text_id,%s
+  SELECT rs.*, q.query_hash, q.query_text_id,
          ROW_NUMBER() OVER (
            PARTITION BY q.query_hash, q.query_text_id
            ORDER BY rs.last_execution_time DESC, rs.runtime_stats_id DESC
@@ -270,12 +260,12 @@ FROM (
   ) AS q
   INNER JOIN %ssys.query_store_plan p ON q.query_id = p.query_id
   INNER JOIN %ssys.query_store_runtime_stats rs ON p.plan_id = rs.plan_id
-  INNER JOIN %ssys.query_store_runtime_stats_interval rsi ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id%s
+  INNER JOIN %ssys.query_store_runtime_stats_interval rsi ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
   %s
 ) AS rs
 GROUP BY rs.query_hash, rs.query_text_id`,
-		selectExpr, source.columns, prefix, prefix, prefix, prefix, prefix, source.where,
-		prefix, prefix, prefix, source.joins, source.where)
+		selectExpr, prefix, prefix, prefix, prefix, prefix, where,
+		prefix, prefix, prefix, where)
 }
 
 func queryStoreSelectExpressions(cols []queryColumn, dbNameExpr, prefix string) []string {

@@ -10,12 +10,14 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 const (
 	queryHistoryMethodID = "query-history"
-	queryHistoryHelp     = "SQL queries that ran in the selected timeframe, from Query Store. Query Store keeps totals per interval, 1 hour by default, so the numbers cover the whole time from Interval Start to Interval End. An empty cell means that the value is not available. WARNING: Query text may contain unmasked literals (potential PII)."
+	queryHistoryHelp     = "SQL queries from Query Store that may have overlapped the selected timeframe. " +
+		"Totals include whole intervals (1 hour by default) between Interval Start and Interval End. " +
+		"Late finishes are estimated from execution times and durations. " +
+		"An empty cell means that the value is not available. WARNING: Query text may contain unmasked literals (potential PII)."
 
 	// queryHistoryDefaultRange applies to a request without `after`. It is the default Query Store interval.
 	queryHistoryDefaultRange = time.Hour
@@ -87,7 +89,7 @@ var queryHistoryColumns = func() []queryColumn {
 	position := func(id string) int {
 		return slices.IndexFunc(cols, func(c queryColumn) bool { return c.Name == id })
 	}
-	cols[position("query")].expression = laterText
+	cols[position("query")].expression = fmt.Sprintf("LEFT(rs.query_sql_text, %d)", maxQueryTextLength+1)
 	cols = slices.Insert(
 		cols,
 		position("totalTime")+1,
@@ -116,7 +118,7 @@ var queryHistoryColumns = func() []queryColumn {
 				Summary:   funcapi.FieldSummaryCount,
 				Filter:    funcapi.FieldFilterMultiselect,
 			},
-			expression: laterText,
+			expression: "CAST(NULL AS NVARCHAR(1))", // Filled from the last plan after ranking.
 			IsIdentity: true,
 		},
 	)
@@ -285,10 +287,10 @@ func (f *funcQueryHistory) newReader(ctx context.Context) (*queryHistoryReader, 
 // order and ignores the message of a response with rows.
 func queryHistoryData(missing missingData, rows []queryHistoryRow, cols []queryColumn) [][]any {
 	data := make([][]any, 0, len(missing)+len(rows))
+	queryIndex := slices.IndexFunc(cols, func(c queryColumn) bool { return c.Name == "query" })
 	for _, text := range missing.texts() {
 		notice := make([]any, len(cols), len(cols)+1)
-		notice[slices.IndexFunc(cols, func(c queryColumn) bool { return c.Name == "query" })] =
-			strmutil.TruncateText(text, maxQueryTextLength)
+		notice[queryIndex] = text
 		data = append(data, append(notice, map[string]any{"severity": "warning"}))
 	}
 	for _, row := range rows {
@@ -311,23 +313,18 @@ func (f *funcQueryHistory) errorResponse(
 		return funcapi.UnavailableResponse(err.Error())
 	case errors.Is(err, errQueryStoreNotEnabled):
 		return funcapi.UnavailableResponse(err.Error() + ". Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;")
-	case errors.As(err, &unreadable) && !unreadable.deniesAccess():
-		return funcapi.UnavailableResponse(unreadable.Error())
-	case unreadable != nil || isPermissionError(err):
-		return funcapi.ErrorResponse(403, "%s", f.permissionMessage())
+	case errors.As(err, &unreadable):
+		if !unreadable.deniesAccess() {
+			return funcapi.UnavailableResponse(unreadable.Error())
+		}
+		return f.permissionError(unreadable.Error())
+	case isPermissionError(err):
+		return f.permissionError(missingPermission)
 	default:
 		return funcapi.ErrorResponse(500, "failed to read Query Store: %v", err)
 	}
 }
 
-func (f *funcQueryHistory) permissionMessage() string {
-	info := f.router.deps.ServerInfo()
-	if info.AzureSQLDatabase {
-		return "query-history requires VIEW DATABASE PERFORMANCE STATE"
-	}
-	permission := "VIEW SERVER STATE"
-	if info.MajorVersion >= 16 {
-		permission = "VIEW SERVER PERFORMANCE STATE"
-	}
-	return fmt.Sprintf("query-history requires %s, and a database user for the monitoring login in every user database with Query Store on", permission)
+func (f *funcQueryHistory) permissionError(reason string) *funcapi.FunctionResponse {
+	return funcapi.ErrorResponse(403, "query-history requires %s. %s", f.router.serverStatePermission(), reason)
 }

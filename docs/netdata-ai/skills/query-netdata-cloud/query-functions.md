@@ -263,14 +263,16 @@ when active: `<collector>:top-queries`, `<collector>:running-queries`,
 `<collector>:deadlock-info`, `<collector>:error-info` -- e.g.
 `postgres:top-queries`, `mysql:top-queries`, `mssql:deadlock-info`.
 The listing endpoint reports them when the collector is enabled.
-`mssql:query-history` lists the queries that ran between `after` and
-`before`, the last hour when both are absent, from SQL Server Query Store.
-Rank them with `__sort`, for example `totalCpu`, `totalReads` or
-`totalLockWait`. The numbers are totals of whole Query Store intervals,
-1 hour by default: `Interval Start` and `Interval End` tell which time a
-row covers. `null` means not available, not zero. Rows with severity
-`warning` in `rowOptions` come first and are not queries: their `Query`
-names the databases whose data is missing, and why.
+`mssql:query-history` estimates which SQL Server queries overlapped
+`after` to `before` (the last hour by default). Use `__sort` with
+`totalCpu`, `totalReads` or `totalLockWait`. Totals cover whole Query Store
+intervals, 1 hour by default. Check `Interval Start` and `Interval End`.
+For late finishes, the earliest finish minus the longest duration must
+precede `before` by more than 1% of the window, capped at 1 minute.
+Skip leading rows with `rowOptions` severity `warning` when ranking queries.
+Their `Query` names affected databases and explains the missing data.
+Treat `null` as unavailable. Wait totals can be partial, and turning off
+wait capture preserves earlier samples.
 `mssql:running-queries` lists the running requests, and the idle sessions
 that block others or hold an open transaction. `Blocked By` names every
 session a row waits for, `Parent` holds the `Row ID` of the first one, and

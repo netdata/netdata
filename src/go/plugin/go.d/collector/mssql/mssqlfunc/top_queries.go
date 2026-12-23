@@ -384,11 +384,7 @@ func (f *funcTopQueries) buildTopQueriesSQL(source statsSource, cols []queryColu
 	if source == statsSourcePlanCache {
 		return f.buildPlanCacheSQL(cols, sortColumn, timeWindowDays, limit)
 	}
-	var history queryStoreSource
-	if timeWindowDays > 0 {
-		history = queryStoreLastDays(timeWindowDays)
-	}
-	return f.router.queryStore.buildSQL(cols, sortColumn, history, limit)
+	return f.router.queryStore.buildSQL(cols, sortColumn, timeWindowDays, limit)
 }
 
 // buildPlanCacheSelectExpressions mirrors queryStoreSelectExpressions for sys.dm_exec_query_stats.

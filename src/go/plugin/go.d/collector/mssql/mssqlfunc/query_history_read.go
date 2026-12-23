@@ -17,7 +17,6 @@ import (
 
 	mssqlDriver "github.com/microsoft/go-mssqldb"
 
-	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlquery"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
@@ -28,25 +27,23 @@ const (
 	// queryStoreWaitColumn is the column of sys.query_store_wait_stats that the wait columns need.
 	queryStoreWaitColumn = "total_query_wait_time_ms"
 
-	// laterText leaves a cell empty that the reader fills only for the rows it returns.
-	laterText = "CAST(NULL AS NVARCHAR(1))"
-
 	// queryHistoryLateMoment is the most that an execution must have run inside the timeframe to be listed when it
-	// finished after it. See queryHistorySource.
+	// finished after it. See queryHistorySQL.
 	queryHistoryLateMoment = time.Minute
 
 	// queryHistoryConversionTime limits the search for implicit conversions. It reads the plans, which can be large.
 	queryHistoryConversionTime = 5 * time.Second
 
-	// queryHistoryPlanBatch is how many plans one statement reads, so a search that runs out of time keeps the rest.
-	queryHistoryPlanBatch = 100
+	// One batch for the default limit. Larger limits still stay below SQL Server's
+	// 2100 parameters per statement, even with one parameter per plan.
+	queryHistoryPlanBatch = 500
 )
 
 // Reasons why the data of a database is missing. The names of the databases follow.
 const (
 	missingNotOnline  = "No data from databases that are not online"
 	missingSingleUser = "No data from databases in single-user mode that the monitoring login cannot open"
-	missingPermission = "No data from databases that the monitoring login may not read. It needs a user in each of them"
+	missingPermission = "Cannot read Query Store. Check the monitoring login's database access and permissions"
 	missingReplica    = "No data from databases on an availability replica that does not allow reads"
 	missingWaits      = "No wait statistics from databases that have the wait capture of Query Store turned off"
 )
@@ -94,11 +91,32 @@ func (m *missingData) add(reason, database string) {
 	(*m)[i].names = append((*m)[i].names, database)
 }
 
-// texts returns one sentence per reason, without the period.
+// Keep each notice within the query cell budget. Split only between names,
+// repeating the reason so each row is meaningful on its own.
 func (m missingData) texts() []string {
-	texts := make([]string, len(m))
-	for i, d := range m {
-		texts[i] = d.reason + ": " + strings.Join(d.names, ", ")
+	var texts []string
+	for _, d := range m {
+		// A server error message may itself be longer than a query cell.
+		longest := 0
+		for _, name := range d.names {
+			longest = max(longest, len(name))
+		}
+		reason := strmutil.TruncateText(d.reason, maxQueryTextLength-len(": ")-longest)
+		var line strings.Builder
+		for _, name := range d.names {
+			if line.Len() > 0 && line.Len()+len(", ")+len(name) > maxQueryTextLength {
+				texts = append(texts, line.String())
+				line.Reset()
+			}
+			if line.Len() == 0 {
+				line.WriteString(reason)
+				line.WriteString(": ")
+			} else {
+				line.WriteString(", ")
+			}
+			line.WriteString(name)
+		}
+		texts = append(texts, line.String())
 	}
 	return texts
 }
@@ -247,7 +265,7 @@ func (r *queryHistoryReader) read(
 		})
 		rows = rows[:min(len(rows), limit)]
 	}
-	return r.addTexts(ctx, rows, cols)
+	return rows, nil
 }
 
 func (r *queryHistoryReader) readDatabase(
@@ -298,70 +316,23 @@ func (r *queryHistoryReader) readDatabase(
 	return found, capturesWaits, nil
 }
 
-// queryHistorySQL returns the statement that lists the limit highest queries of one database by sortColumn. Two
-// columns follow cols: the plan of the last execution, and whether Query Store captures waits now.
+// queryHistorySQL returns a complete local ranking, including query text. A database
+// can only displace rows from other databases once its whole result has been read.
 func queryHistorySQL(db queryStoreDatabase, cols []queryColumn, hasWaits bool, sortColumn string, limit int) string {
+	name := "N'" + strings.ReplaceAll(db.name, "'", "''") + "'"
+	expressions := queryStoreSelectExpressions(cols, name, db.prefix)
 	captureMode := "0"
+	var waitColumns, waitJoins string
 	if hasWaits {
 		captureMode = fmt.Sprintf(
 			"(SELECT MAX(wait_stats_capture_mode) FROM %ssys.database_query_store_options)",
 			db.prefix,
 		)
-	}
-	name := "N'" + strings.ReplaceAll(db.name, "'", "''") + "'"
-	selectSQL := queryStoreSelectSQL(
-		append(
-			slices.Clone(cols),
-			queryColumn{
-				ColumnMeta: funcapi.ColumnMeta{
-					Name: "lastPlan",
-				},
-				expression: "MAX(CASE WHEN rs.execution_rank = 1 THEN rs.plan_id END)",
-			},
-		),
-		name,
-		db.prefix,
-		queryHistorySource(db.prefix, hasWaits),
-	)
-	return fmt.Sprintf(
-		"SELECT TOP %d *, %s AS [capturesWaits] FROM (%s) AS combined ORDER BY [%s] DESC;",
-		limit, captureMode, selectSQL, sortColumn,
-	)
-}
-
-// queryHistorySource selects the runtime statistics of the queries that ran between @after and @before.
-//
-// A row of statistics holds the totals of one plan in one Query Store interval, and its times are the ends of
-// executions. A row counts when an execution in it may have run in the timeframe:
-//   - The last execution ended at or after the start of the timeframe.
-//   - The first execution ended before the end of the timeframe, or it ended later, but the longest execution of the row
-//     is so long that it can have started before. That execution can be in any later interval.
-//
-// The second case adds a whole interval to the totals. Without a margin it would do so for every frequent query when the
-// timeframe ends where an interval begins, because some execution always runs at that moment. So the execution must
-// have started before @startedBefore, a moment before the end of the timeframe.
-func queryHistorySource(prefix string, hasWaits bool) queryStoreSource {
-	source := queryStoreSource{
-		where: `WHERE rsi.end_time > @after AND rs.last_execution_time >= @after
-    AND (
-      rs.first_execution_time < @before
-      OR DATEDIFF_BIG(MICROSECOND, @startedBefore, rs.first_execution_time) < rs.max_duration
-    )`,
-		columns: `
-         rsi.start_time AS interval_start, rsi.end_time AS interval_end,`,
-	}
-	if !hasWaits {
-		return source
-	}
-
-	// The waits have a row per plan, interval, execution type and wait category. They are added up before the join,
-	// and count once when the current interval has several rows of runtime statistics.
-	const firstOfItsWaits = "ROW_NUMBER() OVER (PARTITION BY rs.plan_id, rs.runtime_stats_interval_id, rs.execution_type ORDER BY rs.runtime_stats_id) = 1"
-	source.columns += fmt.Sprintf(`
-         CASE WHEN %[1]s THEN ws.wait_ms END AS wait_ms,
-         CASE WHEN %[1]s THEN ws.lock_wait_ms END AS lock_wait_ms,
-         wsi.runtime_stats_interval_id AS wait_interval_id,`, firstOfItsWaits)
-	source.joins = fmt.Sprintf(`
+		waitColumns = `
+         CASE WHEN rs.fragment = 1 THEN ws.wait_ms END AS wait_ms,
+         CASE WHEN rs.fragment = 1 THEN ws.lock_wait_ms END AS lock_wait_ms,
+         wsi.runtime_stats_interval_id AS wait_interval_id,`
+		waitJoins = fmt.Sprintf(`
   LEFT JOIN (
     SELECT plan_id, runtime_stats_interval_id, execution_type,
            SUM(total_query_wait_time_ms) AS wait_ms,
@@ -373,8 +344,52 @@ func queryHistorySource(prefix string, hasWaits bool) queryStoreSource {
     AND ws.execution_type = rs.execution_type
   LEFT JOIN (
     SELECT DISTINCT runtime_stats_interval_id FROM %[1]ssys.query_store_wait_stats
-  ) AS wsi ON wsi.runtime_stats_interval_id = rs.runtime_stats_interval_id`, prefix)
-	return source
+  ) AS wsi ON wsi.runtime_stats_interval_id = rs.runtime_stats_interval_id`, db.prefix)
+	}
+
+	// An active interval has persisted and in-memory fragments. Qualify the entire
+	// plan/interval/execution type as it would appear after a flush. Keep each fragment
+	// for weighted statistics and the last execution, but count its group's waits once.
+	// Query Store timestamps are execution ends. A late finisher may overlap the
+	// window if the earliest end minus the longest duration precedes @startedBefore.
+	// The margin avoids adding the next interval for every frequent short query.
+	return fmt.Sprintf(`SELECT TOP %[1]d
+  %[2]s,
+  MAX(CASE WHEN rs.execution_rank = 1 THEN rs.plan_id END) AS [lastPlan],
+  %[3]s AS [capturesWaits]
+FROM (
+  SELECT rs.*, q.query_hash, qt.query_sql_text,%[4]s
+         ROW_NUMBER() OVER (
+           PARTITION BY q.query_hash, qt.query_sql_text
+           ORDER BY rs.last_execution_time DESC, rs.runtime_stats_id DESC
+         ) AS execution_rank
+  FROM (
+    SELECT rs.*, eligible.start_time AS interval_start, eligible.end_time AS interval_end,
+           ROW_NUMBER() OVER (
+             PARTITION BY rs.plan_id, rs.runtime_stats_interval_id, rs.execution_type
+             ORDER BY rs.runtime_stats_id
+           ) AS fragment
+    FROM (
+      SELECT s.plan_id, s.runtime_stats_interval_id, s.execution_type,
+             MIN(i.start_time) AS start_time, MAX(i.end_time) AS end_time
+      FROM %[5]ssys.query_store_runtime_stats_interval i
+      INNER JOIN %[5]ssys.query_store_runtime_stats s ON s.runtime_stats_interval_id = i.runtime_stats_interval_id
+      WHERE i.end_time > @after
+      GROUP BY s.plan_id, s.execution_type, s.runtime_stats_interval_id
+      HAVING MAX(s.last_execution_time) >= @after
+        AND (MIN(s.first_execution_time) < @before
+          OR DATEDIFF_BIG(MICROSECOND, @startedBefore, MIN(s.first_execution_time)) < MAX(s.max_duration))
+    ) AS eligible
+    INNER JOIN %[5]ssys.query_store_runtime_stats rs ON rs.plan_id = eligible.plan_id
+      AND rs.execution_type = eligible.execution_type
+      AND rs.runtime_stats_interval_id = eligible.runtime_stats_interval_id
+  ) AS rs
+  INNER JOIN %[5]ssys.query_store_plan p ON p.plan_id = rs.plan_id
+  INNER JOIN %[5]ssys.query_store_query q ON q.query_id = p.query_id
+  INNER JOIN %[5]ssys.query_store_query_text qt ON qt.query_text_id = q.query_text_id%[6]s
+) AS rs
+GROUP BY rs.query_hash, rs.query_sql_text
+ORDER BY [%[7]s] DESC;`, limit, strings.Join(expressions, ",\n  "), captureMode, waitColumns, db.prefix, waitJoins, sortColumn)
 }
 
 // queryStoreWaitExpression adds up a wait column. Query Store records only waits that happened, so no row means zero
@@ -386,51 +401,9 @@ func queryStoreWaitExpression(column string) string {
 	)
 }
 
-// addTexts adds the text of the queries and returns the rows, without those of a database that can no longer be read.
-// Reading the texts only for the returned rows keeps the long texts of the other queries on the server.
-func (r *queryHistoryReader) addTexts(
-	ctx context.Context,
-	rows []queryHistoryRow,
-	cols []queryColumn,
-) ([]queryHistoryRow, error) {
-	index := slices.IndexFunc(cols, func(c queryColumn) bool { return c.Name == "query" })
-	for _, db := range databasesOf(rows) {
-		// One character more than the limit, so that a cut text is marked as cut.
-		statement := func(plans string) string {
-			return fmt.Sprintf(`
-SELECT p.plan_id, LEFT(qt.query_sql_text, %[1]d)
-FROM %[2]ssys.query_store_plan AS p
-INNER JOIN %[2]ssys.query_store_query AS q ON q.query_id = p.query_id
-INNER JOIN %[2]ssys.query_store_query_text AS qt ON qt.query_text_id = q.query_text_id
-WHERE p.plan_id IN (%[3]s)
-OPTION (RECOMPILE);`, maxQueryTextLength+1, db.prefix, plans)
-		}
-		err := r.scanPlans(ctx, db, rows, statement, func(result *sql.Rows, rowOf map[int64]queryHistoryRow) error {
-			var plan int64
-			var text sql.NullString
-			if err := result.Scan(&plan, &text); err != nil {
-				return err
-			}
-			rowOf[plan].values[index] = strmutil.TruncateText(text.String, maxQueryTextLength)
-			return nil
-		})
-		if err == nil {
-			continue
-		}
-		if err := r.drop(ctx, db, err); err != nil {
-			return nil, err
-		}
-		rows = slices.DeleteFunc(rows, func(row queryHistoryRow) bool { return row.database == db })
-	}
-	return rows, nil
-}
-
 // addConversions tells for each row whether the plan of its last execution converts data types implicitly. The types
 // are part of the query text, so the other plans of a query hardly differ. The server searches the text of the plans,
 // which costs a tenth of reading them as XML, and sends only the warnings. The cells stay empty when the time is over.
-//
-// The aggregates have one row each. They make SQL Server unpack and search a plan once instead of once per reference,
-// which was ten times slower.
 func (r *queryHistoryReader) addConversions(ctx context.Context, rows []queryHistoryRow, cols []queryColumn) error {
 	index := slices.IndexFunc(cols, func(c queryColumn) bool { return c.Name == queryHistoryConversionColumn })
 	limit := queryHistoryConversionTime
@@ -441,16 +414,54 @@ func (r *queryHistoryReader) addConversions(ctx context.Context, rows []queryHis
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
+	byDatabase := make(map[queryStoreDatabase][]queryHistoryRow)
+	var databases []queryStoreDatabase
+	for _, row := range rows {
+		if _, ok := byDatabase[row.database]; !ok {
+			databases = append(databases, row.database)
+		}
+		byDatabase[row.database] = append(byDatabase[row.database], row)
+	}
 	var errs error
-	for _, db := range databasesOf(rows) {
-		statement := func(plans string) string {
-			return fmt.Sprintf(`
+	for _, db := range databases {
+		for batch := range slices.Chunk(byDatabase[db], queryHistoryPlanBatch) {
+			if err := ctx.Err(); err != nil {
+				return errors.Join(errs, err)
+			}
+			if err := r.readConversions(ctx, db, batch, index); err != nil {
+				errs = errors.Join(errs, err)
+				break
+			}
+		}
+	}
+	return errs
+}
+
+// Bind plan IDs so batches of the same size reuse a compiled statement. Aggregating
+// the plan text makes SQL Server unpack it only once for both checks.
+func (r *queryHistoryReader) readConversions(
+	ctx context.Context,
+	db queryStoreDatabase,
+	batch []queryHistoryRow,
+	index int,
+) error {
+	rowOf := make(map[int64]queryHistoryRow, len(batch))
+	params := make([]string, len(batch))
+	args := make([]any, len(batch))
+	for i, row := range batch {
+		rowOf[row.planID] = row
+		params[i] = "@p" + strconv.Itoa(i+1)
+		args[i] = row.planID
+	}
+	query := fmt.Sprintf(`
 SELECT p.plan_id,
   CASE
     WHEN p.plan_text LIKE N'%%Implicit="1"><ScalarOperator><Identifier><ColumnReference [DT]%%' THEN 1
     WHEN p.plan_text IS NOT NULL THEN 0
   END,
-  SUBSTRING(p.plan_text, w.first, NULLIF(CHARINDEX(N'</Warnings>', p.plan_text, w.first), 0) - w.first)
+  CASE WHEN p.plan_text LIKE N'%%<PlanAffectingConvert%%' THEN
+    SUBSTRING(p.plan_text, w.first, NULLIF(CHARINDEX(N'</Warnings>', p.plan_text, w.first), 0) - w.first)
+  END
 FROM (
   SELECT plan_id, MAX(query_plan COLLATE Latin1_General_BIN2) AS plan_text
   FROM %ssys.query_store_plan
@@ -458,26 +469,25 @@ FROM (
   GROUP BY plan_id
 ) AS p
 CROSS APPLY (
-  SELECT MAX(v.position) AS first
-  FROM (VALUES (NULLIF(CHARINDEX(N'<PlanAffectingConvert', p.plan_text), 0))) AS v(position)
-) AS w
-OPTION (RECOMPILE);`, db.prefix, plans)
-		}
-		err := r.scanPlans(ctx, db, rows, statement, func(result *sql.Rows, rowOf map[int64]queryHistoryRow) error {
-			var plan int64
-			var ofColumn sql.NullBool // NULL when Query Store has no plan text
-			var warnings sql.NullString
-			if err := result.Scan(&plan, &ofColumn, &warnings); err != nil {
-				return err
-			}
-			if ofColumn.Valid {
-				rowOf[plan].values[index] = implicitConversion(ofColumn.Bool, warnings.String)
-			}
-			return nil
-		})
-		errs = errors.Join(errs, err)
+  SELECT CHARINDEX(N'<PlanAffectingConvert', p.plan_text) AS first
+) AS w;`, db.prefix, strings.Join(params, ","))
+	result, err := r.store.deps.DB().QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
 	}
-	return errs
+	defer result.Close()
+	for result.Next() {
+		var plan int64
+		var ofColumn sql.NullBool // NULL when Query Store has no plan text
+		var warnings sql.NullString
+		if err := result.Scan(&plan, &ofColumn, &warnings); err != nil {
+			return err
+		}
+		if ofColumn.Valid {
+			rowOf[plan].values[index] = implicitConversion(ofColumn.Bool, warnings.String)
+		}
+	}
+	return result.Err()
 }
 
 // implicitConversion names the worst effect of the implicit conversions in a plan. The warnings are the
@@ -516,57 +526,6 @@ func convertsImplicitly(expression string) bool {
 		}
 	}
 	return false
-}
-
-// databasesOf returns the databases of rows, in the order of their first row.
-func databasesOf(rows []queryHistoryRow) []queryStoreDatabase {
-	var databases []queryStoreDatabase
-	for _, row := range rows {
-		if !slices.Contains(databases, row.database) {
-			databases = append(databases, row.database)
-		}
-	}
-	return databases
-}
-
-// scanPlans runs statement for the plans of the rows that belong to db, a batch at a time, and calls scan for each row
-// of its result.
-func (r *queryHistoryReader) scanPlans(
-	ctx context.Context,
-	db queryStoreDatabase,
-	rows []queryHistoryRow,
-	statement func(plans string) string,
-	scan func(result *sql.Rows, rowOf map[int64]queryHistoryRow) error,
-) error {
-	rowOf := make(map[int64]queryHistoryRow)
-	var plans []string
-	for _, row := range rows {
-		if row.database == db {
-			rowOf[row.planID] = row
-			plans = append(plans, strconv.FormatInt(row.planID, 10))
-		}
-	}
-	for batch := range slices.Chunk(plans, queryHistoryPlanBatch) {
-		query := statement(strings.Join(batch, ","))
-		if err := r.scan(ctx, query, func(result *sql.Rows) error { return scan(result, rowOf) }); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (r *queryHistoryReader) scan(ctx context.Context, query string, scan func(*sql.Rows) error) error {
-	rows, err := r.store.deps.DB().QueryContext(ctx, query)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if err := scan(rows); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
 }
 
 // missingReason tells why one database cannot be read. It is empty when the error is not about the database, but about

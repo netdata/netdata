@@ -141,7 +141,7 @@ modules:
           | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart |
           | `SELECT` on `msdb.dbo.sysjobhistory` and `msdb.dbo.sysjobactivity` | SQL Server Agent job execution charts |
           | `SELECT` on `distribution.dbo.MSreplication_monitordata`, `MSpublications` and `MSsubscriptions` | Replication charts (distributor instances only) |
-          | A database user for the login in each user database with Query Store on | Query Store history: `query-history` shows only the databases with a user; without any, `top-queries` reads the plan cache |
+          | A database user for the login in each user database with Query Store on | `query-history` shows results for readable databases and warns about access failures. Without access to any Query Store database, `top-queries` reads the plan cache. |
 
           The login only reads. No `ALTER`, `EXECUTE`, or write permission is needed.
       supported_platforms:
@@ -640,21 +640,16 @@ modules:
               USE [YourDatabaseName];
               CREATE USER [netdata_user] FOR LOGIN [netdata_user];
               ```
-          - error: "`query-history requires VIEW SERVER STATE, and a database user for the monitoring login in every user database with Query Store on`"
+          - error: "`query-history requires VIEW SERVER STATE. Cannot read Query Store. Check the monitoring login's database access and permissions`"
             when: |
-              Opening `query-history` in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message
-              names `VIEW SERVER PERFORMANCE STATE`.
+              Query History returns HTTP 403. SQL Server 2022 and later require `VIEW SERVER PERFORMANCE STATE`.
             cause: |
-              The login lacks the server-level permission, or it has no user in the databases with Query Store on. When it
-              can read at least one of them, the Function shows its queries and names the others in the first rows.
+              The login cannot read any of the databases and SQL Server denied access to at least one.
+              The message lists the known reasons, which can differ between databases.
             fix: |
-              Check the permission first; the metrics need it too. Then create the missing users. The [Top Queries prerequisites](#give-access-to-query-store-history) list the
-              databases that need one:
-
-              ```sql
-              USE [YourDatabaseName];
-              CREATE USER [netdata_user] FOR LOGIN [netdata_user];
-              ```
+              Verify the server permission and the login's access to each named database. Check for an explicit
+              denial such as `DENY VIEW DATABASE STATE` even if a database user exists. Follow
+              [Give access to Query Store history](#give-access-to-query-store-history) to create any missing users.
           - error: "`Query Store is not enabled on any user database that the monitoring login can read. Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;`"
             when: |
               Opening `query-history` in the dashboard; the response is HTTP 503.
@@ -678,8 +673,8 @@ modules:
 
               - The query is still running. Query Store records a query when it finishes. Use
                 [Running Queries](#running-queries) to see it now.
-              - The query started shortly before the end of the timeframe and finished after it. It is listed only if it
-                can have run in the timeframe for at least 1% of its length, or 1 minute in timeframes over 100 minutes.
+              - A query that finishes late can miss the overlap threshold. The estimated start must precede the end
+                of the timeframe by more than 1% of its length, capped at 1 minute.
               - With the `AUTO` capture mode, the default on SQL Server 2019 and later, Query Store skips queries that run
                 rarely and cost little.
               - Query Store deletes statistics older than its retention period, 30 days by default, and near its size
@@ -1170,28 +1165,28 @@ modules:
         - id: query-history
           name: Query History
           description: |
-            Lists the queries that ran in the timeframe selected in the dashboard. Use it to find which queries cost the most
-            or waited the most during an incident: rank them by total time, CPU, logical reads, waits or lock waits. The rows
-            come from
+            Ranks SQL queries by total time, CPU, logical reads, waits or lock waits for the selected timeframe.
+            The results come from
             [Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store)
-            in every user database that has it on.
+            in each user database where it is enabled.
 
-            Query Store adds up the executions of a query in fixed intervals, 1 hour by default, and records a query when it
-            finishes:
+            Query Store records executions when they finish and groups them into intervals of 1 hour by default.
+            Query History estimates which groups overlap the timeframe for each plan and execution type.
 
-            - The numbers cover whole intervals. With 1-hour intervals, 10:20 to 10:30 can show the calls and time of the hour
-              from 10:00 to 11:00. `Interval Start` and `Interval End` show which time the numbers of a row cover.
-            - A query that ran in the timeframe and finished after it is listed, with the interval in which it finished. This
-              is decided by its longest execution, so a row can also come from a long execution just after the timeframe.
-            - Queries that only ran before or after the timeframe are left out, even in the same interval. A query that
-              finished both before and after it is listed, because Query Store does not tell whether it also ran in between.
-            - Single executions, their parameter values and the user who ran them are not recorded.
+            - Totals include every execution in each matching group. Selecting 10:20 to 10:30 can include calls from
+              10:00 to 11:00. Check `Interval Start` and `Interval End` for the range covered by each row.
+            - A group qualifies if its last execution finished at or after the start of the timeframe and its first
+              execution finished before the end. Executions on either side can qualify even if none ran in between.
+            - For groups that finished later, Query History subtracts the longest duration from the earliest finish.
+              This estimated start must precede the end of the timeframe by more than 1% of its length, capped at
+              1 minute. This can miss a short overlap or include a query that started later.
+            - The first rows name any databases that could not be read and explain why. Check database access and
+              permissions, online status, single-user mode and whether the availability replica allows reads.
 
-            If a database cannot be read, the first rows name it and the reason: the login has no user in it, it is not online,
-            it is in single-user mode, or it is on an Always On replica that does not allow reads. The rows of the other
-            databases follow.
-
-            An empty cell means that the value is not available, which is not the same as zero.
+            An empty cell means the value is unavailable. For waits, zero means that Query Store recorded waits in
+            every matching interval but none of that kind for this query. Positive totals can be partial if some
+            intervals lack wait data. Sorting by waits flags databases with matching queries, capture currently off
+            and no values for the selected wait column.
 
             System databases are left out, and query text is cut at 4096 UTF-8 bytes. Columns follow the SQL Server version.
           parameters:
@@ -1224,7 +1219,7 @@ modules:
               default: Now
               options: []
           returns:
-            description: One row per query and database.
+            description: One row per query and database, preceded by any warnings about missing data.
             columns:
               - name: Query Hash
                 type: string
@@ -1242,11 +1237,11 @@ modules:
               - name: First Execution
                 type: timestamp
                 unit: ""
-                description: "When the query first finished in the intervals that the timeframe touches. It can be earlier than the timeframe."
+                description: "Earliest finish among the included executions. It can precede the timeframe."
               - name: Last Execution
                 type: timestamp
                 unit: ""
-                description: "When the query last finished in the intervals that the timeframe touches. It can be later than the timeframe."
+                description: "Latest finish among the included executions. It can follow the timeframe."
               - name: Interval Start
                 type: timestamp
                 unit: ""
@@ -1274,11 +1269,11 @@ modules:
               - name: Total Wait Time
                 type: duration
                 unit: "milliseconds"
-                description: "Time that all executions together waited, for example for locks, disk or memory. Waits from times when wait capture was off are missing; without any recorded waits it is empty. SQL Server 2017 and later."
+                description: "Recorded wait time across executions, including locks, disk and memory. Available from SQL Server 2017."
               - name: Total Lock Wait Time
                 type: duration
                 unit: "milliseconds"
-                description: "Time that all executions together waited for locks. Waits from times when wait capture was off are missing; without any recorded waits it is empty. SQL Server 2017 and later."
+                description: "Recorded time spent waiting for locks across executions. Available from SQL Server 2017."
               - name: Implicit Conversion
                 type: string
                 unit: ""
@@ -1548,7 +1543,11 @@ modules:
                 visibility: hidden
                 description: "Standard deviation of the tempdb space used. SQL Server 2017 and later."
           performance: |
-            Reads the user databases with Query Store on one after the other. The server aggregates the intervals that the timeframe touches before it returns the top rows, so a shorter timeframe costs less. For the returned rows only, it then searches the text of their plans for implicit conversions, for at most 5 seconds. Limited by `functions.query_history.timeout`.
+            Reads each database with Query Store enabled in turn. SQL Server ranks matching queries and returns
+            up to `functions.query_history.limit` rows per database. Large query and wait histories can take time
+            even for short windows. Only the highest ranked queries across all databases are checked for implicit
+            conversions. This check uses at most 5 seconds or half the remaining request time, whichever is shorter.
+            The whole request is limited by `functions.query_history.timeout`.
           security: |
             Query text can hold literal values, such as personal data in conditions or inserted values. Restrict access to authorized people, or turn the Function off with `functions.query_history.disabled`.
           prerequisites:
@@ -1564,8 +1563,8 @@ modules:
                   - `INTERVAL_LENGTH_MINUTES` is the length of an interval: 1, 5, 10, 15, 30, 60 (the default) or 1440.
                     Shorter intervals make the numbers fit a short timeframe better. They apply to new data only.
                   - `QUERY_CAPTURE_MODE = ALL` also records queries that run rarely and cost little.
-                  - `WAIT_STATS_CAPTURE_MODE = ON` records waits. It is the default on SQL Server 2017 and later. While it is
-                    off, the wait columns are empty.
+                  - `WAIT_STATS_CAPTURE_MODE = ON` records waits by default on SQL Server 2017 and later. Turning it
+                    off stops new samples. Previously recorded waits remain visible until Query Store removes them.
 
                   ```sql
                   ALTER DATABASE [YourDatabaseName] SET QUERY_STORE (
@@ -1577,7 +1576,10 @@ modules:
                   The first two make Query Store grow faster, so on servers with many different queries it reaches its size limit
                   sooner and keeps less history. Raise `MAX_STORAGE_SIZE_MB` if you need more.
           availability: |
-            Needs SQL Server 2016 or later, or Azure SQL Managed Instance, with Query Store on in at least one user database. Returns HTTP 403 when a grant is missing or the login has no user in any of these databases, HTTP 503 when the Function or Query Store is turned off or no database can be read for another reason, and HTTP 504 when the query exceeds `functions.query_history.timeout`.
+            Needs SQL Server 2016 or later, or Azure SQL Managed Instance, with Query Store on in at least one user database.
+            If any database is readable, its results follow the warnings. If none are readable, an access denial returns
+            HTTP 403 and other database failures return HTTP 503. Disabling the Function or Query Store returns HTTP 503.
+            Exceeding `functions.query_history.timeout` returns HTTP 504.
           require_cloud: true
         - id: running-queries
           name: Running Queries

@@ -115,9 +115,13 @@ The SQL tests execute the production aggregation and event-file queries with con
 cases cover Windows, Linux and Azure-style paths and overlapping filename prefixes; wildcard matching alone does not
 isolate a session's rollover files. These cases validate SQL behavior, not live Azure Storage access.
 
-The query-history tests need a `sysadmin` login: they create databases and a login with names of their own and drop them
-when they end. They hold a lock for several seconds and compare the totals of CPU, reads and waits with statements of
-their own.
+The Query History tests use a `sysadmin` login to create temporary databases and a restricted login, then drop them.
+They hold a lock for several seconds and independently verify CPU and read totals. SQL Server 2017 and later also
+check wait totals and retained waits after disabling capture. On SQL Server 2016 the wait columns must be absent.
+
+When changing interval selection, compare a fixed window before and after `sys.sp_query_store_flush_db` without
+another execution. The active interval can split one plan and execution type across persisted and in-memory rows.
+The tests put the window boundary between those rows and check that runtime and wait totals stay consistent.
 
 The running-queries test needs a `sysadmin` login: it creates a database and logins with names of their own and drops
 them when it ends. It holds real locks and checks which session each blocked one is nested under, what an idle blocker
