@@ -119,9 +119,9 @@ This integration doesn't support auto-detection.
 - The blocking alert uses the average of the longest block over 5 minutes, so it also covers clients that cancel at
   their command timeout and try again. It is not raised when no wait gets longer than a few seconds, such as with
   a command timeout of 5 seconds.
-- When blocked requests use all worker threads of SQL Server, it does not answer the collector. The charts
-  then have a gap, and the blocking alert keeps its last state until SQL Server answers again: a raised alert
-  stays raised, and a new one is not raised.
+- When blocked requests use all SQL Server worker threads, the collector can miss samples. During the gap,
+  the blocking alert can still raise or clear based on the last stored samples. Once those samples are too
+  old for evaluation, the alert keeps its last state until collection resumes.
 - The redo rate of an availability database is SQL Server's average over the time it has spent redoing since
   startup, not the rate right now.
 - `top-queries` returns at most `functions.top_queries.limit` query patterns (500) from the last
