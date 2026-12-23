@@ -3185,11 +3185,12 @@ impl Plan {
         root: NodeId,
         children: &[GroupDescriptor],
         run: &mut FoldRun<'_>,
-    ) -> (Vec<GroupDescriptor>, Memberships<'static>) {
+    ) -> Result<(Vec<GroupDescriptor>, Memberships<'static>), ExecutionError> {
         let mut descriptors = Vec::<GroupDescriptor>::new();
         let mut membership = Vec::with_capacity(children.len());
         let mut positions = crate::support::position_index::PositionIndex::new();
         for child in children {
+            run.control.check()?;
             Self::append_computed_group_member(
                 root,
                 child,
@@ -3199,7 +3200,7 @@ impl Plan {
                 run,
             );
         }
-        (descriptors, Memberships::Owned(membership))
+        Ok((descriptors, Memberships::Owned(membership)))
     }
 
     pub(super) fn prepare_selector_members<'a, 'q, Q: QueryProvider + 'q>(

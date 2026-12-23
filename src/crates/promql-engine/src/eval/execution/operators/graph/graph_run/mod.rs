@@ -514,6 +514,7 @@ where
                     && parent.children.first() == Some(&0)
             });
             for index in 0..nodes.len() {
+                run.control.check()?;
                 match &nodes[index].operation {
                     Operation::Selector(spec) if spec.direct.is_none() && !grouped_leaf => {
                         debug_assert!(
@@ -622,7 +623,7 @@ where
                                 nodes[index].ast,
                                 children,
                                 &mut run,
-                            )
+                            )?
                         } else {
                             nodes[index].metadata = None;
                             descriptor_nodes.push(None);
@@ -652,6 +653,7 @@ where
                 let mut binary = binary.as_mut().map(|spec| &mut **spec);
                 let mut subquery = subquery.as_mut().map(|spec| &mut **spec);
                 for (index, node) in nodes.iter().enumerate() {
+                    run.control.check()?;
                     let state = match &node.operation {
                         Operation::Selector(spec) => {
                             let histogram_input = nodes.iter().any(|parent| {
@@ -832,6 +834,7 @@ where
                             runs,
                             compiled.options.delayed_name_removal,
                             NodeClock::new(scope.prepared, map_grid, node),
+                            run.control,
                             account,
                         )?),
                         Operation::Absence(argument) => RuntimeState::Absence(AbsenceState::new(

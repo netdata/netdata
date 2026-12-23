@@ -22,9 +22,9 @@ that. Between two checks the code computes and knows no control. Paths are relat
 | Before each selection, each series taken from it and each cursor open | `storage/bounded.rs` |
 | Each evaluation step of a row (`Row::begin`), and every 1,024 points that the row delivers or replays, lookups that deliver no point and steps of the in-memory quantile sort (`Row::tick`) | `model/point.rs` |
 | Each operator at each evaluation step | `reduce_node`, `eval/execution/operators/graph/graph_run/dispatch.rs` |
-| Each series, in the loops that build the members of a group, rewrite labels before the evaluation or name the output | `operators/group.rs`, `operators/numeric.rs`, `operators/graph/mod.rs`, `graph_run/mod.rs` |
+| Each operator when its state is built, and each series in the loops that build the members of a group, match the labels of two vectors, rewrite labels before the evaluation or name the output | `operators/group.rs`, `operators/numeric.rs`, `operators/graph/mod.rs`, `graph_run/mod.rs`, `functions/binary/vector_matching.rs` |
 | Every 1,024 rows of vector matching and of `count_values`, and once when the groups of `count_values` are finished | `graph_run/binary.rs`, `operators/parameter_aggregates.rs` |
-| Every 1,024 steps of a sort whose comparisons are expensive or whose items are series: the C callback sort, the sorts of the output, the order of a collected result | `c_abi/sort.rs`, `operators/graph/mod.rs`, `model/result.rs` |
+| Every 1,024 steps of a sort whose comparisons are expensive or whose items are series: the C callback sort (also at its start), the sorts of the output, the order of a collected result | `c_abi/sort.rs`, `operators/graph/mod.rs`, `model/result.rs` |
 | Each output chunk and the commit | `c_abi/output.rs`, `model/result.rs` |
 
 A new operator needs no check of its own if it runs in the graph and reads its samples through a row. Add one only for
@@ -32,8 +32,9 @@ a loop over all series that does expensive work for each of them outside a step.
 
 ## What a check does not cover
 
-- **One value.** Compiling a regex, matching it, hashing or copying one label, reading one number and the arithmetic
-  of one histogram run to the end. Their time grows with the size of that one value.
+- **One value.** Compiling a regex, matching it, hashing or copying one label, reading one number, the arithmetic of
+  one histogram and the visit of its buckets (`netdata_promql_callback_histogram_buckets`) run to the end. Their time
+  grows with the size of that one value.
 - **A provider call.** The engine cannot interrupt a callback. The provider asks for the state of the control itself
   (`netdata_promql_callback_control_state`).
 - **A failure that has returned.** The error of a provider or of an output callback keeps precedence over a later
@@ -65,6 +66,7 @@ a loop over all series that does expensive work for each of them outside a step.
   2 expired deadline, 3 cancelled with a deadline) and the number of calls. `c/long_window_under_deadline.c` runs a long
   window under a deadline that has passed and checks that the query closes every handle.
 
-Measured with 100,000 series of 8 points in the development build: the longest stretch between two checks was about a
-quarter of a second, in passes that handle every series once (`sum by` over rewritten labels, the matching of two
-vectors). With 10 times the series such a pass takes about 10 times as long.
+Measured with 100,000 series of 8 points in the development build on a busy machine, 55 query shapes: the longest
+stretch between two checks was 0.6 seconds (the groups of one step of `count_values`), then 0.4 seconds (the states of
+the operators of `sum by` over rewritten labels). These stretches are passes that handle every series once without a
+check. With 10 times the series such a pass takes about 10 times as long.

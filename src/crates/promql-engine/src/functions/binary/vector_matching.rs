@@ -13,6 +13,7 @@ use crate::{
     model::sample_labels::SampleLabels,
     plan::descriptors::Descriptor,
     plan::rules::{EvaluationError, EvaluationOptions},
+    storage::Control,
     support::position_index::{PositionIndex, SignatureIndex},
 };
 pub(crate) struct Side {
@@ -98,6 +99,7 @@ impl Plan {
     pub(crate) fn new(
         rows: [Vec<Descriptor>; 2],
         matching: &VectorMatching,
+        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, EvaluationError> {
         let side = || Side {
@@ -109,7 +111,7 @@ impl Plan {
             signatures: Vec::new(),
             index: PositionIndex::new(),
         };
-        plan.append_rows(rows, matching, account)?;
+        plan.append_rows(rows, matching, control, account)?;
         Ok(plan)
     }
 
@@ -118,11 +120,13 @@ impl Plan {
         &mut self,
         rows: [Vec<Descriptor>; 2],
         matching: &VectorMatching,
+        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         for (side, rows) in rows.into_iter().enumerate() {
             self.sides[side].rows.reserve(rows.len());
             for row in rows {
+                control.check()?;
                 let signature = if row.available() {
                     self.signature(side, &row.labels, matching, account)?
                 } else {
@@ -857,7 +861,9 @@ mod tests {
                                 rows
                             });
                             let [left, right] = sides;
-                            let plan = Plan::new([left, right], &matching, &account).unwrap();
+                            let plan =
+                                Plan::new([left, right], &matching, &Control::default(), &account)
+                                    .unwrap();
                             let unique = mode == 0 || !collapsed;
                             assert_eq!(
                                 plan.signatures.len(),
@@ -938,7 +944,7 @@ mod tests {
         };
         for (left, right) in [(0, 0), (0, 6), (6, 0), (1, 4), (3, 3), (5, 1)] {
             let first = [rows(0, 0..left), rows(1, 0..right)];
-            let mut plan = Plan::new(first, &matching, &account).unwrap();
+            let mut plan = Plan::new(first, &matching, &Control::default(), &account).unwrap();
             // One row at a time on the left, two on the right.
             for step in 0..6 {
                 let [left, right] = [0, 1].map(|side| plan.sides[side].rows.len());
@@ -946,7 +952,7 @@ mod tests {
                     rows(0, left..(left + 1).min(6)),
                     rows(1, right..(right + 2).min(6)),
                 ];
-                plan.append_rows(added, &matching, &account)
+                plan.append_rows(added, &matching, &Control::default(), &account)
                     .unwrap_or_else(|_| panic!("step {step}"));
             }
             assert_eq!(plan.signatures.len(), 5);
@@ -1026,7 +1032,7 @@ mod tests {
         ];
         let left = rows(&[&interleaved, &base, &reversed]);
         let right = rows(&[&base, &changed, &interleaved]);
-        let plan = Plan::new([left, right], &matching, &account).unwrap();
+        let plan = Plan::new([left, right], &matching, &Control::default(), &account).unwrap();
         assert_eq!(plan.signatures.len(), 3);
         assert_eq!(&*plan.sides[0].signatures, &[0, 0, 1]);
         assert_eq!(&*plan.sides[1].signatures, &[0, 2, 0]);
@@ -1042,6 +1048,7 @@ mod tests {
         let result = Plan::new(
             [rows(&[&base]), rows(&[&base, &invalid])],
             &matching,
+            &Control::default(),
             &account,
         );
         assert!(matches!(result, Err(EvaluationError::Runtime(ref message))

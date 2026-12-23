@@ -1348,7 +1348,8 @@ static uint32_t histogram_bucket(void *context, const netdata_promql_histogram_b
                                  const netdata_promql_callback_control_t *control,
                                  netdata_promql_bytes_t *error) {
     histogram_delivery *d = (histogram_delivery *)context;
-    assert(checked_control(control) == NETDATA_PROMQL_OK);
+    /* The visit of one histogram does not look at the control: the query ends at the next output call. */
+    assert(checked_control(control) == (d->kind == 6 && d->buckets ? NETDATA_PROMQL_CANCELLED : NETDATA_PROMQL_OK));
     assert(bucket->lower_inclusive <= 1 && bucket->upper_inclusive <= 1);
     unsigned index = d->buckets++;
     if (d->kind == 0) {
@@ -1436,7 +1437,7 @@ static void histogram_delivery_cases(netdata_promql_engine_t *engine) {
         netdata_promql_report_t *report = NULL;
         uint32_t status = netdata_promql_execute(query, &p, &request, d.base.control, &output, &report);
         assert(status == (kind < 4 ? NETDATA_PROMQL_OK : kind < 6 ? NETDATA_PROMQL_OUTPUT_ERROR : NETDATA_PROMQL_CANCELLED));
-        assert(d.buckets == (kind == 2 || kind == 4 ? 0 : kind >= 5 ? 1 : kind == 3 ? 2 : 3));
+        assert(d.buckets == (kind == 2 || kind == 4 ? 0 : kind == 5 ? 1 : kind == 3 ? 2 : 3));
         assert(!d.child_report && d.base.calls[3] == (kind >= 4));
         if (kind == 5) {
             netdata_promql_error_t error;
@@ -1461,7 +1462,9 @@ static uint32_t sort_compare(void *context, uint64_t left, uint64_t right,
                               int32_t *ordering, netdata_promql_bytes_t *error) {
     sort_delivery *d = (sort_delivery *)context;
     static const unsigned keys[] = {2, 1, 1};
-    assert(checked_control(control) == NETDATA_PROMQL_OK && left < 3 && right < 3);
+    /* A sort looks at the control when it begins and every 1,024 steps. */
+    assert(checked_control(control) == (d->kind == 2 && d->comparisons ? NETDATA_PROMQL_CANCELLED : NETDATA_PROMQL_OK));
+    assert(left < 3 && right < 3);
     d->comparisons++;
     *ordering = keys[left] < keys[right] ? -17 : keys[left] > keys[right] ? 23 : 0;
     if(d->kind == 1 || d->kind == 2) {
@@ -1519,7 +1522,7 @@ static void sort_delivery_cases(netdata_promql_engine_t *engine) {
         uint32_t expected = kind == 0 || kind == 4 ? NETDATA_PROMQL_OK :
             kind == 1 || kind == 3 ? NETDATA_PROMQL_OUTPUT_ERROR : NETDATA_PROMQL_CANCELLED;
         assert(status == expected && !d.child_report && d.base.calls[3] == (expected != NETDATA_PROMQL_OK));
-        assert(d.comparisons == (kind == 0 ? 3 : kind == 1 || kind == 2 ? 1 : 0));
+        assert(d.comparisons == (kind == 0 || kind == 2 ? 3 : kind == 1 ? 1 : 0));
         if(kind == 1) {
             netdata_promql_error_t failure;
             assert(netdata_promql_report_error(report, 0, &failure) == NETDATA_PROMQL_OK);

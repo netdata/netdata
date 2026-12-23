@@ -21,7 +21,6 @@ fn enumerate(
     account: &QueryAccounting,
     annotations: &mut Annotations,
 ) -> Result<(), ExecutionError> {
-    control.check()?;
     sink.begin_checked(
         OutputHeader {
             value_type: ValueType::Vector,
@@ -116,6 +115,7 @@ export! {
         let observation = account.execution();
         let mut annotations = Annotations::default();
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Result<(), ExecutionError>, Invalid> {
+            if let Err(error) = control.check() { return Ok(Err(error.into())); }
             let phase = account.phase(crate::base::statistics::Phase::Execution);
             for value in raw {
                 account.work(1);

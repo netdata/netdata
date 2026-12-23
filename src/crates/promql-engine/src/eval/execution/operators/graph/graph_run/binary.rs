@@ -99,6 +99,7 @@ impl BinaryState {
         runs: &mut Runs<'r, 'q, Q>,
         delayed: bool,
         clock: NodeClock,
+        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, ExecutionError> {
         let BinarySpec {
@@ -119,6 +120,7 @@ impl BinaryState {
         let plan = crate::functions::binary::vector_matching::Plan::new(
             [left_rows, right_rows],
             matching,
+            control,
             account,
         )?;
         Ok(Self {
@@ -222,6 +224,7 @@ impl BinaryState {
     pub(crate) fn rebind<Q: QueryProvider>(
         &mut self,
         runs: &mut Runs<'_, '_, Q>,
+        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let counts = [self.left, self.right].map(|id| runs[id].as_ref().unwrap().cardinality());
@@ -240,7 +243,8 @@ impl BinaryState {
             new_rows(self.left, bounds[0])?,
             new_rows(self.right, bounds[1])?,
         ];
-        self.plan.append_rows(rows, &self.matching, account)?;
+        self.plan
+            .append_rows(rows, &self.matching, control, account)?;
         self.fixed_complete = false;
         Ok(())
     }
@@ -257,7 +261,7 @@ impl BinaryState {
         if self.matching_error.is_some() {
             return Ok(Produced::Vector(0));
         }
-        self.rebind(runs, run.account)?;
+        self.rebind(runs, run.control, run.account)?;
         if self.fixed_complete && self.complete {
             self.output_mut().set_computed_time(time);
             return Ok(Produced::Vector(0));
