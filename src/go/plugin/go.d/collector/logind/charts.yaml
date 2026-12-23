@@ -1,0 +1,80 @@
+version: v1
+context_namespace: logind
+
+# The explicit chart IDs and priorities keep the IDs and the order the charts had before V2.
+groups:
+  - family: sessions
+    metrics:
+      - sessions_remote
+      - sessions_local
+      - sessions_type_console
+      - sessions_type_graphical
+      - sessions_type_other
+      - sessions_state_online
+      - sessions_state_closing
+      - sessions_state_active
+    charts:
+      - id: sessions
+        context: sessions
+        title: Logind Sessions
+        units: sessions
+        type: stacked
+        dimensions:
+          - selector: sessions_remote
+            name: remote
+          - selector: sessions_local
+            name: local
+
+      - id: sessions_type
+        context: sessions_type
+        title: Logind Sessions By Type
+        units: sessions
+        type: stacked
+        priority: 70001
+        dimensions:
+          - selector: sessions_type_console
+            name: console
+          - selector: sessions_type_graphical
+            name: graphical
+          - selector: sessions_type_other
+            name: other
+
+      - id: sessions_state
+        context: sessions_state
+        title: Logind Sessions By State
+        units: sessions
+        type: stacked
+        priority: 70002
+        dimensions:
+          - selector: sessions_state_online
+            name: online
+          - selector: sessions_state_closing
+            name: closing
+          - selector: sessions_state_active
+            name: active
+
+  - family: users
+    metrics:
+      - users_state_offline
+      - users_state_closing
+      - users_state_online
+      - users_state_lingering
+      - users_state_active
+    charts:
+      - id: users_state
+        context: users_state
+        title: Logind Users By State
+        units: users
+        type: stacked
+        priority: 70003
+        dimensions:
+          - selector: users_state_offline
+            name: offline
+          - selector: users_state_closing
+            name: closing
+          - selector: users_state_online
+            name: online
+          - selector: users_state_lingering
+            name: lingering
+          - selector: users_state_active
+            name: active
