@@ -256,6 +256,20 @@ func TestBlockingHistory(t *testing.T) {
 				"Session 51: 10 1 10 1, 20-20, app-51, samples",
 			},
 		},
+		"lost blocker at the start of an outage": {
+			samples: []sample{{at: 0, sessions: []sessionhistory.Session{blocker(51, 1, time.Second)}, lost: 1}},
+			want: []string{
+				"Not recorded 0-120: Nothing is stored for this time",
+				"Not recorded 0-0: Some rows that name blockers are no longer stored",
+			},
+		},
+		"lost blockers at the boundary and in the next sample": {
+			samples: covered(
+				sample{at: 0, sessions: []sessionhistory.Session{blocker(51, 1, time.Second)}, lost: 1},
+				sample{at: 10, sessions: []sessionhistory.Session{blocker(51, 1, time.Second)}, lost: 1},
+			),
+			want: []string{"Not recorded 0-10: Some rows that name blockers are no longer stored"},
+		},
 		"an outage that lasts": {
 			samples:  []sample{{at: 10}, {at: 20}},
 			failures: []sessionhistory.Failure{{Time: time.Unix(30, 0), Reason: "the connection to SQL Server failed"}},
@@ -319,7 +333,11 @@ func TestBlockingHistory(t *testing.T) {
 			})
 			require.Equal(t, 200, response.Status, response.Message)
 			got := make([]string, 0)
+			ids := make(map[string]bool)
 			for _, row := range blockingHistoryRows(t, response) {
+				id := row["Row ID"].(string)
+				assert.NotContains(t, ids, id, "the table needs a unique key for each row")
+				ids[id] = true
 				seconds := func(column string) any {
 					if row[column] == nil {
 						return "?"

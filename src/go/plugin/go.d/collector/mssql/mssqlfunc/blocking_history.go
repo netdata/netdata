@@ -315,12 +315,21 @@ func unsampledLines(parts []sessionhistory.Unsampled) []*blockerLine {
 			return cmp.Compare(b.To.Sub(b.From), a.To.Sub(a.From))
 		})
 		parts, rest = parts[:blockingHistoryGapLimit], parts[blockingHistoryGapLimit:]
-		slices.SortFunc(parts, func(a, b sessionhistory.Unsampled) int { return a.From.Compare(b.From) })
+		slices.SortStableFunc(parts, func(a, b sessionhistory.Unsampled) int { return a.From.Compare(b.From) })
 	}
 	lines := make([]*blockerLine, 0, len(parts)+1)
-	for _, part := range parts {
+	// A missing blocker and an outage can start at the same instant.
+	sameStart := 0
+	for i, part := range parts {
+		key := "unsampled " + part.From.UTC().Format(time.RFC3339Nano)
+		if i > 0 && part.From.Equal(parts[i-1].From) {
+			sameStart++
+			key += " " + strconv.Itoa(sameStart)
+		} else {
+			sameStart = 0
+		}
 		lines = append(lines, &blockerLine{
-			key:   "unsampled " + part.From.UTC().Format(time.RFC3339Nano),
+			key:   key,
 			name:  "Not recorded",
 			first: part.From,
 			last:  part.To,

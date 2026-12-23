@@ -115,12 +115,13 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 			})
 		}
 	}
-	w.sortUnsampled()
+	slices.SortFunc(w.Unsampled, compareUnsampled)
 	return w, nil
 }
 
-func (w *Window) sortUnsampled() {
-	slices.SortFunc(w.Unsampled, func(a, b Unsampled) int { return a.From.Compare(b.From) })
+// At the same start list longer outages before point warnings.
+func compareUnsampled(a, b Unsampled) int {
+	return cmp.Or(a.From.Compare(b.From), b.To.Compare(a.To), strings.Compare(a.Text, b.Text))
 }
 
 // readSamples uses one scan for the window and for checking the totals on closing gap rows. Retention can
@@ -253,15 +254,17 @@ func (w *Window) addLost(found map[string]int) {
 			MissingHeads: true,
 		})
 	}
-	slices.SortFunc(lost, func(a, b Unsampled) int { return a.From.Compare(b.From) })
-	for i, part := range lost {
-		if i > 0 && part.Text == lost[i-1].Text && part.From.Sub(lost[i-1].To) < minHole {
-			w.Unsampled[len(w.Unsampled)-1].To = part.To
+	slices.SortFunc(lost, compareUnsampled)
+	var previous *Unsampled
+	for _, part := range lost {
+		if previous != nil && part.Text == previous.Text && part.From.Sub(previous.To) < minHole {
+			previous.To = later(previous.To, part.To)
 			continue
 		}
 		w.Unsampled = append(w.Unsampled, part)
+		previous = &w.Unsampled[len(w.Unsampled)-1]
 	}
-	w.sortUnsampled()
+	slices.SortFunc(w.Unsampled, compareUnsampled)
 }
 
 // holesOf returns the parts of a time frame that no span covers.
