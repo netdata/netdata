@@ -322,6 +322,9 @@ func (o *openStream) configure(
 			return nil, err
 		}
 		if err := savePolicy(o.dir, wanted); err != nil {
+			// Replacement can succeed before the directory sync fails. The
+			// next owner or maintenance pass must check what is on disk.
+			o.policy = storedPolicy{}
 			return nil, fmt.Errorf("save the limits of the session history: %w", err)
 		}
 		o.policy = wanted

@@ -234,7 +234,9 @@ func TestStream_Window(t *testing.T) {
 			assert.Equal(t, test.want, got)
 			var ids []string
 			for id, want := range window.expected {
-				ids = append(ids, fmt.Sprintf("%s %.0f", id, want.duration.Seconds()))
+				if want.duration > 0 {
+					ids = append(ids, fmt.Sprintf("%s %.0f", id, want.duration.Seconds()))
+				}
 			}
 			assert.ElementsMatch(t, test.blocking, ids)
 		})
@@ -331,7 +333,8 @@ func TestStream_Window_Committed(t *testing.T) {
 	w, err := recorder.Window(t.Context(), now.Add(-30*time.Second), now.Add(-10*time.Second))
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"idle": true, id: true}, w.Committed)
-	assert.Empty(t, w.expected, "the report ends at the left boundary")
+	require.Contains(t, w.expected, id, "the report is still visible in Logs")
+	assert.Zero(t, w.expected[id].duration, "the report ends at the left boundary")
 	require.Len(t, w.Unsampled, 1)
 	assert.Contains(t, w.Unsampled[0].Text, "no longer stored", "a duplicate cannot replace a missing report")
 }

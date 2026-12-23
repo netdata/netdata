@@ -533,6 +533,14 @@ func TestGapFiller_Coverage(t *testing.T) {
 			wantResult: sessionhistory.GapIncomplete,
 			wantReason: "the event session has a filter",
 		},
+		"a filter removed during the read": {
+			change: func(s *reportServer) {
+				s.filter = true
+				s.afterRead = func(s *reportServer) { s.filter = false }
+			},
+			wantResult: sessionhistory.GapIncomplete,
+			wantReason: "filter",
+		},
 		"the oldest file is deleted during the read": {
 			change: func(s *reportServer) {
 				s.files = []float64{-4000, -500}

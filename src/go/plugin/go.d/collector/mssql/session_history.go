@@ -411,7 +411,12 @@ func (r *sessionRecorder) finishFill(ctx context.Context, result gapFillResult) 
 			r.retries = make(map[int64]gapRetry)
 		}
 		now := time.Now()
-		for _, gap := range result.gaps {
+		attempted := result.gaps
+		var readErr *mssqlfunc.GapReadError
+		if errors.As(result.err, &readErr) {
+			attempted = readErr.Gaps
+		}
+		for _, gap := range attempted {
 			key := gap.From.UnixMicro()
 			retry := r.retries[key]
 			if retry.failures == len(gapFillRetries) {

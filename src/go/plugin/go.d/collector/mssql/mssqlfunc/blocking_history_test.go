@@ -38,8 +38,8 @@ func TestBlockingHistory(t *testing.T) {
 		}
 		return s
 	}
-	unnamed := func(head sessionhistory.Head) func(*sessionhistory.Session) {
-		return func(s *sessionhistory.Session) { s.Head = head }
+	unnamed := func(head sessionhistory.Head, blocked int) func(*sessionhistory.Session) {
+		return func(s *sessionhistory.Session) { s.Head, s.GroupBlockedSessions = head, blocked }
 	}
 	type sample struct {
 		at       int // seconds from the start of the timeframe
@@ -153,15 +153,15 @@ func TestBlockingHistory(t *testing.T) {
 				sample{
 					at: 20,
 					sessions: []sessionhistory.Session{
-						blocker(61, 2, time.Second, unnamed(sessionhistory.HeadTransaction)),
-						blocker(62, 1, 2*time.Second, unnamed(sessionhistory.HeadTransaction)),
-						blocker(63, 1, 3*time.Second, unnamed(sessionhistory.HeadCircle)),
+						blocker(61, 2, time.Second, unnamed(sessionhistory.HeadTransaction, 3)),
+						blocker(62, 1, 2*time.Second, unnamed(sessionhistory.HeadTransaction, 3)),
+						blocker(63, 1, 3*time.Second, unnamed(sessionhistory.HeadCircle, 1)),
 					},
 				},
 				sample{
 					at: 30,
 					sessions: []sessionhistory.Session{
-						blocker(61, 1, 4*time.Second, unnamed(sessionhistory.HeadTransaction)),
+						blocker(61, 1, 4*time.Second, unnamed(sessionhistory.HeadTransaction, 1)),
 					},
 				},
 			),
@@ -351,6 +351,69 @@ func TestBlockingHistory(t *testing.T) {
 			}
 			assert.Equal(t, test.want, got)
 		})
+	}
+}
+
+func TestBlockingHistory_MultipleRequestsInUnnamedGroup(t *testing.T) {
+	for name, test := range map[string]struct {
+		rows []*sessionRow
+		want int
+	}{
+		"two requests at the top": {
+			rows: []*sessionRow{blockedRow(51, 1, -2), blockedRow(51, 2, -2)},
+			want: 1,
+		},
+		"one waiter below two different heads": {
+			rows: []*sessionRow{blockedRow(51, 0, -2), blockedRow(52, 0, -2), blockedRow(60, 1, 51), blockedRow(60, 2, 52)},
+			want: 3,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			for _, row := range test.rows {
+				row.session = &sessionInfo{}
+			}
+			tree, err := linkBlockingTree(ctx, test.rows)
+			require.NoError(t, err)
+			sampled, heads := newSampledSessions(test.rows, tree)
+			require.Equal(t, 2, heads)
+			rows := make([]sessionhistory.Session, len(sampled))
+			for i := range sampled {
+				rows[i] = sampled[i].session()
+			}
+			rec, err := sessionhistorytest.Run(t).Record(ctx, "local", sessionhistory.DefaultPolicy())
+			require.NoError(t, err)
+			defer rec.Release()
+			at := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
+			require.NoError(t, rec.AddSample(ctx, sessionhistory.Sample{
+				ID: "mars", Source: sessionhistory.SourceAgent, Time: at, ServerTime: at,
+				Interval: 10 * time.Second, Sessions: len(rows), Heads: heads, BlockedSessions: countBlockedSessions(test.rows),
+			}, rows))
+			lines, err := readBlockerLines(ctx, &rec.Stream, at.Add(-10*time.Second), at)
+			require.NoError(t, err)
+			require.Len(t, lines, 1)
+			assert.Equal(t, test.want, lines[0].blockedSessions)
+			assert.Equal(t, time.Duration(test.want)*10*time.Second, lines[0].blockedTime)
+		})
+	}
+}
+
+func TestBlockingHistory_GroupCountBeforeLimit(t *testing.T) {
+	// Each tree has one immediate waiter. Only the first 200 rows fit.
+	var rows []*sessionRow
+	for i := range maxSampleSessions + 1 {
+		row := blockedRow(1000+i, 0, -2)
+		row.session = &sessionInfo{}
+		rows = append(rows, row)
+	}
+	tree, err := linkBlockingTree(t.Context(), rows)
+	require.NoError(t, err)
+	sampled, heads := newSampledSessions(rows, tree)
+	require.Equal(t, len(rows), heads)
+	for _, s := range sampled[:maxSampleSessions] {
+		row := s.session()
+		require.Equal(t, 1, row.BlockedSessions)
+		require.Equal(t, len(rows), row.GroupBlockedSessions)
 	}
 }
 

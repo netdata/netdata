@@ -217,11 +217,12 @@ WHERE w.wait_rank = 1;
 
 // sampledSession is a row with its place in the blocking tree.
 type sampledSession struct {
-	row         *sessionRow
-	role        string
-	head        sessionhistory.Head
-	root        *sessionRow   // the session at the top of the tree, for a row below it
-	longestWait time.Duration // in the tree, for its top row
+	row          *sessionRow
+	role         string
+	head         sessionhistory.Head
+	root         *sessionRow   // the session at the top of the tree, for a row below it
+	longestWait  time.Duration // in the tree, for its top row
+	groupBlocked int           // distinct sessions waiting on this unnamed type
 }
 
 // newSampledSessions places the rows in their trees and orders them by what is worth storing: the tops of trees,
@@ -235,10 +236,20 @@ func newSampledSessions(rows []*sessionRow, tree blockingTree) ([]sampledSession
 	}
 	tops := make(map[*sessionRow]*sessionRow, len(rows))
 	longest := make(map[*sessionRow]time.Duration)
+	// Multiple requests of one session can wait under different roots
+	// that Blocking History combines into one unnamed line. Count the
+	// union here, before truncation or storage loses the tree membership.
+	waiters := make(map[sessionhistory.Head]map[int]bool)
 	for _, row := range rows {
 		top := topOfTree(row, tops)
 		if len(row.blockers) > 0 {
 			longest[top] = max(longest[top], row.wait.time)
+			if head := tree.head(top); head != sessionhistory.HeadSession {
+				if waiters[head] == nil {
+					waiters[head] = make(map[int]bool)
+				}
+				waiters[head][row.sessionID] = true
+			}
 		}
 	}
 
@@ -255,6 +266,7 @@ func newSampledSessions(rows []*sessionRow, tree blockingTree) ([]sampledSession
 		if s.head != "" {
 			heads++
 			s.longestWait = longest[row]
+			s.groupBlocked = len(waiters[s.head])
 		}
 		switch blocked := len(row.blockers) > 0; {
 		case blocked && blocking[row.sessionID]:
@@ -345,30 +357,31 @@ func (s *sampledSession) blockedFor() time.Duration {
 func (s *sampledSession) session() sessionhistory.Session {
 	row := s.row
 	session := sessionhistory.Session{
-		ID:               row.sessionID,
-		LoginTime:        row.session.loginTime.UTC(),
-		Role:             s.role,
-		Head:             s.head,
-		Application:      row.session.application,
-		Host:             row.session.host,
-		Login:            row.session.login,
-		ClientAddress:    row.clientAddress,
-		Database:         row.database,
-		Status:           row.status,
-		Command:          row.command,
-		WaitType:         row.wait.waitType,
-		WaitTime:         row.wait.time,
-		WaitResource:     row.wait.resource,
-		BlockedBy:        runningQueryBlockedBy(row),
-		BlockedSessions:  row.blockedSessions,
-		LongestWait:      s.longestWait,
-		Duration:         row.duration,
-		OpenTransactions: row.openTransactions,
-		TransactionID:    row.transactionID,
-		TransactionStart: row.transactionStart.UTC(),
-		IsolationLevel:   isolationLevelName(row.isolationLevel),
-		Query:            runningQueryText(row),
-		QueryHash:        row.queryHash,
+		ID:                   row.sessionID,
+		LoginTime:            row.session.loginTime.UTC(),
+		Role:                 s.role,
+		Head:                 s.head,
+		Application:          row.session.application,
+		Host:                 row.session.host,
+		Login:                row.session.login,
+		ClientAddress:        row.clientAddress,
+		Database:             row.database,
+		Status:               row.status,
+		Command:              row.command,
+		WaitType:             row.wait.waitType,
+		WaitTime:             row.wait.time,
+		WaitResource:         row.wait.resource,
+		BlockedBy:            runningQueryBlockedBy(row),
+		BlockedSessions:      row.blockedSessions,
+		GroupBlockedSessions: s.groupBlocked,
+		LongestWait:          s.longestWait,
+		Duration:             row.duration,
+		OpenTransactions:     row.openTransactions,
+		TransactionID:        row.transactionID,
+		TransactionStart:     row.transactionStart.UTC(),
+		IsolationLevel:       isolationLevelName(row.isolationLevel),
+		Query:                runningQueryText(row),
+		QueryHash:            row.queryHash,
 	}
 	if row.wait.waitType != "" {
 		session.WaitCategory = waitcategory.Of(row.wait.waitType)

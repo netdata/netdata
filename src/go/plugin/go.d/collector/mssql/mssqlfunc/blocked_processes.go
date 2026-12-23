@@ -35,9 +35,19 @@ func NewGapFiller(db *sql.DB, serverInfo ServerInfoFunc, eventSession string) *G
 	}
 }
 
+// GapReadError identifies the gaps that consumed an attempt. A bounded
+// batch can leave later gaps queued while the oldest is retried alone.
+type GapReadError struct {
+	Gaps []ReportGap
+	Err  error
+}
+
+func (e *GapReadError) Error() string { return e.Err.Error() }
+func (e *GapReadError) Unwrap() error { return e.Err }
+
 // Fill reads the reports for gaps, which are in order of time. It waits until SQL Server has written the events of
-// the last one to its files. It returns at least the first gap, and leaves out those that it did not come to. After an
-// error a later try can succeed.
+// the last one to its files. Store any returned fills even on error. A GapReadError identifies which
+// of the remaining gaps need to back off. Other gaps are immediately eligible for another batch.
 func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, error) {
 	// One connection for all reads: a new one can reach another server.
 	conn, err := f.db.Conn(ctx)
@@ -69,6 +79,9 @@ func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, erro
 		return fills, nil
 	}
 
+	failed := func(err error) ([]GapFill, error) {
+		return fills, &GapReadError{Gaps: readable, Err: err}
+	}
 	notFilled := func(reason string) []GapFill {
 		for _, gap := range readable {
 			fills = append(fills, gap.NotFilled(reason))
@@ -78,7 +91,7 @@ func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, erro
 
 	source, reason, err := reader.readSource(ctx, server)
 	if err != nil {
-		return nil, fmt.Errorf("reading the event session: %w", err)
+		return failed(fmt.Errorf("reading the event session: %w", err))
 	}
 	if reason != "" {
 		return notFilled(reason), nil
@@ -93,7 +106,7 @@ func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, erro
 	}
 	read, err := reader.readReports(ctx, source.target, readable)
 	if err != nil {
-		return nil, fmt.Errorf("reading the event files: %w", err)
+		return failed(fmt.Errorf("reading the event files: %w", err))
 	}
 	if read.stopped != "" && len(readable) > 1 {
 		// The rows arrive in no guaranteed order. Give the first gap its own
@@ -101,30 +114,37 @@ func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, erro
 		readable = readable[:1]
 		read, err = reader.readReports(ctx, source.target, readable)
 		if err != nil {
-			return nil, fmt.Errorf("reading the event files for the oldest gap: %w", err)
+			return failed(fmt.Errorf("reading the event files for the oldest gap: %w", err))
 		}
 	}
 
 	// Recheck after the read. SQL Server can drop events and delete the oldest file at any time.
-	target := source.target
+	initial := source
 	source, reason, err = reader.readSource(ctx, server)
 	if err != nil {
-		return nil, fmt.Errorf("reading the event session again: %w", err)
+		return failed(fmt.Errorf("reading the event session again: %w", err))
 	}
 	if reason != "" {
 		return notFilled(reason), nil
 	}
-	if target != source.target {
+	if initial.target != source.target {
 		return notFilled("the event file target changed during the read"), nil
 	}
 	names, err := reader.readDatabaseNames(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("reading database names: %w", err)
+		return failed(fmt.Errorf("reading database names: %w", err))
 	}
 	for _, gap := range readable {
 		fill, err := source.fill(ctx, gap, read, names)
 		if err != nil {
 			return nil, err
+		}
+		// A later snapshot cannot disprove loss already observed, for
+		// example when a predicate is removed during the read.
+		if fill.Result == sessionhistory.GapComplete {
+			if reason := initial.missing(gap); reason != "" {
+				fill.Result, fill.Reason = sessionhistory.GapIncomplete, reason
+			}
 		}
 		fills = append(fills, fill)
 	}

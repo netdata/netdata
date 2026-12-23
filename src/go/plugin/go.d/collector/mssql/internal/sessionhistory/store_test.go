@@ -49,11 +49,12 @@ func TestStream_Rows(t *testing.T) {
 	}
 	// SQL Server names the blocker, but it is not a session.
 	orphan := Session{
-		ID:              53,
-		Role:            RoleBlocked,
-		Head:            HeadTransaction,
-		BlockedSessions: 2,
-		LongestWait:     20 * time.Second,
+		ID:                   53,
+		Role:                 RoleBlocked,
+		Head:                 HeadTransaction,
+		GroupBlockedSessions: 2,
+		BlockedSessions:      2,
+		LongestWait:          20 * time.Second,
 	}
 
 	sample := Sample{

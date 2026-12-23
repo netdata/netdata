@@ -319,6 +319,32 @@ func TestRetiredPolicyRetry(t *testing.T) {
 	}
 }
 
+func TestRetiredPolicyAfterFailedSave(t *testing.T) {
+	ctx := t.Context()
+	store := newTestStore(t, t.TempDir())
+	policy := DefaultPolicy()
+	r := newTestRecorder(t, store, "retired", policy)
+	at := time.Now().Add(-48 * time.Hour)
+	require.NoError(t, r.AddSample(ctx, Sample{
+		ID: "retained", Source: SourceAgent, Time: at, ServerTime: at,
+	}, nil))
+	require.NoError(t, r.Flush(ctx))
+	r.Release()
+
+	// Force a save error. A replacement can be visible even when the final
+	// directory sync fails, so leave a valid new policy before maintenance.
+	path := filepath.Join(r.Dir(), policyName)
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Mkdir(path, 0o750))
+	policy.MaxDuration = 24 * time.Hour
+	_, err := store.Record(ctx, r.Job, policy)
+	require.ErrorContains(t, err, "save the limits")
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, savePolicy(r.Dir(), storedPolicy{Version: policyVersion, Job: r.Job, Policy: policy}))
+	require.NoError(t, store.maintainStream(ctx, streamName(r.Job)))
+	assert.NoDirExists(t, r.Dir(), "retirement must honor the new one-day limit on disk")
+}
+
 func TestRetiredPolicyFallback(t *testing.T) {
 	for name, policyData := range map[string][]byte{
 		"missing":   nil,

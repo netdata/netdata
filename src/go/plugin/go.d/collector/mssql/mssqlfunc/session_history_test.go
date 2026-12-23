@@ -55,22 +55,23 @@ func TestSessionHistory(t *testing.T) {
 		}, sessions))
 	}
 	full := sessionhistory.Session{
-		ID:            52,
-		LoginTime:     start,
-		Role:          sessionhistory.RoleBlocked,
-		Head:          sessionhistory.HeadCircle,
-		Application:   "orders",
-		Host:          "web",
-		Login:         "shop",
-		ClientAddress: "192.0.2.1",
-		Database:      "sales",
-		Status:        "suspended",
-		Command:       "UPDATE",
-		WaitType:      "LCK_M_X",
-		WaitCategory:  "Lock",
-		WaitTime:      time.Second,
-		WaitResource:  "KEY: 5:1",
-		BlockedBy:     "51",
+		ID:                   52,
+		LoginTime:            start,
+		Role:                 sessionhistory.RoleBlocked,
+		Head:                 sessionhistory.HeadCircle,
+		GroupBlockedSessions: 1,
+		Application:          "orders",
+		Host:                 "web",
+		Login:                "shop",
+		ClientAddress:        "192.0.2.1",
+		Database:             "sales",
+		Status:               "suspended",
+		Command:              "UPDATE",
+		WaitType:             "LCK_M_X",
+		WaitCategory:         "Lock",
+		WaitTime:             time.Second,
+		WaitResource:         "KEY: 5:1",
+		BlockedBy:            "51",
 		Root: &sessionhistory.Root{
 			Session:     51,
 			Application: "report",
@@ -249,25 +250,26 @@ func TestSessionHistory(t *testing.T) {
 		require.Len(t, rows, 1)
 		cols := body["columns"].(map[string]any)
 		for key, want := range map[string]string{
-			sessionhistory.FieldCommand:         full.Command,
-			sessionhistory.FieldRole:            full.Role,
-			sessionhistory.FieldWaitTime:        "1000",
-			sessionhistory.FieldWaitType:        full.WaitType,
-			sessionhistory.FieldWaitCategory:    full.WaitCategory,
-			sessionhistory.FieldWaitResource:    full.WaitResource,
-			sessionhistory.FieldBlockedBy:       full.BlockedBy,
-			sessionhistory.FieldRootSession:     "51",
-			sessionhistory.FieldRootApplication: full.Root.Application,
-			sessionhistory.FieldRootHost:        full.Root.Host,
-			sessionhistory.FieldRootLogin:       full.Root.Login,
-			sessionhistory.FieldRequest:         "0",
-			sessionhistory.FieldRequestStart:    start.UTC().Format("2006-01-02T15:04:05.000000Z07:00"),
-			sessionhistory.FieldDuration:        "1000",
-			sessionhistory.FieldCPUTime:         "1000",
-			sessionhistory.FieldLogicalReads:    "1",
-			sessionhistory.FieldWrites:          "1",
-			sessionhistory.FieldQueryHash:       full.QueryHash,
-			sessionhistory.FieldIsolationLevel:  full.IsolationLevel,
+			sessionhistory.FieldCommand:              full.Command,
+			sessionhistory.FieldRole:                 full.Role,
+			sessionhistory.FieldWaitTime:             "1000",
+			sessionhistory.FieldWaitType:             full.WaitType,
+			sessionhistory.FieldWaitCategory:         full.WaitCategory,
+			sessionhistory.FieldWaitResource:         full.WaitResource,
+			sessionhistory.FieldBlockedBy:            full.BlockedBy,
+			sessionhistory.FieldGroupBlockedSessions: "1",
+			sessionhistory.FieldRootSession:          "51",
+			sessionhistory.FieldRootApplication:      full.Root.Application,
+			sessionhistory.FieldRootHost:             full.Root.Host,
+			sessionhistory.FieldRootLogin:            full.Root.Login,
+			sessionhistory.FieldRequest:              "0",
+			sessionhistory.FieldRequestStart:         start.UTC().Format("2006-01-02T15:04:05.000000Z07:00"),
+			sessionhistory.FieldDuration:             "1000",
+			sessionhistory.FieldCPUTime:              "1000",
+			sessionhistory.FieldLogicalReads:         "1",
+			sessionhistory.FieldWrites:               "1",
+			sessionhistory.FieldQueryHash:            full.QueryHash,
+			sessionhistory.FieldIsolationLevel:       full.IsolationLevel,
 		} {
 			require.Contains(t, cols, key)
 			index := int(cols[key].(map[string]any)["index"].(float64))
@@ -435,6 +437,29 @@ func TestSessionHistory_InterruptedSample(t *testing.T) {
 	}
 	appendRows("malformed")
 	assert.Equal(t, 503, call(`"selections":{}`).Status, "a coverage error must not return apparently complete data")
+}
+
+func TestSessionHistory_LeftBoundaryLostHeads(t *testing.T) {
+	ctx := t.Context()
+	store := sessionhistorytest.Run(t)
+	rec, err := store.Record(ctx, "prod", sessionhistory.DefaultPolicy())
+	require.NoError(t, err)
+	defer rec.Release()
+	at := time.Now().Add(-time.Minute).Truncate(time.Second)
+	// The file holding the root expired. Its marker is exactly at the start
+	// of the page, so it contributes no time but is still visible in Logs.
+	require.NoError(t, rec.AddSample(ctx, sessionhistory.Sample{
+		ID: "edge", Time: at, ServerTime: at, Source: sessionhistory.SourceAgent,
+		Interval: 10 * time.Second, Sessions: 2, BlockedSessions: 1, Heads: 1, StoredSessions: 2,
+	}, nil))
+	require.NoError(t, rec.Flush(ctx))
+	payload := fmt.Sprintf(`{"after":%d,"before":%d}`, at.Unix(), at.Unix()+2)
+	reply := NewHistoryHandler(store).(funcapi.RawMethodHandler).HandleRaw(ctx, funcapi.RawMethodRequest{
+		Method: sessionHistoryMethodID, Payload: []byte(payload),
+	})
+	require.Equal(t, 200, reply.RawResponse["status"])
+	require.Len(t, reply.RawResponse["data"], 1)
+	assert.Contains(t, fmt.Sprint(reply.RawResponse["message"]), "Missing blockers")
 }
 
 func TestSessionHistory_FirstChart(t *testing.T) {

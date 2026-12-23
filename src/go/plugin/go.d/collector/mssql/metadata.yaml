@@ -2277,6 +2277,11 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Field `MSSQL_BLOCKED_SESSIONS`: sessions that wait for this one, directly or through another session; for a sample, all blocked sessions."
+              - name: Blocked Sessions in Group
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_GROUP_BLOCKED_SESSIONS` counts distinct sessions waiting on blockers of the same unnamed type in this sample. Each tree of that type shows the same total. A session with multiple waiting requests counts once."
               - name: Top of the Tree
                 type: string
                 unit: ""

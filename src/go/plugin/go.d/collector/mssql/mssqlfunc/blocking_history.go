@@ -69,7 +69,12 @@ func (l *blockerLine) add(row *sessionhistory.StoredSession, interval time.Durat
 		l.endSample()
 		l.sampleID, l.sampleInterval = row.Sample.ID, interval
 	}
-	l.sampleBlocked += row.Session.BlockedSessions
+	if row.Head == sessionhistory.HeadSession {
+		l.sampleBlocked += row.Session.BlockedSessions
+	} else {
+		// All heads of this type repeat the same distinct waiter count.
+		l.sampleBlocked = row.GroupBlockedSessions
+	}
 	l.longestWait = max(l.longestWait, row.LongestWait)
 	if row.Source == sessionhistory.SourceReport {
 		l.reported = true

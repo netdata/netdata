@@ -258,6 +258,8 @@ func (p *fieldParser) head(r *StoredSession, name string, value []byte) {
 		r.Head = Head(value)
 	case FieldBlockedSessions:
 		r.Session.BlockedSessions = p.int(value)
+	case FieldGroupBlockedSessions:
+		r.GroupBlockedSessions = p.int(value)
 	case FieldLongestWait:
 		p.seen |= seenLongestWait
 		r.LongestWait = p.duration(value)
@@ -317,6 +319,9 @@ func (p *fieldParser) validateHead(r *StoredSession) {
 	p.require(FieldSession, r.Session.ID > 0)
 	p.require(FieldHead, slices.Contains(heads, r.Head))
 	p.require(FieldBlockedSessions, r.Session.BlockedSessions > 0)
+	if r.Head != HeadSession {
+		p.require(FieldGroupBlockedSessions, r.GroupBlockedSessions >= r.Session.BlockedSessions)
+	}
 	p.require(FieldLongestWait, p.seen&seenLongestWait != 0 && r.LongestWait >= 0)
 	r.Event = p.event
 }

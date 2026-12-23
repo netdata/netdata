@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	mssqlDriver "github.com/microsoft/go-mssqldb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1014,6 +1015,59 @@ func TestSessionRecorder_RetryPerGap(t *testing.T) {
 		open, err := stream.OpenGaps(t.Context(), time.Time{})
 		require.NoError(t, err)
 		assert.Empty(t, open)
+	})
+}
+
+func TestSessionRecorder_FailedIsolatedRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		stream, err := sessionhistorytest.Run(t).Record(ctx, "local", sessionhistory.DefaultPolicy())
+		require.NoError(t, err)
+		defer stream.Release()
+		now := time.Now()
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		start := now.Add(-time.Hour)
+		mock.ExpectQuery("dm_os_sys_info").WillReturnRows(sqlmock.NewRows(make([]string, 8)).
+			AddRow(now, "sql", start, "16.0.1.1", 3, 10, 0, 0))
+		mock.ExpectQuery("sys.server_event_sessions").WillReturnRows(sqlmock.NewRows(make([]string, 8)).
+			AddRow(start, 5000, "events.xel", true, false, start, 0, "events_0_134000000000000000.xel"))
+		// The batch times out, then the oldest gap times out on its own.
+		for range 2 {
+			mock.ExpectQuery("fn_xe_file_target_read_file").WillDelayFor(time.Minute).WillReturnRows(sqlmock.NewRows(make([]string, 3)))
+		}
+		filler := mssqlfunc.NewGapFiller(db, func(string, int) mssqlfunc.ServerInfo {
+			return mssqlfunc.ServerInfo{MajorVersion: 16}
+		}, "blocked")
+		r := sessionRecorder{
+			Logger: logger.New(), stream: stream, maxAge: time.Hour,
+			resumed: true, last: &sessionhistory.Sample{Time: now}, fill: filler.Fill,
+		}
+		for _, age := range []time.Duration{30 * time.Minute, 10 * time.Minute} {
+			from := now.Add(-age)
+			gap := sessionhistory.Gap{
+				From: from, To: from.Add(time.Minute), Time: from.Add(time.Minute), Server: sessionhistory.Server{Name: "sql"},
+				ServerFrom: from, ServerTo: from.Add(time.Minute), Result: sessionhistory.GapOpen,
+			}
+			require.NoError(t, stream.AddGap(ctx, gap))
+			r.gaps = append(r.gaps, gap)
+		}
+		require.NoError(t, stream.Flush(ctx))
+		r.startFill(ctx)
+		result := <-r.filling
+		r.filling = nil
+		require.Error(t, result.err)
+		require.NoError(t, mock.ExpectationsWereMet())
+		r.finishFill(ctx, result)
+
+		// The next attempt should read the second gap immediately, while the first backs off.
+		r.fill = func(context.Context, []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) { return nil, nil }
+		r.startFill(ctx)
+		require.NotNil(t, r.filling)
+		next := <-r.filling
+		require.Len(t, next.gaps, 1)
+		assert.Equal(t, r.gaps[1].From, next.gaps[0].From)
 	})
 }
 

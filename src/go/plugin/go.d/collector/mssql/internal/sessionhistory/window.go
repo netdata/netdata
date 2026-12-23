@@ -72,7 +72,9 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 		covered = append(covered, interval)
 		counted := sample.Time.Sub(later(interval.from, last))
 		last = sample.Time
-		if sample.BlockedSessions > 0 && counted > 0 {
+		// Logs includes the left endpoint and tied timestamps. A marker
+		// with no time to credit still needs its heads verified.
+		if sample.BlockedSessions > 0 {
 			w.expected[sample.ID] = expectedHeads{
 				at:       sample.Time,
 				duration: counted,
@@ -212,7 +214,7 @@ func (w *Window) CheckHeads(
 			reported[key] = true
 		}
 		found[id]++
-		if visit != nil {
+		if visit != nil && want.duration > 0 {
 			visit(&row, want.duration)
 		}
 	}

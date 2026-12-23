@@ -41,6 +41,9 @@ func TestStream_RequiredEvidence(t *testing.T) {
 		FieldLongestWait:     "0",
 	}
 	brokenDisplay := maps.Clone(session)
+	unnamed := maps.Clone(session)
+	unnamed[FieldHead] = string(HeadTransaction)
+	unnamed[FieldGroupBlockedSessions] = "2"
 	brokenDisplay[FieldCPUTime] = "damaged unused payload"
 	gap := map[string]string{
 		fieldTime:       marker[fieldTime],
@@ -73,6 +76,7 @@ func TestStream_RequiredEvidence(t *testing.T) {
 		"missing clock for replay":        {marker, FieldServerTime, "reported"},
 		"malformed unused field":          {brokenDisplay, "", "heads"},
 		"missing blocker count":           {session, FieldBlockedSessions, "heads"},
+		"missing unnamed group total":     {unnamed, FieldGroupBlockedSessions, "heads"},
 		"closed gap with zero reports":    {gap, "", "gaps"},
 		"closed gap missing report count": {gap, FieldGapSamples, "gaps"},
 		"open gap without report count":   {openGap, "", "gaps"},

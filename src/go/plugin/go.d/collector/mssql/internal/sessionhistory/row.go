@@ -13,16 +13,17 @@ import (
 
 // Journal fields of a row. The dashboard uses them as column and filter IDs.
 const (
-	FieldMessage         = "MESSAGE"
-	FieldJob             = "MSSQL_JOB"
-	FieldEvent           = "MSSQL_EVENT"
-	FieldSource          = "MSSQL_SOURCE"
-	FieldSampleID        = "MSSQL_SAMPLE_ID"
-	FieldInterval        = "MSSQL_INTERVAL_MS"
-	FieldServer          = "MSSQL_SERVER"
-	FieldServerStart     = "MSSQL_SERVER_START"
-	FieldServerTime      = "MSSQL_SERVER_TIME"
-	FieldBlockedSessions = "MSSQL_BLOCKED_SESSIONS"
+	FieldMessage              = "MESSAGE"
+	FieldJob                  = "MSSQL_JOB"
+	FieldEvent                = "MSSQL_EVENT"
+	FieldSource               = "MSSQL_SOURCE"
+	FieldSampleID             = "MSSQL_SAMPLE_ID"
+	FieldInterval             = "MSSQL_INTERVAL_MS"
+	FieldServer               = "MSSQL_SERVER"
+	FieldServerStart          = "MSSQL_SERVER_START"
+	FieldServerTime           = "MSSQL_SERVER_TIME"
+	FieldBlockedSessions      = "MSSQL_BLOCKED_SESSIONS"
+	FieldGroupBlockedSessions = "MSSQL_GROUP_BLOCKED_SESSIONS"
 
 	FieldSession          = "MSSQL_SESSION_ID"
 	FieldRequest          = "MSSQL_REQUEST_ID"
@@ -178,6 +179,9 @@ type Session struct {
 	// BlockedSessions counts the sessions below this one in the tree. For the top row of a tree whose top is not a
 	// session, it includes that row.
 	BlockedSessions int
+	// GroupBlockedSessions counts distinct waiters across all trees of
+	// this unnamed blocker type. Only their top rows carry it.
+	GroupBlockedSessions int
 	// LongestWait is the longest wait in the tree. Only its top row has it.
 	LongestWait time.Duration
 
@@ -336,6 +340,9 @@ func (s *Session) encode(f *eventjournal.Fields) {
 	if s.Head != "" {
 		f.AddString(FieldHead, string(s.Head))
 		addDuration(f, FieldLongestWait, s.LongestWait)
+		if s.Head != HeadSession {
+			f.AddInt(FieldGroupBlockedSessions, int64(s.GroupBlockedSessions))
+		}
 	}
 	addText(f, FieldApplication, s.Application)
 	addText(f, FieldHost, s.Host)
