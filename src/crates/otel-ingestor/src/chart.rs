@@ -1602,6 +1602,51 @@ mod tests {
             assert!(text(&buf).contains("END 30\n")); // data slot 20 + interval 10
         }
 
+        /// Without the third word of `END`, the agent ignores the time of
+        /// every slot but the first one and moves a chart that was quiet for
+        /// long to its own clock, interpolating from the last value: one
+        /// event is then charted as more than one.
+        #[test]
+        fn every_slot_makes_the_agent_use_its_own_time() {
+            let mut chart = Chart::new(
+                "test",
+                ChartAggregationType::DeltaSum,
+                ChartType::Line,
+                ChartConfig::default(),
+            );
+            let mut buf = Vec::new();
+
+            // The first event, in slot 1500.
+            chart.ingest("value", 1.0, ns(1508), 0);
+            emit(&mut chart, 1511, &mut buf);
+
+            // The next export, 60 s later: catch-up slots, then its own.
+            chart.ingest("value", 1.0, ns(1568), 0);
+            emit(&mut chart, 1571, &mut buf);
+
+            // No more data: the first fill comes when the grace period ends.
+            chart.backdate_last_ingest(ChartConfig::default().grace_period);
+            emit(&mut chart, 1629, &mut buf);
+
+            let ends: Vec<&str> = text(&buf)
+                .lines()
+                .filter(|line| line.starts_with("END "))
+                .collect();
+            assert_eq!(
+                ends,
+                [
+                    "END 1510 0 1",
+                    "END 1520 0 1",
+                    "END 1530 0 1",
+                    "END 1540 0 1",
+                    "END 1550 0 1",
+                    "END 1560 0 1",
+                    "END 1570 0 1",
+                    "END 1580 0 1",
+                ]
+            );
+        }
+
         #[test]
         fn delta_sum_catchup_emits_zero() {
             let mut chart = Chart::new(
