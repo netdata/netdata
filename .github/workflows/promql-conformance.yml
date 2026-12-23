@@ -64,7 +64,7 @@ jobs:
       - name: Install pytest
         # PyYAML: test_sre_inventory.py imports it, and the run stops at collection without it.
         run: |
-          python3 -m pip install --disable-pip-version-check \
+          python3 -m pip install --disable-pip-version-check --only-binary :all: \
             pytest==9.1.1 pytest-xdist==3.9.0 PyYAML==6.0.5 \
             execnet==2.1.2 iniconfig==2.3.1 packaging==26.4 pluggy==1.7.0 Pygments==2.21.0
       - name: Check the tools

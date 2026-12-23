@@ -87,7 +87,7 @@ jobs:
           python-version: '3.12'
       - name: Install pytest
         run: |
-          python3 -m pip install --disable-pip-version-check \
+          python3 -m pip install --disable-pip-version-check --only-binary :all: \
             pytest==9.1.1 iniconfig==2.3.1 packaging==26.4 pluggy==1.7.0 Pygments==2.21.0
       - name: Install Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
