@@ -459,12 +459,8 @@ inline void rrdinstance_from_rrdset(RRDSET *st) {
 
                     // only if a newer dimension has not taken the metric over
                     spinlock_lock(&ri_old->spinlock);
-                    if(rrdmetric_rrddim_atomic_load(rm_old) == rd) {
-                        rrdmetric_set_deleted_overwrite(rm_old, RRD_FLAG_UPDATED|RRD_FLAG_LIVE_RETENTION|RRD_FLAG_UPDATE_REASON_UNUSED|RRD_FLAG_UPDATE_REASON_ZERO_RETENTION);
-                        rrdmetric_rrddim_atomic_store(rm_old, NULL);
-                        rm_old->first_time_s = 0;
-                        rm_old->last_time_s = 0;
-                    }
+                    if(rrdmetric_rrddim_atomic_load(rm_old) == rd)
+                        rrdmetric_give_uuid_away(rm_old);
                     spinlock_unlock(&ri_old->spinlock);
 
                     rrdmetric_release(rd->rrdcontexts.rrdmetric);
@@ -490,8 +486,10 @@ inline void rrdinstance_from_rrdset(RRDSET *st) {
         }
         spinlock_unlock(&ri_old->spinlock);
 
-        if(owned)
+        if(owned) {
+            rrdmetrics_move_archived(ri_old, rrdinstance_acquired_value(ria));
             rrdinstance_trigger_updates(ri_old);
+        }
         rrdinstance_release(ria_old);
 
         rrdcontext_release(rca_old);

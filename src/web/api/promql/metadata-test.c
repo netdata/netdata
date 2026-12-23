@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "provider-test.h"
+#include "body.h"
 #include "database/contexts/rrdcontext-internal.h"
+#include "web/server/web_client_cache.h"
 
 extern sqlite3 *db_context_meta;
 
@@ -420,16 +422,14 @@ static int context_filter_fixture(void) {
     errors += filter_scan(&fixture, (FILTER_SCAN){"dimension-excluded", {context, not_equal(dimension)}, .rows = 0, end}, NULL);
     errors += filter_scan(&fixture, (FILTER_SCAN){"host-excluded", {context, other_host}, .rows = 0, end}, NULL);
 
-    // A filter that excludes a broken metric also hides its error.
+    // A metric without a UUID has no samples: its chart changed context.
     RRDINSTANCE *instance = rrdinstance_acquired_value(chart->rrdcontexts.rrdinstance);
     RRDMETRIC *metric = rrdmetric_acquired_value(dimensions[0]->rrdcontexts.rrdmetric);
     rrdinstance_metadata_lock(instance);
     UUIDMAP_ID saved_uuid = metric->uuid;
     metric->uuid = 0;
     rrdinstance_metadata_unlock(instance);
-    errors += filter_scan(&fixture, (FILTER_SCAN){"excluded-identity-error",
-        {fixture_matcher("netdata_context", "fixture_filter")}, .rows = 1, end, "fixture_filter"}, NULL);
-    errors += filter_scan(&fixture, (FILTER_SCAN){"included-identity-error", {exact}, .rows = 0, failed}, NULL);
+    errors += filter_scan(&fixture, (FILTER_SCAN){"metric-without-uuid", {exact}, .rows = 0, end}, NULL);
     rrdinstance_metadata_lock(instance);
     metric->uuid = saved_uuid;
     rrdinstance_metadata_unlock(instance);
@@ -468,7 +468,175 @@ static int context_filter_fixture(void) {
     return errors;
 }
 
+static bool never_interrupted(struct web_client *client __maybe_unused, void *data __maybe_unused) { return false; }
+
+// Whether the answer of this Agent to an HTTP request contains `expected`.
+static bool http_answers(const char *target, const char *expected) {
+    size_t memory = 0;
+    struct web_client *client = web_client_create(&memory);
+    client->mode = HTTP_REQUEST_MODE_GET;
+    client->acl = client->port_acl = HTTP_ACL_METRICS;
+    client->user_auth.access = HTTP_ACCESS_ANONYMOUS_DATA;
+    client->interrupt.callback = never_interrupted; // the client has no socket
+    now_monotonic_high_precision_timeval(&client->timings.tv_in);
+    if(web_client_decode_path_and_query_string(client, target) != HTTP_VALIDATION_OK) fatal("PromQL fixture: bad URL %s", target);
+    char *path = strdupz(buffer_tostring(client->url_path_decoded));
+    web_client_api_request_with_node_selection(localhost, client, path);
+    freez(path);
+    PROMQL_BODY *body = client->response.promql_body;
+    size_t length = body ? promql_body_length(body) : buffer_strlen(client->response.data);
+    char *answer = callocz(1, length + 1);
+    memcpy(answer, body ? (const char *)promql_body_bytes(body) : buffer_tostring(client->response.data), length);
+    bool found = strstr(answer, expected) != NULL;
+    if(!found) fprintf(stderr, "%s: expected %s, got %s\n", target, expected, answer);
+    freez(answer);
+    web_client_free(client);
+    return found;
+}
+
+// PromQL finds `series` series with the contexts that match `contexts`, all of `context`.
+static bool promql_finds(const char *contexts, const char *context, unsigned series) {
+    char query[256], target[512], expected[256] = "\"result\":[]";
+    snprintfz(query, sizeof(query), "count by(netdata_context)({__name__=~\"%s\",__name__=~\"fixture[.].*\"})", contexts);
+    char *encoded = url_encode(query);
+    snprintfz(target, sizeof(target), "/api/v1/query?time=%" PRId64 "&query=%s", FIXTURE_BASE + 4, encoded);
+    freez(encoded);
+    if(series)
+        snprintfz(expected, sizeof(expected), "\"result\":[{\"metric\":{\"netdata_context\":\"%s\"},\"value\":[%" PRId64 ",\"%u\"]}]",
+                  context, FIXTURE_BASE + 4, series);
+    return http_answers(target, expected);
+}
+
+static bool data_has(const char *context, const char *expected) {
+    char target[256];
+    snprintfz(target, sizeof(target), "/api/v3/data?scope_contexts=%s&after=%" PRId64 "&before=%" PRId64 "&points=1&group_by=dimension",
+              context, FIXTURE_BASE, FIXTURE_BASE + 4);
+    return http_answers(target, expected);
+}
+
+static int moved_chart_case(const char *name, int errors, const char *context, const char *left) {
+    errors += !promql_finds(left, NULL, 0) + !promql_finds(context, context, 2) + !promql_finds("fixture[.]moved_.*", context, 2);
+    errors += !data_has(context, "\"id\":\"gone\"") + !data_has(left, "\"labels\":[\"time\"]");
+    printf("{\"moved_chart_case\":\"%s\",\"errors\":%d}\n", name, errors);
+    return errors;
+}
+
+static RRDSET *moved_chart(const char *context) {
+    return fixture_chart("moving", context, "Moved chart fixture", "units", 1);
+}
+
+// Reads with PromQL while the chart moves. The chart's row in the metadata database is stored again only when it moves.
+static int move_during_read(RRDSET *chart, const char *first, const char *second) {
+    FIXTURE_READER fixture = {0};
+    const netdata_promql_bounds_t bounds = {fixture_ms(0), fixture_ms(10)};
+    fixture_open(&fixture, (netdata_promql_read_t){.bounds = bounds});
+    const netdata_promql_matcher_t matcher = fixture_matcher("netdata_context", first);
+    void *selection = fixture_select(&fixture, &matcher, 1), *cursor = NULL;
+    netdata_promql_series_t series, other;
+    if(fixture.reader.selection_next(selection, &series) != NETDATA_PROMQL_STATUS_OK) fatal("PromQL fixture: the chart has no series");
+
+    rrdset_flag_clear(chart, RRDSET_FLAG_METADATA_UPDATE);
+    int errors = moved_chart(first) != chart || rrdset_flag_check(chart, RRDSET_FLAG_METADATA_UPDATE);
+    errors += moved_chart(second) != chart || !rrdset_flag_check(chart, RRDSET_FLAG_METADATA_UPDATE);
+
+    // The walk gives the other name of the found metric, leaves the other metric out, and does not fail.
+    unsigned rows = 0;
+    netdata_promql_status_t status;
+    while((status = fixture.reader.selection_next(selection, &other)) == NETDATA_PROMQL_STATUS_OK) {
+        fixture.reader.series_close(other.handle);
+        rows++;
+    }
+    errors += status != NETDATA_PROMQL_STATUS_END || rows != 1;
+    // The samples of the found metric stay readable.
+    errors += fixture.reader.cursor_open(series.handle, bounds, &cursor) != NETDATA_PROMQL_STATUS_OK;
+    if(cursor) fixture.reader.cursor_close(cursor);
+    fixture.reader.series_close(series.handle);
+    fixture.reader.selection_close(selection);
+    fixture.reader.close(fixture.reader.context);
+    return errors;
+}
+
+// A collector defines a chart again with another context: all its samples belong to that context.
+static int moved_chart_fixture(void) {
+    const char *first = "fixture.moved_first", *second = "fixture.moved_second";
+    RRDSET *chart = moved_chart(first);
+    RRDDIM *dimension = rrddim_add(chart, "value", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    RRDDIM *gone = rrddim_add(chart, "gone", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    for(unsigned i = 1; i <= 4; i++) {
+        fixture_store(dimension, 0, i, 5, 5, 1, SN_FLAG_NONE);
+        fixture_store(gone, 0, i, 5, 5, 1, SN_FLAG_NONE);
+    }
+    const UUIDMAP_ID gone_uuid = gone->uuid; // the metric keeps it in the map
+    // This dimension is not collected any more. Its samples stay.
+    rrddim_finalize_collection_and_check_retention(gone);
+    rrddim_free(chart, gone);
+    int errors = moved_chart_case("before", 0, first, second);
+    errors += moved_chart_case("moved", move_during_read(chart, first, second), second, first);
+
+    // What the contexts worker does within a second, after a database rotation and after a child disconnected.
+    rrdcontext_recalculate_host_retention(localhost, RRD_FLAG_NONE, false);
+    errors += moved_chart_case("worker", 0, second, first);
+    rrdcontext_recalculate_host_retention(localhost, RRD_FLAG_UPDATE_REASON_DB_ROTATION, false);
+    errors += moved_chart_case("rotation", 0, second, first);
+    rrdcontext_recalculate_host_retention(localhost, RRD_FLAG_UPDATE_REASON_DISCONNECTED_CHILD, false);
+    errors += moved_chart_case("child-disconnected", 0, second, first);
+
+    moved_chart(first);
+    rrdcontext_recalculate_host_retention(localhost, RRD_FLAG_NONE, false);
+    errors += moved_chart_case("returned", 0, first, second);
+
+    // The emptied instance is removed.
+    moved_chart(second);
+    rrdcontext_recalculate_host_retention(localhost, RRD_FLAG_NONE, false);
+    rrdcontext_garbage_collect_single_host(localhost, false);
+    RRDCONTEXT *emptied = dictionary_get(localhost->rrdctx.contexts, first);
+    errors += moved_chart_case("clean-up", emptied && dictionary_entries(emptied->rrdinstances), second, first);
+
+    // The other dimension is collected again, and continues its samples.
+    gone = rrddim_add(chart, "gone", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    errors += moved_chart_case("collected-again", gone->uuid != gone_uuid, second, first);
+
+    rrddim_finalize_collection_and_check_retention(gone);
+    rrddim_finalize_collection_and_check_retention(dimension);
+    rrdset_free(chart);
+    return errors;
+}
+
+// A metric is not without samples because it, its instance or its context has the flag that says so.
+static int flagged_chart_case(const char *name, RRDSET *chart, RRDDIM *dimension, bool flagged) {
+    const char *context = string2str(chart->context);
+    int errors = !flagged + !promql_finds(context, context, 1);
+    printf("{\"flagged_chart_case\":\"%s\",\"errors\":%d}\n", name, errors);
+    rrddim_finalize_collection_and_check_retention(dimension);
+    rrdset_free(chart);
+    return errors;
+}
+
+static int flagged_chart_fixture(void) {
+    // The worker looks at a new chart before it has a sample.
+    RRDSET *chart = fixture_chart("fresh", "fixture.fresh", "Flagged chart fixture", "units", 1);
+    RRDDIM *dimension = rrddim_add(chart, "value", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    rrdcontext_recalculate_host_retention(localhost, RRD_FLAG_NONE, false);
+    fixture_store(dimension, 0, 4, 5, 5, 1, SN_FLAG_NONE);
+    int errors = flagged_chart_case("new", chart, dimension,
+                                    rrd_flag_is_deleted(rrdcontext_acquired_value(chart->rrdcontexts.rrdcontext)));
+
+    // All samples of a dimension expire, and then it is collected again.
+    chart = fixture_chart("idle", "fixture.idle", "Flagged chart fixture", "units", 1);
+    dimension = rrddim_add(chart, "value", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    fixture_store(dimension, 0, 1, 5, 5, 1, SN_FLAG_NONE);
+    rrdcontext_recalculate_host_retention(localhost, RRD_FLAG_NONE, false);
+    RRDMETRIC *metric = rrdmetric_acquired_value(dimension->rrdcontexts.rrdmetric);
+    for(size_t tier = 0; tier < nd_profile.storage_tiers; tier++)
+        localhost->db[tier].eng->api.metric_retention_delete_by_id(localhost->db[tier].si, rrdmetric_uuid_id(metric));
+    rrdcontext_recalculate_host_retention(localhost, RRD_FLAG_UPDATE_REASON_DB_ROTATION, false);
+    fixture_store(dimension, 0, 4, 5, 5, 1, SN_FLAG_NONE);
+    rrdcontext_recalculate_host_retention(localhost, RRD_FLAG_UPDATE_REASON_DB_ROTATION, false);
+    errors += flagged_chart_case("expired", chart, dimension, rrd_flag_is_deleted(metric));
+    return errors;
+}
+
 int promql_metadata_reference_fixture(RRDSET *chart, RRDDIM *dimension) {
     return live_chart_fixture(chart, dimension) + archived_chart_fixture() + names_retention_fixture() +
-        description_fixture(chart) + context_filter_fixture();
+        description_fixture(chart) + context_filter_fixture() + moved_chart_fixture() + flagged_chart_fixture();
 }

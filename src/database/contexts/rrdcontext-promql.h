@@ -49,6 +49,7 @@ typedef struct {
 } RRDCONTEXT_PROMQL_METRIC_VIEW;
 
 // Successful lock binds the UUID and all mutable fields to one instance. Retain strings before unlock.
+// It fails for a metric without a UUID: its chart changed context, and the metric of the new context has the samples.
 bool rrdcontext_promql_metric_lock(RRDCONTEXT_PROMQL_CURSOR *cursor, RRDCONTEXT_PROMQL_METRIC_VIEW *view);
 void rrdcontext_promql_metric_unlock(RRDCONTEXT_PROMQL_CURSOR *cursor);
 // Call unlocked, then lock and check the metric again.

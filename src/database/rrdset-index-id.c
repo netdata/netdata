@@ -54,6 +54,7 @@ struct rrdset_constructor {
         RRDSET_REACT_PLUGIN_UPDATED         = (1 << 2),
         RRDSET_REACT_MODULE_UPDATED         = (1 << 3),
         RRDSET_REACT_CHART_ACTIVATED        = (1 << 4),
+        RRDSET_REACT_CONTEXT_UPDATED        = (1 << 5),
     } react_action;
 };
 
@@ -269,7 +270,7 @@ static bool rrdset_conflict_callback(const DICTIONARY_ITEM *item __maybe_unused,
         ctr->react_action |= RRDSET_REACT_UPDATED;
 
     if(rrdset_metadata_field_update(&st->context, ctr->context))
-        ctr->react_action |= RRDSET_REACT_UPDATED;
+        ctr->react_action |= RRDSET_REACT_CONTEXT_UPDATED;
 
     if(st->chart_type != ctr->chart_type) {
         st->chart_type = ctr->chart_type;
@@ -312,7 +313,8 @@ static void rrdset_react_callback(const DICTIONARY_ITEM *item __maybe_unused, vo
     st->collector_tid = gettid_cached();
     rrdset_touch_last_accessed_time_s(st);
 
-    if(ctr->react_action & (RRDSET_REACT_NEW | RRDSET_REACT_PLUGIN_UPDATED | RRDSET_REACT_MODULE_UPDATED)) {
+    // A changed context is stored: on a restart the chart's metrics are loaded into the context of its row.
+    if(ctr->react_action & (RRDSET_REACT_NEW | RRDSET_REACT_PLUGIN_UPDATED | RRDSET_REACT_MODULE_UPDATED | RRDSET_REACT_CONTEXT_UPDATED)) {
         if (ctr->react_action & RRDSET_REACT_NEW) {
             if(unlikely(rrdcontext_find_chart_uuid(st,  &st->chart_uuid)))
                 uuid_generate(st->chart_uuid);

@@ -345,10 +345,8 @@ static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, netdata_pro
     for(;;) {
         if(!promql_read_poll(frame)) { *status = frame->interrupted; return NULL; }
         RRDCONTEXT_PROMQL_METRIC_VIEW metric;
-        if(!rrdcontext_promql_metric_lock(catalogue, &metric)) {
-            *status = promql_provider_error(provider, "metric metadata changed during selection");
-            return NULL;
-        }
+        // The chart of this metric changed context: its samples are found there.
+        if(!rrdcontext_promql_metric_lock(catalogue, &metric)) return NULL;
         if(provider->capacity) {
             PROMQL_PHYSICAL *known = provider->physical[physical_slot(provider, host, metric.uuid)];
             if(known && known != PHYSICAL_REMOVED) {

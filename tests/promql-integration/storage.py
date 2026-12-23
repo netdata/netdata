@@ -104,6 +104,9 @@ DESCRIPTION_CASES = {"archived-description-unloaded", "description-no-samples", 
                      "description-updated-strings", "description-deleted-metric", "description-deleted-instance",
                      "description-deleted-context", "description-no-dimensions", "description-cancel-after-row",
                      "description-both-types", "description-enough"}
+MOVED_CHART_CASES = {"before", "moved", "worker", "rotation", "child-disconnected", "returned", "clean-up",
+                     "collected-again"}
+FLAGGED_CHART_CASES = {"new", "expired"}
 API_HANDLER_CASES = {
     "scalar",
     "live-gauge",
@@ -208,6 +211,8 @@ READ_CASES = {
     "discovery_case": DISCOVERY_CASES,
     "metadata_ref_case": METADATA_REF_CASES,
     "metadata_description_case": DESCRIPTION_CASES,
+    "moved_chart_case": MOVED_CHART_CASES,
+    "flagged_chart_case": FLAGGED_CHART_CASES,
     "gzip_case": {"interrupted"},
     "aclk_source_case": ACLK_SOURCE_CASES,
     "native_case": NATIVE_CASES,
