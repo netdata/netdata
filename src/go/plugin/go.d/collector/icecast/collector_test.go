@@ -78,6 +78,30 @@ func TestCollector_Collect(t *testing.T) {
 				`source_listeners{source="efg"}`: 10,
 			},
 		},
+		// Icecast 2.4.4 sends these names without quotes.
+		"names that look like a number or a boolean": {
+			page: []byte(`{"icestats":{"source":[
+				{"server_name":538,"listeners":4},
+				{"server_name":99.50,"listeners":5},
+				{"server_name":true,"listeners":6},
+				{"server_name":"007","listeners":7}
+			]}}`),
+			want: map[string]float64{
+				`source_listeners{source="538"}`:   4,
+				`source_listeners{source="99.50"}`: 5,
+				`source_listeners{source="true"}`:  6,
+				`source_listeners{source="007"}`:   7,
+			},
+		},
+		"empty name": {
+			page: []byte(`{"icestats":{"source":[
+				{"server_name":null,"listeners":7},
+				{"server_name":"Radio FM","listeners":9}
+			]}}`),
+			want: map[string]float64{
+				`source_listeners{source="Radio FM"}`: 9,
+			},
+		},
 		"source without a name": {
 			page: []byte(`{"icestats":{"source":[
 				{"listeners":7},

@@ -57,8 +57,8 @@ func TestCollector_SourcesWithOneChartID(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			first := sourceStats{Name: test.first, Listeners: 8}
-			other := sourceStats{Name: test.other, Listeners: 5}
+			first := sourceStats{Name: sourceName(test.first), Listeners: 8}
+			other := sourceStats{Name: sourceName(test.other), Listeners: 5}
 			c, srv := newTestCollector(t, statusPage(t, first, other))
 			var logs bytes.Buffer
 			c.Logger = logger.NewWithWriter(&logs)

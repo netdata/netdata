@@ -29,7 +29,7 @@ func (c *Collector) collect(ctx context.Context) error {
 		if stats.Name == "" {
 			continue
 		}
-		if src := c.trackSource(stats.Name); src != nil {
+		if src := c.trackSource(string(stats.Name)); src != nil {
 			c.listeners.Observe(float64(stats.Listeners), src.labels)
 		}
 	}
