@@ -132,6 +132,7 @@ import (
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/supervisord"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/systemdunits"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/tengine"
+	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/tensorust_research"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/testrandom"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/tomcat"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/tor"

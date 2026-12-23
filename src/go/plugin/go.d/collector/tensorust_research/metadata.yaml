@@ -1,0 +1,150 @@
+plugin_name: go.d.plugin
+modules:
+  - meta:
+      id: collector-go.d.plugin-tensorust_research
+      plugin_name: go.d.plugin
+      module_name: tensorust_research
+      monitored_instance:
+        name: Tensorust Public Research
+        link: https://tools.tensorust.com/
+        icon_filename: globe.svg
+        categories:
+          - data-collection.applications
+      keywords:
+        - public data
+        - job postings
+        - social engagement
+      related_resources:
+        integrations:
+          list: []
+      info_provided_to_referring_integrations:
+        description: ""
+    overview:
+      data_collection:
+        metrics_description: |
+          Track the size and freshness of public job posting or Instagram post samples, including whether the free sample reached its limit. Jobs include the number of listings with disclosed pay. Instagram samples include coverage and sums of available engagement counts.
+        method_description: |
+          Each collection sends the selected public keywords and location or profile to the Tensorust HTTPS research feed API. The response includes a timestamp and sample coverage so cached data and partial results are visible. No API key or paid account is required.
+      supported_platforms:
+        include: []
+        exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: No additional permissions are required.
+      default_behavior:
+        auto_detection:
+          description: No jobs are started automatically. Configure a job with public search parameters to enable polling.
+        limits:
+          description: |
+            The free feed returns up to 10 job listings or 12 Instagram posts. Samples are cached for 15 minutes and may be served stale for an additional hour when the source is unavailable. When the cap chart shows 1, the sample reached its limit. The status section of the [public research feed API](https://tools.tensorust.com/research-api/openapi.json) contains a report link with coverage details and available expanded research options.
+        performance_impact:
+          description: One HTTP request per job and collection interval.
+    setup:
+      prerequisites:
+        list: []
+      configuration:
+        file:
+          name: go.d/tensorust_research.conf
+        options:
+          description: |
+            Choose one source per job. Use public search parameters only, as they are sent to the external feed service.
+          folding:
+            title: Config options
+            enabled: true
+          list:
+            - name: source
+              description: Public LinkedIn jobs or Instagram profile posts.
+              default_value: ""
+              required: true
+            - name: keywords
+              description: Public job search keywords.
+              default_value: ""
+              required: false
+            - name: location
+              description: Public job search location.
+              default_value: ""
+              required: false
+            - name: target
+              description: Public Instagram username or profile URL.
+              default_value: ""
+              required: false
+            - name: update_every
+              description: Data collection interval in seconds.
+              default_value: 900
+              required: false
+            - name: vnode
+              description: Optional Virtual Node for the charts of this job.
+              default_value: ""
+              required: false
+        examples:
+          folding:
+            title: Config
+            enabled: true
+          list:
+            - name: Public jobs
+              description: Track freshness and disclosure for a public job search.
+              config: |
+                jobs:
+                  - name: public_jobs
+                    source: linkedin-jobs
+                    keywords: software engineer
+                    location: United States
+            - name: Instagram public posts
+              description: Monitor a public profile sample and engagement coverage.
+              config: |
+                jobs:
+                  - name: nasa_posts
+                    source: instagram-posts
+                    target: nasa
+    troubleshooting:
+      problems:
+        list: []
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: Metrics describe the bounded sample returned by the public feed.
+      availability: []
+      scopes:
+        - name: global
+          description: Metrics refer to a single configured public research source.
+          labels: []
+          metrics:
+            - name: tensorust_research.sample_items
+              description: Public Sample Entries
+              unit: entries
+              chart_type: line
+              dimensions:
+                - name: entries
+            - name: tensorust_research.sample_age
+              description: Public Sample Age
+              unit: seconds
+              chart_type: line
+              dimensions:
+                - name: age
+            - name: tensorust_research.sample_capped
+              description: Public Sample Cap Indicator
+              unit: status
+              chart_type: line
+              dimensions:
+                - name: capped
+            - name: tensorust_research.salary_disclosed
+              description: Listings With Disclosed Pay
+              unit: listings
+              chart_type: line
+              dimensions:
+                - name: disclosed
+            - name: tensorust_research.engagement_coverage
+              description: Posts With Known Engagement Counts
+              unit: posts
+              chart_type: line
+              dimensions:
+                - name: likes
+                - name: comments
+            - name: tensorust_research.engagement_totals
+              description: Sum of Available Engagement Counts
+              unit: interactions
+              chart_type: line
+              dimensions:
+                - name: likes
+                - name: comments
