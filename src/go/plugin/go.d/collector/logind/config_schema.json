@@ -35,7 +35,7 @@
       "ui:help": "The job fails to start when the D-Bus system bus or systemd-logind is not available. With a retry interval, the job starts on its own when they become available."
     },
     "timeout": {
-      "ui:help": "Applies to each request to systemd-logind. Accepts decimals, for example `1.5`."
+      "ui:help": "Applies to connecting to D-Bus and to each request to systemd-logind. Accepts decimals, for example `1.5`."
     }
   }
 }

@@ -25,21 +25,21 @@ func (c *Collector) countUsers(ctx context.Context, conn logindConn) (userCounts
 
 	var counts userCounts
 	for _, user := range users {
-		state, err := conn.GetUserProperty(ctx, user.Path, "State")
+		state, err := conn.GetUserState(ctx, user)
 		if isGone(err) {
 			continue
 		}
 		if err != nil {
 			return userCounts{}, fmt.Errorf("get user state: %w", err)
 		}
-		c.countUser(&counts, state.Value())
+		c.countUser(&counts, state)
 	}
 	return counts, nil
 }
 
 // countUser adds one user to the counts. The states are described in
 // https://www.freedesktop.org/software/systemd/man/latest/sd_uid_get_state.html.
-func (c *Collector) countUser(counts *userCounts, state any) {
+func (c *Collector) countUser(counts *userCounts, state string) {
 	switch state {
 	case "offline":
 		counts.offline++

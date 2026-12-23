@@ -118,7 +118,7 @@ modules:
               default_value: 1
               required: false
               detailed_description: |
-                The timeout applies to each request. Netdata sends one request for the list of sessions, one for the list of users, and one for every session and user.
+                The timeout applies to connecting to D-Bus, and to each request. Netdata sends one request for the list of sessions, one for the list of users, and one for every session and user.
         examples:
           folding:
             title: Config
@@ -171,9 +171,9 @@ modules:
 
               If the host does not use systemd-logind, this integration has nothing to monitor.
           - error: "list sessions: context deadline exceeded"
-            when: The message can also start with `get session properties`, `list users`, or `get user state`.
+            when: The message can also start with `connect to logind`, `get session properties`, `list users`, or `get user state`.
             cause: |
-              systemd-logind did not answer within `timeout`. The host is overloaded, or systemd-logind is busy.
+              D-Bus or systemd-logind did not answer within `timeout`. The host is overloaded, or one of these services is busy.
             fix: |
               See how long an answer takes:
 

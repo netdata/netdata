@@ -16,7 +16,7 @@ func (c *Collector) queryLogind(ctx context.Context) (loginCounts, error) {
 	if err := ctx.Err(); err != nil {
 		return loginCounts{}, err
 	}
-	conn, err := c.openConnection()
+	conn, err := c.openConnection(ctx)
 	if err != nil {
 		return loginCounts{}, err
 	}

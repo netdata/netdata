@@ -44,7 +44,7 @@ type Collector struct {
 	store   metrix.CollectorStore
 	metrics metrics
 
-	connect func(requestTimeout time.Duration) (logindConn, error)
+	connect func(ctx context.Context, timeout time.Duration) (logindConn, error)
 	conn    logindConn
 }
 

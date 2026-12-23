@@ -18,7 +18,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
-	"github.com/coreos/go-systemd/v22/login1"
 	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -262,7 +261,7 @@ func newTestCollector(t *testing.T, conn *mockConn) *Collector {
 	t.Helper()
 
 	c := New()
-	c.connect = func(time.Duration) (logindConn, error) {
+	c.connect = func(context.Context, time.Duration) (logindConn, error) {
 		if conn.connectErr != nil {
 			return nil, conn.connectErr
 		}
@@ -279,7 +278,7 @@ func newTestCollectorWithNewConns(t *testing.T) (*Collector, *[]*mockConn) {
 
 	var conns []*mockConn
 	c := New()
-	c.connect = func(time.Duration) (logindConn, error) {
+	c.connect = func(context.Context, time.Duration) (logindConn, error) {
 		conn := &mockConn{}
 		conns = append(conns, conn)
 		return conn, nil
@@ -365,55 +364,46 @@ func (m *mockConn) requestErr(ctx context.Context, err error) error {
 	return cmp.Or(ctx.Err(), err)
 }
 
-func (m *mockConn) ListSessions(ctx context.Context) ([]login1.Session, error) {
+func (m *mockConn) ListSessions(ctx context.Context) ([]dbus.ObjectPath, error) {
 	if err := m.requestErr(ctx, m.listSessionsErr); err != nil {
 		return nil, err
 	}
-	var sessions []login1.Session
-	for _, path := range slices.AppendSeq(slices.Clone(m.endedSessions), maps.Keys(m.sessions)) {
-		sessions = append(sessions, login1.Session{Path: path})
-	}
-	return sessions, nil
+	return slices.AppendSeq(slices.Clone(m.endedSessions), maps.Keys(m.sessions)), nil
 }
 
-func (m *mockConn) GetSessionProperties(ctx context.Context, path dbus.ObjectPath) (map[string]dbus.Variant, error) {
+func (m *mockConn) GetSessionProperties(
+	ctx context.Context,
+	session dbus.ObjectPath,
+) (map[string]dbus.Variant, error) {
 	if err := m.requestErr(ctx, m.sessionPropsErr); err != nil {
 		return nil, err
 	}
-	props, ok := m.sessions[path]
+	props, ok := m.sessions[session]
 	if !ok {
-		return nil, unknownObject(path)
+		return nil, unknownObject(session)
 	}
 	return props, nil
 }
 
-func (m *mockConn) ListUsers(ctx context.Context) ([]login1.User, error) {
+func (m *mockConn) ListUsers(ctx context.Context) ([]dbus.ObjectPath, error) {
 	if m.onListUsers != nil {
 		m.onListUsers()
 	}
 	if err := m.requestErr(ctx, m.listUsersErr); err != nil {
 		return nil, err
 	}
-	var users []login1.User
-	for _, path := range slices.AppendSeq(slices.Clone(m.endedUsers), maps.Keys(m.users)) {
-		users = append(users, login1.User{Path: path})
-	}
-	return users, nil
+	return slices.AppendSeq(slices.Clone(m.endedUsers), maps.Keys(m.users)), nil
 }
 
-func (m *mockConn) GetUserProperty(ctx context.Context, path dbus.ObjectPath, property string) (*dbus.Variant, error) {
+func (m *mockConn) GetUserState(ctx context.Context, user dbus.ObjectPath) (string, error) {
 	if err := m.requestErr(ctx, m.userStateErr); err != nil {
-		return nil, err
+		return "", err
 	}
-	state, ok := m.users[path]
+	state, ok := m.users[user]
 	if !ok {
-		return nil, unknownObject(path)
+		return "", unknownObject(user)
 	}
-	if property != "State" {
-		return nil, fmt.Errorf("unexpected user property %q", property)
-	}
-	v := dbus.MakeVariant(state)
-	return &v, nil
+	return state, nil
 }
 
 // unknownObject is the reply of the D-Bus library in logind to a request for an object that does not exist.
