@@ -81,7 +81,10 @@ func (s *systemBusConn) ListSessions(ctx context.Context) ([]login1.Session, err
 	return s.conn.ListSessionsContext(ctx)
 }
 
-func (s *systemBusConn) GetSessionProperties(ctx context.Context, path dbus.ObjectPath) (map[string]dbus.Variant, error) {
+func (s *systemBusConn) GetSessionProperties(
+	ctx context.Context,
+	path dbus.ObjectPath,
+) (map[string]dbus.Variant, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
@@ -95,7 +98,11 @@ func (s *systemBusConn) ListUsers(ctx context.Context) ([]login1.User, error) {
 	return s.conn.ListUsersContext(ctx)
 }
 
-func (s *systemBusConn) GetUserProperty(ctx context.Context, path dbus.ObjectPath, property string) (*dbus.Variant, error) {
+func (s *systemBusConn) GetUserProperty(
+	ctx context.Context,
+	path dbus.ObjectPath,
+	property string,
+) (*dbus.Variant, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
