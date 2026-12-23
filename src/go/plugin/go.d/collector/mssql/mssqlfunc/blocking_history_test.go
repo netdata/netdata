@@ -46,6 +46,7 @@ func TestBlockingHistory(t *testing.T) {
 		server   string
 		sessions []sessionhistory.Session
 		reported bool
+		lost     bool // the rows of the sessions
 	}
 	covered := func(samples ...sample) []sample {
 		for at := 10; at <= 120; at += 10 {
@@ -201,6 +202,19 @@ func TestBlockingHistory(t *testing.T) {
 				"Session 51: 30 1 30 21, 20-40, app-51, samples and SQL Server reports",
 			},
 		},
+		"samples that lost their sessions": {
+			samples: covered(
+				sample{at: 20, sessions: []sessionhistory.Session{blocker(51, 1, time.Second)}},
+				sample{at: 30, sessions: []sessionhistory.Session{blocker(51, 1, time.Second)}, lost: true},
+				sample{at: 40, sessions: []sessionhistory.Session{blocker(51, 1, time.Second)}, lost: true},
+				sample{at: 90, sessions: []sessionhistory.Session{blocker(51, 1, time.Second)}, lost: true},
+			),
+			want: []string{
+				"Not recorded 20-40: Sessions were blocked, but the rows that name the blockers are no longer stored",
+				"Not recorded 80-90: Sessions were blocked, but the rows that name the blockers are no longer stored",
+				"Session 51: 10 1 10 1, 20-20, app-51, samples",
+			},
+		},
 		"an outage that lasts": {
 			samples:  []sample{{at: 10}, {at: 20}},
 			failures: []sessionhistory.Failure{{Time: time.Unix(30, 0), Reason: "the connection to SQL Server failed"}},
@@ -225,6 +239,9 @@ func TestBlockingHistory(t *testing.T) {
 				var blocked int
 				for _, session := range s.sessions {
 					blocked += session.BlockedSessions
+				}
+				if s.lost {
+					s.sessions = nil
 				}
 				interval := 10
 				if s.interval != 0 {

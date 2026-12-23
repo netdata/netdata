@@ -4,8 +4,11 @@ package mssql
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -380,7 +383,7 @@ func TestSessionRecorder_HistoryNotWritable(t *testing.T) {
 					return now > 5*time.Second && now < time.Hour
 				},
 			},
-			maxAge: time.Hour,
+			maxAge: 2 * time.Hour,
 			fill: func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
 				began = append(began, time.Since(start))
 				time.Sleep(7 * time.Second)
@@ -397,8 +400,8 @@ func TestSessionRecorder_HistoryNotWritable(t *testing.T) {
 
 		require.NoError(t, stream.Flush(t.Context()))
 		assert.Equal(t, []string{
-			"gap -3600--10 open",
-			"gap -3600--10 not filled: test",
+			"gap -7200--10 open",
+			"gap -7200--10 not filled: test",
 			"sample 0 for 10",
 			"failed 10: the history could not be written",
 			"gap 0-3590 open",
@@ -408,6 +411,151 @@ func TestSessionRecorder_HistoryNotWritable(t *testing.T) {
 		}, storedRows(t, &stream.Stream, start))
 		assert.Equal(t, []time.Duration{0, time.Hour}, began, "no reads of the event files for nothing")
 	})
+}
+
+// The journal goes on without a damaged file, so its samples and gaps leave the history while the recorder runs. That
+// time has to become a gap, which can be filled again.
+func TestSessionRecorder_DamagedJournal(t *testing.T) {
+	const (
+		archiveAt = 15 * time.Second // the file with everything before this stays
+		sampleAt  = 70 * time.Second // a fill runs since the sample before this one
+	)
+	tests := map[string]struct {
+		damageAt  time.Duration
+		fillTakes time.Duration
+		failed    bool
+	}{
+		"a write fails, and a fill ends before the journal opens again": {
+			damageAt:  sampleAt,
+			fillTakes: 15 * time.Second,
+			failed:    true,
+		},
+		"a write fails, and a fill ends after the journal opens again": {
+			damageAt:  sampleAt,
+			fillTakes: 25 * time.Second,
+			failed:    true,
+		},
+		"the maintenance opens the journal again between two samples": {
+			damageAt:  sampleAt + time.Second,
+			fillTakes: 25 * time.Second,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store := sessionhistorytest.Run(t)
+				policy := sessionhistory.DefaultPolicy()
+				record := func() *sessionhistory.Recorder {
+					stream, err := store.Record(t.Context(), "local", policy)
+					require.NoError(t, err)
+					return stream
+				}
+				stream := record()
+				defer stream.Release()
+				time.AfterFunc(archiveAt, func() {
+					policy.MaxDuration -= time.Hour // other limits open the journal again
+					record()
+				})
+				if !test.failed {
+					time.AfterFunc(test.damageAt, func() {
+						interruptJournal(t, record())
+						record()
+					})
+				}
+
+				start := time.Now()
+				var filled []string
+				recorder := &sessionRecorder{
+					Logger: logger.New(),
+					sampler: samplerFunc(func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
+						var err error
+						switch elapsed := time.Since(start); elapsed {
+						case 30 * time.Second, 40 * time.Second, 50 * time.Second:
+							err = errors.New("dial tcp")
+						case test.damageAt:
+							interruptJournal(t, stream)
+						}
+						return sessionhistory.Sample{
+							Source:     sessionhistory.SourceAgent,
+							ServerTime: time.Now(),
+						}, nil, err
+					}),
+					stream: &brokenStream{
+						Recorder: stream,
+						broken:   func() bool { return test.failed && time.Since(start) == test.damageAt },
+					},
+					maxAge: time.Hour,
+					fill: func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+						if len(filled) > 0 {
+							time.Sleep(test.fillTakes)
+						}
+						fills := make([]mssqlfunc.GapFill, len(gaps))
+						for i, gap := range gaps {
+							fills[i] = gap.NotFilled("test")
+							filled = append(filled, fmt.Sprintf(
+								"%.0f-%.0f", gap.From.Sub(start).Seconds(), gap.To.Sub(start).Seconds(),
+							))
+						}
+						return fills, nil
+					},
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute-time.Second)
+				defer cancel()
+				recorder.run(ctx)
+
+				require.NoError(t, stream.Flush(t.Context()))
+				want := []string{
+					"gap -3600--10 open",
+					"gap -3600--10 not filled: test",
+					"sample 0 for 10",
+					"sample 10 for 10",
+				}
+				if test.failed {
+					want = append(want, "failed 70: the history could not be written")
+				}
+				assert.Equal(t, append(
+					want,
+					"gap 10-70 open",
+					"gap 10-70 not filled: test",
+					"sample 80 for 10",
+					"sample 90 for 10",
+					"sample 100 for 10",
+					"sample 110 for 10",
+				), storedRows(t, &stream.Stream, start))
+				assert.Equal(t, []string{"-3600--10", "20-50", "10-70"}, filled)
+			})
+		})
+	}
+}
+
+// interruptJournal ends the writer and leaves the active file as an interrupted write does: still in use, and with an
+// incomplete last object. Readers show its other rows until the journal opens again.
+func interruptJournal(t *testing.T, stream *sessionhistory.Recorder) {
+	t.Helper()
+	files := func() []string {
+		found, err := filepath.Glob(filepath.Join(stream.Dir(), "*", "session-history*.journal"))
+		require.NoError(t, err)
+		return found
+	}
+	before := files()
+	active := before[slices.IndexFunc(before, func(path string) bool { return !strings.Contains(path, "@") })]
+	content, err := os.ReadFile(active)
+	require.NoError(t, err)
+
+	require.NoError(t, stream.AddSample(t.Context(), sessionhistory.Sample{
+		Time: time.Unix(-1, 0),
+	}, nil))
+	require.Error(t, stream.Flush(t.Context()), "the journal takes no such time, so its writer ends")
+	for _, path := range files() {
+		if !slices.Contains(before, path) {
+			require.NoError(t, os.Remove(path), "the file that the writer has closed")
+		}
+	}
+
+	const tailObjectOffset, objectHeaderSize = 136, 16
+	tail := binary.LittleEndian.Uint64(content[tailObjectOffset:])
+	clear(content[tail : tail+objectHeaderSize])
+	require.NoError(t, os.WriteFile(active, content, 0o640))
 }
 
 func TestSessionRecorder_FillNotStored(t *testing.T) {

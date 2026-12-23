@@ -141,6 +141,9 @@ func (s *Store) maintainStream(ctx context.Context, name string) error {
 	if s.closed || stream.recorded {
 		return nil
 	}
+	if setAside, err := hasSetAsideFiles(stream.dir); err != nil || setAside {
+		return err
+	}
 	delete(s.streams, name)
 	return errors.Join(stream.close(), removeStream(stream.dir))
 }
@@ -241,10 +244,16 @@ func (s *Store) Record(ctx context.Context, job string, policy eventjournal.Poli
 		},
 		stream: stream,
 	}
-	if err := await(ctx, func() error { return stream.configure(ctx, job, policy) }); err != nil {
+	var writer *journalWriter
+	err = await(ctx, func() (err error) {
+		writer, err = stream.configure(ctx, job, policy)
+		return err
+	})
+	if err != nil {
 		r.Release()
 		return nil, err
 	}
+	r.writer = writer
 	return r, nil
 }
 
@@ -262,7 +271,11 @@ type openStream struct {
 }
 
 // configure sets the job and the limits of the stream and opens it.
-func (o *openStream) configure(ctx context.Context, job string, policy eventjournal.Policy) error {
+func (o *openStream) configure(
+	ctx context.Context,
+	job string,
+	policy eventjournal.Policy,
+) (*journalWriter, error) {
 	wanted := storedPolicy{
 		Version: policyVersion,
 		Job:     job,
@@ -271,7 +284,7 @@ func (o *openStream) configure(ctx context.Context, job string, policy eventjour
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.closed {
-		return eventjournal.ErrClosed
+		return nil, eventjournal.ErrClosed
 	}
 	if o.policy == (storedPolicy{}) {
 		// The stream is not open yet. Without a readable file there is nothing to keep.
@@ -282,15 +295,14 @@ func (o *openStream) configure(ctx context.Context, job string, policy eventjour
 			_ = writer.Close()
 		}
 		if err := o.restrictRoot(); err != nil {
-			return err
+			return nil, err
 		}
 		if err := savePolicy(o.dir, wanted); err != nil {
-			return fmt.Errorf("save the limits of the session history: %w", err)
+			return nil, fmt.Errorf("save the limits of the session history: %w", err)
 		}
 		o.policy = wanted
 	}
-	_, err := o.openLocked(ctx)
-	return err
+	return o.openLocked(ctx)
 }
 
 // open returns the writer and opens the stream first if needed.
@@ -364,6 +376,12 @@ func (o *openStream) discard(writer *journalWriter) {
 	}
 }
 
+func (o *openStream) isClosed() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.closed
+}
+
 func (o *openStream) close() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -404,16 +422,38 @@ func (s *Stream) Flush(ctx context.Context) error {
 }
 
 // Recorder writes the history of one job. It is not safe for concurrent use.
+//
+// Rows go only to the journal that Record or the last Open has returned with. After an error the caller MUST call Open
+// before it adds more.
 type Recorder struct {
 	Stream
 	stream *openStream
+	writer *journalWriter
 }
+
+var errJournalReplaced = errors.New("the journal was closed and has to be opened again")
 
 // Release ends the write access. The stream stays open.
 func (r *Recorder) Release() {
 	r.store.mu.Lock()
 	defer r.store.mu.Unlock()
 	r.stream.recorded = false
+}
+
+// Open opens the journal unless it is open, and reports whether it was opened since the last call, by anyone. That sets
+// damaged files aside, so rows that were stored before can be gone.
+func (r *Recorder) Open(ctx context.Context) (reopened bool, err error) {
+	var writer *journalWriter
+	err = await(ctx, func() (err error) {
+		writer, err = r.stream.open(ctx)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	reopened = writer != r.writer
+	r.writer = writer
+	return reopened, nil
 }
 
 // AddSample queues the rows of a sample. The sample is in the history only after Flush. StoredSessions counts the
@@ -478,16 +518,17 @@ func (r *Recorder) Flush(ctx context.Context) error {
 }
 
 func (r *Recorder) use(ctx context.Context, f func(*journalWriter) error) error {
+	writer := r.writer
 	return await(ctx, func() error {
-		writer, err := r.stream.open(ctx)
-		if err != nil {
-			return err
+		err := f(writer)
+		if err == nil {
+			return nil
 		}
-		if err := f(writer); err != nil {
-			r.stream.discard(writer)
-			return err
+		r.stream.discard(writer)
+		if errors.Is(err, eventjournal.ErrClosed) && !r.stream.isClosed() {
+			return errJournalReplaced
 		}
-		return nil
+		return err
 	})
 }
 

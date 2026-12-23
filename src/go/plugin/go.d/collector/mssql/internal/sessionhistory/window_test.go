@@ -51,7 +51,7 @@ func TestStream_Window(t *testing.T) {
 	closedGap := openGap
 	closedGap.Result, closedGap.MinWait, closedGap.Samples = GapComplete, 40*time.Second, 1
 	const deleted = "Lock waits that SQL Server reported are in the history, but some can be missing: " +
-		"the limits of the history have deleted some of them"
+		"some of them are no longer stored"
 	filledWithTwo, quiet := closedGap, closedGap
 	filledWithTwo.Samples, quiet.Samples = 2, 0
 	repeated := samples(15, 25) // after the clock was set back

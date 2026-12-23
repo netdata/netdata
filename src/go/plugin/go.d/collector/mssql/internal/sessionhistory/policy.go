@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -95,6 +96,28 @@ func streamName(job string) string {
 	}, job)
 	sum := sha256.Sum256([]byte(job))
 	return readable[:min(len(readable), maxReadable)] + "-" + hex.EncodeToString(sum[:4])
+}
+
+// hasSetAsideFiles reports whether the journal has files that it took out of the stream: a damaged one, or one that a
+// program still reads on Windows. It deletes them later, and only while the stream is open.
+func hasSetAsideFiles(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		files, err := os.ReadDir(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(files, func(f fs.DirEntry) bool { return !strings.HasPrefix(f.Name(), journalName) }) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // removeStream removes the files of a stream that is closed and has no rows, and its directory if nothing else is in

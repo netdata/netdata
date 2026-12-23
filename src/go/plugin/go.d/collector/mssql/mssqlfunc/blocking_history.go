@@ -274,12 +274,14 @@ func readBlockerLines(
 		byTransaction: make(map[string]*blockerLine),
 	}
 	if len(window.Blocking) > 0 {
+		found := make(map[string]bool, len(window.Blocking))
 		var reported []*sessionhistory.StoredSession
 		for row, err := range stream.Heads(ctx, after) {
 			if err != nil {
 				return nil, err
 			}
 			interval, ok := window.Blocking[row.Sample.ID]
+			found[row.Sample.ID] = ok
 			switch {
 			case !ok:
 			case row.Source == sessionhistory.SourceReport:
@@ -296,6 +298,7 @@ func readBlockerLines(
 		for _, row := range reported {
 			blockers.add(row, window.Blocking[row.Sample.ID])
 		}
+		window.AddLost(found)
 	}
 	return append(unsampledLines(window.Unsampled), blockers.ranked()...), nil
 }

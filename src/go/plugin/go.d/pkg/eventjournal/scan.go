@@ -39,18 +39,21 @@ type ScanEntry struct {
 
 // Fields calls visit for each field of the entry, in no particular order. The slices are valid during the call only.
 func (e ScanEntry) Fields(visit func(name, value []byte) error) error {
-	return e.reader.VisitEntryPayloads(func(payload []byte) error {
-		name, value, ok := bytes.Cut(payload, []byte("="))
-		if !ok {
-			return nil
-		}
-		return visit(name, value)
+	return catchFault(func() error {
+		return e.reader.VisitEntryPayloads(func(payload []byte) error {
+			name, value, ok := bytes.Cut(payload, []byte("="))
+			if !ok {
+				return nil
+			}
+			return visit(name, value)
+		})
 	})
 }
 
 // Scan reads entries of a stream. It sees the files and entries that exist when it starts; flush the writer of the
-// stream first to include everything it has accepted. A file that cannot be opened is left out. After an error,
-// which includes the end of ctx, the scan stops.
+// stream first to include everything it has accepted. A file that cannot be opened is left out, and so are the rows of
+// a damaged file that the stream has set aside. After an error, which includes the end of ctx and a disk that cannot
+// read a file, the scan stops.
 func Scan(ctx context.Context, cfg ScanConfig) iter.Seq2[ScanEntry, error] {
 	return func(yield func(ScanEntry, error) bool) {
 		if err := scan(ctx, cfg, func(entry ScanEntry) bool { return yield(entry, nil) }); err != nil {
@@ -60,7 +63,13 @@ func Scan(ctx context.Context, cfg ScanConfig) iter.Seq2[ScanEntry, error] {
 }
 
 func scan(ctx context.Context, cfg ScanConfig, yield func(ScanEntry) bool) error {
-	reader, err := sdkjournal.OpenDirectory(cfg.Dir)
+	// The SDK maps the files. The faults are caught here and in ScanEntry.Fields, not around the whole scan: yield runs
+	// the code of the caller, and an iterator must not recover its panics.
+	var reader *sdkjournal.DirectoryReader
+	err := catchFault(func() (err error) {
+		reader, err = sdkjournal.OpenDirectory(cfg.Dir)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("open journal stream %s: %w", cfg.Dir, err)
 	}
@@ -73,28 +82,31 @@ func scan(ctx context.Context, cfg ScanConfig, yield func(ScanEntry) bool) error
 	if cfg.NewestFirst {
 		step, seek = reader.StepBack, reader.SeekTail
 	}
-	if err := seek(); err != nil {
+	if err := catchFault(seek); err != nil {
 		return fmt.Errorf("seek in journal stream %s: %w", cfg.Dir, err)
+	}
+	next := func() (ok bool, err error) {
+		err = catchFault(func() error {
+			ok, err = step()
+			if err != nil || !ok || !cfg.NewestFirst {
+				return err
+			}
+			at, err := reader.GetRealtimeUsec()
+			ok = at >= cfg.FromUsec
+			return err
+		})
+		return ok, err
 	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		ok, err := step()
+		ok, err := next()
 		if err != nil {
 			return fmt.Errorf("read journal stream %s: %w", cfg.Dir, err)
 		}
 		if !ok {
 			return nil
-		}
-		if cfg.NewestFirst {
-			at, err := reader.GetRealtimeUsec()
-			if err != nil {
-				return fmt.Errorf("read journal stream %s: %w", cfg.Dir, err)
-			}
-			if at < cfg.FromUsec {
-				return nil
-			}
 		}
 		if !yield(ScanEntry{reader: reader}) {
 			return nil

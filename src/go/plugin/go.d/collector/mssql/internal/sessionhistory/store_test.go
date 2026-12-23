@@ -8,6 +8,7 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -294,13 +295,26 @@ func TestStore_Record(t *testing.T) {
 		assert.Equal(t, policyName, entries[0].Name())
 	})
 	t.Run("a failed journal is opened again", func(t *testing.T) {
-		recorder := newTestRecorder(t, newTestStore(t, t.TempDir()), "local", DefaultPolicy())
-		require.NoError(t, recorder.add(t.Context(), &row{}), "the row is only queued")
-		require.Error(t, recorder.Flush(t.Context()), "an empty row cannot be encoded")
-		require.NoError(t, recorder.AddSample(t.Context(), Sample{
+		store := newTestStore(t, t.TempDir())
+		recorder := newTestRecorder(t, store, "local", DefaultPolicy())
+		sample := Sample{
 			ID:   "a",
 			Time: time.Now(),
-		}, nil))
+		}
+		reopened, err := recorder.Open(t.Context())
+		require.NoError(t, err)
+		assert.False(t, reopened)
+
+		require.NoError(t, recorder.add(t.Context(), &row{}), "the row is only queued")
+		store.maintain(t.Context()) // sees the failure first
+		store.maintain(t.Context())
+		assert.Equal(t, errJournalReplaced, recorder.AddSample(t.Context(), sample, nil))
+		assert.Equal(t, errJournalReplaced, recorder.Flush(t.Context()), "the queued row is lost")
+
+		reopened, err = recorder.Open(t.Context())
+		require.NoError(t, err)
+		assert.True(t, reopened)
+		require.NoError(t, recorder.AddSample(t.Context(), sample, nil))
 		require.NoError(t, recorder.Flush(t.Context()))
 		assert.Len(t, collect(t, recorder.Samples(t.Context(), time.Time{})), 1)
 	})
@@ -330,6 +344,61 @@ func TestStore_Record(t *testing.T) {
 		_, err := store.Record(t.Context(), "local", DefaultPolicy())
 		assert.ErrorIs(t, err, eventjournal.ErrClosed)
 	})
+}
+
+// The journal sets a damaged file aside and goes on without its rows.
+func TestStore_DamagedJournal(t *testing.T) {
+	root, now := t.TempDir(), time.Now().Truncate(time.Second)
+	store := newTestStore(t, root)
+	recorder := newTestRecorder(t, store, "Prod 1", DefaultPolicy())
+	for seconds := 50; seconds >= 0; seconds -= 10 {
+		require.NoError(t, recorder.AddSample(t.Context(), Sample{
+			ID:              strconv.Itoa(seconds),
+			Source:          SourceAgent,
+			Time:            now.Add(-time.Duration(seconds) * time.Second),
+			Interval:        10 * time.Second,
+			BlockedSessions: 1,
+		}, []Session{{Head: HeadSession}}))
+	}
+	require.NoError(t, store.Finalize(t.Context()))
+	sampled, err := recorder.Window(t.Context(), now.Add(-time.Minute), now)
+	require.NoError(t, err)
+	require.Empty(t, sampled.Unsampled)
+	require.Len(t, sampled.Blocking, 6)
+
+	journals, err := filepath.Glob(filepath.Join(recorder.Dir(), "*", journalName+"*.journal"))
+	require.NoError(t, err)
+	require.Len(t, journals, 1)
+	file, err := os.OpenFile(journals[0], os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = file.WriteAt(make([]byte, 8), 0)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+
+	store = newTestStore(t, root)
+	for range 2 {
+		store.maintain(t.Context())
+		streams, err := store.Streams()
+		require.NoError(t, err)
+		require.Len(t, streams, 1, "the damaged file still has to be deleted")
+		assert.Equal(t, "Prod 1", streams[0].Job)
+		window, err := streams[0].Window(t.Context(), now.Add(-time.Minute), now)
+		require.NoError(t, err)
+		assert.Empty(t, window.Blocking)
+		assert.Equal(t, []Unsampled{{
+			From: now.Add(-time.Minute),
+			To:   now,
+			Text: "Nothing is stored for this time",
+		}}, window.Unsampled)
+	}
+
+	setAside, err := filepath.Glob(filepath.Join(recorder.Dir(), "*", "*"+filepath.Base(journals[0])+"*"))
+	require.NoError(t, err)
+	require.Len(t, setAside, 1)
+	require.NoError(t, os.Remove(setAside[0]), "as the journal does some days later")
+	store.maintain(t.Context())
+	assert.False(t, store.Available())
+	assert.NoDirExists(t, recorder.Dir())
 }
 
 func TestAwait_Panic(t *testing.T) {

@@ -26,6 +26,8 @@ type Window struct {
 	Blocking map[string]time.Duration
 	// Unsampled are the parts of the time frame without samples of the Agent, in order of time.
 	Unsampled []Unsampled
+
+	blockingAt map[string]time.Time // the times of the samples in Blocking
 }
 
 // Unsampled is a time in which the Agent took no samples, with what is known about it nevertheless.
@@ -57,7 +59,8 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 	slices.SortStableFunc(samples, func(a, b Sample) int { return a.Time.Compare(b.Time) })
 
 	w := &Window{
-		Blocking: make(map[string]time.Duration),
+		Blocking:   make(map[string]time.Duration),
+		blockingAt: make(map[string]time.Time),
 	}
 	covered := make([]span, 0, len(samples)+len(gaps))
 	var last time.Time
@@ -68,6 +71,7 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 		last = sample.Time
 		if sample.BlockedSessions > 0 && counted > 0 && !sample.Time.After(to) {
 			w.Blocking[sample.ID] = counted
+			w.blockingAt[sample.ID] = sample.Time
 		}
 	}
 	// A later sample can stand for the end of the window.
@@ -100,12 +104,42 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 			})
 		}
 	}
-	slices.SortFunc(w.Unsampled, func(a, b Unsampled) int { return a.From.Compare(b.From) })
+	w.sortUnsampled()
 	return w, nil
 }
 
+func (w *Window) sortUnsampled() {
+	slices.SortFunc(w.Unsampled, func(a, b Unsampled) int { return a.From.Compare(b.From) })
+}
+
+// AddLost takes the IDs of the samples in Blocking whose blockers the caller has found, and adds the times of the others
+// to Unsampled. A sample is stored with at least one blocker, but its rows can be in two files. One of them can be gone:
+// deleted by the limits of the history, or damaged and set aside, also between two reads.
+func (w *Window) AddLost(found map[string]bool) {
+	var lost []span
+	for id, at := range w.blockingAt {
+		if !found[id] {
+			lost = append(lost, span{at.Add(-w.Blocking[id]), at})
+		}
+	}
+	slices.SortFunc(lost, func(a, b span) int { return a.from.Compare(b.from) })
+	for i, part := range lost {
+		if i > 0 && part.from.Sub(lost[i-1].to) < minHole {
+			w.Unsampled[len(w.Unsampled)-1].To = part.to
+			continue
+		}
+		w.Unsampled = append(w.Unsampled, Unsampled{
+			From: part.from,
+			To:   part.to,
+			Text: "Sessions were blocked, but the rows that name the blockers are no longer stored",
+		})
+	}
+	w.sortUnsampled()
+}
+
 // checkFilled corrects gaps that were filled when some of their samples are no longer there. The row that closes a gap
-// is newer than these samples, so the limits of the history delete it last.
+// is newer than these samples, so the limits of the history delete it last. It can also be in a later file than they
+// are, and the journal sets a damaged file aside.
 func (s *Stream) checkFilled(ctx context.Context, gaps []Gap) error {
 	filled := make(map[string]*Gap)
 	var from time.Time
@@ -147,7 +181,7 @@ func (s *Stream) checkFilled(ctx context.Context, gaps []Gap) error {
 	}
 	for _, gap := range filled {
 		if len(found[gap]) < gap.Samples {
-			gap.Result, gap.Reason = GapIncomplete, "the limits of the history have deleted some of them"
+			gap.Result, gap.Reason = GapIncomplete, "some of them are no longer stored"
 		}
 	}
 	return nil
