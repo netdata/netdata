@@ -26,6 +26,10 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
+func (j *JobV2) runOnce() {
+	j.runOnceAt(time.Now())
+}
+
 type mockModuleV2 struct {
 	collectorapi.Base
 
