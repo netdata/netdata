@@ -1391,7 +1391,8 @@ runs with Query Plan enabled.
 
 Events of all postgres jobs go to one journal under `postgres/plan-history` in the Agent's log directory.
 Archived files expire 90 days after their newest event, and the shared 1 GiB limit can remove them sooner.
-Events stay readable after the jobs stop.
+Events stay readable after the jobs stop. While the disk is full, events are not stored. Recording goes on
+by itself when there is free space.
 
 :::
 
