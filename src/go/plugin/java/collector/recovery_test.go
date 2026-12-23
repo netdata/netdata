@@ -94,6 +94,89 @@ func TestRestartAcceptsRetainedExportBeforeDiscovery(t *testing.T) {
 	assert.Equal(t, 1, h.count())
 }
 
+func TestDiscoveryConfirmsPIDReuseWhenLocalStatIsUnreadable(t *testing.T) {
+	runtime, h := runtimeFixture(t)
+	c := fixtureCollector(runtime, h)
+	old := h.processes[0]
+	policy := consent.Policy{Enabled: true}
+	j, err := openJournal(runtime.StateDir, old.BootID)
+	require.NoError(t, err)
+	defer j.close()
+
+	// Occupy all but one slot with existing loads, then admit the original JVM.
+	var peers []protocol.Process
+	for i := 1; i < maxProducers; i++ {
+		p := old
+		p.PID += i
+		p.PriorLoad = true
+		peers = append(peers, p)
+	}
+	scan := func(p protocol.Process, active string) []protocol.Process {
+		t.Helper()
+		pending, err := c.reconcile(j, append(peers, p), policy, active)
+		require.NoError(t, err)
+		return pending
+	}
+	req, err := c.dispatch(t.Context(), j, scan(old, ""))
+	require.NoError(t, err)
+	require.NotNil(t, req)
+	require.Len(t, c.credentials, 1)
+
+	// A directory in place of stat prevents even root from reading local birth ticks.
+	require.NoError(t, os.MkdirAll(filepath.Join(runtime.ProcDir, strconv.Itoa(old.PID), "stat"), 0700))
+	next := old
+	next.StartTime++
+	scan(next, old.Instance())
+	_, active := j.state.Attempts[old.Instance()]
+	require.True(t, active, "keep an in-flight attempt until acknowledgement")
+	require.NoError(t, c.acknowledge(j, old.Instance(), protocol.AttachResult{Status: protocol.Attached}))
+
+	pending := scan(next, "")
+	_, retained := readState(t, runtime).Attempts[old.Instance()]
+	require.False(t, retained)
+	require.NotContains(t, c.targets, old.Instance())
+	require.Empty(t, c.credentials)
+	req, err = c.dispatch(t.Context(), j, pending)
+	require.NoError(t, err)
+	require.NotNil(t, req, "the replacement must be able to use the released slot")
+	require.Equal(t, next.Instance(), req.Instance())
+}
+
+func TestRetainAdmissionWithoutConfirmedPIDReuse(t *testing.T) {
+	for name, observation := range map[string]struct {
+		markerOnly bool
+	}{
+		"earlier scan":                         {},
+		"later marker without process details": {markerOnly: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runtime, h := runtimeFixture(t)
+			c := fixtureCollector(runtime, h)
+			p := h.processes[0]
+			j, err := openJournal(runtime.StateDir, p.BootID)
+			require.NoError(t, err)
+			defer j.close()
+			req, err := c.dispatch(t.Context(), j, h.processes)
+			require.NoError(t, err)
+			require.NotNil(t, req)
+			require.NoError(t, c.acknowledge(j, p.Instance(), protocol.AttachResult{Status: protocol.Attached}))
+			require.NoError(t, os.MkdirAll(filepath.Join(runtime.ProcDir, strconv.Itoa(p.PID), "stat"), 0700))
+			other := p
+			if observation.markerOnly {
+				other.StartTime++
+				other.Application, other.PriorLoad = "", true
+			} else {
+				other.StartTime--
+			}
+			_, err = c.reconcile(j, []protocol.Process{other}, consent.Policy{Enabled: true}, "")
+			require.NoError(t, err)
+			require.Equal(t, protocol.Attached, j.state.Attempts[p.Instance()].Status)
+			require.Len(t, c.credentials, 1)
+			require.Equal(t, "Unverified", c.targets[p.Instance()].Status)
+		})
+	}
+}
+
 func TestLostJournalRecoversMarkersBeforeDispatch(t *testing.T) {
 	runtime, h := runtimeFixture(t)
 	c := New(runtime)

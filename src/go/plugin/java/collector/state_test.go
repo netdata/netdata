@@ -161,8 +161,8 @@ func TestRunPersistsReceiverAndDoesNotReattach(t *testing.T) {
 
 func TestRunLockAndPortOwnership(t *testing.T) {
 	runtime, h := runtimeFixture(t)
-	c, stop := startFixture(t, runtime, h)
-	require.Eventually(t, func() bool { return len(c.Applications()) == 1 }, 5*time.Second, 10*time.Millisecond)
+	_, stop := startFixture(t, runtime, h)
+	require.Eventually(t, func() bool { return h.count() == 1 }, 5*time.Second, 10*time.Millisecond)
 	other := fixtureCollector(runtime, h)
 	require.ErrorContains(t, other.Run(context.Background(), func() {}), "another java.plugin")
 	stop()

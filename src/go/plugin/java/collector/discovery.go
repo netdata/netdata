@@ -143,16 +143,26 @@ func (j *journal) recoverPriorLoad(p protocol.Process) (protocol.Process, bool) 
 
 func (c *Collector) reconcile(j *journal, found []protocol.Process, policy consent.Policy, active string) ([]protocol.Process, error) {
 	live := make(map[string]bool, len(found))
+	// The helper may see a replacement JVM even when the plugin cannot read
+	// /proc/PID/stat. A marker alone is not a current process observation.
+	observedStart := make(map[int]uint64, len(found))
 	for _, p := range found {
 		if p.BootID != j.state.BootID || p.PID <= 0 || p.StartTime == 0 || live[p.Instance()] {
 			return nil, errors.New("inconsistent Java discovery")
 		}
 		live[p.Instance()] = true
+		if p.Application != "" {
+			observedStart[p.PID] = max(observedStart[p.PID], p.StartTime)
+		}
 	}
 	changed := false
 	var pending []protocol.Process
 	for _, p := range found {
 		key := p.Instance()
+		if observedStart[p.PID] > p.StartTime {
+			delete(live, key)
+			continue
+		}
 		markerOnly := p.PriorLoad && p.Application == ""
 		if p.PriorLoad {
 			var recovered bool
@@ -187,7 +197,7 @@ func (c *Collector) reconcile(j *journal, found []protocol.Process, policy conse
 		}
 		c.setTarget(t)
 	}
-	if c.retireMissing(j, live, policy, active) {
+	if c.retireMissing(j, live, observedStart, policy, active) {
 		changed = true
 	}
 	c.mu.Lock()
@@ -205,13 +215,14 @@ func (c *Collector) reconcile(j *journal, found []protocol.Process, policy conse
 
 // A missing JVM may still be running. Preserve its admission until exit or
 // PID reuse is confirmed, and never retire an in-flight attempt.
-func (c *Collector) retireMissing(j *journal, live map[string]bool, policy consent.Policy, active string) bool {
+func (c *Collector) retireMissing(j *journal, live map[string]bool, observedStart map[int]uint64, policy consent.Policy, active string) bool {
 	changed := false
 	for key, a := range j.state.Attempts {
 		if live[key] {
 			continue
 		}
-		if active != key && processGone(c.runtime.ProcDir, a.Process) {
+		replaced := observedStart[a.Process.PID] > a.Process.StartTime
+		if active != key && (replaced || processGone(c.runtime.ProcDir, a.Process)) {
 			c.revoke(key)
 			delete(j.state.Attempts, key)
 			changed = true
