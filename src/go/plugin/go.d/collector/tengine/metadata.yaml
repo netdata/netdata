@@ -42,7 +42,7 @@ modules:
 
           The charts show the sum of all sites. For numbers per site or URL, and for response times, also monitor the access log with the [web server log collector](/src/go/plugin/go.d/collector/weblog/integrations/web_server_log_files.md). For the number of open connections, use the [NGINX collector](/src/go/plugin/go.d/collector/nginx/integrations/nginx.md), which also reads the `stub_status` page of Tengine.
         method_description: |
-          Every time Netdata collects data, it requests the request status page of Tengine, usually `/us`. The page comes from the Tengine module [ngx_http_reqstat_module](https://tengine.taobao.org/document/http_reqstat.html), and you must enable it once. Netdata only reads the page and changes nothing in Tengine.
+          Every time Netdata collects data, it reads the request status page of Tengine, usually `/us`. The page comes from the Tengine module [ngx_http_reqstat_module](https://tengine.taobao.org/document/http_reqstat.html), and you must enable it once. Netdata only reads the page and changes nothing in Tengine.
       supported_platforms:
         include: []
         exclude: []
@@ -57,7 +57,7 @@ modules:
           description: |
             The stock configuration defines no jobs. For Tengine in a container, the Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically: the `docker` discoverer matches containers of an image whose name ends in `/tengine`, such as `ghcr.io/alibaba/tengine`, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
 
-            This job looks for the status page at `/us` on the ports that the container exposes, over plain HTTP and without credentials. The official image exposes ports 80 and 443. The page must also accept requests from the address of Netdata. If your page has another path or port, uses HTTPS, or requires a login, add a job yourself.
+            This job looks for the status page at `/us` on the ports that the container exposes or publishes, over plain HTTP and without credentials. The official image exposes ports 80 and 443. The page must also accept requests from the address of Netdata. If your page has another path or port, uses HTTPS, or requires a login, add a job yourself.
 
             Netdata does not detect the status page of a Tengine that runs directly on a host. Add a job to `go.d/tengine.conf`, as the examples show.
         limits:
@@ -76,7 +76,7 @@ modules:
 
               Before version 3.2.0, the command is `nginx` instead of `tengine`, and the configuration file is `nginx.conf` instead of `tengine.conf`.
 
-              1. Create the file `/etc/tengine/conf.d/netdata.conf`. If your Tengine has no such directory, add the lines to the `http` block of its configuration file. If another program already uses port 8080, choose another port.
+              1. Create the file `/etc/tengine/conf.d/netdata.conf`. If your Tengine has no such directory, add the lines to the `http` block of its configuration file. If Tengine or another program already uses port 8080, choose another port.
 
                  ```nginx
                  req_status_zone netdata "$server_name:$server_port" 1M;
@@ -94,7 +94,7 @@ modules:
                  }
                  ```
 
-                 The page accepts only requests from the same host. If Netdata runs on another host, or Tengine runs in a container, change the `listen` line to `listen 8080;`, and in `allow` enter the address that the requests of Netdata come from.
+                 The page accepts only requests from the same host. If Netdata runs on another host, or Tengine runs in a container, change the `listen` line to `listen 8080;`, and in `allow` enter the address that the requests of Netdata come from. For a container, also expose or publish the port. Service discovery then finds the page.
 
               2. Skip this step if your configuration had no `req_status` lines before. Otherwise, add the zone to each of them, for example `req_status my_zone netdata;`. A `server` or `location` block with its own line ignores the one in the new file, so its requests would be missing from the charts.
 
@@ -108,23 +108,26 @@ modules:
 
                  With the error `unknown directive "req_status_zone"`, your Tengine does not include the module. The official packages and container images include it. If you build Tengine 2.3.0 or later from source, add the option `--add-module=./modules/ngx_http_reqstat_module` to `./configure`.
 
-              4. Request the page from the Netdata host. Do this twice, because the first answer can be empty:
+              4. Request the page from the Netdata host, with the address of Tengine if it runs elsewhere. Do this twice, because the first answer can be empty:
 
                  ```bash
                  curl http://127.0.0.1:8080/us
                  ```
 
-                 Every line must have the name and port of one of your sites, followed by 29 numbers:
+                 Every line starts with the name and port of a site, followed by 29 numbers. The line that starts with `:8080` is the status page itself:
 
                  ```text
+                 :8080,89,145,1,1,1,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
                  www.example.com:80,178,290,2,2,2,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
                  ```
 
-              5. Add a job with the address of the page to `go.d/tengine.conf`, as the Basic example shows, and restart Netdata.
+                 If there is no answer, or it looks different, search the Tengine error log for `bind()`. The message `Address already in use` means that another program uses the port, and Tengine still runs with its previous configuration.
+
+              5. Add a job with the address of the page to `go.d/tengine.conf`, as the examples show, and restart Netdata. If Tengine and Netdata start at the same time, for example after a reboot, use the example with `autodetection_retry`: the page is empty until Tengine receives its first request.
 
               :::tip
 
-              If you choose another key than `$server_name:$server_port`, avoid values that clients can choose, such as `$host` or `$uri`. Every new value adds a line to the page. When the zone is full, Tengine no longer counts some of the requests.
+              If you choose another key than `$server_name:$server_port`, avoid values that clients can choose, such as `$host` or `$uri`. Every new value adds a line to the page. When the zone is full, Tengine no longer counts some of the requests. Some values also make the page unreadable for Netdata.
 
               :::
       configuration:
@@ -297,12 +300,14 @@ modules:
         list:
           - error: "the status page is empty: Tengine has not counted any request yet"
             cause: |
-              The status page works, but it has no lines. Tengine received no request since it started, or it does not count requests in the zone that the page shows.
+              The status page works, but it has no lines: Tengine has not counted a request in the zone that the page shows since it started. The first request after a start of Tengine always gets an empty page.
             fix: |
-              Request the page twice with `curl`, as Prerequisites shows:
+              If the job was already running, ignore a single message after a start of Tengine. The next data collection succeeds.
 
-              - If the second answer has lines, restart Netdata. To avoid the error after the next start of Tengine, set `autodetection_retry`, for example to 60 seconds. If service discovery created the job, first add it to `go.d/tengine.conf` with the same name and its `url`.
-              - If the second answer is empty too, no `req_status` line has the zone in `req_status_show`. Add the zone to these lines, as Prerequisites shows, and reload Tengine.
+              Otherwise, request the page twice with `curl`, as Prerequisites shows:
+
+              - If the second answer has lines, restart Netdata. To let the job start by itself the next time, set `autodetection_retry`, for example to 60 seconds. If service discovery created the job, first add it to `go.d/tengine.conf` with the same name and its `url`.
+              - If the second answer is empty too, no `req_status` line has the zone in `req_status_show`, or the sites with this line received no request yet. Add the zone to these lines, as Prerequisites shows, and reload Tengine. Then restart Netdata.
           - error: "the response is not a Tengine request status page in the default format: line `number`: `reason`"
             cause: |
               - `url` points at another page, for example the start page of a site. Many sites return it for every path that does not exist.
@@ -422,7 +427,7 @@ modules:
         - `419` shows the responses with code 416 (Range Not Satisfiable). Tengine has no counter for the code 419.
         - `499` means that the client closed the connection before Tengine sent the response.
 
-        The upstream charts show the requests that Tengine passes to an upstream server. If a server fails, Tengine can try another one, so there can be more calls than requests. The response codes are those of the last server that Tengine tried, and only codes from 400 up are counted.
+        The upstream charts show the requests that Tengine passes to an upstream server. If a server fails, Tengine can try another one, so there can be more calls than requests. The response codes are those of the last server that Tengine tried, and only codes from 400 up are counted. If this server did not answer, the code is 502 or 504.
 
         With the configuration from Prerequisites, the requests of Netdata are part of the values. Without other clients, the charts show one request each time Netdata collects data.
       availability: []
