@@ -176,15 +176,15 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 
 	mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 	mock.ExpectQuery(`HAS_DBACCESS\(name\) = 0`).
-		WillReturnRows(sqlmock.NewRows([]string{"name", "online", "in_use"}).
-			AddRow("archive", 0, 0).
-			AddRow("busy", 1, 1).
-			AddRow("hidden", 1, 0).
-			AddRow("it's ]", 1, 0).
-			AddRow("replica", 1, 0).
-			AddRow("secret", 1, 0).
-			AddRow("shop", 1, 0).
-			AddRow("strange", 1, 0))
+		WillReturnRows(sqlmock.NewRows([]string{"name", "online", "in_use", "on"}).
+			AddRow("archive", 0, 0, 1).
+			AddRow("busy", 1, 1, 1).
+			AddRow("hidden", 1, 0, 1).
+			AddRow("it's ]", 1, 0, 1).
+			AddRow("replica", 1, 0, 1).
+			AddRow("secret", 1, 0, 1).
+			AddRow("shop", 1, 0, 1).
+			AddRow("strange", 1, 0, 1))
 	// The first database that can be read tells the columns. One that cannot be read is not tried again.
 	mock.ExpectQuery("query_store_wait_stats").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	mock.ExpectQuery(`SELECT TOP 0 \* FROM \[hidden\]`).WillReturnError(errPermissionDenied)
@@ -321,14 +321,14 @@ func TestQueryHistory_ReportsAllMissingDatabases(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	dbs := sqlmock.NewRows([]string{"name", "online", "in_use"})
+	dbs := sqlmock.NewRows([]string{"name", "online", "in_use", "on"})
 	var names []string
 	for i := range 200 {
 		name := fmt.Sprintf("reporting_історія_%03d", i)
 		names = append(names, name)
-		dbs.AddRow(name, 0, 0)
+		dbs.AddRow(name, 0, 0, 1)
 	}
-	mock.ExpectQuery("HAS_DBACCESS").WillReturnRows(dbs.AddRow("shop", 1, 0))
+	mock.ExpectQuery("HAS_DBACCESS").WillReturnRows(dbs.AddRow("shop", 1, 0, 1))
 	expectQueryHistoryColumns(mock, "count_executions")
 	mock.ExpectQuery("SELECT TOP 500").WillReturnRows(sqlmock.NewRows([]string{"calls"}))
 
@@ -531,7 +531,7 @@ func TestQueryHistory_Errors(t *testing.T) {
 			prepare: func(m sqlmock.Sqlmock) {
 				m.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 				m.ExpectQuery("HAS_DBACCESS").
-					WillReturnRows(sqlmock.NewRows([]string{"name", "online", "in_use"}).AddRow("shop", 0, 0))
+					WillReturnRows(sqlmock.NewRows([]string{"name", "online", "in_use", "on"}).AddRow("shop", 0, 0, 1))
 			},
 			wantStatus:  503,
 			wantMessage: missingNotOnline + ": shop",
@@ -662,10 +662,18 @@ var (
 
 // expectQueryHistoryDatabases expects the reads that find databases, which are online and free.
 func expectQueryHistoryDatabases(mock sqlmock.Sqlmock, names ...string) {
+	expectQueryStoreDatabases(mock, names, nil)
+}
+
+// expectQueryStoreDatabases is expectQueryHistoryDatabases with databases where Query Store is off.
+func expectQueryStoreDatabases(mock sqlmock.Sqlmock, on, off []string) {
 	mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	rows := sqlmock.NewRows([]string{"name", "online", "in_use"})
-	for _, name := range names {
-		rows.AddRow(name, 1, 0)
+	rows := sqlmock.NewRows([]string{"name", "online", "in_use", "on"})
+	for _, name := range on {
+		rows.AddRow(name, 1, 0, 1)
+	}
+	for _, name := range off {
+		rows.AddRow(name, 1, 0, 0)
 	}
 	mock.ExpectQuery(`HAS_DBACCESS\(name\) = 0`).WillReturnRows(rows)
 }

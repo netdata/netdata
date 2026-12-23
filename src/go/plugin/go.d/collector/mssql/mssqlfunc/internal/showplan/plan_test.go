@@ -58,7 +58,7 @@ func TestParse(t *testing.T) {
 			file:     "find_customer.xml",
 			literals: AllLiterals(),
 			want: []string{
-				"SELECT ! Type conversion can prevent an index seek: CONVERT_IMPLICIT(nvarchar(100),customers.email,0) = @email",
+				"SELECT ! Type conversion can prevent an index seek: CONVERT_IMPLICIT(nvarchar(100),customers.email,0)",
 				"  Nested Loops (Inner Join) [11.3%, 1 rows]",
 				"    Index Scan [85.6%, 1 rows] dbo.customers ix_customers_email | Filter: CONVERT_IMPLICIT(nvarchar(100),customers.email,0) = @email",
 				"    Key Lookup [3.2%, 1 rows] dbo.customers PK__customer__3213E83F0DAC3A3E | Seek: customers.id = customers.id",
@@ -79,6 +79,45 @@ func TestParse(t *testing.T) {
 				"SELECT ! Missing index, estimated improvement 98%: dbo.customers (name, region)",
 				"  Stream Aggregate (Aggregate) [10.2%, 1 rows]",
 				"    Clustered Index Scan [89.8%, 1 rows] dbo.customers PK__customer__3213E83F0DAC3A3E | Filter: customers.region < 20 AND customers.name = ?",
+			},
+		},
+		"values of all kinds in conditions": {
+			file: "constants.xml",
+			literals: LiteralsOf(
+				"SELECT COUNT(*) FROM dbo.payments WHERE (amount = @amount OR amount > $7.5 OR account = @account OR note = @note " +
+					"OR node = @node OR paid < @paid OR code = @nothing) AND CONVERT(varchar(30), paid, 120) <> code + @code",
+			),
+			want: []string{
+				"SELECT ! Type conversion can skew row estimates: CONVERT(varchar(30),payments.paid,120)",
+				"  Compute Scalar [0.0%, 1 rows]",
+				"    Stream Aggregate (Aggregate) [5.3%, 1 rows]",
+				"      Filter [26.4%, 4500 rows] | Filter: payments.amount = ? OR payments.amount > $7.5000 OR payments.account = ? OR payments.note = ? OR payments.node = ? OR payments.paid < ? OR ?",
+				"        Clustered Index Scan [68.3%, 4500 rows] dbo.payments PK__payments__3213E83F536A8488 | Filter: CONVERT(varchar(30),payments.paid,120) <> (payments.code+?)",
+			},
+		},
+		"IF EXISTS": {
+			file:     "condition.xml",
+			literals: LiteralsOf("IF EXISTS (SELECT 1 FROM dbo.payments WHERE customer_id = 12345)"),
+			want: []string{
+				"IF or WHILE ! Missing index, estimated improvement 90%: dbo.payments (customer_id)",
+				"  Compute Scalar [0.0%, 1 rows]",
+				"    Nested Loops (Left Semi Join) [6.5%, 1 rows]",
+				"      Constant Scan [0.0%, 1 rows]",
+				"      Clustered Index Scan [93.5%, 1 rows] dbo.payments PK__payments__3213E83F536A8488 | Filter: payments.customer_id = 12345",
+			},
+		},
+		"an index spool": {
+			file:     "index_spool.xml",
+			literals: AllLiterals(),
+			want: []string{
+				"SELECT",
+				"  Compute Scalar [0.0%, 1 rows]",
+				"    Stream Aggregate (Aggregate) [0.0%, 1 rows]",
+				"      Nested Loops (Inner Join) [0.0%, 2000 rows]",
+				"        Table Scan [0.0%, 2000 rows] dbo.customers ",
+				"        Sort (TopN Sort) [96.7%, 2000 rows in 2000 runs]",
+				"          Index Spool (Eager Spool) [3.1%, 2000 rows in 2000 runs] | Seek: p.customer_id = c.id AND p.code = 'card'",
+				"            Clustered Index Scan [0.1%, 5000 rows] dbo.payments PK__payments__3213E83F536A8488",
 			},
 		},
 		"a key lookup for each row": {
@@ -176,10 +215,12 @@ func TestParse_Unusable(t *testing.T) {
 		"cut off":      `<ShowPlanXML><BatchSequence><Batch><Statements><StmtSimple StatementType="SELECT">`,
 		"no statement": `<ShowPlanXML><BatchSequence><Batch><Statements/></Batch></BatchSequence></ShowPlanXML>`,
 		"not XML":      "a plan",
+		"damaged":      `<ShowPlanXML><Const ConstValue="&secret;"/></ShowPlanXML>`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Parse(text, Options{})
-			assert.Error(t, err)
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "secret")
 		})
 	}
 }
@@ -209,4 +250,18 @@ func TestPlan_Text(t *testing.T) {
 		"    Clustered Index Scan on dbo.customers (PK__customer__3213E83F0DAC3A3E) | Filter: customers.region < ? AND customers.name = ?",
 		strings.ReplaceAll(plan.Text(10), "shop.dbo.", "dbo."))
 	assert.Equal(t, "SELECT\n... and 2 more operators", plan.Text(1))
+}
+
+// A list of thousands of values must not fill the comparison of two plans.
+func TestPlan_Text_CutsLongConditions(t *testing.T) {
+	plan := Plan{
+		Operators: []Operator{
+			{
+				Name:       "Table Scan",
+				Conditions: []string{strings.Repeat("a = 1 OR ", 2000)},
+			},
+		},
+	}
+
+	assert.Len(t, plan.Text(10), maxLineLength)
 }

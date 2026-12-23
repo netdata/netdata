@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -287,7 +288,7 @@ func (f *funcPlanHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodRe
 		if err := reader.addTexts(queryCtx, changes); err != nil {
 			r.log.Debugf("plan-history: some plans cannot be compared: %v", err)
 		}
-		return f.response(reader.missing, changes, sortParam)
+		return f.response(store, changes, sortParam)
 	})
 }
 
@@ -317,7 +318,7 @@ func parsePlanHistoryQuery(req funcapi.RawMethodRequest, now time.Time) (planHis
 }
 
 func (f *funcPlanHistory) response(
-	missing missingData,
+	store *queryStoreReader,
 	changes []planChange,
 	sortParam funcapi.ParamConfig,
 ) *funcapi.FunctionResponse {
@@ -329,8 +330,8 @@ func (f *funcPlanHistory) response(
 	columns[planIDColumn] = linkColumn(cs.Len()+3, "Plan ID")
 	columns[planHistoryPreviousPlanID] = linkColumn(cs.Len()+4, "Previous Plan ID")
 
-	data := make([][]any, 0, len(missing)+len(changes))
-	for i, notice := range missing.texts() {
+	data := make([][]any, 0, len(store.missing)+len(changes))
+	for i, notice := range store.missing.texts() {
 		row := make([]any, len(planHistoryColumns), len(planHistoryColumns)+5)
 		for j, col := range planHistoryColumns {
 			if col.Name == "Query" {
@@ -367,7 +368,7 @@ func (f *funcPlanHistory) response(
 	)...)
 	return &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              planHistoryHelp,
+		Help:              strings.TrimSpace(planHistoryHelp + "\n\n" + store.offText()),
 		Columns:           columns,
 		Data:              data,
 		DefaultSortColumn: planHistoryExtraTime,

@@ -24,17 +24,18 @@ const (
 	missingSingleUser = "No data from databases in single-user mode that the monitoring login cannot open"
 	missingPermission = "Cannot read Query Store. Check the monitoring login's database access and permissions"
 	missingReplica    = "No data from databases on an availability replica that does not allow reads"
+	missingTurnedOff  = "Query Store is off"
 )
 
-// queryStoreDatabaseStates lists the user databases with Query Store on, also those that cannot be read.
+// queryStoreDatabaseStates lists the user databases, also those that cannot be read.
 // READPAST leaves out a database that is being created. Without it the read waits until CREATE DATABASE ends.
 const queryStoreDatabaseStates = `
 SELECT name,
   CASE WHEN state_desc = 'ONLINE' THEN 1 ELSE 0 END AS online,
-  CASE WHEN user_access_desc = 'SINGLE_USER' AND HAS_DBACCESS(name) = 0 THEN 1 ELSE 0 END AS in_use
+  CASE WHEN user_access_desc = 'SINGLE_USER' AND HAS_DBACCESS(name) = 0 THEN 1 ELSE 0 END AS in_use,
+  COALESCE(is_query_store_on, 0) AS is_on
 FROM sys.databases WITH (READPAST)
-WHERE is_query_store_on = 1
-  AND name NOT IN ('master', 'tempdb', 'model', 'msdb')
+WHERE name NOT IN ('master', 'tempdb', 'model', 'msdb')
 ORDER BY name;
 `
 
@@ -49,6 +50,7 @@ type queryStoreReader struct {
 	store     *queryStore
 	databases []queryStoreDatabase // that can be read, as far as known
 	missing   missingData
+	off       []string // databases with Query Store off
 }
 
 func newQueryStoreReader(ctx context.Context, store *queryStore) (*queryStoreReader, error) {
@@ -82,11 +84,13 @@ func newQueryStoreReader(ctx context.Context, store *queryStore) (*queryStoreRea
 	defer rows.Close()
 	for rows.Next() {
 		var name string
-		var online, inUse bool
-		if err := rows.Scan(&name, &online, &inUse); err != nil {
+		var online, inUse, on bool
+		if err := rows.Scan(&name, &online, &inUse, &on); err != nil {
 			return nil, err
 		}
 		switch {
+		case !on:
+			r.off = append(r.off, name)
 		case !online:
 			r.missing.add(missingNotOnline, name)
 		case inUse:
@@ -111,6 +115,19 @@ func newQueryStoreReader(ctx context.Context, store *queryStore) (*queryStoreRea
 	default:
 		return nil, errQueryStoreNotEnabled
 	}
+}
+
+// offText names the databases whose plans Netdata cannot show because their Query Store is off.
+func (r *queryStoreReader) offText() string {
+	const most = 20
+	if len(r.off) == 0 {
+		return ""
+	}
+	names := strings.Join(r.off[:min(len(r.off), most)], ", ")
+	if len(r.off) > most {
+		names += fmt.Sprintf(" and %d more", len(r.off)-most)
+	}
+	return "There are no plans from databases where Query Store is off: " + names + "."
 }
 
 // drop continues without a database whose read failed with err. It returns an error when the request cannot continue:

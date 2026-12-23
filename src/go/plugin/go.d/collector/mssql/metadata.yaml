@@ -1788,8 +1788,10 @@ modules:
             - Plans with the same operators and indexes are one choice in the Plan list, also when SQL Server compiled
               them several times.
             - `?` stands for a value that the query text does not show, such as the parameter values that the plan was
-              compiled for. Turn on `functions.query_plan.show_values` to see them.
-            - The help text also says when the plan is forced, and whether SQL Server failed to use it.
+              compiled for. A whole condition reads `?` when Netdata cannot tell a value in it from a name. Turn on
+              `functions.query_plan.show_values` to see the values.
+            - The help text also says when the plan is forced, and whether SQL Server failed to use it. It names the
+              databases where Query Store is off, because their queries are missing here.
             - The order of the rows is the order of the plan. Every other order is a flat list.
 
             To see the graphical plan, take the query ID from the help text and enter it in the Tracked Queries report of
@@ -1834,7 +1836,7 @@ modules:
               - name: Cost %
                 type: float
                 unit: "%"
-                description: "Share of this operator alone in the estimated cost of the query. All rows together are 100%. Empty for a row that only groups operators."
+                description: "Share of this operator alone in the estimated cost of the query. The estimates of SQL Server do not always add up, so all rows together can differ from 100%. Empty for a row that only groups operators."
               - name: Est. Rows
                 type: float
                 unit: ""
@@ -1850,7 +1852,7 @@ modules:
               - name: Conditions
                 type: string
                 unit: ""
-                description: "How the operator selects or joins rows. A seek reads only the matching rows of an index. A filter checks each row that the operator reads."
+                description: "How the operator selects or joins rows. A seek reads only the matching rows of an index. A filter checks each row that the operator reads. Cut at 4096 UTF-8 bytes."
               - name: Warnings
                 type: string
                 unit: ""
@@ -2058,7 +2060,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Operators of the previous plan as text, one per line, with their conditions and warnings, but without estimates. Empty when it was not read."
+                description: "Operators of the previous plan as text, one per line, with their conditions, but without estimates. Empty when it was not read."
               - name: Plan
                 type: string
                 unit: ""

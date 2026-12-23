@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,7 +127,7 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 		"Query: " + testPlanQuery,
 		"3 runs with this plan (2026-01-01 10:00 to 11:00 UTC). Averages per run: 20.00 ms duration, 10.00 ms CPU, 100 logical reads, 1 rows.",
 		"This plan has 75% of the total time of the query, which has 2 plans.",
-		"Database shop, procedure dbo.find_customer, query IDs 70, 71, query hash 0xAA, plan IDs 4, 9, plan hash 0x01.",
+		"Database shop, procedure dbo.find_customer (query ID 70), query IDs 70, 71, query hash 0xAA, plan IDs 4, 9, plan hash 0x01.",
 		missingPermission + ": secret",
 		"functions.query_plan.show_values",
 	} {
@@ -348,6 +349,14 @@ func TestQueryPlan_Errors(t *testing.T) {
 			wantStatus:  404,
 			wantMessage: "does not have this query",
 		},
+		"Query Store of the database is off": {
+			statement: statement,
+			prepare: func(m sqlmock.Sqlmock) {
+				expectQueryStoreDatabases(m, []string{"sales"}, []string{"shop"})
+			},
+			wantStatus:  503,
+			wantMessage: "Query Store is off: shop",
+		},
 		"plan of another query": {
 			statement: statement,
 			plan:      "6",
@@ -392,6 +401,41 @@ func TestQueryPlan_Errors(t *testing.T) {
 			assert.Equal(t, tc.wantStatus, response.Status)
 			assert.Contains(t, response.Message, tc.wantMessage)
 			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestQueryStoreReader_NamesDatabasesWithoutQueryStore(t *testing.T) {
+	var many []string
+	for i := range 23 {
+		many = append(many, fmt.Sprintf("db%02d", i))
+	}
+	for name, tc := range map[string]struct {
+		off  []string
+		want string
+	}{
+		"none": {},
+		"some": {
+			off:  []string{"archive", "sales"},
+			want: "There are no plans from databases where Query Store is off: archive, sales.",
+		},
+		"many": {
+			off:  many,
+			want: "There are no plans from databases where Query Store is off: " + strings.Join(many[:20], ", ") + " and 3 more.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+			require.NoError(t, err)
+			defer db.Close()
+			expectQueryStoreDatabases(mock, []string{"shop"}, tc.off)
+			mock.ExpectQuery(`FROM \[shop\]`).WillReturnRows(sqlmock.NewRows(planHistorySQLColumns))
+
+			response := callPlanHistory(t.Context(), db, FunctionsConfig{})
+
+			require.Equal(t, 200, response.Status, response.Message)
+			assert.Equal(t, strings.TrimSpace(planHistoryHelp+"\n\n"+tc.want), response.Help)
+			assert.Empty(t, response.Data)
 		})
 	}
 }

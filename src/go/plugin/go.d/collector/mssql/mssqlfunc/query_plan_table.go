@@ -7,6 +7,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc/internal/showplan"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 // queryPlanOperators is how many operators a response shows. A plan can have thousands.
@@ -39,7 +40,9 @@ var queryPlanColumns = func() []queryPlanColumn {
 				Summary:   funcapi.FieldSummaryCount,
 				Filter:    funcapi.FieldFilterNone,
 			},
-			value: func(o showplan.Operator, _ float64) any { return value(o) },
+			value: func(o showplan.Operator, _ float64) any {
+				return strmutil.TruncateText(value(o), maxQueryTextLength)
+			},
 		}
 	}
 	estimate := func(name, tooltip string, decimals int, value func(o showplan.Operator, total float64) any) queryPlanColumn {

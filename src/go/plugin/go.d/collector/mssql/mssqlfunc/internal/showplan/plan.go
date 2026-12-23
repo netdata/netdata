@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 // Plan is the estimated plan of one statement.
@@ -68,7 +70,10 @@ type Options struct {
 	Literals Literals
 }
 
-var errNoStatement = errors.New("the plan has no statement")
+var (
+	errNoStatement = errors.New("the plan has no statement")
+	errNotXML      = errors.New("the plan is not valid XML")
+)
 
 // Parse reads the plan of a statement.
 func Parse(text string, options Options) (*Plan, error) {
@@ -81,7 +86,8 @@ func Parse(text string, options Options) (*Plan, error) {
 		return nil, errNoStatement
 	}
 	r := planReader{
-		options: options,
+		options:  options,
+		unquoted: unquotedOf(root.appendConstants(nil)),
 	}
 	r.statement(statements.children[0])
 	r.setSelfCosts()
@@ -89,20 +95,26 @@ func Parse(text string, options Options) (*Plan, error) {
 }
 
 type planReader struct {
-	options Options
-	plan    Plan
+	options  Options
+	unquoted unquotedValues // of the whole plan
+	plan     Plan
 }
 
 func (r *planReader) statement(e *element) {
+	name := cmp.Or(e.attr("StatementType"), "Statement")
+	if e.name == "StmtCond" {
+		name = "IF or WHILE"
+	}
 	r.add(Operator{
-		Name:    cmp.Or(e.attr("StatementType"), "Statement"),
+		Name:    name,
 		Details: statementDetails(e),
 	})
-	if queryPlan := e.child("QueryPlan"); queryPlan != nil {
-		r.queryPlan(queryPlan, 1)
-	}
 	cursor := e.child("CursorPlan")
 	if cursor == nil {
+		// The plan of IF EXISTS (...) and WHILE EXISTS (...) is in their Condition element.
+		if queryPlan := e.find("QueryPlan"); queryPlan != nil {
+			r.queryPlan(queryPlan, 1)
+		}
 		return
 	}
 	r.plan.Cursor = true
@@ -168,7 +180,7 @@ func (r *planReader) queryPlan(e *element, parent int) {
 				Name: column.attr("Column"),
 			}
 			if value := column.attr("ParameterCompiledValue"); r.options.Literals.all {
-				parameter.Value = readableExpression(value, r.options.Literals)
+				parameter.Value = readableExpression(value, []string{value}, r.options.Literals)
 			}
 			r.plan.Parameters = append(r.plan.Parameters, parameter)
 		}
@@ -357,9 +369,14 @@ func (r *planReader) objectName(e *element) string {
 // expression returns the first expression below e.
 func (r *planReader) expression(e *element) string {
 	if operator := e.child("ScalarOperator"); operator != nil {
-		return readableExpression(operator.attr("ScalarString"), r.options.Literals)
+		return r.scalar(operator)
 	}
 	return ""
+}
+
+// scalar returns the text of a ScalarOperator element.
+func (r *planReader) scalar(e *element) string {
+	return readableExpression(e.attr("ScalarString"), e.appendConstants(nil), r.options.Literals)
 }
 
 func (r *planReader) definedValues(e *element) []string {
@@ -438,12 +455,14 @@ var scanTypes = map[string]string{
 
 // seek returns the conditions that an index seek uses. The keys of one seek all apply, and each further seek adds rows.
 func (r *planReader) seek(e *element) string {
-	predicates := e.child("SeekPredicates")
-	if predicates == nil {
-		return ""
+	var seekKeys []*element
+	for _, part := range e.children {
+		if part.name == "SeekPredicates" || part.name == "SeekPredicateNew" { // an index spool has the second one
+			seekKeys = part.appendNamed(seekKeys, "SeekKeys")
+		}
 	}
 	var seeks []string
-	for _, keys := range predicates.appendNamed(nil, "SeekKeys") {
+	for _, keys := range seekKeys {
 		var conditions []string
 		for _, key := range keys.children { // Prefix, StartRange, EndRange or IsNotNull
 			if key.name == "IsNotNull" {
@@ -460,7 +479,7 @@ func (r *planReader) seek(e *element) string {
 			for i, column := range columns {
 				value := ""
 				if i < len(values) {
-					value = " " + readableExpression(values[i].attr("ScalarString"), r.options.Literals)
+					value = " " + r.scalar(values[i])
 				}
 				scan := key.attr("ScanType")
 				conditions = append(conditions, column+" "+cmp.Or(scanTypes[scan], scan)+value)
@@ -495,11 +514,30 @@ func (r *planReader) warnings(e *element) []string {
 			if part.attr("ConvertIssue") == "Seek Plan" {
 				effect = "can prevent an index seek"
 			}
-			expression := readableExpression(part.attr("Expression"), r.options.Literals)
-			warnings = appendNew(warnings, "Type conversion "+effect+": "+expression)
+			warning := "Type conversion " + effect
+			if conversion := r.conversion(part.attr("Expression")); conversion != "" {
+				warning += ": " + conversion
+			}
+			warnings = appendNew(warnings, warning)
 		}
 	}
 	return warnings
+}
+
+// conversion returns only the conversion of an expression that has one, such as CONVERT_IMPLICIT(int,t.code,0) of
+// CONVERT_IMPLICIT(int,[t].[code],0)=(5). A warning has no list of the constants in its expression, so the conversion is
+// left out when it has a value of the plan that looks like a name.
+func (r *planReader) conversion(expression string) string {
+	conversion := firstConversion(expression)
+	for value := range r.unquoted {
+		if strings.Contains(conversion, value) {
+			return ""
+		}
+	}
+	if text := readableExpression(conversion, nil, r.options.Literals); text != hiddenValue {
+		return text
+	}
+	return ""
 }
 
 // setSelfCosts subtracts the cost of the operators below from the cost of each operator.
@@ -557,6 +595,9 @@ func (p *Plan) MostExpensive(limit int) ([]Operator, int) {
 	return kept, len(p.Operators) - len(kept)
 }
 
+// maxLineLength cuts the line of an operator with a very long condition, such as a list of thousands of values.
+const maxLineLength = 4096
+
 // Text returns the plan as indented lines without estimates, so that two plans can be compared line by line.
 func (p *Plan) Text(limit int) string {
 	var text strings.Builder
@@ -565,18 +606,17 @@ func (p *Plan) Text(limit int) string {
 			fmt.Fprintf(&text, "... and %d more operators\n", len(p.Operators)-limit)
 			break
 		}
-		text.WriteString(strings.Repeat("  ", operator.Depth))
-		text.WriteString(operator.Name)
+		line := strings.Repeat("  ", operator.Depth) + operator.Name
 		if operator.Object != "" {
-			text.WriteString(" on " + operator.Object)
+			line += " on " + operator.Object
 		}
 		if operator.Index != "" {
-			text.WriteString(" (" + operator.Index + ")")
+			line += " (" + operator.Index + ")"
 		}
 		if len(operator.Conditions) > 0 {
-			text.WriteString(" | " + strings.Join(operator.Conditions, " | "))
+			line += " | " + strings.Join(operator.Conditions, " | ")
 		}
-		text.WriteByte('\n')
+		text.WriteString(strmutil.TruncateText(line, maxLineLength) + "\n")
 	}
 	return strings.TrimSuffix(text.String(), "\n")
 }
@@ -598,7 +638,7 @@ func parseElements(text string) (*element, error) {
 			return root, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("reading the plan: %w", err)
+			return nil, errNotXML // The error of the decoder can quote a value.
 		}
 		switch token := token.(type) {
 		case xml.StartElement:
@@ -673,6 +713,18 @@ func (e *element) appendNamed(list []*element, name string) []*element {
 			list = append(list, child)
 		} else {
 			list = child.appendNamed(list, name)
+		}
+	}
+	return list
+}
+
+// appendConstants adds the values below e.
+func (e *element) appendConstants(list []string) []string {
+	for _, child := range e.children {
+		if child.name == "Const" {
+			list = append(list, child.attr("ConstValue"))
+		} else {
+			list = child.appendConstants(list)
 		}
 	}
 	return list

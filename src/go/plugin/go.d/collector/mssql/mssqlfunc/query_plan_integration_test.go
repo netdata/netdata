@@ -268,6 +268,78 @@ WHERE t.query_sql_text LIKE N'(@email%%' + @marker + N'%%' AND EXISTS (SELECT 1 
 		}
 	})
 
+	// SQL Server writes some of these values without quotes, so that they look like names.
+	t.Run("values of all types that the query text does not have", func(t *testing.T) {
+		lab.run(
+			t,
+			`CREATE TABLE dbo.typed (id INT, c1 MONEY, c2 SMALLMONEY, c3 UNIQUEIDENTIFIER, c4 SQL_VARIANT, c5 HIERARCHYID,
+  c6 DATETIME2, c7 VARBINARY(20), c8 FLOAT, c9 REAL, c10 DATETIMEOFFSET, c11 TIME, c12 BIGINT, c13 GEOGRAPHY)`,
+		)
+		lab.run(
+			t,
+			`DECLARE @variant SQL_VARIANT = N'Jane4242 Roe [secret4242] ''and4242'' (4242)', @place GEOGRAPHY = geography::Point(42.42, 4.242, 4326);
+EXEC sp_executesql N'SELECT COUNT(*) AS typed_values FROM dbo.typed WHERE c1 = @p1 OR c1 > -@p1 OR c2 = @p2 OR c3 = @p3 OR c4 = @p4 OR c5 = @p5
+  OR c6 = @p6 OR c7 = @p7 OR c8 = @p8 OR c9 = @p9 OR c10 = @p10 OR c11 = @p11 OR c12 = @p12 OR c13.STEquals(@p13) = 1 OPTION (RECOMPILE)',
+  N'@p1 MONEY, @p2 SMALLMONEY, @p3 UNIQUEIDENTIFIER, @p4 SQL_VARIANT, @p5 HIERARCHYID, @p6 DATETIME2, @p7 VARBINARY(20), @p8 FLOAT, @p9 REAL,
+    @p10 DATETIMEOFFSET, @p11 TIME, @p12 BIGINT, @p13 GEOGRAPHY',
+  4242.5, 424.2, '42424242-8B86-D011-B42D-00C04FC964FF', @variant, '/42/42/', '2042-04-24T04:24:42.4242', 0x424242, 4.2424E42, 4.24E-4,
+  '2042-04-24T04:24:42.42+04:20', '04:24:42.4242', 4242424242, @place`,
+		)
+		row := lab.find(t, lab.admin, queryHistoryMethodID, "query", "typed_values")
+		for _, show := range []bool{false, true} {
+			response := lab.call(t, lab.admin, FunctionsConfig{
+				QueryPlan: QueryPlanConfig{
+					ShowValues: show,
+				},
+			}, queryPlanMethodID, map[string]string{
+				paramStatement: row[statementIDColumn].(string),
+			})
+			require.Equal(t, 200, response.Status, response.Message)
+			var conditions, details strings.Builder
+			for _, operator := range planHistoryRows(t, response) {
+				fmt.Fprintln(&conditions, operator["Conditions"])
+				fmt.Fprintln(&details, operator["Details"])
+			}
+			assert.Contains(t, conditions.String(), "typed.c4 = ")
+			assert.Contains(t, details.String(), "typed.c13.STEquals(")
+			assert.Equal(t, show, strings.Contains(details.String(), "POINT"), details.String())
+			for _, value := range []string{"42", "Jane", "secret"} {
+				assert.Equal(
+					t,
+					show,
+					strings.Contains(conditions.String(), value),
+					"%s, show %t: %s",
+					value,
+					show,
+					conditions.String(),
+				)
+			}
+		}
+	})
+
+	t.Run("the condition of IF EXISTS has operators", func(t *testing.T) {
+		lab.run(t, "IF EXISTS (SELECT 1 AS if_exists FROM dbo.customers WHERE id = 7) SELECT 1")
+		row := lab.find(t, lab.admin, queryHistoryMethodID, "query", "if_exists")
+
+		response := lab.call(t, lab.admin, FunctionsConfig{}, queryPlanMethodID, map[string]string{
+			paramStatement: row[statementIDColumn].(string),
+		})
+		require.Equal(t, 200, response.Status, response.Message)
+		assert.Greater(t, len(response.Data.([][]any)), 1)
+	})
+
+	t.Run("databases without Query Store are named", func(t *testing.T) {
+		off := lab.hidden + "_off"
+		lab.exec(t, "USE master; CREATE DATABASE "+off)
+		defer lab.exec(t, "USE master; DROP DATABASE "+off)
+		lab.exec(t, "USE master; ALTER DATABASE "+off+" SET QUERY_STORE = OFF")
+		for _, method := range []string{queryPlanMethodID, planHistoryMethodID} {
+			response := lab.call(t, lab.admin, FunctionsConfig{}, method, nil)
+			require.Equal(t, 200, response.Status, response.Message)
+			assert.Contains(t, response.Help, off)
+		}
+	})
+
 	t.Run("a cursor has one plan", func(t *testing.T) {
 		for range 2 {
 			lab.run(t, `DECLARE c CURSOR STATIC FOR SELECT id AS cursor_query FROM dbo.customers WHERE id > 1990;

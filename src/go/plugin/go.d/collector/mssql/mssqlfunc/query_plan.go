@@ -223,7 +223,7 @@ func (f *funcQueryPlan) respond(
 	}
 	return &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              f.help(statement, shape, reader.missing, note),
+		Help:              f.help(statement, shape, reader.queryStoreReader, note),
 		Columns:           queryPlanColumnSet().BuildColumns(),
 		Data:              queryPlanData(plan, queryPlanOperators),
 		DefaultSortColumn: queryPlanOrderColumn,
@@ -259,7 +259,7 @@ func (f *funcQueryPlan) parse(statement *plannedStatement, text string) (plan *s
 		Literals: literals,
 	})
 	if err != nil {
-		f.router.log.Debugf("query-plan: %v", err)
+		f.router.log.Debugf("query-plan: cannot read the plan of query %s: %v", statement.optionID(), err)
 		return unusable("Netdata cannot read this plan"), ""
 	}
 
@@ -283,7 +283,7 @@ func (f *funcQueryPlan) parse(statement *plannedStatement, text string) (plan *s
 func (f *funcQueryPlan) help(
 	statement *plannedStatement,
 	shape queryPlanShape,
-	missing missingData,
+	store *queryStoreReader,
 	note string,
 ) string {
 	paragraphs := []string{
@@ -309,7 +309,8 @@ func (f *funcQueryPlan) help(
 			"parameter value. Each variant is a query of its own with the same query hash.")
 	}
 	paragraphs = append(paragraphs, note)
-	paragraphs = append(paragraphs, missing.texts()...)
+	paragraphs = append(paragraphs, store.missing.texts()...)
+	paragraphs = append(paragraphs, store.offText())
 	return strings.Join(slices.DeleteFunc(paragraphs, func(p string) bool { return p == "" }), "\n\n")
 }
 
@@ -357,6 +358,9 @@ func (s *plannedStatement) identityHelp(shape queryPlanShape) string {
 	text := "Database " + s.database
 	if s.procedure != "" {
 		text += ", procedure " + s.procedure
+		if len(s.queryIDs) > 1 { // The others can belong to other procedures.
+			text += fmt.Sprintf(" (query ID %d)", s.queryID)
+		}
 	}
 	return fmt.Sprintf(
 		"%s, %s, query hash %s, %s, plan hash %s. First compiled %s.",

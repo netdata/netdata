@@ -3,16 +3,20 @@
 package showplan
 
 import (
+	"regexp"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestReadableExpression(t *testing.T) {
 	tests := map[string]struct {
 		query      string
 		expression string
+		constants  []string
 		want       string
 		wantAll    string // with every value shown; empty when it is the same
 	}{
@@ -45,10 +49,69 @@ func TestReadableExpression(t *testing.T) {
 			want:       "t.a = ? AND t.b = ? AND t.c = ?",
 			wantAll:    "t.a = 424 AND t.b = 'user5' AND t.c = '42'",
 		},
-		"sizes of data types and conversion styles are not values": {
-			expression: "CONVERT_IMPLICIT(decimal(10,2),[t].[qty],0)*CONVERT(varchar(max),[t].[a],121)=(10)",
-			want:       "CONVERT_IMPLICIT(decimal(10,2),t.qty,0)*CONVERT(varchar(max),t.a,121) = ?",
-			wantAll:    "CONVERT_IMPLICIT(decimal(10,2),t.qty,0)*CONVERT(varchar(max),t.a,121) = 10",
+		"the size of a data type and the default style of a conversion are not values": {
+			query:      "SELECT 1 FROM t WHERE CONVERT(varchar(max), a, 121) = @a",
+			expression: "CONVERT_IMPLICIT(decimal(10,2),[t].[qty],0)*CONVERT(varchar(max),[t].[a],121)=TRY_CAST([t].[b] AS char(65))",
+			want:       "CONVERT_IMPLICIT(decimal(10,2),t.qty,0)*CONVERT(varchar(max),t.a,121) = TRY_CAST(t.b AS char(65))",
+		},
+		"a parameter can be the style of a conversion or the argument of a function": {
+			expression: "CONVERT(varchar(30),[t].[a],112)=char((65)) OR CONVERT(int,4242,0)=[t].[b]",
+			want:       "CONVERT(varchar(30),t.a,?) = char(?) OR CONVERT(int,?,0) = t.b",
+			wantAll:    "CONVERT(varchar(30),t.a,112) = char(65) OR CONVERT(int,4242,0) = t.b",
+		},
+		"words of SQL Server": {
+			expression: "CONVERT(bit,CASE WHEN [a] IS NOT NULL THEN [b] ELSE NULL END,0) AND dateadd(day,[c],getdate())>[d] AT TIME ZONE [e]" +
+				" OR [t].[f] like [@p] escape [g] OR OPENJSON_DEFAULT.[key]=[h].GetLevel() OR @@rowcount>[i]" +
+				" OR CONVERT_IMPLICIT(int,XML Reader with XPath filter.[value],0)=[j]",
+			want: "CONVERT(bit,CASE WHEN a IS NOT NULL THEN b ELSE NULL END,0) AND dateadd(day,c,getdate()) > d AT TIME ZONE e" +
+				" OR t.f like @p escape g OR OPENJSON_DEFAULT.key = h.GetLevel() OR @@rowcount > i" +
+				" OR CONVERT_IMPLICIT(int,XML Reader with XPath filter.value,0) = j",
+		},
+		"money": {
+			query:      "SELECT 1 FROM t WHERE a > $7.5 AND b = -8.25",
+			expression: "[t].[a]>($7.5000) AND [t].[b]=($-8.2500) AND [t].[c]=($4242.5000) AND [t].[d]=($-4242.5000) AND [t].[e]=($-7.5000)",
+			want:       "t.a > $7.5000 AND t.b = $-8.2500 AND t.c = ? AND t.d = ? AND t.e = ?",
+			wantAll:    "t.a > $7.5000 AND t.b = $-8.2500 AND t.c = $4242.5000 AND t.d = $-4242.5000 AND t.e = $-7.5000",
+		},
+		"the sign of a number": {
+			query:      "SELECT 1 FROM t WHERE a > 7",
+			expression: "[t].[a]>(7) AND [t].[b]=(-7)",
+			want:       "t.a > 7 AND t.b = ?",
+			wantAll:    "t.a > 7 AND t.b = -7",
+		},
+		"unique identifiers": {
+			query:      "SELECT 1 FROM t WHERE a = '6F9619FF-8B86-D011-B42D-00C04FC964FF'",
+			expression: "[t].[a]={guid'6F9619FF-8B86-D011-B42D-00C04FC964FF'} OR [t].[a]={guid'00000000-8B86-D011-B42D-00C04FC964FF'}",
+			want:       "t.a = {guid'6F9619FF-8B86-D011-B42D-00C04FC964FF'} OR t.a = ?",
+			wantAll:    "t.a = {guid'6F9619FF-8B86-D011-B42D-00C04FC964FF'} OR t.a = {guid'00000000-8B86-D011-B42D-00C04FC964FF'}",
+		},
+		"a parameter without a value": {
+			expression: "[t].[a]=(1) OR NULL",
+			want:       "t.a = ? OR ?",
+			wantAll:    "t.a = 1 OR NULL",
+		},
+		"NULL in the query text": {
+			query:      "SELECT COALESCE(a, NULL) FROM t",
+			expression: "isnull([t].[a],NULL)",
+			want:       "isnull(t.a,NULL)",
+		},
+		"values without quotes": {
+			query:      "SELECT 1 FROM t WHERE a = 'x' AND b = @b",
+			expression: "[t].[a]=x AND [t].[b]=Jane [Roe] ''q'' and (1) AND [t].[c]=/42/43/ AND [t].[d].STEquals(POINT (24.24 42.42)) AND [t].[b]>Jane",
+			constants:  []string{"x", "Jane [Roe] ''q'' and (1)", "/42/43/", "POINT (24.24 42.42)", "Jane"},
+			want:       "t.a = x AND t.b = ? AND t.c = ? AND t.d.STEquals(?) AND t.b > ?",
+			wantAll:    "t.a = x AND t.b = Jane [Roe] ''q'' and (1) AND t.c = /42/43/ AND t.d.STEquals(POINT (24.24 42.42)) AND t.b > Jane",
+		},
+		"a value without quotes that is not where it must be": {
+			expression: "[t].[a]<=Jane [Roe]",
+			constants:  []string{"=Jane [Roe]"},
+			want:       "?",
+			wantAll:    "t.a <= Jane Roe",
+		},
+		"a word that SQL Server does not use": {
+			expression: "[t].[a]=(1) AND [t].[b]=Jane [Roe]",
+			want:       "?",
+			wantAll:    "t.a = 1 AND t.b = Jane Roe",
 		},
 		"existing spaces around an operator": {
 			expression: "[Chk1002]  =  [CWT].[CHECKSUM1]",
@@ -64,35 +127,69 @@ func TestReadableExpression(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, readableExpression(tc.expression, LiteralsOf(tc.query)))
+			assert.Equal(t, tc.want, readableExpression(tc.expression, tc.constants, LiteralsOf(tc.query)))
 			wantAll := tc.wantAll
 			if wantAll == "" {
 				wantAll = tc.want
 			}
-			assert.Equal(t, wantAll, readableExpression(tc.expression, AllLiterals()))
+			assert.Equal(t, wantAll, readableExpression(tc.expression, tc.constants, AllLiterals()))
 		})
 	}
 }
 
-// Whatever a plan says, the reader must not see a text that is not in the query.
+// A number, a text or a word with a digit in the result is in the query text, or it is a name, a size or a style.
 func FuzzReadableExpression(f *testing.F) {
 	f.Add("[t].[a]=N'x' OR [t].[b]=(-1)", "SELECT 1")
 	f.Add("[a]]b] as [c].[d]<>'it''s'", "WHERE a = 'it''s'")
 	f.Add("CONVERT(varchar(10),N'secret',0)", "")
+	f.Add("[t].[a]=($4242.5000) AND [t].[b]=($-4242.5000)", "")
+	f.Add("CONVERT(int,4242)+char(65)+CONVERT(varchar(30),[a],112)", "")
+	f.Add("[a]={guid'6F9619FF-8B86-D011-B42D-00C04FC964FF'} AND [b]=6F9619FF-8B86", "WHERE a = 6")
+	sizes := regexp.MustCompile(`(?i)\b(?:` + strings.Join(dataTypes, "|") + `)\((?:max|\d+(?:,\d+)?)\)`)
 	f.Fuzz(func(t *testing.T, expression, query string) {
 		literals := LiteralsOf(query)
-		for rest := readableExpression(expression, literals); rest != ""; {
+		shown := readableExpression(expression, nil, literals)
+		previous := token{}
+		for rest := sizes.ReplaceAllString(shown, "type"); rest != ""; {
 			var found token
 			found, rest = nextToken(rest)
-			if found.kind == tokenString {
-				assert.True(
-					t,
-					literals.shows(found.text),
-					"%q shows %q",
-					strings.ToValidUTF8(expression, "?"),
-					found.text,
-				)
+			ok := true
+			switch found.kind {
+			case tokenString:
+				ok = literals.shows(found.text)
+			case tokenNumber:
+				ok = literals.shows(found.text) || found.text == "0" && previous.text == ","
+			case tokenWord:
+				ok = !strings.ContainsFunc(found.text, unicode.IsDigit) ||
+					strings.Contains(expression, "["+found.text) || // a name
+					strings.HasPrefix(rest, "(") || strings.HasPrefix(rest, ".") || previous.text == "." ||
+					strings.HasPrefix(found.text, "@")
 			}
+			require.True(t, ok, "%q shows %q in %q", expression, found.text, shown)
+			previous = found
 		}
+	})
+}
+
+// SQL Server can write any text into an expression without quotes. The result does not depend on that text.
+func FuzzReadableExpression_ValueWithoutQuotes(f *testing.F) {
+	for _, value := range []string{
+		"Jane Roe [secret] ''q'' and (1)", "=x [secret]", " [secret]", "[secret]", "/42/43/", "POINT (24.24 42.42)", "-42",
+		"4.2e+010", "慊敮", "fn(x)", "@x", "ColumnA", "NULL", "''", "N''x [y]", "{guid''", "42é", "$", "($4) [x]",
+	} {
+		f.Add(value)
+	}
+	literals := LiteralsOf("SELECT 1")
+	parts := regexp.MustCompile(`^(?:TableT|ColumnA|ColumnB|OR|[.=?1() ])*$`)
+	f.Fuzz(func(t *testing.T, value string) {
+		if value == "" || literals.showsUnquoted(strings.Trim(value, "()")) {
+			return
+		}
+		shown := readableExpression(
+			"[TableT].[ColumnA]="+value+" OR [TableT].[ColumnB]=(1)",
+			[]string{value, "(1)"},
+			literals,
+		)
+		require.Regexp(t, parts, shown, "%q", value)
 	})
 }

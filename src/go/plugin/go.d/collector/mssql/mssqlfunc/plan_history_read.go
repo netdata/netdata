@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -210,17 +211,16 @@ func (r *planHistoryReader) addTexts(ctx context.Context, changes []planChange) 
 	for batch := range slices.Chunk(changes, planHistoryTextBatch) {
 		var errs error
 		for _, db := range r.databases {
-			var planIDs []int64
+			queries := make(map[int64]string) // the query text of each plan ID
 			for _, c := range batch {
 				if c.database == db {
-					planIDs = append(planIDs, c.old.planID, c.new.planID)
+					queries[c.old.planID], queries[c.new.planID] = c.query, c.query
 				}
 			}
-			slices.Sort(planIDs)
-			if len(planIDs) == 0 {
+			if len(queries) == 0 {
 				continue
 			}
-			plans, err := r.planTexts(ctx, db, slices.Compact(planIDs))
+			operators, err := r.operators(ctx, db, queries)
 			if err != nil {
 				errs = errors.Join(errs, err)
 				continue
@@ -230,7 +230,7 @@ func (r *planHistoryReader) addTexts(ctx context.Context, changes []planChange) 
 				if c.database != db {
 					continue
 				}
-				c.old.text, c.new.text = c.operators(plans[c.old.planID]), c.operators(plans[c.new.planID])
+				c.old.text, c.new.text = operators[c.old.planID], operators[c.new.planID]
 				if size += len(c.old.text) + len(c.new.text); size > planHistoryTextBytes {
 					c.old.text, c.new.text = "", ""
 					return errors.Join(errs, errors.New("the plans are too large"))
@@ -244,30 +244,18 @@ func (r *planHistoryReader) addTexts(ctx context.Context, changes []planChange) 
 	return nil
 }
 
-func (c *planChange) operators(plan string) string {
-	if plan == "" {
-		return ""
-	}
-	parsed, err := showplan.Parse(plan, showplan.Options{
-		Database: c.database.name,
-		Literals: showplan.LiteralsOf(c.query),
-	})
-	if err != nil {
-		return ""
-	}
-	return parsed.Text(planHistoryOperators)
-}
-
-func (r *planHistoryReader) planTexts(
+// operators returns the operators of the plans whose IDs are the keys of queries, as text. It keeps one plan at a time
+// in memory, because a plan can have several megabytes.
+func (r *planHistoryReader) operators(
 	ctx context.Context,
 	db queryStoreDatabase,
-	planIDs []int64,
+	queries map[int64]string,
 ) (map[int64]string, error) {
-	params := make([]string, len(planIDs))
-	args := make([]any, len(planIDs))
-	for i, id := range planIDs {
-		params[i] = "@p" + strconv.Itoa(i+1)
-		args[i] = id
+	params := make([]string, 0, len(queries))
+	args := make([]any, 0, len(queries))
+	for i, id := range slices.Sorted(maps.Keys(queries)) {
+		params = append(params, "@p"+strconv.Itoa(i+1))
+		args = append(args, id)
 	}
 	rows, err := r.store.deps.DB().QueryContext(ctx, fmt.Sprintf(
 		"SELECT plan_id, COALESCE(query_plan, N'') FROM %ssys.query_store_plan WHERE plan_id IN (%s);",
@@ -278,14 +266,20 @@ func (r *planHistoryReader) planTexts(
 		return nil, err
 	}
 	defer rows.Close()
-	plans := make(map[int64]string, len(planIDs))
+	operators := make(map[int64]string, len(queries))
 	for rows.Next() {
 		var id int64
 		var text string
 		if err := rows.Scan(&id, &text); err != nil {
 			return nil, err
 		}
-		plans[id] = text
+		plan, err := showplan.Parse(text, showplan.Options{
+			Database: db.name,
+			Literals: showplan.LiteralsOf(queries[id]),
+		})
+		if err == nil { // otherwise the change has no comparison
+			operators[id] = plan.Text(planHistoryOperators)
+		}
 	}
-	return plans, rows.Err()
+	return operators, rows.Err()
 }

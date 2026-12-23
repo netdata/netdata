@@ -117,6 +117,9 @@ func (r *queryPlanReader) database(name string) (queryStoreDatabase, error) {
 			return queryStoreDatabase{}, missingDatabase(d.reason, name)
 		}
 	}
+	if slices.Contains(r.off, name) {
+		return queryStoreDatabase{}, missingDatabase(missingTurnedOff, name)
+	}
 	return queryStoreDatabase{}, errStatementGone
 }
 

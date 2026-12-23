@@ -277,11 +277,12 @@ wait capture preserves earlier samples.
 Its `info` response lists the queries for the `statement` parameter. The
 `statementId` of a row of `mssql:query-history`, `mssql:plan-history`, or
 of `mssql:top-queries` when it reads Query Store, is also accepted, listed
-or not. `plan` is `auto`, or the `planId` of the same row. Each data row
-is one operator, in plan order: `Parent` holds the `Order` of the operator
-that uses its rows. Costs and `Est. Rows` are estimates. The measured runs
-of the plan are in `help`, which starts with the query. `?` stands for a
-value that the query text does not show.
+or not. `plan` is `auto`, or the `planId` of the same row (rows of
+`mssql:top-queries` have none). Each data row is one operator, in plan
+order: `Parent` holds the `Order` of the operator that uses its rows. Costs
+and `Est. Rows` are estimates. The measured runs of the plan are in `help`,
+which starts with the query and names databases without Query Store. `?`
+stands for a value that the query text does not show.
 `mssql:plan-history` lists the queries that started to use another plan
 between `after` and `before` (the last 24 hours by default), with averages
 per run before and after. Sort with `__sort` by `Extra Time` or
