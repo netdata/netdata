@@ -422,10 +422,7 @@ modules:
       description: |
         Tengine counts every response in one of the groups `2xx` to `5xx`, or in `other` if its code is outside these groups.
 
-        The detailed chart has a dimension for a fixed list of codes. All codes that are not in this list, such as 201, 301, 400, or 429, are in `other`. Two dimensions need an explanation:
-
-        - `419` shows the responses with code 416 (Range Not Satisfiable). Tengine has no counter for the code 419.
-        - `499` means that the client closed the connection before Tengine sent the response.
+        The detailed chart has a dimension for a fixed list of codes. All codes that are not in this list, such as 201, 301, 400, or 429, are in `other`. The code `499` means that the client closed the connection before Tengine sent the response.
 
         The upstream charts show the requests that Tengine passes to an upstream server. If a server fails, Tengine can try another one, so there can be more calls than requests. The response codes are those of the last server that Tengine tried, and only codes from 400 up are counted. If this server did not answer, the code is 502 or 504.
 
@@ -476,7 +473,7 @@ modules:
                 - name: "304"
                 - name: "403"
                 - name: "404"
-                - name: "419"
+                - name: "416"
                 - name: "499"
                 - name: "500"
                 - name: "502"
