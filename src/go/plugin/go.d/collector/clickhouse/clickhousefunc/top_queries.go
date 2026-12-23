@@ -111,7 +111,8 @@ func (f *funcTopQueries) Handle(
 func (f *funcTopQueries) Cleanup(context.Context) {}
 
 func queryErrorResponse(ctx context.Context, err error) *funcapi.FunctionResponse {
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	// The HTTP client has the timeout of the job, which can end the query before the context does.
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
 		return funcapi.ErrorResponse(504, "query timed out")
 	}
 	return funcapi.ErrorResponse(500, "query failed: %v", err)
