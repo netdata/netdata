@@ -17,8 +17,8 @@ func (c *Collector) collect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Charts are permanent, so an instance gets them only after a complete poll. One that is gone before that leaves no
-	// empty charts behind.
+	// An instance keeps its charts until the job stops, so it gets them only after a complete poll. One that is gone
+	// before that leaves no empty charts behind.
 	if err := c.addInstanceCharts(); err != nil {
 		return err
 	}
