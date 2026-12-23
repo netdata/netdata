@@ -6,55 +6,59 @@ package logind
 
 import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-type collectorMetrics struct {
-	sessionsRemote    metrix.SnapshotGauge
-	sessionsLocal     metrix.SnapshotGauge
-	sessionsConsole   metrix.SnapshotGauge
-	sessionsGraphical metrix.SnapshotGauge
-	sessionsOther     metrix.SnapshotGauge
-	sessionsOnline    metrix.SnapshotGauge
-	sessionsClosing   metrix.SnapshotGauge
-	sessionsActive    metrix.SnapshotGauge
-
-	usersOffline   metrix.SnapshotGauge
-	usersClosing   metrix.SnapshotGauge
-	usersOnline    metrix.SnapshotGauge
-	usersLingering metrix.SnapshotGauge
-	usersActive    metrix.SnapshotGauge
+type metrics struct {
+	sessions sessionMetrics
+	users    userMetrics
 }
 
-func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
+func newMetrics(store metrix.CollectorStore) metrics {
 	meter := store.Write().SnapshotMeter("")
-	return collectorMetrics{
-		sessionsRemote:    meter.Gauge("sessions_remote"),
-		sessionsLocal:     meter.Gauge("sessions_local"),
-		sessionsConsole:   meter.Gauge("sessions_type_console"),
-		sessionsGraphical: meter.Gauge("sessions_type_graphical"),
-		sessionsOther:     meter.Gauge("sessions_type_other"),
-		sessionsOnline:    meter.Gauge("sessions_state_online"),
-		sessionsClosing:   meter.Gauge("sessions_state_closing"),
-		sessionsActive:    meter.Gauge("sessions_state_active"),
-		usersOffline:      meter.Gauge("users_state_offline"),
-		usersClosing:      meter.Gauge("users_state_closing"),
-		usersOnline:       meter.Gauge("users_state_online"),
-		usersLingering:    meter.Gauge("users_state_lingering"),
-		usersActive:       meter.Gauge("users_state_active"),
+	return metrics{
+		sessions: newSessionMetrics(meter),
+		users:    newUserMetrics(meter),
 	}
 }
 
-func (m *collectorMetrics) observe(s loginCounts) {
-	m.sessionsRemote.Observe(s.sessionsRemote)
-	m.sessionsLocal.Observe(s.sessionsLocal)
-	m.sessionsConsole.Observe(s.sessionsConsole)
-	m.sessionsGraphical.Observe(s.sessionsGraphical)
-	m.sessionsOther.Observe(s.sessionsOther)
-	m.sessionsOnline.Observe(s.sessionsOnline)
-	m.sessionsClosing.Observe(s.sessionsClosing)
-	m.sessionsActive.Observe(s.sessionsActive)
+type sessionMetrics struct {
+	remote metrix.SnapshotGauge
+	local  metrix.SnapshotGauge
 
-	m.usersOffline.Observe(s.usersOffline)
-	m.usersClosing.Observe(s.usersClosing)
-	m.usersOnline.Observe(s.usersOnline)
-	m.usersLingering.Observe(s.usersLingering)
-	m.usersActive.Observe(s.usersActive)
+	console   metrix.SnapshotGauge
+	graphical metrix.SnapshotGauge
+	other     metrix.SnapshotGauge
+
+	online  metrix.SnapshotGauge
+	active  metrix.SnapshotGauge
+	closing metrix.SnapshotGauge
+}
+
+func newSessionMetrics(meter metrix.SnapshotMeter) sessionMetrics {
+	return sessionMetrics{
+		remote:    meter.Gauge("sessions_remote"),
+		local:     meter.Gauge("sessions_local"),
+		console:   meter.Gauge("sessions_type_console"),
+		graphical: meter.Gauge("sessions_type_graphical"),
+		other:     meter.Gauge("sessions_type_other"),
+		online:    meter.Gauge("sessions_state_online"),
+		active:    meter.Gauge("sessions_state_active"),
+		closing:   meter.Gauge("sessions_state_closing"),
+	}
+}
+
+type userMetrics struct {
+	offline   metrix.SnapshotGauge
+	lingering metrix.SnapshotGauge
+	online    metrix.SnapshotGauge
+	active    metrix.SnapshotGauge
+	closing   metrix.SnapshotGauge
+}
+
+func newUserMetrics(meter metrix.SnapshotMeter) userMetrics {
+	return userMetrics{
+		offline:   meter.Gauge("users_state_offline"),
+		lingering: meter.Gauge("users_state_lingering"),
+		online:    meter.Gauge("users_state_online"),
+		active:    meter.Gauge("users_state_active"),
+		closing:   meter.Gauge("users_state_closing"),
+	}
 }

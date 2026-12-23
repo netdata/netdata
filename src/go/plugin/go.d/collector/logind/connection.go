@@ -6,76 +6,83 @@ package logind
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/coreos/go-systemd/v22/login1"
 	"github.com/godbus/dbus/v5"
 )
 
-type logindConnection interface {
+// logindConn is the part of the logind D-Bus API that the collector uses.
+type logindConn interface {
 	Close()
 
-	ListSessions(context.Context) ([]login1.Session, error)
-	GetSessionProperties(context.Context, dbus.ObjectPath) (map[string]dbus.Variant, error)
+	ListSessions(ctx context.Context) ([]login1.Session, error)
+	GetSessionProperties(ctx context.Context, path dbus.ObjectPath) (map[string]dbus.Variant, error)
 
-	ListUsers(context.Context) ([]login1.User, error)
-	GetUserProperty(context.Context, dbus.ObjectPath, string) (*dbus.Variant, error)
+	ListUsers(ctx context.Context) ([]login1.User, error)
+	GetUserProperty(ctx context.Context, path dbus.ObjectPath, property string) (*dbus.Variant, error)
 }
 
-func newLogindConnection(timeout time.Duration) (logindConnection, error) {
-	conn, err := login1.New()
-	if err != nil {
-		return nil, err
+// openConnection returns the current connection to logind, or a new one if there is none.
+func (c *Collector) openConnection() (logindConn, error) {
+	if c.conn == nil {
+		conn, err := c.connect(c.Timeout.Duration())
+		if err != nil {
+			return nil, fmt.Errorf("connect to logind: %w", err)
+		}
+		c.conn = conn
 	}
-	return &logindDBusConnection{
-		conn:    conn,
-		timeout: timeout,
-	}, nil
+	return c.conn, nil
 }
 
-type logindDBusConnection struct {
-	conn    *login1.Conn
-	timeout time.Duration
-}
-
-func (c *logindDBusConnection) Close() {
+func (c *Collector) closeConnection() {
 	if c.conn != nil {
 		c.conn.Close()
 		c.conn = nil
 	}
 }
 
-func (c *logindDBusConnection) ListSessions(ctx context.Context) ([]login1.Session, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-
-	return c.conn.ListSessionsContext(ctx)
+// systemBusConn talks to logind over the D-Bus system bus. Every request has its own timeout.
+type systemBusConn struct {
+	conn    *login1.Conn
+	timeout time.Duration
 }
 
-func (c *logindDBusConnection) ListUsers(ctx context.Context) ([]login1.User, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-
-	return c.conn.ListUsersContext(ctx)
+func connectToLogind(timeout time.Duration) (logindConn, error) {
+	conn, err := login1.New()
+	if err != nil {
+		return nil, err
+	}
+	return &systemBusConn{conn: conn, timeout: timeout}, nil
 }
 
-func (c *logindDBusConnection) GetSessionProperties(
-	ctx context.Context,
-	path dbus.ObjectPath,
-) (map[string]dbus.Variant, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+func (s *systemBusConn) Close() { s.conn.Close() }
+
+func (s *systemBusConn) ListSessions(ctx context.Context) ([]login1.Session, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
-	return c.conn.GetSessionPropertiesContext(ctx, path)
+	return s.conn.ListSessionsContext(ctx)
 }
 
-func (c *logindDBusConnection) GetUserProperty(
-	ctx context.Context,
-	path dbus.ObjectPath,
-	property string,
-) (*dbus.Variant, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+func (s *systemBusConn) GetSessionProperties(ctx context.Context, path dbus.ObjectPath) (map[string]dbus.Variant, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
-	return c.conn.GetUserPropertyContext(ctx, path, property)
+	return s.conn.GetSessionPropertiesContext(ctx, path)
+}
+
+func (s *systemBusConn) ListUsers(ctx context.Context) ([]login1.User, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+
+	return s.conn.ListUsersContext(ctx)
+}
+
+func (s *systemBusConn) GetUserProperty(ctx context.Context, path dbus.ObjectPath, property string) (*dbus.Variant, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+
+	return s.conn.GetUserPropertyContext(ctx, path, property)
 }

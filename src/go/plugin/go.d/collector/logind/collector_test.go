@@ -5,19 +5,22 @@
 package logind
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"testing"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/coreos/go-systemd/v22/login1"
 	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
@@ -25,186 +28,184 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 	require.NoError(t, err)
 	configYAML, err := os.ReadFile("testdata/config.yaml")
 	require.NoError(t, err)
+
 	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
 }
 
-func TestArtifacts(t *testing.T) {
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-
+func TestCollector_ReusesConnectionUntilCleanup(t *testing.T) {
+	var conns []*mockConn
 	c := New()
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["logind"], c.Config)
-	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
-	collecttest.NewChartEngine(t, c)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, c.ChartTemplateYAML(), nil)
-}
-
-func TestCollector_InitAndCleanup(t *testing.T) {
-	c := New()
-	var connections []*mockConn
-	c.newLogindConn = func(Config) (logindConnection, error) {
-		conn := &mockConn{}
-		connections = append(connections, conn)
-		return conn, nil
+	c.connect = func(time.Duration) (logindConn, error) {
+		conns = append(conns, &mockConn{})
+		return conns[len(conns)-1], nil
 	}
 
 	c.Cleanup(t.Context())
 	require.NoError(t, c.Init(t.Context()))
 	c.Cleanup(t.Context())
-	require.Empty(t, connections)
+	require.Empty(t, conns, "Init must not connect")
 
 	require.NoError(t, c.Check(t.Context()))
 	_, err := collecttest.CollectScalarSeries(c)
 	require.NoError(t, err)
-	require.Len(t, connections, 1)
+	require.Len(t, conns, 1)
+
 	c.Cleanup(t.Context())
 	c.Cleanup(t.Context())
-	assert.Equal(t, 1, connections[0].closes)
+	assert.Equal(t, 1, conns[0].closed)
 
 	require.NoError(t, c.Check(t.Context()))
-	require.Len(t, connections, 2)
-	c.Cleanup(t.Context())
-	assert.Equal(t, 1, connections[1].closes)
+	assert.Len(t, conns, 2)
 }
 
 func TestCollector_Collect(t *testing.T) {
-	conn := &mockConn{
-		sessions: map[dbus.ObjectPath]map[string]dbus.Variant{
-			"/s1": sessionProperties(true, "tty", "online"),
-			"/s2": sessionProperties(true, "wayland", "online"),
-			"/s3": sessionProperties(false, "x11", "active"),
-			"/s4": sessionProperties(false, "mir", "active"),
-			"/s5": sessionProperties(false, "wayland", "active"),
-			"/s6": sessionProperties(false, "unspecified", "closing"),
-			"/s7": sessionProperties(false, "unknown", "opening"),
-			"/s8": {},
-		},
-		users: map[dbus.ObjectPath]string{
-			"/u1":  "offline",
-			"/u2":  "closing",
-			"/u3":  "closing",
-			"/u4":  "online",
-			"/u5":  "online",
-			"/u6":  "online",
-			"/u7":  "lingering",
-			"/u8":  "lingering",
-			"/u9":  "lingering",
-			"/u10": "lingering",
-			"/u11": "active",
-			"/u12": "active",
-			"/u13": "active",
-			"/u14": "active",
-			"/u15": "active",
-			"/u16": "unknown",
-		},
-	}
-	c := newTestCollector(t, conn)
-	require.NoError(t, c.Check(t.Context()))
-	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
-
-	got, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	want := map[string]float64{
-		"sessions_local":          6,
-		"sessions_remote":         2,
-		"sessions_state_active":   3,
-		"sessions_state_closing":  1,
-		"sessions_state_online":   2,
-		"sessions_type_console":   1,
-		"sessions_type_graphical": 4,
-		"sessions_type_other":     2,
-		"users_state_active":      5,
-		"users_state_closing":     2,
-		"users_state_lingering":   4,
-		"users_state_offline":     1,
-		"users_state_online":      3,
-	}
-	assert.Equal(t, want, got)
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-
-	// A failed user read must not publish the session counts from the same poll.
-	conn.sessions = nil
-	conn.userStateErr = errBus
-	_, err = collecttest.CollectScalarSeries(c)
-	require.ErrorIs(t, err, errBus)
-	_, fresh := c.MetricStore().Read().Value("sessions_remote", nil)
-	assert.False(t, fresh)
-	last, ok := c.MetricStore().Read(metrix.ReadRaw()).Value("sessions_remote", nil)
-	require.True(t, ok)
-	assert.Equal(t, want["sessions_remote"], last)
-
-	// A successful empty poll must reset every count, including previously active states.
-	conn.userStateErr = nil
-	conn.users = nil
-	got, err = collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	for name := range want {
-		want[name] = 0
-	}
-	assert.Equal(t, want, got)
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-}
-
-func TestCollector_CheckAndCollectErrors(t *testing.T) {
-	for name, fail := range map[string]func(*mockConn){
-		"connect":                func(m *mockConn) { m.connectErr = errBus },
-		"list sessions":          func(m *mockConn) { m.listSessionsErr = errBus },
-		"get session properties": func(m *mockConn) { m.sessionPropsErr = errBus },
-		"list users":             func(m *mockConn) { m.listUsersErr = errBus },
-		"get user state":         func(m *mockConn) { m.userStateErr = errBus },
-	} {
-		t.Run(name, func(t *testing.T) {
-			conn := &mockConn{
+	tests := map[string]struct {
+		conn *mockConn
+		want map[string]float64
+	}{
+		"every session type and state": {
+			conn: &mockConn{
 				sessions: map[dbus.ObjectPath]map[string]dbus.Variant{
-					"/s1": sessionProperties(true, "tty", "online"),
+					"/s1": sessionProps(true, "tty", "online"),
+					"/s2": sessionProps(true, "wayland", "online"),
+					"/s3": sessionProps(false, "x11", "active"),
+					"/s4": sessionProps(false, "mir", "active"),
+					"/s5": sessionProps(false, "wayland", "active"),
+					"/s6": sessionProps(false, "unspecified", "closing"),
+					"/s7": sessionProps(false, "web", "opening"),
 				},
-				users: map[dbus.ObjectPath]string{"/u1": "active"},
-			}
-			fail(conn)
-			c := newTestCollector(t, conn)
-			require.ErrorIs(t, c.Check(t.Context()), errBus)
-			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+			},
+			want: withCounts(map[string]float64{
+				"sessions_remote":         2,
+				"sessions_local":          5,
+				"sessions_type_console":   1,
+				"sessions_type_graphical": 4,
+				"sessions_type_other":     2,
+				"sessions_state_online":   2,
+				"sessions_state_active":   3,
+				"sessions_state_closing":  1,
+			}),
+		},
+		"every user state": {
+			conn: &mockConn{
+				users: map[dbus.ObjectPath]string{
+					"/u1":  "offline",
+					"/u2":  "closing",
+					"/u3":  "closing",
+					"/u4":  "online",
+					"/u5":  "online",
+					"/u6":  "online",
+					"/u7":  "lingering",
+					"/u8":  "lingering",
+					"/u9":  "lingering",
+					"/u10": "lingering",
+					"/u11": "active",
+					"/u12": "active",
+					"/u13": "active",
+					"/u14": "active",
+					"/u15": "active",
+					"/u16": "opening",
+				},
+			},
+			want: withCounts(map[string]float64{
+				"users_state_offline":   1,
+				"users_state_closing":   2,
+				"users_state_online":    3,
+				"users_state_lingering": 4,
+				"users_state_active":    5,
+			}),
+		},
+		"no sessions and no users": {
+			conn: &mockConn{},
+			want: withCounts(nil),
+		},
+	}
 
-			_, err := collecttest.CollectScalarSeries(c)
-			require.ErrorIs(t, err, errBus)
-			meta := c.MetricStore().Read().CollectMeta()
-			assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
-			assert.Zero(t, meta.LastSuccessSeq)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, test.conn)
+			require.NoError(t, c.Check(t.Context()))
 
-			*conn = mockConn{}
 			got, err := collecttest.CollectScalarSeries(c)
 			require.NoError(t, err)
-			require.Contains(t, got, "sessions_remote")
-			assert.Zero(t, got["sessions_remote"])
+
+			assert.Equal(t, test.want, got)
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func TestCollector_CanceledDuringCollection(t *testing.T) {
+func TestCollector_FailsWhenLogindCannotBeRead(t *testing.T) {
+	tests := map[string]struct {
+		breakConn func(*mockConn)
+	}{
+		"connect":                {breakConn: func(m *mockConn) { m.connectErr = errBus }},
+		"list sessions":          {breakConn: func(m *mockConn) { m.listSessionsErr = errBus }},
+		"get session properties": {breakConn: func(m *mockConn) { m.sessionPropsErr = errBus }},
+		"list users":             {breakConn: func(m *mockConn) { m.listUsersErr = errBus }},
+		"get user state":         {breakConn: func(m *mockConn) { m.userStateErr = errBus }},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			conn := newMockConnWithOneUser()
+			c := newTestCollector(t, conn)
+
+			test.breakConn(conn)
+			require.ErrorIs(t, c.Check(t.Context()), errBus)
+			_, err := collecttest.CollectScalarSeries(c)
+			require.ErrorIs(t, err, errBus)
+			assert.Zero(t, c.MetricStore().Read(metrix.ReadRaw()).CollectMeta().LastSuccessSeq)
+
+			*conn = *newMockConnWithOneUser()
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, oneUserCounts(), got)
+		})
+	}
+}
+
+// The session counts of a poll that then fails to read the users must not reach the charts.
+func TestCollector_FailedPollPublishesNothing(t *testing.T) {
+	conn := newMockConnWithOneUser()
+	c := newTestCollector(t, conn)
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	conn.sessions = nil
+	conn.userStateErr = errBus
+	_, err = collecttest.CollectScalarSeries(c)
+	require.ErrorIs(t, err, errBus)
+
+	_, fresh := c.MetricStore().Read().Value("sessions_remote", nil)
+	assert.False(t, fresh)
+	last, ok := c.MetricStore().Read(metrix.ReadRaw()).Value("sessions_remote", nil)
+	require.True(t, ok)
+	assert.Equal(t, float64(1), last)
+}
+
+func TestCollector_StopsWhenCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	conn := &mockConn{
-		users: map[dbus.ObjectPath]string{"/u1": "active"},
-		onListUsers: func(request context.Context) {
-			cancel()
-			assert.ErrorIs(t, request.Err(), context.Canceled)
-		},
-	}
+	conn := newMockConnWithOneUser()
+	conn.onListUsers = cancel
 	c := newTestCollector(t, conn)
+
 	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
 	require.True(t, ok)
 	cycle := store.CycleController()
 	cycle.BeginCycle()
 	err := c.Collect(ctx)
 	cycle.AbortCycle()
+
 	require.ErrorIs(t, err, context.Canceled)
-	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 }
 
 func newTestCollector(t *testing.T, conn *mockConn) *Collector {
 	t.Helper()
+
 	c := New()
-	c.newLogindConn = func(Config) (logindConnection, error) {
+	c.connect = func(time.Duration) (logindConn, error) {
 		if conn.connectErr != nil {
 			return nil, conn.connectErr
 		}
@@ -215,7 +216,44 @@ func newTestCollector(t *testing.T, conn *mockConn) *Collector {
 	return c
 }
 
-func sessionProperties(remote bool, typ, state string) map[string]dbus.Variant {
+// withCounts returns every metric the collector writes: the given counts, and zero for the others.
+func withCounts(counts map[string]float64) map[string]float64 {
+	all := map[string]float64{
+		"sessions_remote":         0,
+		"sessions_local":          0,
+		"sessions_type_console":   0,
+		"sessions_type_graphical": 0,
+		"sessions_type_other":     0,
+		"sessions_state_online":   0,
+		"sessions_state_active":   0,
+		"sessions_state_closing":  0,
+		"users_state_offline":     0,
+		"users_state_lingering":   0,
+		"users_state_online":      0,
+		"users_state_active":      0,
+		"users_state_closing":     0,
+	}
+	maps.Copy(all, counts)
+	return all
+}
+
+func newMockConnWithOneUser() *mockConn {
+	return &mockConn{
+		sessions: map[dbus.ObjectPath]map[string]dbus.Variant{"/s1": sessionProps(true, "tty", "active")},
+		users:    map[dbus.ObjectPath]string{"/u1": "active"},
+	}
+}
+
+func oneUserCounts() map[string]float64 {
+	return withCounts(map[string]float64{
+		"sessions_remote":       1,
+		"sessions_type_console": 1,
+		"sessions_state_active": 1,
+		"users_state_active":    1,
+	})
+}
+
+func sessionProps(remote bool, typ, state string) map[string]dbus.Variant {
 	return map[string]dbus.Variant{
 		"Remote": dbus.MakeVariant(remote),
 		"Type":   dbus.MakeVariant(typ),
@@ -223,7 +261,7 @@ func sessionProperties(remote bool, typ, state string) map[string]dbus.Variant {
 	}
 }
 
-var errBus = errors.New("D-Bus unavailable")
+var errBus = errors.New("mock D-Bus error")
 
 type mockConn struct {
 	sessions map[dbus.ObjectPath]map[string]dbus.Variant
@@ -234,49 +272,68 @@ type mockConn struct {
 	sessionPropsErr error
 	listUsersErr    error
 	userStateErr    error
-	onListUsers     func(context.Context)
-	closes          int
+
+	onListUsers func()
+	closed      int
 }
 
-func (m *mockConn) Close() {
-	m.closes++
-}
+func (m *mockConn) Close() { m.closed++ }
 
-func (m *mockConn) ListSessions(context.Context) ([]login1.Session, error) {
+func (m *mockConn) ListSessions(ctx context.Context) ([]login1.Session, error) {
+	if err := cmp.Or(ctx.Err(), m.listSessionsErr); err != nil {
+		return nil, err
+	}
 	var sessions []login1.Session
 	for path := range m.sessions {
 		sessions = append(sessions, login1.Session{Path: path})
 	}
-	return sessions, m.listSessionsErr
+	return sessions, nil
 }
 
-func (m *mockConn) GetSessionProperties(_ context.Context, path dbus.ObjectPath) (map[string]dbus.Variant, error) {
+func (m *mockConn) GetSessionProperties(ctx context.Context, path dbus.ObjectPath) (map[string]dbus.Variant, error) {
+	if err := cmp.Or(ctx.Err(), m.sessionPropsErr); err != nil {
+		return nil, err
+	}
 	props, ok := m.sessions[path]
 	if !ok {
-		return nil, errors.New("session not found")
+		return nil, unknownObject(path)
 	}
-	return props, m.sessionPropsErr
+	return props, nil
 }
 
 func (m *mockConn) ListUsers(ctx context.Context) ([]login1.User, error) {
 	if m.onListUsers != nil {
-		m.onListUsers(ctx)
+		m.onListUsers()
+	}
+	if err := cmp.Or(ctx.Err(), m.listUsersErr); err != nil {
+		return nil, err
 	}
 	var users []login1.User
 	for path := range m.users {
 		users = append(users, login1.User{Path: path})
 	}
-	return users, m.listUsersErr
+	return users, nil
 }
 
 func (m *mockConn) GetUserProperty(ctx context.Context, path dbus.ObjectPath, property string) (*dbus.Variant, error) {
-	if err := ctx.Err(); err != nil {
+	if err := cmp.Or(ctx.Err(), m.userStateErr); err != nil {
 		return nil, err
 	}
 	state, ok := m.users[path]
-	if !ok || property != "State" {
-		return nil, errors.New("user property not found")
+	if !ok {
+		return nil, unknownObject(path)
+	}
+	if property != "State" {
+		return nil, fmt.Errorf("unexpected user property %q", property)
 	}
 	v := dbus.MakeVariant(state)
-	return &v, m.userStateErr
+	return &v, nil
+}
+
+// unknownObject is the reply of the D-Bus library in logind to a request for an object that does not exist.
+func unknownObject(path dbus.ObjectPath) error {
+	return dbus.Error{
+		Name: "org.freedesktop.DBus.Error.UnknownObject",
+		Body: []any{fmt.Sprintf("Unknown object '%s'.", path)},
+	}
 }

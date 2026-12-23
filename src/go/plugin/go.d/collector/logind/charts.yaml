@@ -1,7 +1,7 @@
 version: v1
 context_namespace: logind
 
-# Preserve the existing chart IDs and their order within each family.
+# The explicit chart IDs and priorities keep the IDs and the order the charts had before V2.
 groups:
   - family: sessions
     metrics:

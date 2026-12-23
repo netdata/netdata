@@ -9,7 +9,6 @@ import (
 	_ "embed"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -17,34 +16,25 @@ import (
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("logind", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Defaults: collectorapi.Defaults{
-			Priority: 59999, // copied from the python collector
-		},
-		CreateV2: func() collectorapi.CollectorV2 { return New() },
-		Config:   func() any { return &Config{} },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
+		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			Timeout: confopt.Duration(time.Second),
-		},
+		Config:  defaultConfig(),
 		store:   store,
-		metrics: newCollectorMetrics(store),
-		newLogindConn: func(cfg Config) (logindConnection, error) {
-			return newLogindConnection(cfg.Timeout.Duration())
-		},
+		metrics: newMetrics(store),
+		connect: connectToLogind,
 	}
-}
-
-type Config struct {
-	UpdateEvery int              `yaml:"update_every,omitempty" json:"update_every"`
-	Timeout     confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 }
 
 type Collector struct {
@@ -52,41 +42,32 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics collectorMetrics
+	metrics metrics
 
-	conn          logindConnection
-	newLogindConn func(config Config) (logindConnection, error)
+	connect func(timeout time.Duration) (logindConn, error)
+	conn    logindConn
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
-func (c *Collector) MetricStore() metrix.CollectorStore {
-	return c.store
-}
-
-func (c *Collector) Init(context.Context) error {
-	return nil
-}
+func (c *Collector) Init(context.Context) error { return nil }
 
 func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.collect(ctx)
+	_, err := c.queryLogind(ctx)
 	return err
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	counts, err := c.collect(ctx)
+	counts, err := c.queryLogind(ctx)
 	if err != nil {
 		return err
 	}
-	c.metrics.observe(counts)
+	c.metrics.write(counts)
 	return nil
 }
 
-func (c *Collector) Cleanup(context.Context) {
-	if c.conn != nil {
-		c.conn.Close()
-		c.conn = nil
-	}
-}
+func (c *Collector) Cleanup(context.Context) { c.closeConnection() }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
