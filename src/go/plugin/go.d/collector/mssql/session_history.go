@@ -60,7 +60,7 @@ func (c *Collector) recordSessions(ctx context.Context) {
 	if stream == nil {
 		return
 	}
-	defer stream.Release()
+	defer stream.Release(ctx)
 
 	serverInfo := func(version string, edition int) mssqlfunc.ServerInfo {
 		return newServerInfo(version, edition).forDiagnostics()

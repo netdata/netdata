@@ -3,6 +3,7 @@
 package sessionhistory
 
 import (
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -19,7 +20,8 @@ func BenchmarkStream_WindowOldHour(b *testing.B) {
 	ctx := b.Context()
 	start := time.Now().Add(-29 * 24 * time.Hour).Truncate(time.Second)
 	const interval = 10 * time.Second
-	dir := b.TempDir()
+	root := b.TempDir()
+	dir := filepath.Join(root, "local")
 	host := eventjournal.NewHostIdentity(func() eventjournal.HostConfig {
 		return eventjournal.HostConfig{
 			StateDir: b.TempDir(),
@@ -109,9 +111,10 @@ func BenchmarkStream_WindowOldHour(b *testing.B) {
 	})
 	require.NoError(b, writer.Flush())
 
-	stream := &Stream{
-		dir: dir,
-	}
+	streams, err := NewStore(root, eventjournal.NewHostIdentity(eventjournal.DefaultHostConfig)).Streams()
+	require.NoError(b, err)
+	require.Len(b, streams, 1)
+	stream := streams[0]
 	to := start.Add(time.Hour)
 	b.ReportAllocs()
 	for b.Loop() {

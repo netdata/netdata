@@ -31,6 +31,17 @@ var testPolicy = Policy{
 	RotationSize: 200 * bytesPerMB,
 }
 
+func openSDKSink(
+	ctx context.Context,
+	dir, source string,
+	policy Policy,
+	scope RetentionScope,
+	host Host,
+	uniqueOwnerRealtime bool,
+) (_ *sdkSink, openErr error) {
+	return openSink(ctx, dir, source, policy, scope, host, uniqueOwnerRealtime, sinkOpen{mode: sdkjournal.LogOpenEager})
+}
+
 func openTestWriter(t *testing.T, dir string) *Writer[*testEvent] {
 	t.Helper()
 	writer, err := OpenWriter(t.Context(), WriterConfig[*testEvent]{

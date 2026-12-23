@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 )
 
 const (
@@ -138,10 +140,14 @@ type Writer[T any] struct {
 
 // OpenWriter acquires the stream lease, opens the journal eagerly and returns a writer that is not started.
 func OpenWriter[T any](ctx context.Context, cfg WriterConfig[T]) (*Writer[T], error) {
+	return openWriter(ctx, cfg, sinkOpen{mode: sdkjournal.LogOpenEager})
+}
+
+func openWriter[T any](ctx context.Context, cfg WriterConfig[T], opts sinkOpen) (*Writer[T], error) {
 	if cfg.Encoder == nil {
 		return nil, errors.New("eventjournal: nil encoder")
 	}
-	sink, err := openSDKSink(ctx, cfg.Dir, cfg.Source, cfg.Policy, cfg.RetentionScope, cfg.Host, cfg.UniqueOwnerRealtime)
+	sink, err := openSink(ctx, cfg.Dir, cfg.Source, cfg.Policy, cfg.RetentionScope, cfg.Host, cfg.UniqueOwnerRealtime, opts)
 	if err != nil {
 		return nil, err
 	}

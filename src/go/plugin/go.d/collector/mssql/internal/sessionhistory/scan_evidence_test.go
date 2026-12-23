@@ -5,6 +5,7 @@ package sessionhistory
 import (
 	"iter"
 	"maps"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -133,7 +134,8 @@ func (e testFieldsEncoder) Encode(values map[string]string, fields *eventjournal
 
 func writeTestFields(t *testing.T, at time.Time, values map[string]string) *Stream {
 	t.Helper()
-	dir := t.TempDir()
+	root := t.TempDir()
+	dir := filepath.Join(root, "local")
 	host, err := testHost(t).Fresh()
 	require.NoError(t, err)
 	writer, err := eventjournal.OpenWriter(t.Context(), eventjournal.WriterConfig[map[string]string]{
@@ -153,7 +155,8 @@ func writeTestFields(t *testing.T, at time.Time, values map[string]string) *Stre
 	require.NoError(t, writer.Start())
 	require.NoError(t, writer.Write(values))
 	require.NoError(t, writer.Flush())
-	return &Stream{
-		dir: dir,
-	}
+	streams, err := NewStore(root, eventjournal.NewHostIdentity(eventjournal.DefaultHostConfig)).Streams()
+	require.NoError(t, err)
+	require.Len(t, streams, 1)
+	return streams[0]
 }

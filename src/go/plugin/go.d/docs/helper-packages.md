@@ -569,11 +569,23 @@ it through a logs Function, such as received SNMP traps.
   finalizer at plugin shutdown. Jobs only call `Write`, and treat `ErrClosed` as expected: the finalizer runs
   before jobs stop. Call `OpenExisting` at process start so retention runs even when no job writes. Jobs stamp
   monotonic time from `HostIdentity.CachedFallback`, because the stream's host stays inside the `SharedWriter`.
+- Use one `JobStore[T]` per namespace when jobs need independent retention and one producer each.
+  Register its `Run` and `Finalize` hooks at module composition. Supply a host identity, an encoder factory,
+  positive size and age limits, and any required directory access restrictions. The encoder must write
+  `_SOURCE_REALTIME_TIMESTAMP` with the same observation time it passes to `SetTimestamp`.
+  - Call `Record(ctx, job, policy)` from the job's run hook and defer `Release(ctx)`. Use the recorder's
+    `MonotonicUsec` for the batch. `Write` handles a full queue. `Flush` confirms pending rows.
+    After failure call `Open` and check for already persisted rows before resuming.
+  - `Release` closes the writer even if cancellation ends the caller's wait. A successor waits for outstanding
+    work on the same stream. The process checks closed histories at startup and hourly using their saved limits.
+    It removes the job directory only when no retained, set-aside or unknown files remain.
+  - Use `Streams` for discovery, including removed jobs. `JobStream.Inventory` confirms file headers for
+    paging without starting a writer. A terminal without the service can only serve read-only snapshots.
 - Retention: embed `RetentionConfig` and pass a positive default byte count to `Policy`. The default storage
   mode covers all machine IDs for an owner. The SNMP traps adapter selects the legacy machine-local mode to
   preserve existing filename and eviction behavior.
   On Windows, a file that a query still reads is renamed to `deleted-*`, so running queries do not stop recording. It is
-  deleted after the query ends, or at the next open if the writer closed before that.
+  deleted after the query ends, or at the next open or maintenance pass if the writer closed before that.
 - To retire an empty stream in the default storage mode, exclude new opens and directory changes, close the
   writer and call `RetireEmptyStream` with the exact names of any collector-owned state files. The helper
   checks the writer lease and leaves the stream in place if journal files or unrecognized entries remain.

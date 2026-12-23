@@ -60,6 +60,15 @@
 // tries again. A single producer that needs to resume recording can own a SharedWriter, too, and Open it at its
 // start.
 //
+// Per-job history: create one JobStore per namespace and register it as a
+// process service. Record grants a single producer access to one job. Release
+// drains and closes its writer. Retained jobs remain discoverable through
+// Streams, with no worker or open journal between maintenance passes. Run
+// checks existing directories at startup and hourly, using the job's saved
+// limits. It removes an unowned directory only after its files have expired.
+// Without Run, the store can discover streams for read-only scans, but cannot
+// confirm a paging cursor.
+//
 // Reading: a LogsHandler answers the logs Function of one namespace. Each owner directory is a log source, so a
 // stream stays browsable after its job stops. The journal SDK provides facets, histograms, filters and paging;
 // LogsConfig adds forced-visible columns and compare pairs to the SDK's columns. Scan reads the entries of one stream
@@ -76,8 +85,9 @@
 // Keep new writer opens excluded until it returns, including removal of the released lease file.
 //
 // Files in use: queries map the files they read, and Windows can refuse to delete a mapped file. Retention then renames
-// the file to deleted-<name>.<number>, which takes it out of the stream, and deletes it within about a minute after the
-// last program closes it, or when the stream opens again. Until then it takes disk space beyond max_size: one file for
+// the file to deleted-<name>.<number>, which takes it out of the stream. An active writer deletes it within about a
+// minute after the last program closes it. A closed job retries on the next maintenance pass or open.
+// Until then it takes disk space beyond max_size: one file for
 // each running query. A file that stays in use for ten minutes is logged, at most once an hour for each stream.
 //
 // A program that opens a file without delete sharing blocks the rename, too. Such an archived file stays in the stream,

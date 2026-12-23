@@ -177,7 +177,8 @@ func TestSessionHistory(t *testing.T) {
 		assert.Equal(t, 2, strings.Count(strings.Join(all, "\n"), blocked))
 	})
 
-	t.Run("page across a recovered sample", func(t *testing.T) {
+	checkPaging := func(t *testing.T) {
+		t.Helper()
 		payload := strings.Replace(window(0, 200, ""), `"last":100`, `"last":2`, 1)
 		var all []string
 		var anchor uint64
@@ -201,7 +202,8 @@ func TestSessionHistory(t *testing.T) {
 			anchor = next
 		}
 		assert.Equal(t, messages(call(t, window(0, 200, ""))), all)
-	})
+	}
+	t.Run("page across a recovered sample", checkPaging)
 
 	t.Run("sample histogram covers the window regardless of the page", func(t *testing.T) {
 		payload := strings.Replace(window(0, 200, ""), `"last":100`, `"last":2,"histogram":"MSSQL_SAMPLE_ID"`, 1)
@@ -294,6 +296,37 @@ func TestSessionHistory(t *testing.T) {
 		assert.Contains(t, message["description"], "Some lock wait reports may be missing")
 		assert.Contains(t, message["description"], "estimated wait threshold 40s")
 		assert.Equal(t, "OK", call(t, window(5, 10, ""))["message"], "nothing is missing")
+	})
+
+	t.Run("history after job removal and reactivation", func(t *testing.T) {
+		before := call(t, window(0, 200, ""))
+		blockers := func() []map[string]any {
+			response := callBlockingHistory(t, store, map[string]any{
+				"after": at(0).Unix(), "before": at(200).Unix(),
+				"selections": map[string]any{"server": []string{"prod"}},
+			})
+			require.Equal(t, 200, response.Status, response.Message)
+			return blockingHistoryRows(t, response)
+		}
+		want := blockers()
+		require.NotEmpty(t, want)
+		require.NoError(t, recorder.Release(t.Context()))
+		require.NoError(t, store.Maintain(t.Context()))
+		closed := call(t, window(0, 200, ""))
+		assert.Equal(t, messages(before), messages(closed))
+		assert.Contains(t, closed, "last_modified")
+		assert.Equal(t, before["last_modified"], closed["last_modified"])
+		assert.Equal(t, want, blockers())
+		checkPaging(t)
+
+		recorder, err = store.Record(t.Context(), "prod", sessionhistory.DefaultPolicy())
+		require.NoError(t, err)
+		defer recorder.Release(t.Context())
+		sample(sessionhistory.SourceAgent, "4", 110, running)
+		again := call(t, window(0, 200, ""))
+		assert.Len(t, messages(again), len(messages(before))+2)
+		assert.Greater(t, again["last_modified"], closed["last_modified"])
+		checkPaging(t)
 	})
 }
 
@@ -444,7 +477,7 @@ func TestSessionHistory_LeftBoundaryLostHeads(t *testing.T) {
 	store := sessionhistorytest.Run(t)
 	rec, err := store.Record(ctx, "prod", sessionhistory.DefaultPolicy())
 	require.NoError(t, err)
-	defer rec.Release()
+	defer rec.Release(t.Context())
 	at := time.Now().Add(-time.Minute).Truncate(time.Second)
 	// The file holding the root expired. Its marker is exactly at the start
 	// of the page, so it contributes no time but is still visible in Logs.
@@ -467,7 +500,7 @@ func TestSessionHistory_FirstChart(t *testing.T) {
 	store := sessionhistorytest.Run(t)
 	rec, err := store.Record(ctx, "prod", sessionhistory.DefaultPolicy())
 	require.NoError(t, err)
-	defer rec.Release()
+	defer rec.Release(t.Context())
 	at := time.Now().Add(-time.Minute)
 	require.NoError(t, rec.AddSample(ctx, sessionhistory.Sample{
 		ID: "one", Source: sessionhistory.SourceAgent, Time: at, ServerTime: at, Interval: 10 * time.Second, Sessions: 1,
@@ -519,7 +552,7 @@ func TestSessionHistory_ChartLimit(t *testing.T) {
 	store := sessionhistorytest.Run(t)
 	rec, err := store.Record(t.Context(), "prod", sessionhistory.DefaultPolicy())
 	require.NoError(t, err)
-	defer rec.Release()
+	defer rec.Release(t.Context())
 	start := time.Now().Add(-4 * time.Hour).Truncate(time.Second)
 	for i := range 1001 {
 		at := start.Add(time.Duration(i) * 10 * time.Second)
@@ -583,7 +616,7 @@ func TestSessionHistory_CheckpointFailure(t *testing.T) {
 	store := sessionhistorytest.Run(t)
 	recorder, err := store.Record(t.Context(), "prod", sessionhistory.DefaultPolicy())
 	require.NoError(t, err)
-	defer recorder.Release()
+	defer recorder.Release(t.Context())
 	at := time.Now().Add(-time.Minute)
 	require.NoError(t, recorder.AddSample(t.Context(), sessionhistory.Sample{
 		ID:         "valid",

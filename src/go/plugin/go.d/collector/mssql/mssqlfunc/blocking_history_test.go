@@ -401,7 +401,7 @@ func TestBlockingHistory_MultipleRequestsInUnnamedGroup(t *testing.T) {
 			}
 			rec, err := sessionhistorytest.Run(t).Record(ctx, "local", sessionhistory.DefaultPolicy())
 			require.NoError(t, err)
-			defer rec.Release()
+			defer rec.Release(t.Context())
 			at := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
 			require.NoError(t, rec.AddSample(ctx, sessionhistory.Sample{
 				ID: "mars", Source: sessionhistory.SourceAgent, Time: at, ServerTime: at,
@@ -648,7 +648,7 @@ func TestBlockingHistory_ReportWindow(t *testing.T) {
 				store := sessionhistorytest.Run(t)
 				rec, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
 				require.NoError(t, err)
-				defer rec.Release()
+				defer rec.Release(t.Context())
 				for _, s := range fill.Samples {
 					require.NoError(t, rec.AddSample(t.Context(), s.Sample, s.Sessions))
 				}

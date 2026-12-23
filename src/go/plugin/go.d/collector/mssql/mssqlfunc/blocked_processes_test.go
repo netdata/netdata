@@ -766,7 +766,7 @@ func TestGapFiller_InterruptedFillAfterRetention(t *testing.T) {
 		policy.MaxDuration = 24 * time.Hour
 		rec, err := sessionhistorytest.Run(t).Record(t.Context(), "local", policy)
 		require.NoError(t, err)
-		defer rec.Release()
+		defer rec.Release(t.Context())
 		require.NoError(t, rec.AddGap(t.Context(), gap))
 		for _, sample := range fills[0].Samples {
 			require.NoError(t, rec.AddSample(t.Context(), sample.Sample, sample.Sessions))
@@ -825,7 +825,7 @@ func TestGapFiller_ReplayAfterTruncatedRead(t *testing.T) {
 		sample := first[0].Samples[0]
 		rec, err := sessionhistorytest.Run(t).Record(t.Context(), "local", sessionhistory.DefaultPolicy())
 		require.NoError(t, err)
-		defer rec.Release()
+		defer rec.Release(t.Context())
 		require.NoError(t, rec.AddGap(t.Context(), gap))
 		require.NoError(t, rec.AddSample(t.Context(), sample.Sample, sample.Sessions))
 		require.NoError(t, rec.Flush(t.Context()))
@@ -857,7 +857,7 @@ func TestGapFiller_ChangedRoundOnReplay(t *testing.T) {
 		server.reports = append(server.reports, waits(-500, 54, 51, 27))
 		rec, err := sessionhistorytest.Run(t).Record(t.Context(), "local", sessionhistory.DefaultPolicy())
 		require.NoError(t, err)
-		defer rec.Release()
+		defer rec.Release(t.Context())
 		require.NoError(t, rec.AddGap(t.Context(), gap))
 		require.NoError(t, rec.AddSample(t.Context(), stored.Sample, stored.Sessions))
 		require.NoError(t, rec.Flush(t.Context()))
@@ -899,7 +899,7 @@ func TestGapFiller_InterruptedHeadOnReplay(t *testing.T) {
 		store := sessionhistorytest.Run(t)
 		rec, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
 		require.NoError(t, err)
-		defer rec.Release()
+		defer rec.Release(t.Context())
 		require.NoError(t, rec.AddSample(t.Context(), sessionhistory.Sample{
 			ID:         "live",
 			Source:     sessionhistory.SourceAgent,

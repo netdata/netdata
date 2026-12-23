@@ -55,13 +55,20 @@ type sdkSink struct {
 	binaryEncodedFields atomic.Uint64
 }
 
-func openSDKSink(
+// Resolve job limits only after acquiring the lease, before recovery or eviction.
+type sinkOpen struct {
+	mode          sdkjournal.LogOpenMode
+	resolvePolicy func(dir string, policy Policy) (Policy, error)
+}
+
+func openSink(
 	ctx context.Context,
 	dir, source string,
 	policy Policy,
 	scope RetentionScope,
 	host Host,
 	uniqueOwnerRealtime bool,
+	opts sinkOpen,
 ) (_ *sdkSink, openErr error) {
 	if host == nil {
 		return nil, errors.New("missing journal host provider")
@@ -76,7 +83,15 @@ func openSDKSink(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	if opts.mode == sdkjournal.LogOpenLazy {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("journal stream %s is not a directory", dir)
+		}
+	} else if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("create journal stream directory %s: %w", dir, err)
 	}
 	lease, err := lockStream(dir)
@@ -92,6 +107,12 @@ func openSDKSink(
 		}
 	}()
 
+	if opts.resolvePolicy != nil {
+		policy, err = opts.resolvePolicy(dir, policy)
+		if err != nil {
+			return nil, err
+		}
+	}
 	ownerRetention := scope == OwnerRetention
 	sink := &sdkSink{lease: lease, host: host, inUse: newInUseFiles(), damaged: newDamagedFiles(scope, policy)}
 	if sink.inUse.refusesInUse {
@@ -134,7 +155,7 @@ func openSDKSink(
 		},
 		RotationPolicy:  rotationPolicy(policy),
 		RetentionPolicy: retentionPolicy(policy),
-		OpenMode:        sdkjournal.LogOpenEager,
+		OpenMode:        opts.mode,
 		IdentityMode:    sdkjournal.LogIdentityStrict,
 	}
 

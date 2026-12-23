@@ -25,7 +25,7 @@ type StoredSession struct {
 // Samples reads the samples whose time is not before from, in the order in which they were written.
 func (s *Stream) Samples(ctx context.Context, from time.Time) iter.Seq2[Sample, error] {
 	return scanRows(ctx, eventjournal.ScanConfig{
-		Dir:      s.dir,
+		Dir:      s.Dir(),
 		Matches:  []eventjournal.FieldMatch{{Name: FieldEvent, Value: EventSample}},
 		FromUsec: scanStart(from),
 	}, func(r *Sample) (Sample, bool) { return *r, !r.Time.Before(from) },
@@ -36,7 +36,7 @@ func (s *Stream) Samples(ctx context.Context, from time.Time) iter.Seq2[Sample, 
 // because they are written later than the time they are about.
 func (s *Stream) LastSample(ctx context.Context) (*Sample, error) {
 	samples := scanRows(ctx, eventjournal.ScanConfig{
-		Dir: s.dir,
+		Dir: s.Dir(),
 		Matches: []eventjournal.FieldMatch{
 			{Name: FieldEvent, Value: EventSample},
 			{Name: FieldSource, Value: SourceAgent},
@@ -63,7 +63,7 @@ func (s *Stream) Heads(ctx context.Context, from time.Time) iter.Seq2[StoredSess
 		}
 	}
 	return scanRows(ctx, eventjournal.ScanConfig{
-		Dir:      s.dir,
+		Dir:      s.Dir(),
 		Matches:  matches,
 		FromUsec: scanStart(from),
 	}, func(r *StoredSession) (StoredSession, bool) { return *r, !r.Time.Before(from) },
@@ -73,7 +73,7 @@ func (s *Stream) Heads(ctx context.Context, from time.Time) iter.Seq2[StoredSess
 // Reported reads the sample and session rows that were made from reports and written since from.
 func (s *Stream) Reported(ctx context.Context, from time.Time) iter.Seq2[StoredSession, error] {
 	return scanRows(ctx, eventjournal.ScanConfig{
-		Dir:      s.dir,
+		Dir:      s.Dir(),
 		Matches:  []eventjournal.FieldMatch{{Name: FieldSource, Value: SourceReport}},
 		FromUsec: scanStart(from),
 	}, func(r *StoredSession) (StoredSession, bool) { return *r, true },
@@ -83,7 +83,7 @@ func (s *Stream) Reported(ctx context.Context, from time.Time) iter.Seq2[StoredS
 // Failures reads the failures since from.
 func (s *Stream) Failures(ctx context.Context, from time.Time) iter.Seq2[Failure, error] {
 	return scanRows(ctx, eventjournal.ScanConfig{
-		Dir:      s.dir,
+		Dir:      s.Dir(),
 		Matches:  []eventjournal.FieldMatch{{Name: FieldEvent, Value: EventFailed}},
 		FromUsec: scanStart(from),
 	}, func(r *Failure) (Failure, bool) { return *r, !r.Time.Before(from) },
@@ -94,7 +94,7 @@ func (s *Stream) Failures(ctx context.Context, from time.Time) iter.Seq2[Failure
 // before from.
 func (s *Stream) Gaps(ctx context.Context, from time.Time) iter.Seq2[Gap, error] {
 	return scanRows(ctx, eventjournal.ScanConfig{
-		Dir:      s.dir,
+		Dir:      s.Dir(),
 		Matches:  []eventjournal.FieldMatch{{Name: FieldEvent, Value: EventGap}},
 		FromUsec: scanStart(from),
 	}, func(g *Gap) (Gap, bool) { return *g, g.To.After(from) },

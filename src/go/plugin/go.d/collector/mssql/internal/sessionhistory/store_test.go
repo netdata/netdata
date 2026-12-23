@@ -4,12 +4,11 @@ package sessionhistory
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"iter"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -192,7 +191,7 @@ func TestStore_Streams(t *testing.T) {
 			samples: []Sample{newSample},
 			damage:  "{",
 			release: true,
-			want:    []string{streamName("Prod 1")},
+			want:    []string{eventjournal.JobStreamName("Prod 1")},
 		},
 	}
 	for name, test := range tests {
@@ -205,14 +204,17 @@ func TestStore_Streams(t *testing.T) {
 			}
 			require.NoError(t, store.Finalize(t.Context()))
 			if test.damage != "" {
-				require.NoError(t, os.WriteFile(filepath.Join(recorder.Dir(), policyName), []byte(test.damage), 0o640))
+				require.NoError(
+					t,
+					os.WriteFile(filepath.Join(recorder.Dir(), "policy.json"), []byte(test.damage), 0o640),
+				)
 			}
 
 			store = newTestStore(t, root)
 			if !test.release {
 				newTestRecorder(t, store, "Prod 1", policy)
 			}
-			store.maintain(t.Context())
+			require.NoError(t, store.Maintain(t.Context()))
 
 			streams, err := store.Streams()
 			require.NoError(t, err)
@@ -248,43 +250,17 @@ func TestStore_Record(t *testing.T) {
 			Time:   time.Now().Add(-48 * time.Hour),
 		}
 		require.NoError(t, recorder.AddSample(t.Context(), old, nil))
-		recorder.Release()
+		require.NoError(t, recorder.Release(t.Context()))
 
 		policy := DefaultPolicy()
 		policy.MaxDuration = 24 * time.Hour
 		recorder = newTestRecorder(t, store, "local", policy)
 		assert.Empty(t, collect(t, recorder.Samples(t.Context(), time.Time{})))
-		stored, err := readPolicy(recorder.Dir())
+		data, err := os.ReadFile(filepath.Join(recorder.Dir(), "policy.json"))
 		require.NoError(t, err)
+		var stored struct{ Policy eventjournal.Policy }
+		require.NoError(t, json.Unmarshal(data, &stored))
 		assert.Equal(t, policy, stored.Policy)
-	})
-	t.Run("nothing is written where others could read it", func(t *testing.T) {
-		root := t.TempDir()
-		store := newTestStore(t, root)
-		var restricted []string
-		store.restrict = func(dir string) error {
-			restricted = append(restricted, dir)
-			return errors.New("access denied")
-		}
-		_, err := store.Record(t.Context(), "local", DefaultPolicy())
-		assert.ErrorContains(t, err, "access denied")
-		assert.Equal(t, []string{root}, restricted)
-		entries, err := os.ReadDir(root)
-		require.NoError(t, err)
-		assert.Empty(t, entries)
-
-		// The process starts again and finds a stream.
-		dir := filepath.Join(root, streamName("local"))
-		require.NoError(t, savePolicy(dir, storedPolicy{
-			Version: policyVersion,
-			Job:     "local",
-			Policy:  DefaultPolicy(),
-		}))
-		store.maintain(t.Context())
-		entries, err = os.ReadDir(dir)
-		require.NoError(t, err)
-		require.Len(t, entries, 1)
-		assert.Equal(t, policyName, entries[0].Name())
 	})
 	t.Run("a failed journal is opened again", func(t *testing.T) {
 		store := newTestStore(t, t.TempDir())
@@ -300,10 +276,10 @@ func TestStore_Record(t *testing.T) {
 		assert.False(t, reopened)
 
 		require.NoError(t, recorder.add(t.Context(), &row{}), "the row is only queued")
-		store.maintain(t.Context()) // sees the failure first
-		store.maintain(t.Context())
-		assert.Equal(t, errJournalReplaced, recorder.AddSample(t.Context(), sample, nil))
-		assert.Equal(t, errJournalReplaced, recorder.Flush(t.Context()), "the queued row is lost")
+		require.ErrorContains(t, store.Maintain(t.Context()), "empty session history row")
+		require.NoError(t, store.Maintain(t.Context()))
+		assert.Equal(t, eventjournal.ErrJournalReplaced, recorder.AddSample(t.Context(), sample, nil))
+		assert.Equal(t, eventjournal.ErrJournalReplaced, recorder.Flush(t.Context()), "the queued row is lost")
 
 		reopened, err = recorder.Open(t.Context())
 		require.NoError(t, err)
@@ -378,7 +354,7 @@ func TestStore_DamagedJournal(t *testing.T) {
 
 	store = newTestStore(t, root)
 	for range 2 {
-		store.maintain(t.Context())
+		require.NoError(t, store.Maintain(t.Context()))
 		streams, err := store.Streams()
 		require.NoError(t, err)
 		require.Len(t, streams, 1, "the damaged file still has to be deleted")
@@ -397,30 +373,30 @@ func TestStore_DamagedJournal(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, setAside, 1)
 	require.NoError(t, os.Remove(setAside[0]), "as the journal does some days later")
-	store.maintain(t.Context())
+	require.NoError(t, store.Maintain(t.Context()))
 	assert.False(t, store.Available())
 	assert.NoDirExists(t, recorder.Dir())
 }
 
-func TestAwait_Panic(t *testing.T) {
-	assert.ErrorContains(t, await(t.Context(), func() error { panic("bug") }), "internal error")
-}
-
-func TestStreamName(t *testing.T) {
-	seen := make(map[string]string)
-	for _, job := range []string{"prod", "Prod", "PROD", "con", "a.b", "a_b", "", strings.Repeat("x", 300), "Ж"} {
-		name := streamName(job)
-		assert.Regexp(t, `^[a-z0-9_-]{0,24}-[0-9a-f]{8}$`, name)
-		assert.Empty(t, seen[name], "%q and %q", job, seen[name])
-		seen[name] = job
-	}
+func runTestStore(t testing.TB, store *Store) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		store.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		assert.NoError(t, store.Finalize(context.Background()))
+	})
 }
 
 func newTestStore(t *testing.T, root string) *Store {
 	t.Helper()
 	store := NewStore(root, testHost(t))
-	close(store.running)
-	t.Cleanup(func() { assert.NoError(t, store.Finalize(context.Background())) })
+	runTestStore(t, store)
 	return store
 }
 

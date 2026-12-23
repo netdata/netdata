@@ -130,7 +130,7 @@ func TestSessionRecorder(t *testing.T) {
 						},
 					}
 					recorder.run(ctx)
-					stream.Release()
+					stream.Release(t.Context())
 				}
 
 				streams, err := store.Streams()
@@ -259,7 +259,7 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 				store := sessionhistorytest.Run(t)
 				stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
 				require.NoError(t, err)
-				defer stream.Release()
+				defer stream.Release(t.Context())
 				start := time.Now()
 				server := sessionhistory.Server{
 					Name: "a",
@@ -392,7 +392,7 @@ func TestSessionRecorder_PendingFailure(t *testing.T) {
 				ctx := t.Context()
 				stream, err := sessionhistorytest.Run(t).Record(ctx, "local", sessionhistory.DefaultPolicy())
 				require.NoError(t, err)
-				defer stream.Release()
+				defer stream.Release(t.Context())
 				down := true
 				recorder := &sessionRecorder{
 					Logger: logger.New(),
@@ -424,7 +424,7 @@ func TestSessionRecorder_HistoryNotWritable(t *testing.T) {
 		store := sessionhistorytest.Run(t)
 		stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
 		require.NoError(t, err)
-		defer stream.Release()
+		defer stream.Release(t.Context())
 		start := time.Now()
 		var began []time.Duration
 		recorder := &sessionRecorder{
@@ -517,7 +517,7 @@ func TestSessionRecorder_DamagedJournal(t *testing.T) {
 					return stream
 				}
 				stream := record()
-				defer func() { stream.Release() }()
+				defer func() { stream.Release(t.Context()) }()
 				start := time.Now()
 				journal := &brokenStream{
 					Recorder: stream,
@@ -533,7 +533,7 @@ func TestSessionRecorder_DamagedJournal(t *testing.T) {
 					default:
 						return false
 					}
-					stream.Release()
+					stream.Release(t.Context())
 					stream = record()
 					journal.Recorder = stream
 					return true
@@ -610,7 +610,7 @@ func TestSessionRecorder_GapOfFailedWrite(t *testing.T) {
 		store := sessionhistorytest.Run(t)
 		stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
 		require.NoError(t, err)
-		defer stream.Release()
+		defer stream.Release(t.Context())
 		start := time.Now()
 		var filled []string
 		recorder := &sessionRecorder{
@@ -886,10 +886,10 @@ func TestSessionRecorder_InterruptedRecovery(t *testing.T) {
 				}
 				r.record(t.Context())
 				require.NoError(t, first.Flush(t.Context()))
-				first.Release()
+				first.Release(t.Context())
 				time.Sleep(sampleEvery)
 				next := record()
-				defer next.Release()
+				defer next.Release(t.Context())
 				restarted := sessionRecorder{
 					Logger:  logger.New(),
 					sampler: sampler,
@@ -937,14 +937,14 @@ func TestSessionRecorder_InterruptedFirstSample(t *testing.T) {
 				}
 				r.record(t.Context())
 				require.NoError(t, first.Flush(t.Context()))
-				first.Release()
+				first.Release(t.Context())
 				time.Sleep(sampleEvery)
 
 				server = nextServer
 				policy.MaxDuration = 30 * 24 * time.Hour
 				next, err := store.Record(t.Context(), "local", policy)
 				require.NoError(t, err)
-				defer next.Release()
+				defer next.Release(t.Context())
 				restarted := sessionRecorder{
 					Logger: logger.New(), sampler: sampler, maxAge: policy.MaxDuration, stream: next,
 				}
@@ -980,7 +980,7 @@ func TestSessionRecorder_RetryPerGap(t *testing.T) {
 		store := sessionhistorytest.Run(t)
 		stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
 		require.NoError(t, err)
-		defer stream.Release()
+		defer stream.Release(t.Context())
 		start := time.Now()
 		attempts := make(map[int][]time.Duration)
 		r := sessionRecorder{
@@ -1023,7 +1023,7 @@ func TestSessionRecorder_FailedIsolatedRead(t *testing.T) {
 		ctx := t.Context()
 		stream, err := sessionhistorytest.Run(t).Record(ctx, "local", sessionhistory.DefaultPolicy())
 		require.NoError(t, err)
-		defer stream.Release()
+		defer stream.Release(t.Context())
 		now := time.Now()
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
@@ -1076,7 +1076,7 @@ func TestSessionRecorder_BatchLimit(t *testing.T) {
 		store := sessionhistorytest.Run(t)
 		stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
 		require.NoError(t, err)
-		defer stream.Release()
+		defer stream.Release(t.Context())
 		r := sessionRecorder{
 			Logger:  logger.New(),
 			stream:  stream,
@@ -1137,7 +1137,7 @@ func TestSessionRecorder_CancelDuringRead(t *testing.T) {
 				store := sessionhistorytest.Run(t)
 				stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
 				require.NoError(t, err)
-				defer stream.Release()
+				defer stream.Release(t.Context())
 				started, resume := make(chan struct{}), make(chan struct{})
 				defer close(resume)
 				r := sessionRecorder{
