@@ -36,6 +36,7 @@ func (c *Collector) updateFunctions(stats *serverStats) {
 		}
 	}
 
+	var skipped, owner *function // an example for the warning
 	for _, name := range names {
 		fn, ok := c.functions[name]
 		if !ok {
@@ -47,15 +48,20 @@ func (c *Collector) updateFunctions(stats *serverStats) {
 			c.functions[name] = fn
 		}
 
-		owner, ok := c.chartOwners[fn.chartKey]
-		if !ok {
+		switch c.chartOwners[fn.chartKey] {
+		case fn:
+		case nil:
 			c.chartOwners[fn.chartKey] = fn
-			continue
+		default:
+			skipped, owner = fn, c.chartOwners[fn.chartKey]
 		}
-		if owner != fn {
-			c.Limit("gearman:duplicate-function", 1, time.Hour).
-				Warningf("skipping function %q: its chart ID is taken by %q", fn.name, owner.name)
-		}
+	}
+
+	if skipped != nil {
+		c.Limit("gearman:duplicate-function", 1, time.Hour).Warningf(
+			"functions without charts because their chart IDs are taken: %d, for example %q (taken by %q)",
+			len(c.functions)-len(c.chartOwners), skipped.name, owner.name,
+		)
 	}
 }
 
@@ -80,7 +86,8 @@ func (s *serverStats) functionNames() []string {
 	return names
 }
 
-// chartIDReplacer does what the chart engine does with a label value in a chart ID.
+// chartIDReplacer does what the chart engine does with a label value in a chart ID. functionLabel has already replaced
+// the spaces.
 var chartIDReplacer = strings.NewReplacer("\\", "_", "'", "", ".", "_")
 
 // functionChartKey returns the part of the chart IDs that tells functions apart.

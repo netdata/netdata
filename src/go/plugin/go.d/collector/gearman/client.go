@@ -10,8 +10,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
 )
 
-// gearmanConn is one connection to gearmand. A failed query can leave its reply unread, so the connection must not be
-// used for another query after one.
+// gearmanConn is one connection to gearmand. Disconnect after a failed query: part of its reply can still be unread.
 type gearmanConn interface {
 	connect() error
 	disconnect()
@@ -79,7 +78,7 @@ func (c *gearmanClient) queryPriorityStatus() ([]functionPriorityStatus, error) 
 	return functions, err
 }
 
-// query sends a command and calls processRow for each line of the reply. The reply ends with a line that holds a dot.
+// query sends a command and calls processRow for each line of the reply. The reply ends with a line that is only a dot.
 func (c *gearmanClient) query(cmd string, processRow func(row string) error) error {
 	var complete bool
 

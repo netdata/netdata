@@ -188,6 +188,38 @@ func TestCollector_FailedQuery(t *testing.T) {
 	}
 }
 
+func TestCollector_ReplyLimit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		functions int
+		wantErr   string
+	}{
+		"below the limit": {functions: 9999},
+		"at the limit":    {functions: 10000, wantErr: "command 'status': read line limit exceeded"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rows := make([]string, tc.functions)
+			for i := range rows {
+				rows[i] = fmt.Sprintf("function_%d\t1\t0\t1", i)
+			}
+
+			c := New()
+			c.Address = serveConnections(t, map[string]string{
+				"status":         reply(rows...),
+				"prioritystatus": reply(),
+			})
+			t.Cleanup(func() { c.Cleanup(context.Background()) })
+			require.NoError(t, c.Init(t.Context()))
+
+			err := c.Check(t.Context())
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestCollector_FailedConnection(t *testing.T) {
 	c, srv := testCollector(t, fixtureReplies(t))
 	srv.connectErr = errors.New("connection refused")
@@ -254,11 +286,11 @@ func samples(c *Collector, opts ...metrix.ReadOption) map[string]map[string]floa
 	c.MetricStore().
 		Read(append(opts, metrix.ReadFlatten())...).
 		ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
-			function, _ := labels.Get("function_name")
-			if out[function] == nil {
-				out[function] = make(map[string]float64)
+			functionName, _ := labels.Get("function_name")
+			if out[functionName] == nil {
+				out[functionName] = make(map[string]float64)
 			}
-			out[function][name] = value
+			out[functionName][name] = value
 		})
 	return out
 }

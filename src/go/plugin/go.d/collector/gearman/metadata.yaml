@@ -46,7 +46,7 @@ modules:
         limits:
           description: |
             - Gearman lists a function from the first time a client or a worker names it until the server restarts or `gearadmin --drop-function` removes it. Its charts exist for the same time, also when it has no jobs and no workers.
-            - Function names that differ only in dots, backslashes, spaces, underscores or single quotes, such as `app.one` and `app_one`, can share charts. Netdata then charts the function it finds first and logs a warning for the other. The server charts count the jobs of both.
+            - Function names that differ only in dots, backslashes, spaces, underscores or single quotes, such as `app.one` and `app_one`, can share charts. Netdata then charts the function it finds first and logs a warning. The server charts count the jobs of both.
             - A failed collection leaves a gap in all charts, not a zero.
             - The collection fails if the server lists 10,000 functions or more.
             - Netdata connects without TLS, so it cannot monitor a server that accepts only TLS connections.
@@ -171,19 +171,25 @@ modules:
             cause: |
               One of these:
 
+              - Gearman stopped or restarted since the previous collection, which closed the connection that Netdata keeps. After a restart, the next collection opens a new one, so the error does not repeat.
               - The server at `address` is not Gearman. A web server, for example, closes the connection after the first command.
-              - Gearman stopped or restarted during the collection.
-            fix: Set `address` to the port of Gearman, usually 4730. After a restart you need to do nothing, because Netdata connects again on the next collection.
+              - The server accepts only TLS connections, which Netdata does not support.
+            fix: If the error repeats, set `address` to the port of Gearman, usually 4730, and check that Gearman runs without `--ssl`.
+          - error: "command '`command`': read tcp `local address`->`host:port`: read: connection reset by peer"
+            cause: The server closed the connection abruptly. The causes are the same as for a connection closed before the end of the reply.
+            fix: If the error repeats, set `address` to the port of Gearman, usually 4730, and check that Gearman runs without `--ssl`.
           - error: "command 'prioritystatus': ERR UNKNOWN_COMMAND Unknown+server+commandprioritystatus"
             cause: The Gearman server is older than 1.1.15 and does not have this command.
             fix: Upgrade Gearman to 1.1.15 or later.
           - error: "command '`command`': read line limit exceeded"
             cause: The server lists 10,000 functions or more. This usually means that clients put a changing value, such as an ID, in the function name.
-            fix: Use a fixed set of function names and pass the changing value in the job data. Then restart Gearman, or remove the old functions with `gearadmin --drop-function`.
-          - error: 'skipping function "`name`": its chart ID is taken by "`other name`"'
+            fix: |
+              1. Use a fixed set of function names, and pass the changing value in the job data.
+              2. When no jobs wait, restart Gearman, or remove each old function with `gearadmin --drop-function`. Both discard waiting jobs: a restart unless Gearman has a persistent queue, and `--drop-function` those of the function it removes.
+          - error: 'functions without charts because their chart IDs are taken: `number`, for example "`name`" (taken by "`other name`")'
             when: Netdata logs it as a warning, at most once an hour.
-            cause: The two function names differ only in characters that chart IDs do not keep, such as `app.one` and `app_one`, so they would share charts. Netdata charts the function it found first.
-            fix: Rename one of the functions in its clients and workers. If the other one is no longer used, remove it with `gearadmin --drop-function`.
+            cause: The two function names differ only in characters that chart IDs do not keep, such as `app.one` and `app_one`, so they would share charts. Netdata charts the function it found first. The number counts all functions without charts.
+            fix: Rename one of the functions in its clients and workers. If one of them has no workers and no jobs, you can remove it with `gearadmin --drop-function` instead.
     metrics:
       folding:
         title: Metrics

@@ -3,12 +3,17 @@
 package gearman
 
 import (
+	"bytes"
+	"maps"
+	"slices"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // The chart engine is the reference: names share charts exactly when it gives them the same chart IDs.
@@ -33,10 +38,10 @@ func TestFunctionChartKey(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var ids [2][]string
-			for i, function := range tc.names {
+			for i, name := range tc.names {
 				c, _ := testCollector(t, map[string]string{
-					"status":         reply(function + "\t4\t3\t1"),
-					"prioritystatus": reply(function + "\t0\t1\t2\t1"),
+					"status":         reply(name + "\t4\t3\t1"),
+					"prioritystatus": reply(name + "\t0\t1\t2\t1"),
 				})
 				for _, chart := range createdCharts(collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))) {
 					ids[i] = append(ids[i], chart.ChartID)
@@ -119,6 +124,33 @@ func TestCollector_FunctionsWithSameChartID(t *testing.T) {
 			assert.Contains(t, relabeled, chart.ChartID)
 		}
 	}
+}
+
+func TestCollector_FunctionsWithoutCharts(t *testing.T) {
+	status := func(names ...string) string {
+		var rows []string
+		for _, name := range names {
+			rows = append(rows, name+"\t4\t3\t1")
+		}
+		return reply(rows...)
+	}
+	c, srv := testCollector(t, map[string]string{
+		"status":         status("a.b", "a_b", `a\b`, "c.d", "c_d"),
+		"prioritystatus": reply(),
+	})
+	var log bytes.Buffer
+	c.Logger = logger.NewWithWriter(&log)
+
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.ElementsMatch(t, []string{"", "a.b", "c.d"}, slices.Collect(maps.Keys(samples(c))))
+
+	// Another function without charts is gone, and the rest is in another order.
+	srv.replies["status"] = status(`a\b`, "a.b", "c_d", "c.d")
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.ElementsMatch(t, []string{"", "a.b", "c.d"}, slices.Collect(maps.Keys(samples(c))))
+
+	assert.Equal(t, 1, bytes.Count(log.Bytes(), []byte("functions without charts")))
+	assert.Contains(t, log.String(), "chart IDs are taken: 3,")
 }
 
 func TestCollector_FunctionInOneReply(t *testing.T) {
