@@ -6,5 +6,3 @@ import _ "embed"
 
 //go:embed charts.yaml
 var chartTemplateYAML string
-
-func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
