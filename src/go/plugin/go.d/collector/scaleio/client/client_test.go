@@ -64,6 +64,26 @@ func TestClient_RenewsRejectedToken(t *testing.T) {
 	assert.EqualValues(t, 1, gateway.connections.Load(), "a rejected request must not hold its connection")
 }
 
+func TestClient_LogsInAfterFailedRenewal(t *testing.T) {
+	gateway := &fakeGateway{}
+	c := newTestClient(t, gateway, web.RequestConfig{})
+	require.NoError(t, c.Login(t.Context()))
+
+	gateway.token = ""
+	gateway.loginStatus = http.StatusServiceUnavailable
+	_, err := c.Instances(t.Context())
+	require.ErrorContains(t, err, "log in: ")
+
+	gateway.loginStatus = 0
+	gateway.requests = nil
+	_, err = c.Instances(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"GET /base/api/login",
+		"GET /base/api/instances",
+	}, gateway.requests)
+}
+
 func TestClient_RequestConfig(t *testing.T) {
 	gateway := &fakeGateway{
 		requiredHeader: "X-Proxy-Token",
@@ -125,11 +145,17 @@ func TestClient_Errors(t *testing.T) {
 			wantPublic: "the gateway rejected the token that it issued a moment ago",
 			wantError:  "/base/api/instances' returned HTTP status code: 401",
 		},
+		"server error that quotes another status code": {
+			path:      "/base/api/instances",
+			status:    http.StatusInternalServerError,
+			body:      `{"message":"query failed with error code: 401","httpStatusCode":500,"errorCode":0}`,
+			wantError: "HTTP status code: 500 (query failed with error code: 401)",
+		},
 		"server error without details": {
 			path:      "/base/api/instances",
 			status:    http.StatusBadGateway,
 			body:      "<html></html>",
-			wantError: "/base/api/instances' returned HTTP status code: 502",
+			wantError: "/base/api/instances' returned HTTP status code: 502 (Bad Gateway)",
 		},
 		"not JSON": {
 			path:      "/base/api/instances",
@@ -182,6 +208,7 @@ func TestStatisticsQueryMatchesModel(t *testing.T) {
 // fakeGateway answers under /base, and accepts only the token of the last login.
 type fakeGateway struct {
 	requiredHeader string
+	loginStatus    int // fails the login when set
 
 	token       string
 	requests    []string
@@ -195,7 +222,16 @@ func (g *fakeGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Method == http.MethodGet && r.ContentLength != 0 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
 	login := r.URL.Path == "/base/api/login"
+	if login && g.loginStatus != 0 {
+		w.WriteHeader(g.loginStatus)
+		return
+	}
 	wantPassword := g.token
 	if login {
 		wantPassword = "password"

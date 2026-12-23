@@ -293,7 +293,7 @@ modules:
               Another web server answers at the address in `url`, for example with an HTML page.
             fix: |
               Set `url` to the address of the ScaleIO gateway, with the port if it is not 443.
-          - error: "log in: GET '`url`/api/login' returned HTTP status code: 404"
+          - error: "log in: GET '`url`/api/login' returned HTTP status code: 404 (`reason`)"
             cause: |
               The server at the address in `url` has no ScaleIO API at this path. Either `url` contains an extra path such as `/api`, or another web server listens there.
             fix: |
@@ -372,7 +372,7 @@ modules:
               The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
           - error: "job output: collector lifecycle failed; resolved configuration details redacted"
             cause: |
-              The job failed, and it uses a secret reference such as `${env:SCALEIO_PASSWORD}`. Netdata replaces the message of such a job with this line when it can contain the secret.
+              The job failed, and it uses a secret reference such as `${env:SCALEIO_PASSWORD}`. Netdata hides the details of the errors of such a job, because they can contain the secret. Only a few messages without details stay visible, for example the one about a rejected user name or password.
             fix: |
               To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). If the copy fails with HTTP status 401, the connection works. Remove the copy when you have the reason.
     metrics:

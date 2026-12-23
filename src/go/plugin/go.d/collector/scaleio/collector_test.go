@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/scaleio/client"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
@@ -41,31 +42,37 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		prepare func(*Config)
-		wantErr string
+		prepare    func(*Config)
+		wantErr    string
+		wantPublic bool
 	}{
 		"default URL with credentials": {
 			prepare: func(*Config) {},
 		},
 		"no URL": {
-			prepare: func(cfg *Config) { cfg.URL = "" },
-			wantErr: "'url' not set",
+			prepare:    func(cfg *Config) { cfg.URL = "" },
+			wantErr:    "'url' not set",
+			wantPublic: true,
 		},
 		"URL that cannot be parsed": {
-			prepare: func(cfg *Config) { cfg.URL = "https://jdoe:x9%k4@127.0.0.1" },
-			wantErr: "the URL cannot be parsed",
+			prepare:    func(cfg *Config) { cfg.URL = "https://jdoe:x9%k4@127.0.0.1" },
+			wantErr:    "the URL cannot be parsed",
+			wantPublic: true,
 		},
 		"URL with a repeated scheme": {
-			prepare: func(cfg *Config) { cfg.URL = "http://https//jdoe:x9k4@127.0.0.1" },
-			wantErr: "the URL must start with 'http://' or 'https://', written once",
+			prepare:    func(cfg *Config) { cfg.URL = "http://https//jdoe:x9k4@127.0.0.1" },
+			wantErr:    "the URL must start with 'http://' or 'https://', written once",
+			wantPublic: true,
 		},
 		"no username": {
-			prepare: func(cfg *Config) { cfg.Username = "" },
-			wantErr: "'username' and 'password' are required",
+			prepare:    func(cfg *Config) { cfg.Username = "" },
+			wantErr:    "'username' and 'password' are required",
+			wantPublic: true,
 		},
 		"no password": {
-			prepare: func(cfg *Config) { cfg.Password = "" },
-			wantErr: "'username' and 'password' are required",
+			prepare:    func(cfg *Config) { cfg.Password = "" },
+			wantErr:    "'username' and 'password' are required",
+			wantPublic: true,
 		},
 		"missing CA file": {
 			prepare: func(cfg *Config) { cfg.TLSCA = "testdata/missing" },
@@ -91,6 +98,8 @@ func TestCollector_Init(t *testing.T) {
 			for _, secret := range []string{"jdoe", "x9", "k4"} {
 				assert.NotContains(t, err.Error(), secret)
 			}
+			_, public := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
 		})
 	}
 }

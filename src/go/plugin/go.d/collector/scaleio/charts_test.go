@@ -154,7 +154,12 @@ func TestCollector_NoChartsWithoutStatistics(t *testing.T) {
 	require.NotEmpty(t, c.inventory.pools)
 
 	gateway.instances = client.Instances{}
-	c.inventory = nil
+	for range discoveryEvery {
+		_, err := collecttest.CollectScalarSeries(c)
+		require.ErrorContains(t, err, "502")
+	}
+	require.Empty(t, c.inventory.pools)
+
 	delete(gateway.failures, pathStatistics)
 	poll()
 	assert.Same(t, systemCharts, c.ChartTemplateSet())

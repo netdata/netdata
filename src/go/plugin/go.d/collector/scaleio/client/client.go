@@ -114,11 +114,14 @@ func (c *Client) requestToken(ctx context.Context) (string, error) {
 	return token, explainLoginError(err)
 }
 
-// requestJSON logs in again and repeats the request once if the gateway no longer accepts the token.
+// requestJSON logs in first if the client has no token. It logs in again and repeats the request once if the gateway no
+// longer accepts the token.
 func (c *Client) requestJSON(ctx context.Context, method, urlPath string, body []byte, dst any) error {
-	err := c.tryRequestJSON(ctx, method, urlPath, body, dst)
-	if !web.IsStatusCode(err, http.StatusUnauthorized) {
-		return err
+	if c.LoggedIn() {
+		err := c.tryRequestJSON(ctx, method, urlPath, body, dst)
+		if !hasStatus(err, http.StatusUnauthorized) {
+			return err
+		}
 	}
 	if err := c.Login(ctx); err != nil {
 		return err
@@ -162,5 +165,5 @@ func (c *Client) newRequest(
 }
 
 func (c *Client) do(req *http.Request, parse func(body io.Reader) error) error {
-	return web.DoHTTP(c.httpClient).OnNokCode(readAPIError).Request(req, parse)
+	return web.DoHTTP(c.httpClient).OnNokCode(readStatusError).Request(req, parse)
 }

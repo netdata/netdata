@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
@@ -29,22 +28,41 @@ func decodeToken(body io.Reader) (string, error) {
 	return token, nil
 }
 
-// readAPIError adds the reason that the gateway gives in the response body, if any, to the status code error.
-func readAPIError(resp *http.Response) (bool, error) {
-	var apiError struct {
+// statusError is the reason for an unsuccessful response. The caller adds the status code to the message.
+type statusError struct {
+	code   int
+	reason string
+}
+
+func (e *statusError) Error() string { return e.reason }
+
+func hasStatus(err error, code int) bool {
+	statusErr, ok := errors.AsType[*statusError](err)
+	return ok && statusErr.code == code
+}
+
+// readStatusError takes the reason from the response body, or the standard text of the status code if there is none.
+func readStatusError(resp *http.Response) (bool, error) {
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return true, nil
+	}
+	var body struct {
 		Message string `json:"message"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&apiError); err != nil || apiError.Message == "" {
-		return false, nil
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body.Message == "" {
+		body.Message = http.StatusText(resp.StatusCode)
 	}
-	return false, errors.New(apiError.Message)
+	return false, &statusError{
+		code:   resp.StatusCode,
+		reason: body.Message,
+	}
 }
 
 func explainLoginError(err error) error {
 	switch {
-	case web.IsStatusCode(err, http.StatusUnauthorized):
+	case hasStatus(err, http.StatusUnauthorized):
 		return withPublicMessage("the gateway rejected the user name or password", err)
-	case web.IsStatusCode(err, http.StatusPreconditionRequired):
+	case hasStatus(err, http.StatusPreconditionRequired):
 		return withPublicMessage("the gateway cannot open a secure connection to the MDM", err)
 	case errors.Is(err, errNotToken):
 		return withPublicMessage(
@@ -57,7 +75,7 @@ func explainLoginError(err error) error {
 }
 
 func explainTokenError(err error) error {
-	if web.IsStatusCode(err, http.StatusUnauthorized) {
+	if hasStatus(err, http.StatusUnauthorized) {
 		return withPublicMessage("the gateway rejected the token that it issued a moment ago", err)
 	}
 	return err
