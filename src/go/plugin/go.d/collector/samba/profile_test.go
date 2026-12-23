@@ -68,27 +68,27 @@ smb2_write_outbytes:                                                          0
 				},
 			},
 		},
-		"failed calls and durations of Samba 4.23": {
+		"failed calls and duration buckets of Samba 4.24.5": {
 			output: `
-smb2_read_count:                                                              9
-smb2_read_failed_count:                                                       2
-smb2_read_time:                                                             640
-smb2_read_idle:                                                               0
-smb2_read_inbytes:                                                         1017
-smb2_read_outbytes:                                                         756
-smb2_read_buckets:                                            7,2,0,0,0,0,0,0,0,0
+smb2_create_count:                                                            2
+smb2_create_failed_count:                                                     1
+smb2_create_time:                                                             0
+smb2_create_buckets: 0,0,0,0,0,0,0,0,0,2
+smb2_create_idle:                                                             0
+smb2_create_inbytes:                                                        260
+smb2_create_outbytes:                                                       225
 `,
 			want: profile{
 				syscallCalls: callTotals{},
 				syscallBytes: callTotals{},
 				smb2Calls: callTotals{
-					"read": 9,
+					"create": 2,
 				},
 				smb2BytesIn: callTotals{
-					"read": 1017,
+					"create": 260,
 				},
 				smb2BytesOut: callTotals{
-					"read": 756,
+					"create": 225,
 				},
 			},
 		},

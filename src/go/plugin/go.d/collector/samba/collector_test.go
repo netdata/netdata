@@ -203,6 +203,17 @@ func TestCollector_CollectFailure(t *testing.T) {
 	}
 }
 
+func TestCollector_ContextCanceledBeforeCommand(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	c := New()
+	c.smbstatus = &mockSmbstatus{
+		onRun: func() { t.Error("a canceled collection must not run smbstatus") },
+	}
+
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
+}
+
 func TestCollector_ContextCanceledDuringCommand(t *testing.T) {
 	tests := map[string]func(*Collector, context.Context) error{
 		"check":   (*Collector).Check,

@@ -71,7 +71,7 @@ modules:
               sudo smbd -b | grep WITH_PROFILE
               ```
 
-              If it prints `WITH_PROFILE`, continue with the next step. The Samba packages of most distributions, such as Debian, Ubuntu, Fedora, and AlmaLinux, support profiling. The Alpine Linux package does not.
+              If it prints `WITH_PROFILE`, continue with the next step. The Samba packages of most distributions, such as Debian, Ubuntu, Fedora, and AlmaLinux, support profiling. The Alpine Linux package and the Homebrew formula do not.
 
               If it prints nothing, Netdata cannot monitor this Samba server. Install a Samba that is built with the `--with-profiling-data` option.
           - title: Enable profiling in Samba
@@ -141,8 +141,8 @@ modules:
             cause: The job failed when Netdata started, for example because Samba was not installed yet, or does not support profiling. By default, it does not try again, and the stock `samba` job does not log the reason.
             fix: Check that Samba supports profiling, as described in Prerequisites, and restart Netdata. If there are still no charts, run the collector in debug mode (see Diagnostics) and find the message it prints on this page.
           - error: All Samba charts show zero
-            cause: Profiling is off, which is the Samba default, or it was enabled only for new client connections, for example with `smbcontrol smbd profile count`.
-            fix: Enable profiling as described in Prerequisites. `sudo smbcontrol smbd profilelevel` prints the current level.
+            cause: Profiling is off, which is the Samba default, or it was enabled only for new client connections, for example with `smbcontrol smbd profile count`. The charts also show zero while Samba is stopped or has no clients.
+            fix: Run `sudo smbcontrol all profilelevel`, which prints the level of every Samba process. If one of them prints `Profiling off`, enable profiling as described in Prerequisites.
           - error: "run smbstatus: RunNDSudo: `ndsudo` smbstatus-profile: exit status 4 (stderr: smbstatus : not available in PATH.)"
             cause: "Samba is not installed, or its `smbstatus` command is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`, and on macOS also in `/opt/homebrew/bin` and `/opt/homebrew/sbin`. If Netdata runs in a container, `smbstatus` is missing in the container."
             fix: |
@@ -154,8 +154,8 @@ modules:
           - error: "run smbstatus: RunNDSudo: `ndsudo` smbstatus-profile: exit status 1 (stderr: Failed to initialise profile memory)"
             cause: "`smbstatus` cannot open the file where Samba keeps the counters, usually because `smbd` has never run on this host."
             fix: Start Samba, then restart Netdata.
-          - error: "run smbstatus: RunNDSudo: `ndsudo` smbstatus-profile: exit status 1 (stderr: `message`)"
-            when: The message is not the one above.
+          - error: "run smbstatus: RunNDSudo: `ndsudo` smbstatus-profile: exit status `code` (stderr: `message`)"
+            when: The message is not one of the others on this page.
             cause: "`smbstatus` failed for the reason in the message, for example `mkdir failed on directory` when the `cache directory` that is set in `smb.conf` cannot be created."
             fix: Run `sudo smbstatus -P`, and fix what it reports until it prints counters.
           - error: smbstatus reported no counters (is Samba built with profiling support?)
