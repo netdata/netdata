@@ -2,6 +2,8 @@
 
 #include "dyncfg-internals.h"
 #include "dyncfg.h"
+#include "web/mcp/mcp-tools-execute-function.h"
+#include "web/mcp/mcp-tools-execute-function-registry.h"
 
 // ----------------------------------------------------------------------------
 // unit test
@@ -68,6 +70,9 @@ static void dyncfg_unittest_register_error(const char *id, const char *msg) {
 }
 
 static int dyncfg_unittest_execute_cb(struct nrpc_request *req, void *data);
+
+// every call that reaches the unittest plugin
+static size_t dyncfg_unittest_plugin_calls = 0;
 
 bool dyncfg_unittest_parse_payload(BUFFER *payload, TEST *t, DYNCFG_CMDS cmd, const char *add_name, const char *source) {
     CLEAN_JSON_OBJECT *jobj = json_tokener_parse(buffer_tostring(payload));
@@ -200,6 +205,7 @@ static int dyncfg_unittest_execute_cb(struct nrpc_request *req, void *data) {
     bool run_the_callback = true;
     TEST *t = data;
 
+    __atomic_add_fetch(&dyncfg_unittest_plugin_calls, 1, __ATOMIC_RELAXED);
     t->received = true;
 
     CLEAN_CHAR_P *buf = strdupz(req->function);
@@ -979,6 +985,96 @@ static void dyncfg_standby_unittest(void) {
     dyncfg_unittest_tree_is_standby(id, "after the replay");
 }
 
+// An MCP caller that may view a node but not edit it cannot change it through the metadata call, which appends
+// " info" to the caller's function. And a command never carries words beyond its grammar:
+// "config <id> disable info" is refused, not run as a disable.
+static void dyncfg_command_words_unittest(void) {
+    const char *id = "unittest:sync:single1";
+    DYNCFG *df = dictionary_get(dyncfg_globals.nodes, id);
+    dyncfg_status_unittest_check(df != NULL, id, "the node is registered");
+    if(!df)
+        return;
+
+    dyncfg_status_unittest_check(!df->dyncfg.user_disabled, id, "the node starts enabled");
+
+    // MCP does not expose dynamic configuration: every "config" command is refused, whatever
+    // the caller's access, and the plugin is never called
+    struct {
+        HTTP_ACCESS access;
+        const char *function;
+        const char *expected_error;
+    } mcp_cases[] = {
+        // a caller that may view the node but not edit it
+        { HTTP_ACCESS_SIGNED_ID | HTTP_ACCESS_SAME_SPACE | HTTP_ACCESS_ANONYMOUS_DATA | HTTP_ACCESS_VIEW_AGENT_CONFIG,
+          PLUGINSD_FUNCTION_CONFIG " unittest:sync:single1 disable", NULL },
+        { HTTP_ACCESS_ALL, PLUGINSD_FUNCTION_CONFIG " unittest:sync:single1 get", "Dynamic configuration is not available through MCP" },
+        { HTTP_ACCESS_ALL, PLUGINSD_FUNCTION_CONFIG " unittest:sync:single1 disable", "Dynamic configuration is not available through MCP" },
+        { HTTP_ACCESS_ALL, "  " PLUGINSD_FUNCTION_CONFIG "   unittest:sync:single1 disable", "Dynamic configuration is not available through MCP" },
+        { HTTP_ACCESS_ALL, PLUGINSD_FUNCTION_CONFIG " tree '/' ''", "Dynamic configuration is not available through MCP" },
+    };
+
+    mcp_functions_registry_init();
+    for(size_t i = 0; i < _countof(mcp_cases); i++) {
+        MCP_CLIENT *mcpc = mcp_create_client(MCP_TRANSPORT_HTTP, NULL);
+        USER_AUTH auth;
+        memset(&auth, 0, sizeof(auth));
+        auth.access = mcp_cases[i].access;
+        mcpc->user_auth = &auth;
+
+        struct json_object *params = json_object_new_object();
+        json_object_object_add(params, "node", json_object_new_string(rrdhost_hostname(localhost)));
+        json_object_object_add(params, "function", json_object_new_string(mcp_cases[i].function));
+
+        size_t calls = __atomic_load_n(&dyncfg_unittest_plugin_calls, __ATOMIC_RELAXED);
+        MCP_RETURN_CODE mcp_rc = mcp_tool_execute_function_execute(mcpc, params, 0);
+        const char *error = buffer_tostring(mcpc->error);
+
+        char msg[1024];
+        snprintfz(msg, sizeof(msg), "MCP '%s' with access " HTTP_ACCESS_FORMAT " is refused without reaching the plugin (rc %d, error '%s')",
+                  mcp_cases[i].function, (HTTP_ACCESS_FORMAT_CAST)mcp_cases[i].access, (int)mcp_rc, error);
+        dyncfg_status_unittest_check(
+            mcp_rc != MCP_RC_OK &&
+            (!mcp_cases[i].expected_error || strstr(error, mcp_cases[i].expected_error)) &&
+            __atomic_load_n(&dyncfg_unittest_plugin_calls, __ATOMIC_RELAXED) == calls && !df->dyncfg.user_disabled,
+            id, msg);
+
+        json_object_put(params);
+        mcp_free_client(mcpc);
+    }
+    mcp_functions_registry_cleanup();
+
+    const char *cmds[] = {
+        PLUGINSD_FUNCTION_CONFIG " unittest:sync:single1 disable info",
+        PLUGINSD_FUNCTION_CONFIG " unittest:sync:single1 enable info",
+        PLUGINSD_FUNCTION_CONFIG " unittest:sync:single1 get info",
+        PLUGINSD_FUNCTION_CONFIG " unittest:sync:single1 disable now please",
+        PLUGINSD_FUNCTION_CONFIG " unittest:none:such remove info", // served by the host's catch-all config method
+    };
+
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    for(size_t i = 0; i < _countof(cmds); i++) {
+        size_t calls = __atomic_load_n(&dyncfg_unittest_plugin_calls, __ATOMIC_RELAXED);
+        buffer_flush(wb);
+        int rc = nrpc_call(&(struct nrpc_call_spec) {
+            .owner = rrdhost_nrpc_owner(localhost),
+            .result_wb = wb,
+            .cmd = cmds[i],
+            .source = LINE_FILE_STR,
+            .user_access = HTTP_ACCESS_ALL,
+            .timeout_s = 10,
+            .wait = true,
+            .allow_restricted = false,
+        });
+
+        char msg[1024];
+        snprintfz(msg, sizeof(msg), "'%s' is refused with 400 (got %d) without reaching the plugin", cmds[i], rc);
+        dyncfg_status_unittest_check(
+            rc == HTTP_RESP_BAD_REQUEST && __atomic_load_n(&dyncfg_unittest_plugin_calls, __ATOMIC_RELAXED) == calls,
+            id, msg);
+    }
+    dyncfg_status_unittest_check(!df->dyncfg.user_disabled, id, "commands with extra words leave the node enabled");
+}
+
 int dyncfg_unittest(void) {
     dyncfg_unittest_data.nodes = dictionary_create(DICT_OPTION_NONE);
     dictionary_register_delete_callback(dyncfg_unittest_data.nodes, dyncfg_unittest_delete_cb, NULL);
@@ -1142,6 +1238,11 @@ int dyncfg_unittest(void) {
     dyncfg_unittest_run(PLUGINSD_FUNCTION_CONFIG " unittest:sync:template1:dyn2 enable", wb, NULL, LINE_FILE_STR);
     dyncfg_unittest_run(PLUGINSD_FUNCTION_CONFIG " unittest:async:template2:dyn3 enable", wb, NULL, LINE_FILE_STR);
     dyncfg_unittest_run(PLUGINSD_FUNCTION_CONFIG " unittest:async:template2:dyn4 enable", wb, NULL, LINE_FILE_STR);
+
+    // ------------------------------------------------------------------------
+    // extra words after a command
+
+    dyncfg_command_words_unittest();
 
     // ------------------------------------------------------------------------
     // standby

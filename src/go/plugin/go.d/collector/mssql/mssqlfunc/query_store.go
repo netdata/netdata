@@ -25,8 +25,9 @@ const sqlUnixEpoch = "DATETIMEOFFSETFROMPARTS(1970, 1, 1, 0, 0, 0, 0, 0, 0, 7)"
 // secondary this login cannot read. Any other database the login has no user in stays in and fails with a permission
 // error, which tells the operator what to grant. The secondary is the exception, because SQL Server does not tell there
 // whether the replica refuses reads or only the user is missing.
+// READPAST leaves out a database that is being created. Without it the read waits until CREATE DATABASE ends.
 const queryStoreDatabases = `
-FROM sys.databases
+FROM sys.databases WITH (READPAST)
 WHERE is_query_store_on = 1
   AND state_desc = 'ONLINE'
   AND name NOT IN ('master', 'tempdb', 'model', 'msdb')

@@ -545,12 +545,25 @@ Do not open and seek log files manually unless the collector's source is not a n
 Use `src/go/plugin/go.d/pkg/eventjournal` for a collector that keeps its own event history as journal files and serves
 it through a logs Function, such as received SNMP traps.
 
-- Layout: one stream per owner under `<log dir>/<namespace>/<owner>`. The owner is normally a job; it can also be a
-  whole collector whose jobs share one stream. The owner MUST be a validated single path segment.
+- Layout: one stream per owner under `<log dir>/<namespace>/<owner>`, where `<log dir>` is `pluginconfig.LogDir()`. The
+  owner is normally a job; it can also be a whole collector whose jobs share one stream. The owner MUST be a validated
+  single path segment.
 - Writing: call `OpenWriter(ctx, cfg)` only when the collector owns its active runtime. For an event receiver,
   use `CollectorV2Runner.Run` after predecessor cleanup. `OpenWriter` acquires an exclusive filesystem lease for
   the dedicated owner directory. Call `Start` before `Write` and `Close` on shutdown or a failed startup.
-  A full queue returns `ErrQueueFull`. Size the queue from the producer's rate and entry size.
+  A full queue returns `ErrQueueFull`. Size the queue from the producer's rate and entry size. The first write
+  error, such as a full disk, stops a `Writer` for good. `OnFailure` reports discarded or unconfirmed entries.
+  Set `IsAuxiliary` to count records outside the producer's normal event pipeline separately. An archive sync
+  confirms earlier entries. With `UniqueOwnerRealtime`, each sync of new entries checkpoints the cursor before
+  readers can rely on it, even if an interrupted append later damages the active header.
+- After an open fails for lack of space or a Windows sharing conflict, a `SharedWriter` retries on the first
+  `Write` at least 10 seconds later. Use it even for a single producer when the job has to survive a storage outage.
+  Call `Open` at job start to report configuration errors. A job that can run without recording events can
+  continue on `IsStorageFailure` errors. Writes during the outage fail.
+- Opening a stream verifies active files and sets damaged files aside with a warning. A transient verification
+  error leaves the file in place. Machine retention stops the open on a header read error before the SDK selects
+  an append target or prunes history. The sequence continues past readable tails in `*.journal~` even after a
+  failed reopen.
 - Shared stream: when every job of a collector writes one stream, build one `SharedWriter` at module composition
   (`collector.NewRegistry`), pass it to jobs through the module `Creator`, and close it from a process-service
   finalizer at plugin shutdown. Jobs only call `Write`, and treat `ErrClosed` as expected: the finalizer runs
@@ -559,6 +572,8 @@ it through a logs Function, such as received SNMP traps.
 - Retention: embed `RetentionConfig` and pass a positive default byte count to `Policy`. The default storage
   mode covers all machine IDs for an owner. The SNMP traps adapter selects the legacy machine-local mode to
   preserve existing filename and eviction behavior.
+  On Windows, a file that a query still reads is renamed to `deleted-*`, so running queries do not stop recording. It is
+  deleted after the query ends, or at the next open if the writer closed before that.
 - Reading: `NewLogsHandler` answers one raw logs method over the namespace directory, with one source per owner.
   `LogsConfig.CompareColumns` declares column pairs that hold an earlier and a later version of one value, so the
   dashboard can offer a comparison (`compare_with`). `LogsConfig.SQLColumns` declares columns that hold SQL text (the

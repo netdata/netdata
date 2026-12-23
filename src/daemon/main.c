@@ -294,6 +294,9 @@ int exporting_graphite_unittest(void);
 int exporting_opentsdb_http_unittest(void);
 int exporting_opentsdb_telnet_unittest(void);
 int exporting_simple_connector_init_unittest(void);
+#ifdef ENABLE_PROMETHEUS_REMOTE_WRITE
+int exporting_prometheus_remote_write_unittest(void);
+#endif
 #ifdef ENABLE_ML
 int ml_unittest(void);
 #endif
@@ -573,6 +576,9 @@ int netdata_main(int argc, char **argv) {
                             if (exporting_opentsdb_http_unittest()) return 1;
                             if (exporting_opentsdb_telnet_unittest()) return 1;
                             if (exporting_simple_connector_init_unittest()) return 1;
+#ifdef ENABLE_PROMETHEUS_REMOTE_WRITE
+                            if (exporting_prometheus_remote_write_unittest()) return 1;
+#endif
                             if (ringbuffer_unittest()) return 1;
                             if (nd_work_queue_unittest()) return 1;
                             if (onewayalloc_unittest()) return 1;

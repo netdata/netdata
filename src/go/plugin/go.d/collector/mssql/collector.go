@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"fmt"
 	"sync/atomic"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -95,6 +96,12 @@ func (c *Collector) Init(context.Context) error {
 func (c *Collector) Check(ctx context.Context) error {
 	if err := c.ensureConnection(ctx); err != nil {
 		return err
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
+	err := c.ensureServerInfo(probeCtx, c.db)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("failed to query version: %w", err)
 	}
 	return c.checkRequiredViews(ctx)
 }

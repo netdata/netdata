@@ -42,7 +42,7 @@ func TestIntegration_FullCollection(t *testing.T) {
 		reader := c.MetricStore().Read()
 		for _, metric := range []string{
 			"batch_requests", "sql_compilations", "sql_recompilations",
-			"user_connections", "blocked_processes", "memory_total",
+			"user_connections", "blocked_processes", "longest_block_duration", "oldest_transaction_age", "memory_total",
 		} {
 			value, ok := reader.Value(metric, nil)
 			require.True(t, ok, metric)

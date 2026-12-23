@@ -5,7 +5,6 @@ package eventjournal
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -83,7 +82,7 @@ func (s *sdkSink) reopenAfterArchiving() error {
 	s.log = log
 	s.observedAge.active = observedRange{}
 	s.checkRetention = true
-	return s.implicitRetentionError()
+	return s.finishImplicitRetention()
 }
 
 func (s *sdkSink) maintainObservedAge(now time.Time) error {
@@ -144,8 +143,12 @@ func (s *sdkSink) removeAgeExpired(files []ageExpiredArchive) (err error) {
 		return err
 	}
 	for _, file := range files {
-		if err := os.Remove(file.path); err != nil {
+		removed, err := s.inUse.removeFile(file.path)
+		if err != nil {
 			return fmt.Errorf("remove age-expired journal %s: %w", file.path, err)
+		}
+		if !removed {
+			continue
 		}
 		s.recordEviction(file.key, file.rows, file.through)
 		r.pendingSync[filepath.Dir(file.path)] = struct{}{}
@@ -246,6 +249,14 @@ func (r *observedAgeRetention) cachedArchiveRange(file sdkjournal.RootRetentionF
 }
 
 func readObservedRange(path string) (bounds observedRange, err error) {
+	err = catchFault(func() error {
+		bounds, err = readMappedObservedRange(path)
+		return err
+	})
+	return bounds, err
+}
+
+func readMappedObservedRange(path string) (bounds observedRange, err error) {
 	reader, err := sdkjournal.OpenFile(path)
 	if err != nil {
 		return bounds, fmt.Errorf("open journal for observed age %s: %w", path, err)

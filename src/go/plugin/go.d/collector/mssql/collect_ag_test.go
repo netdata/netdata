@@ -14,7 +14,7 @@ import (
 
 func TestCollector_AvailabilityGroups(t *testing.T) {
 	c, m := mockCollector(t)
-	expectServer(m, "16.0", 1)
+	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 
 	require.NoError(t, collectCycle(t, c, t.Context()))
@@ -106,8 +106,8 @@ func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 	} {
 		t.Run(version, func(t *testing.T) {
 			c, m := mockCollector(t)
-			expectServer(m, version, 1)
-			expectRequired(m)
+			expectHadrEnabled(m, 1)
+			expectRequiredOn(m, version)
 			m.ExpectQuery(queryJobs).WillReturnRows(jobRows())
 			expectReplication(m)
 			m.ExpectQuery(queryAGHealth).WillReturnRows(agHealthRows().AddRow("ag", 2, 1, -1))
@@ -169,7 +169,7 @@ func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 func TestCollector_AvailabilityGroupFailureKeepsOtherMetrics(t *testing.T) {
 	c, m := mockCollector(t)
 	engine := collecttest.NewChartEngine(t, c)
-	expectServer(m, "16.0", 1)
+	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 	collecttest.CollectPlan(t, c, engine)
 

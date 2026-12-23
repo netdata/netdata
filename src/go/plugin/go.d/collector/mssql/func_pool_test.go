@@ -5,6 +5,7 @@ package mssql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -123,12 +124,88 @@ func TestMSSQLFunctions_RunningQueriesDoesNotWaitForOtherFunctions(t *testing.T)
 	sessionsMock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(sqlmock.NewRows(nil))
 	response := callFunction(t.Context(), handler, "running-queries")
 	assert.Equal(t, 200, response.Status, response.Message)
+	assert.Zero(t, c.currentServerInfo(), "session properties belong only to this request")
 	assert.Empty(t, history, "Query History must still wait")
 
 	cancel()
 	assert.Equal(t, 499, (<-history).Status)
 	require.NoError(t, sessionsMock.ExpectationsWereMet())
 	require.NoError(t, functionsMock.ExpectationsWereMet())
+}
+
+func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
+	tests := map[string]struct {
+		metricsVersion string
+		sessionVersion string
+		edition        int
+		zoneSQL        string
+		permission     string
+	}{
+		"metrics moved to 2022 first": {
+			metricsVersion: "16.0",
+			sessionVersion: "15.0",
+			edition:        3,
+			zoneSQL:        "DECLARE @zone int",
+			permission:     "VIEW SERVER STATE",
+		},
+		"sessions on 2022 while metrics reads 2019": {
+			metricsVersion: "15.0",
+			sessionVersion: "16.0",
+			edition:        3,
+			zoneSQL:        "CURRENT_TIMEZONE_ID",
+			permission:     "VIEW SERVER PERFORMANCE STATE",
+		},
+		"managed instance uses named zones despite its version": {
+			metricsVersion: "15.0",
+			sessionVersion: "12.0",
+			edition:        engineEditionAzureSQLManagedInstance,
+			zoneSQL:        "CURRENT_TIMEZONE_ID",
+			permission:     "VIEW SERVER STATE",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			metrics, metricsMock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer metrics.Close()
+			sessions, sessionsMock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer sessions.Close()
+			sessions.SetMaxOpenConns(1)
+			c.db, c.sessionDB = metrics, sessions
+			handler := mssqlfunc.NewRouter(functionDeps{
+				collector: c,
+			}, c.Logger, c.Functions)
+			metricsMock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(15, 26, test.metricsVersion, 3))
+			require.NoError(t, runCycle(t, c, t.Context(), c.collectSessions))
+			snapshot := c.currentServerInfo()
+			require.Equal(t, test.metricsVersion, snapshot.version)
+
+			expectProbe := func() {
+				sessionsMock.ExpectQuery("SERVERPROPERTY").
+					WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow(test.sessionVersion, test.edition))
+			}
+			expectProbe()
+			sessionsMock.ExpectQuery("dm_os_waiting_tasks").WillReturnRows(sqlmock.NewRows(nil))
+			sessionsMock.ExpectQuery(test.zoneSQL + ".*dm_exec_requests").WillReturnRows(sqlmock.NewRows(nil))
+			sessionsMock.ExpectQuery(test.zoneSQL + ".*dm_tran_session_transactions").WillReturnRows(sqlmock.NewRows(nil))
+			response := callFunction(t.Context(), handler, "running-queries")
+			require.Equal(t, 200, response.Status, response.Message)
+			require.Zero(t, sessions.Stats().InUse)
+			assert.Equal(t, snapshot, c.currentServerInfo())
+
+			expectProbe()
+			sessionsMock.ExpectQuery("dm_os_waiting_tasks").WillReturnError(errors.New("permission denied"))
+			response = callFunction(t.Context(), handler, "running-queries")
+			assert.Equal(t, 403, response.Status, response.Message)
+			assert.Contains(t, response.Message, "GRANT "+test.permission+" TO")
+			assert.Zero(t, sessions.Stats().InUse)
+			assert.Equal(t, snapshot, c.currentServerInfo())
+			require.NoError(t, metricsMock.ExpectationsWereMet())
+			require.NoError(t, sessionsMock.ExpectationsWereMet())
+		})
+	}
 }
 
 func TestMSSQLFunctions_BeforeInit(t *testing.T) {

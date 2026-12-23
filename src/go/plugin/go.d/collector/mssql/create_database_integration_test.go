@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//go:build integration
+
+package mssql
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	mssqldb "github.com/microsoft/go-mssqldb"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+)
+
+// These tests create their own databases and drop them. Run them with MSSQL_DSN of a login that may create databases
+// and go test -tags=integration -run 'TestIntegration_(CreateDatabase|RestoringDatabase)'.
+
+func TestIntegration_CreateDatabase(t *testing.T) {
+	db := openAdmin(t)
+	existing := createTestDatabase(t, db, "existing")
+	mustExec(t, db, "ALTER DATABASE "+existing+" SET QUERY_STORE = ON")
+	created, running := holdCreateDatabase(t, db)
+
+	newCollector := func(t *testing.T) *Collector {
+		c := New()
+		c.DSN = getDSN(t)
+		c.Timeout = confopt.Duration(2 * time.Second)
+		c.Functions.TopQueries.Timeout = confopt.Duration(5 * time.Second)
+		c.Functions.QueryHistory.Timeout = confopt.Duration(5 * time.Second)
+		require.NoError(t, c.Init(t.Context()))
+		t.Cleanup(func() { c.Cleanup(context.Background()) })
+		return c
+	}
+
+	t.Run("metrics", func(t *testing.T) {
+		c := newCollector(t)
+		require.NoError(t, c.Check(t.Context()))
+		require.NoError(t, collectCycle(t, c, t.Context()))
+
+		assert.Equal(t, "online", activeDatabaseState(c, existing))
+		assert.Empty(t, activeDatabaseState(c, created), "SQL Server does not show the state of the database yet")
+		_, ok := c.MetricStore().Read().Value("database_log_percent_used", metrix.Labels{
+			"database": existing,
+		})
+		assert.True(t, ok, "log size of the existing database")
+	})
+	t.Run("top-queries", func(t *testing.T) {
+		response := newCollector(t).funcRouter.Handle(t.Context(), "top-queries", funcapi.ResolvedParams{})
+		assert.Equal(t, 200, response.Status, response.Message)
+	})
+	t.Run("query-history", func(t *testing.T) {
+		router := newCollector(t).funcRouter.(funcapi.RawMethodHandler)
+		response := router.HandleRaw(t.Context(), funcapi.RawMethodRequest{
+			Method: "query-history",
+		})
+		assert.Equal(t, 200, response.Status, response.Message)
+	})
+
+	assert.True(t, running(), "CREATE DATABASE must still run, otherwise nothing above was tested")
+}
+
+func TestIntegration_RestoringDatabase(t *testing.T) {
+	db := openAdmin(t)
+	name := createTestDatabase(t, db, "restoring")
+	// A log backup with NORECOVERY leaves the database as a restore does before its last step.
+	mustExec(t, db, "ALTER DATABASE "+name+" SET RECOVERY FULL")
+	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL'")
+	mustExec(t, db, "BACKUP LOG "+name+" TO DISK = 'NUL' WITH NORECOVERY")
+
+	c := New()
+	c.DSN = getDSN(t)
+	require.NoError(t, c.Init(t.Context()))
+	defer c.Cleanup(context.Background())
+	require.NoError(t, collectCycle(t, c, t.Context()))
+
+	assert.Equal(t, "restoring", activeDatabaseState(c, name))
+}
+
+func openAdmin(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlserver", getDSN(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func mustExec(t *testing.T, db *sql.DB, query string) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), query)
+	require.NoError(t, err, query)
+}
+
+func createTestDatabase(t *testing.T, db *sql.DB, prefix string) string {
+	t.Helper()
+	name := fmt.Sprintf("nd_%s_%d", prefix, time.Now().UnixNano())
+	mustExec(t, db, "CREATE DATABASE "+name)
+	t.Cleanup(func() {
+		_, err := db.Exec("DROP DATABASE " + name)
+		assert.NoError(t, err)
+	})
+	return name
+}
+
+// holdCreateDatabase starts a CREATE DATABASE that waits, for up to 20 seconds, until the session that uses the model
+// database is gone. Meanwhile it holds the locks of a CREATE DATABASE that writes large files.
+func holdCreateDatabase(t *testing.T, db *sql.DB) (name string, running func() bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	model, err := db.Conn(ctx)
+	require.NoError(t, err)
+	_, err = model.ExecContext(ctx, "USE model")
+	require.NoError(t, err)
+
+	name = fmt.Sprintf("nd_created_%d", time.Now().UnixNano())
+	done := make(chan error, 1)
+	go func() {
+		_, err := db.ExecContext(ctx, "CREATE DATABASE "+name)
+		done <- err
+	}()
+	t.Cleanup(func() {
+		defer cancel()
+		_, err := model.ExecContext(ctx, "USE master")
+		assert.NoError(t, err)
+		assert.NoError(t, model.Close())
+		assert.NoError(t, <-done)
+		_, err = db.ExecContext(ctx, "DROP DATABASE IF EXISTS "+name)
+		assert.NoError(t, err)
+	})
+
+	require.Eventually(t, func() bool {
+		var count int
+		err := db.QueryRowContext(ctx, "SET LOCK_TIMEOUT 0; SELECT COUNT(*) FROM sys.databases").Scan(&count)
+		var sqlErr mssqldb.Error
+		return errors.As(err, &sqlErr) && sqlErr.Number == 1222 // lock request time out period exceeded
+	}, 10*time.Second, 50*time.Millisecond, "CREATE DATABASE must lock its row in sys.databases")
+	return name, func() bool { return len(done) == 0 }
+}
+
+// activeDatabaseState returns an empty string when the database has no state.
+func activeDatabaseState(c *Collector, database string) string {
+	point, _ := c.MetricStore().Read().StateSet("database_state", metrix.Labels{
+		"database": database,
+	})
+	for state, active := range point.States {
+		if active {
+			return state
+		}
+	}
+	return ""
+}

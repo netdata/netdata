@@ -208,6 +208,10 @@ Important rules:
   loop eventually skips evaluation when the newest stored point is too old for the requested window plus its bounded
   update-interval tolerance. Skipping evaluation preserves the prior alert state; it is different from evaluating an
   all-null result to `UNDEFINED`.
+- **A fixed lookup window can still yield a new alert state.** Without an `at` offset, the query uses the latest
+  stored timestamp as its reference before alignment (`before_wanted == 0` in `src/web/api/queries/query-window.c`).
+  During a gap, a runnable alert can evaluate those samples for the first time. Even with an unchanged lookup result,
+  `calc`, `warn` or `crit` can depend on changing inputs such as `$now`.
 - **Obsoletion ends the instance alert.** Once the collector knows an entity is gone and obsoletes its RRDSET, the health
   rule no longer evaluates that instance. Do not attempt to emulate an infrastructure-level continuation in another
   alert; collect a source-owned aggregate instance if that is the required product signal.

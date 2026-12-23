@@ -151,8 +151,9 @@ func TestCollector_Check(t *testing.T) {
 			}
 			require.NoError(t, err)
 
-			// Collection continues on the checked connection and does not read the version again.
-			m.ExpectQuery(queryHadrEnabled).WillReturnRows(sqlmock.NewRows([]string{"enabled"}).AddRow(1))
+			// Collection refreshes the version with session counts, without a separate probe.
+			assert.Equal(t, 16, c.currentServerInfo().majorVersion)
+			expectHadrEnabled(m, 1)
 			expectAllMetrics(m)
 			require.NoError(t, collectCycle(t, c, t.Context()))
 		})

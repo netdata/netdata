@@ -66,7 +66,7 @@ require (
 	github.com/moby/moby/client v0.6.4
 	github.com/netdata/gosnmp v0.0.0-20261112121521-088919090b99
 	github.com/netdata/plugin-ipc/src/go v0.0.0-20261214145441-49430fcd11f6
-	github.com/netdata/systemd-journal-sdk/go v0.10.1-0.20261208131022-cc954211daf1
+	github.com/netdata/systemd-journal-sdk/go v0.11.1-0.20261223115731-68f5c987834c
 	github.com/oiweiwei/go-msrpc v1.6.7
 	github.com/oiweiwei/gokrb5.fork/v9 v9.0.8
 	github.com/oschwald/maxminddb-golang v1.13.1
@@ -105,7 +105,7 @@ require (
 	k8s.io/api v0.37.4
 	k8s.io/apimachinery v0.37.4
 	k8s.io/client-go v0.37.4
-	layeh.com/radius v0.0.0-20190322222518-890bc1058917
+	layeh.com/radius v0.0.0-20231213012653-1006025d24f8
 )
 
 require (

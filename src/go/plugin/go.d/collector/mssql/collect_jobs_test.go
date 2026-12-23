@@ -152,7 +152,7 @@ func expectRowsOrError(query *sqlmock.ExpectedQuery, rows *sqlmock.Rows) {
 func TestCollector_JobInventory(t *testing.T) {
 	c, m := mockCollector(t)
 	engine := collecttest.NewChartEngine(t, c)
-	expectServer(m, "16.0", 0)
+	expectHadrEnabled(m, 0)
 	// poll collects with the given inventory, or with a failing one when rows is nil.
 	poll := func(rows *sqlmock.Rows, wantExecutions bool) chartengine.Plan {
 		t.Helper()

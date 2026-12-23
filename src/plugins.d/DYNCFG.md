@@ -108,6 +108,9 @@ FUNCTION_PAYLOAD_END
 
 Used for commands like: `update`, `add`, `test` that require additional data.
 
+`add` and `userconfig` take the job name as one more word (`config <id> add <name>`); `test` may take it too.
+Netdata refuses a command with any other word after it.
+
 Example:
 
 ```
@@ -589,7 +592,7 @@ FUNCTION_RESULT_END
 When receiving:
 
 ```
-FUNCTION_PAYLOAD_BEGIN abcd1234 60 "config go.d:nginx add" "member" "netdata-cli" "application/json"
+FUNCTION_PAYLOAD_BEGIN abcd1234 60 "config go.d:nginx add staging" "member" "netdata-cli" "application/json"
 {
   "name": "staging",
   "url": "http://staging:80/stub_status",

@@ -2,11 +2,11 @@
 
 package mssql
 
-const queryServerInfo = `
-SELECT
+const serverInfoColumns = `
   CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')) AS version,
-  CONVERT(int, SERVERPROPERTY('EngineEdition')) AS engine_edition;
-`
+  CONVERT(int, SERVERPROPERTY('EngineEdition')) AS engine_edition`
+
+const queryServerInfo = "SELECT" + serverInfoColumns + ";"
 
 // queryCheckInstanceViews fails when an instance-level view that collection needs is not
 // readable. It returns no rows.
@@ -15,6 +15,11 @@ SELECT TOP (0) 1 FROM sys.dm_os_process_memory;
 SELECT TOP (0) 1 FROM sys.dm_os_sys_memory;
 SELECT TOP (0) 1 FROM sys.dm_exec_sessions;
 SELECT TOP (0) 1 FROM sys.dm_exec_requests;
+SELECT TOP (0) 1 FROM sys.dm_os_tasks;
+SELECT TOP (0) 1 FROM sys.dm_os_workers;
+SELECT TOP (0) 1 FROM sys.dm_os_sys_info;
+SELECT TOP (0) 1 FROM sys.dm_tran_session_transactions;
+SELECT TOP (0) 1 FROM sys.dm_tran_active_transactions;
 SELECT TOP (0) 1 FROM sys.dm_tran_locks;
 SELECT TOP (0) 1 FROM sys.dm_os_wait_stats;
 SELECT TOP (0) 1 FROM sys.dm_io_virtual_file_stats(NULL, NULL);
@@ -25,14 +30,8 @@ SELECT TOP (0) 1 FROM sys.master_files;
 const querySessions = `
 SELECT
   SUM(CASE WHEN is_user_process = 1 THEN 1 ELSE 0 END) AS user_connections,
-  SUM(CASE WHEN is_user_process = 0 THEN 1 ELSE 0 END) AS system_connections
+  SUM(CASE WHEN is_user_process = 0 THEN 1 ELSE 0 END) AS system_connections,` + serverInfoColumns + `
 FROM sys.dm_exec_sessions;
-`
-
-const queryBlockedProcesses = `
-SELECT COUNT(DISTINCT session_id) AS blocked_sessions
-FROM sys.dm_exec_requests
-WHERE blocking_session_id <> 0;
 `
 
 const queryBatchRequests = `
@@ -144,9 +143,12 @@ WHERE type = 0 -- data files only
 GROUP BY database_id;
 `
 
+// queryDatabaseStatus uses READPAST because CREATE DATABASE locks the row of the new database
+// until it ends. A plain read, or one with NOLOCK, waits for it and fails the whole cycle.
+// A database that is being restored is not locked, so it stays visible.
 const queryDatabaseStatus = `
 SELECT name, state, is_read_only
-FROM sys.databases;
+FROM sys.databases WITH (READPAST);
 `
 
 const queryDatabaseIOStall = `
@@ -170,13 +172,14 @@ WHERE object_name LIKE '%Databases%'
   AND instance_name NOT IN ('_Total', 'mssqlsystemresource');
 `
 
+// queryDatabaseLogCounters uses READPAST for the reason given at queryDatabaseStatus.
 const queryDatabaseLogCounters = `
 SELECT
   RTRIM(pc.instance_name) AS database_name,
   RTRIM(pc.counter_name) AS counter_name,
   pc.cntr_value
 FROM sys.dm_os_performance_counters AS pc
-INNER JOIN sys.databases AS d
+INNER JOIN sys.databases AS d WITH (READPAST)
   ON d.database_id = DB_ID(RTRIM(pc.instance_name))
 WHERE pc.object_name LIKE '%Databases%'
   AND pc.instance_name NOT IN ('_Total', 'mssqlsystemresource')

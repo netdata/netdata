@@ -5,48 +5,33 @@ package riakkv
 import (
 	"context"
 	"errors"
-	"net/http"
 
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	stats, err := c.getStats(ctx)
+var errNoStats = errors.New("the response has no Riak KV statistics")
+
+// collectStats returns the value of every charted statistic by name. It leaves out the ones that Riak did not return,
+// or returned without a number: a statistic turned off with "riak admin stat disable" has the value "disabled".
+func (c *Collector) collectStats(ctx context.Context) (map[string]metrix.SampleValue, error) {
+	response, err := c.fetchStats(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	mx := stm.ToMap(stats)
-
-	if len(mx) == 0 {
-		return nil, errors.New("no stats")
-	}
-
-	c.once.Do(func() { c.adjustCharts(mx) })
-
-	return mx, nil
-}
-
-func (c *Collector) getStats(ctx context.Context) (*riakStats, error) {
-	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
-	if err != nil {
-		return nil, err
-	}
-
-	var stats riakStats
-	if err := c.client().RequestJSON(req, &stats); err != nil {
-		return nil, err
-	}
-
-	return &stats, nil
-}
-
-func (c *Collector) client() *web.Client {
-	return web.DoHTTP(c.httpClient).OnNokCode(func(resp *http.Response) (bool, error) {
-		if resp.StatusCode == http.StatusNotFound {
-			return false, errors.New("riak_kv_stat is not enabled)")
+	stats := make(map[string]metrix.SampleValue, len(c.metrics))
+	for name := range c.metrics {
+		switch value := response[name].(type) {
+		case nil:
+		case float64:
+			stats[name] = value
+		default:
+			c.Debugf("skipping statistic %s: %v is not a number", name, value)
 		}
-		return false, nil
-	})
+	}
+	if len(stats) == 0 {
+		return nil, dyncfg.NewPublicError(errNoStats.Error(), errNoStats)
+	}
+	return stats, nil
 }

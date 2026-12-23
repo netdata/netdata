@@ -6,12 +6,14 @@ import (
 	"context"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 )
 
 func (c *Collector) collectInstance(ctx context.Context) error {
 	return runInOrder(ctx,
 		c.collectSessions,
 		c.collectBlockedProcesses,
+		c.collectOldestTransaction,
 		c.collectBatchRequests,
 		c.collectCompilations,
 		c.collectSQLErrors,
@@ -25,9 +27,12 @@ func (c *Collector) collectInstance(ctx context.Context) error {
 
 func (c *Collector) collectSessions(ctx context.Context) error {
 	var user, internal int64
-	if err := c.queryRow(ctx, querySessions, "sessions", &user, &internal); err != nil {
+	var version string
+	var edition int
+	if err := c.queryRow(ctx, querySessions, "sessions", &user, &internal, &version, &edition); err != nil {
 		return err
 	}
+	c.refreshServerInfo(version, edition)
 
 	m := &c.metrics.instance
 	m.userConnections.Observe(float64(user))
@@ -37,12 +42,28 @@ func (c *Collector) collectSessions(ctx context.Context) error {
 }
 
 func (c *Collector) collectBlockedProcesses(ctx context.Context) error {
-	var blocked int64
-	if err := c.queryRow(ctx, queryBlockedProcesses, "blocked processes", &blocked); err != nil {
+	var blocked, longestWaitMs int64
+	err := c.queryRow(ctx, mssqlfunc.QueryBlockedSessions, "blocked processes", &blocked, &longestWaitMs)
+	if err != nil {
 		return err
 	}
 
-	c.metrics.instance.blockedProcesses.Observe(float64(blocked))
+	m := &c.metrics.instance
+	m.blockedProcesses.Observe(float64(blocked))
+	// A wait can start after the server read its clock for this statement.
+	m.longestBlockDuration.Observe(float64(max(0, longestWaitMs)) / 1000)
+	return nil
+}
+
+func (c *Collector) collectOldestTransaction(ctx context.Context) error {
+	var age int64
+	query := c.currentServerInfo().forDiagnostics().OldestTransactionQuery()
+	if err := c.queryRow(ctx, query, "oldest transaction", &age); err != nil {
+		return err
+	}
+
+	// The start of a transaction is rounded and can be slightly ahead.
+	c.metrics.instance.oldestTransactionAge.Observe(float64(max(0, age)))
 	return nil
 }
 

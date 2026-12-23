@@ -46,9 +46,10 @@ type Options struct {
 	Report output.OutcomeReporter
 }
 
-// Writer writes trap entries to one job's journal. It keeps the trap writer error values of the output contract.
+// Writer writes trap entries to one job's journal, and goes on by itself after a failure such as a full disk. It keeps
+// the trap writer error values of the output contract.
 type Writer struct {
-	w *eventjournal.Writer[*model.TrapEntry]
+	w *eventjournal.SharedWriter[*model.TrapEntry]
 }
 
 var (
@@ -56,52 +57,51 @@ var (
 	_ output.BinaryFieldCounter = (*Writer)(nil)
 )
 
-// Prepare opens the job's journal in dir; the returned writer is not started.
-func Prepare(ctx context.Context, dir string, policy eventjournal.Policy, host eventjournal.Host, opts Options) (*Writer, error) {
-	return prepare(ctx, dir, policy, host, opts, 0)
+// New returns a writer for the job's journal in dir. It opens nothing: call Open.
+func New(dir string, policy eventjournal.Policy, host eventjournal.Host, opts Options) *Writer {
+	return newWriter(dir, policy, host, opts, 0)
 }
 
-func prepare(
-	ctx context.Context,
-	dir string,
-	policy eventjournal.Policy,
-	host eventjournal.Host,
-	opts Options,
-	capacity int,
-) (*Writer, error) {
+func newWriter(dir string, policy eventjournal.Policy, host eventjournal.Host, opts Options, capacity int) *Writer {
 	report := opts.Report
-	w, err := eventjournal.OpenWriter(ctx, eventjournal.WriterConfig[*model.TrapEntry]{
-		Dir:            dir,
-		Source:         source,
-		Policy:         policy,
-		RetentionScope: eventjournal.MachineRetention,
-		Host:           host,
-		Encoder:        &hotSerializer{},
-		QueueCapacity:  capacity,
-		Name:           writerName,
-		OnFailure: func(err error) {
-			report.Report(output.Outcome{
-				Backend:       output.BackendJournal,
-				Stage:         output.StageWorker,
-				Err:           writerError(err),
-				Authoritative: true,
-			})
+	return &Writer{w: eventjournal.NewSharedWriter(eventjournal.SharedWriterConfig[*model.TrapEntry]{
+		Writer: eventjournal.WriterConfig[*model.TrapEntry]{
+			Dir:            dir,
+			Source:         source,
+			Policy:         policy,
+			RetentionScope: eventjournal.MachineRetention,
+			Encoder:        &hotSerializer{},
+			QueueCapacity:  capacity,
+			Name:           writerName,
+			IsAuxiliary: func(entry *model.TrapEntry) bool {
+				return entry != nil &&
+					(entry.ReportType == model.ReportTypeDecodeError || entry.ReportType == model.ReportTypeDedupSummary)
+			},
+			OnFailure: func(err error, lost eventjournal.EntryCounts) {
+				report.Report(output.Outcome{
+					Backend:         output.BackendJournal,
+					Stage:           output.StageWorker,
+					FailedEntries:   lost.Total(),
+					FailedAuxiliary: lost.Auxiliary,
+					Err:             writerError(err),
+					Authoritative:   true,
+				})
+			},
 		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &Writer{
-		w: w,
-	}, nil
+		// The host does not change while the process runs, and the job stamps its traps with the same clock.
+		Host: func() (eventjournal.Host, error) { return host, nil },
+	})}
 }
 
-func (tw *Writer) Start() error {
-	return writerError(tw.w.Start())
+// Open opens the journal. After an error the writer stays usable: a later Write tries again.
+func (tw *Writer) Open(ctx context.Context) error {
+	return writerError(tw.w.Open(ctx))
 }
 
+// Write queues the entry. It opens the journal again after a failure, at most every 10 seconds, and then takes as long
+// as the open does.
 func (tw *Writer) Write(entry *model.TrapEntry) error {
-	return writerError(tw.w.Write(entry))
+	return writerError(tw.w.Write(context.Background(), entry))
 }
 
 func (tw *Writer) Close() error {
@@ -121,8 +121,6 @@ func writerError(err error) error {
 		return output.ErrQueueFull
 	case eventjournal.ErrClosed:
 		return output.ErrClosed
-	case eventjournal.ErrNotStarted:
-		return output.ErrNotStarted
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		errs := joined.Unwrap()

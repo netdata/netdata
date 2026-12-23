@@ -80,6 +80,7 @@ A few fixed internal behaviors bound the write path; you cannot tune them and th
   replacement. Netdata cancels any in-flight export at expiry and logs counts
   of unsent and unconfirmed records.
 - Job creation fails if direct-journal storage is enabled and the Netdata log directory is missing or not writable.
+- If the journal runs out of space, the job keeps running and counts failed traps in `write_failed`. After a failed reopen, the next attempt needs a new write at least 10 seconds later. For SNMPv3, also budget space in the Netdata state directory for the engine boots counter written at startup. See [Troubleshooting](/docs/npm/snmp-traps/troubleshooting.md).
 
 For the byte-unit details of `max_size` and rotation, see [Configuration](/docs/npm/snmp-traps/configuration.md#direct-journal-retention).
 

@@ -4,7 +4,6 @@ package mssql
 
 import (
 	"context"
-	"database/sql"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -15,24 +14,36 @@ type functionDeps struct{ collector *Collector }
 
 var _ mssqlfunc.Deps = functionDeps{}
 
-func (d functionDeps) DB() mssqlfunc.Queryer        { return functionPool(d.collector.functionDB) }
-func (d functionDeps) SessionDB() mssqlfunc.Queryer { return functionPool(d.collector.sessionDB) }
-
-// functionPool returns a nil interface for a pool that does not exist yet.
-func functionPool(db *sql.DB) mssqlfunc.Queryer {
-	if db == nil {
+func (d functionDeps) DB() mssqlfunc.Queryer {
+	if d.collector.functionDB == nil {
 		return nil
 	}
-	return db
+	return d.collector.functionDB
+}
+
+// Session and metrics connections can move to a new server at different times.
+// Keep the probe and all reads that join on session IDs on one connection.
+func (d functionDeps) WithSession(ctx context.Context, read func(mssqlfunc.Queryer, mssqlfunc.ServerInfo)) error {
+	db := d.collector.sessionDB
+	if db == nil {
+		return mssqlfunc.ErrNotInitialized
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	info, err := readServerInfo(ctx, conn)
+	if err != nil {
+		return err
+	}
+	read(conn, info.forDiagnostics())
+	return nil
 }
 
 func (d functionDeps) ServerInfo() mssqlfunc.ServerInfo {
-	info := d.collector.currentServerInfo()
-	return mssqlfunc.ServerInfo{
-		MajorVersion:            info.majorVersion,
-		AzureSQLDatabase:        info.engineEdition == engineEditionAzureSQLDatabase,
-		AzureSQLManagedInstance: info.engineEdition == engineEditionAzureSQLManagedInstance,
-	}
+	return d.collector.currentServerInfo().forDiagnostics()
 }
 
 func (d functionDeps) EnsureServerInfo(ctx context.Context, db mssqlfunc.Queryer) error {
