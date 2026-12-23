@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -286,10 +285,10 @@ func (f *funcQueryHistory) newReader(ctx context.Context) (*queryHistoryReader, 
 // order and ignores the message of a response with rows.
 func queryHistoryData(missing missingData, rows []queryHistoryRow, cols []queryColumn) [][]any {
 	data := make([][]any, 0, len(missing)+len(rows))
-	for _, m := range missing {
+	for _, text := range missing.texts() {
 		notice := make([]any, len(cols), len(cols)+1)
 		notice[slices.IndexFunc(cols, func(c queryColumn) bool { return c.Name == "query" })] =
-			strmutil.TruncateText(m.reason+": "+strings.Join(m.names, ", "), maxQueryTextLength)
+			strmutil.TruncateText(text, maxQueryTextLength)
 		data = append(data, append(notice, map[string]any{"severity": "warning"}))
 	}
 	for _, row := range rows {
@@ -306,12 +305,15 @@ func (f *funcQueryHistory) errorResponse(
 	if response := timeout.contextError(ctx, err); response != nil {
 		return response
 	}
+	var unreadable *unreadableError
 	switch {
 	case errors.Is(err, errQueryStoreNotSupported):
 		return funcapi.UnavailableResponse(err.Error())
 	case errors.Is(err, errQueryStoreNotEnabled):
 		return funcapi.UnavailableResponse(err.Error() + ". Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;")
-	case deniesDatabase(err):
+	case errors.As(err, &unreadable) && !unreadable.deniesAccess():
+		return funcapi.UnavailableResponse(unreadable.Error())
+	case unreadable != nil || deniesDatabase(err):
 		return funcapi.ErrorResponse(403, "%s", f.permissionMessage())
 	default:
 		return funcapi.ErrorResponse(500, "failed to read Query Store: %v", err)

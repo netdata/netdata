@@ -180,22 +180,18 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 			AddRow("secret", 1, 0).
 			AddRow("shop", 1, 0).
 			AddRow("strange", 1, 0))
-	// The first database that can be read tells the columns.
+	// The first database that can be read tells the columns. One that cannot be read is not tried again.
 	mock.ExpectQuery("query_store_wait_stats").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	mock.ExpectQuery(`SELECT TOP 0 \* FROM \[hidden\]`).WillReturnError(errPermissionDenied)
 	mock.ExpectQuery(`SELECT TOP 0 \* FROM \[it's \]\]\]`).
 		WillReturnRows(sqlmock.NewRows([]string{"count_executions"}))
 
 	columns := []string{"queryHash", "query", "database", "calls", "implicitConversion", "lastPlan", "capturesWaits"}
-	mock.ExpectQuery(`FROM \[hidden\]`).WillReturnError(errPermissionDenied)
 	mock.ExpectQuery(`N'it''s \]' AS \[database\].+FROM \[it's \]\]\]`).
 		WillReturnRows(sqlmock.NewRows(columns).
 			AddRow("0x01", nil, "it's ]", 9, nil, 1, 0).
 			AddRow("0x02", nil, "it's ]", 2, nil, 2, 0))
-	mock.ExpectQuery(`FROM \[replica\]`).WillReturnError(mssqlDriver.Error{
-		Number:  976,
-		Message: "The target database, 'replica', is participating in an availability group",
-	})
+	mock.ExpectQuery(`FROM \[replica\]`).WillReturnError(errReplica)
 	mock.ExpectQuery(`FROM \[secret\]`).WillReturnError(errNoUser)
 	mock.ExpectQuery(`FROM \[shop\]`).
 		WillReturnRows(sqlmock.NewRows(columns).
@@ -210,7 +206,8 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows(texts).AddRow(1, "first").AddRow(2, "third"))
 	mock.ExpectQuery(`query_sql_text.+FROM \[it's \]\]\].+ IN \(1\)`).
 		WillReturnRows(sqlmock.NewRows(texts).AddRow(1, "second"))
-	mock.ExpectQuery("query_plan").WillReturnError(context.DeadlineExceeded)
+	mock.ExpectQuery(`query_plan.+FROM \[shop\]`).WillReturnError(context.DeadlineExceeded)
+	mock.ExpectQuery(`query_plan.+FROM \[it's \]\]\]`).WillReturnError(context.DeadlineExceeded)
 
 	response := callQueryHistory(t.Context(), db, QueryHistoryConfig{
 		Limit: 3,
@@ -276,11 +273,43 @@ func TestQueryHistory_SortByWaitsNamesDatabasesWithoutThem(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestQueryHistory_LeavesOutADatabaseThatIsLostBeforeItsTexts(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	require.NoError(t, err)
+	defer db.Close()
+
+	expectQueryHistoryDatabases(mock, "sales", "shop")
+	expectQueryHistoryColumns(mock, "count_executions")
+	columns := []string{"queryHash", "query", "database", "calls", "totalWait", "totalLockWait", "implicitConversion", "lastPlan", "capturesWaits"}
+	mock.ExpectQuery(`FROM \[sales\]`).
+		WillReturnRows(sqlmock.NewRows(columns).AddRow("0x01", nil, "sales", 9, 1.0, 0.0, nil, 1, 1))
+	mock.ExpectQuery(`FROM \[shop\]`).
+		WillReturnRows(sqlmock.NewRows(columns).AddRow("0x02", nil, "shop", 2, 1.0, 0.0, nil, 1, 1))
+	mock.ExpectQuery(`query_sql_text.+FROM \[sales\]`).WillReturnError(errReplica)
+	mock.ExpectQuery(`query_sql_text.+FROM \[shop\]`).
+		WillReturnRows(sqlmock.NewRows([]string{"plan_id", "text"}).AddRow(1, "second"))
+	mock.ExpectQuery("query_plan").
+		WillReturnRows(sqlmock.NewRows([]string{"plan_id", "column", "warnings"}).AddRow(1, 0, nil))
+
+	response := callQueryHistory(t.Context(), db, QueryHistoryConfig{}, funcapi.RawMethodRequest{
+		Args: []string{"__sort:calls"},
+	})
+
+	require.Equal(t, 200, response.Status, response.Message)
+	assert.Equal(t, [][]any{
+		{nil, missingReplica + ": sales", nil, nil, nil, nil, nil, map[string]any{"severity": "warning"}},
+		{"0x02", "second", "shop", int64(2), 1.0, 0.0, "None", map[string]any{"severity": "normal"}},
+	}, response.Data)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestImplicitConversion(t *testing.T) {
 	const (
 		seek             = `<PlanAffectingConvert ConvertIssue="Seek Plan" Expression="[b].[w]=CONVERT_IMPLICIT(nvarchar(20),[a].[code],0)"></PlanAffectingConvert>`
 		estimate         = `<PlanAffectingConvert ConvertIssue="Cardinality Estimate" Expression="CONVERT_IMPLICIT(int,[t].[code],0)"></PlanAffectingConvert>`
 		explicitSeek     = `<PlanAffectingConvert ConvertIssue="Seek Plan" Expression="CONVERT(nvarchar(20),[t].[code],0)=[@1]"></PlanAffectingConvert>`
+		parameter        = `<PlanAffectingConvert ConvertIssue="Seek Plan" Expression="CONVERT(decimal(12,3),[t].[code],0)=CONVERT_IMPLICIT(decimal(12,3),[@p],0)"></PlanAffectingConvert>`
+		bothSides        = `<PlanAffectingConvert ConvertIssue="Seek Plan" Expression="CONVERT_IMPLICIT(nvarchar(20),[@p],0)=CONVERT_IMPLICIT(nvarchar(20),upper([t].[code]),0)"></PlanAffectingConvert>`
 		explicitEstimate = `<PlanAffectingConvert ConvertIssue="Cardinality Estimate" Expression="CONVERT(int,[t].[code],0)"></PlanAffectingConvert>`
 	)
 
@@ -297,6 +326,8 @@ func TestImplicitConversion(t *testing.T) {
 			warnings: estimate + seek,
 			want:     "Can prevent an index seek",
 		},
+		"parameter":                         {warnings: parameter, want: "None"},
+		"parameter and column":              {warnings: bothSides, want: "Can prevent an index seek"},
 		"only conversions of the query":     {warnings: explicitSeek + explicitEstimate, want: "None"},
 		"seek is a conversion of the query": {warnings: explicitSeek + estimate, want: "Can skew row estimates"},
 	}
@@ -387,6 +418,35 @@ func TestQueryHistory_Errors(t *testing.T) {
 			wantStatus:  403,
 			wantMessage: "a database user for the monitoring login",
 		},
+		"no database online": {
+			prepare: func(m sqlmock.Sqlmock) {
+				m.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+				m.ExpectQuery("HAS_DBACCESS").
+					WillReturnRows(sqlmock.NewRows([]string{"name", "online", "in_use"}).AddRow("shop", 0, 0))
+			},
+			wantStatus:  503,
+			wantMessage: missingNotOnline + ": shop",
+		},
+		"no replica that can be read": {
+			prepare: func(m sqlmock.Sqlmock) {
+				expectQueryHistoryDatabases(m, "sales", "shop")
+				m.ExpectQuery("query_store_wait_stats").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+				m.ExpectQuery("SELECT TOP 0").WillReturnError(errReplica)
+				m.ExpectQuery("SELECT TOP 0").WillReturnError(errReplica)
+			},
+			wantStatus:  503,
+			wantMessage: missingReplica + ": sales, shop",
+		},
+		"one replica and one database without a user": {
+			prepare: func(m sqlmock.Sqlmock) {
+				expectQueryHistoryDatabases(m, "sales", "shop")
+				m.ExpectQuery("query_store_wait_stats").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+				m.ExpectQuery("SELECT TOP 0").WillReturnError(errReplica)
+				m.ExpectQuery("SELECT TOP 0").WillReturnError(errNoUser)
+			},
+			wantStatus:  403,
+			wantMessage: "a database user for the monitoring login",
+		},
 		"no access to any database any more": {
 			prepare: func(m sqlmock.Sqlmock) {
 				expectQueryHistoryDatabases(m, "sales", "shop")
@@ -455,6 +515,10 @@ var (
 	errPermissionDenied = mssqlDriver.Error{
 		Number:  297,
 		Message: "The user does not have permission to perform this action.",
+	}
+	errReplica = mssqlDriver.Error{
+		Number:  976,
+		Message: "The target database, 'x', is participating in an availability group",
 	}
 	errNoUser = mssqlDriver.Error{
 		Number:  916,

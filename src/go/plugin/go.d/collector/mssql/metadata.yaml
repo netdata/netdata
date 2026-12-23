@@ -141,7 +141,7 @@ modules:
           | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart |
           | `SELECT` on `msdb.dbo.sysjobhistory` and `msdb.dbo.sysjobactivity` | SQL Server Agent job execution charts |
           | `SELECT` on `distribution.dbo.MSreplication_monitordata`, `MSpublications` and `MSsubscriptions` | Replication charts (distributor instances only) |
-          | A database user for the login in each user database with Query Store on | Query Store history: `query-history` shows only the databases with a user; `top-queries` reads the plan cache when a user is missing |
+          | A database user for the login in each user database with Query Store on | Query Store history: `query-history` shows only the databases with a user; without any, `top-queries` reads the plan cache |
 
           The login only reads. No `ALTER`, `EXECUTE`, or write permission is needed.
       supported_platforms:
@@ -645,8 +645,8 @@ modules:
               Opening `query-history` in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message
               names `VIEW SERVER PERFORMANCE STATE`.
             cause: |
-              The login lacks the server-level permission, or it cannot read any of the databases with Query Store on. When
-              it can read some of them, the Function shows those and names the others in the first rows.
+              The login lacks the server-level permission, or it has no user in the databases with Query Store on. When it
+              can read at least one of them, the Function shows its queries and names the others in the first rows.
             fix: |
               Check the permission first; the metrics need it too. Then create the missing users. The [Top Queries prerequisites](#give-access-to-query-store-history) list the
               databases that need one:
@@ -659,18 +659,19 @@ modules:
             when: |
               Opening `query-history` in the dashboard; the response is HTTP 503.
             cause: |
-              One of these:
-
-              - Query Store is off in every user database. That is the default for databases created before SQL Server
-                2022.
-              - The instance is an Always On secondary, and the replica does not accept reads or the login has no user in
-                its databases.
+              Query Store is off in every user database. That is the default for databases created before SQL Server 2022.
             fix: |
               Run the statement from the message in each database whose queries you want to see. History starts at that
               moment; earlier queries cannot be recovered.
-
-              For an availability group, open the Function on the primary, or make the secondary readable and check that
-              the login has a user there.
+          - error: "`No data from databases on an availability replica that does not allow reads: YourDatabaseName`"
+            when: |
+              Opening `query-history` in the dashboard; the response is HTTP 503. The message can also say that the
+              databases are not online, or are in single-user mode.
+            cause: |
+              Query Store is on in the databases that the message names, but none of them can be read now.
+            fix: |
+              For an availability group, open the Function on the primary, or allow reads on the secondary. Bring the other
+              databases online, or set them back to `MULTI_USER`.
           - error: "A query that ran is missing from Query History"
             cause: |
               One of these:
@@ -1273,11 +1274,11 @@ modules:
               - name: Total Wait Time
                 type: duration
                 unit: "milliseconds"
-                description: "Time that all executions together waited, for example for locks, disk or memory. Empty when Query Store recorded no waits. SQL Server 2017 and later."
+                description: "Time that all executions together waited, for example for locks, disk or memory. Waits from times when wait capture was off are missing; without any recorded waits it is empty. SQL Server 2017 and later."
               - name: Total Lock Wait Time
                 type: duration
                 unit: "milliseconds"
-                description: "Time that all executions together waited for locks. Empty when Query Store recorded no waits. SQL Server 2017 and later."
+                description: "Time that all executions together waited for locks. Waits from times when wait capture was off are missing; without any recorded waits it is empty. SQL Server 2017 and later."
               - name: Implicit Conversion
                 type: string
                 unit: ""
@@ -1576,7 +1577,7 @@ modules:
                   The first two make Query Store grow faster, so on servers with many different queries it reaches its size limit
                   sooner and keeps less history. Raise `MAX_STORAGE_SIZE_MB` if you need more.
           availability: |
-            Needs SQL Server 2016 or later, or Azure SQL Managed Instance, with Query Store on in at least one user database. Returns HTTP 403 when a grant is missing or none of these databases can be read, HTTP 503 when the Function or Query Store is turned off, and HTTP 504 when the query exceeds `functions.query_history.timeout`.
+            Needs SQL Server 2016 or later, or Azure SQL Managed Instance, with Query Store on in at least one user database. Returns HTTP 403 when a grant is missing or the login has no user in any of these databases, HTTP 503 when the Function or Query Store is turned off or no database can be read for another reason, and HTTP 504 when the query exceeds `functions.query_history.timeout`.
           require_cloud: true
         - id: running-queries
           name: Running Queries
