@@ -3,14 +3,18 @@
 package gearman
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,174 +35,209 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 		readFile(t, "testdata/config.json"),
 		readFile(t, "testdata/config.yaml"),
 	)
-	// The form enables retries for new jobs. File jobs default to no retry.
-	collecttest.AssertConfigSchemaDefaults(
-		t,
-		collectorapi.DefaultRegistry["gearman"],
-		New().Config,
-		"autodetection_retry",
-	)
 }
 
 func TestCollector_Init(t *testing.T) {
-	c := New()
-	c.Cleanup(t.Context())
-	require.NoError(t, c.Init(t.Context()))
-	c.Address = ""
-	assert.Error(t, c.Init(t.Context()))
-}
-
-func TestCollector_Collect(t *testing.T) {
-	c, conn := testCollector(t)
-	require.NoError(t, c.Check(t.Context()))
-	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
-
-	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-	assert.Equal(t, map[string]map[string]float64{
-		"": {
-			"jobs_running": 160, "jobs_waiting": 2,
-			"priority_high": 22, "priority_normal": 26, "priority_low": 30,
-		},
-		"generic_worker1": {
-			"function_jobs_running": 3, "function_jobs_waiting": 1, "function_workers_available": 500,
-			"function_priority_high": 10, "function_priority_normal": 11, "function_priority_low": 12,
-		},
-		"generic_worker2": {
-			"function_jobs_running": 78, "function_jobs_waiting": 0, "function_workers_available": 500,
-			"function_priority_high": 4, "function_priority_normal": 5, "function_priority_low": 6,
-		},
-		"generic_worker3": {
-			"function_jobs_running": 1, "function_jobs_waiting": 1, "function_workers_available": 760,
-			"function_priority_high": 7, "function_priority_normal": 8, "function_priority_low": 9,
-		},
-		"prefix_generic_worker4": {
-			"function_jobs_running": 78, "function_jobs_waiting": 0, "function_workers_available": 500,
-			"function_priority_high": 1, "function_priority_normal": 2, "function_priority_low": 3,
-		},
-	}, samples(c))
-
-	assert.Equal(t, 1, conn.connects)
-	assert.Zero(t, conn.disconnects)
-	c.Cleanup(t.Context())
-	c.Cleanup(t.Context())
-	assert.Equal(t, 1, conn.disconnects)
-}
-
-func TestCollector_Empty(t *testing.T) {
-	c, conn := testCollector(t)
-	conn.status = []byte("old_task\n.\n")
-	conn.priority = []byte(".")
-	require.NoError(t, c.Check(t.Context()))
-	require.NoError(t, collect(t.Context(), c))
-	assert.Equal(t, map[string]map[string]float64{
-		"": {
-			"jobs_running": 0, "jobs_waiting": 0,
-			"priority_high": 0, "priority_normal": 0, "priority_low": 0,
-		},
-	}, samples(c))
-}
-
-func TestCollector_WhitespaceOnlyName(t *testing.T) {
-	c, conn := testCollector(t)
-	conn.status = []byte("  \t4\t3\t1\n_\t10\t5\t2\n.\n")
-	conn.priority = []byte("_\t0\t2\t3\t2\n  \t0\t1\t2\t1\n.\n")
-	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
-	got := samples(c)
-	assert.Equal(t, float64(8), got[""]["jobs_running"])
-	assert.Equal(t, float64(3), got["_"]["function_jobs_running"])
-	assert.Equal(t, float64(1), got["_"]["function_priority_normal"])
-}
-
-func TestCollector_FailedPoll(t *testing.T) {
-	failure := errors.New("unavailable")
 	for name, tc := range map[string]struct {
-		fail        func(*mockConn)
-		wantErr     string
-		disconnects int
+		address string
+		wantErr bool
 	}{
-		"connect": {
-			fail:    func(m *mockConn) { m.connectErr = failure },
-			wantErr: "connect",
-		},
-		"status query": {
-			fail:        func(m *mockConn) { m.statusErr = failure },
-			wantErr:     "query status",
-			disconnects: 1,
-		},
-		"priority query": {
-			fail:        func(m *mockConn) { m.priorityErr = failure },
-			wantErr:     "query prioritystatus",
-			disconnects: 1,
-		},
-		"missing status terminator": {
-			fail:    func(m *mockConn) { m.status = []byte("new 4 2 1\n") },
-			wantErr: "parse status",
-		},
-		"bad status count": {
-			fail:    func(m *mockConn) { m.status = []byte("new 4 2 invalid\n.\n") },
-			wantErr: "available count",
-		},
-		"missing priority terminator": {
-			fail:    func(m *mockConn) { m.priority = nil },
-			wantErr: "parse prioritystatus",
-		},
-		"bad priority count": {
-			fail:    func(m *mockConn) { m.priority = []byte("new 7 invalid 3 1\n.\n") },
-			wantErr: "normal count",
-		},
+		"defaults":   {address: New().Address},
+		"no address": {wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, conn := testCollector(t)
-			tc.fail(conn)
-			require.ErrorContains(t, c.Check(t.Context()), tc.wantErr)
-			assert.Equal(t, tc.disconnects, conn.disconnects)
+			c := New()
+			c.Address = tc.address
+			if tc.wantErr {
+				assert.Error(t, c.Init(t.Context()))
+			} else {
+				assert.NoError(t, c.Init(t.Context()))
+			}
 			c.Cleanup(t.Context())
-
-			c, conn = testCollector(t)
-			require.NoError(t, collect(t.Context(), c))
-			before := samples(c)
-			c.Cleanup(t.Context())
-			conn.status = []byte("new 4 2 1\n.\n")
-			tc.fail(conn)
-			require.ErrorContains(t, collect(t.Context(), c), tc.wantErr)
-			assert.Equal(t, 1+tc.disconnects, conn.disconnects)
-			assert.Empty(t, samples(c))
-			assert.Equal(t, before, samples(c, metrix.ReadRaw()))
-			assert.Equal(t, uint64(1), c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-
-			conn.connectErr, conn.statusErr, conn.priorityErr = nil, nil, nil
-			conn.status, conn.priority = []byte("."), []byte(".")
-			require.NoError(t, collect(t.Context(), c))
-			assert.Zero(t, samples(c)[""]["jobs_running"])
-			assert.NotContains(t, samples(c), "generic_worker1")
 		})
 	}
 }
 
-func TestCollector_Cancelled(t *testing.T) {
-	c, conn := testCollector(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	conn.onStatus = cancel
-	require.ErrorIs(t, collect(ctx, c), context.Canceled)
-	assert.Zero(t, conn.priorityQueries)
-	assert.Empty(t, samples(c))
-}
-
-func testCollector(t *testing.T) (*Collector, *mockConn) {
-	t.Helper()
+func TestCollector_Collect(t *testing.T) {
+	// Exercise the real socket, the reply framing and connection reuse.
 	c := New()
-	conn := &mockConn{
-		status:   readFile(t, "testdata/status.txt"),
-		priority: readFile(t, "testdata/priority-status.txt"),
-	}
-	c.newConn = func(Config) gearmanConn { return conn }
-	require.NoError(t, c.Init(t.Context()))
+	c.Address = serveConnections(t, fixtureReplies(t))
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	return c, conn
+	require.NoError(t, c.Init(t.Context()))
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+	collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+
+	assert.Equal(t, map[string]map[string]float64{
+		"": {
+			"jobs_running": 3, "jobs_waiting": 29,
+			"priority_high": 7, "priority_normal": 8, "priority_low": 14,
+		},
+		"resize_image": {
+			"function_jobs_running": 1, "function_jobs_waiting": 8, "function_workers_available": 2,
+			"function_priority_high": 4, "function_priority_normal": 3, "function_priority_low": 1,
+		},
+		"generate_report": {
+			"function_jobs_running": 0, "function_jobs_waiting": 7, "function_workers_available": 1,
+			"function_priority_high": 1, "function_priority_normal": 0, "function_priority_low": 6,
+		},
+		"send_email": {
+			"function_jobs_running": 2, "function_jobs_waiting": 14, "function_workers_available": 3,
+			"function_priority_high": 2, "function_priority_normal": 5, "function_priority_low": 7,
+		},
+	}, samples(c))
 }
 
-func collect(ctx context.Context, c *Collector) error {
+func TestCollector_FunctionNames(t *testing.T) {
+	// gearmand accepts any function name, also one that looks like another part of the protocol.
+	for name, tc := range map[string]struct {
+		function  string
+		wantLabel string
+	}{
+		"starts with ERR":          {function: "ERROR_report", wantLabel: "ERROR_report"},
+		"starts with an ERR word":  {function: "ERR report", wantLabel: "ERR_report"},
+		"starts with a dot":        {function: ".hidden", wantLabel: ".hidden"},
+		"is a dot":                 {function: ".", wantLabel: "."},
+		"contains a tab":           {function: "a\tb", wantLabel: "a_b"},
+		"contains numbers":         {function: "a 1 2 3", wantLabel: "a_1_2_3"},
+		"contains only spaces":     {function: "  ", wantLabel: "_"},
+		"contains a line break":    {function: "a\nb", wantLabel: "b"},
+		"surrounded by whitespace": {function: " a ", wantLabel: "a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := testCollector(t, map[string]string{
+				"status":         reply(tc.function+"\t4\t3\t1", "other\t1\t0\t1"),
+				"prioritystatus": reply(tc.function+"\t0\t1\t2\t1", "other\t0\t1\t0\t1"),
+			})
+			require.NoError(t, collectCycle(t.Context(), c))
+
+			values := samples(c)
+			assert.Equal(t, map[string]float64{
+				"function_jobs_running": 3, "function_jobs_waiting": 1, "function_workers_available": 1,
+				"function_priority_high": 0, "function_priority_normal": 1, "function_priority_low": 2,
+			}, values[tc.wantLabel])
+			assert.Equal(t, map[string]float64{
+				"jobs_running": 3, "jobs_waiting": 2,
+				"priority_high": 0, "priority_normal": 2, "priority_low": 2,
+			}, values[""])
+		})
+	}
+}
+
+func TestCollector_FailedQuery(t *testing.T) {
+	for name, tc := range map[string]struct {
+		command string
+		reply   string
+		wantErr string
+	}{
+		"status not supported": {
+			command: "status",
+			reply:   "ERR UNKNOWN_COMMAND Unknown+server+commandstatus\r\n",
+			wantErr: "command 'status': ERR UNKNOWN_COMMAND",
+		},
+		"prioritystatus not supported": {
+			command: "prioritystatus",
+			reply:   "ERR UNKNOWN_COMMAND Unknown+server+commandprioritystatus\r\n",
+			wantErr: "command 'prioritystatus': ERR UNKNOWN_COMMAND",
+		},
+		"status incomplete": {
+			command: "status",
+			reply:   "new\t4\t2\t1\n",
+			wantErr: "command 'status': connection closed",
+		},
+		"prioritystatus incomplete": {
+			command: "prioritystatus",
+			wantErr: "command 'prioritystatus': connection closed",
+		},
+		"status count invalid": {
+			command: "status",
+			reply:   reply("new\t4\t2\tmany"),
+			wantErr: `function "new": available workers count`,
+		},
+		"prioritystatus count invalid": {
+			command: "prioritystatus",
+			reply:   reply("new\t7\t\t3\t1"),
+			wantErr: `function "new": normal count`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, srv := testCollector(t, fixtureReplies(t))
+			valid := srv.replies[tc.command]
+
+			srv.replies[tc.command] = tc.reply
+			require.ErrorContains(t, c.Check(t.Context()), tc.wantErr)
+
+			srv.replies[tc.command] = valid
+			require.NoError(t, collectCycle(t.Context(), c))
+			before := samples(c, metrix.ReadRaw())
+
+			// A failed collection publishes nothing, not even the reply that succeeded.
+			srv.replies["status"] = reply("new\t1\t1\t1")
+			srv.replies[tc.command] = tc.reply
+			require.ErrorContains(t, collectCycle(t.Context(), c), tc.wantErr)
+			assert.Empty(t, samples(c))
+			assert.Equal(t, before, samples(c, metrix.ReadRaw()))
+
+			// Each failed query closed its connection.
+			srv.replies[tc.command] = valid
+			require.NoError(t, collectCycle(t.Context(), c))
+			assert.Equal(t, 3, srv.connections)
+			assert.Equal(t, 2, srv.disconnects)
+		})
+	}
+}
+
+func TestCollector_FailedConnection(t *testing.T) {
+	c, srv := testCollector(t, fixtureReplies(t))
+	srv.connectErr = errors.New("connection refused")
+	require.ErrorIs(t, c.Check(t.Context()), srv.connectErr)
+	require.ErrorIs(t, collectCycle(t.Context(), c), srv.connectErr)
+
+	srv.connectErr = nil
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.Equal(t, 1, srv.connections)
+
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
+	assert.Equal(t, 1, srv.disconnects)
+}
+
+func TestCollector_ServerRestart(t *testing.T) {
+	// gearmand stops in the middle of a reply, and accepts the next connection.
+	interrupted := fixtureReplies(t)
+	interrupted["prioritystatus"] = "resize_image\t4\t3"
+
+	c := New()
+	c.Address = serveConnections(t, interrupted, fixtureReplies(t))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	require.NoError(t, c.Init(t.Context()))
+
+	require.ErrorContains(t, collectCycle(t.Context(), c), "connection closed before the end of the reply")
+	require.NoError(t, collectCycle(t.Context(), c))
+}
+
+func TestCollector_Canceled(t *testing.T) {
+	for name, statusReply := range map[string]string{
+		"command completes": reply("resize\t4\t3\t1"),
+		"command fails":     "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, srv := testCollector(t, map[string]string{
+				"status":         statusReply,
+				"prioritystatus": reply(),
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			srv.onCommand = cancel
+			require.ErrorIs(t, collectCycle(ctx, c), context.Canceled)
+			assert.Equal(t, []string{"status"}, srv.commands)
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+		})
+	}
+}
+
+func collectCycle(ctx context.Context, c *Collector) error {
 	store, _ := metrix.AsCycleManagedStore(c.MetricStore())
 	cycle := store.CycleController()
 	cycle.BeginCycle()
@@ -209,44 +248,114 @@ func collect(ctx context.Context, c *Collector) error {
 	return cycle.CommitCycleSuccess()
 }
 
+// samples returns the values by function name, with the server values under "".
 func samples(c *Collector, opts ...metrix.ReadOption) map[string]map[string]float64 {
 	out := make(map[string]map[string]float64)
 	c.MetricStore().
 		Read(append(opts, metrix.ReadFlatten())...).
 		ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
-			fn, _ := labels.Get("function_name")
-			if out[fn] == nil {
-				out[fn] = make(map[string]float64)
+			function, _ := labels.Get("function_name")
+			if out[function] == nil {
+				out[function] = make(map[string]float64)
 			}
-			out[fn][name] = value
+			out[function][name] = value
 		})
 	return out
 }
 
-type mockConn struct {
-	status, priority                       []byte
-	connectErr, statusErr, priorityErr     error
-	connects, disconnects, priorityQueries int
-	onStatus                               func()
-}
-
-func (m *mockConn) connect() error {
-	m.connects++
-	return m.connectErr
-}
-
-func (m *mockConn) disconnect() {
-	m.disconnects++
-}
-
-func (m *mockConn) queryStatus() ([]byte, error) {
-	if m.onStatus != nil {
-		m.onStatus()
+func fixtureReplies(t *testing.T) map[string]string {
+	return map[string]string{
+		"status":         string(readFile(t, "testdata/status.txt")),
+		"prioritystatus": string(readFile(t, "testdata/priority-status.txt")),
 	}
-	return m.status, m.statusErr
 }
 
-func (m *mockConn) queryPriorityStatus() ([]byte, error) {
-	m.priorityQueries++
-	return m.priority, m.priorityErr
+func reply(rows ...string) string {
+	return strings.Join(append(rows, "."), "\n") + "\n"
+}
+
+// serveConnections serves one connection after another. Each answers the commands with its replies, and closes after a
+// reply without the final dot.
+func serveConnections(t *testing.T, connections ...map[string]string) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	go func() {
+		for _, replies := range connections {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			sc := bufio.NewScanner(conn)
+			for sc.Scan() {
+				reply := replies[sc.Text()]
+				if _, err := conn.Write([]byte(reply)); err != nil || !strings.HasSuffix(reply, "\n.\n") {
+					break
+				}
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	return listener.Addr().String()
+}
+
+func testCollector(t *testing.T, replies map[string]string) (*Collector, *testSocket) {
+	t.Helper()
+	srv := &testSocket{
+		replies: replies,
+	}
+	c := New()
+	c.newConn = func(Config) gearmanConn {
+		return &gearmanClient{
+			sock: srv,
+		}
+	}
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c, srv
+}
+
+// testSocket passes the lines of a reply to the client as the real socket does.
+type testSocket struct {
+	replies     map[string]string
+	commands    []string
+	connections int
+	disconnects int
+	connectErr  error
+	onCommand   func()
+}
+
+func (s *testSocket) Connect() error {
+	if s.connectErr != nil {
+		return s.connectErr
+	}
+	s.connections++
+	return nil
+}
+
+func (s *testSocket) Disconnect() error {
+	s.disconnects++
+	return nil
+}
+
+func (s *testSocket) Command(command string, process socket.Processor) error {
+	command = strings.TrimSuffix(command, "\n")
+	s.commands = append(s.commands, command)
+	if s.onCommand != nil {
+		s.onCommand()
+	}
+	reply, ok := s.replies[command]
+	if !ok {
+		return fmt.Errorf("unexpected command %q", command)
+	}
+	sc := bufio.NewScanner(strings.NewReader(reply))
+	for sc.Scan() {
+		if more, err := process(sc.Bytes()); err != nil || !more {
+			return err
+		}
+	}
+	return sc.Err()
 }

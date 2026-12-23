@@ -2,46 +2,58 @@
 
 package gearman
 
-import "github.com/netdata/netdata/go/plugins/pkg/metrix"
+import (
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+)
 
-func (c *Collector) writeMetrics(stats serverStats) {
-	m := &c.metrics
-	// ObservePoint copies the counts. Reuse one point instead of allocating a map per row.
-	point := metrix.MeasureSetPoint{
-		Values: make([]metrix.SampleValue, 3),
+func (c *Collector) writeMetrics(stats *serverStats) {
+	c.serverMetrics.write(stats)
+
+	for _, fn := range stats.status {
+		if labels, ok := c.chartedFunctionLabels(fn.name); ok {
+			c.functionMetrics.writeStatus(fn, labels)
+		}
 	}
+	for _, fn := range stats.priorityStatus {
+		if labels, ok := c.chartedFunctionLabels(fn.name); ok {
+			c.functionMetrics.writePriority(fn, labels)
+		}
+	}
+}
 
+// write adds up the jobs of all functions, also of those without charts.
+func (m *serverMetrics) write(stats *serverStats) {
 	var running, waiting int64
-	for _, row := range stats.status {
-		queued, active, workers := row.counts[0], row.counts[1], row.counts[2]
-		running += active
-		waiting += queued - active
+	for _, fn := range stats.status {
+		running += fn.running
+		waiting += fn.jobs - fn.running
+	}
+	m.jobs.ObservePoint(measurePoint(running, waiting))
 
-		if row.owner.name == row.name {
-			point.Values[0] = float64(active)
-			point.Values[1] = float64(queued - active)
-			point.Values[2] = float64(workers)
-			m.functionStatus.ObservePoint(point, row.owner.labels...)
-		}
+	var high, normal, low int64
+	for _, fn := range stats.priorityStatus {
+		high += fn.high
+		normal += fn.normal
+		low += fn.low
 	}
-	point.Values[0] = float64(running)
-	point.Values[1] = float64(waiting)
-	m.jobs.ObservePoint(metrix.MeasureSetPoint{
-		Values: point.Values[:2],
-	})
+	m.priority.ObservePoint(measurePoint(high, normal, low))
+}
 
-	var totals [3]int64
-	for _, row := range stats.priority {
-		for i, count := range row.counts {
-			totals[i] += count
-			point.Values[i] = float64(count)
-		}
-		if row.owner.name == row.name {
-			m.functionPriority.ObservePoint(point, row.owner.labels...)
-		}
+func (m *functionMetrics) writeStatus(fn functionStatus, labels metrix.LabelSet) {
+	m.status.ObservePoint(measurePoint(fn.running, fn.jobs-fn.running, fn.workers), labels)
+}
+
+func (m *functionMetrics) writePriority(fn functionPriorityStatus, labels metrix.LabelSet) {
+	m.priority.ObservePoint(measurePoint(fn.high, fn.normal, fn.low), labels)
+}
+
+// measurePoint takes the values in the order of the measure set fields.
+func measurePoint(values ...int64) metrix.MeasureSetPoint {
+	point := metrix.MeasureSetPoint{
+		Values: make([]metrix.SampleValue, len(values)),
 	}
-	for i, count := range totals {
-		point.Values[i] = float64(count)
+	for i, value := range values {
+		point.Values[i] = float64(value)
 	}
-	m.priority.ObservePoint(point)
+	return point
 }

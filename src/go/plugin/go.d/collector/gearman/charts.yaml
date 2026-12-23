@@ -1,7 +1,7 @@
 version: v1
 context_namespace: gearman
 
-# Keep the server chart IDs and the existing chart order.
+# Keep the server chart IDs, which stored data uses, and the order of the charts.
 groups:
   - family: jobs
     metrics:

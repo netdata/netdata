@@ -17,13 +17,19 @@ modules:
         description: ""
       keywords:
         - gearman
+        - gearmand
+        - gearman-job-server
+        - gearadmin
+        - job queue
+        - work queue
     overview:
       data_collection:
         metrics_description: |
-          Monitors running and waiting jobs, job priorities and available workers in Gearman.
+          Monitor Gearman job servers: the running and waiting jobs, the priority of the waiting jobs, and the workers that can run them.
+
+          Each function gets its own charts, so you can see which one has a growing queue or no workers. Server charts show the jobs of all functions together.
         method_description: |
-          Each poll sends the `status` and `prioritystatus` commands to the Gearman server over TCP.
-          The collector subtracts running jobs from the total for each function to find how many jobs are waiting.
+          Netdata connects to the Gearman server (`gearmand`) over TCP, by default to `127.0.0.1:4730`, and keeps one connection open between collections. On every collection it sends two commands of the [administrative protocol](https://github.com/gearman/gearmand/blob/6b960b01501c029b24a1abae2795ad1fad444f53/PROTOCOL#L527): `status` for the jobs and workers of each function, and `prioritystatus` for its waiting jobs by priority. These commands only read statistics, and Gearman has no password for them, so Netdata needs no credentials.
       supported_platforms:
         include: []
         exclude: []
@@ -33,62 +39,87 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            Netdata automatically creates a job when either of these service discovery rules matches.
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
 
-            - The local listener rule in `go.d/sd/net_listeners.conf` matches port `4730` or the process name `gearmand`.
-            - The Docker rule in `go.d/sd/docker.conf` matches a `*/gearmand` image, with or without a tag, on container port `4730`.
+            - The `net_listeners` discoverer matches a process named `gearmand`, or any process that listens on port 4730, and creates a job named `local` with the address that the process listens on. The rule is in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers with port 4730 of an image whose name ends in `/gearmand`, such as `artefactual/gearmand`, and creates a job named `docker_` followed by the container name. The rule is in `go.d/sd/docker.conf`.
         limits:
           description: |
-            Netdata trims leading and trailing whitespace and replaces each run of internal whitespace with
-            an underscore. A name made up entirely of whitespace becomes `_`. For chart IDs, Netdata also replaces
-            dots and backslashes with underscores and removes single quotes. For example, `app.one`, `app\one`
-            and `app_one` share a chart ID.
-
-            When names collide, Netdata logs a warning and charts only the first function it discovers.
-            If that function disappears, another can take its place. All functions count toward server totals.
+            - Gearman lists a function from the first time a client or a worker names it until the server restarts or `gearadmin --drop-function` removes it. Its charts exist for the same time, also when it has no jobs and no workers.
+            - Function names that differ only in dots, backslashes, spaces, underscores or single quotes, such as `app.one` and `app_one`, can share charts. Netdata then charts the function it finds first and logs a warning for the other. The server charts count the jobs of both.
+            - A failed collection leaves a gap in all charts, not a zero.
+            - The collection fails if the server lists 10,000 functions or more.
+            - Netdata connects without TLS, so it cannot monitor a server that accepts only TLS connections.
         performance_impact:
-          description: ""
+          description: |
+            The impact is negligible for most servers. On every collection, which is every second by default, Netdata sends two commands over its one connection. To answer `prioritystatus`, Gearman counts all waiting jobs, which takes milliseconds when hundreds of thousands of jobs wait. Each function adds three charts, so Netdata stores many charts for a server with many functions. Raise `update_every` to send the commands less often.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Use Gearman 1.1.15 or later
+            description: |
+              Older versions do not have the `prioritystatus` command, and Netdata collects nothing from them. This command shows the version of the server:
+
+              ```bash
+              gearadmin --server-version
+              ```
+          - title: Allow connections from the Netdata host
+            description: |
+              Needed only when Netdata runs on another host than Gearman. The Debian and Ubuntu packages make Gearman listen on `localhost` only, so a connection from another host is refused.
+
+              :::caution
+
+              Gearman does not ask clients for a password: any client that reaches its port can submit, run and cancel jobs. Allow the port only from trusted hosts.
+
+              :::
+
+              1. In `/etc/default/gearman-job-server`, change `--listen=localhost` in `PARAMS` to `--listen=0.0.0.0`. Gearman then listens on every IPv4 address of its host, so local clients keep working.
+
+              2. Restart Gearman with `sudo systemctl restart gearman-job-server`. Gearman keeps jobs in memory only, unless `PARAMS` sets a persistent queue with `-q` or `--queue-type`, so the restart discards the waiting jobs: restart it when the queues are empty.
+
+              3. In the firewall of the Gearman host, allow TCP port 4730 from the Netdata host only.
       configuration:
         file:
           name: go.d/gearman.conf
         options:
           description: |
-            You can set `update_every` and `autodetection_retry` globally.
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval, measured in seconds.
-              default_value: 1
-              required: false
-            - name: autodetection_retry
-              description: Recheck interval in seconds. Zero means no recheck will be scheduled.
-              default_value: 0
-              required: false
-              detailed_description: |
-                File jobs default to no retries. The Dynamic Configuration form sets the retry interval to 60 seconds.
-
             - name: address
-              description: The IP address and port where the Gearman service listens for connections.
+              description: Address of the Gearman server, as `host:port`.
               default_value: 127.0.0.1:4730
               required: true
+              group: Target
             - name: timeout
-              description: Timeout for establishing a connection and communication (reading and writing) in seconds.
+              description: Connection and read/write timeout, in seconds.
               default_value: 1
               required: false
-
+              group: Target
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it if Gearman can start later than Netdata. Without retries, a job that cannot connect when Netdata starts stays off until you restart Netdata.
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
+              group: Virtual Node
             - name: ha
               description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
               default_value: ""
               required: false
+              group: Virtual Node
               detailed_description: |
                 A job is identified by the host and port of `address`.
         examples:
@@ -97,26 +128,62 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: Gearman on the same host.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:4730
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+              description: Gearman on the local host and on a remote one, which must accept connections from the Netdata host. Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:4730
 
                   - name: remote
-                    address: 203.0.113.0:4730
+                    address: 192.0.2.20:4730
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: address is not set"
+            cause: The job has an empty `address`.
+            fix: Set `address` to the host and port of Gearman, for example `127.0.0.1:4730`.
+          - error: "connect to gearmand: socket.Connect: dial tcp: address `host`: missing port in address"
+            cause: The `address` option has no port.
+            fix: Add the port, for example `127.0.0.1:4730`.
+          - error: "connect to gearmand: socket.Connect: dial tcp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
+          - error: "connect to gearmand: socket.Connect: dial tcp `host:port`: connect: connection refused"
+            cause: |
+              Nothing listens on that port of the host. Usually one of these:
+
+              - Gearman does not run, or listens on another port.
+              - Gearman runs on another host and listens on `localhost` only. This is the default of the Debian and Ubuntu packages.
+            fix: Start Gearman, set `address` to the port it listens on, usually 4730, or allow connections from the Netdata host as Prerequisites shows.
+          - error: "connect to gearmand: socket.Connect: dial tcp `host:port`: i/o timeout"
+            cause: The host did not answer within `timeout`. A firewall drops the connection, or the host is down.
+            fix: Allow TCP port 4730 from the Netdata host in the firewall of the Gearman host, and check that the host is up.
+          - error: "command '`command`': read tcp `local address`->`host:port`: i/o timeout"
+            cause: The server at `address` accepted the connection, but did not answer within `timeout`. It is not Gearman, or it is overloaded.
+            fix: Set `address` to the port of Gearman, usually 4730. If it is Gearman, raise `timeout`.
+          - error: "command '`command`': connection closed before the end of the reply"
+            cause: |
+              One of these:
+
+              - The server at `address` is not Gearman. A web server, for example, closes the connection after the first command.
+              - Gearman stopped or restarted during the collection.
+            fix: Set `address` to the port of Gearman, usually 4730. After a restart you need to do nothing, because Netdata connects again on the next collection.
+          - error: "command 'prioritystatus': ERR UNKNOWN_COMMAND Unknown+server+commandprioritystatus"
+            cause: The Gearman server is older than 1.1.15 and does not have this command.
+            fix: Upgrade Gearman to 1.1.15 or later.
+          - error: "command '`command`': read line limit exceeded"
+            cause: The server lists 10,000 functions or more. This usually means that clients put a changing value, such as an ID, in the function name.
+            fix: Use a fixed set of function names and pass the changing value in the job data. Then restart Gearman, or remove the old functions with `gearadmin --drop-function`.
+          - error: 'skipping function "`name`": its chart ID is taken by "`other name`"'
+            when: Netdata logs it as a warning, at most once an hour.
+            cause: The two function names differ only in characters that chart IDs do not keep, such as `app.one` and `app_one`, so they would share charts. Netdata charts the function it found first.
+            fix: Rename one of the functions in its clients and workers. If the other one is no longer used, remove it with `gearadmin --drop-function`.
     metrics:
       folding:
         title: Metrics
@@ -125,7 +192,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: "These metrics refer to the entire monitored application."
+          description: The Gearman server, with the jobs of all its functions.
           labels: []
           metrics:
             - name: gearman.queued_jobs_activity
@@ -144,10 +211,10 @@ modules:
                 - name: normal
                 - name: low
         - name: function
-          description: "Job and worker statistics for each Gearman function with a distinct chart ID."
+          description: A function that the Gearman server lists.
           labels:
             - name: function_name
-              description: Gearman function name with whitespace normalized as described under Limits.
+              description: Name of the function, with underscores instead of spaces, for example `resize_image`.
           metrics:
             - name: gearman.function_queued_jobs_activity
               description: Function Jobs Activity
