@@ -4,283 +4,250 @@ package icecast
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
-
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataServerStatsMultiSource, _  = os.ReadFile("testdata/stats_multi_source.json")
-	dataServerStatsSingleSource, _ = os.ReadFile("testdata/stats_single_source.json")
-	dataServerStatsNoSources, _    = os.ReadFile("testdata/stats_no_sources.json")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON":              dataConfigJSON,
-		"dataConfigYAML":              dataConfigYAML,
-		"dataServerStats":             dataServerStatsMultiSource,
-		"dataServerStatsSingleSource": dataServerStatsSingleSource,
-		"dataServerStatsNoSources":    dataServerStatsNoSources,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	configJSON := readFile(t, "testdata/config.json")
+	configYAML := readFile(t, "testdata/config.yaml")
+	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		wantFail bool
-		config   Config
+		prepare func(*Collector)
+		wantErr string
 	}{
-		"success with default": {
-			wantFail: false,
-			config:   New().Config,
+		"default config": {},
+		"missing URL": {
+			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: "config validation: 'url' not set",
 		},
-		"fail when URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
+		"URL without scheme": {
+			prepare: func(c *Collector) { c.URL = "127.0.0.1:8000" },
+			wantErr: "config validation: the URL cannot be parsed",
+		},
+		"missing TLS CA": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: "init HTTP client",
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+			c := New()
+			if test.prepare != nil {
+				test.prepare(c)
 			}
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		prepare  func(t *testing.T) (*Collector, func())
-	}{
-		"success multiple sources": {
-			wantFail: false,
-			prepare:  prepareCaseMultipleSources,
-		},
-		"success single source": {
-			wantFail: false,
-			prepare:  prepareCaseMultipleSources,
-		},
-		"fails on no sources": {
-			wantFail: true,
-			prepare:  prepareCaseNoSources,
-		},
-		"fails on unexpected json response": {
-			wantFail: true,
-			prepare:  prepareCaseUnexpectedJsonResponse,
-		},
-		"fails on invalid format response": {
-			wantFail: true,
-			prepare:  prepareCaseInvalidFormatResponse,
-		},
-		"fails on connection refused": {
-			wantFail: true,
-			prepare:  prepareCaseConnectionRefused,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
+			err := c.Init(t.Context())
+			if test.wantErr != "" {
+				assert.ErrorContains(t, err, test.wantErr)
 			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+				assert.NoError(t, err)
 			}
+			c.Cleanup(t.Context())
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
-		prepare     func(t *testing.T) (*Collector, func())
-		wantMetrics map[string]int64
-		wantCharts  int
+		page []byte
+		want map[string]float64
 	}{
-		"success multiple sources": {
-			prepare:    prepareCaseMultipleSources,
-			wantCharts: len(sourceChartsTmpl) * 2,
-			wantMetrics: map[string]int64{
-				"source_abc_listeners": 1,
-				"source_efg_listeners": 10,
+		"one source": {
+			page: readFile(t, "testdata/stats_single_source.json"),
+			want: map[string]float64{
+				`source_listeners{source="abc"}`: 1,
 			},
 		},
-		"success single source": {
-			prepare:    prepareCaseSingleSource,
-			wantCharts: len(sourceChartsTmpl) * 1,
-			wantMetrics: map[string]int64{
-				"source_abc_listeners": 1,
+		"several sources": {
+			page: readFile(t, "testdata/stats_multi_source.json"),
+			want: map[string]float64{
+				`source_listeners{source="abc"}`: 1,
+				`source_listeners{source="efg"}`: 10,
 			},
 		},
-		"fails on no sources": {
-			prepare: prepareCaseNoSources,
+		// Icecast 2.4.4 sends these names without quotes.
+		"names that look like a number or a boolean": {
+			page: []byte(`{"icestats":{"source":[
+				{"server_name":538,"listeners":4},
+				{"server_name":99.50,"listeners":5},
+				{"server_name":true,"listeners":6},
+				{"server_name":"007","listeners":7}
+			]}}`),
+			want: map[string]float64{
+				`source_listeners{source="538"}`:   4,
+				`source_listeners{source="99.50"}`: 5,
+				`source_listeners{source="true"}`:  6,
+				`source_listeners{source="007"}`:   7,
+			},
 		},
-		"fails on unexpected json response": {
-			prepare: prepareCaseUnexpectedJsonResponse,
+		"empty name": {
+			page: []byte(`{"icestats":{"source":[
+				{"server_name":null,"listeners":7},
+				{"server_name":"Radio FM","listeners":9}
+			]}}`),
+			want: map[string]float64{
+				`source_listeners{source="Radio FM"}`: 9,
+			},
 		},
-		"fails on invalid format response": {
-			prepare: prepareCaseInvalidFormatResponse,
+		"source without a name": {
+			page: []byte(`{"icestats":{"source":[
+				{"listeners":7},
+				{"server_name":"Radio FM","listeners":9}
+			]}}`),
+			want: map[string]float64{
+				`source_listeners{source="Radio FM"}`: 9,
+			},
 		},
-		"fails on connection refused": {
-			prepare: prepareCaseConnectionRefused,
+		"sources with one name": {
+			page: []byte(`{"icestats":{"source":[
+				{"server_name":"Radio FM","listeners":9},
+				{"server_name":"Radio FM","listeners":0}
+			]}}`),
+			want: map[string]float64{
+				`source_listeners{source="Radio FM"}`: 0,
+			},
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
+			c, _ := newTestCollector(t, test.page)
+			require.NoError(t, c.Check(t.Context()))
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+			assert.Empty(t, c.sources)
 
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-			if len(test.wantMetrics) > 0 {
-				assert.Equal(t, test.wantCharts, len(*collr.Charts()))
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-			}
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func prepareCaseMultipleSources(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case urlPathServerStats:
-				_, _ = w.Write(dataServerStatsMultiSource)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+func TestCollector_CheckRequiresNamedSource(t *testing.T) {
+	c, _ := newTestCollector(t, statusPage(t, sourceStats{Listeners: 4}))
+	err := c.Check(t.Context())
+	assert.EqualError(t, err, "Icecast reports no source with a name")
+	public, _ := dyncfg.PublicMessage(err)
+	assert.Equal(t, err.Error(), public)
 }
 
-func prepareCaseSingleSource(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case urlPathServerStats:
-				_, _ = w.Write(dataServerStatsSingleSource)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
+func TestCollector_Errors(t *testing.T) {
+	const (
+		notIcecast = "the response is not an Icecast status page"
+		noSources  = "Icecast reports no sources"
+	)
 
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
+	tests := map[string]struct {
+		page       []byte
+		wantErr    string
+		wantPublic string
+	}{
+		"no sources": {
+			page:       readFile(t, "testdata/stats_no_sources.json"),
+			wantErr:    noSources,
+			wantPublic: noSources,
+		},
+		"empty list of sources": {
+			page:       []byte(`{"icestats":{"source":[]}}`),
+			wantErr:    noSources,
+			wantPublic: noSources,
+		},
+		"unrelated JSON": {
+			page:       []byte(`{"other":{}}`),
+			wantErr:    notIcecast,
+			wantPublic: notIcecast,
+		},
+		"invalid type of sources": {
+			page:    []byte(`{"icestats":{"source":123}}`),
+			wantErr: "error on parsing response",
+		},
+		"invalid listener count": {
+			page:    []byte(`{"icestats":{"source":{"server_name":"abc","listeners":"many"}}}`),
+			wantErr: "error on parsing response",
+		},
+		"invalid JSON": {
+			page:    []byte("not JSON"),
+			wantErr: "error on parsing response",
+		},
+		"not found": {
+			wantErr: "returned HTTP status code: 404",
+		},
+	}
 
-	return collr, srv.Close
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c, _ := newTestCollector(t, test.page)
+			err := c.Check(t.Context())
+			assert.ErrorContains(t, err, test.wantErr)
+			public, _ := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
+
+			_, err = collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+		})
+	}
 }
 
-func prepareCaseNoSources(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case urlPathServerStats:
-				_, _ = w.Write(dataServerStatsNoSources)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+func TestCollector_CanceledRequest(t *testing.T) {
+	c, _ := newTestCollector(t, readFile(t, "testdata/stats_single_source.json"))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
-func prepareCaseUnexpectedJsonResponse(t *testing.T) (*Collector, func()) {
+func readFile(t *testing.T, name string) []byte {
 	t.Helper()
-	resp := `
-{
-    "elephant": {
-        "burn": false,
-        "mountain": true,
-        "fog": false,
-        "skin": -1561907625,
-        "burst": "anyway",
-        "shadow": 1558616893
-    },
-    "start": "ever",
-    "base": 2093056027,
-    "mission": -2007590351,
-    "victory": 999053756,
-    "die": false
-}
-`
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(resp))
-		}))
-
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return data
 }
 
-func prepareCaseInvalidFormatResponse(t *testing.T) (*Collector, func()) {
+// statusPage returns the status page of an Icecast with the given sources.
+func statusPage(t *testing.T, sources ...sourceStats) []byte {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+	page, err := json.Marshal(map[string]any{"icestats": map[string]any{"source": sources}})
+	require.NoError(t, err)
+	return page
 }
 
-func prepareCaseConnectionRefused(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	collr := New()
-	collr.URL = "http://127.0.0.1:65001"
-	require.NoError(t, collr.Init(context.Background()))
+type testIcecast struct {
+	page []byte // the server answers 404 without a page
+}
 
-	return collr, func() {}
+func (s *testIcecast) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.page == nil || r.Method != http.MethodGet || r.RequestURI != "/status-json.xsl" {
+		http.NotFound(w, r)
+		return
+	}
+	_, _ = w.Write(s.page)
+}
+
+// newTestCollector returns a collector of a server with the status page. Change the page between collections only.
+func newTestCollector(t *testing.T, page []byte) (*Collector, *testIcecast) {
+	t.Helper()
+	icecast := &testIcecast{page: page}
+	srv := httptest.NewServer(icecast)
+	t.Cleanup(srv.Close)
+
+	c := New()
+	c.URL = srv.URL
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c, icecast
 }
