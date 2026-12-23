@@ -14,9 +14,9 @@ import (
 	"gopkg.in/yaml.v2"
 )
 
-// The Squid master process starts the processes that listen, and names them
-// "(squid-1)", "(squid-2)" and so on. Only a Squid that runs in the foreground
-// without a master process (squid -N) listens as "squid".
+// The Squid master process starts the process that listens, and names it
+// "(squid-1)", or "(squid-coord-4)" with three workers. Only a Squid without a
+// master process (squid -N) listens as "squid".
 func TestStockSquidRuleMatchesTheListeningProcess(t *testing.T) {
 	want := []confgroup.Config{{
 		"module": "squid", "name": "local", "url": "http://127.0.0.1:3128",
@@ -27,10 +27,11 @@ func TestStockSquidRuleMatchesTheListeningProcess(t *testing.T) {
 		comm string
 		want []confgroup.Config
 	}{
-		"process started by the master process": {port: "3128", comm: "(squid-1)", want: want},
-		"single process":                        {port: "3128", comm: "squid", want: want},
-		"another port":                          {port: "8080", comm: "(squid-1)"},
-		"another process":                       {port: "3128", comm: "squidguard"},
+		"service":                {port: "3128", comm: "(squid-1)", want: want},
+		"service with workers":   {port: "3128", comm: "(squid-coord-4)", want: want},
+		"without master process": {port: "3128", comm: "squid", want: want},
+		"another port":           {port: "8080", comm: "(squid-1)"},
+		"another process":        {port: "3128", comm: "squidguard"},
 	}
 
 	bs, err := os.ReadFile("../../../../go.d/config/go.d/sd/net_listeners.conf")
