@@ -409,6 +409,7 @@ prepare_cmake_options() {
   enable_feature PLUGIN_HA "${ENABLE_HA:-${IS_LINUX}}"
   enable_feature PLUGIN_WMI "${ENABLE_WMI:-${IS_LINUX}}"
   enable_feature PLUGIN_IPMI "${ENABLE_IPMI:-${IS_LINUX}}"
+  enable_feature PLUGIN_JAVA "${ENABLE_JAVA:-0}"
   enable_feature PLUGIN_DEM "${ENABLE_DEM:-${IS_LINUX}}"
 
   check_for_feature EXPORTER_PROMETHEUS_REMOTE_WRITE "${EXPORTER_PROMETHEUS}" snappy
