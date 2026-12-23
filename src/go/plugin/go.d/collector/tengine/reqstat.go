@@ -47,7 +47,9 @@ func parseReqstat(r io.Reader) (*reqstatTotals, error) {
 			return nil, fmt.Errorf("%w: line %d: %w", publicError(errNotReqstat), rows, err)
 		}
 	}
-	if err := sc.Err(); err != nil {
+	if err := sc.Err(); errors.Is(err, bufio.ErrTooLong) {
+		return nil, fmt.Errorf("%w: line %d: %w", publicError(errNotReqstat), rows+1, err)
+	} else if err != nil {
 		return nil, fmt.Errorf("read status page: %w", err)
 	}
 	if rows == 0 {
@@ -65,8 +67,8 @@ func (t *reqstatTotals) addRow(row string) error {
 		return fmt.Errorf("expected a key and %d counters, got %d fields", len(t), len(fields))
 	}
 
-	// Indicators of req_status_zone_add_indicator follow the default counters. The last field before the counters is
-	// then not a part of the key, but a counter. Only a key without commas can be a number.
+	// Indicators of req_status_zone_add_indicator follow the default counters, so the field before the last 29 is then
+	// a counter. A key that ends with a number after a comma looks the same and is rejected too.
 	if keyLen > 1 && isInteger(fields[keyLen-1]) {
 		return fmt.Errorf("more than %d counters", len(t))
 	}

@@ -3,6 +3,7 @@
 package tengine
 
 import (
+	"bufio"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -146,7 +147,7 @@ func TestCollector_Collect(t *testing.T) {
 			page: "," + counters + "\n",
 			want: wantCounters,
 		},
-		// The key usually has the host name that the client asks for, and clients can ask for any.
+		// Keys often contain $host, which the client chooses.
 		"key that is a number": {
 			page: "80," + counters + "\n",
 			want: wantCounters,
@@ -196,6 +197,11 @@ func TestCollector_Errors(t *testing.T) {
 			wantErr:    notReqstat + ": line 1",
 			wantPublic: notReqstat,
 		},
+		"another page with a long first line": {
+			handler:    respond("<!DOCTYPE html>" + strings.Repeat(" ", bufio.MaxScanTokenSize)),
+			wantErr:    notReqstat + ": line 1",
+			wantPublic: notReqstat,
+		},
 		"too few counters": {
 			handler:    respond("example.org,1,2,3\n"),
 			wantErr:    notReqstat + ": line 1",
@@ -204,6 +210,11 @@ func TestCollector_Errors(t *testing.T) {
 		"added indicator": {
 			handler:    respond(status + ",1\n"),
 			wantErr:    notReqstat + ": line 3",
+			wantPublic: notReqstat,
+		},
+		"key that ends with a number after a comma": {
+			handler:    respond("example.org,80," + counters + "\n"),
+			wantErr:    notReqstat + ": line 1",
 			wantPublic: notReqstat,
 		},
 		"added indicator after a key that is a number": {
