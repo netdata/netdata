@@ -70,8 +70,8 @@ static int answer(struct web_client *client, netdata_promql_endpoint_t endpoint,
     pthread_once(&configured, read_configuration);
     netdata_promql_request_t request = {
         .endpoint = endpoint,
-        .method = client->mode == HTTP_REQUEST_MODE_GET ? NETDATA_PROMQL_GET :
-                  client->mode == HTTP_REQUEST_MODE_POST ? NETDATA_PROMQL_POST : NETDATA_PROMQL_OTHER_METHOD,
+        .method = client->mode == HTTP_REQUEST_MODE_GET ? NETDATA_PROMQL_METHOD_GET :
+                  client->mode == HTTP_REQUEST_MODE_POST ? NETDATA_PROMQL_METHOD_POST : NETDATA_PROMQL_METHOD_OTHER,
         .url = buffer_bytes(client->url_as_received),
         .content_type = promql_bytes(client->request_content_type),
         .body = client->payload ? buffer_bytes(client->payload) : (netdata_promql_bytes_t){0},
@@ -117,7 +117,7 @@ static int respond(struct web_client *client, netdata_promql_endpoint_t endpoint
             code = HTTP_RESP_CLIENT_CLOSED_REQUEST;
             error = "{\"status\":\"error\",\"errorType\":\"canceled\",\"error\":\"query cancelled\"}";
         }
-        else if(response.frame.interrupted == NETDATA_PROMQL_DEADLINE) {
+        else if(response.frame.interrupted == NETDATA_PROMQL_STATUS_DEADLINE) {
             code = HTTP_RESP_SERVICE_UNAVAILABLE;
             error = "{\"status\":\"error\",\"errorType\":\"timeout\",\"error\":\"query deadline exceeded\"}";
         }
@@ -136,25 +136,25 @@ static int respond(struct web_client *client, netdata_promql_endpoint_t endpoint
 }
 
 int api_v1_promql_query(RRDHOST *host __maybe_unused, struct web_client *client, char *query_string __maybe_unused) {
-    return respond(client, NETDATA_PROMQL_QUERY);
+    return respond(client, NETDATA_PROMQL_ENDPOINT_QUERY);
 }
 
 int api_v1_promql_query_range(RRDHOST *host __maybe_unused, struct web_client *client, char *query_string __maybe_unused) {
-    return respond(client, NETDATA_PROMQL_QUERY_RANGE);
+    return respond(client, NETDATA_PROMQL_ENDPOINT_QUERY_RANGE);
 }
 
 int api_v1_promql_labels(RRDHOST *host __maybe_unused, struct web_client *client, char *query_string __maybe_unused) {
-    return respond(client, NETDATA_PROMQL_LABELS);
+    return respond(client, NETDATA_PROMQL_ENDPOINT_LABELS);
 }
 
 int api_v1_promql_label_values(RRDHOST *host __maybe_unused, struct web_client *client, char *query_string __maybe_unused) {
-    return respond(client, NETDATA_PROMQL_LABEL_VALUES);
+    return respond(client, NETDATA_PROMQL_ENDPOINT_LABEL_VALUES);
 }
 
 int api_v1_promql_series(RRDHOST *host __maybe_unused, struct web_client *client, char *query_string __maybe_unused) {
-    return respond(client, NETDATA_PROMQL_SERIES);
+    return respond(client, NETDATA_PROMQL_ENDPOINT_SERIES);
 }
 
 int api_v1_promql_metadata(RRDHOST *host __maybe_unused, struct web_client *client, char *query_string __maybe_unused) {
-    return respond(client, NETDATA_PROMQL_METADATA);
+    return respond(client, NETDATA_PROMQL_ENDPOINT_METADATA);
 }

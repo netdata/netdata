@@ -486,8 +486,9 @@ The user approved both.
   | Rust, `src/http` | the Prometheus HTTP API: form, parameters, evaluation, sort, limit, statistics, JSON, error texts |
   | Rust, `src/agent` | the types and the call, the reader as the engine's storage, the delivery of the body |
 
-  C handles, callbacks and the calls of C stay in `src/agent`. `src/http` takes two plain structs from it,
-  `Settings` and `Usage`, and otherwise works over the trait `Store`, so Rust tests reach all of it.
+  C handles, callbacks and the calls of C stay in `src/agent`. `src/http` takes only plain types
+  from it, `Settings`, `Usage`, `Endpoint` and `Method`, and otherwise works over the trait `Store`, so Rust tests reach
+  all of it.
 - **Lifetimes.** C owns the bytes that it gives, and they stay valid as the comments in `agent/interface.rs` say. Rust
   closes once what it opened through the reader, also after a failure or a panic (`Owner` and `Opened`,
   `agent/reader.rs`). Pinned by `every_status_of_every_function_ends_the_request`: the reader of `agent/tests.rs`
@@ -504,8 +505,10 @@ The user approved both.
   Agent's CMake build sets. The header is not in the source tree. You MUST NOT edit it: edit `interface.rs`. CMake copies
   the header only when its content changed, and then compiles the C files that include it (`NetdataDaemon.cmake`).
 - **To add a field or a function:**
-  1. Add it to `interface.rs`, with a comment that says what C must know. A shared type is a `pub struct` with
-     `#[repr(C)]`, or a `pub type`; `build.rs` makes its C name. A constant that only C uses needs an `expect(dead_code)`.
+  1. Add it to `interface.rs`, with a comment that says what C must know. A shared type is a `pub struct` or a
+     `pub enum` with `#[repr(C)]`, or a `pub type`; `build.rs` makes its C name. An enum whose values only C makes needs
+     an `expect(dead_code)`. C MUST give an enum only the values that it lists: Rust does not check them, and another
+     value is undefined behaviour.
   2. Fill it on the other side: `answer` (`api.c`) for a request, `promql_provider` (`provider.c`) for a reader. The C
      compiler does not report a field that you forget. It is zero, and a forgotten function is a null pointer that Rust
      calls.

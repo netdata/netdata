@@ -7,7 +7,7 @@ mod output;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use crate::agent::interface::{Settings, Usage};
+pub(crate) use crate::agent::interface::{Endpoint, Method, Settings, Usage};
 use crate::{
     base::accounting::{QueryAccounting, QueryObservations},
     eval::execution::{
@@ -69,23 +69,6 @@ pub(crate) trait Store {
     ) -> Result<(), StorageError>;
 
     fn usage(&self) -> Usage;
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Endpoint {
-    Query,
-    QueryRange,
-    Labels,
-    LabelValues,
-    Series,
-    Metadata,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Method {
-    Get,
-    Post,
-    Other,
 }
 
 pub(crate) struct Request<'a> {

@@ -28,6 +28,7 @@ fn main() {
         .lines()
         .filter_map(|line| {
             line.strip_prefix("pub struct ")
+                .or(line.strip_prefix("pub enum "))
                 .or(line.strip_prefix("pub type "))
         })
         .filter_map(|rest| rest.split([' ', ';']).next())
@@ -57,6 +58,10 @@ fn main() {
             renaming_overrides_prefixing: true,
             ..Default::default()
         },
+        enumeration: cbindgen::EnumConfig {
+            rename_variants: cbindgen::RenameRule::QualifiedScreamingSnakeCase,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let bindings = cbindgen::Builder::new()
@@ -64,11 +69,20 @@ fn main() {
         .with_src(INTERFACE)
         .generate()
         .expect("a header from the interface");
+    let mut header = Vec::new();
+    bindings.write(&mut header);
+    // cbindgen puts the whole name of the type before a value: NETDATA_PROMQL_STATUS_T_OK.
+    let header = String::from_utf8(header).expect("text").replace("_T_", "_");
 
     let mut directories = vec![PathBuf::from(env::var_os("OUT_DIR").expect("run by Cargo"))];
     directories.extend(env::var_os(DIRECTORY).map(PathBuf::from));
     for directory in directories {
         // An unchanged header keeps its time, so nothing that includes it is compiled again.
-        bindings.write_to_file(directory.join("netdata-promql.h"));
+        let path = directory.join("netdata-promql.h");
+        if fs::read_to_string(&path).is_ok_and(|current| current == header) {
+            continue;
+        }
+        fs::create_dir_all(&directory).expect("the directory of the header");
+        fs::write(path, &header).expect("the header");
     }
 }

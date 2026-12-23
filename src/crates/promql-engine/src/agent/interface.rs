@@ -6,6 +6,7 @@
 //! - One request is one call of `netdata_promql_respond`, on the caller's thread. Nothing outlives the call.
 //! - Every pointer is valid for the call that receives it, unless its comment says more. A length may be 0, and then
 //!   the pointer may be null.
+//! - An enum has only the values that its type lists. Rust does not check what C gives it.
 //! - The functions of the reader and the response return normally: no exceptions, no `longjmp`.
 use std::ffi::c_void;
 
@@ -18,32 +19,55 @@ pub struct Bytes {
 }
 
 /// What a function of the reader did.
-pub type Status = u32;
-pub const OK: Status = 0;
-/// There is nothing more to read.
-pub const END: Status = 1;
-/// The next point is later than the asked time. It stays unread.
-pub const BEFORE_NEXT: Status = 2;
-/// The stop flag is set.
-pub const CANCELLED: Status = 3;
-/// The time given to `open` is over.
-pub const DEADLINE: Status = 4;
-/// The read failed, and `failure` returns the reason.
-pub const FAILED: Status = 5;
+#[cfg_attr(not(test), expect(dead_code, reason = "C makes the values"))]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Status {
+    /// It did what was asked.
+    Ok,
+    /// There is nothing more to read.
+    End,
+    /// The next point is later than the asked time. It stays unread.
+    BeforeNext,
+    /// The stop flag is set.
+    Cancelled,
+    /// The time given to `open` is over.
+    Deadline,
+    /// The read failed, and `failure` returns the reason.
+    Failed,
+}
 
-pub type Endpoint = u32;
-pub const QUERY: Endpoint = 0;
-pub const QUERY_RANGE: Endpoint = 1;
-pub const LABELS: Endpoint = 2;
-pub const LABEL_VALUES: Endpoint = 3;
-pub const SERIES: Endpoint = 4;
-pub const METADATA: Endpoint = 5;
+/// What a request asks for. The names are those of the paths after `/api/v1/`.
+#[cfg_attr(not(test), expect(dead_code, reason = "C makes the values"))]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Endpoint {
+    /// `query`: the value of an expression at one time.
+    Query,
+    /// `query_range`: the values of an expression at each step of a time range.
+    QueryRange,
+    /// `labels`: the names of the labels.
+    Labels,
+    /// `label/<name>/values`: the values of one label.
+    LabelValues,
+    /// `series`: the labels of each series.
+    Series,
+    /// `metadata`: the type, the help text and the unit of the metrics.
+    Metadata,
+}
 
-pub type Method = u32;
-pub const GET: Method = 0;
-pub const POST: Method = 1;
-#[expect(dead_code, reason = "only C needs a name for it")]
-pub const OTHER_METHOD: Method = 2;
+/// The HTTP method of a request.
+#[cfg_attr(not(test), expect(dead_code, reason = "C makes the values"))]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Method {
+    /// The parameters are in the query string.
+    Get,
+    /// The body may have parameters too. Not every endpoint accepts it.
+    Post,
+    /// Any other method, which gets an error.
+    Other,
+}
 
 /// The `[promql]` section of the Agent's configuration.
 #[repr(C)]
@@ -112,11 +136,19 @@ pub struct TierPlan {
     pub average: bool,
 }
 
-pub type MatchKind = u32;
-pub const MATCH_EQUAL: MatchKind = 0;
-pub const MATCH_NOT_EQUAL: MatchKind = 1;
-pub const MATCH_REGEX: MatchKind = 2;
-pub const MATCH_NOT_REGEX: MatchKind = 3;
+/// How a condition compares the value of its label. A regex must match the whole value.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MatchKind {
+    /// `=`
+    Equal,
+    /// `!=`
+    NotEqual,
+    /// `=~`
+    Regex,
+    /// `!~`
+    NotRegex,
+}
 
 /// One condition of a selector. The engine checks all of them again, so the reader may ignore any.
 #[repr(C)]

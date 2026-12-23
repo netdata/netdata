@@ -25,7 +25,7 @@ static inline void fixture_open(FIXTURE_READER *fixture, netdata_promql_read_t r
     fixture->provider.host = localhost->machine_guid;
     fixture->provider.frame.stop = &fixture->stop;
     fixture->reader = promql_provider(&fixture->provider);
-    if(fixture->reader.open(fixture->reader.context, &read) != NETDATA_PROMQL_OK) fatal("PromQL fixture: cannot open the reader");
+    if(fixture->reader.open(fixture->reader.context, &read) != NETDATA_PROMQL_STATUS_OK) fatal("PromQL fixture: cannot open the reader");
 }
 
 // The number of points and pages that the reader read.
@@ -37,12 +37,12 @@ static inline uint64_t fixture_samples_read(const FIXTURE_READER *fixture) {
 }
 
 static inline netdata_promql_matcher_t fixture_matcher(const char *name, const char *value) {
-    return (netdata_promql_matcher_t){.kind = NETDATA_PROMQL_MATCH_EQUAL, .name = promql_bytes(name), .value = promql_bytes(value)};
+    return (netdata_promql_matcher_t){.kind = NETDATA_PROMQL_MATCH_KIND_EQUAL, .name = promql_bytes(name), .value = promql_bytes(value)};
 }
 
 static inline void *fixture_select(FIXTURE_READER *fixture, const netdata_promql_matcher_t *matchers, size_t count) {
     void *selection = NULL;
-    if(fixture->reader.selection_open(fixture->reader.context, matchers, count, &selection) != NETDATA_PROMQL_OK)
+    if(fixture->reader.selection_open(fixture->reader.context, matchers, count, &selection) != NETDATA_PROMQL_STATUS_OK)
         fatal("PromQL fixture: cannot open a selection");
     return selection;
 }

@@ -53,7 +53,7 @@ static int provider_case(const PROVIDER_CASE *test) {
 
     const bool stop = false;
     netdata_promql_request_t request = {
-        .endpoint = test->step ? NETDATA_PROMQL_QUERY_RANGE : NETDATA_PROMQL_QUERY, .method = NETDATA_PROMQL_GET,
+        .endpoint = test->step ? NETDATA_PROMQL_ENDPOINT_QUERY_RANGE : NETDATA_PROMQL_ENDPOINT_QUERY, .method = NETDATA_PROMQL_METHOD_GET,
         .url = promql_bytes(url), .settings = {.lookback_ms = 1, .subquery_step_ms = 1},
         .tiers = RRD_STORAGE_TIERS, .timeout_us = UINT64_MAX, .stop = &stop,
     };
@@ -111,7 +111,7 @@ static netdata_promql_series_t open_series(FIXTURE_READER *fixture, const char *
     void *selection = fixture_select(fixture, &matcher, 1);
     netdata_promql_series_t series;
     for(;;) {
-        if(fixture->reader.selection_next(selection, &series) != NETDATA_PROMQL_OK)
+        if(fixture->reader.selection_next(selection, &series) != NETDATA_PROMQL_STATUS_OK)
             fatal("PromQL fixture: no series %s of %s", name, dimension);
         if(fixture_label_is(&series, "__name__", name) && fixture_label_is(&series, "netdata_dimension_id", dimension)) break;
         fixture->reader.series_close(series.handle);
@@ -122,7 +122,7 @@ static netdata_promql_series_t open_series(FIXTURE_READER *fixture, const char *
 
 static void *open_cursor(const netdata_promql_reader_t *reader, netdata_promql_series_t series, int64_t start_ms, int64_t end_ms) {
     void *cursor = NULL;
-    if(reader->cursor_open(series.handle, (netdata_promql_bounds_t){start_ms, end_ms}, &cursor) != NETDATA_PROMQL_OK)
+    if(reader->cursor_open(series.handle, (netdata_promql_bounds_t){start_ms, end_ms}, &cursor) != NETDATA_PROMQL_STATUS_OK)
         fatal("PromQL fixture: cannot open a cursor");
     return cursor;
 }
@@ -142,7 +142,7 @@ static int expect_points(const netdata_promql_reader_t *reader, void *cursor, bo
         netdata_promql_sample_t sample = {0};
         netdata_promql_status_t status = window ? reader->cursor_window_next(cursor, fixture_ms(last), &sample) :
                                                   reader->cursor_next(cursor, fixture_ms(last), NULL, &sample);
-        if(status == NETDATA_PROMQL_OK && sample.time_ms == fixture_ms(tick) && sample.value_bits == shape_bits(shape, tick)) continue;
+        if(status == NETDATA_PROMQL_STATUS_OK && sample.time_ms == fixture_ms(tick) && sample.value_bits == shape_bits(shape, tick)) continue;
         fprintf(stderr, "%s %u of %u-%u: status %u, time %" PRId64 ", bits %" PRIx64 "\n",
                 window ? "window" : "cursor", tick, first, last, status, sample.time_ms, sample.value_bits);
         return 1;
@@ -157,11 +157,11 @@ static int expect_next(const netdata_promql_reader_t *reader, void *cursor, int6
 
 static int expect_window_end(const netdata_promql_reader_t *reader, void *cursor, int64_t until_ms) {
     netdata_promql_sample_t sample;
-    return expect_status(reader->cursor_window_next(cursor, until_ms, &sample), NETDATA_PROMQL_END, "cursor_window_next");
+    return expect_status(reader->cursor_window_next(cursor, until_ms, &sample), NETDATA_PROMQL_STATUS_END, "cursor_window_next");
 }
 
 static int expect_release(const netdata_promql_reader_t *reader, void *cursor, int64_t from_ms) {
-    return expect_status(reader->cursor_release(cursor, from_ms), NETDATA_PROMQL_OK, "cursor_release");
+    return expect_status(reader->cursor_release(cursor, from_ms), NETDATA_PROMQL_STATUS_OK, "cursor_release");
 }
 
 static int expect_window(const netdata_promql_reader_t *reader, void *cursor, int64_t first_ms, netdata_promql_status_t expected) {
@@ -180,7 +180,7 @@ static int expect_basis(const CHECKPOINT *c) {
 static int fresh_positions(CHECKPOINT *c) {
     void *cursor = checkpoint_cursor(c, 1);
     int errors = expect_points(c->reader, cursor, false, RISING, 1, CHECKPOINT_POINTS);
-    errors += expect_next(c->reader, cursor, fixture_ms(CHECKPOINT_POINTS), NETDATA_PROMQL_END);
+    errors += expect_next(c->reader, cursor, fixture_ms(CHECKPOINT_POINTS), NETDATA_PROMQL_STATUS_END);
     c->reader->cursor_close(cursor);
     const unsigned targets[] = {1, CHECKPOINT_POINTS / 2 + 1, 33, CHECKPOINT_POINTS - 3, 17};
     for(size_t i = 0; i < _countof(targets); i++) {
@@ -259,13 +259,13 @@ static int recent(CHECKPOINT *c) {
         const bool page_start = target == (reset_gap ? 73 : 17);
         if(page_start) {
             // The release leaves the point at its bound unread, even on a page that the cursor holds.
-            errors += expect_window(c->reader, cursor, when, NETDATA_PROMQL_OK);
+            errors += expect_window(c->reader, cursor, when, NETDATA_PROMQL_STATUS_OK);
             errors += expect_window_end(c->reader, cursor, when - 1) + expect_window_end(c->reader, cursor, when);
         }
         const unsigned page_end = (target + CHECKPOINT_PAGE_POINTS - 1) / CHECKPOINT_PAGE_POINTS * CHECKPOINT_PAGE_POINTS;
         errors += expect_points(c->reader, cursor, false, c->test->shape, target, page_end);
         if(page_start)
-            errors += expect_window(c->reader, cursor, when, NETDATA_PROMQL_OK) +
+            errors += expect_window(c->reader, cursor, when, NETDATA_PROMQL_STATUS_OK) +
                 expect_points(c->reader, cursor, true, c->test->shape, target, target);
         errors += expect_basis(c);
         c->reader->cursor_close(cursor);
@@ -299,7 +299,7 @@ static int cancel_preserves_prefix(CHECKPOINT *c) {
     // This lets the page go and does not try to load the next one.
     errors += expect_release(c->reader, cursor, fixture_ms(4) + 1);
     for(unsigned i = 0; i < 2; i++)
-        errors += expect_next(c->reader, cursor, fixture_ms(CHECKPOINT_POINTS), NETDATA_PROMQL_CANCELLED);
+        errors += expect_next(c->reader, cursor, fixture_ms(CHECKPOINT_POINTS), NETDATA_PROMQL_STATUS_CANCELLED);
     c->reader->cursor_close(cursor);
     return errors;
 }
@@ -309,13 +309,13 @@ static int partial_failure(CHECKPOINT *c) {
     void *cursor = open_cursor(c->reader, c->series, fixture_ms(20), fixture_ms(20));
     int errors = expect_release(c->reader, cursor, fixture_ms(20)) + expect_release(c->reader, cursor, fixture_ms(19));
     errors += expect_points(c->reader, cursor, false, RISING, 20, 20);
-    errors += expect_next(c->reader, cursor, fixture_ms(20), NETDATA_PROMQL_END);
+    errors += expect_next(c->reader, cursor, fixture_ms(20), NETDATA_PROMQL_STATUS_END);
     void *second = checkpoint_cursor(c, 1);
     errors += expect_release(c->reader, second, fixture_ms(30));
     const uint64_t *folds = &c->fixture.provider.usage.reconstruction_points, before = *folds;
     errors += expect_points(c->reader, second, false, RISING, 30, 30);
     for(unsigned i = 0; i < 2; i++) {
-        errors += expect_next(c->reader, second, fixture_ms(CHECKPOINT_POINTS), NETDATA_PROMQL_FAILED);
+        errors += expect_next(c->reader, second, fixture_ms(CHECKPOINT_POINTS), NETDATA_PROMQL_STATUS_FAILED);
         errors += !c->reader->failure(c->reader->context).len;
         // A native page starts from its stored counter, a legacy one needs the slot before. Slot 40 adds no fold.
         errors += *folds - before != (c->test->anchored ? 1 : 2);
@@ -328,14 +328,14 @@ static int partial_failure(CHECKPOINT *c) {
 static int release_after_replay(CHECKPOINT *c, unsigned from, unsigned end) {
     void *cursor = checkpoint_cursor(c, 1);
     int errors = expect_points(c->reader, cursor, false, RISING, 1, 6);
-    errors += expect_window(c->reader, cursor, fixture_ms(1), NETDATA_PROMQL_OK);
+    errors += expect_window(c->reader, cursor, fixture_ms(1), NETDATA_PROMQL_STATUS_OK);
     errors += expect_points(c->reader, cursor, true, RISING, 1, 1);
     // Equal and earlier releases change neither the place of the replay nor the lower bound.
     errors += expect_release(c->reader, cursor, fixture_ms(1)) + expect_release(c->reader, cursor, fixture_ms(0));
     errors += expect_points(c->reader, cursor, true, RISING, 2, 6) + expect_window_end(c->reader, cursor, fixture_ms(6));
     errors += expect_release(c->reader, cursor, fixture_ms(from));
     if(end > 6) errors += expect_points(c->reader, cursor, false, RISING, from, end);
-    errors += expect_window(c->reader, cursor, fixture_ms(from), NETDATA_PROMQL_OK);
+    errors += expect_window(c->reader, cursor, fixture_ms(from), NETDATA_PROMQL_STATUS_OK);
     errors += expect_points(c->reader, cursor, true, RISING, from, end) + expect_window_end(c->reader, cursor, fixture_ms(end));
     errors += expect_points(c->reader, cursor, false, RISING, end + 1, end + 1);
     c->reader->cursor_close(cursor);
@@ -363,8 +363,8 @@ static int immediate_release(CHECKPOINT *c) {
     for(unsigned tick = 1; tick <= 4; tick++) {
         errors += expect_points(c->reader, cursor, false, RISING, tick, tick);
         if(tick == 3)
-            errors += expect_window(c->reader, cursor, fixture_ms(2), NETDATA_PROMQL_FAILED) +
-                expect_window(c->reader, cursor, fixture_ms(2) + 1, NETDATA_PROMQL_OK) +
+            errors += expect_window(c->reader, cursor, fixture_ms(2), NETDATA_PROMQL_STATUS_FAILED) +
+                expect_window(c->reader, cursor, fixture_ms(2) + 1, NETDATA_PROMQL_STATUS_OK) +
                 expect_points(c->reader, cursor, true, RISING, 3, 3);
         errors += expect_release(c->reader, cursor, fixture_ms(tick) + 1);
         // The fourth release lets the first page go and does not open the next one.
@@ -385,16 +385,16 @@ static int release_while_reading(CHECKPOINT *c) {
         if(tick == 73) continue;
         netdata_promql_sample_t sample = {0};
         const int64_t when = fixture_ms(tick);
-        errors += expect_status(c->reader->cursor_next(cursor, when, &released, &sample), NETDATA_PROMQL_OK, "cursor_next") ||
+        errors += expect_status(c->reader->cursor_next(cursor, when, &released, &sample), NETDATA_PROMQL_STATUS_OK, "cursor_next") ||
             sample.time_ms != when || sample.value_bits != shape_bits(RESET_GAP, tick) || released > when;
         if(tick == 3)
             // Slot 3 is gone, and an empty window does not take slot 4.
-            errors += released != when || expect_window(c->reader, cursor, when, NETDATA_PROMQL_FAILED) ||
-                expect_window(c->reader, cursor, when + 1, NETDATA_PROMQL_OK) ||
+            errors += released != when || expect_window(c->reader, cursor, when, NETDATA_PROMQL_STATUS_FAILED) ||
+                expect_window(c->reader, cursor, when + 1, NETDATA_PROMQL_STATUS_OK) ||
                 expect_window_end(c->reader, cursor, fixture_ms(4));
         if(tick == 8)
             // The last slot of a page stays, on the basis that the release of slot 7 saved.
-            errors += released != fixture_ms(7) || expect_window(c->reader, cursor, released + 1, NETDATA_PROMQL_OK) ||
+            errors += released != fixture_ms(7) || expect_window(c->reader, cursor, released + 1, NETDATA_PROMQL_STATUS_OK) ||
                 expect_points(c->reader, cursor, true, RESET_GAP, 8, 8);
         if(tick == 74) errors += released < fixture_ms(73);
         if(released != when) errors += expect_release(c->reader, cursor, when + 1);
@@ -462,7 +462,7 @@ static int prefix_cost_case(const char *dimension, bool gauge) {
     for(unsigned target = 1; target < 256; target++) {
         void *cursor = open_cursor(reader, series, fixture_ms(target), fixture_ms(target + 1));
         errors += expect_points(reader, cursor, false, shape, target, target + 1);
-        errors += expect_next(reader, cursor, fixture_ms(target + 1), NETDATA_PROMQL_END);
+        errors += expect_next(reader, cursor, fixture_ms(target + 1), NETDATA_PROMQL_STATUS_END);
         reader->cursor_close(cursor);
     }
     // The 255 counter cursors share the origin of the query at second 1, so they fold 2 + 3 + ... + 256 positions.
@@ -474,14 +474,14 @@ static int prefix_cost_case(const char *dimension, bool gauge) {
         // Slots 6 and 7 were visited, so the release to 7 must not read slots 1-6 again.
         const uint64_t replayed = usage->selection.replay_points;
         errors += expect_release(reader, cursor, fixture_ms(7)) || usage->selection.replay_points != replayed;
-        errors += expect_window(reader, cursor, fixture_ms(7), NETDATA_PROMQL_OK);
+        errors += expect_window(reader, cursor, fixture_ms(7), NETDATA_PROMQL_STATUS_OK);
         errors += expect_points(reader, cursor, true, shape, 7, 8);
         reader->cursor_close(cursor);
     }
     else {
         // Stop between two slots, then close at the exact end without asking for more.
         errors += expect_points(reader, cursor, false, shape, 1, 127);
-        errors += expect_next(reader, cursor, fixture_ms(127) + 500, NETDATA_PROMQL_BEFORE_NEXT);
+        errors += expect_next(reader, cursor, fixture_ms(127) + 500, NETDATA_PROMQL_STATUS_BEFORE_NEXT);
         errors += usage->points[0] - points != 127 || usage->reconstruction_points - folds != 127;
         errors += expect_points(reader, cursor, false, shape, 128, 256);
         reader->cursor_close(cursor);
@@ -609,13 +609,13 @@ static int discovery_case(const char *name, netdata_promql_bounds_t bounds, unsi
     netdata_promql_series_t series;
     netdata_promql_status_t status;
     unsigned rows = 0;
-    while((status = fixture.reader.selection_next(selection, &series)) == NETDATA_PROMQL_OK) {
+    while((status = fixture.reader.selection_next(selection, &series)) == NETDATA_PROMQL_STATUS_OK) {
         rows++;
         fixture.reader.series_close(series.handle);
     }
     fixture.reader.selection_close(selection);
     fixture.reader.close(fixture.reader.context);
-    int errors = expect_status(status, NETDATA_PROMQL_END, name) + (rows != expected) + fixture_samples_read(&fixture);
+    int errors = expect_status(status, NETDATA_PROMQL_STATUS_END, name) + (rows != expected) + fixture_samples_read(&fixture);
     printf("{\"discovery_case\":\"%s\",\"errors\":%d,\"rows\":%u}\n", name, errors, rows);
     return errors;
 }

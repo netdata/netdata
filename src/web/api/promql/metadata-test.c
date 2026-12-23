@@ -64,14 +64,14 @@ static int selection_case(SELECTION_CASE test) {
     netdata_promql_status_t status;
     unsigned rows = 0;
     int errors = 0;
-    while((status = fixture.reader.selection_next(selection, &series)) == NETDATA_PROMQL_OK) {
+    while((status = fixture.reader.selection_next(selection, &series)) == NETDATA_PROMQL_STATUS_OK) {
         if(test.check) errors += test.check(test.data, &series, rows);
         rows++;
         fixture.reader.series_close(series.handle);
     }
     fixture.reader.selection_close(selection);
     fixture.reader.close(fixture.reader.context);
-    errors += status != NETDATA_PROMQL_END || rows != test.rows || sql_reads != test.sql_reads || fixture_samples_read(&fixture);
+    errors += status != NETDATA_PROMQL_STATUS_END || rows != test.rows || sql_reads != test.sql_reads || fixture_samples_read(&fixture);
     printf("{\"metadata_ref_case\":\"%s\",\"errors\":%d,\"rows\":%u}\n", test.name, errors, rows);
     return errors;
 }
@@ -180,7 +180,7 @@ static int description_case(RRDINSTANCE *instance, const char *name, unsigned ro
     netdata_promql_status_t status = reader->describe(reader->context, promql_bytes(string2str(instance->rc->id)), description_row, &probe);
     reader->close(reader->context);
     int errors = probe.errors + (probe.rows != rows) + (fixture_samples_read(&probe.fixture) != 0) +
-        (status != (mode == DESCRIPTION_CANCEL ? NETDATA_PROMQL_CANCELLED : NETDATA_PROMQL_OK));
+        (status != (mode == DESCRIPTION_CANCEL ? NETDATA_PROMQL_STATUS_CANCELLED : NETDATA_PROMQL_STATUS_OK));
     printf("{\"metadata_description_case\":\"%s\",\"errors\":%d,\"rows\":%u}\n", name, errors, probe.rows);
     return errors;
 }
@@ -322,7 +322,7 @@ static int changed_labels_during_selection(FIXTURE_READER *fixture) {
             rrdlabels_flush(chart->rrdlabels);
             rrdlabels_add(localhost->rrdlabels, "changing_host", "after", RRDLABEL_SRC_AUTO);
         }
-        if(fixture->reader.selection_next(selection, &rows[i]) != NETDATA_PROMQL_OK) fatal("PromQL fixture: a series is missing");
+        if(fixture->reader.selection_next(selection, &rows[i]) != NETDATA_PROMQL_STATUS_OK) fatal("PromQL fixture: a series is missing");
         physical[i] = ((PROMQL_SERIES *)rows[i].handle)->physical;
     }
     fixture->reader.selection_close(selection);
@@ -359,7 +359,7 @@ static int filter_scan(FIXTURE_READER *fixture, FILTER_SCAN scan, netdata_promql
     netdata_promql_status_t status;
     unsigned rows = 0;
     int errors = 0;
-    while((status = fixture->reader.selection_next(selection, &series)) == NETDATA_PROMQL_OK) {
+    while((status = fixture->reader.selection_next(selection, &series)) == NETDATA_PROMQL_STATUS_OK) {
         errors += scan.context && !fixture_label_is(&series, "netdata_context", scan.context);
         if(retained && !rows) *retained = series;
         else fixture->reader.series_close(series.handle);
@@ -372,7 +372,7 @@ static int filter_scan(FIXTURE_READER *fixture, FILTER_SCAN scan, netdata_promql
 }
 
 static netdata_promql_matcher_t not_equal(netdata_promql_matcher_t matcher) {
-    matcher.kind = NETDATA_PROMQL_MATCH_NOT_EQUAL;
+    matcher.kind = NETDATA_PROMQL_MATCH_KIND_NOT_EQUAL;
     return matcher;
 }
 
@@ -398,7 +398,7 @@ static int context_filter_fixture(void) {
     const netdata_promql_matcher_t context = fixture_matcher("netdata_context", "fixture.filter");
     const netdata_promql_matcher_t dimension = fixture_matcher("netdata_dimension_id", "value");
     const netdata_promql_matcher_t other_host = fixture_matcher("netdata_host_id", "absent-host");
-    const netdata_promql_status_t end = NETDATA_PROMQL_END, failed = NETDATA_PROMQL_FAILED;
+    const netdata_promql_status_t end = NETDATA_PROMQL_STATUS_END, failed = NETDATA_PROMQL_STATUS_FAILED;
     errors += filter_scan(&fixture, (FILTER_SCAN){"exact", {exact}, .rows = 2, end, "fixture.filter"}, NULL);
     errors += *visited != 1;
     errors += filter_scan(&fixture, (FILTER_SCAN){"alias-collision", {alias}, .rows = 3, end}, NULL);
@@ -460,7 +460,7 @@ static int context_filter_fixture(void) {
     void *selection = fixture_select(&fixture, &moved, 1);
     netdata_promql_series_t series;
     fixture.stop = true;
-    errors += fixture.reader.selection_next(selection, &series) != NETDATA_PROMQL_CANCELLED;
+    errors += fixture.reader.selection_next(selection, &series) != NETDATA_PROMQL_STATUS_CANCELLED;
     fixture.reader.selection_close(selection);
     fixture.reader.close(fixture.reader.context);
     for(size_t i = 0; i < 2; i++) rrdset_free(charts[i]);

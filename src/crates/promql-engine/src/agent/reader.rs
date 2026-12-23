@@ -51,13 +51,15 @@ pub(super) struct Reader<'a>(pub(super) &'a c::Reader);
 impl Reader<'_> {
     fn check(&self, status: c::Status) -> Result<(), StorageError> {
         match status {
-            c::OK => Ok(()),
-            c::CANCELLED => Err(Interrupted::Cancelled.into()),
-            c::DEADLINE => Err(Interrupted::Deadline.into()),
-            c::FAILED => Err(StorageError::Provider(
+            c::Status::Ok => Ok(()),
+            c::Status::Cancelled => Err(Interrupted::Cancelled.into()),
+            c::Status::Deadline => Err(Interrupted::Deadline.into()),
+            c::Status::Failed => Err(StorageError::Provider(
                 unsafe { (self.0.failure)(self.0.context).get() }.to_vec(),
             )),
-            _ => Err(StorageError::Invalid("invalid provider callback status")),
+            c::Status::End | c::Status::BeforeNext => {
+                Err(StorageError::Invalid("invalid provider callback status"))
+            }
         }
     }
 
@@ -241,10 +243,10 @@ impl storage::QueryProvider for Query<'_> {
             provider.account.work(1);
             matchers.push(c::Matcher {
                 kind: match matcher.kind {
-                    MatchType::Equal => c::MATCH_EQUAL,
-                    MatchType::NotEqual => c::MATCH_NOT_EQUAL,
-                    MatchType::Regex => c::MATCH_REGEX,
-                    MatchType::NotRegex => c::MATCH_NOT_REGEX,
+                    MatchType::Equal => c::MatchKind::Equal,
+                    MatchType::NotEqual => c::MatchKind::NotEqual,
+                    MatchType::Regex => c::MatchKind::Regex,
+                    MatchType::NotRegex => c::MatchKind::NotRegex,
                 },
                 name: c::Bytes::of(&matcher.name),
                 value: c::Bytes::of(&matcher.value),
@@ -281,7 +283,7 @@ impl<'a> storage::SeriesSelection for Selection<'a> {
             label_count: 0,
         };
         let status = unsafe { (reader.selection_next)(self.owner.handle, &mut series) };
-        if status == c::END {
+        if status == c::Status::End {
             return Ok(None);
         }
         provider.reader.check(status)?;
@@ -354,8 +356,8 @@ impl Cursor<'_> {
     #[inline(never)]
     fn no_point(&self, status: c::Status) -> Result<CursorNext<'static>, StorageError> {
         match status {
-            c::END => Ok(CursorNext::End),
-            c::BEFORE_NEXT => Ok(CursorNext::BeforeNext),
+            c::Status::End => Ok(CursorNext::End),
+            c::Status::BeforeNext => Ok(CursorNext::BeforeNext),
             _ => {
                 self.check(status)?;
                 Err(StorageError::Invalid("invalid provider point status"))
@@ -387,7 +389,7 @@ impl storage::VectorCursor for Cursor<'_> {
                 &mut sample,
             )
         };
-        if status != c::OK {
+        if status != c::Status::Ok {
             return self.no_point(status);
         }
         row.work(1);
@@ -410,7 +412,7 @@ impl storage::VectorCursor for Cursor<'_> {
         let mut sample = c::Sample::default();
         let status =
             unsafe { (self.reader().cursor_window_next)(self.owner.handle, until_ms, &mut sample) };
-        if status != c::OK {
+        if status != c::Status::Ok {
             return self.no_point(status);
         }
         row.work(1);

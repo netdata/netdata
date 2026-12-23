@@ -28,17 +28,17 @@ static inline void promql_read_limit(PROMQL_READ_FRAME *frame, uint64_t timeout_
 }
 
 static inline netdata_promql_status_t promql_read_status(PROMQL_READ_FRAME *frame) {
-    if(frame->interrupted == NETDATA_PROMQL_OK) {
+    if(frame->interrupted == NETDATA_PROMQL_STATUS_OK) {
         if(__atomic_load_n(frame->stop, __ATOMIC_RELAXED))
-            frame->interrupted = NETDATA_PROMQL_CANCELLED;
+            frame->interrupted = NETDATA_PROMQL_STATUS_CANCELLED;
         else if(frame->deadline && now_monotonic_high_precision_usec() >= frame->deadline)
-            frame->interrupted = NETDATA_PROMQL_DEADLINE;
+            frame->interrupted = NETDATA_PROMQL_STATUS_DEADLINE;
     }
     return frame->interrupted;
 }
 
 static inline bool promql_read_poll(void *context) {
-    return promql_read_status(context) == NETDATA_PROMQL_OK;
+    return promql_read_status(context) == NETDATA_PROMQL_STATUS_OK;
 }
 
 static inline RRDENG_READ_OPERATION promql_read_operation(PROMQL_READ_FRAME *frame) {

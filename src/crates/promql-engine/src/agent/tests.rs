@@ -27,7 +27,7 @@ struct Agent {
     stop: AtomicBool,
     read: RefCell<Vec<(c::Bounds, u64, i32, [bool; 3])>>,
     plans: RefCell<Vec<(i64, i64, bool, bool)>>,
-    matchers: RefCell<Vec<(u32, Vec<u8>, Vec<u8>)>>,
+    matchers: RefCell<Vec<(c::MatchKind, Vec<u8>, Vec<u8>)>>,
     body: RefCell<Vec<u8>>,
     refuses_the_body: Cell<bool>,
     /// The time for the last body.
@@ -66,7 +66,7 @@ impl Agent {
         }
         match self.fail {
             Some((failing, status)) if failing == name => status,
-            _ => c::OK,
+            _ => c::Status::Ok,
         }
     }
 
@@ -111,17 +111,17 @@ impl Agent {
     fn request<'a>(&'a self, url: &'a str) -> c::Request {
         c::Request {
             endpoint: if url.starts_with("/api/v1/query_range") {
-                c::QUERY_RANGE
+                c::Endpoint::QueryRange
             } else if url.starts_with("/api/v1/query") {
-                c::QUERY
+                c::Endpoint::Query
             } else if url.starts_with("/api/v1/series") {
-                c::SERIES
+                c::Endpoint::Series
             } else if url.starts_with("/api/v1/metadata") {
-                c::METADATA
+                c::Endpoint::Metadata
             } else {
-                c::LABELS
+                c::Endpoint::Labels
             },
-            method: c::GET,
+            method: c::Method::Get,
             url: c::Bytes::of(url.as_bytes()),
             content_type: c::Bytes::of(b""),
             body: c::Bytes {
@@ -172,7 +172,7 @@ unsafe extern "C" fn open(context: *mut c_void, read: *const c::Read) -> c::Stat
         [read.absolute, read.names_only, read.count_selection],
     ));
     let status = agent.call("open");
-    if status == c::OK {
+    if status == c::Status::Ok {
         agent.open.borrow_mut().push(("open", context));
     }
     status
@@ -216,7 +216,7 @@ unsafe extern "C" fn selection_open(
         });
     }
     let status = agent.call("selection_open");
-    if status == c::OK {
+    if status == c::Status::Ok {
         let next = Cell::new(0);
         unsafe { selection.write(agent.opened("selection", Selection { agent, next })) };
     }
@@ -231,13 +231,13 @@ unsafe extern "C" fn selection_close(selection: *mut c_void) {
 unsafe extern "C" fn selection_next(selection: *mut c_void, series: *mut c::Series) -> c::Status {
     let selection = unsafe { &*selection.cast::<Selection<'_>>() };
     let status = selection.agent.call("selection_next");
-    if status != c::OK {
+    if status != c::Status::Ok {
         return status;
     }
     let instance = match selection.next.replace(selection.next.get() + 1) {
         0 => "0",
         1 => "1",
-        _ => return c::END,
+        _ => return c::Status::End,
     };
     let handle = selection.agent.opened(
         "series",
@@ -254,7 +254,7 @@ unsafe extern "C" fn selection_next(selection: *mut c_void, series: *mut c::Seri
             label_count: labels.len(),
         })
     };
-    c::OK
+    c::Status::Ok
 }
 
 unsafe extern "C" fn series_close(series: *mut c_void) {
@@ -269,7 +269,7 @@ unsafe extern "C" fn cursor_open(
 ) -> c::Status {
     let agent = unsafe { (*series.cast::<Series<'_>>()).agent };
     let status = agent.call("cursor_open");
-    if status == c::OK {
+    if status == c::Status::Ok {
         let first_ms = (bounds.start_ms.max(1000) + 999) / 1000 * 1000;
         let value = Cursor {
             agent,
@@ -297,7 +297,7 @@ fn read(position: &Cell<i64>, sample: *mut c::Sample) -> c::Status {
             value_bits,
         })
     };
-    c::OK
+    c::Status::Ok
 }
 
 unsafe extern "C" fn cursor_next(
@@ -308,9 +308,9 @@ unsafe extern "C" fn cursor_next(
 ) -> c::Status {
     let cursor = unsafe { &*cursor.cast::<Cursor<'_>>() };
     match cursor.agent.call("cursor_next") {
-        c::OK if cursor.next_ms.get() > cursor.end_ms => c::END,
-        c::OK if cursor.next_ms.get() > until_ms => c::BEFORE_NEXT,
-        c::OK => read(&cursor.next_ms, sample),
+        c::Status::Ok if cursor.next_ms.get() > cursor.end_ms => c::Status::End,
+        c::Status::Ok if cursor.next_ms.get() > until_ms => c::Status::BeforeNext,
+        c::Status::Ok => read(&cursor.next_ms, sample),
         status => status,
     }
 }
@@ -337,8 +337,10 @@ unsafe extern "C" fn cursor_window_next(
 ) -> c::Status {
     let cursor = unsafe { &*cursor.cast::<Cursor<'_>>() };
     match cursor.agent.call("cursor_window_next") {
-        c::OK if cursor.window_ms.get() > until_ms.min(cursor.next_ms.get() - 1000) => c::END,
-        c::OK => read(&cursor.window_ms, sample),
+        c::Status::Ok if cursor.window_ms.get() > until_ms.min(cursor.next_ms.get() - 1000) => {
+            c::Status::End
+        }
+        c::Status::Ok => read(&cursor.window_ms, sample),
         status => status,
     }
 }
@@ -362,7 +364,7 @@ unsafe extern "C" fn describe(
         if (metric.is_empty() || metric == name.as_bytes())
             && unsafe { !describe(data, &description) }
         {
-            return c::OK;
+            return c::Status::Ok;
         }
     }
     agent.call("describe")
@@ -473,17 +475,24 @@ fn every_status_of_every_function_ends_the_request() {
     assert_eq!(calls.get(WINDOWS).0, 200);
     for (function, url) in FALLIBLE {
         for (status, code, kind, text) in [
-            (c::CANCELLED, 499, "canceled", "query cancelled"),
-            (c::DEADLINE, 503, "timeout", "query deadline exceeded"),
-            (c::FAILED, 500, "internal", "the disk is gone"),
+            (c::Status::Cancelled, 499, "canceled", "query cancelled"),
+            (
+                c::Status::Deadline,
+                503,
+                "timeout",
+                "query deadline exceeded",
+            ),
+            (c::Status::Failed, 500, "internal", "the disk is gone"),
         ] {
             // Prometheus calls a failed selection an error of the query.
-            let (code, kind, text) =
-                if status == c::FAILED && url == WINDOWS && function.starts_with("selection") {
-                    (422, "execution", "expanding series: the disk is gone")
-                } else {
-                    (code, kind, text)
-                };
+            let (code, kind, text) = if status == c::Status::Failed
+                && url == WINDOWS
+                && function.starts_with("selection")
+            {
+                (422, "execution", "expanding series: the disk is gone")
+            } else {
+                (code, kind, text)
+            };
             let agent = Agent {
                 fail: Some((function, status)),
                 ..Agent::default()
@@ -498,11 +507,14 @@ fn every_status_of_every_function_ends_the_request() {
             );
             assert!(agent.calls.borrow().contains(&function), "{function}");
         }
-        let agent = Agent {
-            fail: Some((function, 99)),
-            ..Agent::default()
-        };
-        assert_eq!(agent.get(url).0, 422, "{function}");
+        // A status that only the functions of a cursor's points have.
+        if !["cursor_next", "cursor_window_next"].contains(&function) {
+            let agent = Agent {
+                fail: Some((function, c::Status::BeforeNext)),
+                ..Agent::default()
+            };
+            assert_eq!(agent.get(url).0, 422, "{function}");
+        }
     }
 }
 
@@ -510,7 +522,7 @@ fn every_status_of_every_function_ends_the_request() {
 fn a_failed_read_wins_over_a_stop_at_the_same_time() {
     for (function, url) in FALLIBLE {
         let agent = Agent {
-            fail: Some((function, c::FAILED)),
+            fail: Some((function, c::Status::Failed)),
             stop_in: Some(function),
             ..Agent::default()
         };
@@ -561,14 +573,14 @@ fn the_reader_learns_what_the_request_needs() {
     assert_eq!((plans[0].1, plans[0].2), (20_000, true));
     let kind = |kind, name: &str, value: &str| (kind, name.into(), value.into());
     let mut matchers = agent.matchers.take();
-    matchers.sort();
+    matchers.sort_by_key(|(kind, ..)| *kind as u32);
     assert_eq!(
         matchers,
         [
-            kind(c::MATCH_EQUAL, "__name__", "m"),
-            kind(c::MATCH_NOT_EQUAL, "i", "x"),
-            kind(c::MATCH_REGEX, "i", ".+"),
-            kind(c::MATCH_NOT_REGEX, "i", "y"),
+            kind(c::MatchKind::Equal, "__name__", "m"),
+            kind(c::MatchKind::NotEqual, "i", "x"),
+            kind(c::MatchKind::Regex, "i", ".+"),
+            kind(c::MatchKind::NotRegex, "i", "y"),
         ]
     );
 
@@ -630,12 +642,6 @@ fn a_body_that_fails_gives_zero() {
     let agent = Agent::default();
     agent.refuses_the_body.set(true);
     assert_eq!(agent.get("/api/v1/query?query=m&time=5").0, 0);
-    // No body and no reads for an endpoint that does not exist.
-    let agent = Agent::default();
-    let mut request = agent.request("/api/v1/query?query=m");
-    request.endpoint = 6;
-    assert_eq!(agent.respond(&request), (0, String::new()));
-    assert_eq!(*agent.calls.borrow(), [""; 0]);
 }
 
 #[test]

@@ -57,14 +57,14 @@ static uint64_t double_bits(double value) {
 }
 
 netdata_promql_status_t promql_storage_error(PROMQL_PROVIDER *provider, RRDENG_READ_ERROR failure) {
-    if(failure.code == RRDENG_READ_CANCELLED && provider->frame.interrupted != NETDATA_PROMQL_OK)
+    if(failure.code == RRDENG_READ_CANCELLED && provider->frame.interrupted != NETDATA_PROMQL_STATUS_OK)
         return provider->frame.interrupted;
     static const char *const causes[] = {"unknown", "cancelled", "I/O", "extent", "checksum", "decompression",
                                          "descriptor", "payload", "expired retention"};
     const char *cause = (unsigned)failure.code < sizeof(causes) / sizeof(causes[0]) ? causes[failure.code] : "unknown";
     snprintfz(provider->error, sizeof(provider->error) - 1, "dbengine %s error (file %u, block %u, slot %u, errno %d)",
               cause, failure.file, failure.block, failure.slot, failure.system_errno);
-    return NETDATA_PROMQL_FAILED;
+    return NETDATA_PROMQL_STATUS_FAILED;
 }
 
 static NEVER_INLINE_COLD netdata_promql_status_t reader_error(PROMQL_CURSOR *cursor, RRDENG_READ_ERROR failure) {
@@ -101,20 +101,20 @@ static netdata_promql_status_t selection_open(void *context, const netdata_promq
                                               void **out) {
     PROMQL_PROVIDER *provider = context;
     netdata_promql_status_t status = promql_read_status(&provider->frame);
-    if(status != NETDATA_PROMQL_OK) return status;
+    if(status != NETDATA_PROMQL_STATUS_OK) return status;
     PROMQL_SELECTION *selection = callocz(1, sizeof(*selection));
     selection->provider = provider;
     selection->names_only = provider->read.names_only;
     for(size_t i = 0; selection->names_only && i < count; i++) {
         status = promql_read_status(&provider->frame);
-        if(status != NETDATA_PROMQL_OK) { promql_selection_destroy(selection); return status; }
+        if(status != NETDATA_PROMQL_STATUS_OK) { promql_selection_destroy(selection); return status; }
         netdata_promql_bytes_t name = matchers[i].name;
         selection->names_only = name.len == sizeof("__name__") - 1 &&
             !memcmp(name.data, "__name__", sizeof("__name__") - 1);
     }
     promql_selection_prefilters(selection, matchers, count);
     *out = selection;
-    return NETDATA_PROMQL_OK;
+    return NETDATA_PROMQL_STATUS_OK;
 }
 
 static void selection_close(void *handle) {
@@ -124,7 +124,7 @@ static void selection_close(void *handle) {
 static netdata_promql_status_t selection_next(void *handle, netdata_promql_series_t *out) {
     PROMQL_SELECTION *selection = handle;
     netdata_promql_status_t status = promql_read_status(&selection->provider->frame);
-    return status == NETDATA_PROMQL_OK ? promql_metadata_next(selection, out) : status;
+    return status == NETDATA_PROMQL_STATUS_OK ? promql_metadata_next(selection, out) : status;
 }
 
 static void series_close(void *handle) {
@@ -155,7 +155,7 @@ static netdata_promql_status_t cursor_open(void *handle, netdata_promql_bounds_t
     PROMQL_PHYSICAL *physical = series->physical;
     PROMQL_PROVIDER *provider = physical->provider;
     netdata_promql_status_t status = promql_read_status(&provider->frame);
-    if(status != NETDATA_PROMQL_OK) return status;
+    if(status != NETDATA_PROMQL_STATUS_OK) return status;
     size_t spans = physical->span_count;
     PROMQL_CURSOR *cursor = callocz(1, sizeof(*cursor) + spans * sizeof(*cursor->spans));
     cursor->physical = physical;
@@ -170,7 +170,7 @@ static netdata_promql_status_t cursor_open(void *handle, netdata_promql_bounds_t
     DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(provider->cursors, cursor, prev, next);
     if(provider->read.count_selection) promql_provider_count(provider, &provider->usage.selection.cursors_opened, 1);
     *out = cursor;
-    return NETDATA_PROMQL_OK;
+    return NETDATA_PROMQL_STATUS_OK;
 }
 
 static void flush_span_work(PROMQL_CURSOR *cursor, PROMQL_SPAN_STATE *span) {
@@ -412,9 +412,9 @@ static netdata_promql_status_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJEC
     RRDENG_READ_OPERATION operation = cursor_operation(cursor);
     while(!projection->pos.ended) {
         if(replay && projection->pos.next > promql_floor_seconds(until_ms))
-            return NETDATA_PROMQL_END;
+            return NETDATA_PROMQL_STATUS_END;
         uint32_t span_index = projection_span(physical, projection);
-        if(span_index == physical->span_count) return NETDATA_PROMQL_END;
+        if(span_index == physical->span_count) return NETDATA_PROMQL_STATUS_END;
         time_t read_at = projection->pos.next;
         bool boundary = counter_boundary_at(cursor, projection, span_index, &read_at);
         if(boundary) span_index--;
@@ -449,7 +449,7 @@ static netdata_promql_status_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJEC
             }
             if(read_at > promql_floor_seconds(until_ms)) {
                 rrdeng_reader_window_reset(retained->reader);
-                return NETDATA_PROMQL_END;
+                return NETDATA_PROMQL_STATUS_END;
             }
             projection->pos.checked_boundary = span_index + 1;
             if(read_at > cursor->last) {
@@ -467,10 +467,10 @@ static netdata_promql_status_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJEC
             cursor_advance(cursor, projection, read_at, 1);
             if(read_at < projection->wanted) continue;
             write_point(out, (int64_t)read_at * 1000, bits);
-            return NETDATA_PROMQL_OK;
+            return NETDATA_PROMQL_STATUS_OK;
         }
         if(replay && !boundary) {
-            if(read_at > cursor->last || read_at > promql_floor_seconds(until_ms)) return NETDATA_PROMQL_END;
+            if(read_at > cursor->last || read_at > promql_floor_seconds(until_ms)) return NETDATA_PROMQL_STATUS_END;
             if(!projection_reader(cursor, projection, span_index, &operation))
                 return cursor->error_status;
             PROMQL_SPAN_STATE *owner_span = &cursor->spans[span_index];
@@ -489,7 +489,7 @@ static netdata_promql_status_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJEC
             if(status == RRDENG_DEMAND_END) {
                 // The active decoder reached its current window end. A later larger bound extends it.
                 if(last < span.last)
-                    return NETDATA_PROMQL_END;
+                    return NETDATA_PROMQL_STATUS_END;
                 if(cursor_anchor_pins(cursor)) {
                     rrdeng_reader_window_reset(owner_span->reader);
                     owner_span->replay_open = false;
@@ -508,7 +508,7 @@ static netdata_promql_status_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJEC
             cursor_advance(cursor, projection, point.end_time_s, 1);
             if(point.end_time_s < projection->wanted) continue;
             write_point(out, (int64_t)point.end_time_s * 1000, bits);
-            return NETDATA_PROMQL_OK;
+            return NETDATA_PROMQL_STATUS_OK;
         }
 
         if(!boundary) {
@@ -550,11 +550,11 @@ static netdata_promql_status_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJEC
                         cursor->pending_marker = true;
                         cursor->pending_marker_ms = marker * 1000;
                         cursor->pending_marker_next = MIN(page.last, span.last);
-                        return NETDATA_PROMQL_BEFORE_NEXT;
+                        return NETDATA_PROMQL_STATUS_BEFORE_NEXT;
                     }
                     cursor_advance(cursor, projection, MIN(page.last, span.last), 1);
                     write_point(out, (int64_t)marker * 1000, PROMQL_STALE_BITS);
-                    return NETDATA_PROMQL_OK;
+                    return NETDATA_PROMQL_STATUS_OK;
                 }
             }
             cursor_advance(cursor, projection, MIN(page.last, span.last), 1);
@@ -596,7 +596,7 @@ static netdata_promql_status_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJEC
             continue;
         }
         if(timestamp > promql_floor_seconds(until_ms))
-            return NETDATA_PROMQL_BEFORE_NEXT;
+            return NETDATA_PROMQL_STATUS_BEFORE_NEXT;
         if(boundary)
             projection->pos.checked_boundary = span_index + 1;
         else {
@@ -612,9 +612,9 @@ static netdata_promql_status_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJEC
         if(new_page) flush_span_work(cursor, &cursor->spans[span_index]);
         if(timestamp < projection->wanted) continue;
         write_point(out, (int64_t)timestamp * 1000, bits);
-        return NETDATA_PROMQL_OK;
+        return NETDATA_PROMQL_STATUS_OK;
     }
-    return NETDATA_PROMQL_END;
+    return NETDATA_PROMQL_STATUS_END;
 }
 
 static void bind_forward_page(PROMQL_CURSOR *cursor) {
@@ -655,14 +655,14 @@ static netdata_promql_status_t skip_to(PROMQL_CURSOR *cursor, int64_t from_ms) {
     while(!cursor->forward.pos.ended) {
         netdata_promql_sample_t point;
         netdata_promql_status_t status = project_next(cursor, &cursor->forward, before_timestamp(from_ms), false, &point);
-        if(status == NETDATA_PROMQL_OK) continue;
-        if(status == NETDATA_PROMQL_BEFORE_NEXT || status == NETDATA_PROMQL_END) break;
+        if(status == NETDATA_PROMQL_STATUS_OK) continue;
+        if(status == NETDATA_PROMQL_STATUS_BEFORE_NEXT || status == NETDATA_PROMQL_STATUS_END) break;
         return status;
     }
     cursor->from = cursor->forward.pos;
     // A coarse slot may end before from_ms. Never reopen those discarded seconds.
     cursor->from.next = MAX(cursor->from.next, (time_t)promql_ceil_seconds(from_ms));
-    return NETDATA_PROMQL_OK;
+    return NETDATA_PROMQL_STATUS_OK;
 }
 
 static netdata_promql_status_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t until_ms, int64_t *released,
@@ -679,7 +679,7 @@ static netdata_promql_status_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t 
             if(time_ms > until_ms) {
                 flush_page_points(cursor);
                 cursor->to_ms = until_ms;
-                return NETDATA_PROMQL_BEFORE_NEXT;
+                return NETDATA_PROMQL_STATUS_BEFORE_NEXT;
             }
             // A packed gauge has one value and its timestamp is already known.
             STORAGE_POINT point;
@@ -725,7 +725,7 @@ static netdata_promql_status_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t 
                 if(bits == PROMQL_STALE_BITS && time_ms < until_ms) continue;
             }
             write_point(out, time_ms, bits);
-            return NETDATA_PROMQL_OK;
+            return NETDATA_PROMQL_STATUS_OK;
         }
     }
     split_lower(cursor);
@@ -733,25 +733,25 @@ static netdata_promql_status_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t 
     // must leave that part behind, because its readers retain nothing of it.
     if(cursor->from.next < forward->wanted) {
         netdata_promql_status_t status = skip_to(cursor, cursor->from_ms);
-        if(status != NETDATA_PROMQL_OK) return status;
+        if(status != NETDATA_PROMQL_STATUS_OK) return status;
     }
     if(cursor->pending_marker) {
         if(cursor->pending_marker_ms > until_ms) {
             cursor->to_ms = until_ms;
-            return NETDATA_PROMQL_BEFORE_NEXT;
+            return NETDATA_PROMQL_STATUS_BEFORE_NEXT;
         }
         cursor->pending_marker = false;
         cursor_advance(cursor, &cursor->forward, cursor->pending_marker_next, 1);
         write_point(out, cursor->pending_marker_ms, PROMQL_STALE_BITS);
         cursor->to_ms = cursor->pending_marker_ms;
-        return NETDATA_PROMQL_OK;
+        return NETDATA_PROMQL_STATUS_OK;
     }
     netdata_promql_status_t status = project_next(cursor, forward, until_ms, false, out);
-    if(status == NETDATA_PROMQL_OK || status == NETDATA_PROMQL_BEFORE_NEXT)
+    if(status == NETDATA_PROMQL_STATUS_OK || status == NETDATA_PROMQL_STATUS_BEFORE_NEXT)
         bind_forward_page(cursor);
-    if(status == NETDATA_PROMQL_OK) cursor->to_ms = out->time_ms;
-    else if(status == NETDATA_PROMQL_BEFORE_NEXT) cursor->to_ms = until_ms;
-    else if(status == NETDATA_PROMQL_END) cursor->to_ms = cursor->bounds.end_ms;
+    if(status == NETDATA_PROMQL_STATUS_OK) cursor->to_ms = out->time_ms;
+    else if(status == NETDATA_PROMQL_STATUS_BEFORE_NEXT) cursor->to_ms = until_ms;
+    else if(status == NETDATA_PROMQL_STATUS_END) cursor->to_ms = cursor->bounds.end_ms;
     return status;
 }
 
@@ -803,7 +803,7 @@ static bool gauge_lower_after_point(const PROMQL_CURSOR *cursor, time_t first) {
 static netdata_promql_status_t cursor_release(void *handle, int64_t from_ms) {
     PROMQL_CURSOR *cursor = handle;
     if(cursor->error_status) return cursor->error_status;
-    if(from_ms <= cursor->from_ms) return NETDATA_PROMQL_OK;
+    if(from_ms <= cursor->from_ms) return NETDATA_PROMQL_STATUS_OK;
     // At the immediate successor there is nothing left to replay or to examine.
     // Do not open the next page just to discard the current one.
     bool empty_window = from_ms > cursor->to_ms && before_timestamp(from_ms) == cursor->to_ms;
@@ -820,7 +820,7 @@ static netdata_promql_status_t cursor_release(void *handle, int64_t from_ms) {
     }
     else if(from_ms > cursor->to_ms) {
         netdata_promql_status_t status = skip_to(cursor, from_ms);
-        if(status != NETDATA_PROMQL_OK) return status;
+        if(status != NETDATA_PROMQL_STATUS_OK) return status;
         cursor->to_ms = before_timestamp(from_ms);
     }
     else if(gauge_lower_after_point(cursor, first)) {
@@ -834,8 +834,8 @@ static netdata_promql_status_t cursor_release(void *handle, int64_t from_ms) {
         while(!cursor->replay.pos.ended) {
             netdata_promql_sample_t point;
             netdata_promql_status_t status = project_next(cursor, &cursor->replay, before_timestamp(from_ms), true, &point);
-            if(status == NETDATA_PROMQL_OK) continue;
-            if(status == NETDATA_PROMQL_END || status == NETDATA_PROMQL_BEFORE_NEXT) break;
+            if(status == NETDATA_PROMQL_STATUS_OK) continue;
+            if(status == NETDATA_PROMQL_STATUS_END || status == NETDATA_PROMQL_STATUS_BEFORE_NEXT) break;
             return status;
         }
         cursor->from = cursor->replay.pos;
@@ -880,7 +880,7 @@ static netdata_promql_status_t cursor_release(void *handle, int64_t from_ms) {
     }
     cursor->from_ms = from_ms;
     cursor->replay_active = false;
-    return NETDATA_PROMQL_OK;
+    return NETDATA_PROMQL_STATUS_OK;
 }
 
 static netdata_promql_status_t cursor_next(void *handle, int64_t until_ms, int64_t *released,
@@ -888,13 +888,13 @@ static netdata_promql_status_t cursor_next(void *handle, int64_t until_ms, int64
     PROMQL_CURSOR *cursor = handle;
     for(;;) {
         netdata_promql_status_t status = cursor_next_point(cursor, until_ms, released, out);
-        if(status != NETDATA_PROMQL_OK) return status;
+        if(status != NETDATA_PROMQL_STATUS_OK) return status;
         // An exact stale endpoint still settles the scan without a successor probe.
         int64_t time = out->time_ms;
-        if(!released || out->value_bits != PROMQL_STALE_BITS || time >= until_ms) return NETDATA_PROMQL_OK;
+        if(!released || out->value_bits != PROMQL_STALE_BITS || time >= until_ms) return NETDATA_PROMQL_STATUS_OK;
         if(*released == time) continue;
         status = cursor_release(cursor, time + 1);
-        if(status != NETDATA_PROMQL_OK) return status;
+        if(status != NETDATA_PROMQL_STATUS_OK) return status;
         *released = time;
     }
 }
@@ -910,7 +910,7 @@ static netdata_promql_status_t cursor_window(void *handle, int64_t first_ms) {
     if(first_ms > cursor->to_ms) {
         // The new lower anchor is still unread after a release past to.
         cursor->replay.pos.ended = true;
-        return NETDATA_PROMQL_OK;
+        return NETDATA_PROMQL_STATUS_OK;
     }
     time_t first = promql_ceil_seconds(first_ms);
     cursor->replay.wanted = first;
@@ -918,12 +918,12 @@ static netdata_promql_status_t cursor_window(void *handle, int64_t first_ms) {
     while(!cursor->replay.pos.ended) {
         netdata_promql_sample_t point;
         netdata_promql_status_t status = project_next(cursor, &cursor->replay, before, true, &point);
-        if(status == NETDATA_PROMQL_OK) continue;
-        if(status == NETDATA_PROMQL_END || status == NETDATA_PROMQL_BEFORE_NEXT) break;
+        if(status == NETDATA_PROMQL_STATUS_OK) continue;
+        if(status == NETDATA_PROMQL_STATUS_END || status == NETDATA_PROMQL_STATUS_BEFORE_NEXT) break;
         return status;
     }
     if(!cursor->physical->incremental) cursor->replay.pos.next = MAX(cursor->replay.pos.next, first);
-    return NETDATA_PROMQL_OK;
+    return NETDATA_PROMQL_STATUS_OK;
 }
 
 static netdata_promql_status_t cursor_window_next(void *handle, int64_t until_ms, netdata_promql_sample_t *out) {
@@ -932,11 +932,11 @@ static netdata_promql_status_t cursor_window_next(void *handle, int64_t until_ms
     if(!cursor->replay_active)
         return promql_provider_error(cursor->physical->provider, "window replay was not started");
     netdata_promql_status_t status = project_next(cursor, &cursor->replay, MIN(until_ms, cursor->to_ms), true, out);
-    if(status != NETDATA_PROMQL_OK && cursor_anchor_pins(cursor) && cursor->replay.reader) {
+    if(status != NETDATA_PROMQL_STATUS_OK && cursor_anchor_pins(cursor) && cursor->replay.reader) {
         rrdeng_reader_window_suspend(cursor->replay.reader);
         flush_span_work(cursor, &cursor->spans[cursor->replay.pos.reader_span]);
     }
-    return status == NETDATA_PROMQL_BEFORE_NEXT ? NETDATA_PROMQL_END : status;
+    return status == NETDATA_PROMQL_STATUS_BEFORE_NEXT ? NETDATA_PROMQL_STATUS_END : status;
 }
 
 static netdata_promql_bytes_t failure_text(void *context) {
