@@ -59,7 +59,7 @@ flowchart LR
 | Journal + OTLP | `write_failed` + `journal_write_failed` | `otlp_export_failed` only — the journal copy is unaffected, so `write_failed` does **not** rise |
 | OTLP only | — (no journal) | `write_failed` + `otlp_export_failed` — terminal; the trap is lost |
 
-The table covers normal traps. `journal_write_failed` also counts failed decode error records and deduplication summaries. Those records do not increase `write_failed`. A journal failure can occur after the queue accepted a trap, so `committed` can rise before `write_failed` for the same trap. A failed sync counts the records it could not confirm, even if some are still readable.
+The table covers normal traps. When the journal loses a decode error record or a deduplication summary, only `journal_write_failed` increases. A journal failure can occur after the queue accepted a trap, so `committed` can rise before `write_failed` for the same trap. A failed sync counts the records it could not confirm, even if some are still readable.
 
 Interpret gaps in order:
 

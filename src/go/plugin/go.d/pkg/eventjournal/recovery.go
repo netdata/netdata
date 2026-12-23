@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
@@ -46,17 +47,15 @@ func (s *sdkSink) recoverOwnerStream(
 	dir, source string,
 	uniqueRealtime bool,
 ) (chainPosition, error) {
+	machineID := s.host.MachineID()
+	machineDir := filepath.Join(dir, machineID.String())
 	var lost chainPosition
 	// A previous attempt may have set the file aside without creating
 	// its successor. Sequence numbers are local to the current machine.
-	machineID := s.host.MachineID()
-	machineDir := filepath.Join(dir, machineID.String())
-	prefix := damagedPrefix + source + journalSuffix + "."
 	for _, file := range s.damaged.kept {
-		if filepath.Dir(file.path) == machineDir && strings.HasPrefix(filepath.Base(file.path), prefix) {
-			if _, tail, err := readJournalHeader(file.path); err == nil {
-				lost.include(tail)
-			}
+		name := strings.TrimPrefix(filepath.Base(file.path), damagedPrefix)
+		if strings.HasPrefix(name, source+journalSuffix+".") || strings.HasPrefix(name, source+"@") {
+			lost.includeFile(machineDir, file.path)
 		}
 	}
 	for {
@@ -65,7 +64,8 @@ func (s *sdkSink) recoverOwnerStream(
 			return chainPosition{}, err
 		}
 		if uniqueRealtime {
-			// This includes the damaged file. Later rows stay above the ones that readers have seen in it.
+			// A torn header can hide the inventory. In that case the
+			// durable checkpoint protects previously confirmed cursors.
 			if err := s.recoverOwnerCursor(dir, inventory.Files, damage); err != nil {
 				return chainPosition{}, err
 			}
@@ -78,14 +78,9 @@ func (s *sdkSink) recoverOwnerStream(
 			}
 			return lost, nil
 		}
-		for _, file := range inventory.Files {
-			if file.MachineID == machineID && file.Path == damage.path {
-				lost.include(chainPosition{
-					id:     file.SeqnumID,
-					seqnum: file.TailSeqnum,
-				})
-			}
-		}
+		// A torn header can prevent inventory even when the sequence
+		// fields are intact. Read them before the file leaves the stream.
+		lost.includeFile(machineDir, damage.path)
 		if err := s.damaged.setAside(damage.path, damage.err); err != nil {
 			return chainPosition{}, err
 		}
@@ -132,6 +127,14 @@ func isDamage(err error) bool {
 	return errors.As(err, &damage)
 }
 
+func (p *chainPosition) includeFile(machineDir, path string) {
+	if filepath.Dir(path) == machineDir {
+		if _, tail, err := readJournalHeader(path); err == nil {
+			p.include(tail)
+		}
+	}
+}
+
 // Machine files use <source>@<id>-<head>-<time>.journal. A disposed file
 // has an extra @<time>-<number> and a trailing tilde.
 var machineJournalName = regexp.MustCompile(
@@ -139,16 +142,67 @@ var machineJournalName = regexp.MustCompile(
 		`(?:\.journal|@[[:xdigit:]]{1,16}-[[:xdigit:]]{1,16}\.journal~)$`,
 )
 
-// recoverMachineStream verifies every possible append target. A temporarily
-// unreadable file can return alongside another active file, even with the
-// same tail. Recovery must not depend on which one the SDK selects.
-func (s *sdkSink) recoverMachineStream(ctx context.Context, dir, source string) (chainPosition, error) {
+// openMachineLog reconciles the SDK's selected append target with our
+// recovery scan. A sharing violation can clear between the two scans.
+func (s *sdkSink) openMachineLog(ctx context.Context, dir string, cfg sdkjournal.LogConfig) (*sdkjournal.Log, error) {
+	machineDir := filepath.Join(dir, cfg.Options.MachineID.String())
+	var created bool
+	cfg.Lifecycle = sdkjournal.LogLifecycleObserverFunc(func(event sdkjournal.LogLifecycleEvent) {
+		if event.Type == sdkjournal.LogLifecycleCreated {
+			created = true
+		}
+		s.observeArchive(event)
+	})
+	for {
+		recovery, err := s.recoverMachineStream(ctx, machineDir, cfg.Source)
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		openCfg := cfg
+		recovery.lost.continueIn(&openCfg.Options)
+		created = false
+		log, err := newSDKLog(dir, openCfg)
+		if err != nil {
+			if s.inUse.resolve(err) == refusalSetAside {
+				continue
+			}
+			return nil, err
+		}
+		path := log.ActivePath()
+		if created || slices.Contains(recovery.verified, path) {
+			return log, nil
+		}
+		// A previously unreadable file can be older than the recovered
+		// tail or have a damaged index. Never append to it on this open.
+		// Closing finalizes it in place. Rescan to establish the new tail.
+		verifyErr := verifyIndex(ctx, path)
+		closeErr := log.CloseWithoutRetention()
+		if isDamage(verifyErr) {
+			verifyErr = s.damaged.setAside(path, verifyErr)
+		}
+		if err := errors.Join(verifyErr, closeErr); err != nil {
+			return nil, fmt.Errorf("finalize newly visible journal %s: %w", path, err)
+		}
+	}
+}
+
+type machineRecovery struct {
+	verified []string
+	lost     chainPosition
+}
+
+// A temporarily unreadable file can return alongside another active file,
+// even with the same tail. Verify every possible append target.
+func (s *sdkSink) recoverMachineStream(ctx context.Context, dir, source string) (machineRecovery, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return chainPosition{}, nil
+		return machineRecovery{}, nil
 	}
 	if err != nil {
-		return chainPosition{}, err
+		return machineRecovery{}, err
 	}
 	type activeFile struct {
 		path string
@@ -182,12 +236,12 @@ func (s *sdkSink) recoverMachineStream(ctx context.Context, dir, source string) 
 				// The SDK replaces a file it cannot extend.
 			case isDamage(err):
 				if err := s.damaged.setAside(path, err); err != nil {
-					return chainPosition{}, err
+					return machineRecovery{}, err
 				}
 				disposed.include(tail)
 				continue
 			default:
-				return chainPosition{}, fmt.Errorf("verify recovered journal %s: %w", path, err)
+				return machineRecovery{}, fmt.Errorf("verify recovered journal %s: %w", path, err)
 			}
 		}
 		newest = max(newest, tail.seqnum)
@@ -195,17 +249,20 @@ func (s *sdkSink) recoverMachineStream(ctx context.Context, dir, source string) 
 
 	// An opened writer uses its own next sequence number, overriding
 	// HeadSeqnum. Finalize stale files in place before opening the log.
+	var result machineRecovery
 	for _, file := range active {
 		if file.tail < max(newest, disposed.seqnum) {
 			if err := archiveRecoveredFile(file.path); err != nil {
-				return chainPosition{}, fmt.Errorf("archive recovered journal %s: %w", file.path, err)
+				return machineRecovery{}, fmt.Errorf("archive recovered journal %s: %w", file.path, err)
 			}
+		} else {
+			result.verified = append(result.verified, file.path)
 		}
 	}
 	if disposed.seqnum > newest {
-		return disposed, nil
+		result.lost = disposed
 	}
-	return chainPosition{}, nil
+	return result, nil
 }
 
 func (p *chainPosition) include(tail chainPosition) {

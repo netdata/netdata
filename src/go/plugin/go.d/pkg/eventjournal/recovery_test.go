@@ -675,12 +675,7 @@ func TestOwnerCursorSurvivesInterruptedHeaderPublication(t *testing.T) {
 	require.NoError(t, os.Rename(dir, jobDir))
 	dir = jobDir
 	path := streamFiles(t, dir)[0]
-	// The writer publishes the new array count before the final n_entries store.
-	const nEntriesOffset = 152
-	overwriteFile(t, path, nEntriesOffset, binary.LittleEndian.AppendUint64(nil, 1))
-	_, damage, err := inspectRecoveredStream(t.Context(), dir, testSource)
-	require.NoError(t, err)
-	require.NotNil(t, damage)
+	interruptEntryCount(t, path)
 	sink = tc.open(t, dir, policy)
 	writeObservedTestRow(t, sink, now.Add(-time.Minute), "after clock correction")
 	require.NoError(t, sink.sync())
@@ -695,4 +690,81 @@ func TestOwnerCursorSurvivesInterruptedHeaderPublication(t *testing.T) {
 		now.Unix()-300, now.Unix()+180, cursor, cursor)
 	scan := ReadWithLiveMetadata(t.Context(), rawRequest("logs", false, payload), handler.HandleRawWithFiles)
 	require.Len(t, scan.Response.RawResponse["data"], 1)
+}
+
+// An existing active file can become readable after recovery's directory
+// scan, just before the SDK performs its own scan.
+func TestMachineRecoveryLateFile(t *testing.T) {
+	for name, damaged := range map[string]bool{"valid": false, "damaged": true} {
+		t.Run(name, func(t *testing.T) {
+			tc := retentionModes["machine"]
+			dir, active := abandonedStream(t, tc)
+			_, last, _ := journalPosition(t, active)
+			if damaged {
+				// The final object and header remain readable, but a DATA object
+				// no longer matches the hash index. Opening for append alone accepts it.
+				raw, err := os.ReadFile(active)
+				require.NoError(t, err)
+				offset := bytes.Index(raw, []byte("MESSAGE=active row 0"))
+				require.Positive(t, offset)
+				overwriteFile(t, active, int64(offset+len("MESSAGE=")), []byte("X"))
+				require.True(t, isDamage(sdkjournal.VerifyIndex(t.Context(), active)))
+			}
+			hidden := active + ".hidden"
+			require.NoError(t, os.Rename(active, hidden))
+			orig := newSDKLog
+			t.Cleanup(func() { newSDKLog = orig })
+			newSDKLog = func(dir string, cfg sdkjournal.LogConfig) (*sdkjournal.Log, error) {
+				newSDKLog = orig
+				require.NoError(t, os.Rename(hidden, active))
+				return orig(dir, cfg)
+			}
+			sink := tc.open(t, dir, testPolicy)
+			writeObservedTestRow(t, sink, time.Now(), "new append")
+			require.NoError(t, sink.sync())
+			path := sink.log.ActivePath()
+			require.NoError(t, sink.close())
+			assert.NotEqual(t, active, path)
+			if damaged {
+				assert.Len(t, setAsideFiles(t, dir), 1)
+			} else {
+				assert.Empty(t, setAsideFiles(t, dir))
+				assert.Contains(t, streamMessages(t, dir), "active row 0")
+			}
+			assert.NoError(t, sdkjournal.VerifyIndex(t.Context(), path))
+			head, tail, _ := journalPosition(t, path)
+			assert.Equal(t, last.id, tail.id)
+			assert.Equal(t, last.seqnum+1, head)
+		})
+	}
+}
+
+func TestOwnerRecoveryMissingInventory(t *testing.T) {
+	for name, tc := range retentionModes {
+		if tc.scope != OwnerRetention {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			dir, active := abandonedStream(t, tc)
+			_, last, _ := journalPosition(t, active)
+			interruptEntryCount(t, active)
+			sink := tc.open(t, dir, testPolicy)
+			writeObservedTestRow(t, sink, time.Now(), "new append")
+			require.NoError(t, sink.sync())
+			head, tail, _ := journalPosition(t, sink.log.ActivePath())
+			require.NoError(t, sink.close())
+			assert.Equal(t, last.id, tail.id)
+			assert.Equal(t, last.seqnum+1, head)
+		})
+	}
+}
+
+func interruptEntryCount(t *testing.T, path string) {
+	t.Helper()
+	// The writer publishes the new array count before the final n_entries store.
+	const nEntriesOffset = 152
+	overwriteFile(t, path, nEntriesOffset, binary.LittleEndian.AppendUint64(nil, 1))
+	_, damage, err := inspectRecoveredStream(t.Context(), filepath.Dir(filepath.Dir(path)), testSource)
+	require.NoError(t, err)
+	require.NotNil(t, damage)
 }
