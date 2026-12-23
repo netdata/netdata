@@ -16,7 +16,10 @@ import (
 // urlPathStatus is the status page of the Tomcat Manager application. It is an HTML page without the XML=true query.
 const urlPathStatus = "/manager/status"
 
-var errNoConnectors = errors.New("the Tomcat status has no connectors")
+var (
+	errNoConnectors = publicError("the Tomcat status has no connectors")
+	errSameChartID  = publicError("two Tomcat connectors have the same chart ID")
+)
 
 func (c *Collector) fetchStatus(ctx context.Context) (*statusResponse, error) {
 	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathStatus)
@@ -30,13 +33,16 @@ func (c *Collector) fetchStatus(ctx context.Context) (*statusResponse, error) {
 		return nil, explainStatusCode(err)
 	}
 	if len(status.Connectors) == 0 {
-		return nil, dyncfg.NewPublicError(errNoConnectors.Error(), errNoConnectors)
+		return nil, errNoConnectors
 	}
 	if err := checkChartIDs(status.Connectors); err != nil {
-		return nil, dyncfg.NewPublicError(err.Error(), err)
+		return nil, err
 	}
 	return &status, nil
 }
+
+// publicError returns an error whose message stays visible for jobs that use secret references.
+func publicError(message string) error { return dyncfg.NewPublicError(message, errors.New(message)) }
 
 // explainStatusCode adds a public message to the status codes with a known cause. A job that uses secret references
 // logs only this message; other jobs also log the request.
@@ -61,14 +67,15 @@ func explainStatusCode(err error) error {
 var chartIDReplacer = strings.NewReplacer("\\", "_", "'", "", " ", "_", ".", "_")
 
 // checkChartIDs returns an error when two connectors share a chart ID, because their values would add up in one chart.
-// This can happen to connectors on Unix sockets: their names contain the path of the socket.
+// This can happen to connectors on Unix sockets: their names contain the path of the socket. The names come from Tomcat,
+// so they are not part of the public message.
 func checkChartIDs(connectors []connectorStatus) error {
 	names := make(map[string]string, len(connectors))
 	for i := range connectors {
 		name := connectors[i].name()
 		id := chartIDReplacer.Replace(name)
 		if other, ok := names[id]; ok {
-			return fmt.Errorf("the Tomcat connectors %q and %q have the same chart ID", other, name)
+			return fmt.Errorf("%w: %q and %q", errSameChartID, other, name)
 		}
 		names[id] = name
 	}

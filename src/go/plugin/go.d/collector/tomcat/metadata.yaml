@@ -61,7 +61,7 @@ modules:
             - Netdata needs the Tomcat Manager application. Applications with an embedded Tomcat, such as those of Spring Boot, do not have it.
             - The charts show requests per connector, not per web application: Tomcat leaves the numbers of single applications out of its XML status.
             - Tomcat does not count the threads of some connectors, for example those that use virtual threads (`useVirtualThreads`). Their thread chart shows a negative number of busy threads.
-            - Two connectors on Unix sockets need paths that differ in more than dots, spaces, backslashes, and underscores. With `/run/app.one` and `/run/app_one`, Netdata collects nothing from this Tomcat, and the error names both connectors.
+            - Two connectors on Unix sockets need paths that differ in more than dots, spaces, backslashes, and underscores. With `/run/app.one` and `/run/app_one`, Netdata collects nothing from this Tomcat, and logs an error.
         performance_impact:
           description: |
             Every request of Netdata uses one thread of the connector while Tomcat answers it, and is part of the numbers in the charts. Tomcat also writes it to its access log, by default one line per second. To send fewer requests, raise `update_every`.
@@ -387,9 +387,9 @@ modules:
               Another web server answered with an HTML page: `url` points at a server other than Tomcat, or a proxy between them returned its own page, such as a login page. For some pages, the message starts with `XML syntax error` instead of `expected element type`.
             fix: |
               Set `url` to the address of Tomcat, and check it with the `curl` commands from Prerequisites.
-          - error: "the Tomcat connectors \"`name`\" and \"`other name`\" have the same chart ID"
+          - error: "two Tomcat connectors have the same chart ID: \"`name`\" and \"`other name`\""
             cause: |
-              Two connectors listen on Unix sockets with almost the same path, for example `/run/app.one` and `/run/app_one`. Their charts would have the same ID.
+              Two connectors listen on Unix sockets with almost the same path, for example `/run/app.one` and `/run/app_one`. Their charts would have the same ID. If the job uses a secret reference, the message does not name the connectors.
             fix: |
               Change the `unixDomainSocketPath` of one of the connectors in `server.xml`, and restart Tomcat.
           - error: "init HTTP client: error on creating TLS config: `reason`"
@@ -428,7 +428,7 @@ modules:
         - Bandwidth: the size of the request and response bodies, without headers and before compression.
         - Errors: the responses with HTTP status code 400 or higher.
         - JVM memory: the heap that Java has reserved now, split into `used` and `free`. It can grow up to the `-Xmx` limit.
-        - Memory pools: `commited` is the memory that Java has reserved for the pool, `used` is the part that it uses, and `max` is the limit. A `max` of -1 means that the pool has no limit.
+        - Memory pools: `commited` is the memory that Java has reserved for the pool, `used` is the part that it uses, and `max` is the limit. A `max` of -1 means that Java defines no maximum for this pool. A heap pool can then still not grow beyond the `-Xmx` limit of the whole heap.
 
         The charts of a connector or memory pool disappear when Tomcat no longer reports it, and return when Tomcat reports it again.
       availability: []

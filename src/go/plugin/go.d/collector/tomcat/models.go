@@ -26,7 +26,7 @@ type (
 		Name           string `xml:"name,attr"`
 		Type           string `xml:"type,attr"`
 		UsageCommitted int64  `xml:"usageCommitted,attr"`
-		UsageMax       int64  `xml:"usageMax,attr"` // -1 when the pool has no limit
+		UsageMax       int64  `xml:"usageMax,attr"` // -1 when Java defines no maximum for the pool
 		UsageUsed      int64  `xml:"usageUsed,attr"`
 	}
 

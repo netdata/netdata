@@ -117,7 +117,7 @@ func TestCollector_Errors(t *testing.T) {
 		denied       = "Tomcat Manager denied access; check the addresses that it allows and the roles of the user"
 		notFound     = "Tomcat Manager not found; check that it is installed and that the URL is correct"
 		noConnectors = "the Tomcat status has no connectors"
-		sameChartID  = `the Tomcat connectors "http-nio-/tmp/one.two.sock" and "http-nio-/tmp/one_two.sock" have the same chart ID`
+		sameChartID  = "two Tomcat connectors have the same chart ID"
 	)
 
 	tests := map[string]struct {
@@ -166,7 +166,7 @@ func TestCollector_Errors(t *testing.T) {
 				<connector name='"http-nio-/tmp/one.two.sock"'><requestInfo requestCount="1"/></connector>
 				<connector name='"http-nio-/tmp/one_two.sock"'><requestInfo requestCount="3"/></connector>
 			</status>`),
-			wantErr:    sameChartID,
+			wantErr:    sameChartID + `: "http-nio-/tmp/one.two.sock" and "http-nio-/tmp/one_two.sock"`,
 			wantPublic: sameChartID,
 		},
 		"connection refused": {
