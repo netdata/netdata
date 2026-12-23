@@ -253,7 +253,7 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
   still return zero series. The shared `storage.counterOverflowed` flag includes selection counter overflow.
   `cursorsOpened` counts successful provider cursor opens and `readersOpened` counts successful tier-specific
   dbengine reader opens. Repeated walks count again.
-- In `selection`, `mainCacheReferences` counts successful main-cache lookups and `acquiredPages` counts pages
+- In `selection`, `mainCacheReferences` counts main-cache lookups and `acquiredPages` counts pages
   delivered by DBengine to a reader. `codecPrefixPoints` counts skipped values decoded when seeking within a
   Gorilla page. `counterPrefixPoints` counts internal prefix folds needed to reconstruct a native
   counter on a seek. These can overlap. `pinnedReplayPoints` counts positions revisited through a
