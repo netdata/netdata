@@ -54,7 +54,7 @@ modules:
             The discovered jobs use plain HTTP and no credentials. If your Squid listens on another port, uses HTTPS, or requires a password or a proxy login, add a job to `go.d/squid.conf` as the examples show. A job with the same name replaces the discovered one.
         limits:
           description: |
-            - Squid counts every request of Netdata as a client request, one per data collection. To leave them out of the Client Requests chart, add `stats_collection deny manager` to `squid.conf`.
+            - Squid counts every request of Netdata as a client request, one per data collection. To leave them out of the Client Requests chart, add `stats_collection deny manager` to `squid.conf`. This needs Squid 3.4 or later: older versions do not start with this line.
             - Squid counts a request when it finishes. HTTPS traffic that passes through Squid in a tunnel (`CONNECT`) is one request, which appears when the tunnel closes. Its bandwidth appears while the tunnel is open, and it is never a cache hit.
         performance_impact:
           description: |
@@ -185,8 +185,10 @@ modules:
               detailed_description: |
                 Who receives `proxy_username` and `proxy_password` depends on `proxy_url`:
 
-                - Without `proxy_url`, Netdata sends them to the monitored Squid. Set them if Squid requires a proxy login. If the proxy environment variables apply to `url`, their proxy receives them instead. To prevent this, add the host of Squid to `NO_PROXY`.
+                - Without `proxy_url`, Netdata sends them to the monitored Squid. Set them if Squid requires a proxy login.
                 - With `proxy_url`, Netdata sends them to that proxy. They replace any credentials in its URL.
+
+                If the proxy environment variables apply to `url`, set `proxy_url` to log in to that proxy, or add the host of Squid to `NO_PROXY` to connect to Squid directly. Otherwise, if `url` starts with `http://`, that proxy receives the login that is meant for Squid.
             - name: proxy_password
               description: Password for proxy authentication.
               default_value: ""

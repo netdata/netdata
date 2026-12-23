@@ -265,7 +265,7 @@
       "ui:help": "Only for a proxy between Netdata and the monitored Squid."
     },
     "proxy_username": {
-      "ui:help": "If the proxy URL is empty and no proxy environment variable applies, Netdata sends the user name and password to Squid: set them if Squid requires a proxy login. Otherwise they are for the proxy, and replace any credentials in its URL."
+      "ui:help": "Without a proxy URL, the user name and password are for Squid: set them if Squid requires a proxy login. With a proxy URL, they are for that proxy, and replace any credentials in its URL."
     },
     "proxy_password": {
       "ui:widget": "password"
