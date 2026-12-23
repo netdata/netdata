@@ -5,109 +5,147 @@ package scaleio
 import (
 	_ "embed"
 	"fmt"
-	"strings"
+	"maps"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/scaleio/client"
 )
 
+// charts.yaml holds the charts of the system, of one storage pool (family pool) and of one SDC (family sdc). Each pool
+// and SDC gets its own copy as a native template entry: a static template cannot put the name of an instance into the
+// chart family, or its ID into the names of chart variables.
+//
 //go:embed "charts.yaml"
 var chartTemplateYAML string
 
-func (c *Collector) initCharts() error {
+// Scopes start the chart IDs, variable names and metric names of an instance.
+const (
+	poolScope = "storage_pool"
+	sdcScope  = "sdc"
+)
+
+type chartGroups struct {
+	namespace string
+	system    []charttpl.Group
+	pool      charttpl.Group
+	sdc       charttpl.Group
+}
+
+func loadChartGroups() (chartGroups, error) {
 	spec, err := charttpl.DecodeYAML([]byte(chartTemplateYAML))
 	if err != nil {
-		return fmt.Errorf("decode ScaleIO charts: %w", err)
+		return chartGroups{}, err
 	}
-	system := chartengine.TemplateEntry{
-		ID:               "system",
-		ContextNamespace: spec.ContextNamespace,
+	groups := chartGroups{
+		namespace: spec.ContextNamespace,
 	}
 	for _, group := range spec.Groups {
 		switch group.Family {
 		case "pool":
-			c.poolCharts = group
+			groups.pool = group
 		case "sdc":
-			c.sdcCharts = group
+			groups.sdc = group
 		default:
-			system.Groups = append(system.Groups, group)
+			groups.system = append(groups.system, group)
 		}
 	}
-	c.templates, err = chartengine.NewTemplateSet(
-		chartengine.TemplateSetSpec{
-			Entries: []chartengine.TemplateEntry{system},
-		},
-	)
-	return err
+	return groups, nil
 }
 
-// The first discovery of an ID fixes its chart family for the lifetime of the job.
-// Later discoveries refresh readings and thresholds without rebuilding existing charts.
+// initCharts starts with the system charts. Discovery adds the charts of pools and SDCs.
+func (c *Collector) initCharts() error {
+	groups, err := loadChartGroups()
+	if err != nil {
+		return err
+	}
+	templates, err := chartengine.NewTemplateSet(chartengine.TemplateSetSpec{
+		Entries: []chartengine.TemplateEntry{{
+			ID:               "system",
+			ContextNamespace: groups.namespace,
+			Groups:           groups.system,
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	c.charts, c.templates = groups, templates
+	return nil
+}
+
+// addInstanceCharts adds charts and instruments for the pools and SDCs that have none. An instance keeps them, and the
+// chart family with its first name or address, until the job stops.
 func (c *Collector) addInstanceCharts() error {
-	var added []chartengine.TemplateEntry
-	for id, pool := range c.discovered.pools {
-		if _, ok := c.pools[id]; !ok {
-			added = append(added, instanceTemplate(c.poolCharts, "storage_pool", id, pool.Name))
+	var entries []chartengine.TemplateEntry
+	newPools := make(map[string]poolMetrics)
+	newSDCs := make(map[string]metrix.SnapshotMeasureSetGauge)
+	for id, pool := range c.inventory.pools {
+		if _, ok := c.metrics.pools[id]; !ok {
+			entries = append(entries, c.charts.poolTemplate(pool))
+			newPools[id] = newPoolMetrics(c.metrics.meter, instanceMetricPrefix(poolScope, id))
 		}
 	}
-	for id, sdc := range c.discovered.sdcs {
-		if _, ok := c.sdcs[id]; !ok {
-			added = append(added, instanceTemplate(c.sdcCharts, "sdc", id, sdc.SdcIp))
+	for id, sdc := range c.inventory.sdcs {
+		if _, ok := c.metrics.sdcs[id]; !ok {
+			entries = append(entries, c.charts.sdcTemplate(sdc))
+			newSDCs[id] = newSDCGauge(c.metrics.meter, instanceMetricPrefix(sdcScope, id))
 		}
 	}
-	if len(added) == 0 {
+	if len(entries) == 0 {
 		return nil
 	}
 
 	templates, err := chartengine.NewTemplateSet(chartengine.TemplateSetSpec{
-		Entries: append(c.templates.Entries(), added...),
+		Entries: append(c.templates.Entries(), entries...),
 	})
 	if err != nil {
-		return fmt.Errorf("compile ScaleIO instance charts: %w", err)
+		return fmt.Errorf("compile instance charts: %w", err)
 	}
 	c.templates = templates
-
-	meter := c.store.Write().SnapshotMeter("")
-	for id := range c.discovered.pools {
-		if _, ok := c.pools[id]; !ok {
-			c.pools[id] = newPoolMetrics(meter, metricPrefix("storage_pool", id))
-		}
-	}
-	for id := range c.discovered.sdcs {
-		if _, ok := c.sdcs[id]; !ok {
-			c.sdcs[id] = meter.MeasureSetGauge(metricPrefix("sdc", id), metrix.WithMeasureSetFields(sdcFields...))
-		}
-	}
+	maps.Copy(c.metrics.pools, newPools)
+	maps.Copy(c.metrics.sdcs, newSDCs)
 	return nil
 }
 
-// Use exact metric names for routing. Only internal selectors encode the ID.
-func metricPrefix(scope, id string) string { return fmt.Sprintf("%s_%x", scope, id) }
+func (g chartGroups) poolTemplate(pool client.StoragePool) chartengine.TemplateEntry {
+	return instanceTemplate(g.namespace, g.pool, poolScope, pool.ID, pool.Name)
+}
 
-// Native entries keep the instance name in the family and the ID in chart and variable names.
-func instanceTemplate(group charttpl.Group, scope, id, name string) chartengine.TemplateEntry {
-	prefix := metricPrefix(scope, id)
-	wirePrefix := scope + "_" + id + "_"
-	g := group.Clone()
-	g.Family += " " + name
-	for i, metric := range g.Metrics {
-		g.Metrics[i] = prefix + "_" + metric
+func (g chartGroups) sdcTemplate(sdc client.SDC) chartengine.TemplateEntry {
+	return instanceTemplate(g.namespace, g.sdc, sdcScope, sdc.ID, sdc.IP)
+}
+
+// instanceTemplate returns a copy of group for one instance: its name in the family, and its ID in the chart IDs, the
+// variable names and the metric names.
+func instanceTemplate(namespace string, group charttpl.Group, scope, id, name string) chartengine.TemplateEntry {
+	idPrefix := scope + "_" + id + "_"
+	metricPrefix := instanceMetricPrefix(scope, id)
+
+	group = group.Clone()
+	group.Family += " " + name
+	for i, metric := range group.Metrics {
+		group.Metrics[i] = metricPrefix + "_" + metric
 	}
-	for i := range g.Charts {
-		chart := &g.Charts[i]
-		chart.ID = wirePrefix + strings.TrimPrefix(chart.Context, scope+"_")
-		for j, dim := range chart.Dimensions {
-			chart.Dimensions[j].Selector = prefix + "_" + dim.Selector
+	for i := range group.Charts {
+		chart := &group.Charts[i]
+		chart.ID = idPrefix + chart.ID
+		for j := range chart.Dimensions {
+			dim := &chart.Dimensions[j]
+			dim.Selector = metricPrefix + "_" + dim.Selector
 		}
-		for j, v := range chart.Variables {
-			chart.Variables[j].Name = wirePrefix + v.Name
-			chart.Variables[j].Selector = prefix + "_" + v.Selector
+		for j := range chart.Variables {
+			variable := &chart.Variables[j]
+			variable.Name = idPrefix + variable.Name
+			variable.Selector = metricPrefix + "_" + variable.Selector
 		}
 	}
 	return chartengine.TemplateEntry{
-		ID:               prefix,
-		ContextNamespace: "scaleio",
-		Groups:           []charttpl.Group{g},
+		ID:               metricPrefix,
+		ContextNamespace: namespace,
+		Groups:           []charttpl.Group{group},
 	}
 }
+
+// instanceMetricPrefix hex-encodes the ID, which makes a valid and distinct metric name of any ID.
+func instanceMetricPrefix(scope, id string) string { return fmt.Sprintf("%s_%x", scope, id) }

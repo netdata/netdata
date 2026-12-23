@@ -1,7 +1,8 @@
 version: v1
 context_namespace: scaleio
 
-# Preserve the existing chart order. The pool and sdc groups describe one instance each.
+# The pool and sdc groups describe one instance. The collector copies them for each storage pool and SDC, and puts the
+# instance ID in front of the chart IDs.
 groups:
   - family: capacity
     metrics:
@@ -318,21 +319,24 @@ groups:
       - num_of_volumes
       - num_of_vtrees
     charts:
-      - context: storage_pool_capacity_total
+      - id: capacity_total
+        context: storage_pool_capacity_total
         title: Total Capacity
         units: KiB
         priority: 70028
         dimensions:
           - selector: capacity_total
             name: total
-      - context: storage_pool_capacity_in_use
+      - id: capacity_in_use
+        context: storage_pool_capacity_in_use
         title: Capacity In Use
         units: KiB
         priority: 70029
         dimensions:
           - selector: capacity_in_use
             name: in_use
-      - context: storage_pool_capacity_usage
+      - id: capacity_usage
+        context: storage_pool_capacity_usage
         title: Capacity Usage
         units: KiB
         type: stacked
@@ -350,7 +354,8 @@ groups:
             name: spare
           - selector: capacity_unused
             name: unused
-      - context: storage_pool_capacity_utilization
+      - id: capacity_utilization
+        context: storage_pool_capacity_utilization
         title: Capacity Utilization
         units: percentage
         priority: 70031
@@ -364,14 +369,16 @@ groups:
             selector: capacity_alert_high_threshold
           - name: capacity_alert_critical_threshold
             selector: capacity_alert_critical_threshold
-      - context: storage_pool_capacity_available_volume_allocation
+      - id: capacity_available_volume_allocation
+        context: storage_pool_capacity_available_volume_allocation
         title: Available For Volume Allocation
         units: KiB
         priority: 70032
         dimensions:
           - selector: capacity_available_for_volume_allocation
             name: available
-      - context: storage_pool_capacity_health_state
+      - id: capacity_health_state
+        context: storage_pool_capacity_health_state
         title: Capacity Health State
         units: KiB
         type: stacked
@@ -387,7 +394,8 @@ groups:
             name: failed
           - selector: capacity_unreachable_unused
             name: unavailable
-      - context: storage_pool_components
+      - id: components
+        context: storage_pool_components
         title: Components
         units: components
         priority: 70034
@@ -412,14 +420,16 @@ groups:
       - io_size_write
       - num_of_mapped_volumes
     charts:
-      - context: sdc_mdm_connection_state
+      - id: mdm_connection_state
+        context: sdc_mdm_connection_state
         title: MDM Connection State
         units: boolean
         priority: 70045
         dimensions:
           - selector: mdm_connection_state
             name: connected
-      - context: sdc_bandwidth
+      - id: bandwidth
+        context: sdc_bandwidth
         title: Bandwidth
         units: KiB/s
         type: area
@@ -434,7 +444,8 @@ groups:
             options:
               multiplier: -1
               divisor: 1000
-      - context: sdc_iops
+      - id: iops
+        context: sdc_iops
         title: IOPS
         units: iops/s
         type: area
@@ -449,7 +460,8 @@ groups:
             options:
               multiplier: -1
               divisor: 1000
-      - context: sdc_io_size
+      - id: io_size
+        context: sdc_io_size
         title: I/O Size
         units: KiB
         type: area
@@ -464,7 +476,8 @@ groups:
             options:
               multiplier: -1
               divisor: 1000
-      - context: sdc_num_of_mapped_volumed
+      - id: num_of_mapped_volumed
+        context: sdc_num_of_mapped_volumed
         title: Mapped Volumes
         units: volumes
         priority: 70049
