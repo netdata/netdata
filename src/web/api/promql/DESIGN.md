@@ -21,8 +21,9 @@ Alertmanager remains outside this work.
   sides cannot differ.
 - PromQL is enabled by default when DBengine is enabled. Custom CMake or installer builds can explicitly opt out.
 - Rust 1.91 is the minimum. Cargo builds use the workspace lockfile. Every build unwinds on panic, including MinSizeRel.
-  Ordinary Rust panics do not reach C. A failed allocation for the points, the JSON or the body of an answer is an error
-  of its request; any other failed allocation ends the Agent.
+  Ordinary Rust panics do not reach C. A refused allocation for the points, the JSON or the body of an answer is an error
+  of its request; any other refused allocation ends the Agent. Neither helps when the kernel grants the memory and then
+  kills the process, as Linux does by default and at the limit of a container.
 - The pinned engine targets the retained Go AMD64/FMA-on arithmetic route on all supported devices. The library
   design records numerical tolerance, deterministic ordering and explicit upstream-bug exceptions.
 
@@ -128,7 +129,8 @@ A float `rate` window needs its first value and the shared last value. For exact
   query publishes its error envelope, rather than a partial successful body.
 - Response lengths and offsets are 64-bit. Provisional rows and the answer are held in RAM.
   The crate frees each series as it writes it, and gives the complete JSON in one call. C copies or compresses it into
-  one block (`body.c`), so for that moment a large answer is in RAM twice.
+  one block (`body.c`), so for that moment a large answer is in RAM twice. The compression runs in rounds of 1 MB and
+  looks at the stop flag and the deadline between them (`response_write`, `api.c`).
   Local HTTP retains bounded send state and releases its response reference on keepalive reuse or disconnect.
 - ACLK sends one exact MQTT PUBLISH, retaining its bounded source through QoS1 acknowledgement or discard.
   Broker and MQTT packet ceilings return an explicit oversized-result error. This does not establish distributed

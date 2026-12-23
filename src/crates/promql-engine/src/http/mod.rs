@@ -198,13 +198,18 @@ fn parse_failure(errors: &[ParseError], source: &[u8]) -> Failure {
     Failure::bad_data(&*error.message).before(&format!("{position}: parse error: "))
 }
 
-/// Returns the HTTP status code and the JSON.
-pub(crate) fn respond(
-    request: &Request<'_>,
-    store: &impl Store,
-    control: &Control,
-) -> (u32, Vec<u8>) {
+pub(crate) struct Answer {
+    /// The HTTP status code.
+    pub code: u32,
+    /// The JSON.
+    pub text: Vec<u8>,
+    /// When the delivery must end. An error has none.
+    pub deadline: Option<Instant>,
+}
+
+pub(crate) fn respond(request: &Request<'_>, store: &impl Store, control: &Control) -> Answer {
     let mut writer = Writer::default();
+    writer.deadline = control.deadline;
     let result = catch_unwind(AssertUnwindSafe(|| {
         answer(request, store, control, &mut writer)
     }))
@@ -213,11 +218,16 @@ pub(crate) fn respond(
         Ok(()) => 200,
         Err(failure) => {
             writer.text.clear();
+            writer.deadline = None;
             failure.write(&mut writer.text);
             failure.code
         }
     };
-    (code, writer.text)
+    Answer {
+        code,
+        text: writer.text,
+        deadline: writer.deadline,
+    }
 }
 
 fn answer(
@@ -366,6 +376,7 @@ fn query(
         start = optional_time(form, "time", start, &account)?;
     }
     let deadline = deadline(form, control.deadline, &account)?;
+    writer.deadline = deadline;
     let mut lookback_ns = request.settings.lookback_ms.saturating_mul(1_000_000);
     if !form.value("lookback_delta").is_empty() {
         let value =

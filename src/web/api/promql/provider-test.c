@@ -21,7 +21,7 @@ typedef struct {
     struct { uint64_t points, fetched, queryable, replayed; } reads;
 } PROVIDER_CASE;
 
-static bool answer_write(void *context, netdata_promql_bytes_t text) {
+static bool answer_write(void *context, netdata_promql_bytes_t text, uint64_t timeout_us __maybe_unused) {
     buffer_memcat(context, text.data, text.len);
     return true;
 }

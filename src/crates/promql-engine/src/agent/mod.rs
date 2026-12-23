@@ -49,12 +49,23 @@ unsafe fn respond(request: &c::Request, reader: &c::Reader, response: &c::Respon
                 tiers: request.tiers,
             }
         };
-        let (code, text) = http::respond(&request, &reader::Reader(reader), &control);
-        if unsafe { (response.write)(response.context, c::Bytes::of(&text)) } {
-            code
+        let answer = http::respond(&request, &reader::Reader(reader), &control);
+        let left = answer
+            .deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        let text = c::Bytes::of(&answer.text);
+        if unsafe { (response.write)(response.context, text, microseconds(left)) } {
+            answer.code
         } else {
             0
         }
+    })
+}
+
+/// The time that is left, as C gets it.
+fn microseconds(left: Option<Duration>) -> u64 {
+    left.map_or(u64::MAX, |time| {
+        u64::try_from(time.as_micros()).unwrap_or(u64::MAX)
     })
 }
 

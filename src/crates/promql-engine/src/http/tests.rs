@@ -111,9 +111,9 @@ fn request(url: &str) -> Request<'_> {
 }
 
 fn answer_with(store: &Stored, request: &Request<'_>, control: &Control) -> (u32, String) {
-    let (code, text) = respond(request, store, control);
+    let answer = respond(request, store, control);
     store.provider.assert_closed();
-    (code, String::from_utf8(text).unwrap())
+    (answer.code, String::from_utf8(answer.text).unwrap())
 }
 
 fn get(store: &Stored, url: &str) -> (u32, String) {
@@ -893,6 +893,38 @@ fn an_answer_without_memory_is_an_error_of_its_request() {
             "{what}"
         );
     }
+}
+
+#[test]
+fn the_end_of_an_answer_without_memory_is_an_error_too() {
+    // The text of 300 samples fits, and doubling it for the long warning at the end does not.
+    let url = format!(
+        "/api/v1/query_range?query=vector(1/3)&start=1700000000&end=1700000300&step=1&stats={}",
+        "x".repeat(25_000)
+    );
+    let store = stored(1);
+    assert_eq!(get(&store, &url).0, 200);
+    LARGEST.set(60_000);
+    let (code, body) = get(&store, &url);
+    LARGEST.set(usize::MAX);
+    assert_eq!(
+        (code, body),
+        (500, error("internal", "not enough memory for the answer"))
+    );
+}
+
+#[test]
+fn a_long_item_without_memory_is_an_error() {
+    let mut writer = json::Writer::default();
+    LARGEST.set(20_000);
+    let (short, long) = (writer.room(1_000), writer.room(10_000));
+    LARGEST.set(usize::MAX);
+    assert!(short.is_ok() && long.is_err());
+    // Every byte becomes six.
+    assert!(writer.room(10_000).is_ok());
+    let room = writer.text.capacity();
+    json::string(&mut writer.text, &[1; 10_000]);
+    assert_eq!(writer.text.capacity(), room);
 }
 
 #[test]

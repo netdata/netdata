@@ -141,7 +141,9 @@ impl<'a> Sink<'a> {
             self.writer.text.push(b']');
         }
 
-        let text = &mut self.writer.text;
+        // How long the end becomes is only known afterwards.
+        let mut end = Vec::new();
+        let text = &mut end;
         if !matches!(self.stats, b"" | b"true" | b"all") {
             let warning = format!(
                 "value {} for parameter \"stats\" is deprecated and will be rejected in the next major release, use \"true\" or \"all\"",
@@ -164,6 +166,8 @@ impl<'a> Sink<'a> {
         text.push(b'}');
         self.notes.write(text);
         text.push(b'}');
+        self.writer.text.try_reserve(end.len()).map_err(no_memory)?;
+        self.writer.text.append(&mut end);
         self.control.check()?;
         Ok(())
     }
@@ -265,7 +269,8 @@ fn merge<T>(target: &mut Vec<Point<T>>, source: Vec<Point<T>>) -> Result<(), Exe
     target.try_reserve(source.len()).map_err(no_memory)?;
     target.extend(source);
     if !ordered {
-        target.sort_by_key(|point| point.time_ms);
+        // Two points of one time are an error, so their order does not matter, and this sort needs no memory.
+        target.sort_unstable_by_key(|point| point.time_ms);
         if target
             .windows(2)
             .any(|pair| pair[0].time_ms == pair[1].time_ms)
@@ -282,6 +287,7 @@ fn write_series(
     matrix: bool,
     control: &Control,
 ) -> Result<(), ExecutionError> {
+    writer.room(series.labels.len())?;
     writer.text.extend_from_slice(b"{\"metric\":");
     LabelKey::write(&series.labels, &mut writer.text);
     // An instant that has both kinds shows the histogram.

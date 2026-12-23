@@ -75,10 +75,7 @@ static NEVER_INLINE_COLD netdata_promql_status_t reader_error(PROMQL_CURSOR *cur
 static netdata_promql_status_t provider_open(void *context, const netdata_promql_read_t *read) {
     PROMQL_PROVIDER *provider = context;
     provider->read = *read;
-    if(read->timeout_us != UINT64_MAX) {
-        usec_t now = now_monotonic_high_precision_usec();
-        provider->frame.deadline = read->timeout_us > UINT64_MAX - now ? UINT64_MAX : now + read->timeout_us;
-    }
+    promql_read_limit(&provider->frame, read->timeout_us);
     provider->empty = !promql_storage_interval(read->bounds, &provider->first, &provider->last);
     return promql_read_status(&provider->frame);
 }

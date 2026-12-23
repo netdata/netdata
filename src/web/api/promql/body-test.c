@@ -11,10 +11,18 @@ static uint8_t pattern(uint64_t position) {
     return (uint8_t)(((mixed ^ (mixed >> 32)) * UINT64_C(0xd6e8feb86659fd93)) >> 56);
 }
 
+// Counts down the rounds that may follow.
+static bool rounds_left(void *context) {
+    int *left = context;
+    return (*left)-- > 0;
+}
+
 static PROMQL_BODY *pattern_body(size_t length, bool gzip) {
     uint8_t *bytes = mallocz(length + 1);
     for(size_t i = 0; i < length; i++) bytes[i] = pattern(i);
-    PROMQL_BODY *body = gzip ? promql_body_create_gzip(bytes, length, Z_DEFAULT_COMPRESSION, Z_DEFAULT_STRATEGY) :
+    int rounds = INT_MAX;
+    PROMQL_BODY *body = gzip ? promql_body_create_gzip(bytes, length, Z_DEFAULT_COMPRESSION, Z_DEFAULT_STRATEGY,
+                                                       rounds_left, &rounds) :
                                promql_body_create(bytes, length);
     freez(bytes);
     if(!body) fatal("PromQL fixture: cannot create a body");
@@ -191,6 +199,27 @@ static int native_delivery(const char *name, bool gzip, bool keepalive) {
     return errors;
 }
 
+// Two rounds follow the first one. A text of one round is short enough to ignore an end of the request.
+static int interrupted_gzip(void) {
+    const size_t length = 2 * PROMQL_BODY_ROUND + 1;
+    char *text = mallocz(length);
+    memset(text, 'x', length);
+    int errors = 0;
+    for(int rounds = 0; rounds <= 2; rounds++) {
+        int left = rounds;
+        PROMQL_BODY *body = promql_body_create_gzip(text, length, Z_BEST_SPEED, Z_DEFAULT_STRATEGY, rounds_left, &left);
+        errors += (body != NULL) != (rounds == 2) || promql_body_plain_length(body) != (body ? length : 0);
+        promql_body_release(body);
+    }
+    int none = 0;
+    PROMQL_BODY *body = promql_body_create_gzip(text, PROMQL_BODY_ROUND, Z_BEST_SPEED, Z_DEFAULT_STRATEGY, rounds_left, &none);
+    errors += !body || none;
+    promql_body_release(body);
+    freez(text);
+    printf("{\"interrupted_gzip\":true,\"errors\":%d}\n", errors);
+    return errors;
+}
+
 int promql_body_fixture(void) {
     const struct { const char *name; size_t length; bool gzip; size_t id_length; } sources[] = {
         {"plain-0", 0, false, 64}, {"plain-8191", 8191, false, 64}, {"plain-8192", 8192, false, 64},
@@ -198,7 +227,7 @@ int promql_body_fixture(void) {
         {"gzip-0", 0, true, 64}, {"gzip-8193", 8193, true, 64}, {"gzip-1000000", 1000000, true, 64},
         {"long-prefix", 8193, false, 20000},
     };
-    int errors = 0;
+    int errors = interrupted_gzip();
     for(size_t i = 0; i < _countof(sources); i++)
         errors += source_case(sources[i].name, sources[i].length, sources[i].gzip, sources[i].id_length);
     errors += native_delivery("plain-close", false, false);

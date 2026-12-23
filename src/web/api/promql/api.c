@@ -38,12 +38,15 @@ static void read_configuration(void) {
 typedef struct {
     PROMQL_BODY *body;
     bool gzip;
+    PROMQL_READ_FRAME frame;
 } RESPONSE_BODY;
 
-static bool response_write(void *context, netdata_promql_bytes_t text) {
+static bool response_write(void *context, netdata_promql_bytes_t text, uint64_t timeout_us) {
     RESPONSE_BODY *response = context;
-    response->body = response->gzip ? promql_body_create_gzip(text.data, text.len, web_gzip_level, web_gzip_strategy) :
-                                      promql_body_create(text.data, text.len);
+    promql_read_limit(&response->frame, timeout_us);
+    response->body = response->gzip ?
+        promql_body_create_gzip(text.data, text.len, web_gzip_level, web_gzip_strategy, promql_read_poll, &response->frame) :
+        promql_body_create(text.data, text.len);
     return response->body != NULL;
 }
 
@@ -89,7 +92,7 @@ static int answer(struct web_client *client, netdata_promql_endpoint_t endpoint,
 
 static int respond(struct web_client *client, netdata_promql_endpoint_t endpoint) {
     PROMQL_OPERATION operation;
-    RESPONSE_BODY response = {.gzip = client->response.zoutput};
+    RESPONSE_BODY response = {.gzip = client->response.zoutput, .frame = {.stop = &operation.stop}};
     int code = 0;
     bool begun = promql_operation_begin(&operation,
         web_client_check_conn_tcp(client) || web_client_check_conn_unix(client) ? client->fd : -1);
@@ -106,13 +109,23 @@ static int respond(struct web_client *client, netdata_promql_endpoint_t endpoint
     if(code)
         web_client_attach_promql_body(client, response.body);
     else {
-        // The Agent stops, or there was no memory for a body. This small error fits the web client's own buffer.
+        // The Agent stops, the request ended during the compression, or there was no memory for a body.
+        // These small errors fit the web client's own buffer.
         promql_body_release(response.body);
-        bool stopped = !begun || __atomic_load_n(&operation.stop, __ATOMIC_RELAXED);
-        code = stopped ? HTTP_RESP_CLIENT_CLOSED_REQUEST : HTTP_RESP_INTERNAL_SERVER_ERROR;
-        buffer_strcat(client->response.data, stopped ?
-            "{\"status\":\"error\",\"errorType\":\"canceled\",\"error\":\"query cancelled\"}" :
-            "{\"status\":\"error\",\"errorType\":\"internal\",\"error\":\"PromQL response construction failed\"}");
+        const char *error;
+        if(!begun || __atomic_load_n(&operation.stop, __ATOMIC_RELAXED)) {
+            code = HTTP_RESP_CLIENT_CLOSED_REQUEST;
+            error = "{\"status\":\"error\",\"errorType\":\"canceled\",\"error\":\"query cancelled\"}";
+        }
+        else if(response.frame.interrupted == NETDATA_PROMQL_DEADLINE) {
+            code = HTTP_RESP_SERVICE_UNAVAILABLE;
+            error = "{\"status\":\"error\",\"errorType\":\"timeout\",\"error\":\"query deadline exceeded\"}";
+        }
+        else {
+            code = HTTP_RESP_INTERNAL_SERVER_ERROR;
+            error = "{\"status\":\"error\",\"errorType\":\"internal\",\"error\":\"PromQL response construction failed\"}";
+        }
+        buffer_strcat(client->response.data, error);
     }
 
     if(client->promql_operation_hook) client->promql_operation_hook(client->promql_operation_hook_data, 0);

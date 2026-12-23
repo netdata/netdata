@@ -264,8 +264,9 @@ pub struct Reader {
 pub struct Response {
     pub context: *mut c_void,
     /// Takes a copy of the complete body. The last thing that a request calls, at most once. Returns false when it
-    /// cannot.
-    pub write: unsafe extern "C" fn(context: *mut c_void, text: Bytes) -> bool,
+    /// cannot. When the work takes long, it looks at `Request::stop` and at the time left for the request, which is the
+    /// largest value for no limit.
+    pub write: unsafe extern "C" fn(context: *mut c_void, text: Bytes, timeout_us: u64) -> bool,
 }
 
 /// Answers one request of the Prometheus HTTP API and returns the HTTP status code.

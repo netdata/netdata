@@ -30,6 +30,8 @@ struct Agent {
     matchers: RefCell<Vec<(u32, Vec<u8>, Vec<u8>)>>,
     body: RefCell<Vec<u8>>,
     refuses_the_body: Cell<bool>,
+    /// The time for the last body.
+    delivery_us: Cell<u64>,
 }
 
 struct Selection<'a> {
@@ -397,8 +399,9 @@ unsafe extern "C" fn usage(_: *mut c_void) -> *const c::Usage {
     &USAGE
 }
 
-unsafe extern "C" fn write(context: *mut c_void, text: c::Bytes) -> bool {
+unsafe extern "C" fn write(context: *mut c_void, text: c::Bytes, timeout_us: u64) -> bool {
     let agent = unsafe { agent(context) };
+    agent.delivery_us.set(timeout_us);
     if !agent.body.borrow().is_empty() {
         agent.broken.borrow_mut().push("a second body".into());
     }
@@ -598,6 +601,28 @@ fn the_statistics_show_the_figures_of_the_agent() {
     ] {
         assert!(body.contains(part), "{body}");
     }
+}
+
+#[test]
+fn the_body_gets_the_time_that_is_left() {
+    let agent = Agent::default();
+    let time_for = |url, timeout_us| {
+        let mut request = agent.request(url);
+        request.timeout_us = timeout_us;
+        let code = agent.respond(&request).0;
+        (code, agent.delivery_us.get())
+    };
+    let (query, labels) = ("/api/v1/query?query=m&time=5", "/api/v1/labels");
+    let (code, left) = time_for(query, 60_000_000);
+    assert!(code == 200 && (1..=60_000_000).contains(&left), "{left}");
+    // The default of a query, and its own limit.
+    let (code, left) = time_for(query, u64::MAX);
+    assert!(code == 200 && (60_000_000..=120_000_000).contains(&left));
+    let (code, left) = time_for("/api/v1/query?query=m&time=5&timeout=5s", u64::MAX);
+    assert!(code == 200 && (1..=5_000_000).contains(&left), "{left}");
+    assert_eq!(time_for(labels, u64::MAX), (200, u64::MAX));
+    // An error is delivered also when the time is over.
+    assert_eq!(time_for(query, 0), (503, u64::MAX));
 }
 
 #[test]

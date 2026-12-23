@@ -198,8 +198,10 @@ until the lower cursor passes them. Both modes use the same samples and windows.
 PromQL keeps provisional output and the finished response in RAM. Range results retain timestamps
 and exact float bits until identity checks and sorting finish. The Agent releases each series as it writes the
 response. When the text is complete, the Agent copies or compresses it, so a large response is in RAM twice for a short
-time. HTTP and ACLK receive only the completed body. Large responses and concurrent requests need more RAM. If there is
-not enough RAM for the samples or the text of a response, the request fails with HTTP 500.
+time. HTTP and ACLK receive only the completed body. Large responses and concurrent requests need more RAM. If the
+system refuses the memory for the samples or the text of a response, the request fails with HTTP 500. Usually Linux does
+not refuse memory: it stops a process that uses too much. Then a very large response can stop the Agent, for example
+in a container with a memory limit.
 Counter reconstruction keeps no list of page positions. Each cursor keeps the reconstructed counter value with its
 read position, and keeps a copy at the start of its window, so that a replay starts from there. This keeps the
 query's starting basis and the exact accumulated bits. A longer counter history needs no more memory for the counter and

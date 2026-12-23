@@ -2,7 +2,7 @@
 //! JSON text as Prometheus writes it.
 use crate::{eval::execution::ExecutionError, storage::Control};
 use go_std::strconv::{FloatTextStyle, append_fixed, float_text};
-use std::{collections::TryReserveError, io::Write};
+use std::{collections::TryReserveError, io::Write, time::Instant};
 
 /// How much text is written between two looks at the stop flag and the memory.
 const WINDOW: usize = 8192;
@@ -10,6 +10,8 @@ const WINDOW: usize = 8192;
 pub(super) struct Writer {
     /// The answer so far.
     pub(super) text: Vec<u8>,
+    /// Of the request, after its own `timeout` and the default.
+    pub(super) deadline: Option<Instant>,
     checked: usize,
 }
 
@@ -17,14 +19,15 @@ impl Default for Writer {
     fn default() -> Self {
         Self {
             text: Vec::with_capacity(2 * WINDOW),
+            deadline: None,
             checked: 0,
         }
     }
 }
 
 impl Writer {
-    /// Belongs after each item of anything that can be long. Between two calls the text grows without a check, so an
-    /// item longer than the window can still end the process when there is no memory.
+    /// Belongs after each item of anything that can be long. It leaves room for the next item, unless that is longer
+    /// than the window: see `room`.
     #[inline]
     pub(super) fn step(&mut self, control: &Control) -> Result<(), ExecutionError> {
         if self.text.len() - self.checked < WINDOW {
@@ -33,6 +36,12 @@ impl Writer {
         self.checked = self.text.len();
         control.check()?;
         self.text.try_reserve(2 * WINDOW).map_err(no_memory)
+    }
+
+    /// Belongs before an item of any length. JSON writes a byte as six at most.
+    pub(super) fn room(&mut self, bytes: usize) -> Result<(), ExecutionError> {
+        let most = bytes.saturating_mul(6).saturating_add(WINDOW);
+        self.text.try_reserve(most).map_err(no_memory)
     }
 }
 

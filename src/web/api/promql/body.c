@@ -23,29 +23,31 @@ PROMQL_BODY *promql_body_create(const void *text, size_t length) {
     return body;
 }
 
-// Fills the body, whose length is its capacity. zlib counts in 32 bits, so a long text takes several rounds.
-static bool body_deflate(PROMQL_BODY *body, z_stream *stream, const uint8_t *text) {
+// Fills the body, whose length is its capacity.
+static bool body_deflate(PROMQL_BODY *body, z_stream *stream, const uint8_t *text,
+                         bool (*proceed)(void *context), void *context) {
     size_t left = body->plain_length, room = body->length;
     stream->next_in = (Bytef *)text;
     stream->next_out = body->bytes;
     int status;
     do {
-        uInt in = (uInt)MIN(left, (size_t)UINT32_MAX), out = (uInt)MIN(room, (size_t)UINT32_MAX);
+        uInt in = (uInt)MIN(left, (size_t)PROMQL_BODY_ROUND), out = (uInt)MIN(room, (size_t)UINT32_MAX);
         stream->avail_in = in;
         stream->avail_out = out;
         status = deflate(stream, in == left ? Z_FINISH : Z_NO_FLUSH);
         left -= in - stream->avail_in;
         room -= out - stream->avail_out;
-    } while(status == Z_OK);
+    } while(status == Z_OK && proceed(context));
     body->length -= room;
     return status == Z_STREAM_END;
 }
 
-PROMQL_BODY *promql_body_create_gzip(const void *text, size_t length, int level, int strategy) {
+PROMQL_BODY *promql_body_create_gzip(const void *text, size_t length, int level, int strategy,
+                                     bool (*proceed)(void *context), void *context) {
     z_stream stream = {0};
     if((uLong)length != length || deflateInit2(&stream, level, Z_DEFLATED, 15 + 16, 8, strategy) != Z_OK) return NULL;
     PROMQL_BODY *body = body_allocate(deflateBound(&stream, (uLong)length), length);
-    bool complete = body && body_deflate(body, &stream, text);
+    bool complete = body && body_deflate(body, &stream, text, proceed, context);
     deflateEnd(&stream);
     if(!complete) {
         free(body);

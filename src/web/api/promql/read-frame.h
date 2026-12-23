@@ -21,6 +21,12 @@ typedef struct {
     const struct promql_cursor *cursor;
 } PROMQL_READ_FRAME;
 
+static inline void promql_read_limit(PROMQL_READ_FRAME *frame, uint64_t timeout_us) {
+    if(timeout_us == UINT64_MAX) return;
+    usec_t now = now_monotonic_high_precision_usec();
+    frame->deadline = timeout_us > UINT64_MAX - now ? UINT64_MAX : now + timeout_us;
+}
+
 static inline netdata_promql_status_t promql_read_status(PROMQL_READ_FRAME *frame) {
     if(frame->interrupted == NETDATA_PROMQL_OK) {
         if(__atomic_load_n(frame->stop, __ATOMIC_RELAXED))

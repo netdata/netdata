@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Agent's reader as the engine's storage. Every handle that C opens has one owner here, which closes it.
-use super::interface as c;
+use super::{interface as c, microseconds};
 use crate::{
     base::accounting::QueryAccounting,
     frontend::ast::MatchType,
@@ -71,9 +71,7 @@ impl Reader<'_> {
         state?;
         let read = c::Read {
             bounds: bounds(time),
-            timeout_us: remaining.map_or(u64::MAX, |time| {
-                u64::try_from(time.as_micros()).unwrap_or(u64::MAX)
-            }),
+            timeout_us: microseconds(remaining),
             tier: reading.tier.map_or(-1, |tier| tier as i32),
             absolute: reading.absolute,
             names_only: reading.names_only,

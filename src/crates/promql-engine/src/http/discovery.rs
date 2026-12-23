@@ -236,6 +236,7 @@ fn write_list<'a>(
         if index != 0 {
             writer.text.push(b',');
         }
+        writer.room(row.len())?;
         write(row, &mut writer.text);
         writer.step(control)?;
     }
@@ -287,6 +288,7 @@ pub(super) fn metadata(
     let mut previous = None;
     let (mut names, mut shown) = (0, 0);
     for [name, kind, help, unit] in &rows {
+        writer.room(name.len() + kind.len() + help.len() + unit.len())?;
         let text = &mut writer.text;
         if previous != Some(name) {
             if names == metrics {

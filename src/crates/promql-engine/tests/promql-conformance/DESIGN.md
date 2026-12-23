@@ -406,9 +406,13 @@ of the repository.
   Pinned by `the_earlier_of_two_deadlines_counts`.
   - Reason: one fixed profile is too much for a small device and too little for a large Parent; the user chose to
     set no limits.
-- **Without memory.** The points and the JSON of an answer grow with `try_reserve` (`http/output.rs`, `Writer::step`,
-  `http/json.rs`): when that fails, the answer is 500, "not enough memory for the answer". Any other failed allocation
-  ends the process, as everywhere in the Agent. Pinned by `an_answer_without_memory_is_an_error_of_its_request`.
+- **Without memory.** The points and the JSON of an answer grow with `try_reserve` (`http/output.rs`; `Writer::step` and
+  `Writer::room`, `http/json.rs`): when the system refuses the memory, the answer is 500, "not enough memory for the
+  answer". Any other refused allocation ends the process, as everywhere in the Agent. The exception is the JSON of one
+  histogram, which the Agent's data does not have. Pinned by `an_answer_without_memory_is_an_error_of_its_request`,
+  `the_end_of_an_answer_without_memory_is_an_error_too` and `a_long_item_without_memory_is_an_error`.
+  - This is a small help only. By default Linux grants the memory and kills the process when it uses too much, and so
+    does the memory limit of a container or service.
 
 ### Control
 
@@ -480,10 +484,10 @@ of the repository.
   |---|---|
   | C, `src/web/api/promql` | configuration, access rules, the web client and the ACLK, the list of running requests, reading contexts and dbengine, the body and its gzip |
   | Rust, `src/http` | the Prometheus HTTP API: form, parameters, evaluation, sort, limit, statistics, JSON, error texts |
-  | Rust, `src/agent` | the types and the call, the reader as the engine's storage, the response as the body |
+  | Rust, `src/agent` | the types and the call, the reader as the engine's storage, the delivery of the body |
 
   C handles, callbacks and the calls of C stay in `src/agent`. `src/http` takes two plain structs from it,
-  `Settings` and `Usage`, and otherwise works over the traits `Store` and `Body`, so Rust tests reach all of it.
+  `Settings` and `Usage`, and otherwise works over the trait `Store`, so Rust tests reach all of it.
 - **Lifetimes.** C owns the bytes that it gives, and they stay valid as the comments in `agent/interface.rs` say. Rust
   closes once what it opened through the reader, also after a failure or a panic (`Owner` and `Opened`,
   `agent/reader.rs`). Pinned by `every_status_of_every_function_ends_the_request`: the reader of `agent/tests.rs`
@@ -491,9 +495,10 @@ of the repository.
 - **Stop.** `Request::stop` is a flag of the Agent that another thread sets. Rust and the C reader both read it
   atomically (`Cancellation::from_ptr`, `storage/mod.rs`; `promql_read_status`, `read-frame.h`).
 - **Deadline.** A time crosses the boundary only as the time that is left, because each side has its own clock:
-  `Request::timeout_us` from the client's limit, and `Read::timeout_us` for the reader, after Rust applied the parameter
-  `timeout` or its default. Stop and deadline are pinned by `the_flag_and_the_time_of_the_agent_stop_a_request` and
-  `the_reader_learns_what_the_request_needs`.
+  `Request::timeout_us` from the client's limit, and one for the reader (`Read::timeout_us`) and for the body
+  (`Response::write`), after Rust applied the parameter `timeout` or its default. An error has no limit for its body.
+  Stop and deadline are pinned by `the_flag_and_the_time_of_the_agent_stop_a_request`,
+  `the_reader_learns_what_the_request_needs` and `the_body_gets_the_time_that_is_left`.
 - **The header.** `src/agent/interface.rs` holds every shared type and the exported function. `build.rs` makes
   `netdata-promql.h` from it with `cbindgen`, in Cargo's output directory and in `NETDATA_PROMQL_HEADER_DIR`, which the
   Agent's CMake build sets. The header is not in the source tree. You MUST NOT edit it: edit `interface.rs`. CMake copies
