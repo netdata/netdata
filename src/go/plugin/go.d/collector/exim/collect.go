@@ -1,36 +1,46 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux || freebsd || openbsd || netbsd || dragonfly || darwin
+
 package exim
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
 	"strconv"
 )
 
-func (c *Collector) queueLength(ctx context.Context) (int64, error) {
-	// RunNDSudo has its own timeout and does not take a context.
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	resp, err := c.exec.countMessagesInQueue()
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	if err != nil {
-		return 0, fmt.Errorf("count messages in Exim queue: %w", err)
-	}
+func (c *Collector) check(ctx context.Context) error {
+	_, err := c.queryQueuedEmails(ctx)
+	return err
+}
 
-	// Only the first line is the count. Keep the line limit of the original scanner.
-	line, _, _ := bytes.Cut(resp, []byte{'\n'})
-	if len(line) >= bufio.MaxScanTokenSize {
-		return 0, fmt.Errorf("read Exim queue length: %w", bufio.ErrTooLong)
-	}
-	emails, err := strconv.ParseInt(string(bytes.TrimSpace(line)), 10, 64)
+func (c *Collector) collect(ctx context.Context) error {
+	emails, err := c.queryQueuedEmails(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("parse Exim queue length: %w", err)
+		return err
+	}
+	c.queuedEmails.Observe(float64(emails))
+	return nil
+}
+
+// queryQueuedEmails runs exim and parses its output. The command cannot be canceled, so the context is checked again
+// after it.
+func (c *Collector) queryQueuedEmails(ctx context.Context) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	output, err := c.exim.countQueuedEmails()
+	if err != nil {
+		return 0, fmt.Errorf("run exim: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	emails, err := strconv.ParseInt(string(bytes.TrimSpace(output)), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("parse the exim output: %w", err)
 	}
 	return emails, nil
 }

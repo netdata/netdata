@@ -12,7 +12,11 @@ modules:
           - data-collection.applications
       keywords:
         - exim
-        - mail
+        - exim4
+        - mta
+        - smtp
+        - mail server
+        - mail queue
         - email
       related_resources:
         integrations:
@@ -21,27 +25,31 @@ modules:
         description: ""
     overview:
       data_collection:
-        metrics_description: >
-          This collector monitors Exim mail queue.
-          It relies on the [`exim`](https://www.exim.org/exim-html-3.20/doc/html/spec_5.html) CLI tool but avoids directly executing the binary.
-          Instead, it utilizes `ndsudo`, a Netdata helper specifically designed to run privileged commands securely within the Netdata environment.
-          This approach eliminates the need to use `sudo`, improving security and potentially simplifying permission management.
-          
-          Executed commands:
-          
-          - `exim -bpc`
-        method_description: ""
+        metrics_description: |
+          Monitor the mail queue of an Exim mail server: the number of messages that wait for delivery.
+
+          The queue holds every message that Exim accepted and has not finished delivering, including messages that it will try again later and messages that it has frozen. A queue that keeps growing means that mail arrives faster than Exim delivers it, for example because a destination server or DNS does not respond, or because an account sends spam.
+        method_description: |
+          At every collection, the collector runs [`exim -bpc`](https://www.exim.org/exim-html-current/doc/html/spec_html/ch-the_exim_command_line.html), which prints the number of messages in the queue.
+
+          Netdata runs the command as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed. The collector only gets the number. It never reads, sends, or removes messages.
       supported_platforms:
-        include: []
+        include: [Linux, BSD, macOS]
         exclude: []
       multi_instance: false
       additional_permissions:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration has one job, `exim`, that monitors the Exim installation on the host. It starts if the `exim` command is installed, even when the Exim daemon is not running.
+
+            If you install Exim while Netdata is running, the job does not start on its own. Restart Netdata, or set `autodetection_retry` to have Netdata try again regularly.
         limits:
-          description: ""
+          description: |
+            - Only the default queue is counted. Messages that an Exim access control list puts in a named queue (`queue = name`) are not.
+            - The chart does not show whether Exim is running. Exim counts the messages on disk, so the count continues when the daemon is stopped.
+            - Netdata counts only the queue of the default Exim configuration file. A second Exim server with its own configuration file on the same host cannot be monitored.
         performance_impact:
           description: ""
     setup:
@@ -52,17 +60,21 @@ modules:
           name: go.d/exim.conf
         options:
           description: |
-            The following options can be defined globally: update_every.
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
             - name: timeout
-              description: exim binary execution timeout.
+              description: Command execution timeout, in seconds.
               default_value: 2
               required: false
         examples:
@@ -70,24 +82,61 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: Custom update_every
-              description: Allows you to override the default data collection interval.
+            - name: Basic
+              description: The stock configuration. One job monitors the Exim installation on the host.
               config: |
                 jobs:
                   - name: exim
-                    update_every: 5  # Collect logical volume statistics every 5 seconds
+            - name: Exim that is installed after Netdata starts
+              description: Retries every 60 seconds until the `exim` command is available.
+              config: |
+                jobs:
+                  - name: exim
+                    autodetection_retry: 60
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: No Exim chart appears, although Exim is installed
+            cause: The job failed when Netdata started, for example because Exim was not installed yet. By default, it does not try again, and the stock `exim` job does not log the reason.
+            fix: Restart Netdata. If there is still no chart, run the collector in debug mode (see Diagnostics) and find the message it prints on this page.
+          - error: "run exim: RunNDSudo: `ndsudo` exim-bpc: exit status 4 (stderr: exim : not available in PATH.)"
+            cause: "Exim is not installed, or its `exim` command is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`, and on macOS also in `/opt/homebrew/bin` and `/opt/homebrew/sbin`. If Netdata runs in a container, Exim is missing in the container."
+            fix: |
+              Run Netdata on the host that runs Exim. If Exim is installed in another directory, such as `/usr/exim/bin`, link it to one that Netdata looks in, then restart Netdata:
+
+              ```bash
+              sudo ln -s /usr/exim/bin/exim /usr/local/sbin/exim
+              ```
+          - error: "run exim: RunNDSudo: `ndsudo` exim-bpc: exit status 1 (stderr: `time` Exim configuration error in line `number` of `file`: `message`)"
+            cause: The Exim configuration file has an error, so no `exim` command works.
+            fix: Fix the line in the message, and run `sudo exim -bpc` until it prints a number.
+          - error: "run exim: RunNDSudo: `ndsudo` exim-bpc: exit status 1 (stderr: `message`)"
+            when: The message is not the one above.
+            cause: "`exim` failed for the reason in the message, for example `Exim configuration file ... has the wrong owner, group, or mode`."
+            fix: Run `sudo exim -bpc`, and fix what it reports until it prints a number.
+          - error: "run exim: RunNDSudo: `ndsudo` exim-bpc: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
+            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+          - error: "run exim: RunNDSudo: `ndsudo` exim-bpc: context deadline exceeded (stderr: )"
+            cause: Exim did not count the messages within `timeout`, because the queue is very large or its disk is slow.
+            fix: Run `time sudo exim -bpc` to see how long it takes, and set `timeout` to a higher value.
+          - error: "run exim: RunNDSudo: `ndsudo` exim-bpc: a previous run that timed out has not exited (stderr: )"
+            when: The previous error appears first.
+            cause: An earlier `exim -bpc` timed out and is still running. It runs as root, so Netdata cannot stop it, and does not run it again until it exits.
+            fix: Fix the cause of the previous error. If the message repeats after that, find the command with `pgrep -af 'exim -bpc'` and stop it with `sudo kill` and its process ID.
+          - error: "parse the exim output: strconv.ParseInt: parsing `output`: invalid syntax"
+            cause: The `exim` command that Netdata found printed something other than a number, usually because it is a script and not Exim itself.
+            fix: Run `sudo exim -bpc` and check that it prints only a number. If it does not, remove or fix the script. If it does, report the output in a Netdata issue.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        An empty queue is `0`. If the messages cannot be counted, the chart has a gap, not a zero.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the the entire monitored application.
+          description: The Exim mail server on the host.
           labels: []
           metrics:
             - name: exim.qemails

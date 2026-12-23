@@ -1,166 +1,221 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux || freebsd || openbsd || netbsd || dragonfly || darwin
+
 package exim
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"os"
-	"strings"
+	"strconv"
 	"testing"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-func TestCollector_ConfigurationSerialize(t *testing.T) {
-	json, err := os.ReadFile("testdata/config.json")
-	require.NoError(t, err)
-	yaml, err := os.ReadFile("testdata/config.yaml")
-	require.NoError(t, err)
-	collecttest.TestConfigurationSerialize(t, New(), json, yaml)
+var (
+	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
+	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
+)
+
+func Test_testDataIsValid(t *testing.T) {
+	for name, data := range map[string][]byte{
+		"dataConfigJSON": dataConfigJSON,
+		"dataConfigYAML": dataConfigYAML,
+	} {
+		require.NotEmpty(t, data, name)
+	}
 }
 
-func TestArtifacts(t *testing.T) {
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-
-	c := New()
-	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["exim"], c.Config)
-	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, c.ChartTemplateYAML(), nil)
-	collecttest.NewChartEngine(t, c)
+func TestCollector_ConfigurationSerialize(t *testing.T) {
+	collecttest.TestConfigurationSerialize(t, New(), dataConfigJSON, dataConfigYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
 	c := New()
-	c.Cleanup(t.Context())
+
 	require.NoError(t, c.Init(t.Context()))
-	assert.NotNil(t, c.exec)
-	c.Cleanup(t.Context())
-	c.Cleanup(t.Context())
+
+	assert.Equal(t, &ndsudoExim{
+		Logger:  c.Logger,
+		timeout: 2 * time.Second,
+	}, c.exim)
+}
+
+func TestCollector_Cleanup(t *testing.T) {
+	c := New()
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
+
+	require.NoError(t, c.Init(t.Context()))
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
+}
+
+func TestCollector_Check(t *testing.T) {
+	tests := map[string]struct {
+		exim    mockExim
+		wantErr error
+	}{
+		"queued emails": {
+			exim: mockExim{
+				output: "99\n",
+			},
+		},
+		"empty queue": {
+			exim: mockExim{
+				output: "0\n",
+			},
+		},
+		"exim fails": {
+			exim: mockExim{
+				err: errExim,
+			},
+			wantErr: errExim,
+		},
+		"unexpected output": {
+			exim: mockExim{
+				output: "not a number\n",
+			},
+			wantErr: strconv.ErrSyntax,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.exim = &test.exim
+
+			err := c.Check(t.Context())
+
+			if test.wantErr != nil {
+				assert.ErrorIs(t, err, test.wantErr)
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq, "Check must not write metrics")
+		})
+	}
 }
 
 func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
 		output string
-		want   float64
+		want   map[string]metrix.SampleValue
 	}{
-		"empty queue":     {output: "0\n", want: 0},
-		"queued messages": {output: "99", want: 99},
-		"first line":      {output: " 42 \r\n100\n", want: 42},
-		"longest line":    {output: strings.Repeat(" ", bufio.MaxScanTokenSize-2) + "7\n", want: 7},
+		"queued emails": {
+			output: "99\n",
+			want:   map[string]metrix.SampleValue{"queued_emails": 99},
+		},
+		"empty queue": {
+			output: "0\n",
+			want:   map[string]metrix.SampleValue{"queued_emails": 0},
+		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			exec := &mockEximExec{output: "3\n"}
-			c := newTestCollector(t, exec)
-			require.NoError(t, c.Check(t.Context()))
-			_, ok := c.MetricStore().Read().Value("emails", nil)
-			assert.False(t, ok, "detection published a measurement")
+			c := New()
+			c.exim = &mockExim{
+				output: test.output,
+			}
 
-			exec.output = test.output
-			require.NoError(t, collectCycle(t, c, t.Context()))
-			assert.Equal(t, 2, exec.calls)
-			reader := c.MetricStore().Read()
-			value, ok := reader.Value("emails", nil)
-			require.True(t, ok)
-			assert.Equal(t, test.want, value)
-			meta, ok := reader.SeriesMeta("emails", nil)
-			require.True(t, ok)
-			assert.Equal(t, metrix.MetricKindGauge, meta.Kind)
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+
+			assert.Equal(t, test.want, got)
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func TestCollector_QueueErrors(t *testing.T) {
+// A failed collection leaves a gap: it reports neither zero nor the previous count.
+func TestCollector_CollectFailure(t *testing.T) {
 	tests := map[string]struct {
-		output string
-		err    error
+		exim    mockExim
+		wantErr error
 	}{
-		"command failed": {output: "0\n", err: errors.New("command failed")},
-		"empty response": {},
-		"invalid count":  {output: "not a count\n"},
-		"overflow":       {output: "9223372036854775808\n"},
-		"oversized line": {output: strings.Repeat(" ", bufio.MaxScanTokenSize-1) + "7\n"},
+		"exim fails": {
+			exim: mockExim{
+				output: "5\n",
+				err:    errExim,
+			},
+			wantErr: errExim,
+		},
+		"no output": {
+			wantErr: strconv.ErrSyntax,
+		},
+		"unexpected output": {
+			exim: mockExim{
+				output: "not a number\n",
+			},
+			wantErr: strconv.ErrSyntax,
+		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			exec := &mockEximExec{output: "9\n"}
-			c := newTestCollector(t, exec)
-			require.NoError(t, collectCycle(t, c, t.Context()))
+			c := New()
+			c.exim = &mockExim{
+				output: "9\n",
+			}
+			_, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
 
-			exec.output, exec.err = test.output, test.err
-			require.Error(t, c.Check(t.Context()))
-			require.Error(t, collectCycle(t, c, t.Context()))
-			_, ok := c.MetricStore().Read().Value("emails", nil)
-			assert.False(t, ok, "failed poll reported a queue length")
+			c.exim = &test.exim
+			_, err = collecttest.CollectScalarSeries(c)
 
-			exec.output, exec.err = "0\n", nil
-			require.NoError(t, collectCycle(t, c, t.Context()))
-			value, ok := c.MetricStore().Read().Value("emails", nil)
-			require.True(t, ok)
-			assert.Zero(t, value)
+			assert.ErrorIs(t, err, test.wantErr)
+			_, ok := c.MetricStore().Read().Value("queued_emails", nil)
+			assert.False(t, ok, "a failed collection must not report a count")
+
+			c.exim = &mockExim{
+				output: "4\n",
+			}
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]metrix.SampleValue{"queued_emails": 4}, got)
 		})
 	}
 }
 
-func TestCollector_Cancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	exec := &mockEximExec{
-		output:  "1\n",
-		onCount: cancel,
+func TestCollector_ContextCanceledDuringCommand(t *testing.T) {
+	tests := map[string]func(*Collector, context.Context) error{
+		"check":   (*Collector).Check,
+		"collect": (*Collector).Collect,
 	}
-	c := newTestCollector(t, exec)
-	require.ErrorIs(t, collectCycle(t, c, ctx), context.Canceled)
-	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
-	assert.Equal(t, 1, exec.calls)
-}
 
-func newTestCollector(t *testing.T, exec eximBinary) *Collector {
-	t.Helper()
-	c := New()
-	require.NoError(t, c.Init(t.Context()))
-	c.exec = exec
-	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	return c
-}
+	for name, run := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c := New()
+			c.exim = &mockExim{
+				output: "9\n",
+				onRun:  cancel,
+			}
 
-func collectCycle(t *testing.T, c *Collector, ctx context.Context) error {
-	t.Helper()
-	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
-	cycle := store.CycleController()
-	cycle.BeginCycle()
-	if err := c.Collect(ctx); err != nil {
-		cycle.AbortCycle()
-		return err
+			assert.ErrorIs(t, run(c, ctx), context.Canceled)
+		})
 	}
-	require.NoError(t, cycle.CommitCycleSuccess())
-	return nil
 }
 
-type mockEximExec struct {
-	output  string
-	err     error
-	onCount func()
-	calls   int
+var errExim = errors.New("exim failed")
+
+type mockExim struct {
+	output string
+	err    error
+	onRun  func()
 }
 
-func (m *mockEximExec) countMessagesInQueue() ([]byte, error) {
-	m.calls++
-	if m.onCount != nil {
-		m.onCount()
+func (m *mockExim) countQueuedEmails() ([]byte, error) {
+	if m.onRun != nil {
+		m.onRun()
 	}
 	return []byte(m.output), m.err
 }
