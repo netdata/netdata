@@ -131,9 +131,9 @@ GROUPS = [
           check=lambda run: module("ratio_sampler").check(run.captured(), run.helper("kernel"), output=run.output),
           capture=lambda run: module("ratio_sampler").capture(run.upstream, output=run.output), needs=REFERENCES),
     Group("portable_arithmetic", cases=19214,
-          check=lambda run: module("portable_arithmetic").check(run.captured(), run.helper("kernel"), run.helper("query"),
-                                                                run.helper("frontend"), page_size=run.page,
-                                                                output=run.output),
+          check=lambda run: module("portable_arithmetic").check(run.captured(), run.helper("kernel"),
+                                                                run.helper("query"), run.helper("frontend"),
+                                                                page_size=run.page, output=run.output),
           capture=lambda run: module("portable_arithmetic").capture(run.upstream, output=run.output),
           paged=True, strict_bits=True, needs=REFERENCES),
 

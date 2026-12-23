@@ -85,4 +85,3 @@ def check(mod_cache, *, output):
     """The committed tables equal the ones generated from the pinned Go; a failing id names a file."""
     current = generated_rust(tables(mod_cache), output)
     return Verdict(cases=len(current), failing=tuple(name for name, same in current.items() if not same))
-

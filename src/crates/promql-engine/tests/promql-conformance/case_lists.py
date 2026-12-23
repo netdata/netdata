@@ -33,13 +33,12 @@ from typing import Callable
 
 import case_capture
 from build import directory
-from compare import JUDGED, checked_results, engine_statistics, statistics_apart
+from compare import JUDGED, STATISTICS, checked_results, engine_statistics, statistics_apart
 from difference import covers, described, request_text
 import layout
 from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
 
 KNOWN = layout.ROOT / "known_differences.json"
-STATISTICS = case_capture.STATISTICS
 # How often, at most, a differing id is asked again before it counts as a real change (see recheck).
 RECHECKS = 24
 # How many cases of a list may stop the helper program at one page size; more mean that the helper itself is broken.
@@ -183,7 +182,7 @@ ROWS = [
     Row("plural_histogram", "plural_histogram_cases", ("cases",), **SCRIPTED | {"ordered": plural_order}, cases=516),
     Row("default_profile", "default_profile_cases", ("cases",), arguments=default_profile,
         inputs=("upstream_evaluation",), **SCRIPTED, cases=42),
-    Row("subquery_matrix", "subquery_matrix_cases", 
+    Row("subquery_matrix", "subquery_matrix_cases",
         ("empty_grid_cases", "fixed_grid_cases", "order_cases", "nested_group_cases"), **SCRIPTED, cases=4053),
     Row("streaming_identity", "streaming_identity_cases", ("cases",), **SCRIPTED | {"ordered": False}, cases=124),
     Row("streaming_chain", "streaming_chain_cases", ("cases",), **SCRIPTED,
@@ -226,10 +225,10 @@ ROWS = [
         "fold_endpoint_key_cases": (("endpoint_cases", "endpoint_key_cases", "endpoint_key_performance_cases"), 1069),
         "fold_geometry_cases": (("aggregated_extended_cases", "geometry_cases", "geometry_performance_cases",
                                 "aggregated_extended_at_cases", "fixed_prediction_cases", "reset_hint_cases",
-                                "selected_reset_hint_cases", "mixed_schema_cases", "subquery_matrix_cases",
-                                "subquery_copy_cases", "subquery_annotation_cases", "rejected_modifier_cases",
-                                "smoothing_failure_cases", "anchored_statistics_cases",
-                                "smoothed_selector_cases"), 1555),
+                                 "selected_reset_hint_cases", "mixed_schema_cases", "subquery_matrix_cases",
+                                 "subquery_copy_cases", "subquery_annotation_cases", "rejected_modifier_cases",
+                                 "smoothing_failure_cases", "anchored_statistics_cases",
+                                 "smoothed_selector_cases"), 1555),
         "fold_group_label_cases": (("fold_group_label_cases",), 584),
         "fold_join_cases": (("cases", "performance_cases"), 2266),
         "fold_position_cases": (("functional_cases", "performance_cases"), 160),
@@ -241,7 +240,7 @@ ROWS = [
                                   "generated_label_performance_cases"), 320),
         "group_contributor_cases": (("cases", "empty_owner_cases", "identity_cases", "local_join_cases",
                                     "mapped_cases", "output_identity_cases", "performance_cases",
-                                    "projected_cases", "single_group_value_cases"), 12572),
+                                     "projected_cases", "single_group_value_cases"), 12572),
         "grouped_join_cases": (("cases", "ordered_parent_cases", "invariant_operand_cases"), 2088),
         "histogram_contributor_cases": (("cases",), 436),
         "histogram_streaming_cases": (("cases",), 724),
@@ -394,7 +393,7 @@ def _dataset_from_hex(dataset):
 
 def _is_request(value):
     return type(value) is dict and "mode" in value and "profile" in value and ("query" in value
-                                                                              or "query_bytes" in value)
+                                                                               or "query_bytes" in value)
 
 
 def adapt(value):
@@ -923,7 +922,7 @@ def replay(row, reference, binary, oracle, page_sizes, output, keep=False, optio
         outcomes = {outcome["id"]: outcome for outcome in run_helper(binary, rows, page_size, page, encoded)}
         asked = sum(recheck.asked.values())
         failing, report, new, fixed, varying = decide(row, judge, recheck, stored, outcomes, recorded,
-                                                     described_classes)
+                                                      described_classes)
         statistics, differences = statistics_verdict(row, rows, stored, prometheus, outcomes, failing, varying,
                                                      recorded, recorded_statistics, described_statistics)
         changed = bool(new or fixed or statistics["new_failures"] or statistics["now_passing"]

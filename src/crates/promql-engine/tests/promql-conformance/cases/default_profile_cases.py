@@ -53,6 +53,7 @@ DISABLED = {
     "limit_ratio": "limit_ratio(0.5, m)",
 }
 
+
 def cases(builtin_capture, upstream):
     capture, _, _, entries, _ = query.load(builtin_capture, upstream)
     indexed = {row["request"]["id"]: row for row in entries}

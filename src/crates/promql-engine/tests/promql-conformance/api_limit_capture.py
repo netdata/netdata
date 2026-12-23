@@ -86,8 +86,9 @@ import ("encoding/base64"; "encoding/json"; "errors"; "fmt"; "os"; "runtime"; "s
         (task / "stdout").open("xb") as stdout,
         (task / "stderr").open("xb") as stderr,
     ):
-        code = subprocess.run(command, cwd=task, env=environment, stdin=stdin, stdout=stdout, stderr=stderr,
-                              timeout=1800, check=False).returncode
+        code = subprocess.run(  # nosec B603
+            command, cwd=task, env=environment, stdin=stdin, stdout=stdout, stderr=stderr, timeout=1800,
+            check=False).returncode
     if code:
         raise RuntimeError(f"original capture failed; see {task / 'stderr'}")
     rows = [json.loads(line) for line in (task / "stdout").read_text().splitlines()]

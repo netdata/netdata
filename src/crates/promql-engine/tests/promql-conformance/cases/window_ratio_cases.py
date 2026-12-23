@@ -88,4 +88,3 @@ def window_ratio_cases():
         )
     assert len({row['request']['id'] for row in cases}) == len(cases)
     return cases
-

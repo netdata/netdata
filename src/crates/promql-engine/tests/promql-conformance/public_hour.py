@@ -58,7 +58,8 @@ def check(binary, *, page_size, output):
     """Replay the examples through the query helper `binary`; a bit difference fails too."""
     groups, payload = packets(page_size)
     task = directory(tempfile.mkdtemp(prefix="public-hour-compare-", dir=output))
-    (task / "requests.jsonl").write_text("".join(json.dumps(packet, separators=(",", ":")) + "\n" for packet in payload))
+    (task / "requests.jsonl").write_text(
+        "".join(json.dumps(packet, separators=(",", ":")) + "\n" for packet in payload))
     with ((task / "requests.jsonl").open("rb") as inputs, (task / "candidate.jsonl").open("wb") as answers,
           (task / "candidate.stderr").open("wb") as errors):
         process = subprocess.run([str(binary)], stdin=inputs, stdout=answers, stderr=errors, timeout=600, check=False)

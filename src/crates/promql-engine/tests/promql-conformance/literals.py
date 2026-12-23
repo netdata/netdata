@@ -48,4 +48,3 @@ def check(binary):
               for ident, items in expected.items() if actual.get(ident) != items]
     return Verdict(cases=len(expected), failing=tuple(failure["id"] for failure in failed),
                    summary={"architecture": reference["architecture"], "failed": failed})
-

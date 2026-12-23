@@ -430,8 +430,8 @@ class Toolbox:
         """Run a capture once per session and return the directory produce() returns.
 
         produce is called only when the capture has to run, so the captures it depends on run first. Its result
-        must be an existing directory below the run's directory. A failed capture, a wrong result included, is remembered as
-        text and fails every test that needs it, with the same message.
+        must be an existing directory below the run's directory. A failed capture, a wrong result included, is
+        remembered as text and fails every test that needs it, with the same message.
         """
         def produced():
             result = produce()

@@ -24,7 +24,8 @@ def directory(path):
 
 
 def scratch_root(*parts):
-    """The harness's scratch directory, or a directory below it: build products, captures and evidence.
+    """
+    The harness's scratch directory, or a directory below it: build products, captures and evidence.
 
     It sits with cargo's build output, outside the source tree. NETDATA_PROMQL_SCRATCH names another place; the
     pytest driver sets that variable from --promql-scratch, and the helper programs read it too.
@@ -51,7 +52,7 @@ def run(command, cwd, env, timeout=1800):
     command = [tool_path(command[0], env), *command[1:]]
     print(f"{cwd} > {shlex.join(map(str, command))}", flush=True)
     try:
-        result = subprocess.run(list(map(str, command)), cwd=cwd, env=env, timeout=timeout)
+        result = subprocess.run(list(map(str, command)), cwd=cwd, env=env, timeout=timeout)  # nosec B603
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"command did not finish in {timeout} seconds: {shlex.join(map(str, command))}") from None
     if result.returncode:
@@ -59,7 +60,8 @@ def run(command, cwd, env, timeout=1800):
 
 
 def formatted_rust(name, text, output):
-    """Return generated Rust text in the formatting the committed files use.
+    """
+    Return generated Rust text in the formatting the committed files use.
 
     Formatting runs on a copy in a temporary directory below `output`, with the workspace's edition.
     """
@@ -72,15 +74,17 @@ def formatted_rust(name, text, output):
         draft = Path(scratch) / name
         draft.write_bytes(text.encode())
         env = os.environ.copy()
-        result = subprocess.run([tool_path("rustfmt", env), "--edition", edition, str(draft)], cwd=crate, env=env,
-                                capture_output=True, text=True, timeout=600)
+        result = subprocess.run(  # nosec B603
+            [tool_path("rustfmt", env), "--edition", edition, str(draft)], cwd=crate, env=env,
+            capture_output=True, text=True, timeout=600)
         if result.returncode:
             raise RuntimeError(f"rustfmt failed ({result.returncode}): {result.stderr}")
         return draft.read_bytes()
 
 
 def generated_rust(files, output):
-    """Check committed generated Rust files; return {name: whether it is current}.
+    """
+    Check committed generated Rust files; return {name: whether it is current}.
 
     files maps each target path to its generated text, which is formatted below `output` first. refresh.py rewrites
     the files.
@@ -109,7 +113,8 @@ ORACLE_BUILD = ("-p", "4", "-buildvcs=false", "-trimpath")
 
 
 def oracle_environment(mod_cache):
-    """The environment of every oracle build: offline, on `mod_cache`, with the pinned Go profile.
+    """
+    The environment of every oracle build: offline, on `mod_cache`, with the pinned Go profile.
 
     It checks the Go profile and verifies the oracle module's dependencies in the module cache (go mod verify).
     """
@@ -120,7 +125,7 @@ def oracle_environment(mod_cache):
     env.update(GOMODCACHE=str(directory(mod_cache)), GOCACHE=str(scratch_root("go-build")), GOAMD64="v1",
                GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly -trimpath")
     oracle = layout.ORACLE
-    found = json.loads(subprocess.check_output(
+    found = json.loads(subprocess.check_output(  # nosec B603
         [tool_path("go", env), "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
         cwd=oracle, env=env, text=True, timeout=1800))
     if found != GO_PROFILE:

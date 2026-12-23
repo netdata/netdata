@@ -50,7 +50,7 @@ class Panel:
 
 # What capture/selector_prefix_sources.go reads for each panel: the original test tables (no name: the prefix table).
 EXTRACTIONS = {"selector_prefix_cases": (), "selector_suffix_cases": ("TestStringMatcherFromRegexp_LiteralSuffix",
-                                                                     "TestStringMatcherFromRegexp_Quest")}
+                                                                      "TestStringMatcherFromRegexp_Quest")}
 
 
 def check_sources(upstream):

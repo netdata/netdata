@@ -32,7 +32,7 @@ UNREACHED = {"sre_inventory.py": {"read"}}
 class Config:
     def __init__(self, pdb=False, keep=False, **options):
         self.options = {"usepdb": pdb, "--promql-keep": keep} | {"--" + name.replace("_", "-"): value
-                                                                for name, value in options.items()}
+                                                                 for name, value in options.items()}
         self.promql_required = set()
 
     def getoption(self, name, *default):
@@ -221,10 +221,10 @@ class TimeLimitTests(unittest.TestCase):
             for node in ast.walk(tree):
                 if isinstance(node, ast.Call) and id(node) not in skipped:
                     name = ast.unparse(node.func)
-                    if ((name.startswith("subprocess.") and name.split(".")[1] in ("run", "call", "check_call",
-                                                                                 "check_output"))
-                            or name.endswith((".communicate", ".wait"))) and not any(k.arg == "timeout"
-                                                                                       for k in node.keywords):
+                    runs = name.startswith("subprocess.") and name.split(".")[1] in ("run", "call", "check_call",
+                                                                                     "check_output")
+                    waits = name.endswith((".communicate", ".wait"))
+                    if (runs or waits) and not any(k.arg == "timeout" for k in node.keywords):
                         missing.append(f"{path.name}:{node.lineno} {name}")
         self.assertEqual(missing, [])
         # Every exemption names a function that exists.
@@ -425,7 +425,8 @@ class TableTests(unittest.TestCase):
         def nothing(run):
             return None
 
-        groups = [Group("a", check=nothing, capture=nothing, cases=1), Group("b", check=nothing, capture=nothing, cases=1),
+        groups = [Group("a", check=nothing, capture=nothing, cases=1),
+                  Group("b", check=nothing, capture=nothing, cases=1),
                   Group("c", check=nothing, uses=("a", "b"), cases=1)]
         with self.assertRaisesRegex(AssertionError, "several families"):
             check_table(groups)

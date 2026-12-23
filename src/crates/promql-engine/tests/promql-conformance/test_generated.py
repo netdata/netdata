@@ -194,8 +194,8 @@ def test_a_long_run_finds_and_shrinks_a_planted_defect(engines, tmp_path, capsys
     with patch.object(case_lists, "descriptions", return_value={}):
         assert not generated.search(planted, 2, range(100), workers=2)
     shown = capsys.readouterr().out
-    assert re.search(r"NO CLASS, \d+ failures \(\d shrunk\): refused: planted\n\n--- 2:\d+\n.*time\(\).*\nprofile=server-"
-                     r"default, mode=instant.*\ndata:\n(  .*\n)*Prometheus:\n", shown), shown
+    assert re.search(r"NO CLASS, \d+ failures \(\d shrunk\): refused: planted\n\n--- 2:\d+\n.*time\(\).*\n"
+                     r"profile=server-default, mode=instant.*\ndata:\n(  .*\n)*Prometheus:\n", shown), shown
     for request, known, shown in (("^upstream-tests ", False, "NO CLASS, "), ("^server-default ", True, "class T: ")):
         with patch.object(case_lists, "descriptions", return_value={"T": {"difference": "", "request": request}}):
             assert generated.search(planted, 2, range(100), workers=2) is known

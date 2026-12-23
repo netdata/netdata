@@ -180,6 +180,7 @@ def cases(sampler_inputs, sampler_outputs):
                 ),
                 windows=WINDOWS[:1],
             )
+
     # limitk keeps the first groups in Prometheus's order: per evaluation, by each group's first
     # series with a point on the grid (engine.go 1651-1667), also without ties. y's first stored
     # series has no point on it (known_differences.json, N11).

@@ -31,4 +31,3 @@ def check(capture, *, output):
     """The committed table equals the one generated from a histogram capture; a failing id names a file."""
     current = generated_rust(tables(capture), output)
     return Verdict(cases=len(current), failing=tuple(name for name, same in current.items() if not same))
-

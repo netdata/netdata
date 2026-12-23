@@ -61,4 +61,3 @@ def check(binary, *, output):
     return Verdict(cases=result["comparisons"],
                    failing=tuple(f"{failure['id']}:page{failure['page_size']}" for failure in failures),
                    evidence=task, summary={"failures": failures})
-

@@ -1,4 +1,4 @@
-"""The matrix that a subquery hands to a range function: which grids hold no step or no data, and the order of its rows."""
+"""The matrix of a subquery for a range function: grids without a step or without data, and the order of its rows."""
 
 from copy import deepcopy
 

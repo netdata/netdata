@@ -314,4 +314,3 @@ def capture(mod_cache, *, output, ledger_to=None):
                 "output_sha256": hashlib.sha256(captured).hexdigest(), "counts": counts}
     (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     return task
-

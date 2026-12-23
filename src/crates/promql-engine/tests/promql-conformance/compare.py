@@ -448,4 +448,3 @@ def compare(reference, candidate, cases, *, reference_checked=False, candidate_c
         "semantic_pass": not failures and not extra,
         "bitwise_pass": not failures and not extra and not mismatches,
     }
-

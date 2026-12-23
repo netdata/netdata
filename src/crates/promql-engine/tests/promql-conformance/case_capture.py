@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 from build import directory
-from compare import STATISTICS, checked_results, checked_statistics
+from compare import checked_results, checked_statistics
 from histogram_reference import COMMIT, MODULE, input_ledger
 from upstream_capture import verify_facade
 
