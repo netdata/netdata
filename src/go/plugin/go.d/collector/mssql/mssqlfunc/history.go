@@ -52,7 +52,9 @@ func (h *historyHandler) Handle(_ context.Context, method string, _ funcapi.Reso
 	return funcapi.NotFoundResponse(method)
 }
 
-func (h *historyHandler) Cleanup(context.Context) {}
+func (h *historyHandler) Cleanup(context.Context) {
+	// The process service owns the store and closes it after all jobs stop.
+}
 
 func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	switch req.Method {
@@ -72,10 +74,11 @@ func (h *historyHandler) selectStream(
 	params funcapi.RawParams,
 ) (*sessionhistory.Stream, funcapi.ParamConfig, *funcapi.FunctionResponse) {
 	selector := funcapi.ParamConfig{
-		ID:         paramServer,
-		Name:       "Server",
-		Help:       "The mssql job whose history to show. A removed job stays here until its history expires.",
-		UniqueView: true,
+		ID:              paramServer,
+		Name:            "Server",
+		Help:            "The mssql job whose history to show. A removed job stays here until its history expires.",
+		UniqueView:      true,
+		UnsetOnNotFound: true,
 	}
 	streams, err := h.store.Streams()
 	if err != nil {

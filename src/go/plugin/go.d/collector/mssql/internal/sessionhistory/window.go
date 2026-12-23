@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
 const (
@@ -21,19 +19,30 @@ const (
 
 // Window is what the history of a job says about a time frame.
 type Window struct {
+	// Committed contains the IDs of all sample markers in the selection, including idle samples.
+	Committed map[string]bool
 	// Blocking has every complete sample that found blocked sessions, by sample ID, with the time that it stands for.
 	// No time counts twice, also when a clock was set back.
 	Blocking map[string]time.Duration
-	// Unsampled are the parts of the time frame without samples of the Agent, in order of time.
+	// Unsampled lists sampling gaps and lost blockers in time order.
 	Unsampled []Unsampled
 
-	blockingAt map[string]time.Time // the times of the samples in Blocking
+	expected map[string]expectedHeads
 }
 
-// Unsampled is a time in which the Agent took no samples, with what is known about it nevertheless.
+type expectedHeads struct {
+	at      time.Time
+	count   int
+	blocked int // fallback for older markers without a head count
+	cut     bool
+}
+
+// Unsampled describes an interval with missing samples or blockers.
 type Unsampled struct {
-	From, To time.Time
-	Text     string
+	From, To     time.Time
+	Text         string
+	MissingHeads bool
+	gapPrefix    string
 }
 
 type span struct{ from, to time.Time }
@@ -46,24 +55,22 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkFilled(ctx, gaps); err != nil {
+	w := &Window{
+		Committed: make(map[string]bool),
+		Blocking:  make(map[string]time.Duration),
+		expected:  make(map[string]expectedHeads),
+	}
+	samples, err := w.readSamples(ctx, s, gaps, from, to)
+	if err != nil {
 		return nil, err
 	}
-	var samples []Sample
-	for sample, err := range s.Samples(ctx, from) {
-		if err != nil {
-			return nil, err
-		}
-		samples = append(samples, sample)
-	}
-	slices.SortStableFunc(samples, func(a, b Sample) int { return a.Time.Compare(b.Time) })
+	slices.SortStableFunc(samples, func(a, b Sample) int {
+		// A report exactly at recovery can describe a wait that has already ended.
+		return cmp.Or(a.Time.Compare(b.Time), strings.Compare(b.Source, a.Source))
+	})
 
-	w := &Window{
-		Blocking:   make(map[string]time.Duration),
-		blockingAt: make(map[string]time.Time),
-	}
 	covered := make([]span, 0, len(samples)+len(gaps))
-	var last time.Time
+	last := from
 	for _, sample := range samples {
 		interval := span{sample.Time.Add(-sample.Interval), sample.Time}
 		covered = append(covered, interval)
@@ -71,7 +78,12 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 		last = sample.Time
 		if sample.BlockedSessions > 0 && counted > 0 && !sample.Time.After(to) {
 			w.Blocking[sample.ID] = counted
-			w.blockingAt[sample.ID] = sample.Time
+			w.expected[sample.ID] = expectedHeads{
+				at:      sample.Time,
+				count:   sample.Heads,
+				blocked: sample.BlockedSessions,
+				cut:     sample.Heads > sample.StoredSessions && sample.Sessions > sample.StoredSessions,
+			}
 		}
 	}
 	// A later sample can stand for the end of the window.
@@ -81,9 +93,10 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 	for _, gap := range gaps {
 		covered = append(covered, span{gap.From, gap.To})
 		part := Unsampled{
-			From: later(gap.From, from),
-			To:   earlier(gap.To, to),
-			Text: gap.Summary(),
+			From:      later(gap.From, from),
+			To:        earlier(gap.To, to),
+			Text:      gap.Summary(),
+			gapPrefix: gap.SampleIDPrefix(),
 		}
 		if part.To.Sub(part.From) >= least {
 			w.Unsampled = append(w.Unsampled, part)
@@ -112,79 +125,145 @@ func (w *Window) sortUnsampled() {
 	slices.SortFunc(w.Unsampled, func(a, b Unsampled) int { return a.From.Compare(b.From) })
 }
 
-// AddLost takes the IDs of the samples in Blocking whose blockers the caller has found, and adds the times of the others
-// to Unsampled. A sample is stored with at least one blocker, but its rows can be in two files. One of them can be gone:
-// deleted by the limits of the history, or damaged and set aside, also between two reads.
-func (w *Window) AddLost(found map[string]bool) {
-	var lost []span
-	for id, at := range w.blockingAt {
-		if !found[id] {
-			lost = append(lost, span{at.Add(-w.Blocking[id]), at})
-		}
-	}
-	slices.SortFunc(lost, func(a, b span) int { return a.from.Compare(b.from) })
-	for i, part := range lost {
-		if i > 0 && part.from.Sub(lost[i-1].to) < minHole {
-			w.Unsampled[len(w.Unsampled)-1].To = part.to
-			continue
-		}
-		w.Unsampled = append(w.Unsampled, Unsampled{
-			From: part.from,
-			To:   part.to,
-			Text: "Sessions were blocked, but the rows that name the blockers are no longer stored",
-		})
-	}
-	w.sortUnsampled()
-}
-
-// checkFilled corrects gaps that were filled when some of their samples are no longer there. The row that closes a gap
-// is newer than these samples, so the limits of the history delete it last. It can also be in a later file than they
-// are, and the journal sets a damaged file aside.
-func (s *Stream) checkFilled(ctx context.Context, gaps []Gap) error {
-	filled := make(map[string]*Gap)
-	var from time.Time
+// readSamples uses one scan for the window and for checking the totals on closing gap rows. Retention can
+// delete report samples before the closing row, including samples outside the selected part of a gap.
+func (w *Window) readSamples(ctx context.Context, stream *Stream, gaps []Gap, from, to time.Time) ([]Sample, error) {
+	start := from
+	expected := make(map[string]*Gap)
 	for i := range gaps {
-		if gap := &gaps[i]; gap.Samples > 0 {
-			filled[gap.SampleIDPrefix()] = gap
-			if from.IsZero() || gap.From.Before(from) {
-				from = gap.From
+		gap := &gaps[i]
+		if gap.Samples > 0 && gap.From.Before(to) {
+			start = earlier(start, gap.From)
+			expected[gap.SampleIDPrefix()] = gap
+		}
+	}
+
+	var samples []Sample
+	reports := make(map[string]bool)
+	found := make(map[*Gap]int)
+	for sample, err := range stream.Samples(ctx, start) {
+		if err != nil {
+			return nil, err
+		}
+		if sample.Source == SourceReport {
+			if reports[sample.ID] {
+				continue
+			}
+			reports[sample.ID] = true
+			if gap := expected[reportPrefix(sample.ID)]; gap != nil {
+				found[gap]++
 			}
 		}
+		if sample.Time.Before(from) || w.Committed[sample.ID] {
+			continue
+		}
+		if !sample.Time.After(to) {
+			w.Committed[sample.ID] = true
+		}
+		samples = append(samples, sample)
 	}
-	if len(filled) == 0 {
+	for _, gap := range expected {
+		if found[gap] < gap.Samples {
+			gap.Result, gap.Reason = GapIncomplete, "some are no longer stored"
+		}
+	}
+	return samples, nil
+}
+
+func reportPrefix(id string) string {
+	return id[:strings.LastIndexByte(id, '-')+1]
+}
+
+// CheckHeads visits the selected blockers and checks the number of roots against the same sample markers
+// used for coverage. A file can disappear between scans, leaving only part of a sample behind.
+func (w *Window) CheckHeads(
+	ctx context.Context,
+	stream *Stream,
+	from time.Time,
+	visit func(*StoredSession, time.Duration),
+) error {
+	if len(w.Blocking) == 0 {
 		return nil
 	}
-	found := make(map[*Gap]map[string]bool, len(filled))
-	for sample, err := range s.samples(
-		ctx,
-		from,
-		eventjournal.FieldMatch{
-			Name:  FieldEvent,
-			Value: EventSample,
-		},
-		eventjournal.FieldMatch{
-			Name:  FieldSource,
-			Value: SourceReport,
-		},
-	) {
+	// A report has a single row per session, even on a retry. Live samples can
+	// have several rows for different requests of the same session.
+	type reportHead struct {
+		sample  string
+		session int
+	}
+	reported := make(map[reportHead]bool)
+	found := make(map[string]int, len(w.Blocking))
+	for row, err := range stream.Heads(ctx, from) {
 		if err != nil {
 			return err
 		}
-		gap := filled[sample.ID[:strings.LastIndexByte(sample.ID, '-')+1]]
-		if gap == nil {
+		id := row.Sample.ID
+		interval, ok := w.Blocking[id]
+		if !ok {
 			continue
 		}
-		if found[gap] == nil {
-			found[gap] = make(map[string]bool)
+		if row.Source == SourceReport {
+			key := reportHead{id, row.Session.ID}
+			if reported[key] {
+				continue
+			}
+			reported[key] = true
 		}
-		found[gap][sample.ID] = true
-	}
-	for _, gap := range filled {
-		if len(found[gap]) < gap.Samples {
-			gap.Result, gap.Reason = GapIncomplete, "some of them are no longer stored"
+		// Old markers have no head count. The sum over all trees must at least
+		// cover the number of distinct blocked sessions in the sample.
+		if w.expected[id].count == 0 {
+			found[id] += row.Session.BlockedSessions
+		} else {
+			found[id]++
+		}
+		if visit != nil {
+			visit(&row, interval)
 		}
 	}
+	w.addLost(found)
 	return nil
+}
+
+func (w *Window) addLost(found map[string]int) {
+	gaps := make(map[string]*Unsampled)
+	for i := range w.Unsampled {
+		if prefix := w.Unsampled[i].gapPrefix; prefix != "" {
+			gaps[prefix] = &w.Unsampled[i]
+		}
+	}
+	var lost []Unsampled
+	for id, want := range w.expected {
+		if found[id] >= cmp.Or(want.count, want.blocked) {
+			continue
+		}
+		text := "Some rows that name blockers are no longer stored"
+		if want.cut {
+			text = "The sample row limit left out some blockers"
+		}
+		// Replace a gap's coverage claim instead of showing contradictory notes for the same time.
+		if gap := gaps[reportPrefix(id)]; gap != nil {
+			if !gap.MissingHeads || want.cut {
+				gap.Text = text
+				gap.MissingHeads = true
+			}
+			continue
+		}
+		lost = append(lost, Unsampled{
+			From:         want.at.Add(-w.Blocking[id]),
+			To:           want.at,
+			Text:         text,
+			MissingHeads: true,
+		})
+	}
+	slices.SortFunc(lost, func(a, b Unsampled) int { return a.From.Compare(b.From) })
+	for i, part := range lost {
+		if i > 0 && part.Text == lost[i-1].Text && part.From.Sub(lost[i-1].To) < minHole {
+			w.Unsampled[len(w.Unsampled)-1].To = part.To
+			continue
+		}
+		w.Unsampled = append(w.Unsampled, part)
+	}
+	w.sortUnsampled()
 }
 
 // holesOf returns the parts of a time frame that no span covers.

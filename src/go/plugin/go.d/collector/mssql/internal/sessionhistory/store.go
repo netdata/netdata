@@ -85,7 +85,7 @@ func (s *Store) Run(ctx context.Context) {
 
 // Finalize closes every stream after writing the queued rows. Jobs can still run then: they get
 // eventjournal.ErrClosed.
-func (s *Store) Finalize(context.Context) error {
+func (s *Store) Finalize(ctx context.Context) error {
 	s.mu.Lock()
 	s.closed = true
 	streams := slices.Collect(maps.Values(s.streams))
@@ -94,10 +94,16 @@ func (s *Store) Finalize(context.Context) error {
 	errs := make([]error, len(streams))
 	var wg sync.WaitGroup
 	for i, stream := range streams {
-		wg.Go(func() { errs[i] = stream.close() })
+		wg.Go(func() {
+			stream.busy <- struct{}{}
+			defer stream.unlock()
+			errs[i] = stream.close()
+		})
 	}
-	wg.Wait()
-	return errors.Join(errs...)
+	return await(ctx, func() error {
+		wg.Wait()
+		return errors.Join(errs...)
+	})
 }
 
 // maintain opens the streams that are not open and removes those that no job writes and that have no rows left.
@@ -119,56 +125,74 @@ func (s *Store) maintain(ctx context.Context) {
 }
 
 func (s *Store) maintainStream(ctx context.Context, name string) error {
-	stream, err := s.stream(name)
+	stream, err := s.acquire(ctx, name, true)
 	if err != nil {
 		return err
 	}
-	writer, err := stream.open(ctx)
-	if err != nil {
+	defer stream.unlock()
+	if _, err := stream.open(ctx); err != nil {
 		return err
 	}
-	inventory, err := writer.RetentionInventory()
-	if err != nil {
-		stream.discard(writer)
+	// Keep the reservation through removal. A recorder may release during the
+	// inventory, but there can be no later append until we give up the stream.
+	inventory, err := stream.inventory()
+	if err != nil || inventory.Summary().Rows > 0 || stream.owner.Load() != nil {
 		return err
-	}
-	if inventory.Summary().Rows > 0 {
-		return nil
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || stream.recorded {
-		return nil
 	}
 	if setAside, err := hasSetAsideFiles(stream.dir); err != nil || setAside {
 		return err
 	}
-	delete(s.streams, name)
-	return errors.Join(stream.close(), removeStream(stream.dir))
-}
-
-// stream returns the state of a stream and opens nothing.
-func (s *Store) stream(name string) (*openStream, error) {
+	if err := stream.close(); err != nil {
+		return err
+	}
+	err = removeStream(stream.dir)
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.streamLocked(name)
+	delete(s.streams, name)
+	s.mu.Unlock()
+	return err
 }
 
-func (s *Store) streamLocked(name string) (*openStream, error) {
-	if s.closed {
-		return nil, eventjournal.ErrClosed
-	}
-	stream, ok := s.streams[name]
-	if !ok {
-		stream = &openStream{
-			dir:      filepath.Join(s.root, name),
-			host:     s.host,
-			restrict: s.restrict,
+// acquire reserves one stream. Store.mu protects only the registry, never a
+// wait for the journal or the filesystem. Readers only consult existing writers.
+func (s *Store) acquire(ctx context.Context, name string, create bool) (*openStream, error) {
+	for {
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return nil, eventjournal.ErrClosed
 		}
-		s.streams[name] = stream
+		stream := s.streams[name]
+		if stream == nil && create {
+			stream = &openStream{
+				dir:      filepath.Join(s.root, name),
+				host:     s.host,
+				restrict: s.restrict,
+				busy:     make(chan struct{}, 1),
+			}
+			s.streams[name] = stream
+		}
+		s.mu.Unlock()
+		if stream == nil {
+			return nil, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case stream.busy <- struct{}{}:
+		}
+		if err := ctx.Err(); err != nil {
+			stream.unlock()
+			return nil, err
+		}
+		// Maintenance may have removed the stream while we waited.
+		s.mu.Lock()
+		current := !s.closed && s.streams[name] == stream
+		s.mu.Unlock()
+		if current {
+			return stream, nil
+		}
+		stream.unlock()
 	}
-	return stream, nil
 }
 
 // names lists the directories of the streams.
@@ -226,15 +250,13 @@ func (s *Store) Record(ctx context.Context, job string, policy eventjournal.Poli
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	name := streamName(job)
-	s.mu.Lock()
-	stream, err := s.streamLocked(name)
-	if err == nil {
-		stream.recorded = true
-	}
-	s.mu.Unlock()
+	stream, err := s.acquire(ctx, streamName(job), true)
 	if err != nil {
 		return nil, err
+	}
+	if stream.owner.Load() != nil {
+		stream.unlock()
+		return nil, eventjournal.ErrStreamBusy
 	}
 	r := &Recorder{
 		Stream: Stream{
@@ -244,16 +266,15 @@ func (s *Store) Record(ctx context.Context, job string, policy eventjournal.Poli
 		},
 		stream: stream,
 	}
-	var writer *journalWriter
-	err = await(ctx, func() (err error) {
-		writer, err = stream.configure(ctx, job, policy)
+	stream.owner.Store(r)
+	err = awaitStream(ctx, stream, func() (err error) {
+		r.writer, err = stream.configure(ctx, job, policy)
 		return err
 	})
 	if err != nil {
 		r.Release()
 		return nil, err
 	}
-	r.writer = writer
 	return r, nil
 }
 
@@ -262,13 +283,17 @@ type openStream struct {
 	dir      string
 	host     *eventjournal.HostIdentity
 	restrict func(root string) error
-	recorded bool // a job writes it; under Store.mu
 
-	mu     sync.Mutex // serializes opening and closing
-	closed bool
-	policy storedPolicy
-	writer atomic.Pointer[journalWriter]
+	// Release can relinquish ownership immediately. The next owner still
+	// waits for the previous operation to finish, even after cancellation.
+	owner      atomic.Pointer[Recorder]
+	busy       chan struct{} // protects the policy, writer and its host
+	policy     storedPolicy
+	writer     *journalWriter
+	writerHost eventjournal.Host
 }
+
+func (o *openStream) unlock() { <-o.busy }
 
 // configure sets the job and the limits of the stream and opens it.
 func (o *openStream) configure(
@@ -281,18 +306,13 @@ func (o *openStream) configure(
 		Job:     job,
 		Policy:  policy,
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.closed {
-		return nil, eventjournal.ErrClosed
-	}
 	if o.policy == (storedPolicy{}) {
 		// The stream is not open yet. Without a readable file there is nothing to keep.
 		o.policy, _ = readPolicy(o.dir)
 	}
 	if o.policy != wanted {
-		if writer := o.writer.Swap(nil); writer != nil {
-			_ = writer.Close()
+		if err := o.close(); err != nil {
+			return nil, err
 		}
 		if err := o.restrictRoot(); err != nil {
 			return nil, err
@@ -302,25 +322,20 @@ func (o *openStream) configure(
 		}
 		o.policy = wanted
 	}
-	return o.openLocked(ctx)
+	// A predecessor may have released without flushing. Its complete durable
+	// history must be visible to the successor's first recovery scan.
+	if o.writer != nil {
+		if err := o.flush(); err != nil {
+			return nil, err
+		}
+	}
+	return o.open(ctx)
 }
 
 // open returns the writer and opens the stream first if needed.
 func (o *openStream) open(ctx context.Context) (*journalWriter, error) {
-	if writer := o.writer.Load(); writer != nil {
-		return writer, nil
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.openLocked(ctx)
-}
-
-func (o *openStream) openLocked(ctx context.Context) (*journalWriter, error) {
-	if o.closed {
-		return nil, eventjournal.ErrClosed
-	}
-	if writer := o.writer.Load(); writer != nil {
-		return writer, nil
+	if o.writer != nil {
+		return o.writer, nil
 	}
 	// Each time, because the directory can be deleted while the process runs.
 	if err := o.restrictRoot(); err != nil {
@@ -354,7 +369,7 @@ func (o *openStream) openLocked(ctx context.Context) (*journalWriter, error) {
 	if err := writer.Start(); err != nil {
 		return nil, err
 	}
-	o.writer.Store(writer)
+	o.writer, o.writerHost = writer, host
 	return writer, nil
 }
 
@@ -367,29 +382,29 @@ func (o *openStream) restrictRoot() error {
 	return nil
 }
 
-// discard closes a writer that failed. The next open replaces it.
-func (o *openStream) discard(writer *journalWriter) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.writer.CompareAndSwap(writer, nil) {
-		_ = writer.Close() // the failure is known
-	}
-}
-
-func (o *openStream) isClosed() bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.closed
-}
-
 func (o *openStream) close() error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.closed = true
-	if writer := o.writer.Swap(nil); writer != nil {
-		return writer.Close()
+	if o.writer == nil {
+		return nil
+	}
+	writer := o.writer
+	o.writer, o.writerHost = nil, nil
+	return writer.Close()
+}
+
+func (o *openStream) flush() error {
+	if err := o.writer.Flush(); err != nil {
+		_ = o.close()
+		return err
 	}
 	return nil
+}
+
+func (o *openStream) inventory() (eventjournal.RetentionInventory, error) {
+	inventory, err := o.writer.RetentionInventory()
+	if err != nil {
+		_ = o.close()
+	}
+	return inventory, err
 }
 
 // Stream reads the history of one job.
@@ -404,21 +419,52 @@ func (s *Stream) Dir() string { return s.dir }
 
 // Flush brings the rows to disk that the process has queued, so that a reader finds them.
 func (s *Stream) Flush(ctx context.Context) error {
-	s.store.mu.Lock()
-	stream := s.store.streams[filepath.Base(s.dir)]
-	s.store.mu.Unlock()
+	if s.ReadOnly() {
+		return ctx.Err()
+	}
+	return s.withWriter(ctx, (*openStream).flush)
+}
+
+func (s *Stream) withWriter(ctx context.Context, f func(*openStream) error) error {
+	stream, err := s.store.acquire(ctx, filepath.Base(s.dir), false)
+	if err != nil {
+		return err
+	}
 	if stream == nil {
-		return nil
+		return errJournalReplaced
 	}
-	writer := stream.writer.Load()
-	if writer == nil {
-		return nil
+	if stream.writer == nil {
+		stream.unlock()
+		return errJournalReplaced
 	}
-	err := await(ctx, writer.Flush)
-	if errors.Is(err, eventjournal.ErrClosed) {
-		return nil // closing it brought them to disk
+	return awaitStream(ctx, stream, func() error { return f(stream) })
+}
+
+// ReadOnly reports whether this process has no running writer service.
+func (s *Stream) ReadOnly() bool {
+	select {
+	case <-s.store.running:
+		return false
+	default:
+		return true
 	}
-	return err
+}
+
+// Inventory flushes and inspects an existing writer, including a retired job's.
+// A terminal cannot confirm another process's cursor.
+func (s *Stream) Inventory(ctx context.Context) (eventjournal.RetentionInventory, error) {
+	if s.ReadOnly() {
+		return eventjournal.RetentionInventory{}, eventjournal.ErrNotStarted
+	}
+	var inventory eventjournal.RetentionInventory
+	err := s.withWriter(ctx, func(stream *openStream) (err error) {
+		inventory, err = stream.inventory()
+		return err
+	})
+	if err != nil {
+		return eventjournal.RetentionInventory{}, err
+	}
+	return inventory, nil
 }
 
 // Recorder writes the history of one job. It is not safe for concurrent use.
@@ -435,16 +481,29 @@ var errJournalReplaced = errors.New("the journal was closed and has to be opened
 
 // Release ends the write access. The stream stays open.
 func (r *Recorder) Release() {
-	r.store.mu.Lock()
-	defer r.store.mu.Unlock()
-	r.stream.recorded = false
+	r.stream.owner.CompareAndSwap(r, nil)
+}
+
+func (r *Recorder) run(ctx context.Context, f func() error) error {
+	stream, err := r.store.acquire(ctx, filepath.Base(r.dir), false)
+	if err != nil {
+		return err
+	}
+	if stream == nil {
+		return eventjournal.ErrClosed
+	}
+	if stream.owner.Load() != r {
+		stream.unlock()
+		return eventjournal.ErrClosed
+	}
+	return awaitStream(ctx, stream, f)
 }
 
 // Open opens the journal unless it is open, and reports whether it was opened since the last call, by anyone. That sets
 // damaged files aside, so rows that were stored before can be gone.
 func (r *Recorder) Open(ctx context.Context) (reopened bool, err error) {
 	var writer *journalWriter
-	err = await(ctx, func() (err error) {
+	err = r.run(ctx, func() (err error) {
 		writer, err = r.stream.open(ctx)
 		return err
 	})
@@ -488,15 +547,10 @@ func (r *Recorder) AddGap(ctx context.Context, gap Gap) error {
 }
 
 func (r *Recorder) add(ctx context.Context, rows ...*row) error {
-	var monotonic int64
-	if host, err := r.stream.host.CachedFallback(); err == nil {
-		monotonic = int64(host.MonotonicUsec())
-	}
-	for _, entry := range rows {
-		entry.job, entry.monotonic = r.Job, monotonic
-	}
 	return r.use(ctx, func(writer *journalWriter) error {
+		monotonic := int64(r.stream.writerHost.MonotonicUsec())
 		for _, entry := range rows {
+			entry.job, entry.monotonic = r.Job, monotonic
 			err := writer.Write(entry)
 			if errors.Is(err, eventjournal.ErrQueueFull) {
 				// This is the only producer, so the queue is empty after a flush.
@@ -519,22 +573,27 @@ func (r *Recorder) Flush(ctx context.Context) error {
 
 func (r *Recorder) use(ctx context.Context, f func(*journalWriter) error) error {
 	writer := r.writer
-	return await(ctx, func() error {
-		err := f(writer)
-		if err == nil {
-			return nil
-		}
-		r.stream.discard(writer)
-		if errors.Is(err, eventjournal.ErrClosed) && !r.stream.isClosed() {
+	return r.run(ctx, func() error {
+		if writer != r.stream.writer {
 			return errJournalReplaced
 		}
-		return err
+		if err := f(writer); err != nil {
+			_ = r.stream.close()
+			return err
+		}
+		return nil
 	})
 }
 
 // await runs f and stops waiting for it when ctx ends, because a stalled disk can hold f for any time. A panic of f is
 // an error, because nobody else can recover from it in this goroutine.
 func await(ctx context.Context, f func() error) error {
+	return awaitStream(ctx, nil, f)
+}
+
+// When a stream is reserved, transfer its reservation to the operation. Only
+// completion releases the stream, even if the caller stops waiting.
+func awaitStream(ctx context.Context, stream *openStream, f func() error) error {
 	done := make(chan error, 1)
 	go func() {
 		err := errors.New("internal error")
@@ -544,6 +603,9 @@ func await(ctx context.Context, f func() error) error {
 			}
 			done <- err
 		}()
+		if stream != nil {
+			defer stream.unlock()
+		}
 		err = f()
 	}()
 	select {

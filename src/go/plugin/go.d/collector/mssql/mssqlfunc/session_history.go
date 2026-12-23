@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -18,7 +19,10 @@ import (
 
 const (
 	sessionHistoryMethodID = "session-history"
-	sessionHistoryHelp     = "What the sessions of SQL Server did: running requests, blocked sessions and the sessions that block them, from the samples that a job with functions.session_history.enabled stores every 10 seconds. A session has one row in every sample that found it. The events failed and gap tell when there were no samples and why. WARNING: Query text may contain unmasked literals (potential PII)."
+	sessionHistoryHelp     = "Running requests and blockers from retained 10-second samples, including idle blockers. " +
+		"Live samples have one row per request. Failed samples and gaps show when recording stopped. " +
+		"SQL Server reports during gaps are best effort. Enable recording with functions.session_history.enabled. " +
+		"WARNING: Query text may contain unmasked literals (potential PII)."
 
 	// paramJournalSources is the selector of the journal SDK. A page can cover only one stream, so paramServer
 	// replaces it.
@@ -82,6 +86,7 @@ var sessionHistoryFieldNames = map[string]string{
 	sessionhistory.FieldQuery:            "Query",
 	sessionhistory.FieldSessions:         "Sessions",
 	sessionhistory.FieldStoredSessions:   "Stored Sessions",
+	sessionhistory.FieldHeads:            "Blocking Tree Heads",
 	sessionhistory.FieldThreshold:        "Blocked Process Threshold (ms)",
 	sessionhistory.FieldReason:           "Reason",
 	sessionhistory.FieldErrorNumber:      "SQL Server Error",
@@ -92,7 +97,7 @@ var sessionHistoryFieldNames = map[string]string{
 	sessionhistory.FieldGapResult:        "Gap Result",
 	sessionhistory.FieldGapFilledTo:      "Gap Filled To",
 	sessionhistory.FieldGapSamples:       "Samples From Reports",
-	sessionhistory.FieldGapMinWait:       "Shortest Certain Wait (ms)",
+	sessionhistory.FieldGapMinWait:       "Estimated Wait (ms)",
 }
 
 func sessionHistoryLogs(stream *sessionhistory.Stream) *eventjournal.LogsHandler {
@@ -149,18 +154,21 @@ func (h *historyHandler) sessionHistory(
 	if failed != nil {
 		return failed
 	}
-	if !req.Info {
-		if req.Payload, err = withoutServer(req.Payload); err != nil {
-			return funcapi.ErrorResponse(400, "%s", err)
-		}
-		// Without this the last sample can be missing. The job that writes the stream reports a failure.
-		_ = stream.Flush(ctx)
+	logs := sessionHistoryLogs(stream)
+	var response *funcapi.FunctionResponse
+	if req.Info {
+		response = logs.HandleRaw(ctx, req)
+	} else {
+		response = readSessionLogs(ctx, stream, logs, req)
 	}
-
-	scan := eventjournal.ReadWithLiveMetadata(ctx, req, sessionHistoryLogs(stream).HandleRawWithFiles)
-	raw := scan.Response.RawResponse
+	raw := response.RawResponse
 	if raw == nil {
-		return scan.Response
+		return response
+	}
+	if stream.ReadOnly() {
+		// A terminal has no writer service to confirm a cursor. Offer a single snapshot only.
+		delete(raw, "last_modified")
+		raw["pagination"] = map[string]any{"enabled": false}
 	}
 	if accepted, ok := raw["accepted_params"].([]any); ok {
 		accepted = slices.DeleteFunc(accepted, func(param any) bool { return param == paramJournalSources })
@@ -169,40 +177,144 @@ func (h *historyHandler) sessionHistory(
 	if req.Info || raw["accepted_params"] != nil {
 		raw["required_params"] = []any{selector.RequiredParam()}
 	}
-	if after, end, ok := scan.Window(); ok && !req.Info && raw["message"] != nil {
-		// The dashboard shows the rows of the gaps. Without them, or with a filter, only this tells what is missing.
-		window, err := stream.Window(ctx, time.UnixMicro(after), earliest(time.UnixMicro(end), time.Now()))
-		if err == nil && len(window.Unsampled) > 0 {
-			describeUnsampled(raw, window.Unsampled)
+	return response
+}
+
+// The SDK computes counts, facets, histograms and page boundaries as it reads. Limit that read to samples
+// with a final marker, including when a filter hides the markers themselves.
+func readSessionLogs(
+	ctx context.Context,
+	stream *sessionhistory.Stream,
+	logs *eventjournal.LogsHandler,
+	req funcapi.RawMethodRequest,
+) *funcapi.FunctionResponse {
+	query, err := parseSessionQuery(req.Payload)
+	if err != nil {
+		return funcapi.ErrorResponse(400, "%s", err)
+	}
+	// Use the SDK's own normalization, including relative times and sub-second boundaries.
+	info := req
+	query.fields["info"] = true
+	info.Payload, _ = json.Marshal(query.fields)
+	bounds := eventjournal.ReadWithLiveMetadata(ctx, info, logs.HandleRawWithFiles)
+	after, end, ok := bounds.Window()
+	if !ok {
+		return bounds.Response
+	}
+	readOnly := stream.ReadOnly()
+	var before *eventjournal.QueryView
+	var cursor uint64
+	if readOnly {
+		if query.paging() {
+			return funcapi.UnavailableResponse("Session history paging requires the running Agent.")
 		}
+	} else {
+		inventory, err := stream.Inventory(ctx)
+		if err != nil {
+			return funcapi.UnavailableResponse(eventjournal.ScanUnconfirmedCursor.Message())
+		}
+		before = before.WithFiles(inventory.Files)
+		cursor = uint64(inventory.Summary().LastJournalUsec)
+	}
+
+	from, to := time.UnixMicro(after), time.UnixMicro(end-1)
+	window, err := stream.Window(ctx, from, earliest(to, time.Now()))
+	if err == nil {
+		err = window.CheckHeads(ctx, stream, from, nil)
+	}
+	if err != nil {
+		return funcapi.UnavailableResponse("Could not verify session history coverage. Retry the query.")
+	}
+	req.Payload = query.committed(after, end-1, window.Committed)
+	scan := eventjournal.ReadWithLiveMetadata(ctx, req, logs.HandleRawWithFiles)
+	raw := scan.Response.RawResponse
+	if raw == nil || raw["status"] != 200 {
+		return scan.Response
+	}
+	if readOnly {
+		if raw["partial"] == true {
+			return funcapi.UnavailableResponse(eventjournal.ScanIncomplete.Message())
+		}
+	} else {
+		inventory, err := stream.Inventory(ctx)
+		if err != nil {
+			return funcapi.UnavailableResponse(eventjournal.ScanUnconfirmedCursor.Message())
+		}
+		// Do not advance past an append whose marker was absent from our window.
+		if issue := scan.Check(before, before.WithFiles(inventory.Files), cursor, true); issue != "" {
+			return funcapi.UnavailableResponse(issue.Message())
+		}
+	}
+	if echo, ok := raw["_request"].(map[string]any); ok {
+		echo["selections"] = query.selections
+	}
+	if raw["message"] != nil && len(window.Unsampled) > 0 {
+		describeUnsampled(raw, window.Unsampled)
 	}
 	return scan.Response
 }
 
-// withoutServer removes the selection of the server, which the journal SDK would take for a filter.
-func withoutServer(payload []byte) ([]byte, error) {
-	if len(bytes.TrimSpace(payload)) == 0 {
-		return payload, nil
+type sessionQuery struct {
+	fields     map[string]any
+	selections map[string]any
+}
+
+func parseSessionQuery(payload []byte) (sessionQuery, error) {
+	q := sessionQuery{
+		fields: make(map[string]any),
 	}
-	var request map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &request); err != nil {
-		return nil, err
-	}
-	delete(request, paramServer)
-	if raw, ok := request["selections"]; ok {
-		var selections map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &selections); err != nil {
-			return nil, err
+	if len(bytes.TrimSpace(payload)) != 0 {
+		if err := json.Unmarshal(payload, &q.fields); err != nil {
+			return q, err
 		}
-		delete(selections, paramServer)
-		delete(selections, paramJournalSources)
-		raw, err := json.Marshal(selections)
-		if err != nil {
-			return nil, err
+		if q.fields == nil {
+			return q, fmt.Errorf("session history request must be an object")
 		}
-		request["selections"] = raw
 	}
-	return json.Marshal(request)
+	delete(q.fields, paramServer)
+	selections, ok := q.fields["selections"].(map[string]any)
+	if !ok && q.fields["selections"] != nil {
+		return q, fmt.Errorf("selections must be an object")
+	}
+	delete(selections, paramServer)
+	delete(selections, paramJournalSources)
+	q.selections = selections
+	return q, nil
+}
+
+func (q sessionQuery) paging() bool {
+	anchor, _ := q.fields["anchor"].(float64)
+	since, _ := q.fields["if_modified_since"].(float64)
+	return anchor > 0 || since > 0 || q.fields["tail"] == true
+}
+
+func (q sessionQuery) committed(after, before int64, committed map[string]bool) []byte {
+	delete(q.fields, "info")
+	q.fields["after"], q.fields["before"] = after, before
+	filters := make(map[string]any, len(q.selections)+1)
+	maps.Copy(filters, q.selections)
+	var ids []string
+	if selected, ok := filters[sessionhistory.FieldSampleID].([]any); ok && len(selected) > 0 {
+		for _, value := range selected {
+			if id, ok := value.(string); ok && (id == sessionhistory.NoSampleID || committed[id]) {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 {
+			// An empty selection means all values to the SDK. No writer emits this ID.
+			ids = []string{"!missing"}
+		}
+	} else {
+		ids = make([]string, 0, len(committed)+1)
+		ids = append(ids, sessionhistory.NoSampleID)
+		for id := range committed {
+			ids = append(ids, id)
+		}
+	}
+	filters[sessionhistory.FieldSampleID] = ids
+	q.fields["selections"] = filters
+	payload, _ := json.Marshal(q.fields)
+	return payload
 }
 
 // describeUnsampled adds the times without samples to the message of a response.
@@ -219,15 +331,19 @@ func describeUnsampled(raw map[string]any, parts []sessionhistory.Unsampled) {
 	}
 	const layout = "2006-01-02 15:04:05"
 	for _, part := range parts[:min(len(parts), listed)] {
+		prefix := "No samples"
+		if part.MissingHeads {
+			prefix = "Missing blockers"
+		}
 		texts = append(texts, fmt.Sprintf(
-			"No samples from %s to %s UTC. %s.",
+			"%s from %s to %s UTC. %s.", prefix,
 			part.From.UTC().Format(layout),
 			part.To.UTC().Format(layout),
 			part.Text,
 		))
 	}
 	if more := len(parts) - listed; more > 0 {
-		texts = append(texts, fmt.Sprintf("%d more times without samples: see the rows with the event \"gap\".", more))
+		texts = append(texts, fmt.Sprintf("%d more intervals with missing samples or blockers.", more))
 	}
 	message["description"] = strings.Join(texts, " ")
 	message["status"] = "warning"

@@ -4,6 +4,7 @@ package mssqlfunc
 
 import (
 	"context"
+	"database/sql/driver"
 	"fmt"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory/sessionhistorytest"
 )
 
 // reportXML is an event as SQL Server writes it. The parts are attributes and the query of each side.
@@ -223,7 +225,13 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 	for _, report := range s.reports {
 		reports.AddRow(fileName(s.files[len(s.files)-1]), clock(report.at), report.xml)
 	}
-	mock.ExpectQuery("WHERE object_name = N'blocked_process_report'").WillReturnRows(reports)
+	args := []driver.Value{reportFile + "_0_*.xel"}
+	for _, gap := range gaps {
+		if gap.Server.Name == s.name {
+			args = append(args, gap.ServerFrom, gap.ServerTo)
+		}
+	}
+	mock.ExpectQuery("WHERE object_name = N'blocked_process_report'").WithArgs(args...).WillReturnRows(reports)
 	if s.afterRead != nil {
 		s.afterRead(&s)
 	}
@@ -261,7 +269,7 @@ func agentClock(start time.Time, seconds float64) time.Time {
 
 func testGap(start time.Time, from, to float64) sessionhistory.Gap {
 	return sessionhistory.Gap{
-		Time: agentClock(start, to+10),
+		Time: agentClock(start, to),
 		From: agentClock(start, from),
 		To:   agentClock(start, to),
 		Server: sessionhistory.Server{
@@ -529,6 +537,13 @@ func TestGapFiller_Coverage(t *testing.T) {
 			wantResult: sessionhistory.GapNotFilled,
 			wantReason: `there is no event session "blocked"`,
 		},
+		"the event file target changes during the read": {
+			change: func(s *reportServer) {
+				s.afterRead = func(s *reportServer) { s.file = "other.xel" }
+			},
+			wantResult: sessionhistory.GapNotFilled,
+			wantReason: "the event file target changed",
+		},
 		"the threshold is not the same before and after the gap": {
 			changeGap:  func(g *sessionhistory.Gap) { g.Threshold = sessionhistory.Threshold{} },
 			wantResult: sessionhistory.GapIncomplete,
@@ -636,7 +651,9 @@ func TestGapFiller_StopsAtLimit(t *testing.T) {
 		start := time.Now()
 		server := defaultReportServer()
 		server.reports = []serverReport{
-			waits(-900, 52, 51, 12), waits(-890, 52, 51, 22), waits(-880, 52, 51, 32), waits(-300, 52, 51, 12),
+			waits(-890, 52, 51, 22), waits(-900, 52, 51, 12),
+			// A later gap arrives before the last report of the first one.
+			waits(-300, 52, 51, 12), waits(-880, 52, 51, 32),
 		}
 		gaps := openReportGaps(testGap(start, -1000, -800), testGap(start, -400, -100))
 		fills, _, err := server.fill(t, gaps, 2*len(server.reports[0].xml))
@@ -645,8 +662,118 @@ func TestGapFiller_StopsAtLimit(t *testing.T) {
 		assert.Equal(t, []string{
 			"-900 for 10s: 51 heads 1 (session, 12s); 52 waits for 51",
 			"-890 for 10s: 51 heads 1 (session, 22s); 52 waits for 51",
-			"-1000--800 partial, 2 samples up to -881",
+			"-1000--800 incomplete, 2 samples",
 		}, fillText(start, fills[0]))
+		assert.NotEmpty(t, fills[0].Reason)
+		assert.Zero(t, fills[0].FilledTo)
+	})
+}
+
+func TestGapFiller_InterruptedFillAfterRetention(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		server := defaultReportServer()
+		server.started, server.files, server.restarted = -180000.0, []float64{-180000}, -190000
+		server.reports = []serverReport{waits(-22*3600, 52, 51, 25), waits(-2*3600, 54, 53, 25)}
+		gap := testGap(start, -23*3600, -100)
+		fills, _, err := server.fill(t, openReportGaps(gap), reportReadMaxBytes)
+		require.NoError(t, err)
+		require.Len(t, fills[0].Samples, 2)
+
+		// Interrupt after writing both samples, before the closing gap row.
+		policy := sessionhistory.DefaultPolicy()
+		policy.MaxDuration = 24 * time.Hour
+		rec, err := sessionhistorytest.Run(t).Record(t.Context(), "local", policy)
+		require.NoError(t, err)
+		defer rec.Release()
+		require.NoError(t, rec.AddGap(t.Context(), gap))
+		for _, sample := range fills[0].Samples {
+			require.NoError(t, rec.AddSample(t.Context(), sample.Sample, sample.Sessions))
+		}
+		require.NoError(t, rec.Flush(t.Context()))
+		time.Sleep(12 * time.Hour)
+		open, err := rec.OpenGaps(t.Context(), time.Now().Add(-policy.MaxDuration))
+		require.NoError(t, err)
+		require.Len(t, open, 1)
+		gaps, err := ReportGaps(open, rec.Reported(t.Context(), open[0].Time))
+		require.NoError(t, err)
+		require.Equal(t, 1, gaps[0].NotFilled("interrupted").Gap.Samples)
+
+		// The same SQL events, now twelve hours older. Reconcile the entire
+		// gap, without replaying the sample that survived.
+		server.restarted -= 12 * 3600
+		server.reports = []serverReport{waits(-34*3600, 52, 51, 25), waits(-14*3600, 54, 53, 25)}
+		resumed, _, err := server.fill(t, gaps, reportReadMaxBytes)
+		require.NoError(t, err)
+		require.Len(t, resumed, 1)
+		assert.Equal(t, fills[0].Samples[:1], resumed[0].Samples)
+		assert.Equal(t, 2, resumed[0].Gap.Samples)
+		assert.Equal(t, sessionhistory.GapComplete, resumed[0].Result, resumed[0].Reason)
+	})
+}
+
+func TestGapFiller_TruncatedTrees(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := defaultReportServer()
+		for i := range maxSampleSessions + 1 {
+			server.reports = append(server.reports, waits(-500, 1000+i, 100+i, 25))
+		}
+		fills, _, err := server.fill(t, openReportGaps(testGap(time.Now(), -1000, -100)), reportReadMaxBytes)
+		require.NoError(t, err)
+		require.Len(t, fills[0].Samples, 1)
+		sample := fills[0].Samples[0]
+		assert.Len(t, sample.Sessions, maxSampleSessions)
+		assert.Equal(t, maxSampleSessions+1, sample.Heads)
+		assert.Equal(t, sessionhistory.GapIncomplete, fills[0].Result)
+		assert.NotEmpty(t, fills[0].Reason)
+	})
+}
+
+func TestGapFiller_ReplayAfterTruncatedRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		gap := testGap(start, -1000, -100)
+		server := defaultReportServer()
+		server.reports = []serverReport{
+			waits(-500, 52, 51, 25), waits(-499.9, 53, 51, 26), waits(-490, 54, 51, 35),
+		}
+		first, _, err := server.fill(t, openReportGaps(gap), len(server.reports[0].xml))
+		require.NoError(t, err)
+		require.Len(t, first[0].Samples, 1)
+		require.Equal(t, sessionhistory.GapIncomplete, first[0].Result)
+		sample := first[0].Samples[0]
+		rec, err := sessionhistorytest.Run(t).Record(t.Context(), "local", sessionhistory.DefaultPolicy())
+		require.NoError(t, err)
+		defer rec.Release()
+		require.NoError(t, rec.AddGap(t.Context(), gap))
+		require.NoError(t, rec.AddSample(t.Context(), sample.Sample, sample.Sessions))
+		require.NoError(t, rec.Flush(t.Context()))
+		gaps, err := ReportGaps([]sessionhistory.Gap{gap}, rec.Reported(t.Context(), gap.Time))
+		require.NoError(t, err)
+
+		// The longer read changes the end of the first round and hence its
+		// ID. It must not publish the same session twice.
+		resumed, _, err := server.fill(t, gaps, reportReadMaxBytes)
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			"-490 for 9.9s: 51 heads 1 (session, 35s); 54 waits for 51",
+			"-1000--100 incomplete, 2 samples",
+		}, fillText(start, resumed[0]))
+	})
+}
+
+func TestGapFiller_DamagedReportAffectsOnlyItsGap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		server := defaultReportServer()
+		server.reports = []serverReport{{at: -900, xml: "<event/>"}, waits(-300, 52, 51, 12)}
+		gaps := openReportGaps(testGap(start, -1000, -800), testGap(start, -400, -100))
+		fills, _, err := server.fill(t, gaps, reportReadMaxBytes)
+		require.NoError(t, err)
+		require.Len(t, fills, 2)
+		assert.Equal(t, sessionhistory.GapIncomplete, fills[0].Result)
+		assert.Equal(t, sessionhistory.GapComplete, fills[1].Result)
+		assert.Len(t, fills[1].Samples, 1)
 	})
 }
 
@@ -672,6 +799,7 @@ func TestGapFiller_ContinuesInterruptedFill(t *testing.T) {
 					Session: session,
 				})
 			}
+			sample.StoredSessions = len(sample.Sessions)
 			rows = append(rows, sessionhistory.StoredSession{
 				Sample: sample.Sample,
 			})

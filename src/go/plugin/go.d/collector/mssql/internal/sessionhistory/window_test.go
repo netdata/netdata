@@ -50,8 +50,8 @@ func TestStream_Window(t *testing.T) {
 	}
 	closedGap := openGap
 	closedGap.Result, closedGap.MinWait, closedGap.Samples = GapComplete, 40*time.Second, 1
-	const deleted = "Lock waits that SQL Server reported are in the history, but some can be missing: " +
-		"some of them are no longer stored"
+	const deleted = "Some lock wait reports may be missing: some are no longer stored " +
+		"(SQL Server reporting is best effort, estimated wait threshold 40s)"
 	filledWithTwo, quiet := closedGap, closedGap
 	filledWithTwo.Samples, quiet.Samples = 2, 0
 	repeated := samples(15, 25) // after the clock was set back
@@ -158,7 +158,9 @@ func TestStream_Window(t *testing.T) {
 			samples: append(samples(10, 60), samples(300, 320)...),
 			gaps:    []Gap{quiet},
 			to:      320,
-			want:    []string{"60-290 SQL Server reported no lock wait of 40s or longer"},
+			want: []string{
+				"60-290 No lock wait reports found in the available files (SQL Server reporting is best effort, estimated wait threshold 40s)",
+			},
 		},
 		"a closed gap with reports": {
 			samples:  append(append(samples(10, 60), samples(300, 320)...), reported),
@@ -236,24 +238,113 @@ func TestStream_Window_AfterAgeLimit(t *testing.T) {
 				Source:          SourceReport,
 				Time:            start.Add(-time.Duration(hours) * time.Hour),
 				Interval:        10 * time.Second,
+				Sessions:        1,
+				Heads:           1,
 				BlockedSessions: 1,
-			}, nil))
+			}, []Session{{ID: 51, Head: HeadSession, BlockedSessions: 1}}))
 		}
 		require.NoError(t, recorder.AddGap(t.Context(), gap))
-		text := func() (string, int) {
-			require.NoError(t, recorder.Flush(t.Context()))
-			window, err := recorder.Window(t.Context(), gap.From, gap.To)
-			require.NoError(t, err)
-			require.Len(t, window.Unsampled, 1)
-			return window.Unsampled[0].Text, len(window.Blocking)
-		}
-		complete, blocking := text()
-		assert.Equal(t, "Every lock wait of 20s or longer is in the history", complete)
-		assert.Equal(t, gap.Samples, blocking)
+		require.NoError(t, recorder.Flush(t.Context()))
+		before, err := recorder.Window(t.Context(), gap.From, gap.To)
+		require.NoError(t, err)
+		require.Len(t, before.Unsampled, 1)
+		assert.Equal(t, gap.Summary(), before.Unsampled[0].Text)
+		require.Len(t, before.Blocking, gap.Samples)
 
+		// Between the marker and root scans, some files expire. Neither this request nor
+		// the next one may still report that all the evidence is available.
 		time.Sleep(12 * time.Hour)
-		incomplete, blocking := text()
-		require.Less(t, blocking, gap.Samples)
-		assert.Contains(t, incomplete, "some can be missing")
+		require.NoError(t, recorder.Flush(t.Context()))
+		require.NoError(t, before.CheckHeads(t.Context(), &recorder.Stream, gap.From, nil))
+		require.Len(t, before.Unsampled, 1)
+		assert.Equal(t, "Some rows that name blockers are no longer stored", before.Unsampled[0].Text)
+		after, err := recorder.Window(t.Context(), gap.From, gap.To)
+		require.NoError(t, err)
+		require.Len(t, after.Unsampled, 1)
+		require.Less(t, len(after.Blocking), gap.Samples)
+		assert.Contains(t, after.Unsampled[0].Text, "may be missing")
 	})
+}
+
+func TestStream_Window_Committed(t *testing.T) {
+	recorder := newTestRecorder(t, newTestStore(t, t.TempDir()), "local", DefaultPolicy())
+	now := time.Now().Truncate(time.Second)
+	gap := Gap{
+		Time:    now,
+		From:    now.Add(-80 * time.Second),
+		To:      now.Add(-20 * time.Second),
+		Result:  GapComplete,
+		Samples: 2,
+		MinWait: 20 * time.Second,
+	}
+	id := gap.SampleIDPrefix() + "1"
+	for _, sample := range []Sample{
+		{ID: "idle", Time: now.Add(-10 * time.Second), Source: SourceAgent},
+		{ID: "next", Time: now, Source: SourceAgent},
+		{ID: id, Time: now.Add(-30 * time.Second), Source: SourceReport, BlockedSessions: 1},
+		{ID: id, Time: now.Add(-30 * time.Second), Source: SourceReport, BlockedSessions: 1},
+	} {
+		sample.Interval = 10 * time.Second
+		require.NoError(t, recorder.AddSample(t.Context(), sample, nil))
+	}
+	require.NoError(t, recorder.AddGap(t.Context(), gap))
+	require.NoError(t, recorder.Flush(t.Context()))
+	w, err := recorder.Window(t.Context(), now.Add(-30*time.Second), now.Add(-10*time.Second))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"idle": true, id: true}, w.Committed)
+	assert.Empty(t, w.Blocking, "the report ends at the left boundary")
+	require.Len(t, w.Unsampled, 1)
+	assert.Contains(t, w.Unsampled[0].Text, "no longer stored", "a duplicate cannot replace a missing report")
+}
+
+// A repeated report has one session per ID. Another copy of a root cannot fill
+// the place of a different root whose journal file has expired.
+func TestWindow_CheckHeads_RepeatedReport(t *testing.T) {
+	for name, heads := range map[string]int{
+		"marker records two roots":                  2,
+		"older marker records two blocked sessions": 0,
+	} {
+		t.Run(name, func(t *testing.T) {
+			recorder := newTestRecorder(t, newTestStore(t, t.TempDir()), "local", DefaultPolicy())
+			now := time.Now().Truncate(time.Second)
+			gap := Gap{
+				Time:    now,
+				From:    now.Add(-time.Minute),
+				To:      now,
+				Result:  GapComplete,
+				Samples: 1,
+				MinWait: 20 * time.Second,
+			}
+			sample := Sample{
+				ID:              gap.SampleIDPrefix() + "1",
+				Source:          SourceReport,
+				Time:            now.Add(-20 * time.Second),
+				Interval:        10 * time.Second,
+				Sessions:        4,
+				BlockedSessions: 2,
+				Heads:           heads,
+				StoredSessions:  3,
+			}
+			for range 2 {
+				require.NoError(
+					t,
+					recorder.AddSample(t.Context(), sample, []Session{{ID: 51, Head: HeadSession, BlockedSessions: 1}}),
+				)
+			}
+			require.NoError(t, recorder.AddGap(t.Context(), gap))
+			require.NoError(t, recorder.Flush(t.Context()))
+			w, err := recorder.Window(t.Context(), gap.From, gap.To)
+			require.NoError(t, err)
+			var sessions []int
+			require.NoError(
+				t,
+				w.CheckHeads(t.Context(), &recorder.Stream, gap.From, func(row *StoredSession, _ time.Duration) {
+					sessions = append(sessions, row.Session.ID)
+				}),
+			)
+			assert.Equal(t, []int{51}, sessions)
+			require.Len(t, w.Unsampled, 1)
+			assert.True(t, w.Unsampled[0].MissingHeads)
+		})
+	}
 }

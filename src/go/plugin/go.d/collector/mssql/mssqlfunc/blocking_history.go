@@ -18,7 +18,9 @@ import (
 
 const (
 	blockingHistoryMethodID = "blocking-history"
-	blockingHistoryHelp     = "Sessions that blocked others in the selected timeframe and waited for nobody themselves, from the samples that a job with functions.session_history.enabled stores every 10 seconds. Times without samples come first, named Not recorded: other blocks are possible in them. Then the blockers, with the most blocked session time first. Blocks that ended between two samples are not included. Session History has the blocked sessions. WARNING: Query text may contain unmasked literals (potential PII)."
+	blockingHistoryHelp     = "Root blockers ranked by estimated blocked session time, from retained 10-second samples and SQL Server lock wait reports. " +
+		"Not recorded rows flag gaps or missing blockers. SQL Server reports are best effort and can miss waits. " +
+		"Session History shows the individual requests. WARNING: Query text may contain unmasked literals (potential PII)."
 
 	// blockingHistoryLimit is the highest number of blockers.
 	blockingHistoryLimit = 500
@@ -263,8 +265,9 @@ func readBlockerLines(
 	stream *sessionhistory.Stream,
 	after, before time.Time,
 ) ([]*blockerLine, error) {
-	// Without this the last sample can be missing. The job that writes the stream reports a failure.
-	_ = stream.Flush(ctx)
+	if err := stream.Flush(ctx); err != nil {
+		return nil, err
+	}
 	window, err := stream.Window(ctx, after, before)
 	if err != nil {
 		return nil, err
@@ -273,32 +276,24 @@ func readBlockerLines(
 		lines:         make(map[string]*blockerLine),
 		byTransaction: make(map[string]*blockerLine),
 	}
-	if len(window.Blocking) > 0 {
-		found := make(map[string]bool, len(window.Blocking))
-		var reported []*sessionhistory.StoredSession
-		for row, err := range stream.Heads(ctx, after) {
-			if err != nil {
-				return nil, err
-			}
-			interval, ok := window.Blocking[row.Sample.ID]
-			found[row.Sample.ID] = ok
-			switch {
-			case !ok:
-			case row.Source == sessionhistory.SourceReport:
-				reported = append(reported, &row)
-			default:
-				blockers.add(&row, interval)
-			}
+	var reported []*sessionhistory.StoredSession
+	err = window.CheckHeads(ctx, stream, after, func(row *sessionhistory.StoredSession, interval time.Duration) {
+		if row.Source == sessionhistory.SourceReport {
+			reported = append(reported, row)
+		} else {
+			blockers.add(row, interval)
 		}
-		// Last, because the samples of the Agent tell which session a report is about. An interrupted fill can have
-		// written the rows of a sample in two parts.
-		slices.SortStableFunc(reported, func(a, b *sessionhistory.StoredSession) int {
-			return cmp.Or(a.Time.Compare(b.Time), strings.Compare(a.Sample.ID, b.Sample.ID))
-		})
-		for _, row := range reported {
-			blockers.add(row, window.Blocking[row.Sample.ID])
-		}
-		window.AddLost(found)
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Agent samples identify the sessions in reports. Group the reports by sample as an interrupted
+	// fill can have written the rows of a sample in two parts.
+	slices.SortStableFunc(reported, func(a, b *sessionhistory.StoredSession) int {
+		return cmp.Or(a.Time.Compare(b.Time), strings.Compare(a.Sample.ID, b.Sample.ID))
+	})
+	for _, row := range reported {
+		blockers.add(row, window.Blocking[row.Sample.ID])
 	}
 	return append(unsampledLines(window.Unsampled), blockers.ranked()...), nil
 }
@@ -342,6 +337,9 @@ func unsampledLines(parts []sessionhistory.Unsampled) []*blockerLine {
 			}
 		}
 		line.note = fmt.Sprintf("%d shorter times without samples, %s in total", len(rest), total.Round(time.Second))
+		if slices.ContainsFunc(rest, func(part sessionhistory.Unsampled) bool { return part.MissingHeads }) {
+			line.note += ". Some blockers are missing from the ranking"
+		}
 		lines = append(lines, line)
 	}
 	return lines
@@ -404,7 +402,7 @@ var blockingHistoryColumns = func() []blockingHistoryColumn {
 		column(
 			durationColumnMeta(
 				"Blocking Time",
-				"How long the blocker blocked others, with an error of up to 10 seconds per block",
+				"Estimated time spent blocking others within the selection, counting overlapping intervals once",
 			),
 			measured(func(l *blockerLine) any { return l.blockingTime.Milliseconds() }),
 		),
@@ -448,7 +446,7 @@ var blockingHistoryColumns = func() []blockingHistoryColumn {
 			session(func(s *sessionhistory.Session) any { return optional(s.Query) }),
 		),
 		column(
-			textColumnMeta("Note", "What is known about a time without samples"),
+			textColumnMeta("Note", "Gaps in sampling or missing blockers"),
 			func(l *blockerLine) any { return optional(l.note) },
 		),
 	}
@@ -486,7 +484,7 @@ var blockingHistoryColumns = func() []blockingHistoryColumn {
 		column(
 			textColumnMeta(
 				"Source",
-				"Samples of Netdata, or reports of SQL Server for a time without samples. Reports begin when a wait has reached the threshold, so their times are lower.",
+				"Netdata samples or SQL Server reports. Reports can miss lock waits and underestimate their duration.",
 			),
 			func(l *blockerLine) any { return optional(l.source()) },
 		),

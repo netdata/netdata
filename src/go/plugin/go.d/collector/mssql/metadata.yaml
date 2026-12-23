@@ -126,8 +126,9 @@ modules:
             - `running-queries` returns at most 500 rows, including blockers. A row is skipped if its required
               blockers do not fit. See [Running Queries](#running-queries) for how the limit applies to each row.
             - Session history holds what it found every 10 seconds. A block that ends between two samples is not in it. A
-              sample stores at most 200 sessions: blockers first, then blocked sessions, then running requests. Its
-              totals count all of them. `blocking-history` returns at most 500 blockers.
+              sample stores up to 200 rows, prioritizing the heads of blocking trees, other blockers, blocked requests
+              and then running requests. Totals include rows beyond the limit. `blocking-history` warns when some heads
+              are missing and returns at most 500 blockers.
         performance_impact:
           description: |
             Negligible on the Agent host. On the monitored instance, each collection runs about 20 to 30 lightweight
@@ -488,8 +489,9 @@ modules:
               required: false
               group: Functions
               detailed_description: |
-                The table under Performance Impact shows how long this space lasts. More space also makes older timeframes
-                slower to open: up to 3 seconds at 2 GB.
+                The table under Performance Impact shows how long this space lasts. Allow additional disk space for
+                one damaged journal file per job for up to 7 days and, on Windows, files still open by readers.
+                These files can exceed the limit even after the job is removed or the limit is lowered.
             - name: functions.session_history.retention.max_duration
               description: How long to keep the history of this job, such as `30d`. At least 1 day.
               default_value: 30d
@@ -793,8 +795,9 @@ modules:
               job has started.
           - error: "Blocking History shows `Not recorded` rows"
             cause: |
-              Netdata has no samples of that time. The `Note` of the row tells why, and what is known nevertheless:
+              The `Note` explains what is missing and which reports were available for the interval.
 
+              - The 200-row limit left out some blockers, or part of a sample is no longer stored.
               - The Agent or the job did not run, or the sample failed.
               - The time is before session history was turned on, or its history was deleted to stay within the limits.
               - The Extended Events session does not exist, does not run, or started after that time.
@@ -1867,16 +1870,16 @@ modules:
               one minute ranks above one that stopped a single session for ten minutes.
             - `Blocking Time` counts for as long as anybody waited. It includes clients that cancel at their timeout and try
               again, which no single wait shows.
-            - The numbers come from samples, 10 seconds apart. Blocks that end between two samples are not listed.
-            - Times that SQL Server reported have lower numbers: a wait is in them only after it has reached the blocked
-              process threshold.
+            - Times are estimates. Netdata samples every 10 seconds and can miss blocks that end between samples.
+              Each interval counts only within the selection. Where reports and samples overlap, the time counts once.
+            - SQL Server reports can miss lock waits and underestimate their duration.
             - Some blocks have no session at the top, and their row says so: an orphaned distributed transaction, sessions
               that wait for each other, or a parallel query while more than 250 sessions wait for locks.
 
-            Rows named `Not recorded` come first. They are the times without samples, for example because the Agent
-            was stopped or could not connect. Their `Note` tells what is known: "no lock wait was reported" and
-            "nothing is known" are different answers. A wait that was too short for a report is never ruled out. To
-            see the blocked sessions, open [Session History](#session-history) for the same server and timeframe.
+            Rows named `Not recorded` come first. Read `Note` to see which intervals have gaps or missing blockers.
+            A complete read means Netdata detected no loss in the available reports. SQL Server can miss waits,
+            and a threshold or filter change that was reversed during an outage can go undetected. To see the blocked
+            requests, open [Session History](#session-history) for the same server and timeframe.
           parameters:
             - id: server
               name: Server
@@ -1900,7 +1903,7 @@ modules:
               default: Now
               options: []
           returns:
-            description: One row per blocker, up to 500, after the times without samples.
+            description: One row per blocker, up to 500, after any rows about gaps or missing blockers.
             columns:
               - name: Blocker
                 type: string
@@ -1917,7 +1920,7 @@ modules:
               - name: Blocking Time
                 type: duration
                 unit: "milliseconds"
-                description: "How long the blocker blocked others, with an error of up to 10 seconds per block."
+                description: "Estimated time spent blocking others within the selection, counting overlapping intervals once."
               - name: Longest Wait
                 type: duration
                 unit: "milliseconds"
@@ -1983,7 +1986,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Samples of Netdata, or reports of SQL Server for a time without samples. Reports begin when a wait has reached the threshold, so their times are lower."
+                description: "Netdata samples or SQL Server reports. Reports can miss lock waits and underestimate their duration."
               - name: Row ID
                 type: string
                 unit: ""
@@ -2022,9 +2025,10 @@ modules:
                   GO
                   ```
 
-                  - SQL Server reports once per threshold and not when a wait passes it. Only a wait that lasts twice
-                    the threshold, here 20 seconds, is certain to be reported. If clients give up earlier and try
-                    again, choose a threshold below half of their timeout.
+                  - [SQL Server reports on a best-effort basis](https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/blocked-process-threshold-server-configuration-option).
+                    Twice the threshold (20 seconds here) is an estimate of how long a single lock wait may need
+                    to last to appear in a report. Even longer waits can be missed. Each client retry starts a new
+                    wait. For clients that time out, consider a threshold below half their timeout.
                   - The threshold applies to the whole server. If it is set already, keep it: other tools can depend on it.
                     [Microsoft recommends](https://learn.microsoft.com/en-us/sql/relational-databases/policy-based-management/increase-or-disable-blocked-process-threshold)
                     at least 5 seconds.
@@ -2036,7 +2040,8 @@ modules:
                   If you named the session differently, set `functions.session_history.event_session_name`.
 
                   To verify, stop the job or the Agent, let one session block another one for 30 seconds, and start it again. The
-                  blocker is listed after about a minute, with `SQL Server reports` in the hidden column `Source`.
+                  blocker should appear after about a minute with `SQL Server reports` in the hidden column `Source`.
+                  If it does not, check the `Note` for that interval and the event files.
           availability: |
             Appears when a job with the option has started, and answers while the job, or SQL Server, is down. Sampling needs the same versions and grants as `running-queries`. Returns HTTP 503 when there is no history, HTTP 404 when the selected job has none, and HTTP 504 when reading takes longer than 30 seconds.
           require_cloud: true
@@ -2053,15 +2058,17 @@ modules:
 
             | Event | Row |
             |:---|:---|
-            | `session` | One session in one sample. A session has a row in every sample that found it, 10 seconds apart. |
-            | `sample` | One sample, with the number of all sessions and blocked sessions that it found. |
+            | `session` | One row per request in a live sample, plus blockers with no active request. A report groups requests by session. |
+            | `sample` | Totals before the row limit, the number of stored rows and the number of distinct blocked sessions. |
             | `failed` | The first sample that failed, and every change of the reason. |
             | `gap` | A time without samples: one row when it is found, and one that tells whether reports of SQL Server filled it. |
 
-            - Stored are running requests, blocked sessions and every blocker, also an idle one. An idle session that blocks
-              nobody is not stored.
+            - A live sample can include several requests from the same session. Idle sessions appear only when
+              they block others. Compare `Sessions` with `Stored Sessions` to see whether the 200-row limit applied.
             - Rows with the source `report` come from [reports of SQL Server](#record-blocked-processes-while-netdata-is-down)
-              and not from a sample. They have only long blocks, and neither request counters nor login times.
+              during gaps in sampling. They lack request counters and login times. Reporting is best effort.
+              A `complete` gap means Netdata detected no loss while reading available reports. Check the warning
+              above the rows for missing history after retention.
             - Query text is cut at 4096 UTF-8 bytes. For an idle session it is the last text that it ran, which may not be the
               statement that took the lock.
           parameters:
@@ -2074,7 +2081,7 @@ modules:
               options: []
           returns:
             description: |
-              One row per session and sample, newest first, and the rows of samples, failures and gaps. The histogram counts rows by role. Each column's description names its journal field.
+              Requests and blockers, newest first, along with sample totals, failures and gaps. The histogram counts rows by role. Each column's description names its journal field.
             columns:
               - name: Message
                 type: string
@@ -2142,7 +2149,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Field `MSSQL_SAMPLE_ID`: the same for all rows of a sample."
+                description: "Field `MSSQL_SAMPLE_ID`: shared by all rows of a sample. Failures and gaps use `-`."
               - name: Sample Interval (ms)
                 type: integer
                 unit: "milliseconds"
@@ -2152,12 +2159,17 @@ modules:
                 type: integer
                 unit: ""
                 visibility: hidden
-                description: "Field `MSSQL_SESSIONS`: for a sample, the sessions that it found."
+                description: "Field `MSSQL_SESSIONS`: request and blocker rows found before the limit applies."
+              - name: Blocking Tree Heads
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_TREE_HEADS`: heads of blocking trees found before the row limit applies."
               - name: Stored Sessions
                 type: integer
                 unit: ""
                 visibility: hidden
-                description: "Field `MSSQL_STORED_SESSIONS`: for a sample, the sessions that it stored, 200 at most."
+                description: "Field `MSSQL_STORED_SESSIONS`: request and blocker rows stored in the sample, 200 at most."
               - name: Blocked Process Threshold (ms)
                 type: integer
                 unit: "milliseconds"
@@ -2332,28 +2344,28 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Field `MSSQL_GAP_RESULT`: `open` until the reports are read, then `complete`, `partial`, `incomplete` or `not filled`."
+                description: "Field `MSSQL_GAP_RESULT`: `open` while waiting for reports, `complete` when read without detected loss, `incomplete` if reports may be missing, or `not filled` when unavailable. Older `partial` results count as incomplete."
               - name: Gap Filled To
                 type: timestamp
                 unit: ""
                 visibility: hidden
-                description: "Field `MSSQL_GAP_FILLED_TO`: for a `partial` gap, up to when it is complete."
+                description: "Field `MSSQL_GAP_FILLED_TO`: estimated end of coverage recorded by older versions for a `partial` gap."
               - name: Samples From Reports
                 type: integer
                 unit: ""
                 visibility: hidden
                 description: "Field `MSSQL_GAP_SAMPLES`: samples that were made from reports for this gap."
-              - name: Shortest Certain Wait (ms)
+              - name: Estimated Wait (ms)
                 type: integer
                 unit: "milliseconds"
                 visibility: hidden
-                description: "Field `MSSQL_GAP_MIN_WAIT_MS`: a wait of at least this time is certain to be reported, in a gap that is `complete` or in the filled part of a `partial` one."
+                description: "Field `MSSQL_GAP_MIN_WAIT_MS`: twice the blocked process threshold. This estimates the length of a lock wait likely to be reported. SQL Server can miss longer waits."
           performance: |
-            Reads only the history on the disk of the Agent: about 1 second for a page at 1 GB of history, and up to 3 seconds at 2 GB for an old timeframe. The recording itself is described under Performance Impact.
+            Reads the journal on the Agent. Wider timeframes include more samples to verify and can take longer. The recording cost is described under Performance Impact.
           security: |
             Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata.
           availability: |
-            Appears when a job with the option has started, and answers while the job, or SQL Server, is down. Sampling needs the same versions and grants as `running-queries`. Returns HTTP 503 when there is no history, and HTTP 404 when the selected job has none.
+            Appears when a job with the option has started, and answers while the job, or SQL Server, is down. Sampling needs the same versions and grants as `running-queries`. Returns HTTP 503 when there is no history or the journal read could not be verified, and HTTP 404 when the selected job has none. Retry a failed read.
           require_cloud: true
         - id: deadlock-info
           name: Deadlock Info

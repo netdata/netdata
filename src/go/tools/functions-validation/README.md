@@ -126,7 +126,13 @@ name a blocker.
 
 The session-sampler and blocking-history tests need the same server for themselves. The second one also sets `blocked
 process threshold` to 5 seconds and back to 0, and creates and drops an Extended Events session. Its event file, some
-kilobytes, stays in the log folder of SQL Server. It takes about a minute.
+kilobytes, stays in the log folder of SQL Server. Allow about two minutes. The test waits for a real report, then
+releases the lock before the next live sample. It also checks that the same blocker seen in reports and live
+samples receives credit only once. The sampler test exercises parallel workers with different wait types and durations.
+
+Run the MSSQL unit tests as well. They cover interrupted fills, retention during recovery and queries, and more
+independent blocking trees than the 200-row sample limit. A complete read covers the reports available to the
+Agent. SQL Server reports on a best-effort basis, so a successful read cannot prove that every lock wait was reported.
 
 The timeout test briefly occupies each Function's pool with `WAITFOR`, then calls the Function with a shorter metrics
 timeout. It verifies that waiting for a connection uses the Function budget. The Running Queries connection test

@@ -140,9 +140,15 @@ type sessionRecorder struct {
 	filling chan gapFillResult // of the fill that runs now, otherwise nil
 	// outdated tells that the stream can have lost rows since the fill began: its gaps, or samples that it counts.
 	outdated bool
-	// Since the last fill that worked.
-	readFailures, storageFailures int
-	nextFill                      time.Time
+	// A gap can open while another is backing off. Only an attempted gap spends a retry.
+	retries         map[int64]gapRetry // by gap start in microseconds
+	storageFailures int
+	nextFill        time.Time // all reads need a working journal
+}
+
+type gapRetry struct {
+	failures int
+	next     time.Time
 }
 
 type gapFillResult struct {
@@ -156,11 +162,8 @@ type gapFillResult struct {
 func (r *sessionRecorder) run(ctx context.Context) {
 	ticker := time.NewTicker(sampleEvery)
 	defer ticker.Stop()
-	defer func() {
-		if r.filling != nil {
-			<-r.filling // it ends with ctx
-		}
-	}()
+	// The fill owns its connection and sends one buffered result. A blocked file read must not hold up job
+	// cancellation. Only this goroutine writes results to the stream.
 	r.protected(func() { r.record(ctx) })
 	for {
 		r.startFill(ctx)
@@ -224,10 +227,13 @@ func (r *sessionRecorder) record(ctx context.Context) {
 		return
 	}
 	r.last, r.lastAt, r.failure = &sample, at, nil
-	if gap != nil && gap.Result == sessionhistory.GapOpen {
-		// A write that failed can have stored a shorter version of this gap.
+	if gap != nil {
+		// An interrupted write may have left an earlier version of this recovery intent.
 		r.gaps = slices.DeleteFunc(r.gaps, func(g sessionhistory.Gap) bool { return g.From.Equal(gap.From) })
-		r.gaps = append(r.gaps, *gap)
+		delete(r.retries, gap.From.UnixMicro())
+		if gap.Result == sessionhistory.GapOpen {
+			r.gaps = append(r.gaps, *gap)
+		}
 	}
 }
 
@@ -241,20 +247,51 @@ func (r *sessionRecorder) resume(ctx context.Context) error {
 	if err != nil || r.resumed {
 		return err
 	}
-	last, err := r.stream.LastSample(ctx)
-	if err != nil {
-		return err
+	// A journal scan observes cancellation between entries. A blocked filesystem call may outlive this job.
+	type state struct {
+		last *sessionhistory.Sample
+		gaps []sessionhistory.Gap
+		err  error
 	}
-	gaps, err := r.stream.OpenGaps(ctx, time.Now().Add(-r.maxAge))
-	if err != nil {
-		return err
+	stream, from := r.stream, time.Now().Add(-r.maxAge)
+	ready := make(chan state, 1)
+	go func() {
+		var result state
+		defer func() {
+			if v := recover(); v != nil {
+				r.panicked(v)
+				result.err = errors.New("internal error reading session history")
+			}
+			ready <- result
+		}()
+		result.last, result.err = stream.LastSample(ctx)
+		if result.err == nil && ctx.Err() == nil {
+			result.gaps, result.err = stream.OpenGaps(ctx, from)
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case result := <-ready:
+		if result.err != nil {
+			return result.err
+		}
+		if r.last == nil || result.last == nil || !result.last.Time.Equal(r.last.Time) {
+			r.lastAt = time.Time{}
+		}
+		r.last, r.gaps, r.resumed = result.last, result.gaps, true
+		if len(r.retries) > 0 {
+			retries := make(map[int64]gapRetry)
+			for _, gap := range r.gaps {
+				key := gap.From.UnixMicro()
+				if retry, ok := r.retries[key]; ok {
+					retries[key] = retry
+				}
+			}
+			r.retries = retries
+		}
+		return nil
 	}
-	// A failed write can leave its sample without the gap before it, so a sample newer than the known one does not count.
-	if r.last == nil || last == nil || last.Time.Before(r.last.Time) {
-		r.last, r.lastAt = last, time.Time{}
-	}
-	r.gaps, r.resumed = slices.Clone(gaps), true
-	return nil
 }
 
 func (r *sessionRecorder) store(
@@ -264,10 +301,13 @@ func (r *sessionRecorder) store(
 	gap *sessionhistory.Gap,
 ) error {
 	return r.write(ctx, func() error {
-		if err := r.stream.AddSample(ctx, sample, sessions); err != nil || gap == nil {
-			return err
+		// The sample marker advances the recovery point. Every prefix containing it must include the gap.
+		if gap != nil {
+			if err := r.stream.AddGap(ctx, *gap); err != nil {
+				return err
+			}
 		}
-		return r.stream.AddGap(ctx, *gap)
+		return r.stream.AddSample(ctx, sample, sessions)
 	})
 }
 
@@ -299,10 +339,25 @@ func (r *sessionRecorder) addAndFlush(ctx context.Context, add func() error) err
 // startFill starts to read reports for the open gaps unless that runs already or has to wait. The last sample must be
 // in the history: an outage must not use up the retries, and SQL Server must not read files for nothing.
 func (r *sessionRecorder) startFill(ctx context.Context) {
-	if r.filling != nil || !r.resumed || len(r.gaps) == 0 || r.failure != nil || time.Now().Before(r.nextFill) {
+	now := time.Now()
+	if r.filling != nil || !r.resumed || r.last == nil || r.failure != nil || now.Before(r.nextFill) ||
+		ctx.Err() != nil {
 		return
 	}
-	gaps, filling := slices.Clone(r.gaps), make(chan gapFillResult, 1)
+	var gaps []sessionhistory.Gap
+	for _, gap := range r.gaps {
+		if now.Before(r.retries[gap.From.UnixMicro()].next) {
+			continue
+		}
+		gaps = append(gaps, gap)
+		if len(gaps) == mssqlfunc.ReportReadMaxGaps {
+			break
+		}
+	}
+	if len(gaps) == 0 {
+		return
+	}
+	filling := make(chan gapFillResult, 1)
 	r.filling, r.outdated = filling, false
 	go func() {
 		result := gapFillResult{
@@ -311,11 +366,15 @@ func (r *sessionRecorder) startFill(ctx context.Context) {
 		defer func() {
 			if v := recover(); v != nil {
 				r.panicked(v)
+				if result.gaps == nil {
+					result.storageErr = errors.New("internal error reading stored reports")
+				}
 			}
 			filling <- result
 		}()
-		result.gaps, result.storageErr = mssqlfunc.ReportGaps(gaps, r.stream.Reported(ctx, gaps[0].Time))
-		if result.storageErr == nil {
+		// Reports from an interrupted fill can predate a later version of the same gap.
+		result.gaps, result.storageErr = mssqlfunc.ReportGaps(gaps, r.stream.Reported(ctx, gaps[0].From))
+		if result.storageErr == nil && ctx.Err() == nil {
 			result.fills, result.err = r.fill(ctx, result.gaps)
 		}
 	}()
@@ -335,23 +394,37 @@ func (r *sessionRecorder) finishFill(ctx context.Context, result gapFillResult) 
 		reason, number := mssqlfunc.ReadFailure(result.err)
 		r.Limit("mssql:session_history_fill", 1, sessionHistoryWarnEvery).
 			Warningf("session history: reading blocked process reports failed: %s (SQL Server error %d)", reason, number)
-		if r.readFailures < len(gapFillRetries) {
-			r.nextFill = time.Now().Add(gapFillRetries[r.readFailures])
-			r.readFailures++
-			return
+		if r.retries == nil {
+			r.retries = make(map[int64]gapRetry)
 		}
+		now := time.Now()
 		for _, gap := range result.gaps {
-			fills = append(fills, gap.NotFilled("the blocked process reports could not be read: "+reason))
+			key := gap.From.UnixMicro()
+			retry := r.retries[key]
+			if retry.failures == len(gapFillRetries) {
+				fills = append(fills, gap.NotFilled("the blocked process reports could not be read: "+reason))
+				continue
+			}
+			retry.next = now.Add(gapFillRetries[retry.failures])
+			retry.failures++
+			r.retries[key] = retry
+		}
+		if len(fills) == 0 {
+			return
 		}
 	}
 	if err := r.storeFills(ctx, fills); err != nil {
 		r.fillNotStored(ctx, err)
 		return
 	}
-	r.readFailures, r.storageFailures, r.nextFill = 0, 0, time.Time{}
-	r.gaps = slices.DeleteFunc(r.gaps, func(gap sessionhistory.Gap) bool {
-		return slices.ContainsFunc(fills, func(fill mssqlfunc.GapFill) bool { return fill.From.Equal(gap.From) })
-	})
+	r.storageFailures, r.nextFill = 0, time.Time{}
+	closed := make(map[int64]bool, len(fills))
+	for _, fill := range fills {
+		key := fill.From.UnixMicro()
+		closed[key] = true
+		delete(r.retries, key)
+	}
+	r.gaps = slices.DeleteFunc(r.gaps, func(gap sessionhistory.Gap) bool { return closed[gap.From.UnixMicro()] })
 }
 
 // fillNotStored leaves the gaps open, also after the last retry: the reports are still in the files of SQL Server.
@@ -365,8 +438,15 @@ func (r *sessionRecorder) fillNotStored(ctx context.Context, err error) {
 // rows in order of time need fewer files.
 func (r *sessionRecorder) storeFills(ctx context.Context, fills []mssqlfunc.GapFill) error {
 	return r.write(ctx, func() error {
-		for _, fill := range fills {
+		cutoff := wallClock(time.Now().Add(-r.maxAge))
+		for i := range fills {
+			fill := &fills[i]
 			for _, sample := range fill.Samples {
+				if sample.Time.Before(cutoff) {
+					fill.Result, fill.Reason = sessionhistory.GapIncomplete, "some reports are older than the history limit"
+					fill.Gap.Samples--
+					continue
+				}
 				if err := r.stream.AddSample(ctx, sample.Sample, sample.Sessions); err != nil {
 					return err
 				}
@@ -411,14 +491,14 @@ func (r *sessionRecorder) storageFailed(ctx context.Context, err error) bool {
 	return true
 }
 
-// gapBefore returns the time without samples before this one, if there is any. It ends where the interval of the
-// sample begins, so that no time counts twice.
+// Include reports right up to recovery. A wait can end just before the first good sample. Window assigns
+// overlapping intervals only once when it combines reports with that sample.
 func (r *sessionRecorder) gapBefore(sample sessionhistory.Sample) *sessionhistory.Gap {
 	gap := &sessionhistory.Gap{
 		Time:     sample.Time,
-		To:       sample.Time.Add(-sampleEvery),
+		To:       sample.Time,
 		Server:   sample.Server,
-		ServerTo: sample.ServerTime.Add(-sampleEvery),
+		ServerTo: sample.ServerTime,
 		Result:   sessionhistory.GapOpen,
 	}
 	if r.last != nil && r.last.Threshold == sample.Threshold {
@@ -427,6 +507,11 @@ func (r *sessionRecorder) gapBefore(sample sessionhistory.Sample) *sessionhistor
 	if r.last == nil {
 		// The event files of the server can go back to before the history was turned on.
 		gap.From, gap.ServerFrom = sample.Time.Add(-r.maxAge), sample.ServerTime.Add(-r.maxAge)
+		// An interrupted first write can leave just the open gap. Reuse its identity on restart.
+		if len(r.gaps) > 0 && !r.gaps[0].From.After(gap.From) {
+			gap.From = r.gaps[0].From
+			gap.ServerFrom = sample.ServerTime.Add(gap.From.Sub(sample.Time))
+		}
 		return gap
 	}
 	if sample.Time.Sub(r.last.Time) <= maxSampleDistance {

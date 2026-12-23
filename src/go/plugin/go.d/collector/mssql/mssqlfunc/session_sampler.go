@@ -142,12 +142,13 @@ func (s *SessionSampler) Read(ctx context.Context) (sessionhistory.Sample, []ses
 		return fail(err)
 	}
 
-	sampled := newSampledSessions(rows, tree)
+	sampled, heads := newSampledSessions(rows, tree)
 	sample := sessionhistory.Sample{
 		Source:          sessionhistory.SourceAgent,
 		Server:          server.Server,
 		ServerTime:      server.now,
 		Sessions:        len(sampled),
+		Heads:           heads,
 		BlockedSessions: countBlockedSessions(rows),
 		Threshold:       server.threshold,
 	}
@@ -193,15 +194,25 @@ func (r sessionReader) readParallelLockWaits(ctx context.Context) (map[requestKe
 	return waits, err
 }
 
+// Rank the narrow worker rows first, so that only one wait per request
+// crosses the connection, with both its type and duration from that worker.
 const queryParallelLockWaits = `
-SELECT t.session_id, t.request_id, MAX(w.last_wait_type), MAX(i.ms_ticks - w.wait_started_ms_ticks),
+WITH waits AS (
+  SELECT t.session_id, t.request_id, w.last_wait_type, w.wait_started_ms_ticks,
+    ROW_NUMBER() OVER (
+      PARTITION BY t.session_id, t.request_id
+      ORDER BY w.wait_started_ms_ticks, t.exec_context_id, t.worker_address
+    ) AS wait_rank
+  FROM sys.dm_os_tasks AS t
+  INNER HASH JOIN sys.dm_os_workers AS w ON w.worker_address = t.worker_address
+  WHERE t.exec_context_id > 0 AND w.state = N'SUSPENDED' AND w.last_wait_type LIKE N'LCK[_]%'
+)
+SELECT w.session_id, w.request_id, w.last_wait_type, i.ms_ticks - w.wait_started_ms_ticks,
   r.start_time, r.connection_id, r.task_address
-FROM sys.dm_os_tasks AS t
-INNER HASH JOIN sys.dm_os_workers AS w ON w.worker_address = t.worker_address
-INNER HASH JOIN sys.dm_exec_requests AS r ON r.session_id = t.session_id AND r.request_id = t.request_id
+FROM waits AS w
+INNER HASH JOIN sys.dm_exec_requests AS r ON r.session_id = w.session_id AND r.request_id = w.request_id
 CROSS JOIN sys.dm_os_sys_info AS i
-WHERE t.exec_context_id > 0 AND w.state = N'SUSPENDED' AND w.last_wait_type LIKE N'LCK[_]%'
-GROUP BY t.session_id, t.request_id, r.start_time, r.connection_id, r.task_address;
+WHERE w.wait_rank = 1;
 `
 
 // sampledSession is a row with its place in the blocking tree.
@@ -215,7 +226,7 @@ type sampledSession struct {
 
 // newSampledSessions places the rows in their trees and orders them by what is worth storing: the tops of trees,
 // other blockers, blocked sessions by wait, and running requests by duration.
-func newSampledSessions(rows []*sessionRow, tree blockingTree) []sampledSession {
+func newSampledSessions(rows []*sessionRow, tree blockingTree) ([]sampledSession, int) {
 	blocking := make(map[int]bool)
 	for _, row := range rows {
 		for _, blocker := range row.blockers {
@@ -232,6 +243,7 @@ func newSampledSessions(rows []*sessionRow, tree blockingTree) []sampledSession 
 	}
 
 	sampled := make([]sampledSession, len(rows))
+	heads := 0
 	for i, row := range rows {
 		s := sampledSession{
 			row:  row,
@@ -241,6 +253,7 @@ func newSampledSessions(rows []*sessionRow, tree blockingTree) []sampledSession 
 			s.root = top
 		}
 		if s.head != "" {
+			heads++
 			s.longestWait = longest[row]
 		}
 		switch blocked := len(row.blockers) > 0; {
@@ -263,7 +276,7 @@ func newSampledSessions(rows []*sessionRow, tree blockingTree) []sampledSession 
 			cmp.Compare(b.row.duration, a.row.duration),
 		)
 	})
-	return sampled
+	return sampled, heads
 }
 
 // topOfTree follows the parents of a row and remembers the result for all rows on the way.

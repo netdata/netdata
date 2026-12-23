@@ -142,10 +142,10 @@ DROP EVENT SESSION [%s] ON SERVER; EXEC sp_configure 'blocked process threshold'
 			return sessionhistory.Gap{
 				Time:       to.Time,
 				From:       from.Time,
-				To:         to.Time.Add(-10 * time.Second),
+				To:         to.Time,
 				Server:     to.Server,
 				ServerFrom: from.ServerTime,
-				ServerTo:   to.ServerTime.Add(-10 * time.Second),
+				ServerTo:   to.ServerTime,
 				Result:     sessionhistory.GapOpen,
 				Threshold:  to.Threshold,
 			}
@@ -158,6 +158,50 @@ DROP EVENT SESSION [%s] ON SERVER; EXEC sp_configure 'blocked process threshold'
 		assert.Equal(t, "the event session does not run", fills[0].Reason)
 
 		lab.exec(t, fmt.Sprintf("USE master; ALTER EVENT SESSION [%s] ON SERVER STATE = START", eventSession))
+		t.Run("a wait that ends before the first recovered sample", func(t *testing.T) {
+			reader := reportReader{
+				db:           h.login.db,
+				eventSession: eventSession,
+				maxBytes:     reportReadMaxBytes,
+			}
+			server, err := reader.readServer(t.Context(), h.serverInfo)
+			require.NoError(t, err)
+			source, reason, err := reader.readSource(t.Context(), server)
+			require.NoError(t, err)
+			require.Empty(t, reason)
+			first := h.sample(t, time.Second)
+			time.Sleep(26 * time.Second) // long enough to make a gap before the wait starts
+			root, waiter := lab.open(t, "short root"), lab.open(t, "short waiter")
+			root.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 3")
+			waiter.start("UPDATE dbo.t SET v = 2 WHERE id = 3")
+			lab.waitBlocked(t, waiter)
+			// End the block as soon as its report is visible. Neither live sample can reveal the blocker.
+			require.Eventually(t, func() bool {
+				read, err := reader.readReports(t.Context(), source.target, []ReportGap{{Gap: sessionhistory.Gap{
+					ServerFrom: first.ServerTime,
+					ServerTo:   first.ServerTime.Add(time.Since(first.Time)),
+				}}})
+				return err == nil && len(read.reports) > 0
+			}, 30*time.Second, 250*time.Millisecond)
+			root.exec("ROLLBACK")
+			lab.eventually(
+				t,
+				"SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE session_id = @id AND status = 'sleeping'",
+				waiter,
+			)
+			recovered := h.sample(t, 10*time.Second)
+			require.Zero(t, first.BlockedSessions)
+			require.Zero(t, recovered.BlockedSessions)
+			fills, err := filler.Fill(t.Context(), openReportGaps(gapOf(first, recovered)))
+			require.NoError(t, err)
+			require.Len(t, fills, 1)
+			require.NotEmpty(t, fills[0].Samples)
+			last := fills[0].Samples[len(fills[0].Samples)-1]
+			require.NotEmpty(t, last.Sessions)
+			assert.Equal(t, root.id, last.Sessions[0].ID)
+			assert.True(t, last.ServerTime.After(recovered.ServerTime.Add(-10*time.Second)))
+		})
+
 		root, middle, leaf := lab.open(t, "root"), lab.open(t, "middle"), lab.open(t, "leaf")
 		root.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 1 /* idle root */")
 		middle.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 2")
@@ -167,20 +211,34 @@ DROP EVENT SESSION [%s] ON SERVER; EXEC sp_configure 'blocked process threshold'
 		lab.waitBlocked(t, leaf)
 
 		before = h.sample(t, time.Second)
-		time.Sleep(40 * time.Second)
+		time.Sleep(40 * time.Second) // duration of the outage, independent of event dispatch
 		after := h.sample(t, 10*time.Second)
 		root.exec("ROLLBACK")
 		gap := gapOf(before, after)
 
-		connections := h.login.db.Stats().MaxIdleClosed
-		fills, err = filler.Fill(t.Context(), openReportGaps(gap))
-		require.NoError(t, err)
-		require.Len(t, fills, 1)
-		fill := fills[0]
+		// A successful read of the files alone does not prove that reports have arrived.
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		var fill GapFill
+		for {
+			connections := h.login.db.Stats().MaxIdleClosed
+			fills, err = filler.Fill(ctx, openReportGaps(gap))
+			require.NoError(t, err)
+			require.Len(t, fills, 1)
+			assert.Equal(t, connections+1, h.login.db.Stats().MaxIdleClosed, "one connection for all reads")
+			fill = fills[0]
+			if len(fill.Samples) >= 3 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("only %d rounds of reports arrived: %s", len(fill.Samples), fill.Reason)
+			case <-time.After(time.Second):
+			}
+		}
 		assert.Equal(t, sessionhistory.GapComplete, fill.Result, fill.Reason)
 		assert.Equal(t, 10*time.Second, fill.MinWait)
-		assert.Equal(t, connections+1, h.login.db.Stats().MaxIdleClosed, "one connection for all reads")
-		require.InDelta(t, 3, len(fill.Samples), 1)
+		require.InDelta(t, 4, len(fill.Samples), 1)
 		last := fill.Samples[len(fill.Samples)-1]
 		require.Len(t, last.Sessions, 3)
 		assert.Equal(t, []int{3, 2}, []int{last.Sample.Sessions, last.BlockedSessions})

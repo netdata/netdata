@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"time"
@@ -23,20 +24,9 @@ type StoredSession struct {
 
 // Samples reads the samples whose time is not before from, in the order in which they were written.
 func (s *Stream) Samples(ctx context.Context, from time.Time) iter.Seq2[Sample, error] {
-	return s.samples(ctx, from, eventjournal.FieldMatch{
-		Name:  FieldEvent,
-		Value: EventSample,
-	})
-}
-
-func (s *Stream) samples(
-	ctx context.Context,
-	from time.Time,
-	matches ...eventjournal.FieldMatch,
-) iter.Seq2[Sample, error] {
 	return scanRows(ctx, eventjournal.ScanConfig{
 		Dir:      s.dir,
-		Matches:  matches,
+		Matches:  []eventjournal.FieldMatch{{Name: FieldEvent, Value: EventSample}},
 		FromUsec: scanStart(from),
 	}, func(r *StoredSession) (Sample, bool) { return r.Sample, !r.Time.Before(from) }, (*fieldParser).session)
 }
@@ -168,21 +158,9 @@ type fieldParser struct {
 }
 
 func (p *fieldParser) session(r *StoredSession, name string, value []byte) {
-	root := func() *Root {
-		if r.Root == nil {
-			r.Root = &Root{}
-		}
-		return r.Root
-	}
-	request := func() *Request {
-		if r.Request == nil {
-			r.Request = &Request{}
-		}
-		return r.Request
-	}
 	switch name {
 	case fieldTime:
-		r.Time = time.UnixMicro(p.int(value))
+		r.Time = time.UnixMicro(p.int64(value))
 	case FieldSampleID:
 		r.Sample.ID = string(value)
 	case FieldSource:
@@ -196,19 +174,26 @@ func (p *fieldParser) session(r *StoredSession, name string, value []byte) {
 	case FieldServerTime:
 		r.ServerTime = p.time(value)
 	case FieldSessions:
-		r.Sessions = int(p.int(value))
+		r.Sessions = p.int(value)
+	case FieldHeads:
+		r.Heads = p.int(value)
 	case FieldStoredSessions:
-		r.StoredSessions = int(p.int(value))
+		r.StoredSessions = p.int(value)
 	case FieldBlockedSessions:
 		// The field has the count of the row: of the whole sample, or of one session.
-		n := int(p.int(value))
+		n := p.int(value)
 		r.Sample.BlockedSessions, r.Session.BlockedSessions = n, n
-
 	case FieldThreshold:
 		r.Threshold = p.threshold(value)
+	default:
+		p.sessionDetails(&r.Session, name, value)
+	}
+}
 
+func (p *fieldParser) sessionDetails(r *Session, name string, value []byte) {
+	switch name {
 	case FieldSession:
-		r.Session.ID = int(p.int(value))
+		r.ID = p.int(value)
 	case FieldLoginTime:
 		r.LoginTime = p.time(value)
 	case FieldRole:
@@ -241,30 +226,12 @@ func (p *fieldParser) session(r *StoredSession, name string, value []byte) {
 		r.WaitResource = string(value)
 	case FieldBlockedBy:
 		r.BlockedBy = string(value)
-	case FieldRootSession:
-		root().Session = int(p.int(value))
-	case FieldRootApplication:
-		root().Application = string(value)
-	case FieldRootHost:
-		root().Host = string(value)
-	case FieldRootLogin:
-		root().Login = string(value)
-	case FieldRequest:
-		request().ID = int(p.int(value))
-	case FieldRequestStart:
-		request().Start = p.time(value)
 	case FieldDuration:
 		r.Duration = p.duration(value)
-	case FieldCPUTime:
-		request().CPUTime = p.duration(value)
-	case FieldLogicalReads:
-		request().LogicalReads = p.int(value)
-	case FieldWrites:
-		request().Writes = p.int(value)
 	case FieldOpenTransactions:
-		r.OpenTransactions = int(p.int(value))
+		r.OpenTransactions = p.int(value)
 	case FieldTransactionID:
-		r.TransactionID = p.int(value)
+		r.TransactionID = p.int64(value)
 	case FieldTransactionStart:
 		r.TransactionStart = p.time(value)
 	case FieldIsolationLevel:
@@ -273,24 +240,61 @@ func (p *fieldParser) session(r *StoredSession, name string, value []byte) {
 		r.QueryHash = string(value)
 	case FieldQuery:
 		r.Query = string(value)
+	default:
+		p.rootOrRequest(r, name, value)
+	}
+}
+
+func (p *fieldParser) rootOrRequest(r *Session, name string, value []byte) {
+	root := func() *Root {
+		if r.Root == nil {
+			r.Root = &Root{}
+		}
+		return r.Root
+	}
+	request := func() *Request {
+		if r.Request == nil {
+			r.Request = &Request{}
+		}
+		return r.Request
+	}
+	switch name {
+	case FieldRootSession:
+		root().Session = p.int(value)
+	case FieldRootApplication:
+		root().Application = string(value)
+	case FieldRootHost:
+		root().Host = string(value)
+	case FieldRootLogin:
+		root().Login = string(value)
+	case FieldRequest:
+		request().ID = p.int(value)
+	case FieldRequestStart:
+		request().Start = p.time(value)
+	case FieldCPUTime:
+		request().CPUTime = p.duration(value)
+	case FieldLogicalReads:
+		request().LogicalReads = p.int64(value)
+	case FieldWrites:
+		request().Writes = p.int64(value)
 	}
 }
 
 func (p *fieldParser) failure(r *Failure, name string, value []byte) {
 	switch name {
 	case fieldTime:
-		r.Time = time.UnixMicro(p.int(value))
+		r.Time = time.UnixMicro(p.int64(value))
 	case FieldReason:
 		r.Reason = string(value)
 	case FieldErrorNumber:
-		r.ErrorNumber = int(p.int(value))
+		r.ErrorNumber = p.int(value)
 	}
 }
 
 func (p *fieldParser) gap(g *Gap, name string, value []byte) {
 	switch name {
 	case fieldTime:
-		g.Time = time.UnixMicro(p.int(value))
+		g.Time = time.UnixMicro(p.int64(value))
 	case FieldGapFrom:
 		g.From = p.time(value)
 	case FieldGapTo:
@@ -308,7 +312,7 @@ func (p *fieldParser) gap(g *Gap, name string, value []byte) {
 	case FieldGapFilledTo:
 		g.FilledTo = p.time(value)
 	case FieldGapSamples:
-		g.Samples = int(p.int(value))
+		g.Samples = p.int(value)
 	case FieldThreshold:
 		g.Threshold = p.threshold(value)
 	case FieldGapMinWait:
@@ -318,14 +322,25 @@ func (p *fieldParser) gap(g *Gap, name string, value []byte) {
 	}
 }
 
-func (p *fieldParser) int(value []byte) int64 {
+func (p *fieldParser) int(value []byte) int {
+	n, err := strconv.Atoi(string(value))
+	p.keep(err)
+	return n
+}
+
+func (p *fieldParser) int64(value []byte) int64 {
 	n, err := strconv.ParseInt(string(value), 10, 64)
 	p.keep(err)
 	return n
 }
 
 func (p *fieldParser) duration(value []byte) time.Duration {
-	return time.Duration(p.int(value)) * time.Millisecond
+	ms := p.int64(value)
+	if ms > math.MaxInt64/int64(time.Millisecond) || ms < math.MinInt64/int64(time.Millisecond) {
+		p.keep(strconv.ErrRange)
+		return 0
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 func (p *fieldParser) threshold(value []byte) Threshold {

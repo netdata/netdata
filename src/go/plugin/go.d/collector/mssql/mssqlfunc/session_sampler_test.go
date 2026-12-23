@@ -168,6 +168,10 @@ func TestSessionSampler_Read(t *testing.T) {
 			require.NoError(t, mock.ExpectationsWereMet())
 			var lines []string
 			for _, s := range got {
+				if s.ID == 70 {
+					assert.Equal(t, "LCK_M_S", s.WaitType)
+					assert.Equal(t, 4*time.Second, s.WaitTime)
+				}
 				var root string
 				if s.Root != nil {
 					root = fmt.Sprint(s.Root.Session)
@@ -240,6 +244,7 @@ func TestSessionSampler_ReadLimit(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Equal(t, waiters+1, sample.Sessions)
 	assert.Equal(t, waiters, sample.BlockedSessions)
+	assert.Equal(t, 1, sample.Heads)
 	require.Len(t, got, maxSampleSessions)
 	assert.Equal(t, 1000, got[0].ID)
 	assert.Equal(t, waiters, got[0].BlockedSessions)
@@ -319,4 +324,28 @@ func (c *countingConnector) Connect(context.Context) (driver.Conn, error) {
 func expectSampledDetails(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery("sys.databases").WillReturnRows(rowsOf(2, nil))
 	mock.ExpectQuery("dm_exec_connections").WillReturnRows(rowsOf(6, nil))
+}
+
+// Compare the cost of building samples before the row limit in a blocking
+// storm. Timing is a local trend, not a CI assertion.
+func BenchmarkSampledSessions(b *testing.B) {
+	for _, roots := range []int{1, 250} {
+		b.Run(fmt.Sprintf("%d-roots", roots), func(b *testing.B) {
+			var rows []*sessionRow
+			for i := range roots {
+				rows = append(rows, idleRow(51+i))
+			}
+			for i := range 500 {
+				row := blockedRow(1000+i, 0, 51+i%roots)
+				row.wait = sessionWait{waitType: "LCK_M_X", time: time.Duration(i) * time.Second}
+				rows = append(rows, row)
+			}
+			tree, err := linkBlockingTree(b.Context(), rows)
+			require.NoError(b, err)
+			b.ReportAllocs()
+			for b.Loop() {
+				newSampledSessions(rows, tree)
+			}
+		})
+	}
 }

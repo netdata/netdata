@@ -67,7 +67,7 @@ func TestSessionRecorder(t *testing.T) {
 				"failed 10: the connection to SQL Server failed",
 				"failed 30: SQL Server did not answer in time",
 				"failed 50: the connection to SQL Server failed",
-				"gap 0-50 open",
+				"gap 0-60 open",
 				"sample 60 for 10",
 				"sample 70 for 10",
 			},
@@ -89,7 +89,7 @@ func TestSessionRecorder(t *testing.T) {
 			want: []string{
 				"sample 0 for 10",
 				"sample 10 for 10",
-				"gap 10-3600 open",
+				"gap 10-3610 open",
 				"sample 3610 for 10",
 				"sample 3620 for 10",
 			},
@@ -98,7 +98,7 @@ func TestSessionRecorder(t *testing.T) {
 			runs: []run{{reads: repeat(1, good("a"))}, {after: time.Hour, reads: repeat(1, good("b"))}},
 			want: []string{
 				"sample 0 for 10",
-				"gap 0-3590 not filled: the job reached another server before",
+				"gap 0-3600 not filled: the job reached another server before",
 				"sample 3600 for 10",
 			},
 		},
@@ -140,7 +140,7 @@ func TestSessionRecorder(t *testing.T) {
 				assert.Contains(
 					t,
 					got,
-					fmt.Sprintf("gap -%.0f--10 open", maxAge.Seconds()),
+					fmt.Sprintf("gap -%.0f-0 open", maxAge.Seconds()),
 					"the time before the first sample",
 				)
 				got = slices.DeleteFunc(got, func(row string) bool { return row[:5] == "gap -" })
@@ -203,7 +203,7 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 			runFor: time.Minute,
 			want: []string{
 				"sample -3700 for 7", "gap -4500--3600 complete",
-				"sample -110 for 7", "gap -3600--10 complete",
+				"sample -100 for 7", "gap -3600-0 complete",
 			},
 			wantAt: []time.Duration{0},
 		},
@@ -212,7 +212,7 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 			runFor: time.Minute,
 			want: []string{
 				"sample -3700 for 7", "gap -4500--3600 complete",
-				"sample -110 for 7", "gap -3600--10 complete",
+				"sample -100 for 7", "gap -3600-0 complete",
 			},
 			wantAt: []time.Duration{0, 0},
 		},
@@ -226,7 +226,7 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 			runFor: 10 * time.Minute,
 			want: []string{
 				"sample -3700 for 7", "gap -4500--3600 complete",
-				"sample -110 for 7", "gap -3600--10 complete",
+				"sample -100 for 7", "gap -3600-0 complete",
 			},
 			wantAt: []time.Duration{0, time.Minute, 6 * time.Minute},
 		},
@@ -235,7 +235,7 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 			runFor: time.Hour,
 			want: []string{
 				"gap -4500--3600 not filled: the blocked process reports could not be read: SQL Server returned an error",
-				"gap -3600--10 not filled: the blocked process reports could not be read: SQL Server returned an error",
+				"gap -3600-0 not filled: the blocked process reports could not be read: SQL Server returned an error",
 			},
 			wantAt: []time.Duration{0, time.Minute, 6 * time.Minute, 21 * time.Minute},
 		},
@@ -245,8 +245,8 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 			runFor:    15 * time.Minute,
 			want: []string{
 				"sample -3700 for 7", "gap -4500--3600 complete",
-				"sample -110 for 7", "gap -3600--10 complete",
-				"sample 520 for 7", "gap 20-620 complete",
+				"sample -100 for 7", "gap -3600-0 complete",
+				"sample 530 for 7", "gap 20-630 complete",
 			},
 			wantAt: []time.Duration{0, 630 * time.Second},
 		},
@@ -307,6 +307,7 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), test.runFor)
 				defer cancel()
 				recorder.run(ctx)
+				synctest.Wait() // a canceled read can finish after the job returns
 
 				got := storedRows(t, &stream.Stream, start)
 				got = slices.DeleteFunc(got, func(row string) bool {
@@ -330,9 +331,16 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 // brokenStream is a history that cannot be written for some time.
 type brokenStream struct {
 	*sessionhistory.Recorder
-	broken func() bool
+	broken     func() bool
+	beforeOpen func() bool
 	// failAfterFlush tells when Flush reports an error although the rows are on disk.
 	failAfterFlush func() bool
+}
+
+func (s *brokenStream) Open(ctx context.Context) (bool, error) {
+	replaced := s.beforeOpen != nil && s.beforeOpen()
+	reopened, err := s.Recorder.Open(ctx)
+	return reopened || replaced, err
 }
 
 func (s *brokenStream) write(add func() error) error {
@@ -408,12 +416,12 @@ func TestSessionRecorder_HistoryNotWritable(t *testing.T) {
 
 		require.NoError(t, stream.Flush(t.Context()))
 		assert.Equal(t, []string{
-			"gap -7200--10 open",
-			"gap -7200--10 not filled: test",
+			"gap -7200-0 open",
+			"gap -7200-0 not filled: test",
 			"sample 0 for 10",
 			"failed 10: the history could not be written",
-			"gap 0-3590 open",
-			"gap 0-3590 not filled: test",
+			"gap 0-3600 open",
+			"gap 0-3600 not filled: test",
 			"sample 3600 for 10",
 			"sample 3610 for 10",
 		}, storedRows(t, &stream.Stream, start))
@@ -466,39 +474,47 @@ func TestSessionRecorder_DamagedJournal(t *testing.T) {
 					return stream
 				}
 				stream := record()
-				defer stream.Release()
-				time.AfterFunc(time.Duration(test.archived+5)*time.Second, func() {
-					policy.MaxDuration -= time.Hour // other limits open the journal again
-					record()
-				})
-				if !test.failed {
-					time.AfterFunc(test.damageAt, func() {
-						interruptJournal(t, record())
-						record()
-					})
+				defer func() { stream.Release() }()
+				start := time.Now()
+				journal := &brokenStream{
+					Recorder: stream,
+					broken:   func() bool { return test.failed && time.Since(start) == test.damageAt },
+				}
+				// Switch owners just before the next Open. Only the recorder goroutine updates the wrapper.
+				journal.beforeOpen = func() bool {
+					switch elapsed := time.Since(start); {
+					case elapsed == time.Duration(test.archived+10)*time.Second:
+						policy.MaxDuration -= time.Hour // changing the limits reopens the journal
+					case !test.failed && elapsed == sampleAt+sampleEvery:
+						interruptJournal(t, stream)
+					default:
+						return false
+					}
+					stream.Release()
+					stream = record()
+					journal.Recorder = stream
+					return true
 				}
 
-				start := time.Now()
 				var filled []string
 				recorder := &sessionRecorder{
 					Logger: logger.New(),
-					sampler: samplerFunc(func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
-						var err error
-						switch elapsed := time.Since(start); elapsed {
-						case 30 * time.Second, 40 * time.Second, 50 * time.Second:
-							err = errors.New("dial tcp")
-						case test.damageAt:
-							interruptJournal(t, stream)
-						}
-						return sessionhistory.Sample{
-							Source:     sessionhistory.SourceAgent,
-							ServerTime: time.Now(),
-						}, nil, err
-					}),
-					stream: &brokenStream{
-						Recorder: stream,
-						broken:   func() bool { return test.failed && time.Since(start) == test.damageAt },
-					},
+					sampler: samplerFunc(
+						func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
+							var err error
+							switch elapsed := time.Since(start); elapsed {
+							case 30 * time.Second, 40 * time.Second, 50 * time.Second:
+								err = errors.New("dial tcp")
+							case test.damageAt:
+								interruptJournal(t, stream)
+							}
+							return sessionhistory.Sample{
+								Source:     sessionhistory.SourceAgent,
+								ServerTime: time.Now(),
+							}, nil, err
+						},
+					),
+					stream: journal,
 					maxAge: time.Hour,
 					fill: func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
 						if len(filled) > 0 {
@@ -520,8 +536,8 @@ func TestSessionRecorder_DamagedJournal(t *testing.T) {
 
 				require.NoError(t, stream.Flush(t.Context()))
 				want := []string{
-					"gap -3600--10 open",
-					"gap -3600--10 not filled: test",
+					"gap -3600-0 open",
+					"gap -3600-0 not filled: test",
 				}
 				for at := 0; at <= test.archived; at += 10 {
 					want = append(want, fmt.Sprintf("sample %d for 10", at))
@@ -531,22 +547,21 @@ func TestSessionRecorder_DamagedJournal(t *testing.T) {
 				}
 				assert.Equal(t, append(
 					want,
-					fmt.Sprintf("gap %d-70 open", test.archived),
-					fmt.Sprintf("gap %d-70 not filled: test", test.archived),
+					fmt.Sprintf("gap %d-80 open", test.archived),
+					fmt.Sprintf("gap %d-80 not filled: test", test.archived),
 					"sample 80 for 10",
 					"sample 90 for 10",
 					"sample 100 for 10",
 					"sample 110 for 10",
 				), storedRows(t, &stream.Stream, start))
-				assert.Equal(t, []string{"-3600--10", "20-50", fmt.Sprintf("%d-70", test.archived)}, filled)
+				assert.Equal(t, []string{"-3600-0", "20-60", fmt.Sprintf("%d-80", test.archived)}, filled)
 			})
 		})
 	}
 }
 
 // A write can fail after its rows are on disk, for example when a full disk has no space for the checkpoint. The next
-// sample then writes a longer version of the gap, and only that one may be filled: two fills would store every report
-// twice.
+// sample must trust the committed marker and fill its gap only once.
 func TestSessionRecorder_GapOfFailedWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := sessionhistorytest.Run(t)
@@ -588,8 +603,8 @@ func TestSessionRecorder_GapOfFailedWrite(t *testing.T) {
 		defer cancel()
 		recorder.run(ctx)
 
-		assert.Contains(t, storedRows(t, &stream.Stream, start), "gap 0-30 open", "the write that failed has stored it")
-		assert.Equal(t, []string{"-3600--10", "0-40"}, filled)
+		assert.Contains(t, storedRows(t, &stream.Stream, start), "gap 0-40 open", "the write that failed has stored it")
+		assert.Equal(t, []string{"-3600-0", "0-40"}, filled)
 	})
 }
 
@@ -755,7 +770,8 @@ func storedRows(t *testing.T, stream *sessionhistory.Stream, start time.Time) []
 		if g.Reason != "" {
 			text += ": " + g.Reason
 		}
-		rows = append(rows, row{g.To, text})
+		// When times coincide, show the outage just before its recovered sample.
+		rows = append(rows, row{g.To.Add(-time.Nanosecond), text})
 	}
 	slices.SortStableFunc(rows, func(a, b row) int { return a.at.Compare(b.at) })
 	texts := make([]string, len(rows))
@@ -763,4 +779,244 @@ func storedRows(t *testing.T, stream *sessionhistory.Stream, start time.Time) []
 		texts[i] = rows[i].text
 	}
 	return texts
+}
+
+// A process can stop before either the gap or the sample reaches the journal.
+type interruptedStream struct {
+	*sessionhistory.Recorder
+	beforeGap bool
+}
+
+func (s interruptedStream) AddGap(ctx context.Context, gap sessionhistory.Gap) error {
+	if s.beforeGap {
+		return errors.New("stop before gap")
+	}
+	return s.Recorder.AddGap(ctx, gap)
+}
+
+func (s interruptedStream) AddSample(
+	ctx context.Context,
+	sample sessionhistory.Sample,
+	sessions []sessionhistory.Session,
+) error {
+	if !s.beforeGap {
+		return errors.New("stop before sample")
+	}
+	return s.Recorder.AddSample(ctx, sample, sessions)
+}
+
+func TestSessionRecorder_InterruptedRecovery(t *testing.T) {
+	for name, beforeGap := range map[string]bool{"before gap": true, "before sample": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store := sessionhistorytest.Run(t)
+				record := func() *sessionhistory.Recorder {
+					stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
+					require.NoError(t, err)
+					return stream
+				}
+				start := time.Now()
+				sampler := samplerFunc(func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
+					return sessionhistory.Sample{
+						Source:     sessionhistory.SourceAgent,
+						ServerTime: time.Now(),
+					}, nil, nil
+				})
+				first := record()
+				require.NoError(t, first.AddSample(t.Context(), sessionhistory.Sample{
+					ID:         "first",
+					Source:     sessionhistory.SourceAgent,
+					Time:       start,
+					ServerTime: start,
+				}, nil))
+				require.NoError(t, first.Flush(t.Context()))
+				time.Sleep(time.Minute)
+				r := sessionRecorder{
+					Logger:  logger.New(),
+					sampler: sampler,
+					maxAge:  time.Hour,
+					stream: interruptedStream{
+						Recorder:  first,
+						beforeGap: beforeGap,
+					},
+				}
+				r.record(t.Context())
+				require.NoError(t, first.Flush(t.Context()))
+				first.Release()
+				time.Sleep(sampleEvery)
+				next := record()
+				defer next.Release()
+				restarted := sessionRecorder{
+					Logger:  logger.New(),
+					sampler: sampler,
+					stream:  next,
+					maxAge:  time.Hour,
+				}
+				restarted.record(t.Context())
+				gaps, err := next.OpenGaps(t.Context(), time.Time{})
+				require.NoError(t, err)
+				require.Len(t, gaps, 1)
+				assert.True(t, gaps[0].From.Equal(start))
+				assert.True(t, gaps[0].ServerTo.Equal(time.Now()), "read through the first recovered sample")
+				require.Len(t, restarted.gaps, 1)
+				assert.True(t, restarted.gaps[0].From.Equal(gaps[0].From))
+				assert.True(t, restarted.gaps[0].To.Equal(gaps[0].To))
+			})
+		})
+	}
+}
+
+func TestSessionRecorder_RetryPerGap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := sessionhistorytest.Run(t)
+		stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
+		require.NoError(t, err)
+		defer stream.Release()
+		start := time.Now()
+		attempts := make(map[int][]time.Duration)
+		r := sessionRecorder{
+			Logger: logger.New(),
+			stream: stream,
+			maxAge: time.Hour,
+			sampler: samplerFunc(func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
+				if elapsed := time.Since(start); elapsed >= 8*time.Minute && elapsed < 9*time.Minute {
+					return sessionhistory.Sample{}, nil, errors.New("outage")
+				}
+				return sessionhistory.Sample{
+					Source:     sessionhistory.SourceAgent,
+					ServerTime: time.Now(),
+				}, nil, nil
+			}),
+			fill: func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+				for _, gap := range gaps {
+					second := int(gap.From.Sub(start).Seconds())
+					attempts[second] = append(attempts[second], time.Since(start))
+				}
+				return nil, errors.New("transient read failure")
+			},
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 31*time.Minute)
+		defer cancel()
+		r.run(ctx)
+		synctest.Wait()
+		assert.Equal(t, map[int][]time.Duration{
+			-3600: {0, time.Minute, 6 * time.Minute, 21 * time.Minute},
+			470:   {9 * time.Minute, 10 * time.Minute, 15 * time.Minute, 30 * time.Minute},
+		}, attempts)
+		open, err := stream.OpenGaps(t.Context(), time.Time{})
+		require.NoError(t, err)
+		assert.Empty(t, open)
+	})
+}
+
+func TestSessionRecorder_BatchLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := sessionhistorytest.Run(t)
+		stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
+		require.NoError(t, err)
+		defer stream.Release()
+		r := sessionRecorder{
+			Logger:  logger.New(),
+			stream:  stream,
+			maxAge:  time.Hour,
+			resumed: true,
+			last: &sessionhistory.Sample{
+				Time: time.Now(),
+			},
+			fill: func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+				return nil, errors.New("transient read failure")
+			},
+		}
+		for i := 0; i <= mssqlfunc.ReportReadMaxGaps; i++ {
+			from := time.Now().Add(-time.Hour + time.Duration(i)*time.Minute)
+			gap := sessionhistory.Gap{
+				From:   from,
+				To:     from.Add(time.Minute),
+				Time:   from.Add(time.Minute),
+				Result: sessionhistory.GapOpen,
+			}
+			require.NoError(t, stream.AddGap(t.Context(), gap))
+			r.gaps = append(r.gaps, gap)
+		}
+		require.NoError(t, stream.Flush(t.Context()))
+		for _, size := range []int{mssqlfunc.ReportReadMaxGaps, 1} {
+			r.startFill(t.Context())
+			require.NotNil(t, r.filling)
+			attempt := <-r.filling
+			r.filling = nil
+			require.Len(t, attempt.gaps, size)
+			r.finishFill(t.Context(), attempt)
+		}
+		r.startFill(t.Context())
+		assert.Nil(t, r.filling, "both batches are backing off")
+		gaps, err := stream.OpenGaps(t.Context(), time.Time{})
+		require.NoError(t, err)
+		assert.Len(t, gaps, mssqlfunc.ReportReadMaxGaps+1)
+	})
+}
+
+type stalledHistoryRead struct {
+	sessionStream
+	started, resume chan struct{}
+}
+
+func (s stalledHistoryRead) LastSample(ctx context.Context) (*sessionhistory.Sample, error) {
+	close(s.started)
+	<-s.resume
+	return nil, ctx.Err()
+}
+
+func TestSessionRecorder_CancelDuringRead(t *testing.T) {
+	for name, stallResume := range map[string]bool{"resume": true, "fill": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store := sessionhistorytest.Run(t)
+				stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
+				require.NoError(t, err)
+				defer stream.Release()
+				started, resume := make(chan struct{}), make(chan struct{})
+				defer close(resume)
+				r := sessionRecorder{
+					Logger: logger.New(),
+					stream: stream,
+					maxAge: time.Hour,
+					sampler: samplerFunc(
+						func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
+							return sessionhistory.Sample{
+								Source:     sessionhistory.SourceAgent,
+								ServerTime: time.Now(),
+							}, nil, nil
+						},
+					),
+					fill: func(ctx context.Context, _ []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+						close(started)
+						<-resume
+						return nil, ctx.Err()
+					},
+				}
+				if stallResume {
+					r.stream = stalledHistoryRead{
+						sessionStream: stream,
+						started:       started,
+						resume:        resume,
+					}
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					r.run(ctx)
+				}()
+				<-started
+				cancel()
+				synctest.Wait()
+				select {
+				case <-done:
+				default:
+					t.Error("job cancellation waited for a stalled read")
+				}
+			})
+		})
+	}
 }
