@@ -1,0 +1,113 @@
+version: v1
+context_namespace: tomcat
+
+groups:
+  # A successful status response lists all active connectors and memory pools.
+  - chart_defaults:
+      instances:
+        by_labels: [connector_name]
+    groups:
+      - family: requests
+        metrics:
+          - connector_requests
+          - connector_bytes_received
+          - connector_bytes_sent
+          - connector_processing_time
+          - connector_errors
+        charts:
+          - context: connector_requests
+            title: Connector Requests
+            units: requests/s
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: connector_requests
+                name: requests
+          - context: connector_bandwidth
+            title: Connector Requests Bandwidth
+            units: bytes/s
+            type: area
+            priority: 70001
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: connector_bytes_received
+                name: received
+              - selector: connector_bytes_sent
+                name: sent
+                options:
+                  multiplier: -1
+          - context: connector_requests_processing_time
+            # The derived ID would collide with requests for a connector named processing_time_<name>.
+            id: tomcat_connector_processing_time
+            title: Connector Requests Processing Time
+            units: milliseconds
+            priority: 70002
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: connector_processing_time
+                name: processing_time
+          - context: connector_errors
+            title: Connector Errors
+            units: errors/s
+            priority: 70003
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: connector_errors
+                name: errors
+
+      - family: threads
+        metrics:
+          - connector_threads_idle
+          - connector_threads_busy
+        charts:
+          - context: connector_request_threads
+            title: Connector Request Threads
+            units: threads
+            type: stacked
+            priority: 70004
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: connector_threads_idle
+                name: idle
+              - selector: connector_threads_busy
+                name: busy
+
+  - family: memory
+    metrics:
+      - jvm_memory_free
+      - jvm_memory_used
+      - jvm_memory_pool_committed
+      - jvm_memory_pool_used
+      - jvm_memory_pool_max
+    charts:
+      - context: jvm_memory_usage
+        id: jvm_memory_usage
+        title: JVM Memory Usage
+        units: bytes
+        type: stacked
+        priority: 70005
+        dimensions:
+          - selector: jvm_memory_free
+            name: free
+          - selector: jvm_memory_used
+            name: used
+      - context: jvm_mem_pool_memory_usage
+        title: JVM Mem Pool Memory Usage
+        units: bytes
+        type: area
+        priority: 70006
+        instances:
+          by_labels: [mempool_name]
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: jvm_memory_pool_committed
+            name: commited
+          - selector: jvm_memory_pool_used
+            name: used
+          - selector: jvm_memory_pool_max
+            name: max

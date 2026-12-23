@@ -9,43 +9,37 @@ type serverStatusResponse struct {
 
 	JVM struct {
 		Memory struct {
-			Used  int64 `stm:"used"` // calculated manually
-			Free  int64 `xml:"free,attr" stm:"free"`
-			Total int64 `xml:"total,attr" stm:"total"`
+			Free  int64 `xml:"free,attr"`
+			Total int64 `xml:"total,attr"`
 			Max   int64 `xml:"max,attr"`
-		} `xml:"memory" stm:"memory"`
+		} `xml:"memory"`
 
 		MemoryPools []struct {
-			STMKey string
-
 			Name           string `xml:"name,attr"`
 			Type           string `xml:"type,attr"`
 			UsageInit      int64  `xml:"usageInit,attr"`
-			UsageCommitted int64  `xml:"usageCommitted,attr" stm:"commited"`
-			UsageMax       int64  `xml:"usageMax,attr" stm:"max"`
-			UsageUsed      int64  `xml:"usageUsed,attr" stm:"used"`
-		} `xml:"memorypool" stm:"memorypool"`
-	} `xml:"jvm" stm:"jvm"`
+			UsageCommitted int64  `xml:"usageCommitted,attr"`
+			UsageMax       int64  `xml:"usageMax,attr"`
+			UsageUsed      int64  `xml:"usageUsed,attr"`
+		} `xml:"memorypool"`
+	} `xml:"jvm"`
 
 	Connectors []struct {
-		STMKey string
-
 		Name string `xml:"name,attr"`
 
 		ThreadInfo struct {
 			MaxThreads         int64 `xml:"maxThreads,attr"`
-			CurrentThreadCount int64 `xml:"currentThreadCount,attr" stm:"count"`
-			CurrentThreadsBusy int64 `xml:"currentThreadsBusy,attr" stm:"busy"`
-			CurrentThreadsIdle int64 `stm:"idle"` // calculated manually
-		} `xml:"threadInfo" stm:"thread_info"`
+			CurrentThreadCount int64 `xml:"currentThreadCount,attr"`
+			CurrentThreadsBusy int64 `xml:"currentThreadsBusy,attr"`
+		} `xml:"threadInfo"`
 
 		RequestInfo struct {
 			MaxTime        int64 `xml:"maxTime,attr"`
-			ProcessingTime int64 `xml:"processingTime,attr" stm:"processing_time"`
-			RequestCount   int64 `xml:"requestCount,attr" stm:"request_count"`
-			ErrorCount     int64 `xml:"errorCount,attr" stm:"error_count"`
-			BytesReceived  int64 `xml:"bytesReceived,attr" stm:"bytes_received"`
-			BytesSent      int64 `xml:"bytesSent,attr" stm:"bytes_sent"`
-		} `xml:"requestInfo" stm:"request_info"`
-	} `xml:"connector" stm:"connector"`
+			ProcessingTime int64 `xml:"processingTime,attr"`
+			RequestCount   int64 `xml:"requestCount,attr"`
+			ErrorCount     int64 `xml:"errorCount,attr"`
+			BytesReceived  int64 `xml:"bytesReceived,attr"`
+			BytesSent      int64 `xml:"bytesSent,attr"`
+		} `xml:"requestInfo"`
+	} `xml:"connector"`
 }

@@ -222,7 +222,7 @@ modules:
           labels: []
           metrics:
             - name: tomcat.jvm_memory_usage
-              description: Requests
+              description: JVM Memory Usage
               unit: bytes
               chart_type: stacked
               dimensions:
@@ -257,7 +257,7 @@ modules:
               dimensions:
                 - name: requests
             - name: tomcat.connector_bandwidth
-              description: Connector Bandwidth
+              description: Connector Requests Bandwidth
               unit: bytes/s
               chart_type: area
               dimensions:
