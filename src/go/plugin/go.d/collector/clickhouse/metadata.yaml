@@ -368,7 +368,7 @@ modules:
             cause: The user of the job is not allowed to read the query log, or the server does not keep one.
             fix: "[Grant access to the query log](#grant-access-to-the-query-log)."
           - error: query timed out
-            when: "You open Top Queries. The error can also start with `query failed` and end with `Client.Timeout exceeded while awaiting headers`."
+            when: You open Top Queries.
             cause: The query log is too long to sum up within the timeout, which is 1 second by default.
             fix: Raise `timeout`, for example to 5 seconds. If the job sets `functions.top_queries.timeout`, raise it too. You can also make ClickHouse keep a shorter query log, with the [`ttl` setting](https://clickhouse.com/docs/en/operations/system-tables) of the log.
     functions:
