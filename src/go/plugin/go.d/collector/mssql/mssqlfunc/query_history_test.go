@@ -149,15 +149,20 @@ func TestQueryHistory_ReturnsQueriesOfTheTimeframe(t *testing.T) {
 	require.Equal(t, 200, response.Status, response.Message)
 	normal := map[string]any{"severity": "normal"}
 	assert.Equal(t, [][]any{
-		{"0x01", "SELECT 1", "shop", last, start, end, int64(4), 10.5, 3.0, 0.0, "On a table column", 2.625, normal},
+		{
+			"0x01", "SELECT 1", "shop", last, start, end, int64(4), 10.5,
+			3.0, 0.0, "On a table column", 2.625, normal, "query:shop:7",
+		},
 		{
 			"0x02", strings.Repeat("x", maxQueryTextLength-3) + "...", "shop", first, start, end, int64(1), 1.0,
-			nil, nil, nil, 1.0, normal,
+			nil, nil, nil, 1.0, normal, "query:shop:8",
 		},
 	}, response.Data)
 	assert.Equal(t, "totalTime", response.DefaultSortColumn)
 	assert.Equal(t, queryHistoryHelp, response.Help)
-	assert.Len(t, response.Columns, 13)
+	assert.Len(t, response.Columns, 14)
+	assert.Equal(t, false, response.Columns["rowId"].(map[string]any)["visible"])
+	assert.Equal(t, true, response.Columns["rowId"].(map[string]any)["unique_key"])
 	assert.Contains(t, response.Columns, "rowOptions")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
@@ -193,8 +198,8 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 	mock.ExpectQuery(`FROM \[secret\]`).WillReturnError(errNoUser)
 	mock.ExpectQuery(`FROM \[shop\]`).
 		WillReturnRows(sqlmock.NewRows(columns).
-			AddRow("0x03", "first", "shop", 11, nil, 1, 0).
-			AddRow("0x04", "third", "shop", 5, nil, 2, 0))
+			AddRow("0x01", "first", "shop", 11, nil, 1, 0).
+			AddRow("0x01", "third", "shop", 5, nil, 2, 0))
 	mock.ExpectQuery(`FROM \[strange\]`).WillReturnError(mssqlDriver.Error{
 		Number:  824,
 		Message: "SQL Server detected a logical consistency-based I/O error",
@@ -213,21 +218,23 @@ func TestQueryHistory_RanksDatabasesTogetherAndNamesTheMissing(t *testing.T) {
 	})
 
 	require.Equal(t, 200, response.Status, response.Message)
-	notice := func(text string) []any {
-		return []any{nil, text, nil, nil, nil, map[string]any{"severity": "warning"}}
+	assertQueryHistoryRowKeys(t, response)
+	notice := func(id, text string) []any {
+		return []any{nil, text, nil, nil, nil, map[string]any{"severity": "warning"}, id}
 	}
 	normal := map[string]any{"severity": "normal"}
 	assert.Equal(t, [][]any{
-		notice(missingNotOnline + ": archive"),
-		notice(missingSingleUser + ": busy"),
-		notice(missingPermission + ": hidden, secret"),
-		notice(missingReplica + ": replica"),
+		notice("warning:0", missingNotOnline+": archive"),
+		notice("warning:1", missingSingleUser+": busy"),
+		notice("warning:2", missingPermission+": hidden, secret"),
+		notice("warning:3", missingReplica+": replica"),
 		notice(
+			"warning:4",
 			`No data from databases that failed with "SQL Server detected a logical consistency-based I/O error": strange`,
 		),
-		{"0x03", "first", "shop", int64(11), nil, normal},
-		{"0x01", "second", "it's ]", int64(9), nil, normal},
-		{"0x04", "third", "shop", int64(5), nil, normal},
+		{"0x01", "first", "shop", int64(11), nil, normal, "query:shop:1"},
+		{"0x01", "second", "it's ]", int64(9), nil, normal, "query:it's ]:1"},
+		{"0x01", "third", "shop", int64(5), nil, normal, "query:shop:2"},
 	}, response.Data)
 	assert.NotContains(t, response.Columns, "totalWait")
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -299,9 +306,9 @@ func TestQueryHistory_PartialDatabaseReadCannotDisplaceReadableQueries(t *testin
 
 	require.Equal(t, 200, response.Status, response.Message)
 	assert.Equal(t, [][]any{
-		{nil, missingReplica + ": sales", nil, nil, nil, nil, nil, map[string]any{"severity": "warning"}},
-		{"0x02", "second", "shop", int64(2), 1.0, 0.0, "None", map[string]any{"severity": "normal"}},
-		{"0x03", "third", "shop", int64(1), 1.0, 0.0, nil, map[string]any{"severity": "normal"}},
+		{nil, missingReplica + ": sales", nil, nil, nil, nil, nil, map[string]any{"severity": "warning"}, "warning:0"},
+		{"0x02", "second", "shop", int64(2), 1.0, 0.0, "None", map[string]any{"severity": "normal"}, "query:shop:1"},
+		{"0x03", "third", "shop", int64(1), 1.0, 0.0, nil, map[string]any{"severity": "normal"}, "query:shop:2"},
 	}, response.Data)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
@@ -327,9 +334,11 @@ func TestQueryHistory_ReportsAllMissingDatabases(t *testing.T) {
 		Args: []string{"__sort:calls"},
 	})
 	require.Equal(t, 200, response.Status, response.Message)
+	assertQueryHistoryRowKeys(t, response)
+	options := response.Columns["rowOptions"].(map[string]any)["index"].(int)
 	var got []string
 	for _, row := range response.Data.([][]any) {
-		assert.Equal(t, map[string]any{"severity": "warning"}, row[len(row)-1])
+		assert.Equal(t, map[string]any{"severity": "warning"}, row[options])
 		text := row[1].(string)
 		assert.LessOrEqual(t, len(text), maxQueryTextLength)
 		list, ok := strings.CutPrefix(text, missingNotOnline+": ")
@@ -592,6 +601,28 @@ func TestQueryHistory_Errors(t *testing.T) {
 			}
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
+	}
+}
+
+// Warnings have no hash, and distinct queries can have the same hash even
+// within one database. Exercise the key the response actually advertises.
+func assertQueryHistoryRowKeys(t *testing.T, response *funcapi.FunctionResponse) {
+	t.Helper()
+	var keys []string
+	for name, column := range response.Columns {
+		if column.(map[string]any)["unique_key"] == true {
+			keys = append(keys, name)
+		}
+	}
+	require.Len(t, keys, 1)
+	index := response.Columns[keys[0]].(map[string]any)["index"].(int)
+	seen := make(map[string]bool)
+	for _, row := range response.Data.([][]any) {
+		require.Len(t, row, len(response.Columns))
+		id, _ := row[index].(string)
+		require.NotEmpty(t, id)
+		require.False(t, seen[id], "duplicate row key %v", id)
+		seen[id] = true
 	}
 }
 

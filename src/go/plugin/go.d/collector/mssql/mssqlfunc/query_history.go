@@ -89,6 +89,8 @@ var queryHistoryColumns = func() []queryColumn {
 	position := func(id string) int {
 		return slices.IndexFunc(cols, func(c queryColumn) bool { return c.Name == id })
 	}
+	// Query hashes are shared by different texts and databases. Notices have no hash.
+	cols[position("queryHash")].UniqueKey = false
 	cols[position("query")].expression = fmt.Sprintf("LEFT(rs.query_sql_text, %d)", maxQueryTextLength+1)
 	cols = slices.Insert(
 		cols,
@@ -214,6 +216,13 @@ func (f *funcQueryHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 			Visualization: funcapi.FieldVisualRowOptions,
 			Dummy:         true,
 		}.BuildColumn()
+		columns["rowId"] = funcapi.Column{
+			Index:     cs.Len() + 1,
+			Name:      "Row ID",
+			Type:      funcapi.FieldTypeString,
+			UniqueKey: true,
+			Filter:    funcapi.FieldFilterNone,
+		}.BuildColumn()
 		return &funcapi.FunctionResponse{
 			Status:            200,
 			Help:              queryHistoryHelp,
@@ -288,13 +297,17 @@ func (f *funcQueryHistory) newReader(ctx context.Context) (*queryHistoryReader, 
 func queryHistoryData(missing missingData, rows []queryHistoryRow, cols []queryColumn) [][]any {
 	data := make([][]any, 0, len(missing)+len(rows))
 	queryIndex := slices.IndexFunc(cols, func(c queryColumn) bool { return c.Name == "query" })
-	for _, text := range missing.texts() {
-		notice := make([]any, len(cols), len(cols)+1)
+	for i, text := range missing.texts() {
+		notice := make([]any, len(cols), len(cols)+2)
 		notice[queryIndex] = text
-		data = append(data, append(notice, map[string]any{"severity": "warning"}))
+		id := fmt.Sprintf("warning:%d", i)
+		data = append(data, append(notice, map[string]any{"severity": "warning"}, id))
 	}
 	for _, row := range rows {
-		data = append(data, append(row.values, map[string]any{"severity": "normal"}))
+		// A plan belongs to one query in one database. The last plan therefore
+		// distinguishes rows even when their displayed text is truncated.
+		id := fmt.Sprintf("query:%s:%d", row.database.name, row.planID)
+		data = append(data, append(row.values, map[string]any{"severity": "normal"}, id))
 	}
 	return data
 }

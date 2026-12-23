@@ -247,6 +247,7 @@ FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_column
 			},
 		})
 		require.Equal(t, 200, response.Status, response.Message)
+		assertQueryHistoryRowKeys(t, response)
 		index := make(map[string]int)
 		for name, column := range response.Columns {
 			index[name] = column.(map[string]any)["index"].(int)

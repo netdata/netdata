@@ -54,10 +54,10 @@ modules:
           | Always On Availability Groups: group, replica, database replica, WSFC cluster health, automatic page repair | When Always On is enabled on the instance; the group, replica and database replica charts need `VIEW ANY DEFINITION` |
 
           Five Functions add on-demand troubleshooting from the dashboard: `top-queries` lists the most expensive query
-          patterns from Query Store or the plan cache, `query-history` ranks the queries that ran in the timeframe you
-          select by time, CPU, reads or lock waits, `running-queries` shows what runs now and which session blocks which, `deadlock-info` shows the most
-          recent deadlock graph, and `error-info` lists recent SQL errors from an Extended Events session. See Live Data
-          below.
+          patterns from Query Store or the plan cache. `query-history` ranks queries that may have overlapped the
+          selected timeframe by time, CPU, reads or lock waits. `running-queries` shows what runs now and which session
+          blocks which. `deadlock-info` shows the most recent deadlock graph, and `error-info` lists recent SQL errors
+          from an Extended Events session. See Live Data below.
         method_description: |
           The collector connects to the instance over TCP with the Tabular Data Stream (TDS) protocol, using the `dsn`
           connection string. It authenticates with a SQL Server login, with Windows integrated authentication when the
@@ -761,7 +761,7 @@ modules:
     functions:
       description: |
         Five Functions run diagnostic queries when you open them in the dashboard: [Top Queries](#top-queries) lists the
-        most expensive queries, [Query History](#query-history) lists the queries that ran in a selected timeframe,
+        most expensive queries, [Query History](#query-history) lists queries that may have overlapped the selected timeframe,
         [Running Queries](#running-queries) shows what runs now and which session blocks which,
         [Deadlock Info](#deadlock-info) explains the latest deadlock, and [Error Info](#error-info) lists recent SQL
         errors.
@@ -1542,6 +1542,11 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Standard deviation of the tempdb space used. SQL Server 2017 and later."
+              - name: Row ID
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Unique identifier within this result, including warning rows. Different queries can share a query hash."
           performance: |
             Reads each database with Query Store enabled in turn. SQL Server ranks matching queries and returns
             up to `functions.query_history.limit` rows per database. Large query and wait histories can take time
