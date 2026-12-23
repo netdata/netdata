@@ -705,10 +705,13 @@ func generateDeadlockID(t time.Time) string {
 	return t.Format("20060102150405") + fmt.Sprintf("%06d", micros)
 }
 
+// isPermissionError reports whether a grant or a database user is missing. For a login without a user in the database,
+// the data views of Query Store return error 297, and catalog views such as sys.database_query_store_options return 916.
 func isPermissionError(err error) bool {
 	var sqlErr mssqlDriver.Error
 	if errors.As(err, &sqlErr) {
-		if sqlErr.Number == 297 || sqlErr.Number == 229 {
+		switch sqlErr.Number {
+		case 229, 297, 916:
 			return true
 		}
 		if permissionMessage := strings.ToLower(sqlErr.Message); permissionMessage != "" {
