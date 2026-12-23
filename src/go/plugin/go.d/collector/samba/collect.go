@@ -10,6 +10,7 @@ import (
 	"iter"
 	"math"
 	"strconv"
+	"time"
 )
 
 func (c *Collector) readProfile(ctx context.Context) ([]float64, error) {
@@ -24,10 +25,11 @@ func (c *Collector) readProfile(ctx context.Context) ([]float64, error) {
 		return nil, fmt.Errorf("smbstatus profile: %w", err)
 	}
 
+	counters := c.profileCounters(data)
 	// The first successful profile, usually from Check, fixes the operations for the life of the job.
 	metrics := c.metrics
 	if metrics == nil {
-		metrics = newProfileMetrics(c.store, data)
+		metrics = newProfileMetrics(c.store, counters)
 	}
 
 	values := make([]float64, len(metrics.fields))
@@ -35,7 +37,7 @@ func (c *Collector) readProfile(ctx context.Context) ([]float64, error) {
 		values[i] = math.NaN()
 	}
 	found := false
-	for key, value := range profileCounters(data) {
+	for key, value := range counters {
 		found = true
 		if i, ok := metrics.fields[string(key)]; ok {
 			values[i] = value
@@ -49,7 +51,7 @@ func (c *Collector) readProfile(ctx context.Context) ([]float64, error) {
 }
 
 // profileCounters yields the cumulative syscall and SMB2 totals from smbstatus -P.
-func profileCounters(data []byte) iter.Seq2[[]byte, float64] {
+func (c *Collector) profileCounters(data []byte) iter.Seq2[[]byte, float64] {
 	return func(yield func([]byte, float64) bool) {
 		for line := range bytes.Lines(data) {
 			line = bytes.TrimSpace(line)
@@ -58,6 +60,7 @@ func profileCounters(data []byte) iter.Seq2[[]byte, float64] {
 			}
 			key, value, ok := bytes.Cut(line, []byte(":"))
 			if !ok {
+				c.Limit("samba:profile:separator", 1, time.Hour).Debug("skipping smbstatus profile row with missing separator")
 				continue
 			}
 			key = bytes.TrimSpace(key)
@@ -66,6 +69,7 @@ func profileCounters(data []byte) iter.Seq2[[]byte, float64] {
 			}
 			v, err := strconv.ParseInt(string(bytes.TrimSpace(value)), 10, 64)
 			if err != nil {
+				c.Limit("samba:profile:integer", 1, time.Hour).Debug("skipping smbstatus profile counter with invalid integer")
 				continue
 			}
 			if !yield(key, float64(v)) {

@@ -3,6 +3,7 @@
 package samba
 
 import (
+	"iter"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -10,7 +11,7 @@ import (
 
 // Only snapshot gauge measure sets can report unavailable totals, including on the first poll.
 // The template uses incremental dimensions for all of them.
-func newProfileMetrics(store metrix.CollectorStore, data []byte) *profileMetrics {
+func newProfileMetrics(store metrix.CollectorStore, counters iter.Seq2[[]byte, float64]) *profileMetrics {
 	meter := store.Write().SnapshotMeter("")
 	syscalls := meter.Vec("syscall")
 	counts := syscalls.MeasureSetGauge("syscall", metrix.WithMeasureSetFields(
@@ -26,7 +27,7 @@ func newProfileMetrics(store metrix.CollectorStore, data []byte) *profileMetrics
 	))
 
 	m := &profileMetrics{fields: make(map[string]int)}
-	for raw := range profileCounters(data) {
+	for raw := range counters {
 		key := string(raw)
 		if _, ok := m.fields[key]; ok {
 			continue

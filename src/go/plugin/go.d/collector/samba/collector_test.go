@@ -3,15 +3,19 @@
 package samba
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
@@ -135,6 +139,32 @@ func profileUpdates(t *testing.T, plan chartengine.Plan, first bool) (values []i
 		}
 	}
 	return values, gaps
+}
+
+func TestCollector_MalformedProfileDiagnostics(t *testing.T) {
+	logger.Level.Set(slog.LevelDebug)
+	t.Cleanup(func() { logger.Level.Set(slog.LevelInfo) })
+
+	tests := map[string]string{
+		"missing separator": "syscall_private_count",
+		"invalid integer":   "smb2_read_count: private",
+	}
+	for name, row := range tests {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			c := New()
+			c.Logger = logger.NewWithWriter(&logs)
+			c.exec = &mockSmbStatusBinary{data: []byte("syscall_open_count: 7\n" + row)}
+			for range 2 {
+				c.ResetAllOnce()
+				got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+				require.NoError(t, err)
+				assert.Equal(t, map[string]float64{`syscall_count{measure_field="count",syscall="open"}`: 7}, got)
+			}
+			assert.Equal(t, 1, strings.Count(logs.String(), "\n"))
+			assert.NotContains(t, logs.String(), "private")
+		})
+	}
 }
 
 func TestCollector_ProfileFailure(t *testing.T) {
