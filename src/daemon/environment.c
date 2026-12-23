@@ -71,6 +71,19 @@ void set_environment_for_plugins_and_scripts(void) {
     nd_setenv("NETDATA_VERSION", NETDATA_VERSION, 1);
     nd_setenv("NETDATA_HOSTNAME", netdata_configured_hostname, 1);
     nd_setenv("NETDATA_HOST_PREFIX", netdata_configured_host_prefix, 1);
+#ifdef OS_LINUX
+    // A failed prefix check clears the runtime path. Never use that fallback for JVM discovery.
+    const char *host_prefix = inicfg_get(&netdata_config, CONFIG_SECTION_GLOBAL, "host access prefix", "");
+    bool local_host = !*host_prefix;
+#if defined(__x86_64__) && !defined(__ILP32__)
+    int jvm_default = local_host ? CONFIG_BOOLEAN_YES : CONFIG_BOOLEAN_NO;
+#else
+    int jvm_default = CONFIG_BOOLEAN_NO;
+#endif
+    bool jvm_enabled = inicfg_get_boolean(&netdata_config, "plugin:apps", "jvm", jvm_default);
+    // Older apps.plugin versions reject unknown command options during a rolling upgrade.
+    nd_setenv("NETDATA_APPS_JVM", local_host && jvm_enabled ? "yes" : "no", 1);
+#endif
 
     verify_required_directory("NETDATA_CONFIG_DIR", netdata_configured_user_config_dir, false, 0);
     verify_required_directory("NETDATA_USER_CONFIG_DIR", netdata_configured_user_config_dir, false, 0);

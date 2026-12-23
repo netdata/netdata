@@ -449,6 +449,9 @@
         "histogram": { "type": "object" },
         "items": { "type": "object" },
         "pagination": { "type": "object" },
+        "row_charts": {
+          "$ref": "#/definitions/row_charts"
+        },
         "row_links": {
           "type": "array",
           "items": { "$ref": "#/definitions/row_link" },
@@ -456,6 +459,34 @@
         }
       },
       "additionalProperties": true
+    },
+    "row_charts": {
+      "type": "object",
+      "description": "Open published chart contexts on the Function's source node using one exact chart label.",
+      "required": ["label", "column", "contexts_column"],
+      "properties": {
+        "label": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,128}$",
+          "description": "Literal chart label key."
+        },
+        "column": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Column holding the exact label value."
+        },
+        "contexts_column": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Array column holding chart context IDs, or null when the row has no target."
+        },
+        "title_column": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional column containing a display name for the drawer."
+        }
+      },
+      "additionalProperties": false
     },
     "row_link": {
       "type": "object",

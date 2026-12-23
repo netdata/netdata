@@ -533,6 +533,7 @@ endif()
 set(CPACK_RPM_PLUGIN-APPS_DEFAULT_USER "root")
 set(CPACK_RPM_PLUGIN-APPS_DEFAULT_GROUP "netdata")
 set(CPACK_RPM_PLUGIN-APPS_USER_FILELIST
+    "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/apps-jvm-reader"
     "%attr(0750,root,netdata) %caps(cap_dac_read_search,cap_sys_ptrace=ep) /usr/libexec/netdata/plugins.d/apps.plugin")
 
 #

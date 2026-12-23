@@ -610,6 +610,15 @@ struct pid_stat {
     STRING *cmdline;                // the full command line of the program
 
 #if defined(OS_LINUX)
+#ifdef NETDATA_APPS_JVM
+    unsigned jvm_ns_depth, jvm_ns_pid;
+    unsigned jvm_sightings;
+    bool jvm_rss_collected, jvm_name_pending;
+    uint8_t jvm_name_min_java;
+    STRING *jvm_name;
+    uint64_t jvm_rss_bytes;
+    uint64_t jvm_last_scan, jvm_last_birth, jvm_last_uid;
+#endif
     STRING *cgroup_path;            // /proc/PID/cgroup selected lookup key
     struct cgroup_lookup_entry *cgroup_cache; // borrowed pointer, protected by apps_pids_mutex
     uint64_t starttime;             // raw /proc/PID/stat field 21, in clock ticks
