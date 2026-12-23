@@ -33,7 +33,8 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
   descriptors.
 - `eval/`: `execution/` (`CompiledQuery`, the planner and operator graph under `operators/`, scalar operators),
   `series/` (series readers and cursors), instant selection and its histogram statistics, matrix reading.
-- `functions/`: kernels by kind: `aggregate/`, `binary/`, `range/`, `info/`, `temporal_quantile/`.
+- `functions/`: kernels by kind: `aggregate/`, `binary/`, `range/`, `info/`, `temporal_quantile/`; single files for
+  `absent`, label functions, `mad_over_time` and the functions of one sample (`pointwise.rs`, `float.rs`).
 - `histogram/`: native and classic histogram values and kernels.
 - `storage/`: the provider interface and its point cursor, control, and the bounds the engine puts on what it reads.
 - `base/`: observations (counts, timers, executions), statistics. `support/`: compensated sums, position
@@ -46,9 +47,10 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
 - `testing/`: test storage, owned samples, fixtures and the helper programs' JSON codec.
   `bin/`: the harness helper programs.
 - A test file sits beside the module whose private items it uses; crate-level tests are in `testing/`.
-- Visibility: modules are private; `fixtures` (the helper programs) makes them public; `testing` is public in
-  tests. A dev-profile build of the plain library fails on code that the Agent's call does not reach, on unused imports
-  or macros and on an unfulfilled `expect` (a release build only warns). Remove such code, or:
+- Visibility: modules are private; `fixtures` (the helper programs) makes them public, except `agent` and `http`;
+  `testing` exists only in tests and with `fixtures`. A dev-profile build of the plain library fails on code that the
+  Agent's call does not reach, on unused imports or macros and on an unfulfilled `expect` (a release build only warns).
+  Remove such code, or:
   - only unit tests use it: `#[cfg(test)]`. A whole function or type only tests and helpers use:
     `#[cfg(any(test, feature = "fixtures"))]` (never `expect` a function: the code it calls goes unchecked).
   - product code writes or matches a field or variant that only tests or helpers read or build:
