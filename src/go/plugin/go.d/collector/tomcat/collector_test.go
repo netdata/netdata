@@ -134,6 +134,20 @@ func TestCollector_StatusErrors(t *testing.T) {
 			body:    `<status><connector name="a"><requestInfo requestCount="bad"/></connector></status>`,
 			wantErr: "parsing response",
 		},
+		"Unix socket connectors with the same chart ID": {
+			body: `<status>
+				<connector name='"http-nio-/tmp/one.two.sock"'><requestInfo requestCount="1"/></connector>
+				<connector name='"http-nio-/tmp/one_two.sock"'><requestInfo requestCount="3"/></connector>
+			</status>`,
+			wantErr: "connectors share a chart ID",
+		},
+		"memory pools with the same chart ID": {
+			body: `<status>
+				<jvm><memorypool name="Pool A"/><memorypool name="Pool_A"/></jvm>
+				<connector name='"http-nio-8080"'/>
+			</status>`,
+			wantErr: "memory pools share a chart ID",
+		},
 		"connection refused": {wantErr: "HTTP request"},
 	}
 	for name, test := range tests {

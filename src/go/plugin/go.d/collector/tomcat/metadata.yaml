@@ -40,7 +40,11 @@ modules:
           description: >
             If the Netdata Agent and Tomcat are on the same host, the collector will attempt to connect to the Tomcat server's status page at `http://localhost:8080/manager/status?XML=true`.
         limits:
-          description: ""
+          description: |
+            Connector names and JVM memory pool names must each produce unique chart IDs.
+            Spaces and dots become underscores in chart IDs. For example, Unix socket paths ending in
+            `one.two.sock` and `one_two.sock` produce the same ID. If two names collide, the collector
+            rejects the status response and logs the conflicting names.
         performance_impact:
           description: ""
     setup:

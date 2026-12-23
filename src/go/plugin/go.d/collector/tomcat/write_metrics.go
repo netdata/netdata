@@ -2,15 +2,11 @@
 
 package tomcat
 
-import (
-	"strings"
-
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-)
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
 func (m *collectorMetrics) write(status *serverStatusResponse) {
 	for _, conn := range status.Connectors {
-		labels := m.meter.LabelSet(metrix.Label{Key: "connector_name", Value: strings.Trim(conn.Name, `"`)})
+		labels := m.meter.LabelSet(metrix.Label{Key: "connector_name", Value: conn.Name})
 		req := conn.RequestInfo
 		m.requests.ObserveTotal(float64(req.RequestCount), labels)
 		m.bytesReceived.ObserveTotal(float64(req.BytesReceived), labels)
@@ -29,7 +25,7 @@ func (m *collectorMetrics) write(status *serverStatusResponse) {
 
 	for _, pool := range status.JVM.MemoryPools {
 		labels := m.meter.LabelSet(
-			metrix.Label{Key: "mempool_name", Value: strings.ReplaceAll(pool.Name, "'", "")},
+			metrix.Label{Key: "mempool_name", Value: pool.Name},
 			metrix.Label{Key: "mempool_type", Value: pool.Type},
 		)
 		m.poolCommitted.Observe(float64(pool.UsageCommitted), labels)
