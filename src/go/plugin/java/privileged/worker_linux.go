@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package privileged
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/netdata/netdata/go/plugins/plugin/java/protocol"
+	"golang.org/x/sys/unix"
+)
+
+func workerPrivileges() error {
+	if os.Getuid() == 0 || os.Getuid() != os.Geteuid() || os.Getgid() != os.Getegid() {
+		return errors.New("worker credentials are not dropped")
+	}
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return err
+	}
+	if _, _, err = credentials(string(status)); err != nil {
+		return err
+	}
+	for _, line := range strings.Split(string(status), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		switch f[0] {
+		case "Groups:":
+			if len(f) != 1 {
+				return errors.New("worker supplementary groups remain")
+			}
+		case "CapInh:", "CapPrm:", "CapEff:", "CapAmb:":
+			if len(f) != 2 || strings.Trim(f[1], "0") != "" {
+				return errors.New("worker capabilities remain")
+			}
+		case "NoNewPrivs:":
+			if len(f) != 2 || f[1] != "1" {
+				return errors.New("worker no_new_privs is unset")
+			}
+		}
+	}
+	return nil
+}
+
+// A sealed, owner-only memfd survives exec and disappears even on SIGKILL.
+// The target opens it synchronously via procfs, including under PrivateTmp.
+func privateFile(data string) (string, error) {
+	fd, err := unix.MemfdCreate("netdata-java", unix.MFD_ALLOW_SEALING)
+	if err != nil {
+		return "", err
+	}
+	if err = unix.Fchmod(fd, 0400); err == nil {
+		var n int
+		n, err = unix.Write(fd, []byte(data))
+		if err == nil && n != len(data) {
+			err = io.ErrShortWrite
+		}
+	}
+	if err == nil {
+		_, err = unix.FcntlInt(uintptr(fd), unix.F_ADD_SEALS, unix.F_SEAL_GROW|unix.F_SEAL_SHRINK|unix.F_SEAL_WRITE|unix.F_SEAL_SEAL)
+	}
+	if err != nil {
+		_ = unix.Close(fd)
+		return "", err
+	}
+	return fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), fd), nil
+}
+
+func visible(pid int, path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	installed, err := file.Stat()
+	if err != nil || !installed.Mode().IsRegular() {
+		return false
+	}
+	target, err := os.Stat(filepath.Join(procRoot, strconv.Itoa(pid), "root", path))
+	return err == nil && os.SameFile(installed, target)
+}
+
+func properties(req protocol.AttachRequest, base, certificate string) string {
+	return fmt.Sprintf(`%s
+otel.service.name=%s
+otel.resource.attributes=service.instance.id=%s-%d:%d
+otel.javaagent.extensions=%s/hikari-extension.jar
+otel.exporter.otlp.metrics.endpoint=https://127.0.0.1:%d/v1/metrics
+otel.exporter.otlp.metrics.headers=x-netdata-java-token=%s
+otel.exporter.otlp.metrics.certificate=%s
+`, base, req.Application, req.BootID, req.PID, req.StartTime, bundle(), protocol.Port, req.Token, certificate)
+}
+
+func runWorker(input io.Reader) error {
+	if err := workerPrivileges(); err != nil {
+		return err
+	}
+	var req protocol.AttachRequest
+	if decode(bufio.NewReaderSize(input, maxRequest), &req) != nil || validateRequest(req) != nil ||
+		req.UID != uint32(os.Getuid()) || req.GID != uint32(os.Getgid()) || current(req) != nil {
+		return errors.New("worker request refused")
+	}
+	for _, name := range []string{"otel.jar", "hikari-extension.jar"} {
+		if !visible(req.PID, filepath.Join(bundle(), name)) {
+			return errors.New("instrumentation unavailable in target filesystem")
+		}
+	}
+	template, err := os.ReadFile(filepath.Join(bundle(), "otel.properties"))
+	if err != nil {
+		return err
+	}
+	cert, err := privateFile(req.Certificate)
+	if err != nil {
+		return err
+	}
+	config, err := privateFile(properties(req, string(template), cert))
+	if err != nil || !visible(req.PID, config) || !visible(req.PID, cert) {
+		return errors.New("private configuration unavailable in target filesystem")
+	}
+	java := filepath.Join(bundle(), "runtime/bin/java")
+	args := []string{java, "-Xms16m", "-Xmx64m", "-XX:-UsePerfData", "-XX:+DisableAttachMechanism", "--add-modules=jdk.attach",
+		"-cp", filepath.Join(bundle(), "helper"), "NetdataAttach", strconv.Itoa(req.PID), bundle(), config}
+	// Only the two one-word grants remain on stdin. The target's JVM reads
+	// credentials from the sealed files, never argv or the environment.
+	return syscall.Exec(java, args, []string{"LANG=C", "LC_ALL=C"})
+}
