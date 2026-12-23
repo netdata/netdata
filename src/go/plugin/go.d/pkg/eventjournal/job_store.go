@@ -181,7 +181,6 @@ func (s *JobStore[T]) maintainStream(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	slot.confirmed = false
 	if err := slot.maintainClosed(ctx, s.cfg.Source, s.cfg.DefaultPolicy, host); err != nil {
 		return err
 	}
@@ -216,7 +215,7 @@ func (o *jobSlot[T]) maintainClosed(ctx context.Context, source string, policy P
 		true,
 		sinkOpen{
 			mode:          sdkjournal.LogOpenLazy,
-			resolvePolicy: retainedJobPolicy,
+			resolvePolicy: o.retainedLimits,
 			archiveCache:  &o.archiveCache,
 		},
 	)

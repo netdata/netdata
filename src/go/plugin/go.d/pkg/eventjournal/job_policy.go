@@ -101,11 +101,14 @@ func loadJobPolicy(dir string) (storedPolicy, error) {
 	return stored, nil
 }
 
-func retainedJobPolicy(dir string, fallback Policy) (Policy, error) {
+func (o *jobSlot[T]) retainedLimits(dir string, fallback Policy) (Policy, error) {
 	stored, err := loadJobPolicy(dir)
 	if err != nil {
 		return Policy{}, err
 	}
+	// A failed policy read leaves the archives unchanged. Once we return
+	// a policy, recovery and retention can change them even if the open fails.
+	o.confirmed = false
 	if stored.Job == "" {
 		return fallback, nil
 	}

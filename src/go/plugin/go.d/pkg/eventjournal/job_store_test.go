@@ -188,7 +188,9 @@ func TestRetiredPolicyRetry(t *testing.T) {
 				realtime: at.UnixMicro(),
 			}))
 			require.NoError(t, r.Release(t.Context()))
-			require.NoError(t, store.Finalize(ctx))
+			before, err := r.Stream.Inventory(ctx)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, before.Summary().Rows)
 
 			policy.MaxDuration = tc.policyAge
 			stored := storedPolicy{
@@ -203,13 +205,22 @@ func TestRetiredPolicyRetry(t *testing.T) {
 			// A nonregular file yields a deterministic read error on every platform.
 			require.NoError(t, os.Mkdir(path, 0o750))
 
+			// A failed policy read leaves the previously confirmed archive unchanged.
+			require.ErrorContains(t, store.Maintain(ctx), "read the limits")
+			assert.NoError(t, r.Stream.Flush(ctx))
+			after, err := r.Stream.Inventory(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+			require.NoError(t, store.Finalize(ctx))
+
+			// After a restart there is no prior confirmation to preserve.
 			restarted := newTestJobStore(t, root)
 			assert.Error(t, restarted.maintainStream(ctx, JobStreamName(r.Stream.Job)))
 			streams, err := restarted.Streams()
 			require.NoError(t, err)
 			require.Len(t, streams, 1)
 			_, err = streams[0].Inventory(ctx)
-			assert.ErrorIs(t, err, ErrJournalReplaced, "unreadable policy cannot cause eviction")
+			assert.ErrorIs(t, err, ErrJournalReplaced)
 			require.NoError(t, os.Remove(path))
 			require.NoError(t, os.Rename(saved, path))
 			require.NoError(t, restarted.maintainStream(ctx, JobStreamName(r.Stream.Job)))
@@ -586,6 +597,7 @@ func TestJobStore_AmbiguousCandidate(t *testing.T) {
 	// The SDK treats it as a candidate, but it isn't an owned journal.
 	assert.Error(t, store.Maintain(t.Context()))
 	assert.FileExists(t, path)
+	assert.ErrorIs(t, r.Stream.Flush(t.Context()), ErrJournalReplaced, "recovery failed after policy resolution")
 }
 
 func TestJobStore_UnknownDirectory(t *testing.T) {
