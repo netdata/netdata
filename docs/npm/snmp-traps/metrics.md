@@ -59,6 +59,8 @@ flowchart LR
 | Journal + OTLP | `write_failed` + `journal_write_failed` | `otlp_export_failed` only — the journal copy is unaffected, so `write_failed` does **not** rise |
 | OTLP only | — (no journal) | `write_failed` + `otlp_export_failed` — terminal; the trap is lost |
 
+The table covers normal traps. When the journal loses a decode error record or a deduplication summary, only `journal_write_failed` increases. A journal failure can occur after the queue accepted a trap, so `committed` can rise before `write_failed` for the same trap. A failed sync counts the records it could not confirm, even if some are still readable.
+
 Interpret gaps in order:
 
 - `received` rising while `decoded` is flat usually points to source allowlist, unsupported sniffed version, authentication, or malformed packet problems before a parsed trap exists.
@@ -117,7 +119,7 @@ The **SNMP trap processing errors** chart shows per-job error rates. Some errors
 | `inform_response_failed` | The receiver failed to send an INFORM acknowledgement. This is non-blocking: the trap can still continue through the receiver. Check the local socket and network path back to the sender. |
 | `binary_encoded` | Structured fields were written with binary journal encoding for CWE-117 log-injection protection. Applies to the direct-journal path; OTLP-only jobs keep this counter at zero. A low background rate can be normal with known binary varbinds, but the default `snmp_trap_binary_encoded_fields` alert warns on any sustained non-zero rate over 10 minutes. Tune or silence that alert for known steady-state binary sources; investigate new or rising rates by checking profile labels, rendered varbind values with control characters, invalid UTF-8, or binary payload values. |
 | `profile_load_failed` | Trap profile loading or lookup failed. Check custom profile YAML and profile directories. |
-| `journal_write_failed` | Direct journal write failed. Check disk space, permissions, and the per-job journal directory. |
+| `journal_write_failed` | The journal rejected, discarded or could not confirm a record. Check free space and permissions in the per-job journal directory. After a failed reopen, a write at least 10 seconds later triggers the next attempt. |
 | `otlp_export_failed` | OTLP export failed. Check endpoint, credentials, TLS, queue pressure, and network path. |
 | `listener_read_failed` | The listener failed to read from a bound UDP socket. Check operating-system socket errors and listener lifecycle logs. |
 

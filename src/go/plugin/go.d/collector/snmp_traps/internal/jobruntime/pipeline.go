@@ -87,6 +87,7 @@ func (j *Job) handleDatagram(datagram receiver.Datagram) {
 		if j.deduper != nil {
 			j.deduper.Rollback(admission)
 		}
+		j.reportWriteFailure(err)
 		jobTelemetry.Error(j.trapWriteFailureDim())
 		jobTelemetry.PipelineWriteFailed(1)
 		packetFinished = true

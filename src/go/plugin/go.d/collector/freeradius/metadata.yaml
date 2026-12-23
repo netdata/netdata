@@ -6,7 +6,7 @@ modules:
       module_name: freeradius
       monitored_instance:
         name: FreeRADIUS
-        description: "Monitor FreeRADIUS authentication and accounting traffic by sending status-server requests."
+        description: "Monitor the authentication and accounting requests that a FreeRADIUS server receives and proxies, its responses, and the bad requests."
         link: https://freeradius.org/
         categories:
           - data-collection.applications
@@ -14,6 +14,11 @@ modules:
       keywords:
         - freeradius
         - radius
+        - radiusd
+        - aaa
+        - authentication
+        - accounting
+        - 802.1x
       info_provided_to_referring_integrations:
         description: ""
       related_resources:
@@ -22,18 +27,43 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors FreeRADIUS servers.
+          Monitor the authentication and accounting traffic of a FreeRADIUS server.
 
-          It collect metrics by sending [status-server](https://wiki.freeradius.org/config/Status) messages to the server.
-        method_description: ""
+          You see how many requests the server receives and how many responses it sends per second, how many logins it accepts, rejects, or challenges, and how many requests are bad. If the server proxies requests to other RADIUS servers (home servers), separate charts show this traffic.
+
+          The charts of bad requests show why FreeRADIUS did not process a request:
+
+          | Dimension | Meaning |
+          |---|---|
+          | `dropped` | FreeRADIUS did not process or answer the request, for example because it has too many requests in progress, a policy tells it not to respond, or it could not store the accounting data. Duplicates count here too. |
+          | `duplicate` | The client sent the same request again. Many duplicates mean that FreeRADIUS, or a database it uses, answers slowly, or that responses get lost on the way to the client. |
+          | `invalid` | The request has a wrong signature, usually because the client uses a wrong shared secret. |
+          | `malformed` | The packet is not valid RADIUS, or it has no `Message-Authenticator` although FreeRADIUS requires one (`require_message_authenticator`). |
+          | `unknown-types` | The port does not handle packets of this type. |
+
+          The `requests` dimensions count every request, including the bad ones.
+        method_description: |
+          On every collection, Netdata sends one [`Status-Server`](https://wiki.freeradius.org/config/Status) request over UDP to the `status` virtual server of FreeRADIUS, by default at `127.0.0.1:18121`, and reads the statistics from the response. Netdata signs the request with the shared secret. The request only reads statistics.
       default_behavior:
         auto_detection:
           description: |
-            It automatically detects FreeRadius instances running on localhost.
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically for FreeRADIUS on the same host: the `net_listeners` discoverer matches a process named `freeradius` or `radiusd` that listens on port 18121, and creates a job named `local` with the discovered address and the secret `adminsecret`. The rule is in `go.d/sd/net_listeners.conf`.
+
+            Add a job to `go.d/freeradius.conf` yourself if:
+
+            - The `status` virtual server uses another secret or port. Name the job `local`: it replaces the discovered one.
+            - The process has another name.
+            - FreeRADIUS runs on another host, or in a container with its own network.
         limits:
-          description: ""
+          description: |
+            - The charts cover the whole server. They do not separate clients, realms, or home servers.
+            - FreeRADIUS ignores requests from addresses that are not among its clients. They count as `requests`, but the charts of bad requests do not show them. The FreeRADIUS log does.
+            - FreeRADIUS before 3.0.27, and from 3.2.0 to 3.2.4, counts the requests that Netdata sends in the `requests` of the Authentication chart, one per collection.
+            - FreeRADIUS counts few kinds of bad packets in proxied traffic. Before 3.2.11, it counts only `unknown-types` in proxied authentication. From 3.2.11, it also counts `invalid`, and `dropped` for home servers that use TLS. The other dimensions stay at zero.
+            - FreeRADIUS 3.2.11 counts every request that it proxies, also accounting requests, as `unknown-types` in the bad authentication requests of proxied traffic. The `requests` dimensions of proxied traffic stay at zero. Earlier versions count them correctly.
         performance_impact:
-          description: ""
+          description: |
+            The impact is negligible: one small UDP request per collection, for counters that FreeRADIUS keeps in memory.
       additional_permissions:
         description: ""
       multi_instance: true
@@ -43,9 +73,68 @@ modules:
     setup:
       prerequisites:
         list:
-          - title: Enable status server
+          - title: Enable the status virtual server
             description: |
-              To enable status server, follow the [official documentation](https://wiki.freeradius.org/config/Status).
+              FreeRADIUS returns its statistics only through the `status` virtual server, which is off by default. In the configuration that FreeRADIUS ships, it listens on `127.0.0.1`, UDP port 18121, and accepts the secret `adminsecret` from the same host.
+
+              1. Enable it on the FreeRADIUS host.
+
+                 On Debian and Ubuntu:
+
+                 ```bash
+                 sudo ln -s ../sites-available/status /etc/freeradius/3.0/sites-enabled/status
+                 ```
+
+                 On RHEL, Fedora, and other systems with the RPM packages:
+
+                 ```bash
+                 sudo ln -s ../sites-available/status /etc/raddb/sites-enabled/status
+                 ```
+
+              2. Check the configuration, then restart FreeRADIUS. With the RPM packages, use `radiusd` instead of `freeradius` in both commands. The restart interrupts authentication for a moment.
+
+                 ```bash
+                 sudo freeradius -CX
+                 sudo systemctl restart freeradius
+                 ```
+
+              3. Request the statistics with `radclient` (package `freeradius-utils`):
+
+                 ```bash
+                 echo 'Message-Authenticator = 0x00, FreeRADIUS-Statistics-Type = All' | radclient -x 127.0.0.1:18121 status adminsecret
+                 ```
+
+                 The response must contain `FreeRADIUS-Total-Access-Requests`.
+          - title: Allow requests from the Netdata host
+            description: |
+              Needed only when Netdata runs on another host than FreeRADIUS, or when one of them runs in a container with its own network.
+
+              1. In `sites-available/status` of the FreeRADIUS configuration, change the listen address, and add a client for the Netdata host with its own secret:
+
+                 ```text
+                 server status {
+                     listen {
+                         type = status
+                         ipaddr = *
+                         port = 18121
+                     }
+
+                     client netdata {
+                         ipaddr = 192.0.2.20
+                         secret = YOUR_SECRET
+                     }
+
+                     # Keep the rest of the file.
+                 }
+                 ```
+
+                 `ipaddr` in the `client` section is the address that FreeRADIUS sees. With containers, this can be the address of the container network gateway.
+
+                 Keep at least one `client` section in this file. Without one, every client of the FreeRADIUS server can read the statistics.
+
+              2. Restart FreeRADIUS.
+              3. In the firewall of the FreeRADIUS host, allow UDP port 18121 from the Netdata host only. If FreeRADIUS runs in a container, also publish the port as `18121/udp`.
+              4. Set `address` and `secret` in the Netdata job.
       configuration:
         file:
           name: go.d/freeradius.conf
@@ -56,41 +145,51 @@ modules:
             title: Config options
             enabled: true
           list:
+            - name: address
+              description: IP address or host name of the FreeRADIUS server, without the port.
+              default_value: 127.0.0.1
+              required: true
+              group: Target
+            - name: port
+              description: UDP port of the FreeRADIUS `status` virtual server.
+              default_value: 18121
+              required: true
+              group: Target
+              detailed_description: |
+                Not the authentication port (1812) or the accounting port (1813): FreeRADIUS does not return statistics there.
+            - name: timeout
+              description: Status request timeout, in seconds.
+              default_value: 1
+              required: false
+              group: Target
+              detailed_description: |
+                UDP can lose packets. Netdata sends the request again every second until the timeout, so a timeout above 1 second tolerates a lost packet.
+
+            - name: secret
+              description: Shared secret that the `status` virtual server expects from the Netdata host.
+              default_value: adminsecret
+              required: true
+              group: Auth
+              detailed_description: |
+                The `secret` of the `client` section that matches the Netdata host, usually in `sites-available/status`. The default is the secret in the configuration that FreeRADIUS ships.
+
+                To keep your own secret out of the configuration file, use a reference such as `${env:FREERADIUS_SECRET}`. See [secrets](/src/collectors/SECRETS.md).
+
             - name: update_every
-              description: Data collection interval (seconds).
+              description: Data collection interval, in seconds.
               default_value: 1
               required: false
               group: Collection
             - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
               required: false
               group: Collection
-
-            - name: address
-              description: FreeRADIUS server address.
-              default_value: 127.0.0.1
-              required: true
-              group: Target
-            - name: timeout
-              description: Connection, read, and write timeout (seconds).
-              default_value: 1
-              required: false
-              group: Target
-            - name: port
-              description: FreeRADIUS server port.
-              default_value: 18121
-              required: false
-              group: Target
-
-            - name: secret
-              description: FreeRADIUS shared secret.
-              default_value: adminsecret
-              required: false
-              group: Auth
+              detailed_description: |
+                Set it if FreeRADIUS can start later than Netdata. Without retries, a job that gets no response when Netdata starts stays off until you restart Netdata.
 
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -107,32 +206,67 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: FreeRADIUS on the same host, with the address, port, and secret of the configuration that FreeRADIUS ships.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1
                     port: 18121
-                    secert: adminsecret
+                    secret: adminsecret
+            - name: Remote server
+              description: FreeRADIUS on another host, with a secret from an environment variable, and a longer timeout to tolerate a lost packet.
+              config: |
+                jobs:
+                  - name: remote
+                    address: 192.0.2.10
+                    port: 18121
+                    secret: ${env:FREERADIUS_SECRET}
+                    timeout: 2.5
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+              description: FreeRADIUS on the local host and on a remote one. Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1
                     port: 18121
-                    secert: adminsecret
+                    secret: adminsecret
 
                   - name: remote
-                    address: 192.0.2.1
+                    address: 192.0.2.10
                     port: 18121
-                    secert: adminsecret
+                    secret: ${env:FREERADIUS_SECRET}
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "the status request failed: connection refused: read udp `local address`->`address:port`: read: connection refused"
+            cause: |
+              Nothing listens on this UDP port of the address, or a firewall rejects the request. Usually one of these:
+
+              - The `status` virtual server is not enabled, or FreeRADIUS does not run.
+              - FreeRADIUS runs on another host, and the `status` virtual server listens on `127.0.0.1` only. This is the default.
+              - `address` is a host name, such as `localhost`, that resolves to an IPv6 address, and FreeRADIUS listens on IPv4 only.
+            fix: Enable the `status` virtual server, or allow requests from the Netdata host, as Prerequisites shows. Set `address` to the IP address instead of a host name.
+          - error: "no response to the status request from `address:port` within `timeout`"
+            cause: |
+              FreeRADIUS does not answer a request that it does not accept. Its log shows the reason:
+
+              - `invalid Message-Authenticator! (Shared secret is incorrect.)`: the `secret` of the job is wrong.
+              - `Ignoring request to status address ... from unknown client`: no `client` section matches the address of the Netdata host.
+
+              If the log shows nothing, a firewall drops the request, or `address` or `port` is wrong. If Netdata runs on Windows, it also reports this error when the `status` virtual server is not enabled. If the error appears only now and then, the network lost a packet.
+            fix: Correct `secret`, add a `client` section for the Netdata host, or allow UDP port 18121 in the firewall. For lost packets, set `timeout` above 1 second.
+          - error: "the server answered the status request with Access-Reject, expected Access-Accept"
+            cause: "`port` is the authentication port of FreeRADIUS, not the port of the `status` virtual server. For the accounting port, the message says `Accounting-Response` instead of `Access-Reject`."
+            fix: Set `port` to the port of the `status` virtual server, 18121 by default.
+          - error: "the response to the status request has no FreeRADIUS statistics"
+            cause: "`port` is the authentication port of FreeRADIUS, and the `status` virtual server is not enabled."
+            fix: Enable the `status` virtual server as Prerequisites shows, and set `port` to its port, 18121 by default.
+          - error: "the status request failed: the server is unreachable: `error`"
+            cause: A firewall on the way rejects the request, or the Netdata host has no route to `address`.
+            fix: Allow UDP port 18121 from the Netdata host in the firewall of the FreeRADIUS host, and check `address` and the network between the hosts.
+          - error: "the status request failed: cannot resolve the host name: dial udp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
     metrics:
       folding:
         title: Metrics

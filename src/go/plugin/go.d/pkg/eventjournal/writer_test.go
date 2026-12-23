@@ -49,11 +49,12 @@ func newTestEvent(message string) *testEvent {
 
 type discardSink struct{}
 
-func (discardSink) writeRaw([][]byte, int, int64, int64) error { return nil }
-func (discardSink) sync() error                                { return nil }
-func (discardSink) sweepRetention() error                      { return nil }
-func (discardSink) filesInUse() bool                           { return false }
-func (discardSink) close() error                               { return nil }
+func (discardSink) appendRaw([][]byte, int, int64, int64) (bool, error) { return false, nil }
+func (discardSink) maintainAfterAppend() error                          { return nil }
+func (discardSink) sync() error                                         { return nil }
+func (discardSink) sweepRetention() error                               { return nil }
+func (discardSink) filesInUse() bool                                    { return false }
+func (discardSink) close() error                                        { return nil }
 func (discardSink) inspectRetention() (RetentionInventory, error) {
 	return RetentionInventory{}, nil
 }
@@ -76,7 +77,7 @@ type recordingSink struct {
 	inUse   bool
 }
 
-func (s *recordingSink) writeRaw(payloads [][]byte, binaryFields int, realtime, monotonic int64) error {
+func (s *recordingSink) appendRaw(payloads [][]byte, binaryFields int, realtime, monotonic int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.entries = append(s.entries, recordedEntry{
@@ -85,8 +86,10 @@ func (s *recordingSink) writeRaw(payloads [][]byte, binaryFields int, realtime, 
 		realtime:     realtime,
 		monotonic:    monotonic,
 	})
-	return nil
+	return false, nil
 }
+
+func (s *recordingSink) maintainAfterAppend() error { return nil }
 
 func (s *recordingSink) sync() error {
 	s.mu.Lock()
@@ -122,7 +125,7 @@ func (s *recordingSink) snapshot() (entries []recordedEntry, syncs, sweeps, clos
 	return append([]recordedEntry(nil), s.entries...), s.syncs, s.sweeps, s.closes
 }
 
-// blockingSink blocks writeRaw until release is closed, after signaling entered.
+// blockingSink blocks appendRaw until release is closed, after signaling entered.
 type blockingSink struct {
 	discardSink
 	entered chan struct{}
@@ -130,10 +133,10 @@ type blockingSink struct {
 	once    sync.Once
 }
 
-func (s *blockingSink) writeRaw([][]byte, int, int64, int64) error {
+func (s *blockingSink) appendRaw([][]byte, int, int64, int64) (bool, error) {
 	s.once.Do(func() { close(s.entered) })
 	<-s.release
-	return nil
+	return false, nil
 }
 
 // gatedSink counts writes and syncs. The write of each gated entry index reports the index on entered, waits for its
@@ -143,6 +146,7 @@ type gatedSink struct {
 	gates    map[int]chan struct{}
 	entered  chan int
 	writeErr error
+	syncErr  error
 	closeErr error
 
 	mu           sync.Mutex
@@ -151,7 +155,7 @@ type gatedSink struct {
 	closes       int
 }
 
-func (s *gatedSink) writeRaw([][]byte, int, int64, int64) error {
+func (s *gatedSink) appendRaw([][]byte, int, int64, int64) (bool, error) {
 	s.mu.Lock()
 	idx := s.writes
 	s.writes++
@@ -159,16 +163,16 @@ func (s *gatedSink) writeRaw([][]byte, int, int64, int64) error {
 	if gate, ok := s.gates[idx]; ok {
 		s.entered <- idx
 		<-gate
-		return s.writeErr
+		return false, s.writeErr
 	}
-	return nil
+	return false, nil
 }
 
 func (s *gatedSink) sync() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.syncedWrites = s.writes
-	return nil
+	return s.syncErr
 }
 
 func (s *gatedSink) close() error {
@@ -317,7 +321,7 @@ func TestWriterCloseDuringFlushDrain(t *testing.T) {
 	var mu sync.Mutex
 	var reported []error
 	writer := newTestWriter(sink, WriterConfig[*testEvent]{
-		OnFailure: func(err error) {
+		OnFailure: func(err error, _ EntryCounts) {
 			mu.Lock()
 			defer mu.Unlock()
 			reported = append(reported, err)
@@ -379,7 +383,7 @@ type refillingSink struct {
 	writesAtFirstSync int
 }
 
-func (s *refillingSink) writeRaw([][]byte, int, int64, int64) error {
+func (s *refillingSink) appendRaw([][]byte, int, int64, int64) (bool, error) {
 	s.mu.Lock()
 	s.writes++
 	refill := !s.stopped && s.writes < s.maxWrites
@@ -387,7 +391,7 @@ func (s *refillingSink) writeRaw([][]byte, int, int64, int64) error {
 	if refill {
 		_ = s.writer.Write(newTestEvent("refill"))
 	}
-	return nil
+	return false, nil
 }
 
 func (s *refillingSink) sync() error {
@@ -529,13 +533,15 @@ func TestWriterWorkerFailure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var mu sync.Mutex
 			var reported []error
+			var reportedLost uint64
 			sink := negativeTimestampSink{}
 			writer := newTestWriter(sink, WriterConfig[*testEvent]{
 				Name: tc.name,
-				OnFailure: func(err error) {
+				OnFailure: func(err error, lost EntryCounts) {
 					mu.Lock()
 					defer mu.Unlock()
 					reported = append(reported, err)
+					reportedLost = lost.Total()
 				},
 			})
 			require.NoError(t, writer.Start())
@@ -556,18 +562,96 @@ func TestWriterWorkerFailure(t *testing.T) {
 			defer mu.Unlock()
 			require.Len(t, reported, 1, "OnFailure runs once")
 			assert.EqualError(t, reported[0], tc.wantErr)
+			assert.EqualValues(t, 1, reportedLost)
 		})
+	}
+}
+
+// Producers count the entries that Write accepted, so they have to learn which of them a failure lost.
+func TestWriterReportsLostEntries(t *testing.T) {
+	errDisk := errors.New("disk failed")
+	bad := newTestEvent("bad")
+	bad.err = errDisk
+	good := newTestEvent("good")
+	tests := map[string]struct {
+		syncErr error
+		entries []*testEvent
+		stop    func(*Writer[*testEvent]) error
+		want    uint64
+	}{
+		"the failed entry and the queue": {
+			entries: []*testEvent{good, good, bad, good, good, good},
+			stop:    (*Writer[*testEvent]).Close,
+			want:    4,
+		},
+		"entries that a failed sync leaves uncertain": {
+			syncErr: errDisk,
+			entries: []*testEvent{good, good, good},
+			stop:    (*Writer[*testEvent]).Close,
+			want:    3,
+		},
+		"failure during a flush": {
+			entries: []*testEvent{good, bad, good},
+			stop:    (*Writer[*testEvent]).Flush,
+			want:    2,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			failed := make(chan uint64, 1)
+			gate := make(chan struct{})
+			sink := &gatedSink{
+				gates:   map[int]chan struct{}{0: gate},
+				entered: make(chan int, 1),
+				syncErr: test.syncErr,
+			}
+			writer := newTestWriter(sink, WriterConfig[*testEvent]{
+				OnFailure: func(_ error, lost EntryCounts) { failed <- lost.Total() },
+			})
+			require.NoError(t, writer.Start())
+			for _, entry := range test.entries { // The gate keeps the worker at the first one.
+				require.NoError(t, writer.Write(entry))
+			}
+			stopped := make(chan error, 1)
+			go func() { stopped <- test.stop(writer) }()
+			requireEntered(t, sink.entered, 0)
+			close(gate)
+			require.ErrorIs(t, <-stopped, errDisk)
+			assert.Equal(t, test.want, <-failed)
+			_ = writer.Close()
+			assert.Empty(t, failed)
+		})
+	}
+}
+
+// An entry must not get into the queue after the worker discarded it: nobody would count it.
+func TestWriterCountsEntriesWrittenDuringFailure(t *testing.T) {
+	for range 200 {
+		var lost uint64
+		writer := newTestWriter(discardSink{}, WriterConfig[*testEvent]{
+			OnFailure: func(_ error, n EntryCounts) { lost = n.Total() },
+		})
+		require.NoError(t, writer.Start())
+		bad := newTestEvent("bad")
+		bad.err = errors.New("disk failed")
+		require.NoError(t, writer.Write(bad))
+		accepted := uint64(1)
+		for writer.Write(newTestEvent("entry")) == nil {
+			accepted++
+		}
+		require.Error(t, writer.Close())
+		require.Equal(t, accepted, lost)
 	}
 }
 
 // negativeTimestampSink applies the SDK sink's timestamp check without a journal.
 type negativeTimestampSink struct{ discardSink }
 
-func (negativeTimestampSink) writeRaw(_ [][]byte, _ int, realtime, monotonic int64) error {
+func (negativeTimestampSink) appendRaw(_ [][]byte, _ int, realtime, monotonic int64) (bool, error) {
 	if realtime < 0 || monotonic < 0 {
-		return errNegativeTimestamp
+		return false, errNegativeTimestamp
 	}
-	return nil
+	return false, nil
 }
 
 func TestWriterSweepsRetention(t *testing.T) {
@@ -660,4 +744,126 @@ func TestRetentionSweepInterval(t *testing.T) {
 			assert.Equal(t, tc.want, retentionSweepInterval(tc.policy))
 		})
 	}
+}
+
+// Fail only the next explicit sync. The SDK still performs the real archive
+// and its sync while the worker is appending the second entry.
+type failingSyncSink struct {
+	journalSink
+	err error
+}
+
+func (s failingSyncSink) sync() error { return s.err }
+
+func TestWriterAccountsForArchiveSync(t *testing.T) {
+	for name, tc := range retentionModes {
+		t.Run(name, func(t *testing.T) {
+			var reported uint64
+			writer, err := OpenWriter(t.Context(), WriterConfig[*testEvent]{
+				Dir:                 t.TempDir(),
+				Source:              testSource,
+				Policy:              Policy{RotationDuration: time.Minute},
+				RetentionScope:      tc.scope,
+				UniqueOwnerRealtime: tc.uniqueOwnerRealtime,
+				Host:                newTestHost(),
+				Encoder:             testEncoder{},
+				OnFailure:           func(_ error, n EntryCounts) { reported = n.Total() },
+			})
+			require.NoError(t, err)
+			errDisk := errors.New("active sync failed")
+			writer.sink = failingSyncSink{writer.sink, errDisk}
+			writer.flushInterval = time.Hour
+			require.NoError(t, writer.Start())
+			first := newTestEvent("archived")
+			first.realtime -= int64(2 * time.Minute / time.Microsecond)
+			require.NoError(t, writer.Write(first))
+			require.NoError(t, writer.Write(newTestEvent("active")))
+			require.ErrorIs(t, writer.Close(), errDisk)
+			assert.EqualValues(t, 1, reported, "the archive was already synced")
+		})
+	}
+}
+
+func TestWriterReportsMixedLosses(t *testing.T) {
+	diskErr := errors.New("sync failed")
+	event, audit := newTestEvent("event"), newTestEvent("audit")
+	audit.kind = "auxiliary"
+	panicEntry := newTestEvent("panic")
+	panicEntry.kind = "auxiliary"
+	panicEntry.panicMsg = "encode"
+	for name, tc := range map[string]struct {
+		entries     []*testEvent
+		failedWrite int
+		syncErr     error
+		want        EntryCounts
+	}{
+		"prior writes confirmed after rejected append": {
+			entries:     []*testEvent{event, audit, event, audit, audit},
+			failedWrite: 1,
+			want: EntryCounts{
+				Primary:   1,
+				Auxiliary: 3,
+			},
+		},
+		"failed append and failed sync of prior writes": {
+			entries:     []*testEvent{event, audit, event, audit},
+			failedWrite: 2,
+			syncErr:     diskErr,
+			want: EntryCounts{
+				Primary:   2,
+				Auxiliary: 2,
+			},
+		},
+		"failed final sync": {
+			entries:     []*testEvent{event, audit, audit},
+			failedWrite: -1,
+			syncErr:     diskErr,
+			want: EntryCounts{
+				Primary:   1,
+				Auxiliary: 2,
+			},
+		},
+		"panic and queue": {
+			entries:     []*testEvent{panicEntry, event, audit},
+			failedWrite: -1,
+			want: EntryCounts{
+				Primary:   1,
+				Auxiliary: 2,
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gate := make(chan struct{})
+			sink := &gatedSink{
+				gates:    map[int]chan struct{}{tc.failedWrite: gate},
+				entered:  make(chan int, 1),
+				writeErr: diskErr,
+				syncErr:  tc.syncErr,
+			}
+			close(gate)
+			var lost EntryCounts
+			writer := newTestWriter(sink, WriterConfig[*testEvent]{
+				IsAuxiliary: func(e *testEvent) bool { return e.kind == "auxiliary" },
+				OnFailure:   func(_ error, n EntryCounts) { lost = n },
+			})
+			writer.flushInterval = time.Hour
+			// Hold the worker in its first encode until all Write calls succeed.
+			ready := make(chan struct{})
+			writer.encoder = waitingEncoder{ready}
+			require.NoError(t, writer.Start())
+			for _, e := range tc.entries {
+				require.NoError(t, writer.Write(e))
+			}
+			close(ready)
+			require.Error(t, writer.Close())
+			require.Equal(t, tc.want, lost)
+		})
+	}
+}
+
+type waitingEncoder struct{ ready <-chan struct{} }
+
+func (e waitingEncoder) Encode(entry *testEvent, fields *Fields) error {
+	<-e.ready
+	return testEncoder{}.Encode(entry, fields)
 }

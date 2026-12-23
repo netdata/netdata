@@ -12,6 +12,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
+var openJournalWriter = (*journal.Writer).Open // replaced by tests that make the disk fail
+
 type preparedOutputs struct {
 	journal     *journal.Writer
 	otlp        *otlp.Writer
@@ -30,13 +32,22 @@ func (j *Job) openJournal(ctx context.Context, prepared *preparedOutputs) error 
 		return err
 	}
 	prepared.journalHost = host
-	prepared.journal, err = journal.Prepare(
-		ctx,
+	prepared.journal = journal.New(
 		journal.Root(j.policy.jobName),
 		j.policy.journal,
 		host,
 		journal.Options{Report: j.reportOutput},
 	)
+	err = openJournalWriter(prepared.journal, ctx)
+	if eventjournal.IsStorageFailure(err) {
+		// Keep receiving traps. A later write retries the journal open.
+		j.deps.Log.warningf(
+			"SNMP trap journal of job %q cannot record traps until storage is available: %v",
+			j.policy.jobName,
+			err,
+		)
+		return nil
+	}
 	return err
 }
 
@@ -57,32 +68,10 @@ func (p *preparedOutputs) coordinator(report output.OutcomeReporter) (output.Wri
 }
 
 func (p *preparedOutputs) start() error {
-	var otlpStarter, journalStarter outputStarter
-	if p.otlp != nil {
-		otlpStarter = p.otlp
+	if p.otlp == nil {
+		return nil
 	}
-	if p.journal != nil {
-		journalStarter = p.journal
-	}
-	return startOutputBackends(otlpStarter, journalStarter)
-}
-
-type outputStarter interface {
-	Start() error
-}
-
-func startOutputBackends(otlpBackend, journalBackend outputStarter) error {
-	if otlpBackend != nil {
-		if err := otlpBackend.Start(); err != nil {
-			return err
-		}
-	}
-	if journalBackend != nil {
-		if err := journalBackend.Start(); err != nil {
-			return err
-		}
-	}
-	return nil
+	return p.otlp.Start()
 }
 
 func (p *preparedOutputs) close() {
