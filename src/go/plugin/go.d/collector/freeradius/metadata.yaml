@@ -47,12 +47,12 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically for FreeRADIUS on the same host: the `net_listeners` discoverer matches a `freeradius` process that listens on port 18121, and creates a job named `local` with the discovered address and the secret `adminsecret`. The rule is in `go.d/sd/net_listeners.conf`.
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically for FreeRADIUS on the same host: the `net_listeners` discoverer matches a process named `freeradius` or `radiusd` that listens on port 18121, and creates a job named `local` with the discovered address and the secret `adminsecret`. The rule is in `go.d/sd/net_listeners.conf`.
 
             Add a job to `go.d/freeradius.conf` yourself if:
 
             - The `status` virtual server uses another secret or port. Name the job `local`: it replaces the discovered one.
-            - The process has another name. The RPM packages, for example, name it `radiusd`.
+            - The process has another name.
             - FreeRADIUS runs on another host, or in a container with its own network.
         limits:
           description: |
