@@ -4,16 +4,20 @@ package squid
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 var (
@@ -33,131 +37,224 @@ func Test_testDataIsValid(t *testing.T) {
 }
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(t, New(), dataConfigJSON, dataConfigYAML)
+}
+
+func TestCollector_Artifacts(t *testing.T) {
+	c := New()
+	metadata, err := os.ReadFile("metadata.yaml")
+	require.NoError(t, err)
+	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, c.ChartTemplateYAML(), nil)
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		wantFail bool
-		config   Config
+		prepare func(*Collector)
+		wantErr bool
 	}{
-		"success with default": {
-			wantFail: false,
-			config:   New().Config,
+		"default config": {prepare: func(*Collector) {}},
+		"missing URL": {
+			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: true,
 		},
-		"fail when URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
+		"missing TLS CA": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: true,
 		},
 	}
-
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+			c := New()
+			test.prepare(c)
+			defer c.Cleanup(t.Context())
+			err := c.Init(t.Context())
+			if test.wantErr {
+				assert.Error(t, err)
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+				assert.NoError(t, err)
 			}
 		})
 	}
 }
 
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		prepare  func(t *testing.T) (*Collector, func())
-	}{
-		"success case": {
-			wantFail: false,
-			prepare:  prepareCaseSuccess,
-		},
-		"fails on unexpected response": {
-			wantFail: true,
-			prepare:  prepareCaseUnexpectedResponse,
-		},
-		"fails on empty response": {
-			wantFail: true,
-			prepare:  prepareCaseEmptyResponse,
-		},
-		"fails on connection refused": {
-			wantFail: true,
-			prepare:  prepareCaseConnectionRefused,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-		})
-	}
+func TestCollector_Cleanup(t *testing.T) {
+	c := New()
+	c.Cleanup(t.Context())
+	require.NoError(t, c.Init(t.Context()))
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepare     func(t *testing.T) (*Collector, func())
-		wantMetrics map[string]int64
-		wantCharts  int
-	}{
-		"success case": {
-			prepare:    prepareCaseSuccess,
-			wantCharts: len(charts),
-			wantMetrics: map[string]int64{
-				"client_http.errors":         5,
-				"client_http.hit_kbytes_out": 11,
-				"client_http.hits":           1,
-				"client_http.kbytes_in":      566,
-				"client_http.kbytes_out":     16081,
-				"client_http.requests":       9019,
-				"server.all.errors":          0,
-				"server.all.kbytes_in":       0,
-				"server.all.kbytes_out":      0,
-				"server.all.requests":        0,
-			},
-		},
-		"fails on unexpected response": {
-			prepare: prepareCaseUnexpectedResponse,
-		},
-		"fails on empty response": {
-			prepare: prepareCaseEmptyResponse,
-		},
-		"fails on connection refused": {
-			prepare: prepareCaseConnectionRefused,
-		},
-	}
+	c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/squid-internal-mgr/counters", r.URL.RequestURI())
+		_, _ = w.Write(dataCounters)
+	})
 
+	require.NoError(t, c.Check(t.Context()))
+	assert.Empty(t, c.MetricStore().Read().HostScopes())
+
+	engine := collecttest.NewChartEngine(t, c)
+	collecttest.CollectPlan(t, c, engine)
+	got := make(map[string]float64)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(_ string, labels metrix.LabelView, value float64) {
+		field, ok := labels.Get(metrix.MeasureSetFieldLabel)
+		require.True(t, ok)
+		got[field] = value
+	})
+	assert.Equal(t, map[string]float64{
+		"client_http.errors":         5,
+		"client_http.hit_kbytes_out": 11,
+		"client_http.hits":           1,
+		"client_http.kbytes_in":      566,
+		"client_http.kbytes_out":     16081,
+		"client_http.requests":       9019,
+		"server.all.errors":          0,
+		"server.all.kbytes_in":       0,
+		"server.all.kbytes_out":      0,
+		"server.all.requests":        0,
+	}, got)
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+}
+
+func TestCollector_CheckAndCollectErrors(t *testing.T) {
+	tests := map[string]struct {
+		body    string
+		status  int
+		closed  bool
+		wantErr string
+	}{
+		"empty response":      {wantErr: "no metrics found"},
+		"unexpected response": {body: "unrelated text", wantErr: "no metrics found"},
+		"unselected counter":  {body: "server.http.requests = 1", wantErr: "no metrics found"},
+		"invalid counter":     {body: "client_http.hits = 0.5", wantErr: "no metrics found"},
+		"forbidden":           {status: http.StatusForbidden, wantErr: "403"},
+		"connection refused":  {closed: true, wantErr: "HTTP request"},
+	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-
-			if len(test.wantMetrics) > 0 {
-				assert.Equal(t, test.wantCharts, len(*collr.Charts()))
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+			var handler http.HandlerFunc
+			if !test.closed {
+				handler = func(w http.ResponseWriter, _ *http.Request) {
+					if test.status != 0 {
+						w.WriteHeader(test.status)
+					}
+					_, _ = w.Write([]byte(test.body))
+				}
 			}
+			c := newTestCollector(t, handler)
+			assert.ErrorContains(t, c.Check(t.Context()), test.wantErr)
+			_, err := collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
+			assert.Empty(t, c.MetricStore().Read(metrix.ReadRaw()).HostScopes())
 		})
 	}
+}
+
+func TestCollector_PartialCounters(t *testing.T) {
+	partial := []byte(`client_http.requests = 3
+  client_http.requests = 7
+client_http.requests = bad
+client_http.hits = 1.5
+server.http.errors = 8
+client_http.kbytes_in = 0
+`)
+	responses := make(chan []byte, 1)
+	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case body := <-responses:
+			_, _ = w.Write(body)
+		default:
+			t.Error("unexpected request")
+		}
+	})
+	engine := collecttest.NewChartEngine(t, c)
+	poll := func(body []byte, first bool) (gaps []string, values []int64) {
+		t.Helper()
+		responses <- body
+		for _, action := range collecttest.CollectPlan(t, c, engine).Actions {
+			switch a := action.(type) {
+			case chartengine.CreateChartAction, chartengine.CreateDimensionAction:
+				require.True(t, first, "unexpected late definition: %v", a)
+			case chartengine.UpdateChartAction:
+				for _, v := range a.Values {
+					if v.IsEmpty {
+						gaps = append(gaps, a.ChartID+"/"+v.Name)
+					} else {
+						values = append(values, v.Int64)
+					}
+				}
+			default:
+				t.Fatalf("unexpected chart change %T", a)
+			}
+		}
+		return gaps, values
+	}
+
+	// A partial first poll must define even the entirely absent server charts.
+	missing, values := poll(partial, true)
+	require.NotEmpty(t, missing)
+	assert.ElementsMatch(t, []int64{0, 7}, values)
+	gaps, full := poll(dataCounters, false)
+	assert.Empty(t, gaps)
+	assert.Len(t, full, len(missing)+len(values))
+
+	// Keep gaps past the default expiry, then recover without recreating charts.
+	for range 12 {
+		gaps, values = poll(partial, false)
+		assert.ElementsMatch(t, missing, gaps)
+		assert.ElementsMatch(t, []int64{0, 7}, values)
+	}
+	gaps, values = poll(dataCounters, false)
+	assert.Empty(t, gaps)
+	assert.ElementsMatch(t, full, values)
+}
+
+func TestCollector_TruncatedResponse(t *testing.T) {
+	var requests atomic.Int32
+	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
+		n := requests.Add(1)
+		if n == 2 {
+			w.Header().Set("Content-Length", "100")
+		}
+		_, _ = fmt.Fprintf(w, "client_http.requests = %d\n", n)
+	})
+
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	_, err = collecttest.CollectScalarSeries(c)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	reader := c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
+	assert.Equal(t, metrix.CollectStatusFailed, reader.CollectMeta().LastAttemptStatus)
+	labels := metrix.Labels{
+		metrix.MeasureSetFieldLabel: "client_http.requests",
+	}
+	v, ok := reader.Value("counters_client_http.requests", labels)
+	require.True(t, ok)
+	assert.Equal(t, 1.0, v)
+
+	_, err = collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	v, ok = c.MetricStore().Read(metrix.ReadFlatten()).Value("counters_client_http.requests", labels)
+	require.True(t, ok)
+	assert.Equal(t, 3.0, v)
+}
+
+func TestCollector_CanceledRequest(t *testing.T) {
+	c := newTestCollector(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected request after cancellation")
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	defer cycle.AbortCycle()
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
 func TestCollector_Collect_ProxyCredentials(t *testing.T) {
@@ -188,11 +285,10 @@ func TestCollector_Collect_ProxyCredentials(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			var got []string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				// A proxy receives the absolute URL of the endpoint.
 				assert.Equal(t, test.viaProxy, r.URL.IsAbs())
-				got = r.Header.Values("Proxy-Authorization")
+				assert.Equal(t, test.want, r.Header.Values("Proxy-Authorization"))
 				_, _ = w.Write(dataCounters)
 			}))
 			defer srv.Close()
@@ -209,71 +305,23 @@ func TestCollector_Collect_ProxyCredentials(t *testing.T) {
 			require.NoError(t, collr.Init(t.Context()))
 			defer collr.Cleanup(t.Context())
 
-			require.NotEmpty(t, collr.Collect(t.Context()))
-			assert.Equal(t, test.want, got)
+			_, err := collecttest.CollectScalarSeries(collr, metrix.ReadFlatten())
+			require.NoError(t, err)
 		})
 	}
 }
 
-func prepareCaseSuccess(t *testing.T) (*Collector, func()) {
+func newTestCollector(t *testing.T, handler http.HandlerFunc) *Collector {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case urlPathServerStats:
-				_, _ = w.Write(dataCounters)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
-}
-
-func prepareCaseUnexpectedResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	resp := []byte(`
-Lorem ipsum dolor sit amet, consectetur adipiscing elit.
-Nulla malesuada erat id magna mattis, eu viverra tellus rhoncus.
-Fusce et felis pulvinar, posuere sem non, porttitor eros.`)
-
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write(resp)
-		}))
-
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
-}
-
-func prepareCaseEmptyResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	resp := []byte(``)
-
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write(resp)
-		}))
-
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
-}
-
-func prepareCaseConnectionRefused(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	collr := New()
-	collr.URL = "http://127.0.0.1:65001"
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, func() {}
+	srv := httptest.NewServer(handler)
+	if handler == nil {
+		srv.Close()
+	} else {
+		t.Cleanup(srv.Close)
+	}
+	c := New()
+	c.URL = srv.URL
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	require.NoError(t, c.Init(t.Context()))
+	return c
 }
