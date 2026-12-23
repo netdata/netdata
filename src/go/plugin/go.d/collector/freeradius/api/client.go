@@ -6,169 +6,132 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/md5"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
+	"syscall"
 	"time"
 
 	"layeh.com/radius"
 	"layeh.com/radius/rfc2869"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
-type Status struct {
-	AccessRequests        int64 `stm:"access-requests"`
-	AccessAccepts         int64 `stm:"access-accepts"`
-	AccessRejects         int64 `stm:"access-rejects"`
-	AccessChallenges      int64 `stm:"access-challenges"`
-	AuthResponses         int64 `stm:"auth-responses"`
-	AuthDuplicateRequests int64 `stm:"auth-duplicate-requests"`
-	AuthMalformedRequests int64 `stm:"auth-malformed-requests"`
-	AuthInvalidRequests   int64 `stm:"auth-invalid-requests"`
-	AuthDroppedRequests   int64 `stm:"auth-dropped-requests"`
-	AuthUnknownTypes      int64 `stm:"auth-unknown-types"`
-
-	AccountingRequests    int64 `stm:"accounting-requests"`
-	AccountingResponses   int64 `stm:"accounting-responses"`
-	AcctDuplicateRequests int64 `stm:"acct-duplicate-requests"`
-	AcctMalformedRequests int64 `stm:"acct-malformed-requests"`
-	AcctInvalidRequests   int64 `stm:"acct-invalid-requests"`
-	AcctDroppedRequests   int64 `stm:"acct-dropped-requests"`
-	AcctUnknownTypes      int64 `stm:"acct-unknown-types"`
-
-	ProxyAccessRequests        int64 `stm:"proxy-access-requests"`
-	ProxyAccessAccepts         int64 `stm:"proxy-access-accepts"`
-	ProxyAccessRejects         int64 `stm:"proxy-access-rejects"`
-	ProxyAccessChallenges      int64 `stm:"proxy-access-challenges"`
-	ProxyAuthResponses         int64 `stm:"proxy-auth-responses"`
-	ProxyAuthDuplicateRequests int64 `stm:"proxy-auth-duplicate-requests"`
-	ProxyAuthMalformedRequests int64 `stm:"proxy-auth-malformed-requests"`
-	ProxyAuthInvalidRequests   int64 `stm:"proxy-auth-invalid-requests"`
-	ProxyAuthDroppedRequests   int64 `stm:"proxy-auth-dropped-requests"`
-	ProxyAuthUnknownTypes      int64 `stm:"proxy-auth-unknown-types"`
-
-	ProxyAccountingRequests    int64 `stm:"proxy-accounting-requests"`
-	ProxyAccountingResponses   int64 `stm:"proxy-accounting-responses"`
-	ProxyAcctDuplicateRequests int64 `stm:"proxy-acct-duplicate-requests"`
-	ProxyAcctMalformedRequests int64 `stm:"proxy-acct-malformed-requests"`
-	ProxyAcctInvalidRequests   int64 `stm:"proxy-acct-invalid-requests"`
-	ProxyAcctDroppedRequests   int64 `stm:"proxy-acct-dropped-requests"`
-	ProxyAcctUnknownTypes      int64 `stm:"proxy-acct-unknown-types"`
+type Config struct {
+	Address string
+	Port    int
+	Secret  string
+	Timeout time.Duration
 }
 
-type (
-	radiusClient interface {
-		Exchange(ctx context.Context, packet *radius.Packet, address string) (*radius.Packet, error)
-	}
-	Config struct {
-		Address string
-		Port    int
-		Secret  string
-		Timeout time.Duration
-	}
-	Client struct {
-		address string
-		secret  string
-		timeout time.Duration
-		radiusClient
-	}
-)
+type Client struct {
+	address string
+	secret  []byte
+	timeout time.Duration
+	radius  *radius.Client
+}
 
 func New(conf Config) *Client {
 	return &Client{
-		address:      net.JoinHostPort(conf.Address, strconv.Itoa(conf.Port)),
-		secret:       conf.Secret,
-		timeout:      conf.Timeout,
-		radiusClient: &radius.Client{Retry: time.Second, MaxPacketErrors: 10},
+		address: net.JoinHostPort(conf.Address, strconv.Itoa(conf.Port)),
+		secret:  []byte(conf.Secret),
+		timeout: conf.Timeout,
+		radius:  &radius.Client{Retry: time.Second, MaxPacketErrors: 10},
 	}
 }
 
-func (c Client) Status() (*Status, error) {
-	packet, err := newStatusServerPacket(c.secret)
+// Status requests the statistics of the server. The errors with a known cause carry a public message: a job that takes
+// its secret from a secret reference logs only this message.
+func (c *Client) Status(ctx context.Context) (*Status, error) {
+	req, err := newStatusRequest(c.secret)
 	if err != nil {
-		return nil, fmt.Errorf("error on creating StatusServer packet: %v", err)
+		return nil, fmt.Errorf("create status request: %w", err)
 	}
 
-	resp, err := c.queryServer(packet)
-	if err != nil {
-		return nil, fmt.Errorf("error on request to '%s': %v", c.address, err)
-	}
-
-	return decodeResponse(resp), nil
-}
-
-func (c Client) queryServer(packet *radius.Packet) (*radius.Packet, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
-	defer cancel()
-
-	resp, err := c.Exchange(ctx, packet, c.address)
+	resp, err := c.exchange(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 
+	status, err := decodeStatus(resp)
+	if err != nil {
+		return nil, dyncfg.NewPublicError(err.Error(), err)
+	}
+	return status, nil
+}
+
+func (c *Client) exchange(ctx context.Context, req *radius.Packet) (*radius.Packet, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+
+	resp, err := c.radius.Exchange(reqCtx, req, c.address)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, c.explainExchangeError(err)
+	}
+
 	if resp.Code != radius.CodeAccessAccept {
-		return nil, fmt.Errorf("'%s' returned response code %d", c.address, resp.Code)
+		err := fmt.Errorf(
+			"the server answered the status request with %s, expected %s",
+			resp.Code,
+			radius.CodeAccessAccept,
+		)
+		return nil, dyncfg.NewPublicError(err.Error(), err)
 	}
 	return resp, nil
 }
 
-func newStatusServerPacket(secret string) (*radius.Packet, error) {
-	// https://wiki.freeradius.org/config/Status#status-of-freeradius-server
-	packet := radius.New(radius.CodeStatusServer, []byte(secret))
+func (c *Client) explainExchangeError(err error) error {
+	var message string
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		noResponse := dyncfg.NewPublicError("no response to the status request", err)
+		return fmt.Errorf("%w from %s within %s", noResponse, c.address, c.timeout)
+	case errors.Is(err, syscall.ECONNREFUSED):
+		message = "the status request failed: connection refused"
+	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
+		message = "the status request failed: the server is unreachable"
+	case isDNSError(err):
+		message = "the status request failed: cannot resolve the host name"
+	default:
+		return fmt.Errorf("the status request failed: %w", err)
+	}
+	return fmt.Errorf("%w: %v", dyncfg.NewPublicError(message, err), err)
+}
+
+func isDNSError(err error) bool {
+	_, ok := errors.AsType[*net.DNSError](err)
+	return ok
+}
+
+// newStatusRequest returns a Status-Server packet that asks for all statistics.
+// https://wiki.freeradius.org/config/Status#status-of-freeradius-server
+func newStatusRequest(secret []byte) (*radius.Packet, error) {
+	packet := radius.New(radius.CodeStatusServer, secret)
 	if err := FreeRADIUSStatisticsType_Set(packet, FreeRADIUSStatisticsType_Value_All); err != nil {
 		return nil, err
 	}
-	if err := rfc2869.MessageAuthenticator_Set(packet, make([]byte, 16)); err != nil {
-		return nil, err
-	}
-	hash := hmac.New(md5.New, packet.Secret)
-	encode, err := packet.Encode()
-	if err != nil {
-		return nil, err
-	}
-	if _, err := hash.Write(encode); err != nil {
-		return nil, err
-	}
-	if err := rfc2869.MessageAuthenticator_Set(packet, hash.Sum(nil)); err != nil {
+	if err := signPacket(packet); err != nil {
 		return nil, err
 	}
 	return packet, nil
 }
 
-func decodeResponse(resp *radius.Packet) *Status {
-	return &Status{
-		AccessRequests:             int64(FreeRADIUSTotalAccessRequests_Get(resp)),
-		AccessAccepts:              int64(FreeRADIUSTotalAccessAccepts_Get(resp)),
-		AccessRejects:              int64(FreeRADIUSTotalAccessRejects_Get(resp)),
-		AccessChallenges:           int64(FreeRADIUSTotalAccessChallenges_Get(resp)),
-		AuthResponses:              int64(FreeRADIUSTotalAuthResponses_Get(resp)),
-		AuthDuplicateRequests:      int64(FreeRADIUSTotalAuthDuplicateRequests_Get(resp)),
-		AuthMalformedRequests:      int64(FreeRADIUSTotalAuthMalformedRequests_Get(resp)),
-		AuthInvalidRequests:        int64(FreeRADIUSTotalAuthInvalidRequests_Get(resp)),
-		AuthDroppedRequests:        int64(FreeRADIUSTotalAuthDroppedRequests_Get(resp)),
-		AuthUnknownTypes:           int64(FreeRADIUSTotalAuthUnknownTypes_Get(resp)),
-		AccountingRequests:         int64(FreeRADIUSTotalAccountingRequests_Get(resp)),
-		AccountingResponses:        int64(FreeRADIUSTotalAccountingResponses_Get(resp)),
-		AcctDuplicateRequests:      int64(FreeRADIUSTotalAcctDuplicateRequests_Get(resp)),
-		AcctMalformedRequests:      int64(FreeRADIUSTotalAcctMalformedRequests_Get(resp)),
-		AcctInvalidRequests:        int64(FreeRADIUSTotalAcctInvalidRequests_Get(resp)),
-		AcctDroppedRequests:        int64(FreeRADIUSTotalAcctDroppedRequests_Get(resp)),
-		AcctUnknownTypes:           int64(FreeRADIUSTotalAcctUnknownTypes_Get(resp)),
-		ProxyAccessRequests:        int64(FreeRADIUSTotalProxyAccessRequests_Get(resp)),
-		ProxyAccessAccepts:         int64(FreeRADIUSTotalProxyAccessAccepts_Get(resp)),
-		ProxyAccessRejects:         int64(FreeRADIUSTotalProxyAccessRejects_Get(resp)),
-		ProxyAccessChallenges:      int64(FreeRADIUSTotalProxyAccessChallenges_Get(resp)),
-		ProxyAuthResponses:         int64(FreeRADIUSTotalProxyAuthResponses_Get(resp)),
-		ProxyAuthDuplicateRequests: int64(FreeRADIUSTotalProxyAuthDuplicateRequests_Get(resp)),
-		ProxyAuthMalformedRequests: int64(FreeRADIUSTotalProxyAuthMalformedRequests_Get(resp)),
-		ProxyAuthInvalidRequests:   int64(FreeRADIUSTotalProxyAuthInvalidRequests_Get(resp)),
-		ProxyAuthDroppedRequests:   int64(FreeRADIUSTotalProxyAuthDroppedRequests_Get(resp)),
-		ProxyAuthUnknownTypes:      int64(FreeRADIUSTotalProxyAuthUnknownTypes_Get(resp)),
-		ProxyAccountingRequests:    int64(FreeRADIUSTotalProxyAccountingRequests_Get(resp)),
-		ProxyAccountingResponses:   int64(FreeRADIUSTotalProxyAccountingResponses_Get(resp)),
-		ProxyAcctDuplicateRequests: int64(FreeRADIUSTotalProxyAcctDuplicateRequests_Get(resp)),
-		ProxyAcctMalformedRequests: int64(FreeRADIUSTotalProxyAcctMalformedRequests_Get(resp)),
-		ProxyAcctInvalidRequests:   int64(FreeRADIUSTotalProxyAcctInvalidRequests_Get(resp)),
-		ProxyAcctDroppedRequests:   int64(FreeRADIUSTotalProxyAcctDroppedRequests_Get(resp)),
-		ProxyAcctUnknownTypes:      int64(FreeRADIUSTotalProxyAcctUnknownTypes_Get(resp)),
+// signPacket adds the Message-Authenticator: the HMAC-MD5 of the packet with this attribute set to zeros (RFC 2869,
+// section 5.14). The server drops status requests without it.
+func signPacket(packet *radius.Packet) error {
+	if err := rfc2869.MessageAuthenticator_Set(packet, make([]byte, md5.Size)); err != nil {
+		return err
 	}
+	data, err := packet.Encode()
+	if err != nil {
+		return err
+	}
+	mac := hmac.New(md5.New, packet.Secret)
+	mac.Write(data)
+	return rfc2869.MessageAuthenticator_Set(packet, mac.Sum(nil))
 }
