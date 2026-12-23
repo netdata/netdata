@@ -5,13 +5,17 @@
 package samba
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -22,6 +26,7 @@ var (
 	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
 	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
 
+	// The report of Samba 4.24.5 after a client read a file.
 	dataProfile, _ = os.ReadFile("testdata/smbstatus-profile.txt")
 )
 
@@ -107,6 +112,9 @@ syscall_asys_pread_bytes: 4
 smb2_read_count: 1
 smb2_read_inbytes: 113
 smb2_read_outbytes: 84
+smb2_write_count: 0
+smb2_write_inbytes: 0
+smb2_write_outbytes: 0
 `,
 	}
 
@@ -129,14 +137,66 @@ func TestCollector_CollectCompleteProfile(t *testing.T) {
 		output: string(dataProfile),
 	}
 
-	_, err := collecttest.CollectScalarSeries(c)
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	series, err := collecttest.CollectScalarSeries(c)
 	require.NoError(t, err)
 
+	var dimensions int
+	for _, action := range plan.Actions {
+		if _, ok := action.(chartengine.CreateDimensionAction); ok {
+			dimensions++
+		}
+	}
+	assert.NotEmpty(t, series)
+	assert.Len(t, series, dimensions, "every metric must have a dimension")
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 }
 
+// Samba reports only zeros while profiling is off. The job must run anyway, to show the first calls when they come.
+func TestCollector_CollectBeforeFirstCall(t *testing.T) {
+	var logs bytes.Buffer
+	c := New()
+	c.Logger = logger.NewWithWriter(&logs)
+	c.smbstatus = &mockSmbstatus{
+		output: "syscall_openat_count: 0\nsmb2_read_count: 0\nsmb2_read_inbytes: 0\n",
+	}
+	require.NoError(t, c.Check(t.Context()))
+
+	for range 2 {
+		got, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	}
+	assert.Equal(t, 1, strings.Count(logs.String(), "Samba has not counted any calls"))
+
+	c.smbstatus = &mockSmbstatus{
+		output: "syscall_openat_count: 3\nsmb2_read_count: 0\nsmb2_read_inbytes: 0\n",
+	}
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]metrix.SampleValue{`syscall_calls{syscall="openat"}`: 3}, got)
+}
+
+func TestCollector_CollectAfterSambaRestart(t *testing.T) {
+	c := New()
+	c.smbstatus = &mockSmbstatus{
+		output: "smb2_read_count: 9\nsmb2_write_count: 0\n",
+	}
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	c.smbstatus = &mockSmbstatus{
+		output: "smb2_read_count: 0\nsmb2_write_count: 0\n",
+	}
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]metrix.SampleValue{`smb2_calls{smb2call="read"}`: 0}, got)
+}
+
 // An upgrade of Samba can add and remove calls while the job runs.
-func TestCollector_CollectFollowsReportedCalls(t *testing.T) {
+func TestCollector_CollectAfterSambaUpgrade(t *testing.T) {
 	c := New()
 	c.smbstatus = &mockSmbstatus{
 		output: "syscall_seekdir_count: 3\nsyscall_openat_count: 6\n",

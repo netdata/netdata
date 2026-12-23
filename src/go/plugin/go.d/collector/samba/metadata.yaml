@@ -47,16 +47,16 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            The stock configuration has one job, `samba`, that collects from the Samba server on the host. It starts if Samba supports profiling and `smbd` has run on the host at least once, even when profiling is off.
+            The stock configuration has one job, `samba`, that collects from the Samba server on the host. It starts if Samba supports profiling and `smbd` has run on the host at least once. If profiling is off, the job waits: the charts appear once you enable it and clients use Samba.
 
             If you install Samba while Netdata is running, the job does not start on its own. Restart Netdata, or set `autodetection_retry` to have Netdata try again regularly.
         limits:
           description: |
-            - While profiling is off, which is the Samba default, all charts stay at zero.
-            - Samba reports every call that it supports, also the ones that no client uses. This makes about 100 charts, and many of them can stay at zero.
+            - Samba counts only while profiling is enabled, and it is off by default. Until then, there are no charts.
+            - A call gets its charts when Samba counts it for the first time, so there are no charts of calls that nobody uses. The rate starts with the next collection and does not include these first calls.
             - The counters are for the whole server. Netdata cannot show the activity of a single share, user, or client.
             - The requests of SMB1 clients are not charted, only the system calls that they cause.
-            - The charts do not show whether Samba is running. When it is stopped, they show zero.
+            - The charts do not show whether Samba is running. When it stops, they drop to zero.
             - Netdata collects only from the server that uses the default Samba configuration file. A second Samba server with its own configuration file on the same host cannot be monitored.
         performance_impact:
           description: ""
@@ -91,7 +91,7 @@ modules:
                  sudo smbcontrol all profile count
                  ```
 
-              3. Check that Samba counts. Open a file on a share, wait a few seconds, and run this command. The number must not be `0`:
+              3. Check that Samba counts. Open a file on a share, wait a few seconds, and run this command. The number must be above `0`:
 
                  ```bash
                  sudo smbstatus -P | grep smb2_create_count
@@ -138,11 +138,14 @@ modules:
       errors:
         list:
           - error: No Samba charts appear, although Samba is running
-            cause: The job failed when Netdata started, for example because Samba was not installed yet, or does not support profiling. By default, it does not try again, and the stock `samba` job does not log the reason.
-            fix: Check that Samba supports profiling, as described in Prerequisites, and restart Netdata. If there are still no charts, run the collector in debug mode (see Diagnostics) and find the message it prints on this page.
-          - error: All Samba charts show zero
-            cause: Profiling is off, which is the Samba default, or it was enabled only for new client connections, for example with `smbcontrol smbd profile count`. The charts also show zero while Samba is stopped or has no clients.
-            fix: Run `sudo smbcontrol all profilelevel`, which prints the level of every Samba process. If one of them prints `Profiling off`, enable profiling as described in Prerequisites.
+            cause: Usually, profiling is off, which is the Samba default. Otherwise, the job failed when Netdata started, for example because Samba was not installed yet, or does not support profiling. By default, it does not try again, and the stock `samba` job does not log the reason.
+            fix: Check that Samba supports profiling and enable it, as described in Prerequisites. If there are no charts one minute after a client used a share, restart Netdata. If there are still none, run the collector in debug mode (see Diagnostics) and find the message it prints on this page.
+          - error: "no charts yet: Samba has not counted any calls. It counts them only when profiling is enabled."
+            cause: Profiling is off, or it was enabled only for new client connections, for example with `smbcontrol smbd profile count`. The message also appears when no client has used Samba since it started.
+            fix: Run `sudo smbcontrol all profilelevel`, which prints the level of every Samba process. If one of them prints `Profiling off`, enable profiling as described in Prerequisites. The charts appear without a restart of Netdata.
+          - error: All Samba charts drop to zero
+            cause: Samba stopped, has no clients, or restarted without profiling because the level is not set in `smb.conf`.
+            fix: Check that Samba is running. If it is, set the profiling level in `smb.conf` and enable it, as described in Prerequisites.
           - error: "run smbstatus: RunNDSudo: `ndsudo` smbstatus-profile: exit status 4 (stderr: smbstatus : not available in PATH.)"
             cause: "Samba is not installed, or its `smbstatus` command is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`, and on macOS also in `/opt/homebrew/bin` and `/opt/homebrew/sbin`. If Netdata runs in a container, `smbstatus` is missing in the container."
             fix: |
@@ -176,7 +179,7 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        Samba decides which calls exist, so the list depends on its version. Failed calls are counted too.
+        A chart appears when Samba counts its call for the first time. Which calls exist depends on the Samba version. Failed calls are counted too.
 
         If the counters cannot be read, the charts have a gap, not a zero.
       availability: []

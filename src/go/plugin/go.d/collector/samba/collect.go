@@ -7,6 +7,7 @@ package samba
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 func (c *Collector) check(ctx context.Context) error {
@@ -20,6 +21,11 @@ func (c *Collector) collect(ctx context.Context) error {
 		return err
 	}
 	c.metrics.write(p)
+
+	if !c.metrics.hasCalls() {
+		c.Limit("samba:no-calls", 1, 24*time.Hour).
+			Info("no charts yet: Samba has not counted any calls. It counts them only when profiling is enabled.")
+	}
 	return nil
 }
 
