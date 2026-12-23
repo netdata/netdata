@@ -133,7 +133,7 @@ pub(super) fn labels(
     form: &Form,
     store: &impl Store,
     control: &Control,
-    writer: &mut Writer<'_>,
+    writer: &mut Writer,
 ) -> Result<(), Failure> {
     let endpoint = request.endpoint;
     let wanted = match endpoint {
@@ -215,7 +215,7 @@ pub(super) fn labels(
 }
 
 fn write_list<'a>(
-    writer: &mut Writer<'_>,
+    writer: &mut Writer,
     rows: impl Iterator<Item = &'a [u8]>,
     count: usize,
     limit: usize,
@@ -261,7 +261,7 @@ pub(super) fn metadata(
     form: &Form,
     store: &impl Store,
     control: &Control,
-    writer: &mut Writer<'_>,
+    writer: &mut Writer,
 ) -> Result<(), Failure> {
     let metrics = description_limit(form, "limit")?;
     let metrics = metrics.map_or(usize::MAX, |limit| {

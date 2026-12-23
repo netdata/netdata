@@ -405,7 +405,10 @@ of the repository.
   test. The HTTP API gives a query without a deadline the 2 minutes of Prometheus (`DEFAULT_TIMEOUT`, `http/mod.rs`).
   Pinned by `the_earlier_of_two_deadlines_counts`.
   - Reason: one fixed profile is too much for a small device and too little for a large Parent; the user chose to
-    set no limits. An allocator out-of-memory can still end the process.
+    set no limits.
+- **Without memory.** The points and the JSON of an answer grow with `try_reserve` (`http/output.rs`, `Writer::step`,
+  `http/json.rs`): when that fails, the answer is 500, "not enough memory for the answer". Any other failed allocation
+  ends the process, as everywhere in the Agent. Pinned by `an_answer_without_memory_is_an_error_of_its_request`.
 
 ### Control
 
@@ -433,8 +436,9 @@ of the repository.
 - **Rule.** The sink (`OutputSink`, `model/result.rs`) gets `begin` and `chunk` while the query runs, on the same
   thread, and `commit` at the end. What it gets before `commit` is provisional: a query that fails never commits, and
   returns the error (`execute_accounted`).
-- **The HTTP API** keeps the points until `commit`, then writes and sends the JSON (`http/output.rs`). An error after
-  that replaces the body (`Response::restart`), so a client never gets a part of an answer. Pinned by
+- **The HTTP API** keeps the points until `commit`, then writes the JSON (`http/output.rs`). An error after that replaces
+  the text, and the Agent gets the body once, complete (`Response::write`). A client never gets a part of an answer.
+  Pinned by
   `an_answer_that_fails_late_is_replaced_by_the_error`.
 - **Pinned by:**
   - `grouped_raw_selector_failure_drains_every_remaining_tick` (a provider failure) and
@@ -467,8 +471,9 @@ of the repository.
 ## The boundary with the Agent
 
 - **One call.** The Agent answers a request with one call of `netdata_promql_respond(request, reader, response)`, on the
-  thread of the request (`answer`, `src/web/api/promql/api.c`). It returns the HTTP status code, or 0 when the body is
-  not complete; the Agent then answers with a short error of its own. Nothing outlives the call.
+  thread of the request (`answer`, `src/web/api/promql/api.c`). It returns the HTTP status code, or 0 when there
+  is no body; the Agent then answers with a short error of its own. The body goes to C in one piece at the end, and C
+  copies it. Nothing outlives the call.
 - **Who does what.**
 
   | Side | Owns |

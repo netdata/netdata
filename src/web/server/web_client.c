@@ -24,8 +24,7 @@ uint64_t web_client_response_length(const struct web_client *w) {
 }
 
 #ifdef ENABLE_PROMQL
-bool web_client_attach_promql_body(struct web_client *w, struct promql_body *body) {
-    if(!promql_body_is_sealed(body)) return false;
+void web_client_attach_promql_body(struct web_client *w, struct promql_body *body) {
     promql_body_release(w->response.promql_body);
     w->response.promql_body = body;
     w->response.promql_sent = 0;
@@ -37,7 +36,6 @@ bool web_client_attach_promql_body(struct web_client *w, struct promql_body *bod
     w->response.zoutput = false;
     web_client_flag_clear(w, WEB_CLIENT_CHUNKED_TRANSFER);
     buffer_flush(w->response.data);
-    return true;
 }
 
 void web_client_clear_promql_response(struct web_client *w) {
@@ -1965,15 +1963,10 @@ static ssize_t web_client_send_promql(struct web_client *w) {
         else web_client_request_done(w);
         return 0;
     }
-    // The sealed body owns this block. Until a write succeeds, TLS retries
-    // see the same pointer and length at the same offset.
-    size_t count;
-    const uint8_t *span = promql_body_span(w->response.promql_body, w->response.promql_sent, &count);
-    if(unlikely(!span || !count)) {
-        WEB_CLIENT_IS_DEAD(w);
-        return -1;
-    }
-    ssize_t bytes = web_client_send_data(w, span, count, MSG_DONTWAIT);
+    // TLS counts in an int. Until a write succeeds, its retries see the same pointer and length.
+    size_t count = (size_t)MIN(length - w->response.promql_sent, (uint64_t)INT_MAX);
+    ssize_t bytes = web_client_send_data(w, promql_body_bytes(w->response.promql_body) + w->response.promql_sent, count,
+                                         MSG_DONTWAIT);
     if(bytes > 0) {
         w->statistics.sent_bytes += (uint64_t)bytes;
         w->response.promql_sent += (uint64_t)bytes;

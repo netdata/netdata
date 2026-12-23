@@ -5,25 +5,19 @@
 #include <json-c/json.h>
 #include <zlib.h>
 
-// Bytes that do not compress, so a gzip body also has many blocks.
+// Bytes that do not compress, so a gzip body is also long.
 static uint8_t pattern(uint64_t position) {
     uint64_t mixed = (position + 1) * UINT64_C(0x9e3779b97f4a7c15);
     return (uint8_t)(((mixed ^ (mixed >> 32)) * UINT64_C(0xd6e8feb86659fd93)) >> 56);
 }
 
-static PROMQL_BODY *pattern_body(uint64_t length, bool gzip) {
-    PROMQL_BODY *body = gzip ? promql_body_create_gzip(Z_DEFAULT_COMPRESSION, Z_DEFAULT_STRATEGY) : promql_body_create();
-    // The pieces never end where a block ends, and some span three blocks.
-    uint8_t bytes[2 * PROMQL_BODY_WINDOW + 5];
-    size_t piece = 1;
-    for(uint64_t offset = 0; offset < length;) {
-        size_t count = (size_t)MIN(length - offset, (uint64_t)piece);
-        for(size_t i = 0; i < count; i++) bytes[i] = pattern(offset + i);
-        if(!promql_body_append(body, bytes, count)) fatal("PromQL fixture: cannot append to a body");
-        offset += count;
-        piece = piece * 3 % sizeof(bytes) + 1;
-    }
-    if(!promql_body_seal(body)) fatal("PromQL fixture: cannot seal a body");
+static PROMQL_BODY *pattern_body(size_t length, bool gzip) {
+    uint8_t *bytes = mallocz(length + 1);
+    for(size_t i = 0; i < length; i++) bytes[i] = pattern(i);
+    PROMQL_BODY *body = gzip ? promql_body_create_gzip(bytes, length, Z_DEFAULT_COMPRESSION, Z_DEFAULT_STRATEGY) :
+                               promql_body_create(bytes, length);
+    freez(bytes);
+    if(!body) fatal("PromQL fixture: cannot create a body");
     return body;
 }
 
@@ -51,7 +45,7 @@ static int compare_source(struct mqtt_payload_source *source, json_object *objec
     int errors = 0;
     bool finished = false;
     uint64_t decoded = 0;
-    uint8_t output[PROMQL_BODY_WINDOW];
+    uint8_t output[8192];
     if(gzip && inflateInit2(&stream, 15 + 16) != Z_OK) return 1;
     for(uint64_t offset = 0; !errors && offset < source->length;) {
         size_t count = (size_t)MIN(source->length - offset, (uint64_t)source->window_size);
@@ -92,7 +86,7 @@ static int compare_source(struct mqtt_payload_source *source, json_object *objec
     return errors;
 }
 
-static int source_case(const char *name, uint64_t length, bool gzip, size_t id_length) {
+static int source_case(const char *name, size_t length, bool gzip, size_t id_length) {
     char *id = mallocz(id_length + 1);
     const char special[] = "a/<> &\b\f\n\r\t\\\"\x01\x7f\xff\xe2\x80\xa8\xe2\x80\xa9";
     for(size_t i = 0; i < id_length; i++) id[i] = special[i % (sizeof(special) - 1)];
@@ -109,10 +103,10 @@ static int source_case(const char *name, uint64_t length, bool gzip, size_t id_l
 
     PROMQL_BODY *body = pattern_body(length, gzip);
     int errors = promql_body_plain_length(body) != length || (!gzip && promql_body_length(body) != length) ||
-        !promql_body_is_sealed(body) || promql_body_is_gzip(body) != gzip;
+        promql_body_is_gzip(body) != gzip;
     size_t native_memory = 0;
     struct web_client *client = web_client_create(&native_memory);
-    errors += !web_client_attach_promql_body(client, body);
+    web_client_attach_promql_body(client, body);
     struct mqtt_payload_source *source = promql_aclk_source(client->response.promql_body, &envelope);
     web_client_reuse_from_cache(client);
     web_client_free(client);
@@ -120,7 +114,6 @@ static int source_case(const char *name, uint64_t length, bool gzip, size_t id_l
     uint64_t bytes = 0;
     if(source) {
         bytes = source->length;
-        errors += source->window_size != PROMQL_BODY_WINDOW;
         // The source owns a copy of the envelope, and the body after the web client released it.
         // `volatile`, because LTO drops writes that nobody reads.
         for(size_t i = 0; i < id_length; i++) ((volatile char *)id)[i] = 'z';
@@ -152,7 +145,8 @@ static int native_delivery(const char *name, bool gzip, bool keepalive) {
     client->response.zoutput = client->response.zinitialized;
     web_client_flag_set(client, WEB_CLIENT_CHUNKED_TRANSFER);
     // One reference for the client, one for the comparison below.
-    errors += !promql_body_acquire(body) || !web_client_attach_promql_body(client, body);
+    errors += !promql_body_acquire(body);
+    web_client_attach_promql_body(client, body);
     errors += client->response.zinitialized || client->response.zoutput ||
         web_client_flag_check(client, WEB_CLIENT_CHUNKED_TRANSFER);
     uint64_t offset = 0, length = promql_body_length(body), iterations = 0, sent = 0;
@@ -163,26 +157,20 @@ static int native_delivery(const char *name, bool gzip, bool keepalive) {
     errors += !strstr(header, expected_header) || strstr(header, "Transfer-Encoding:") != NULL ||
         (strstr(header, "Content-Encoding: gzip\r\n") != NULL) != gzip;
     bool short_write = false;
-    uint8_t received[997], expected[997];
+    uint8_t received[997];
     while(!errors && offset < length) {
         if(++iterations > length + 1024) { errors++; break; }
         if(client->response.promql_body) {
-            size_t available;
-            const uint8_t *span = promql_body_span(body, sent, &available);
             ssize_t written = web_client_send(client);
-            if(written < 0 || (size_t)written > available) { errors++; break; }
-            short_write |= written > 0 && (size_t)written < available;
-            if(!written && available) {
-                size_t retry;
-                errors += promql_body_span(body, client->response.promql_sent, &retry) != span || retry != available;
-            }
+            if(written < 0 || (uint64_t)written > length - sent) { errors++; break; }
             sent += (uint64_t)written;
+            short_write |= written > 0 && sent < length;
             if(client->response.promql_body) errors += sent != client->response.promql_sent;
         }
         ssize_t bytes = recv(pair[1], received, sizeof(received), MSG_DONTWAIT);
         if(bytes < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-        if(bytes <= 0 || !promql_body_read(body, offset, expected, (size_t)bytes) ||
-           memcmp(received, expected, (size_t)bytes)) { errors++; break; }
+        if(bytes <= 0 || (uint64_t)bytes > length - offset ||
+           memcmp(received, promql_body_bytes(body) + offset, (size_t)bytes)) { errors++; break; }
         offset += (uint64_t)bytes;
         errors += client->response.data->len != 0 || client->response.sent != 0 || client->response.promql_sent > length;
     }
@@ -196,7 +184,7 @@ static int native_delivery(const char *name, bool gzip, bool keepalive) {
     close(pair[1]);
     // An unfinished response also releases its body.
     client = web_client_create(&native_memory);
-    errors += !web_client_attach_promql_body(client, body);
+    web_client_attach_promql_body(client, body);
     web_client_free(client);
     errors += native_memory != 0;
     printf("{\"native_case\":\"%s\",\"errors\":%d,\"bytes\":%" PRIu64 "}\n", name, errors, length);
@@ -204,7 +192,7 @@ static int native_delivery(const char *name, bool gzip, bool keepalive) {
 }
 
 int promql_body_fixture(void) {
-    const struct { const char *name; uint64_t length; bool gzip; size_t id_length; } sources[] = {
+    const struct { const char *name; size_t length; bool gzip; size_t id_length; } sources[] = {
         {"plain-0", 0, false, 64}, {"plain-8191", 8191, false, 64}, {"plain-8192", 8192, false, 64},
         {"plain-8193", 8193, false, 64}, {"plain-1000000", 1000000, false, 64},
         {"gzip-0", 0, true, 64}, {"gzip-8193", 8193, true, 64}, {"gzip-1000000", 1000000, true, 64},

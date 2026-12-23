@@ -21,7 +21,6 @@ use crate::{
     storage::{Control, Interrupted, Provider, StorageError},
 };
 use form::Form;
-pub(crate) use json::Body;
 use json::Writer;
 use std::{
     fmt::Write,
@@ -199,14 +198,13 @@ fn parse_failure(errors: &[ParseError], source: &[u8]) -> Failure {
     Failure::bad_data(&*error.message).before(&format!("{position}: parse error: "))
 }
 
-/// Writes the answer to `body` and returns the HTTP status code, or 0 when the body did not take it.
+/// Returns the HTTP status code and the JSON.
 pub(crate) fn respond(
     request: &Request<'_>,
     store: &impl Store,
     control: &Control,
-    body: &mut dyn Body,
-) -> u32 {
-    let mut writer = Writer::new(body);
+) -> (u32, Vec<u8>) {
+    let mut writer = Writer::default();
     let result = catch_unwind(AssertUnwindSafe(|| {
         answer(request, store, control, &mut writer)
     }))
@@ -214,19 +212,19 @@ pub(crate) fn respond(
     let code = match result {
         Ok(()) => 200,
         Err(failure) => {
-            writer.restart();
+            writer.text.clear();
             failure.write(&mut writer.text);
             failure.code
         }
     };
-    if writer.finish() { code } else { 0 }
+    (code, writer.text)
 }
 
 fn answer(
     request: &Request<'_>,
     store: &impl Store,
     control: &Control,
-    writer: &mut Writer<'_>,
+    writer: &mut Writer,
 ) -> Result<(), Failure> {
     control.check()?;
     let accepts_post = !matches!(request.endpoint, Endpoint::LabelValues | Endpoint::Metadata);
@@ -346,7 +344,7 @@ fn query(
     form: &Form,
     store: &impl Store,
     control: &Control,
-    writer: &mut Writer<'_>,
+    writer: &mut Writer,
 ) -> Result<(), Failure> {
     let account = QueryAccounting::default();
     let limit = limit(form, &account)?;

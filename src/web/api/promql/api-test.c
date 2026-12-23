@@ -59,7 +59,7 @@ static int handler_case(const API_CASE *test, bool routed) {
         api_v1_promql_query, api_v1_promql_query_range, api_v1_promql_labels, api_v1_promql_label_values, api_v1_promql_series, api_v1_promql_metadata};
     HTTP_VALIDATION validation = HTTP_VALIDATION_OK;
     int code = routed ? route_request(client, test->target, &validation) : handlers[test->endpoint](localhost, client, NULL);
-    char bytes[PROMQL_BODY_WINDOW + 1];
+    char bytes[8193];
     PROMQL_BODY *body = client->response.promql_body;
     uint64_t length = body ? promql_body_length(body) : buffer_strlen(client->response.data);
     int errors = code != test->code || client->promql_operation_id || promql_operations_active();
@@ -69,11 +69,10 @@ static int handler_case(const API_CASE *test, bool routed) {
     }
     else {
         errors += validation != HTTP_VALIDATION_OK || client->response.code != test->code ||
-            !body || !promql_body_is_sealed(body) || promql_body_is_gzip(body) || length >= sizeof(bytes);
+            !body || promql_body_is_gzip(body) || length >= sizeof(bytes);
         errors += hook.begins != 1 || hook.ends != 1;
         if(length < sizeof(bytes)) {
-            if(body) errors += !promql_body_read(body, 0, bytes, (size_t)length);
-            else memcpy(bytes, buffer_tostring(client->response.data), (size_t)length);
+            memcpy(bytes, body ? (const char *)promql_body_bytes(body) : buffer_tostring(client->response.data), (size_t)length);
             bytes[length] = 0;
             errors += test->fragment ? !strstr(bytes, test->expected) : strcmp(bytes, test->expected) != 0;
             if(code >= 400) errors += strstr(bytes, "\"warnings\":") != NULL || strstr(bytes, "\"infos\":") != NULL;

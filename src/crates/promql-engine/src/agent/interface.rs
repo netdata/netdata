@@ -263,15 +263,14 @@ pub struct Reader {
 #[repr(C)]
 pub struct Response {
     pub context: *mut c_void,
-    /// Adds to the body. Returns false when it cannot, and then the engine gives up.
-    pub append: unsafe extern "C" fn(context: *mut c_void, data: *const u8, len: usize) -> bool,
-    /// Drops the body so far, because the request failed and an error takes its place.
-    pub restart: unsafe extern "C" fn(context: *mut c_void) -> bool,
+    /// Takes a copy of the complete body. The last thing that a request calls, at most once. Returns false when it
+    /// cannot.
+    pub write: unsafe extern "C" fn(context: *mut c_void, text: Bytes) -> bool,
 }
 
 /// Answers one request of the Prometheus HTTP API and returns the HTTP status code.
 ///
-/// Returns 0 when `Response::append` or `Response::restart` returned false: the body is not complete then.
+/// Returns 0 when there is no body: `Response::write` returned false or was not called.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.

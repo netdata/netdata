@@ -40,15 +40,11 @@ typedef struct {
     bool gzip;
 } RESPONSE_BODY;
 
-static bool response_restart(void *context) {
+static bool response_write(void *context, netdata_promql_bytes_t text) {
     RESPONSE_BODY *response = context;
-    promql_body_release(response->body);
-    response->body = response->gzip ? promql_body_create_gzip(web_gzip_level, web_gzip_strategy) : promql_body_create();
+    response->body = response->gzip ? promql_body_create_gzip(text.data, text.len, web_gzip_level, web_gzip_strategy) :
+                                      promql_body_create(text.data, text.len);
     return response->body != NULL;
-}
-
-static bool response_append(void *context, const uint8_t *data, size_t len) {
-    return promql_body_append(((RESPONSE_BODY *)context)->body, data, len);
 }
 
 static uint64_t time_left(struct web_client *client) {
@@ -64,12 +60,11 @@ static netdata_promql_bytes_t buffer_bytes(BUFFER *buffer) {
     return (netdata_promql_bytes_t){(const uint8_t *)buffer_tostring(buffer), buffer_strlen(buffer)};
 }
 
-// Returns the HTTP status with a sealed body, or 0.
+// Returns the HTTP status, or 0 without a body.
 static int answer(struct web_client *client, netdata_promql_endpoint_t endpoint, const bool *stop,
                   RESPONSE_BODY *response) {
     static pthread_once_t configured = PTHREAD_ONCE_INIT;
     pthread_once(&configured, read_configuration);
-    if(!response_restart(response)) return 0;
     netdata_promql_request_t request = {
         .endpoint = endpoint,
         .method = client->mode == HTTP_REQUEST_MODE_GET ? NETDATA_PROMQL_GET :
@@ -88,9 +83,8 @@ static int answer(struct web_client *client, netdata_promql_endpoint_t endpoint,
         .frame = {.stop = stop},
     };
     netdata_promql_reader_t reader = promql_provider(&provider);
-    netdata_promql_response_t output = {.context = response, .append = response_append, .restart = response_restart};
-    int code = (int)netdata_promql_respond(&request, &reader, &output);
-    return code && promql_body_seal(response->body) ? code : 0;
+    netdata_promql_response_t output = {.context = response, .write = response_write};
+    return (int)netdata_promql_respond(&request, &reader, &output);
 }
 
 static int respond(struct web_client *client, netdata_promql_endpoint_t endpoint) {
@@ -109,7 +103,9 @@ static int respond(struct web_client *client, netdata_promql_endpoint_t endpoint
     buffer_flush(client->response.data);
     client->response.data->content_type = CT_APPLICATION_JSON;
     buffer_no_cacheable(client->response.data);
-    if(!code || !web_client_attach_promql_body(client, response.body)) {
+    if(code)
+        web_client_attach_promql_body(client, response.body);
+    else {
         // The Agent stops, or there was no memory for a body. This small error fits the web client's own buffer.
         promql_body_release(response.body);
         bool stopped = !begun || __atomic_load_n(&operation.stop, __ATOMIC_RELAXED);

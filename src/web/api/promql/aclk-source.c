@@ -4,14 +4,15 @@
 
 typedef struct {
     struct mqtt_payload_source source;
-    PROMQL_BODY *prefix, *body;
-    uint8_t window[PROMQL_BODY_WINDOW];
+    BUFFER *prefix;
+    PROMQL_BODY *body;
+    uint8_t window[8192];
 } ACLK_SOURCE;
 
 static void source_release(void *context) {
     ACLK_SOURCE *source = context;
     PROMQL_BODY *body = source->body;
-    promql_body_release(source->prefix);
+    buffer_free(source->prefix);
     free(source);
     promql_body_release(body);
 }
@@ -19,87 +20,62 @@ static void source_release(void *context) {
 static bool source_read(void *context, uint64_t offset, void *bytes, size_t length) {
     ACLK_SOURCE *source = context;
     if(offset > source->source.length || length > source->source.length - offset || (length && !bytes)) return false;
-    uint64_t prefix = promql_body_length(source->prefix);
+    size_t prefix = buffer_strlen(source->prefix);
     if(offset < prefix) {
-        size_t count = (size_t)MIN((uint64_t)length, prefix - offset);
-        if(!promql_body_read(source->prefix, offset, bytes, count)) return false;
+        size_t count = MIN(length, prefix - (size_t)offset);
+        memcpy(bytes, buffer_tostring(source->prefix) + offset, count);
         offset += count; bytes = (uint8_t *)bytes + count; length -= count;
     }
-    return !length || promql_body_read(source->body, offset - prefix, bytes, length);
+    if(length) memcpy(bytes, promql_body_bytes(source->body) + (offset - prefix), length);
+    return true;
 }
 
-static bool append_text(PROMQL_BODY *body, const char *text) {
-    return promql_body_append(body, text, strlen(text));
-}
-
-static bool append_signed(PROMQL_BODY *body, int64_t number) {
-    char text[21];
-    snprintfz(text, sizeof(text), "%" PRId64, number);
-    return append_text(body, text);
-}
-
-static bool append_unsigned_bits(PROMQL_BODY *body, usec_t value) {
-    // Existing json-c int64 fields preserve the signed interpretation of these bits.
+// Existing json-c int64 fields preserve the signed interpretation of these bits.
+static int64_t signed_bits(usec_t value) {
     int64_t signed_value;
     static_assert(sizeof(value) == sizeof(signed_value), "ACLK timestamp width");
     memcpy(&signed_value, &value, sizeof(value));
-    return append_signed(body, signed_value);
+    return signed_value;
 }
 
 // Escapes like json-c, which writes the other envelopes.
-static bool append_string(PROMQL_BODY *body, const char *text) {
+static void append_string(BUFFER *out, const char *text) {
     static const char escaped[] = "\"\\/\n\r\t\b\f", letters[] = "\"\\/nrtbf";
-    if(!append_text(body, "\"")) return false;
+    buffer_strcat(out, "\"");
     for(;;) {
         size_t plain = 0;
         while((uint8_t)text[plain] >= 0x20 && !strchr("\"\\/", text[plain])) plain++;
-        if(!promql_body_append(body, text, plain)) return false;
+        buffer_memcat(out, text, plain);
         text += plain;
-        if(!*text) return append_text(body, "\"");
-        char escape[7];
+        if(!*text) break;
         const char *known = strchr(escaped, *text);
-        if(known) snprintfz(escape, sizeof(escape), "\\%c", letters[known - escaped]);
-        else snprintfz(escape, sizeof(escape), "\\u%04x", (unsigned)(uint8_t)*text);
-        if(!append_text(body, escape)) return false;
+        if(known) buffer_sprintf(out, "\\%c", letters[known - escaped]);
+        else buffer_sprintf(out, "\\u%04x", (unsigned)(uint8_t)*text);
         text++;
     }
+    buffer_strcat(out, "\"");
 }
 
 struct mqtt_payload_source *promql_aclk_source(PROMQL_BODY *body, const PROMQL_ACLK_ENVELOPE *envelope) {
-    if(!promql_body_is_sealed(body) || !envelope || !envelope->message_id) return NULL;
+    if(!envelope || !envelope->message_id || !promql_body_acquire(body)) return NULL;
     ACLK_SOURCE *source = calloc(1, sizeof(*source));
-    if(!source) return NULL;
-    PROMQL_BODY *prefix = source->prefix = promql_body_create();
-    if(!prefix || !promql_body_acquire(body)) { source_release(source); return NULL; }
+    if(!source) { promql_body_release(body); return NULL; }
     source->body = body;
-    uint64_t length = promql_body_length(body);
-    size_t headers_length = envelope->headers ? envelope->headers_length : 0;
-    bool valid =
-        append_text(prefix, "{\"type\":\"http\",\"msg-id\":") &&
-        append_string(prefix, envelope->message_id) &&
-        append_text(prefix, ",\"timestamp\":") &&
-        append_unsigned_bits(prefix, envelope->timestamp / USEC_PER_SEC) &&
-        append_text(prefix, ",\"timestamp-offset-usec\":") &&
-        append_unsigned_bits(prefix, envelope->timestamp % USEC_PER_SEC) &&
-        append_text(prefix, ",\"connect\":") &&
-        append_unsigned_bits(prefix, envelope->session / USEC_PER_SEC) &&
-        append_text(prefix, ",\"connect-offset-usec\":") &&
-        append_unsigned_bits(prefix, envelope->session % USEC_PER_SEC) &&
-        append_text(prefix, ",\"version\":") &&
-        append_signed(prefix, envelope->version) &&
-        append_text(prefix, ",\"t-exec\":") &&
-        append_unsigned_bits(prefix, envelope->execution_time) &&
-        append_text(prefix, ",\"t-rx\":") &&
-        append_unsigned_bits(prefix, envelope->received_time) &&
-        append_text(prefix, ",\"http-code\":") &&
-        append_signed(prefix, envelope->code) &&
-        append_text(prefix, "}") &&
-        ((!length && !headers_length) || append_text(prefix, "\r\n\r\n")) &&
-        promql_body_append(prefix, envelope->headers, headers_length) &&
-        promql_body_seal(prefix) &&
-        length <= UINT64_MAX - promql_body_length(prefix);
-    if(!valid) { source_release(source); return NULL; }
-    source->source = (struct mqtt_payload_source){.context = source, .length = promql_body_length(prefix) + length,
+    size_t length = promql_body_length(body), headers_length = envelope->headers ? envelope->headers_length : 0;
+    BUFFER *prefix = source->prefix = buffer_create(1024, NULL);
+    buffer_strcat(prefix, "{\"type\":\"http\",\"msg-id\":");
+    append_string(prefix, envelope->message_id);
+    buffer_sprintf(prefix,
+        ",\"timestamp\":%" PRId64 ",\"timestamp-offset-usec\":%" PRId64 ",\"connect\":%" PRId64
+        ",\"connect-offset-usec\":%" PRId64 ",\"version\":%d,\"t-exec\":%" PRId64 ",\"t-rx\":%" PRId64
+        ",\"http-code\":%d}",
+        signed_bits(envelope->timestamp / USEC_PER_SEC), signed_bits(envelope->timestamp % USEC_PER_SEC),
+        signed_bits(envelope->session / USEC_PER_SEC), signed_bits(envelope->session % USEC_PER_SEC),
+        envelope->version, signed_bits(envelope->execution_time), signed_bits(envelope->received_time),
+        envelope->code);
+    if(length || headers_length) buffer_strcat(prefix, "\r\n\r\n");
+    buffer_memcat(prefix, envelope->headers, headers_length);
+    source->source = (struct mqtt_payload_source){.context = source, .length = (uint64_t)buffer_strlen(prefix) + length,
         .window = source->window, .window_size = sizeof(source->window), .read = source_read,
         .release = source_release};
     return &source->source;

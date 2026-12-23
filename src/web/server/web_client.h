@@ -295,7 +295,7 @@ void web_client_request_done(struct web_client *w);
 void web_client_build_http_header(struct web_client *w);
 uint64_t web_client_response_length(const struct web_client *w);
 #ifdef ENABLE_PROMQL
-bool web_client_attach_promql_body(struct web_client *w, struct promql_body *body);
+void web_client_attach_promql_body(struct web_client *w, struct promql_body *body);
 void web_client_clear_promql_response(struct web_client *w);
 #endif
 

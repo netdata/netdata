@@ -82,8 +82,9 @@ static int unavailable_response(RRDHOST *host, bool metadata, bool zero_limit) {
     int errors = (metadata ? api_v1_promql_metadata(host, client, NULL) : api_v1_promql_labels(host, client, NULL)) != 500;
     PROMQL_BODY *body = client->response.promql_body;
     char text[1024];
-    uint64_t length = promql_body_length(body);
-    if(body && length < sizeof(text) && promql_body_read(body, 0, text, (size_t)length)) {
+    size_t length = promql_body_length(body);
+    if(body && length < sizeof(text)) {
+        memcpy(text, promql_body_bytes(body), length);
         text[length] = 0;
         errors += !strstr(text, "initial host metadata load is unavailable");
     }
@@ -216,8 +217,9 @@ static void metadata_waiter(void *data) {
     int errors = api_v1_promql_labels(localhost, client, NULL) != waiter->expected;
     PROMQL_BODY *body = client->response.promql_body;
     char text[1024];
-    uint64_t length = promql_body_length(body);
-    if(body && length < sizeof(text) && promql_body_read(body, 0, text, (size_t)length)) {
+    size_t length = promql_body_length(body);
+    if(body && length < sizeof(text)) {
+        memcpy(text, promql_body_bytes(body), length);
         text[length] = 0;
         errors += waiter->expected == 499 ? !strstr(text, "\"errorType\":\"canceled\"") :
             waiter->expected == 200 ? strcmp(text, "{\"status\":\"success\",\"data\":[]}") != 0 :

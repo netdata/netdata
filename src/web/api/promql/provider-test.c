@@ -21,13 +21,8 @@ typedef struct {
     struct { uint64_t points, fetched, queryable, replayed; } reads;
 } PROVIDER_CASE;
 
-static bool answer_append(void *context, const uint8_t *data, size_t len) {
-    buffer_memcat(context, data, len);
-    return true;
-}
-
-static bool answer_restart(void *context) {
-    buffer_flush(context);
+static bool answer_write(void *context, netdata_promql_bytes_t text) {
+    buffer_memcat(context, text.data, text.len);
     return true;
 }
 
@@ -65,7 +60,7 @@ static int provider_case(const PROVIDER_CASE *test) {
     PROMQL_PROVIDER provider = {.host = localhost->machine_guid, .anchor_pins = test->anchor_pins, .frame = {.stop = &stop}};
     netdata_promql_reader_t reader = promql_provider(&provider);
     BUFFER *body = buffer_create(1024, NULL);
-    netdata_promql_response_t response = {.context = body, .append = answer_append, .restart = answer_restart};
+    netdata_promql_response_t response = {.context = body, .write = answer_write};
     uint32_t code = netdata_promql_respond(&request, &reader, &response);
     const char *answer = buffer_tostring(body);
     const char *series = strstr(answer, "{\"metric\":");

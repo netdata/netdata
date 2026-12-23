@@ -29,7 +29,7 @@ that. Between two checks the code computes and knows no control. Paths are relat
 | Every 1,024 steps of a sort whose comparisons are expensive or whose items are series: the sorts of the operators and of a matrix answer | `operators/graph/mod.rs`, `http/output.rs` |
 | Each operand of a chain of operators, when the query finishes after its last step | `finish_operators`, `graph_run/mod.rs` |
 | Each output chunk and the commit | `eval/execution/mod.rs` |
-| Every 8 KB of JSON, before the body gets it, and before the last part of a query or metadata answer | `Writer::step`, `http/json.rs`; `http/output.rs`, `http/discovery.rs` |
+| Every 8 KB of JSON, and at the end of a query or metadata answer | `Writer::step`, `http/json.rs`; `http/output.rs`, `http/discovery.rs` |
 
 A new operator needs no check of its own if it runs in the graph and reads its samples through a row. Add one only for
 a loop over all series that does expensive work for each of them outside a step.

@@ -29,8 +29,7 @@ struct Agent {
     plans: RefCell<Vec<(i64, i64, bool, bool)>>,
     matchers: RefCell<Vec<(u32, Vec<u8>, Vec<u8>)>>,
     body: RefCell<Vec<u8>>,
-    /// The number of appends that work.
-    appends: Cell<Option<usize>>,
+    refuses_the_body: Cell<bool>,
 }
 
 struct Selection<'a> {
@@ -145,8 +144,7 @@ impl Agent {
     fn respond(&self, request: &c::Request) -> (u32, String) {
         let response = c::Response {
             context: std::ptr::from_ref(self).cast_mut().cast(),
-            append,
-            restart,
+            write,
         };
         let code = unsafe { netdata_promql_respond(request, &self.table(), &response) };
         assert_eq!(*self.broken.borrow(), [""; 0]);
@@ -399,22 +397,22 @@ unsafe extern "C" fn usage(_: *mut c_void) -> *const c::Usage {
     &USAGE
 }
 
-unsafe extern "C" fn append(context: *mut c_void, data: *const u8, len: usize) -> bool {
+unsafe extern "C" fn write(context: *mut c_void, text: c::Bytes) -> bool {
     let agent = unsafe { agent(context) };
-    let bytes = unsafe { c::Bytes { data, len }.get() };
-    agent.body.borrow_mut().extend_from_slice(bytes);
-    match agent.appends.get() {
-        Some(0) => false,
-        left => {
-            agent.appends.set(left.map(|left| left - 1));
-            true
-        }
+    if !agent.body.borrow().is_empty() {
+        agent.broken.borrow_mut().push("a second body".into());
     }
-}
-
-unsafe extern "C" fn restart(context: *mut c_void) -> bool {
-    unsafe { agent(context) }.body.borrow_mut().clear();
-    true
+    if !agent.open.borrow().is_empty() {
+        agent
+            .broken
+            .borrow_mut()
+            .push("the body before the last close".into());
+    }
+    agent
+        .body
+        .borrow_mut()
+        .extend_from_slice(unsafe { text.get() });
+    !agent.refuses_the_body.get()
 }
 
 /// Reads through every function of a cursor.
@@ -605,7 +603,7 @@ fn the_statistics_show_the_figures_of_the_agent() {
 #[test]
 fn a_body_that_fails_gives_zero() {
     let agent = Agent::default();
-    agent.appends.set(Some(0));
+    agent.refuses_the_body.set(true);
     assert_eq!(agent.get("/api/v1/query?query=m&time=5").0, 0);
     // No body and no reads for an endpoint that does not exist.
     let agent = Agent::default();

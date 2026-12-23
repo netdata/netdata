@@ -9,7 +9,11 @@ use crate::{
         test_storage::{FixtureProvider, counter},
     },
 };
-use std::sync::atomic::Ordering;
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
+    sync::atomic::Ordering,
+};
 
 const SETTINGS: Settings = Settings {
     lookback_ms: 300_000,
@@ -24,6 +28,8 @@ const SETTINGS: Settings = Settings {
 struct Stored {
     provider: FixtureProvider,
     descriptions: Vec<[&'static str; 4]>,
+    /// Cancelled when the statistics ask for the usage.
+    stop: Option<Control>,
 }
 
 struct Shared<'a>(&'a FixtureProvider);
@@ -66,6 +72,9 @@ impl Store for Stored {
     }
 
     fn usage(&self) -> Usage {
+        if let Some(control) = &self.stop {
+            control.cancellation.cancel();
+        }
         Usage::default()
     }
 }
@@ -77,28 +86,7 @@ fn stored(series: usize) -> Stored {
     Stored {
         provider,
         descriptions: Vec::new(),
-    }
-}
-
-/// A body that can fail.
-#[derive(Default)]
-struct Text {
-    text: Vec<u8>,
-    appends: usize,
-    fail_append: Option<usize>,
-    fail_restart: bool,
-}
-
-impl Body for Text {
-    fn append(&mut self, bytes: &[u8]) -> bool {
-        self.appends += 1;
-        self.text.extend_from_slice(bytes);
-        self.fail_append != Some(self.appends)
-    }
-
-    fn restart(&mut self) -> bool {
-        self.text.clear();
-        !self.fail_restart
+        stop: None,
     }
 }
 
@@ -123,10 +111,9 @@ fn request(url: &str) -> Request<'_> {
 }
 
 fn answer_with(store: &Stored, request: &Request<'_>, control: &Control) -> (u32, String) {
-    let mut body = Text::default();
-    let code = respond(request, store, control, &mut body);
+    let (code, text) = respond(request, store, control);
     store.provider.assert_closed();
-    (code, String::from_utf8(body.text).unwrap())
+    (code, String::from_utf8(text).unwrap())
 }
 
 fn get(store: &Stored, url: &str) -> (u32, String) {
@@ -829,50 +816,83 @@ fn ten_notes_of_a_kind_are_shown() {
 
 #[test]
 fn an_answer_that_fails_late_is_replaced_by_the_error() {
-    let store = stored(400);
-    let url = request("/api/v1/query?query=counter_total&time=2");
-    let mut whole = Text::default();
-    assert_eq!(respond(&url, &store, &Control::default(), &mut whole), 200);
-    assert!(whole.appends > 3);
-
-    // The body fails in the middle, then takes the error.
-    let mut late = Text {
-        fail_append: Some(2),
-        ..Text::default()
+    // The statistics come after the series, and the last look at the flag after them.
+    let control = Control::default();
+    let store = Stored {
+        stop: Some(control.clone()),
+        ..stored(400)
     };
-    assert_eq!(respond(&url, &store, &Control::default(), &mut late), 0);
-    assert_eq!(late.appends, 2);
+    let url = request("/api/v1/query?query=counter_total&time=2&stats=all");
+    let (code, body) = answer_with(&store, &url, &control);
+    assert_eq!(code, 499);
+    assert!(
+        body.starts_with(r#"{"status":"error","errorType":"canceled","error":"query cancelled","#),
+        "{body}"
+    );
+}
 
-    // A request that stops while its answer is written.
-    struct Stopping(Text, Control);
+#[test]
+fn the_writer_looks_at_the_flag_after_each_window() {
+    let control = Control::default();
+    let mut writer = json::Writer::default();
+    control.cancellation.cancel();
+    for (length, stopped) in [(8191, false), (8192, true), (16383, false), (16384, true)] {
+        writer.text.resize(length, b' ');
+        assert_eq!(writer.step(&control).is_err(), stopped, "{length}");
+    }
+}
 
-    impl Body for Stopping {
-        fn append(&mut self, bytes: &[u8]) -> bool {
-            self.1.cancellation.cancel();
-            self.0.append(bytes)
+/// The memory of the tests. A thread can refuse its own large allocations.
+struct Memory;
+
+thread_local! {
+    static LARGEST: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+unsafe impl GlobalAlloc for Memory {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if layout.size() > LARGEST.get() {
+            return std::ptr::null_mut();
         }
-
-        fn restart(&mut self) -> bool {
-            self.0.restart()
-        }
+        unsafe { System.alloc(layout) }
     }
 
-    for (fail_restart, code) in [(false, 499), (true, 0)] {
-        let control = Control::default();
-        let text = Text {
-            fail_restart,
-            ..Text::default()
-        };
-        let mut body = Stopping(text, control.clone());
-        assert_eq!(respond(&url, &store, &control, &mut body), code);
-        if code != 0 {
-            assert_eq!(
-                String::from_utf8(body.0.text).unwrap(),
-                error("canceled", "query cancelled")
-            );
-        }
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(pointer, layout) }
     }
-    store.provider.assert_closed();
+
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        if size > LARGEST.get() {
+            return std::ptr::null_mut();
+        }
+        unsafe { System.realloc(pointer, layout, size) }
+    }
+}
+
+#[global_allocator]
+static MEMORY: Memory = Memory;
+
+#[test]
+fn an_answer_without_memory_is_an_error_of_its_request() {
+    const LIMIT: usize = 20_000;
+    // A point takes 16 bytes, and its text here about 34.
+    for (what, steps) in [("text", 1_000), ("points", 10_000)] {
+        let store = stored(1);
+        let url = format!(
+            "/api/v1/query_range?query=vector(1/3)&start=1700000000&end={}&step=1",
+            1_700_000_000 + steps
+        );
+        let (code, body) = get(&store, &url);
+        assert_eq!((code, body.len() > LIMIT), (200, true), "{what}");
+        LARGEST.set(LIMIT);
+        let (code, body) = get(&store, &url);
+        LARGEST.set(usize::MAX);
+        assert_eq!(
+            (code, body),
+            (500, error("internal", "not enough memory for the answer")),
+            "{what}"
+        );
+    }
 }
 
 #[test]

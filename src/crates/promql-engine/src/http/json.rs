@@ -1,68 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! JSON text as Prometheus writes it, and its way to the response.
+//! JSON text as Prometheus writes it.
 use crate::{eval::execution::ExecutionError, storage::Control};
 use go_std::strconv::{FloatTextStyle, append_fixed, float_text};
-use std::io::Write;
+use std::{collections::TryReserveError, io::Write};
 
-/// The body of the HTTP response.
-pub(crate) trait Body {
-    /// Returns false when the body cannot take the bytes.
-    fn append(&mut self, bytes: &[u8]) -> bool;
-
-    /// Empties the body. Returns false when that is not possible.
-    fn restart(&mut self) -> bool;
-}
-
-/// How much text is collected before the body gets it.
+/// How much text is written between two looks at the stop flag and the memory.
 const WINDOW: usize = 8192;
 
-pub(super) struct Writer<'a> {
-    body: &'a mut dyn Body,
-    /// The end of the text, which the body does not have yet.
+pub(super) struct Writer {
+    /// The answer so far.
     pub(super) text: Vec<u8>,
-    complete: bool,
+    checked: usize,
 }
 
-impl<'a> Writer<'a> {
-    pub(super) fn new(body: &'a mut dyn Body) -> Self {
+impl Default for Writer {
+    fn default() -> Self {
         Self {
-            body,
             text: Vec::with_capacity(2 * WINDOW),
-            complete: true,
+            checked: 0,
         }
     }
+}
 
-    /// Belongs after each item of anything that can be long.
+impl Writer {
+    /// Belongs after each item of anything that can be long. Between two calls the text grows without a check, so an
+    /// item longer than the window can still end the process when there is no memory.
     #[inline]
     pub(super) fn step(&mut self, control: &Control) -> Result<(), ExecutionError> {
-        if self.text.len() < WINDOW {
+        if self.text.len() - self.checked < WINDOW {
             return Ok(());
         }
+        self.checked = self.text.len();
         control.check()?;
-        self.send()
+        self.text.try_reserve(2 * WINDOW).map_err(no_memory)
     }
+}
 
-    pub(super) fn send(&mut self) -> Result<(), ExecutionError> {
-        self.complete = self.complete && self.body.append(&self.text);
-        self.text.clear();
-        if self.complete {
-            Ok(())
-        } else {
-            Err(ExecutionError::Sink(
-                b"PromQL response construction failed".to_vec(),
-            ))
-        }
-    }
-
-    pub(super) fn restart(&mut self) {
-        self.text.clear();
-        self.complete = self.complete && self.body.restart();
-    }
-
-    /// Whether the body has all of the text.
-    pub(super) fn finish(mut self) -> bool {
-        self.send().is_ok()
-    }
+/// Only the request fails. A growth of the text or of the points without `try_reserve` would end the whole Agent.
+pub(super) fn no_memory(_: TryReserveError) -> ExecutionError {
+    ExecutionError::Sink(b"not enough memory for the answer".to_vec())
 }
 
 /// The three encoders of Prometheus's API differ in the characters that they escape.

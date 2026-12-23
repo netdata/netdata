@@ -15,19 +15,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The response of the Agent as the body that the HTTP API writes.
-struct Body<'a>(&'a c::Response);
-
-impl http::Body for Body<'_> {
-    fn append(&mut self, bytes: &[u8]) -> bool {
-        unsafe { (self.0.append)(self.0.context, bytes.as_ptr(), bytes.len()) }
-    }
-
-    fn restart(&mut self) -> bool {
-        unsafe { (self.0.restart)(self.0.context) }
-    }
-}
-
 /// # Safety
 /// The arguments must follow the rules of `interface`.
 unsafe fn respond(request: &c::Request, reader: &c::Reader, response: &c::Response) -> u32 {
@@ -62,12 +49,12 @@ unsafe fn respond(request: &c::Request, reader: &c::Reader, response: &c::Respon
                 tiers: request.tiers,
             }
         };
-        http::respond(
-            &request,
-            &reader::Reader(reader),
-            &control,
-            &mut Body(response),
-        )
+        let (code, text) = http::respond(&request, &reader::Reader(reader), &control);
+        if unsafe { (response.write)(response.context, c::Bytes::of(&text)) } {
+            code
+        } else {
+            0
+        }
     })
 }
 

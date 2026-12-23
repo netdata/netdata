@@ -3,7 +3,7 @@
 //! as small as possible, until the evaluation ends.
 use super::{
     Usage,
-    json::{self, LabelKey, Notes, Writer},
+    json::{self, LabelKey, Notes, Writer, no_memory},
 };
 use crate::{
     base::accounting::{QueryAccounting, QueryObservations},
@@ -35,8 +35,8 @@ struct Series {
     histograms: Vec<Point<Box<[u8]>>>,
 }
 
-pub(super) struct Sink<'a, 'b> {
-    writer: &'a mut Writer<'b>,
+pub(super) struct Sink<'a> {
+    writer: &'a mut Writer,
     /// 0 for none.
     limit: usize,
     /// The parameter `stats`.
@@ -53,9 +53,9 @@ pub(super) struct Sink<'a, 'b> {
     notes: Notes,
 }
 
-impl<'a, 'b> Sink<'a, 'b> {
+impl<'a> Sink<'a> {
     pub(super) fn new(
-        writer: &'a mut Writer<'b>,
+        writer: &'a mut Writer,
         limit: usize,
         stats: &'a [u8],
         usage: &'a dyn Fn() -> Usage,
@@ -165,11 +165,11 @@ impl<'a, 'b> Sink<'a, 'b> {
         self.notes.write(text);
         text.push(b'}');
         self.control.check()?;
-        self.writer.send()
+        Ok(())
     }
 }
 
-impl OutputSink for Sink<'_, '_> {
+impl OutputSink for Sink<'_> {
     fn begin(&mut self, header: OutputHeader) {
         self.value_type = header.value_type;
     }
@@ -206,15 +206,15 @@ impl OutputSink for Sink<'_, '_> {
                 let account = self.account;
                 let series = self.series(series_id, labels);
                 for point in points {
+                    let time_ms = point.time_ms;
                     match point.value {
-                        SampleValueRef::Float(value) => series.floats.push(Point {
-                            time_ms: point.time_ms,
-                            value,
-                        }),
-                        _ => series.histograms.push(Point {
-                            time_ms: point.time_ms,
-                            value: histogram(point, account)?,
-                        }),
+                        SampleValueRef::Float(value) => {
+                            push(&mut series.floats, Point { time_ms, value })?;
+                        }
+                        _ => {
+                            let value = histogram(point, account)?;
+                            push(&mut series.histograms, Point { time_ms, value })?;
+                        }
                     }
                 }
             }
@@ -248,6 +248,12 @@ impl OutputSink for Sink<'_, '_> {
     }
 }
 
+fn push<T>(points: &mut Vec<Point<T>>, point: Point<T>) -> Result<(), ExecutionError> {
+    points.try_reserve(1).map_err(no_memory)?;
+    points.push(point);
+    Ok(())
+}
+
 /// Merges two lists that are in the order of time.
 fn merge<T>(target: &mut Vec<Point<T>>, source: Vec<Point<T>>) -> Result<(), ExecutionError> {
     let Some(first) = source.first() else {
@@ -256,6 +262,7 @@ fn merge<T>(target: &mut Vec<Point<T>>, source: Vec<Point<T>>) -> Result<(), Exe
     let ordered = target
         .last()
         .is_none_or(|last| last.time_ms < first.time_ms);
+    target.try_reserve(source.len()).map_err(no_memory)?;
     target.extend(source);
     if !ordered {
         target.sort_by_key(|point| point.time_ms);
@@ -270,7 +277,7 @@ fn merge<T>(target: &mut Vec<Point<T>>, source: Vec<Point<T>>) -> Result<(), Exe
 }
 
 fn write_series(
-    writer: &mut Writer<'_>,
+    writer: &mut Writer,
     series: Series,
     matrix: bool,
     control: &Control,
@@ -306,7 +313,7 @@ fn write_series(
 }
 
 fn write_points<T>(
-    writer: &mut Writer<'_>,
+    writer: &mut Writer,
     name: &str,
     points: Vec<Point<T>>,
     matrix: bool,
