@@ -26,8 +26,9 @@ var newSDKLog = sdkjournal.NewLog // replaced by tests that make the deletions o
 type sdkSink struct {
 	log                 *sdkjournal.Log
 	lease               *filelock.Locker
-	checkRetention      bool // set synchronously by the SDK lifecycle observer
-	syncActiveDirectory bool // set on SDK creation or rotation until the directory barriers succeed
+	onArchive           func() // confirms pending writes on the worker goroutine
+	checkRetention      bool   // set synchronously by the SDK lifecycle observer
+	syncActiveDirectory bool   // set on SDK creation or rotation until the directory barriers succeed
 	host                Host
 	ownerCursor         *ownerCursorState
 	ownerMaxSize        uint64
@@ -123,6 +124,7 @@ func openSDKSink(
 		RotationPolicy:  rotationPolicy(policy),
 		RetentionPolicy: retentionPolicy(policy),
 		OpenMode:        sdkjournal.LogOpenEager,
+		Lifecycle:       sdkjournal.LogLifecycleObserverFunc(sink.observeArchive),
 		IdentityMode:    sdkjournal.LogIdentityStrict,
 	}
 
@@ -215,9 +217,22 @@ func (s *sdkSink) inspectRetention() (RetentionInventory, error) {
 	return inventory, nil
 }
 
+// The SDK syncs the old file before reporting either event, even when
+// creating the successor fails. The triggering append is still in flight.
+func (s *sdkSink) observeArchive(event sdkjournal.LogLifecycleEvent) {
+	if s.onArchive == nil {
+		return
+	}
+	switch event.Type {
+	case sdkjournal.LogLifecycleRotated, sdkjournal.LogLifecycleArchived:
+		s.onArchive()
+	}
+}
+
 // The SDK runs implicit owner retention after these transitions. Polling its
 // result on every append would copy the previous inventory, even between sweeps.
 func (s *sdkSink) observeLifecycle(event sdkjournal.LogLifecycleEvent) {
+	s.observeArchive(event)
 	switch event.Type {
 	case sdkjournal.LogLifecycleCreated, sdkjournal.LogLifecycleRotated:
 		s.checkRetention = true
@@ -357,17 +372,23 @@ func (s *sdkSink) sweepRetention() error {
 }
 
 func (s *sdkSink) sync() error {
-	if err := s.log.Sync(); err != nil || !s.syncActiveDirectory {
+	if err := s.log.Sync(); err != nil {
 		return err
 	}
-	// The SDK syncs the journal file. Also make a newly created active
-	// filename and its machine directory durable before publishing its tail.
-	for _, dir := range []string{s.log.JournalDirectory(), s.log.ConfiguredDirectory()} {
-		if err := safefile.SyncDir(dir); err != nil {
-			return fmt.Errorf("sync journal directory %s: %w", dir, err)
+	if s.syncActiveDirectory {
+		// Make new names durable before publishing the tail.
+		for _, dir := range []string{s.log.JournalDirectory(), s.log.ConfiguredDirectory()} {
+			if err := safefile.SyncDir(dir); err != nil {
+				return fmt.Errorf("sync journal directory %s: %w", dir, err)
+			}
 		}
+		s.syncActiveDirectory = false
 	}
-	s.syncActiveDirectory = false
+	if s.ownerCursor != nil {
+		// An interrupted later append can make the entire header unreadable.
+		// Confirm a cursor only once it survives loss of the backing file.
+		return s.ownerCursor.checkpoint()
+	}
 	return nil
 }
 

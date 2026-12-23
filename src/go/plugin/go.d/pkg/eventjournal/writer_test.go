@@ -318,7 +318,7 @@ func TestWriterCloseDuringFlushDrain(t *testing.T) {
 	var mu sync.Mutex
 	var reported []error
 	writer := newTestWriter(sink, WriterConfig[*testEvent]{
-		OnFailure: func(err error, _ uint64) {
+		OnFailure: func(err error, _ EntryCounts) {
 			mu.Lock()
 			defer mu.Unlock()
 			reported = append(reported, err)
@@ -534,11 +534,11 @@ func TestWriterWorkerFailure(t *testing.T) {
 			sink := negativeTimestampSink{}
 			writer := newTestWriter(sink, WriterConfig[*testEvent]{
 				Name: tc.name,
-				OnFailure: func(err error, lost uint64) {
+				OnFailure: func(err error, lost EntryCounts) {
 					mu.Lock()
 					defer mu.Unlock()
 					reported = append(reported, err)
-					reportedLost = lost
+					reportedLost = lost.Total()
 				},
 			})
 			require.NoError(t, writer.Start())
@@ -603,7 +603,7 @@ func TestWriterReportsLostEntries(t *testing.T) {
 				syncErr: test.syncErr,
 			}
 			writer := newTestWriter(sink, WriterConfig[*testEvent]{
-				OnFailure: func(_ error, lost uint64) { failed <- lost },
+				OnFailure: func(_ error, lost EntryCounts) { failed <- lost.Total() },
 			})
 			require.NoError(t, writer.Start())
 			for _, entry := range test.entries { // The gate keeps the worker at the first one.
@@ -626,7 +626,7 @@ func TestWriterCountsEntriesWrittenDuringFailure(t *testing.T) {
 	for range 200 {
 		var lost uint64
 		writer := newTestWriter(discardSink{}, WriterConfig[*testEvent]{
-			OnFailure: func(_ error, n uint64) { lost = n },
+			OnFailure: func(_ error, n EntryCounts) { lost = n.Total() },
 		})
 		require.NoError(t, writer.Start())
 		bad := newTestEvent("bad")
@@ -741,4 +741,126 @@ func TestRetentionSweepInterval(t *testing.T) {
 			assert.Equal(t, tc.want, retentionSweepInterval(tc.policy))
 		})
 	}
+}
+
+// Fail only the next explicit sync. The SDK still performs the real archive
+// and its sync while the worker is appending the second entry.
+type failingSyncSink struct {
+	journalSink
+	err error
+}
+
+func (s failingSyncSink) sync() error { return s.err }
+
+func TestWriterAccountsForArchiveSync(t *testing.T) {
+	for name, tc := range retentionModes {
+		t.Run(name, func(t *testing.T) {
+			var reported uint64
+			writer, err := OpenWriter(t.Context(), WriterConfig[*testEvent]{
+				Dir:                 t.TempDir(),
+				Source:              testSource,
+				Policy:              Policy{RotationDuration: time.Minute},
+				RetentionScope:      tc.scope,
+				UniqueOwnerRealtime: tc.uniqueOwnerRealtime,
+				Host:                newTestHost(),
+				Encoder:             testEncoder{},
+				OnFailure:           func(_ error, n EntryCounts) { reported = n.Total() },
+			})
+			require.NoError(t, err)
+			errDisk := errors.New("active sync failed")
+			writer.sink = failingSyncSink{writer.sink, errDisk}
+			writer.flushInterval = time.Hour
+			require.NoError(t, writer.Start())
+			first := newTestEvent("archived")
+			first.realtime -= int64(2 * time.Minute / time.Microsecond)
+			require.NoError(t, writer.Write(first))
+			require.NoError(t, writer.Write(newTestEvent("active")))
+			require.ErrorIs(t, writer.Close(), errDisk)
+			assert.EqualValues(t, 1, reported, "the archive was already synced")
+		})
+	}
+}
+
+func TestWriterReportsMixedLosses(t *testing.T) {
+	diskErr := errors.New("sync failed")
+	event, audit := newTestEvent("event"), newTestEvent("audit")
+	audit.kind = "auxiliary"
+	panicEntry := newTestEvent("panic")
+	panicEntry.kind = "auxiliary"
+	panicEntry.panicMsg = "encode"
+	for name, tc := range map[string]struct {
+		entries     []*testEvent
+		failedWrite int
+		syncErr     error
+		want        EntryCounts
+	}{
+		"prior writes confirmed after rejected append": {
+			entries:     []*testEvent{event, audit, event, audit, audit},
+			failedWrite: 1,
+			want: EntryCounts{
+				Primary:   1,
+				Auxiliary: 3,
+			},
+		},
+		"failed append and failed sync of prior writes": {
+			entries:     []*testEvent{event, audit, event, audit},
+			failedWrite: 2,
+			syncErr:     diskErr,
+			want: EntryCounts{
+				Primary:   2,
+				Auxiliary: 2,
+			},
+		},
+		"failed final sync": {
+			entries:     []*testEvent{event, audit, audit},
+			failedWrite: -1,
+			syncErr:     diskErr,
+			want: EntryCounts{
+				Primary:   1,
+				Auxiliary: 2,
+			},
+		},
+		"panic and queue": {
+			entries:     []*testEvent{panicEntry, event, audit},
+			failedWrite: -1,
+			want: EntryCounts{
+				Primary:   1,
+				Auxiliary: 2,
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gate := make(chan struct{})
+			sink := &gatedSink{
+				gates:    map[int]chan struct{}{tc.failedWrite: gate},
+				entered:  make(chan int, 1),
+				writeErr: diskErr,
+				syncErr:  tc.syncErr,
+			}
+			close(gate)
+			var lost EntryCounts
+			writer := newTestWriter(sink, WriterConfig[*testEvent]{
+				IsAuxiliary: func(e *testEvent) bool { return e.kind == "auxiliary" },
+				OnFailure:   func(_ error, n EntryCounts) { lost = n },
+			})
+			writer.flushInterval = time.Hour
+			// Hold the worker in its first encode until all Write calls succeed.
+			ready := make(chan struct{})
+			writer.encoder = waitingEncoder{ready}
+			require.NoError(t, writer.Start())
+			for _, e := range tc.entries {
+				require.NoError(t, writer.Write(e))
+			}
+			close(ready)
+			require.Error(t, writer.Close())
+			require.Equal(t, tc.want, lost)
+		})
+	}
+}
+
+type waitingEncoder struct{ ready <-chan struct{} }
+
+func (e waitingEncoder) Encode(entry *testEvent, fields *Fields) error {
+	<-e.ready
+	return testEncoder{}.Encode(entry, fields)
 }

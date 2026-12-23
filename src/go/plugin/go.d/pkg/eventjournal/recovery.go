@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
@@ -46,6 +47,18 @@ func (s *sdkSink) recoverOwnerStream(
 	uniqueRealtime bool,
 ) (chainPosition, error) {
 	var lost chainPosition
+	// A previous attempt may have set the file aside without creating
+	// its successor. Sequence numbers are local to the current machine.
+	machineID := s.host.MachineID()
+	machineDir := filepath.Join(dir, machineID.String())
+	prefix := damagedPrefix + source + journalSuffix + "."
+	for _, file := range s.damaged.kept {
+		if filepath.Dir(file.path) == machineDir && strings.HasPrefix(filepath.Base(file.path), prefix) {
+			if _, tail, err := readJournalHeader(file.path); err == nil {
+				lost.include(tail)
+			}
+		}
+	}
 	for {
 		inventory, damage, err := inspectRecoveredStream(ctx, dir, source)
 		if err != nil {
@@ -59,15 +72,18 @@ func (s *sdkSink) recoverOwnerStream(
 		}
 		if damage == nil {
 			for _, file := range inventory.Files {
-				if file.TailSeqnum >= lost.seqnum {
+				if file.MachineID == machineID && file.TailSeqnum >= lost.seqnum {
 					return chainPosition{}, nil
 				}
 			}
 			return lost, nil
 		}
 		for _, file := range inventory.Files {
-			if file.Path == damage.path && file.TailSeqnum > lost.seqnum {
-				lost = chainPosition{id: file.SeqnumID, seqnum: file.TailSeqnum}
+			if file.MachineID == machineID && file.Path == damage.path {
+				lost.include(chainPosition{
+					id:     file.SeqnumID,
+					seqnum: file.TailSeqnum,
+				})
 			}
 		}
 		if err := s.damaged.setAside(damage.path, damage.err); err != nil {
@@ -116,68 +132,97 @@ func isDamage(err error) bool {
 	return errors.As(err, &damage)
 }
 
-// recoverMachineStream does the same as recoverOwnerStream for the chain of one machine. The journal SDK extends the
-// file that it finds online, so this checks the same file.
+// Machine files use <source>@<id>-<head>-<time>.journal. A disposed file
+// has an extra @<time>-<number> and a trailing tilde.
+var machineJournalName = regexp.MustCompile(
+	`^[[:xdigit:]]{32}-[[:xdigit:]]{1,16}-[[:xdigit:]]{1,16}` +
+		`(?:\.journal|@[[:xdigit:]]{1,16}-[[:xdigit:]]{1,16}\.journal~)$`,
+)
+
+// recoverMachineStream verifies every possible append target. A temporarily
+// unreadable file can return alongside another active file, even with the
+// same tail. Recovery must not depend on which one the SDK selects.
 func (s *sdkSink) recoverMachineStream(ctx context.Context, dir, source string) (chainPosition, error) {
-	var lost chainPosition
-	for {
-		online, newest, err := findOnlineFile(dir, source)
-		if err != nil {
-			return chainPosition{}, err
-		}
-		if online.path == "" {
-			if newest >= lost.seqnum {
-				return chainPosition{}, nil
-			}
-			return lost, nil
-		}
-		err = verifyIndex(ctx, online.path)
-		// The journal SDK replaces a file of a format that it cannot extend.
-		if err == nil || errors.Is(err, sdkjournal.ErrUnsupportedJournal) {
-			return chainPosition{}, nil
-		}
-		if !isDamage(err) {
-			return chainPosition{}, fmt.Errorf("verify recovered journal %s: %w", online.path, err)
-		}
-		if err := s.damaged.setAside(online.path, err); err != nil {
-			return chainPosition{}, err
-		}
-		if online.tail.seqnum > lost.seqnum {
-			lost = online.tail
-		}
-	}
-}
-
-type onlineFile struct {
-	path string
-	tail chainPosition
-}
-
-// findOnlineFile returns the online file with the highest entry number and the highest number of all files. Like the
-// journal SDK, it ignores files without a readable header.
-func findOnlineFile(dir, source string) (online onlineFile, newest uint64, err error) {
 	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			err = nil
-		}
-		return onlineFile{}, 0, err
+	if errors.Is(err, fs.ErrNotExist) {
+		return chainPosition{}, nil
 	}
+	if err != nil {
+		return chainPosition{}, err
+	}
+	type activeFile struct {
+		path string
+		tail uint64
+	}
+	var active []activeFile
+	var disposed chainPosition
+	var newest uint64
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), source+"@") || !strings.HasSuffix(entry.Name(), journalSuffix) {
+		name, ok := strings.CutPrefix(entry.Name(), source+"@")
+		if !ok || !entry.Type().IsRegular() || !machineJournalName.MatchString(name) {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		isOnline, tail, err := readJournalHeader(path)
+		online, tail, err := readJournalHeader(path)
 		if err != nil {
+			continue // The SDK skips files without a readable header.
+		}
+		// Directory queries still read disposed files. Recover their tail
+		// even if an earlier open failed just after the rename.
+		if strings.HasSuffix(name, journalSuffix+"~") {
+			disposed.include(tail)
 			continue
 		}
+		if online {
+			err := verifyIndex(ctx, path)
+			switch {
+			case err == nil:
+				active = append(active, activeFile{path, tail.seqnum})
+			case errors.Is(err, sdkjournal.ErrUnsupportedJournal):
+				// The SDK replaces a file it cannot extend.
+			case isDamage(err):
+				if err := s.damaged.setAside(path, err); err != nil {
+					return chainPosition{}, err
+				}
+				disposed.include(tail)
+				continue
+			default:
+				return chainPosition{}, fmt.Errorf("verify recovered journal %s: %w", path, err)
+			}
+		}
 		newest = max(newest, tail.seqnum)
-		if isOnline && (online.path == "" || tail.seqnum > online.tail.seqnum) {
-			online = onlineFile{path: path, tail: tail}
+	}
+
+	// An opened writer uses its own next sequence number, overriding
+	// HeadSeqnum. Finalize stale files in place before opening the log.
+	for _, file := range active {
+		if file.tail < max(newest, disposed.seqnum) {
+			if err := archiveRecoveredFile(file.path); err != nil {
+				return chainPosition{}, fmt.Errorf("archive recovered journal %s: %w", file.path, err)
+			}
 		}
 	}
-	return online, newest, nil
+	if disposed.seqnum > newest {
+		return disposed, nil
+	}
+	return chainPosition{}, nil
+}
+
+func (p *chainPosition) include(tail chainPosition) {
+	if tail.seqnum > p.seqnum {
+		*p = tail
+	}
+}
+
+func archiveRecoveredFile(path string) error {
+	w, err := sdkjournal.Open(path)
+	if err != nil {
+		return err
+	}
+	if err := w.ArchiveTo(path); err != nil {
+		return errors.Join(err, w.Close())
+	}
+	return nil
 }
 
 // readJournalHeader reads the start of the header, which is the same in every version of the format:

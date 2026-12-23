@@ -218,7 +218,7 @@ If the listener does not start, check:
 - SNMPv3 credentials, engine IDs, and dynamic engine ID discovery settings are consistent.
 - OTLP is reachable when `otlp.enabled: true`.
 
-After you fix the cause, the listener starts by itself within 60 seconds (`autodetection_retry`). An invalid configuration is not retried: correct it and restart the job.
+Netdata retries temporary startup failures every 60 seconds by default (`autodetection_retry`). For SNMPv3, check that the Netdata state directory has space for the engine boots counter, even if the journal uses another filesystem. An invalid configuration requires you to correct it and restart the job.
 
 ## What's next
 

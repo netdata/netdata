@@ -338,11 +338,11 @@ Common causes:
 - Retention or rotation removed older rows.
 - The job is OTLP-only, so local journal files are intentionally absent.
 
-While the disk is full, the job keeps running, but the journal does not store the traps it receives. It records again by itself when there is free space and a new trap arrives, at most 10 seconds after the last attempt. You do not need to restart the job.
+If the journal runs out of space, the listener keeps running. Free space on the filesystem that holds the journal. A new write triggers the reopen. After a failed attempt, the journal waits at least 10 seconds and tries again on the first write after that wait. With no traffic, there is no retry timer. You do not need to restart the job. Traps lost during the outage are not replayed.
 
-A job that accepts SNMPv3 cannot start while the disk is full, because it saves its engine boots at every start. This affects a job that starts or restarts during that time, for example with the Netdata Agent. It receives no traps until then. It tries again every 60 seconds (`autodetection_retry`) and starts when there is free space.
+A job that accepts SNMPv3 must also save its engine boots counter at every start. Check the filesystem containing `<state-dir>/snmp-trap/<job>/engine-boots` (normally under `/var/lib/netdata`, configurable with `NETDATA_LIB_DIR`). It can be separate from the log filesystem. If the job cannot save the counter, it receives no traps until startup succeeds. Netdata retries temporary startup failures every 60 seconds by default (`autodetection_retry`).
 
-If the Netdata Agent or the host stopped uncleanly and damaged the newest journal file, Netdata renames that file to `*.journal~` and continues in a new one. The logs Function still shows the rows it can read from the renamed file. Retention deletes that file before the others.
+After an unclean shutdown, Netdata checks each active journal file it can read and renames damaged files to `*.journal~`. The logs Function still shows the rows it can read from these files. Retention deletes them before other journal files.
 
 For journal querying and local source behavior, see [Journal and Querying](/docs/npm/snmp-traps/journal-and-querying.md).
 

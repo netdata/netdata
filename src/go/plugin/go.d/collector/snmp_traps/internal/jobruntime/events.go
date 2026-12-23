@@ -32,7 +32,7 @@ func (j *Job) handleOutputOutcome(jobTelemetry *telemetry.Job, outcome output.Ou
 		j.deps.Log.warnLimited(
 			journalStoppedLogKeyPrefix+j.policy.jobName,
 			journalWriteErrorLogEvery,
-			"SNMP trap journal of job %q stopped and lost %d trap(s): %v",
+			"SNMP trap journal of job %q stopped and lost %d journal record(s): %v",
 			j.policy.jobName,
 			outcome.FailedEntries,
 			outcome.Err,
@@ -47,8 +47,8 @@ func (j *Job) handleOutputOutcome(jobTelemetry *telemetry.Job, outcome output.Ou
 	case output.BackendOTLP:
 		jobTelemetry.AddError(writeFailureOTLP, outcome.FailedEntries)
 	}
-	if outcome.Authoritative {
-		jobTelemetry.PipelineWriteFailed(outcome.FailedEntries)
+	if outcome.Authoritative && outcome.FailedEntries > outcome.FailedAuxiliary {
+		jobTelemetry.PipelineWriteFailed(outcome.FailedEntries - outcome.FailedAuxiliary)
 	}
 }
 

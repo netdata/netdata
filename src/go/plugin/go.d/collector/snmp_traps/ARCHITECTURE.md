@@ -104,7 +104,7 @@ flowchart LR
 | Long-running work | `Run()` binds the prepared UDP endpoints and starts the listener. `Cleanup()` joins its goroutines. |
 | `Check()` | Checks that `Init()` prepared the candidate. `Run()` owns the actual bind. |
 | `update_every` | Paces `Collect()` snapshots only; packet processing is instant and independent of it |
-| Startup retry | A temporary startup failure (`lifecycleError`: bind, engine state, log directory, OTLP preflight) is retried every 60 seconds (`autodetection_retry`); a configuration error is permanent. `ApplyDefaults` replaces 0 with the default, so the retry cannot be turned off. When no other trap job runs, each attempt loads the profile catalog again: the last lease drops the epoch |
+| Startup retry | A temporary startup failure (`lifecycleError`: bind, engine state, log directory, OTLP preflight) is retried every 60 seconds by default (`autodetection_retry`); a configuration error is permanent. `ApplyDefaults` replaces 0 with the default, so the retry cannot be turned off. When no other trap job runs, each attempt loads the profile catalog again: the last lease drops the epoch |
 | Auto-detection | None. `name` is mandatory; the stock config ships with all jobs commented out |
 | `Collect()` | A pure reader: snapshots atomic counters into `metrix` and sweeps the rate limiter |
 
@@ -496,8 +496,9 @@ journal store `src/go/plugin/go.d/pkg/eventjournal`, which owns the files, the w
 | Format | Pure-Go systemd journal *files* via `systemd-journal-sdk` — no journald, no sockets, works on any platform; a missing log root is a startup error, not a silent fallback (the SDK is opened with `LogOpenEager` and `LogIdentityStrict`; both are required). Writing files directly is what lets the entry carry the *device* as `_HOSTNAME`: journald (`sd_journal_sendv`) would stamp the agent host instead |
 | Location | `<log-dir>/traps/<job>/<machine-id>/*.journal` — the job name is a filesystem path segment (hence its strict charset) |
 | Writing | Async: bounded queue (10 000), one worker owning the single reusable serializer (the only `AppendRaw` caller), per-entry append, **fsync batched on a 1 s ticker** and pending entries are synced on close |
-| Failure | The first write/sync error stops the worker and is reported once, with the number of accepted traps that it lost: the failed one, the queue, and what a failed sync did not confirm. `journal_write_failed` counts them and every refused trap. The next trap opens the journal again, at most every 10 seconds when that does not help, so a job recovers by itself when a full disk has space again. Traps that arrive until then are lost for the journal. A job also starts when the storage fails at the first open (`eventjournal.IsStorageFailure`: a full disk, or a failed writer on a full Btrfs); every other error at the first open fails the start. An SNMPv3 job writes `engine-boots` at every start, so it does not start on a full disk; the startup retry starts it later |
-| Damaged file | A file that an unclean exit damaged is set aside as `*.journal~`, as journald does, and a new file continues its sequence numbers. The Function still reads it, and retention counts it and deletes it first |
+| Failure | The first worker failure stops the journal. `journal_write_failed` counts refused records, the failed record, discarded queue entries and unconfirmed writes. A successful archive sync confirms the old file before the next append. Only normal trap failures increase `pipeline_write_failed`. Decode errors and deduplication summaries contribute only to the backend error counter |
+| Recovery | A write triggers a reopen. After a failed storage attempt or another failure just after a reopen, the first write after the 10-second wait retries. A storage failure on initial open (`eventjournal.IsStorageFailure`) lets the listener start. Other initial open errors fail startup. An SNMPv3 job must also save `engine-boots` on the state filesystem at startup |
+| Damaged file | The writer verifies every readable online candidate. Damaged files become `*.journal~`. The Function still reads them and retention deletes them first. Recovery includes their tail sequence numbers across failed opens and archives stale active files before continuing the sequence |
 | Retention | `max_size` (default 10 GB), `max_duration`, `rotation_size`, `rotation_duration` — enforced on the job's current machine-ID chain. Older machine-ID journals remain readable |
 | Injection defense | Values containing newlines/control bytes/invalid UTF-8 are stored as journald binary fields, so `MESSAGE=real\nFAKE_FIELD=x` cannot be queried as `FAKE_FIELD` (CWE-117); the count of such fields is a telemetry gauge |
 
@@ -586,8 +587,8 @@ journal and its exclusive lease when enabled, and prepares SNMPv3 engine state. 
 journal, which can report a failure as soon as it is open, and starts OTLP and dedup after it. It starts the
 receiver last. Only then can it signal readiness. An accepted DynCfg update
 returns **202** before activation settles. An activation failure reports **Failed** and uses configured startup
-retries. A full disk does not fail the activation of a job without SNMPv3: the journal opens later by itself. UDP
-packets sent between the old and new listeners can be lost.
+retries. A full journal filesystem alone allows activation. SNMPv3 startup also requires a writable state
+directory. UDP packets sent between the old and new listeners can be lost.
 
 `Bind` returns nonfatal buffer events so the job can replay them after attaching telemetry. Once acquisition
 succeeds, the collector commits its catalog manager. It takes the journal's host identity from `Fresh()` at

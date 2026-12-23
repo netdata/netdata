@@ -191,7 +191,8 @@ func TestHandleOutputOutcomeCountsTrapsLostByJournal(t *testing.T) {
 
 	assertJobMetric(t, metrics, "local", "snmp_trap_errors_journal_write_failed", 2)
 	assertJobMetric(t, metrics, "local", "snmp_trap_pipeline_write_failed", 2)
-	assert.Equal(t, []string{`SNMP trap journal of job "local" stopped and lost 2 trap(s): disk is full`}, log.lines)
+	want := `SNMP trap journal of job "local" stopped and lost 2 journal record(s): disk is full`
+	assert.Equal(t, []string{want}, log.lines)
 	assert.Len(t, log.keys, 1, "the line is limited")
 }
 
@@ -251,4 +252,31 @@ func TestFinalDedupSummaryWriteFailureOnlyRecordsBackendError(t *testing.T) {
 	assertJobMetric(t, metrics, jobName, "snmp_trap_pipeline_committed", 0)
 	assertJobMetric(t, metrics, jobName, "snmp_trap_events_unknown", 0)
 	assertJobMetric(t, metrics, jobName, "snmp_trap_severity_info", 0)
+}
+
+func TestJournalWorkerFailureCountsOnlyTrapReports(t *testing.T) {
+	reports := []model.ReportType{model.ReportTypeTrap, model.ReportTypeDecodeError, model.ReportTypeDedupSummary}
+	for _, report := range reports {
+		t.Run(string(report), func(t *testing.T) {
+			const name = "reports"
+			j := newTestV2Job(name, nil, nil, nil)
+			var log logRecorder
+			j.deps.Log = log.logger()
+			writer := journal.New(t.TempDir(), eventjournal.Policy{}, j.journalHost, journal.Options{Report: j.reportOutput})
+			require.NoError(t, writer.Open(t.Context()))
+			// Fail on the worker, after Write has accepted the entry.
+			require.NoError(t, writer.Write(&model.TrapEntry{
+				JobName:              name,
+				ReportType:           report,
+				ReceivedRealtimeUsec: -1,
+			}))
+			require.ErrorContains(t, writer.Close(), "negative timestamp")
+			assertJobMetric(t, j.telemetry, name, "snmp_trap_errors_journal_write_failed", 1)
+			var traps float64
+			if report == model.ReportTypeTrap {
+				traps = 1
+			}
+			assertJobMetric(t, j.telemetry, name, "snmp_trap_pipeline_write_failed", traps)
+		})
+	}
 }

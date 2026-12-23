@@ -548,3 +548,151 @@ func TestStreamRecordsAfterKill(t *testing.T) {
 		})
 	}
 }
+
+// A sharing violation can hide an active file during a restart. If the second
+// process also stops uncleanly, both files can be online with the same tail.
+func TestMachineRecoveryTwoActiveFiles(t *testing.T) {
+	// TempDir includes the test name. Leave room for the long .journal~ name on Windows.
+	for name, count := range map[string]int{"tied": 2, "ahead": 3} {
+		t.Run(name, func(t *testing.T) {
+			tc := retentionModes["machine"]
+			dir, first := abandonedStream(t, tc)
+			hidden := first + ".hidden"
+			require.NoError(t, os.Rename(first, hidden))
+			second := tc.open(t, dir, testPolicy)
+			now := time.Now().Add(-time.Minute)
+			for i := range count {
+				writeObservedTestRow(t, second, now.Add(time.Duration(i)*time.Second), "later")
+			}
+			require.NoError(t, second.sync())
+			require.NoError(t, os.Rename(hidden, first))
+			rel, err := filepath.Rel(dir, second.log.ActivePath())
+			require.NoError(t, err)
+			copyDir := copyOpenStream(t, dir)
+			require.NoError(t, second.close())
+			damaged := filepath.Join(copyDir, rel)
+			_, last, _ := journalPosition(t, damaged)
+			interruptAppend(t, damaged)
+
+			recovered := tc.open(t, copyDir, testPolicy)
+			writeObservedTestRow(t, recovered, time.Now(), "recovered")
+			require.NoError(t, recovered.sync())
+			_, tail, _ := journalPosition(t, recovered.log.ActivePath())
+			require.NoError(t, recovered.close())
+			require.Len(t, setAsideFiles(t, copyDir), 1)
+			assert.Equal(t, last.id, tail.id)
+			assert.Equal(t, last.seqnum+1, tail.seqnum)
+			assert.Subset(t, streamMessages(t, copyDir), []string{"active row 0", "active row 1", "recovered"})
+		})
+	}
+}
+
+func TestOwnerRecoveryKeepsMachineSequence(t *testing.T) {
+	tc := retentionModes["owner"]
+	dir, active := abandonedStream(t, tc)
+	_, last, _ := journalPosition(t, active)
+	// An older machine's archived chain has a higher sequence number.
+	otherHost := newTestHost()
+	otherHost.machineID[0] ^= 0x80
+	otherDir := t.TempDir()
+	other, err := openSDKSink(t.Context(), otherDir, testSource, testPolicy, OwnerRetention, otherHost, false)
+	require.NoError(t, err)
+	for i := range 6 {
+		writeObservedTestRow(t, other, time.Now().Add(-24*time.Hour).Add(time.Duration(i)*time.Second), "older machine")
+	}
+	require.NoError(t, other.close())
+	machine := otherHost.MachineID().String()
+	require.NoError(t, os.Rename(filepath.Join(otherDir, machine), filepath.Join(dir, machine)))
+	interruptAppend(t, active)
+	sink := tc.open(t, dir, testPolicy)
+	writeObservedTestRow(t, sink, time.Now(), "recovered")
+	require.NoError(t, sink.sync())
+	head, tail, _ := journalPosition(t, sink.log.ActivePath())
+	require.NoError(t, sink.close())
+	assert.Equal(t, last.id, tail.id)
+	assert.Equal(t, last.seqnum+1, head)
+}
+
+func TestRecoveryAfterFailedReplacement(t *testing.T) {
+	for name, tc := range retentionModes {
+		t.Run(name, func(t *testing.T) {
+			dir, active := abandonedStream(t, tc)
+			_, last, _ := journalPosition(t, active)
+			interruptAppend(t, active)
+			orig := newSDKLog
+			t.Cleanup(func() { newSDKLog = orig })
+			newSDKLog = func(string, sdkjournal.LogConfig) (*sdkjournal.Log, error) { return nil, syscall.ENOSPC }
+			_, err := openSDKSink(t.Context(), dir, testSource, testPolicy, tc.scope, newTestHost(), tc.uniqueOwnerRealtime)
+			require.ErrorIs(t, err, syscall.ENOSPC)
+			require.Len(t, setAsideFiles(t, dir), 1)
+			newSDKLog = orig
+
+			sink := tc.open(t, dir, testPolicy)
+			writeObservedTestRow(t, sink, time.Now(), "after retry")
+			require.NoError(t, sink.sync())
+			head, tail, _ := journalPosition(t, sink.log.ActivePath())
+			require.NoError(t, sink.close())
+			assert.Equal(t, last.id, tail.id)
+			assert.Equal(t, last.seqnum+1, head)
+			if tc.scope == MachineRetention {
+				// The renamed file still participates in directory queries.
+				reader, err := sdkjournal.OpenDirectory(dir)
+				require.NoError(t, err)
+				defer func() { require.NoError(t, reader.Close()) }()
+				for i, want := range []string{"archived row 0", "archived row 1", "active row 0", "active row 1", "after retry"} {
+					require.NoError(t, reader.Next())
+					row, err := reader.GetEntry()
+					require.NoError(t, err)
+					assert.EqualValues(t, i+1, row.Seqnum)
+					assert.Equal(t, want, string(row.Fields["MESSAGE"]))
+				}
+			}
+		})
+	}
+}
+
+func TestOwnerCursorSurvivesInterruptedHeaderPublication(t *testing.T) {
+	tc := retentionModes["unique owner realtime"]
+	policy := Policy{
+		MaxDuration:      24 * time.Hour,
+		RotationDuration: 15 * time.Minute,
+		MaxSize:          256 << 20,
+		RotationSize:     32 << 20,
+	}
+	sink := tc.open(t, t.TempDir(), policy)
+	now := time.Now().Add(-time.Minute)
+	writeObservedTestRow(t, sink, now, "confirmed")
+	require.NoError(t, sink.sync())
+	inv, err := sink.inspectRetention()
+	require.NoError(t, err)
+	cursor := inv.Summary().LastJournalUsec
+	require.Positive(t, cursor)
+	writeObservedTestRow(t, sink, now.Add(time.Second), "interrupted")
+	dir := copyOpenStream(t, sink.log.ConfiguredDirectory())
+	require.NoError(t, sink.close())
+	root := t.TempDir()
+	jobDir := filepath.Join(root, "local")
+	require.NoError(t, os.Rename(dir, jobDir))
+	dir = jobDir
+	path := streamFiles(t, dir)[0]
+	// The writer publishes the new array count before the final n_entries store.
+	const nEntriesOffset = 152
+	overwriteFile(t, path, nEntriesOffset, binary.LittleEndian.AppendUint64(nil, 1))
+	_, damage, err := inspectRecoveredStream(t.Context(), dir, testSource)
+	require.NoError(t, err)
+	require.NotNil(t, damage)
+	sink = tc.open(t, dir, policy)
+	writeObservedTestRow(t, sink, now.Add(-time.Minute), "after clock correction")
+	require.NoError(t, sink.sync())
+	_, _, next := journalPosition(t, sink.log.ActivePath())
+	require.NoError(t, sink.close())
+	require.Greater(t, next, uint64(cursor), "the prior exclusive tail must see the new row")
+	cfg := testLogsConfig(root)
+	cfg.ObservedTimePaging = true
+	handler := NewLogsHandler(cfg)
+	payload := fmt.Sprintf(
+		`{"after":%d,"before":%d,"last":10,"anchor":%d,"if_modified_since":%d,"tail":true,"data_only":true}`,
+		now.Unix()-300, now.Unix()+180, cursor, cursor)
+	scan := ReadWithLiveMetadata(t.Context(), rawRequest("logs", false, payload), handler.HandleRawWithFiles)
+	require.Len(t, scan.Response.RawResponse["data"], 1)
+}

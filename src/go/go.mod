@@ -66,7 +66,7 @@ require (
 	github.com/moby/moby/client v0.6.4
 	github.com/netdata/gosnmp v0.0.0-20261112121521-088919090b99
 	github.com/netdata/plugin-ipc/src/go v0.0.0-20261214145441-49430fcd11f6
-	github.com/netdata/systemd-journal-sdk/go v0.11.1-0.20261223094527-e57c14fb889b
+	github.com/netdata/systemd-journal-sdk/go v0.11.1-0.20261223112316-cd77b4cd1268
 	github.com/oiweiwei/go-msrpc v1.6.7
 	github.com/oiweiwei/gokrb5.fork/v9 v9.0.8
 	github.com/oschwald/maxminddb-golang v1.13.1

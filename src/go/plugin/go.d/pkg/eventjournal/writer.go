@@ -35,6 +35,21 @@ type Encoder[T any] interface {
 	Encode(entry T, fields *Fields) error
 }
 
+// EntryCounts keeps auxiliary records, such as decode errors, separate from
+// the events that the producer counts as accepted.
+type EntryCounts struct {
+	Primary   uint64
+	Auxiliary uint64
+}
+
+// Total includes every journal record, regardless of its role.
+func (n EntryCounts) Total() uint64 { return n.Primary + n.Auxiliary }
+
+func (n *EntryCounts) add(other EntryCounts) {
+	n.Primary += other.Primary
+	n.Auxiliary += other.Auxiliary
+}
+
 // WriterConfig configures one stream.
 type WriterConfig[T any] struct {
 	// Dir is the dedicated directory for one stream, normally StreamDir(namespace, owner).
@@ -61,9 +76,13 @@ type WriterConfig[T any] struct {
 	QueueCapacity int
 	// Name prefixes worker failure messages, such as "<Name> writer panic"; empty means "event journal".
 	Name string
-	// OnFailure, if set, receives the first worker failure once, and the number of entries that Write accepted and the
-	// failure lost. It runs on the worker or the closing goroutine, so it MUST NOT block or call Close.
-	OnFailure func(err error, lost uint64)
+	// IsAuxiliary identifies records outside the producer's accepted event
+	// count. By default all entries are primary. It must handle every queued
+	// entry, including ones the worker discards without encoding.
+	IsAuxiliary func(T) bool
+	// OnFailure receives the first failure and the accepted entries that
+	// were discarded or could not be confirmed. It MUST NOT block or call Close.
+	OnFailure func(err error, lost EntryCounts)
 }
 
 // journalSink is the journal file layer the worker drives; tests replace it.
@@ -96,16 +115,17 @@ type Writer[T any] struct {
 	closeDone chan struct{}
 	closeErr  error // published by closing closeDone
 
-	queueMu   sync.Mutex
-	started   bool
-	closed    bool
-	failedErr error
-	failedMu  sync.Mutex
-	onFailure func(error, uint64)
+	queueMu     sync.Mutex
+	started     bool
+	closed      bool
+	failedErr   error
+	failedMu    sync.Mutex
+	isAuxiliary func(T) bool
+	onFailure   func(error, EntryCounts)
 
 	// The worker owns these until it has stopped.
-	unsynced uint64 // entries written since the last sync
-	lost     uint64 // accepted entries that did not reach the journal, or that a failed sync did not confirm
+	unsynced EntryCounts // pending in the active file
+	lost     EntryCounts // failed entry and any unconfirmed or discarded records
 
 	flushInterval time.Duration
 
@@ -122,7 +142,9 @@ func OpenWriter[T any](ctx context.Context, cfg WriterConfig[T]) (*Writer[T], er
 	if err != nil {
 		return nil, err
 	}
-	return newWriter(sink, cfg), nil
+	w := newWriter(sink, cfg)
+	sink.onArchive = func() { w.unsynced = EntryCounts{} }
+	return w, nil
 }
 
 func newWriter[T any](sink journalSink, cfg WriterConfig[T]) *Writer[T] {
@@ -150,6 +172,7 @@ func newWriter[T any](sink journalSink, cfg WriterConfig[T]) *Writer[T] {
 		flushInterval:          defaultFlushInterval,
 		retentionSweepInterval: retentionSweepInterval(cfg.Policy),
 		lastRetentionSweep:     time.Now(),
+		isAuxiliary:            cfg.IsAuxiliary,
 		onFailure:              cfg.OnFailure,
 	}
 }
@@ -172,6 +195,9 @@ func (w *Writer[T]) Start() error {
 func (w *Writer[T]) worker() {
 	defer func() {
 		if v := recover(); v != nil {
+			// The sink may have panicked during a write or sync.
+			// Do not call it again while unwinding.
+			w.markUnconfirmed()
 			w.stop(fmt.Errorf("%s writer panic: %v", w.name, v))
 		}
 		close(w.doneCh)
@@ -227,30 +253,47 @@ func (w *Writer[T]) worker() {
 
 // syncWritten syncs the entries written since the last sync.
 func (w *Writer[T]) syncWritten() error {
-	if w.unsynced == 0 {
+	if w.unsynced.Total() == 0 {
 		return nil
 	}
 	if err := w.sink.sync(); err != nil {
-		w.lost += w.unsynced
+		w.markUnconfirmed()
 		return err
 	}
-	w.unsynced = 0
+	w.unsynced = EntryCounts{}
 	return nil
+}
+
+func (w *Writer[T]) markUnconfirmed() {
+	w.lost.add(w.unsynced)
+	w.unsynced = EntryCounts{}
 }
 
 // stop records and reports the failure that ends the worker, and discards the queue.
 func (w *Writer[T]) stop(err error) {
+	// A rejected append can leave earlier entries writable. Confirm those
+	// now. After a failed archive the SDK instead returns its stored error.
+	if syncErr := w.syncWritten(); syncErr != nil && !errors.Is(err, syncErr) {
+		err = errors.Join(err, syncErr)
+	}
 	w.queueMu.Lock() // Write checks for a failure under this lock, so the queue gets no more entries.
 	first := w.recordFailure(err)
 	w.queueMu.Unlock()
-	w.lost += w.discardQueue()
+	w.discardQueue()
 	if first {
 		w.reportFailure(err)
 	}
 }
 
+func (w *Writer[T]) count(entry T) EntryCounts {
+	if w.isAuxiliary != nil && w.isAuxiliary(entry) {
+		return EntryCounts{Auxiliary: 1}
+	}
+	return EntryCounts{Primary: 1}
+}
+
 func (w *Writer[T]) writeOne(entry T) error {
-	w.lost++ // until the journal has it, also if the encoder panics
+	w.lost = w.count(entry) // until the append succeeds, even if the encoder panics
 	w.fields.Reset()
 	if err := w.encoder.Encode(entry, &w.fields); err != nil {
 		return err
@@ -266,8 +309,8 @@ func (w *Writer[T]) writeOne(entry T) error {
 	); err != nil {
 		return err
 	}
-	w.lost--
-	w.unsynced++
+	w.unsynced.add(w.lost)
+	w.lost = EntryCounts{}
 	return nil
 }
 
@@ -316,19 +359,17 @@ func (w *Writer[T]) drainForFlush(n int) error {
 	return nil
 }
 
-// discardQueue empties the queue without blocking, because Close may not have closed it yet, and returns the number of
-// discarded entries.
-func (w *Writer[T]) discardQueue() uint64 {
-	var discarded uint64
+// No more writes can succeed, but Close may not have closed the queue yet.
+func (w *Writer[T]) discardQueue() {
 	for {
 		select {
-		case _, ok := <-w.queue:
+		case entry, ok := <-w.queue:
 			if !ok {
-				return discarded
+				return
 			}
-			discarded++
+			w.lost.add(w.count(entry))
 		default:
-			return discarded
+			return
 		}
 	}
 }

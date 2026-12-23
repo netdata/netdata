@@ -25,7 +25,7 @@ func newTestSharedWriter(
 	onFailure func(error),
 	opens *atomic.Int64,
 ) *SharedWriter[*testEvent] {
-	report := func(err error, _ uint64) {
+	report := func(err error, _ EntryCounts) {
 		if onFailure != nil {
 			onFailure(err)
 		}

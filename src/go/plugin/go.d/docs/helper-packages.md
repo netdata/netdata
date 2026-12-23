@@ -552,12 +552,16 @@ it through a logs Function, such as received SNMP traps.
   use `CollectorV2Runner.Run` after predecessor cleanup. `OpenWriter` acquires an exclusive filesystem lease for
   the dedicated owner directory. Call `Start` before `Write` and `Close` on shutdown or a failed startup.
   A full queue returns `ErrQueueFull`. Size the queue from the producer's rate and entry size. The first write
-  error, such as a full disk, stops a `Writer` for good.
-- Recovery: a `SharedWriter` opens the stream again on a later `Write`, at most every 10 seconds while that fails.
+  error, such as a full disk, stops a `Writer` for good. `OnFailure` reports discarded or unconfirmed entries.
+  Set `IsAuxiliary` to count records outside the producer's normal event pipeline separately. An archive sync
+  confirms earlier entries. With `UniqueOwnerRealtime`, each sync of new entries checkpoints the cursor before
+  readers can rely on it, even if an interrupted append later damages the active header.
+- Recovery: after an open fails for lack of space, a `SharedWriter` retries on the first `Write` at least 10 seconds later.
   Use it for each stream that has to outlive a full disk, also when only one job writes it. Call its `Open` at job
   start to report a configuration error, and let `IsStorageFailure` errors pass if the job MUST start on a full disk.
-- Damaged files: opening a stream sets a file aside that an unclean exit damaged, with one warning, and goes on in a
-  new file. An error that does not prove damage, such as a missing permission, is returned and changes nothing.
+- Damaged files: opening a stream verifies all readable active files and sets damaged files aside with a warning.
+  A transient verification error leaves the file in place. Machine retention skips unreadable headers and checks
+  the files on a later open. The sequence continues past readable tails in `*.journal~` even after a failed reopen.
 - Shared stream: when every job of a collector writes one stream, build one `SharedWriter` at module composition
   (`collector.NewRegistry`), pass it to jobs through the module `Creator`, and close it from a process-service
   finalizer at plugin shutdown. Jobs only call `Write`, and treat `ErrClosed` as expected: the finalizer runs

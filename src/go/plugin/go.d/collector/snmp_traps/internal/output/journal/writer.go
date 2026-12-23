@@ -73,13 +73,18 @@ func newWriter(dir string, policy eventjournal.Policy, host eventjournal.Host, o
 			Encoder:        &hotSerializer{},
 			QueueCapacity:  capacity,
 			Name:           writerName,
-			OnFailure: func(err error, lost uint64) {
+			IsAuxiliary: func(entry *model.TrapEntry) bool {
+				return entry != nil &&
+					(entry.ReportType == model.ReportTypeDecodeError || entry.ReportType == model.ReportTypeDedupSummary)
+			},
+			OnFailure: func(err error, lost eventjournal.EntryCounts) {
 				report.Report(output.Outcome{
-					Backend:       output.BackendJournal,
-					Stage:         output.StageWorker,
-					FailedEntries: lost,
-					Err:           writerError(err),
-					Authoritative: true,
+					Backend:         output.BackendJournal,
+					Stage:           output.StageWorker,
+					FailedEntries:   lost.Total(),
+					FailedAuxiliary: lost.Auxiliary,
+					Err:             writerError(err),
+					Authoritative:   true,
 				})
 			},
 		},

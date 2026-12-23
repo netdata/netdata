@@ -19,8 +19,10 @@
 // Call OpenWriter only during active ownership, after predecessor cleanup in a managed collector.
 // Write enqueues and a single worker encodes and appends entries. The worker periodically syncs pending entries
 // and enforces retention. Flush and Close explicitly sync pending entries. The first worker failure stops the
-// stream and is reported once through WriterConfig.OnFailure, with the number of entries it lost. Every Close caller
-// receives the same shutdown result.
+// stream. WriterConfig.OnFailure reports discarded and unconfirmed entries once, split into primary and auxiliary
+// records. A successful archive sync confirms its entries even if creating or syncing the successor fails. Every
+// Close caller receives the same shutdown result. With UniqueOwnerRealtime, a sync also checkpoints the cursor
+// before a later append can damage the header that backs it.
 //
 // Full disk: the journal SDK reserves space before an append changes the file, so a full disk is a worker failure like
 // any other and leaves a file that the next writer can use. On file systems that write to new blocks each time, such as
@@ -33,24 +35,26 @@
 // stream until there is space.
 //
 // Damaged files: a killed process or a failed writer can leave an active file with an incomplete append. The next open
-// verifies such a file, which takes about a second for 200 MB. If its content is damaged, the open logs one warning,
-// renames the file and starts a new one, so the stream records again and rows of the damaged file can be missing.
+// verifies each readable active file, which takes about a second for 200 MB. If its content is damaged, the open
+// logs a warning and sets the file aside. Some rows of a damaged file can be missing.
 // Nothing repairs the file:
 //   - OwnerRetention renames it to damaged-<name>.<number>, which takes it out of the stream. This also applies to an
 //     archived file with a damaged header. Only the newest such file is kept, for max_duration but at most 7 days. It
 //     takes disk space beyond max_size: one file for each stream. A file without any content is deleted at once.
 //   - MachineRetention renames it to <name>@<time>-<number>.journal~, as journald does. Queries still read it. It
-//     counts in max_size, and retention deletes it before the other files.
+//     counts in max_size, and retention deletes it before the other files. Recovery includes its tail sequence
+//     number on later attempts and archives any older active file that would reuse those numbers.
 //
-// A file that cannot be opened or read can be healthy. The open then returns the error and changes nothing.
+// Verification errors other than proven damage leave the file in place. MachineRetention, like the SDK, skips
+// files without a readable header. A later open checks them again when they become readable.
 //
 // Sharing: the lease admits one writer per stream directory, also within one process. When several producers, such
 // as every job of one collector, write one stream, a SharedWriter owned outside the jobs holds the Writer. It opens
 // the stream on the first Write, or at process start through OpenExisting when the stream already exists so its
 // retention keeps running, replaces the stream on the next Write after a failure, and closes it only on Close,
 // normally from a plugin-shutdown hook. Producer starts and stops never open or close it. When the stream cannot be
-// opened, for example on a full disk, or fails again right after a reopen, a Write tries again every 10 seconds at
-// most. A single producer that must record again without a restart can own a SharedWriter, too, and Open it at its
+// opened, for example on a full disk, or fails again right after a reopen, the first Write after a 10-second wait
+// tries again. A single producer that needs to resume recording can own a SharedWriter, too, and Open it at its
 // start.
 //
 // Reading: a LogsHandler answers the logs Function of one namespace. Each owner directory is a log source, so a
