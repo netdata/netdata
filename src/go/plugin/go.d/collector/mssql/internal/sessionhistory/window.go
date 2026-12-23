@@ -21,9 +21,6 @@ const (
 type Window struct {
 	// Committed contains the IDs of all sample markers in the selection, including idle samples.
 	Committed map[string]bool
-	// Blocking has every complete sample that found blocked sessions, by sample ID, with the time that it stands for.
-	// No time counts twice, also when a clock was set back.
-	Blocking map[string]time.Duration
 	// Unsampled lists sampling gaps and lost blockers in time order.
 	Unsampled []Unsampled
 
@@ -31,10 +28,10 @@ type Window struct {
 }
 
 type expectedHeads struct {
-	at      time.Time
-	count   int
-	blocked int // fallback for older markers without a head count
-	cut     bool
+	at       time.Time
+	duration time.Duration // time credited to the sample, counting overlaps once
+	count    int
+	cut      bool
 }
 
 // Unsampled describes an interval with missing samples or blockers.
@@ -51,16 +48,15 @@ type span struct{ from, to time.Time }
 // its last row are times without samples too.
 func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error) {
 	// First, because a gap that is closed later has samples that the reads below can miss.
-	gaps, err := s.gaps(ctx, from)
+	gaps, err := s.gaps(ctx, from, to)
 	if err != nil {
 		return nil, err
 	}
 	w := &Window{
 		Committed: make(map[string]bool),
-		Blocking:  make(map[string]time.Duration),
 		expected:  make(map[string]expectedHeads),
 	}
-	samples, err := w.readSamples(ctx, s, gaps, from, to)
+	samples, endCoverageStart, sampledAfter, err := w.readSamples(ctx, s, gaps, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -69,25 +65,25 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 		return cmp.Or(a.Time.Compare(b.Time), strings.Compare(b.Source, a.Source))
 	})
 
-	covered := make([]span, 0, len(samples)+len(gaps))
+	covered := make([]span, 0, len(samples)+len(gaps)+1)
 	last := from
 	for _, sample := range samples {
 		interval := span{sample.Time.Add(-sample.Interval), sample.Time}
 		covered = append(covered, interval)
 		counted := sample.Time.Sub(later(interval.from, last))
 		last = sample.Time
-		if sample.BlockedSessions > 0 && counted > 0 && !sample.Time.After(to) {
-			w.Blocking[sample.ID] = counted
+		if sample.BlockedSessions > 0 && counted > 0 {
 			w.expected[sample.ID] = expectedHeads{
-				at:      sample.Time,
-				count:   sample.Heads,
-				blocked: sample.BlockedSessions,
-				cut:     sample.Heads > sample.StoredSessions && sample.Sessions > sample.StoredSessions,
+				at:       sample.Time,
+				duration: counted,
+				count:    sample.Heads,
+				cut:      sample.Heads > sample.StoredSessions && sample.Sessions > sample.StoredSessions,
 			}
 		}
 	}
-	// A later sample can stand for the end of the window.
-	sampledAfter := last.After(to)
+	if endCoverageStart.Before(to) {
+		covered = append(covered, span{endCoverageStart, to})
+	}
 
 	least := min(minHole, to.Sub(from)) // a short window can lie inside a gap
 	for _, gap := range gaps {
@@ -127,7 +123,9 @@ func (w *Window) sortUnsampled() {
 
 // readSamples uses one scan for the window and for checking the totals on closing gap rows. Retention can
 // delete report samples before the closing row, including samples outside the selected part of a gap.
-func (w *Window) readSamples(ctx context.Context, stream *Stream, gaps []Gap, from, to time.Time) ([]Sample, error) {
+func (w *Window) readSamples(
+	ctx context.Context, stream *Stream, gaps []Gap, from, to time.Time,
+) (samples []Sample, endCoverageStart time.Time, sampledAfter bool, err error) {
 	start := from
 	expected := make(map[string]*Gap)
 	for i := range gaps {
@@ -138,28 +136,32 @@ func (w *Window) readSamples(ctx context.Context, stream *Stream, gaps []Gap, fr
 		}
 	}
 
-	var samples []Sample
+	endCoverageStart = to
 	reports := make(map[string]bool)
 	found := make(map[*Gap]int)
 	for sample, err := range stream.Samples(ctx, start) {
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, false, err
 		}
 		if sample.Source == SourceReport {
-			if reports[sample.ID] {
-				continue
-			}
-			reports[sample.ID] = true
 			if gap := expected[reportPrefix(sample.ID)]; gap != nil {
+				if reports[sample.ID] {
+					continue
+				}
+				reports[sample.ID] = true
 				found[gap]++
 			}
 		}
 		if sample.Time.Before(from) || w.Committed[sample.ID] {
 			continue
 		}
-		if !sample.Time.After(to) {
-			w.Committed[sample.ID] = true
+		if sample.Time.After(to) {
+			// Later intervals that overlap the window all cover its end. Only their earliest start matters.
+			sampledAfter = true
+			endCoverageStart = earlier(endCoverageStart, sample.Time.Add(-sample.Interval))
+			continue
 		}
+		w.Committed[sample.ID] = true
 		samples = append(samples, sample)
 	}
 	for _, gap := range expected {
@@ -167,7 +169,7 @@ func (w *Window) readSamples(ctx context.Context, stream *Stream, gaps []Gap, fr
 			gap.Result, gap.Reason = GapIncomplete, "some are no longer stored"
 		}
 	}
-	return samples, nil
+	return samples, endCoverageStart, sampledAfter, nil
 }
 
 func reportPrefix(id string) string {
@@ -182,7 +184,7 @@ func (w *Window) CheckHeads(
 	from time.Time,
 	visit func(*StoredSession, time.Duration),
 ) error {
-	if len(w.Blocking) == 0 {
+	if len(w.expected) == 0 {
 		return nil
 	}
 	// A report has a single row per session, even on a retry. Live samples can
@@ -192,13 +194,13 @@ func (w *Window) CheckHeads(
 		session int
 	}
 	reported := make(map[reportHead]bool)
-	found := make(map[string]int, len(w.Blocking))
+	found := make(map[string]int, len(w.expected))
 	for row, err := range stream.Heads(ctx, from) {
 		if err != nil {
 			return err
 		}
 		id := row.Sample.ID
-		interval, ok := w.Blocking[id]
+		want, ok := w.expected[id]
 		if !ok {
 			continue
 		}
@@ -209,15 +211,9 @@ func (w *Window) CheckHeads(
 			}
 			reported[key] = true
 		}
-		// Old markers have no head count. The sum over all trees must at least
-		// cover the number of distinct blocked sessions in the sample.
-		if w.expected[id].count == 0 {
-			found[id] += row.Session.BlockedSessions
-		} else {
-			found[id]++
-		}
+		found[id]++
 		if visit != nil {
-			visit(&row, interval)
+			visit(&row, want.duration)
 		}
 	}
 	w.addLost(found)
@@ -233,7 +229,7 @@ func (w *Window) addLost(found map[string]int) {
 	}
 	var lost []Unsampled
 	for id, want := range w.expected {
-		if found[id] >= cmp.Or(want.count, want.blocked) {
+		if found[id] >= want.count {
 			continue
 		}
 		text := "Some rows that name blockers are no longer stored"
@@ -249,7 +245,7 @@ func (w *Window) addLost(found map[string]int) {
 			continue
 		}
 		lost = append(lost, Unsampled{
-			From:         want.at.Add(-w.Blocking[id]),
+			From:         want.at.Add(-want.duration),
 			To:           want.at,
 			Text:         text,
 			MissingHeads: true,

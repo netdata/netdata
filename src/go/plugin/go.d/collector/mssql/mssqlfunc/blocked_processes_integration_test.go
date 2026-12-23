@@ -6,6 +6,7 @@ package mssqlfunc
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strconv"
 	"strings"
@@ -78,6 +79,35 @@ func (h *historyLab) blockers(t *testing.T, from time.Time) []*blockerLine {
 	return blockers
 }
 
+// testBlockedProcessThreshold enables reports for the test and restores both server settings.
+func testBlockedProcessThreshold(t *testing.T, lab *sessionLab) {
+	t.Helper()
+	var advanced, threshold int
+	require.NoError(t, lab.admin.QueryRowContext(t.Context(), `
+SELECT
+  (SELECT CONVERT(int, value_in_use) FROM sys.configurations WHERE name = N'show advanced options'),
+  (SELECT CONVERT(int, value_in_use) FROM sys.configurations WHERE name = N'blocked process threshold (s)')`,
+	).Scan(&advanced, &threshold))
+
+	set := func(ctx context.Context, name string, value int) error {
+		_, err := lab.admin.ExecContext(ctx, `USE master; EXEC sp_configure @name, @value; RECONFIGURE`,
+			sql.Named("name", name), sql.Named("value", value))
+		return err
+	}
+	restore := func(name string, value int) {
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			assert.NoError(t, set(ctx, name, value))
+		})
+	}
+	// Cleanup runs in reverse order. The threshold is an advanced option.
+	restore("show advanced options", advanced)
+	restore("blocked process threshold", threshold)
+	require.NoError(t, set(t.Context(), "show advanced options", 1))
+	require.NoError(t, set(t.Context(), "blocked process threshold", 5))
+}
+
 // Needs a server on which nothing else runs. Changes "blocked process threshold" and leaves an event file of some
 // kilobytes in the log folder of the server. Run with MSSQL_DSN of a sysadmin login and
 // go test -tags=integration -run TestIntegration_BlockingHistory.
@@ -123,18 +153,21 @@ func TestIntegration_BlockingHistory(t *testing.T) {
 	})
 
 	t.Run("a gap filled from reports", func(t *testing.T) {
+		if lab.info.MajorVersion < 14 {
+			t.Skip("reading blocked process reports needs SQL Server 2017 or later")
+		}
 		lab.requireNothingOpen(t)
 		h.last = nil
 		eventSession := "nd_it_" + strings.TrimPrefix(lab.database, "nd_sessions_")
-		lab.exec(t, `USE master; EXEC sp_configure 'show advanced options', 1; RECONFIGURE;
-EXEC sp_configure 'blocked process threshold', 5; RECONFIGURE`)
+		testBlockedProcessThreshold(t, lab)
 		lab.exec(t, fmt.Sprintf(`USE master; CREATE EVENT SESSION [%[1]s] ON SERVER
 ADD EVENT sqlserver.blocked_process_report
 ADD TARGET package0.event_file (SET filename = N'%[1]s', max_file_size = (5), max_rollover_files = (2))
 WITH (MAX_DISPATCH_LATENCY = 1 SECONDS)`, eventSession))
 		t.Cleanup(func() {
-			_, err := lab.admin.ExecContext(context.Background(), fmt.Sprintf(`USE master;
-DROP EVENT SESSION [%s] ON SERVER; EXEC sp_configure 'blocked process threshold', 0; RECONFIGURE`, eventSession))
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, err := lab.admin.ExecContext(ctx, fmt.Sprintf("USE master; DROP EVENT SESSION [%s] ON SERVER", eventSession))
 			assert.NoError(t, err)
 		})
 		filler := NewGapFiller(h.login.db, h.serverInfo, eventSession)

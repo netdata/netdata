@@ -285,11 +285,13 @@ func TestBlockingHistory(t *testing.T) {
 				if s.interval != 0 {
 					interval = s.interval
 				}
+				sampledAt := start.Add(time.Duration(s.at) * time.Second)
 				require.NoError(t, recorder.AddSample(t.Context(), sessionhistory.Sample{
-					ID:       id,
-					Source:   source,
-					Time:     start.Add(time.Duration(s.at) * time.Second),
-					Interval: time.Duration(interval) * time.Second,
+					ID:         id,
+					Source:     source,
+					Time:       sampledAt,
+					ServerTime: sampledAt,
+					Interval:   time.Duration(interval) * time.Second,
 					Server: sessionhistory.Server{
 						Name:  "sql",
 						Start: s.server,
@@ -306,6 +308,7 @@ func TestBlockingHistory(t *testing.T) {
 			}
 			for _, gap := range test.gaps {
 				gap.From, gap.To, gap.Time = at(gap.From), at(gap.To), time.Now()
+				gap.ServerFrom, gap.ServerTo = gap.From, gap.To
 				require.NoError(t, recorder.AddGap(t.Context(), gap))
 			}
 
@@ -422,8 +425,11 @@ func TestHistoryServerSelection(t *testing.T) {
 			ID:              job,
 			Source:          sessionhistory.SourceAgent,
 			Time:            now.Add(-time.Minute),
+			ServerTime:      now.Add(-time.Minute),
+			Sessions:        2,
 			Interval:        10 * time.Second,
 			BlockedSessions: 1,
+			Heads:           1,
 		}, []sessionhistory.Session{{
 			ID:              51,
 			LoginTime:       now,

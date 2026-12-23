@@ -276,10 +276,14 @@ func readBlockerLines(
 		lines:         make(map[string]*blockerLine),
 		byTransaction: make(map[string]*blockerLine),
 	}
-	var reported []*sessionhistory.StoredSession
+	type reportedHead struct {
+		*sessionhistory.StoredSession
+		interval time.Duration
+	}
+	var reported []reportedHead
 	err = window.CheckHeads(ctx, stream, after, func(row *sessionhistory.StoredSession, interval time.Duration) {
 		if row.Source == sessionhistory.SourceReport {
-			reported = append(reported, row)
+			reported = append(reported, reportedHead{row, interval})
 		} else {
 			blockers.add(row, interval)
 		}
@@ -288,11 +292,11 @@ func readBlockerLines(
 		return nil, err
 	}
 	// Agent samples identify the sessions in reports. Process backfilled reports in time order.
-	slices.SortStableFunc(reported, func(a, b *sessionhistory.StoredSession) int {
+	slices.SortStableFunc(reported, func(a, b reportedHead) int {
 		return cmp.Or(a.Time.Compare(b.Time), strings.Compare(a.Sample.ID, b.Sample.ID))
 	})
 	for _, row := range reported {
-		blockers.add(row, window.Blocking[row.Sample.ID])
+		blockers.add(row.StoredSession, row.interval)
 	}
 	return append(unsampledLines(window.Unsampled), blockers.ranked()...), nil
 }

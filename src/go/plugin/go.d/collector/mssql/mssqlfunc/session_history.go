@@ -96,7 +96,6 @@ var sessionHistoryFieldNames = map[string]string{
 	sessionhistory.FieldGapServerFrom:    "Gap Start (Server Time)",
 	sessionhistory.FieldGapServerTo:      "Gap End (Server Time)",
 	sessionhistory.FieldGapResult:        "Gap Result",
-	sessionhistory.FieldGapFilledTo:      "Gap Filled To",
 	sessionhistory.FieldGapSamples:       "Samples From Reports",
 	sessionhistory.FieldGapMinWait:       "Estimated Wait (ms)",
 }
@@ -491,6 +490,14 @@ func (q *sessionQuery) selectCommitted(after, before int64, committed map[string
 	}
 	filters := make(map[string]any, len(q.selections)+1)
 	maps.Copy(filters, q.selections)
+	// Full SDK charts allocate a series even for selected values with no
+	// matches. Bound the page chart, including the substitute event chart,
+	// before its first read. Keep the original selections for the echo.
+	restrictSessionValues(filters, sessionhistory.FieldRole, sessionhistory.RoleRootBlocker,
+		sessionhistory.RoleBlockedBlocking, sessionhistory.RoleBlocked, sessionhistory.RoleRunning)
+	restrictSessionValues(filters, sessionhistory.FieldSource, sessionhistory.SourceAgent, sessionhistory.SourceReport)
+	restrictSessionValues(filters, sessionhistory.FieldEvent, sessionhistory.EventSample,
+		sessionhistory.EventSession, sessionhistory.EventFailed, sessionhistory.EventGap)
 	var ids []string
 	if selected, ok := filters[sessionhistory.FieldSampleID].([]any); ok && len(selected) > 0 {
 		for _, value := range selected {
@@ -511,6 +518,30 @@ func (q *sessionQuery) selectCommitted(after, before int64, committed map[string
 	}
 	filters[sessionhistory.FieldSampleID] = ids
 	q.fields["selections"] = filters
+}
+
+func restrictSessionValues(filters map[string]any, field string, allowed ...string) {
+	values, _ := filters[field].([]any)
+	if len(values) == 0 {
+		return
+	}
+	var kept []string
+	var selected bool
+	for _, raw := range values {
+		value, ok := raw.(string)
+		if !ok {
+			continue // the SDK ignores non-string values
+		}
+		selected = true
+		if slices.Contains(allowed, value) && !slices.Contains(kept, value) {
+			kept = append(kept, value)
+		}
+	}
+	if selected && len(kept) == 0 {
+		// An empty selection would match every row.
+		kept = []string{"!missing"}
+	}
+	filters[field] = kept
 }
 
 // describeUnsampled adds the times without samples to the message of a response.

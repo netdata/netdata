@@ -71,7 +71,6 @@ const (
 	FieldGapServerFrom = "MSSQL_GAP_SERVER_FROM"
 	FieldGapServerTo   = "MSSQL_GAP_SERVER_TO"
 	FieldGapResult     = "MSSQL_GAP_RESULT"
-	FieldGapFilledTo   = "MSSQL_GAP_FILLED_TO"
 	FieldGapSamples    = "MSSQL_GAP_SAMPLES"
 	FieldGapMinWait    = "MSSQL_GAP_MIN_WAIT_MS"
 
@@ -223,7 +222,6 @@ type Failure struct {
 const (
 	GapOpen       = "open"       // to be filled
 	GapComplete   = "complete"   // available reports read without detected loss
-	GapPartial    = "partial"    // older writers estimated completeness through FilledTo
 	GapIncomplete = "incomplete" // some reports or their rows may be missing
 	GapNotFilled  = "not filled"
 )
@@ -236,8 +234,7 @@ type Gap struct {
 	ServerFrom time.Time
 	ServerTo   time.Time
 	Result     string
-	FilledTo   time.Time // on the clock of the Agent; only for GapPartial
-	Samples    int       // samples made from reports
+	Samples    int // samples made from reports
 	// Threshold is known only when it was the same before and after the gap.
 	Threshold Threshold
 	// MinWait estimates the wait length likely to produce a report (twice the threshold), or zero if unknown.
@@ -394,7 +391,6 @@ func (g *Gap) encode(f *eventjournal.Fields) {
 	addTime(f, FieldGapServerFrom, g.ServerFrom)
 	addTime(f, FieldGapServerTo, g.ServerTo)
 	f.AddString(FieldGapResult, g.Result)
-	addTime(f, FieldGapFilledTo, g.FilledTo)
 	if g.Result != GapOpen {
 		f.AddInt(FieldGapSamples, int64(g.Samples))
 	}

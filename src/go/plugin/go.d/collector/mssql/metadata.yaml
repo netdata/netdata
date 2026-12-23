@@ -2391,12 +2391,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Field `MSSQL_GAP_RESULT`: `open` while waiting for reports, `complete` when read without detected loss, `incomplete` if reports may be missing, or `not filled` when unavailable. Older `partial` results count as incomplete."
-              - name: Gap Filled To
-                type: timestamp
-                unit: ""
-                visibility: hidden
-                description: "Field `MSSQL_GAP_FILLED_TO`: estimated end of coverage recorded by older versions for a `partial` gap."
+                description: "Field `MSSQL_GAP_RESULT`: `open` while waiting for reports, `complete` when read without detected loss, `incomplete` if reports may be missing, or `not filled` when unavailable."
               - name: Samples From Reports
                 type: integer
                 unit: ""

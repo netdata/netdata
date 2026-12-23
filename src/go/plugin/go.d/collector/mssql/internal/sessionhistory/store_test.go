@@ -41,40 +41,20 @@ func TestStream_Rows(t *testing.T) {
 		OpenTransactions: 1,
 		TransactionID:    77,
 		TransactionStart: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC),
-		IsolationLevel:   "Read committed",
 		Query:            "UPDATE t\nSET v = 1",
 	}
 	waiting := Session{
-		ID:           52,
-		LoginTime:    time.Date(2026, 12, 1, 11, 0, 1, 0, time.UTC),
-		Role:         RoleBlocked,
-		Status:       "suspended",
-		Command:      "UPDATE",
-		WaitType:     "LCK_M_X",
-		WaitCategory: "Lock",
-		WaitTime:     12 * time.Second,
-		WaitResource: "KEY: 5:1 (a)",
-		BlockedBy:    "51",
-		Root: &Root{
-			Session:     51,
-			Application: "app",
-			Host:        "client",
-			Login:       "login",
-		},
-		Duration: 13 * time.Second,
-		Request: &Request{
-			Start:        time.Date(2026, 12, 1, 12, 0, 1, 0, time.UTC),
-			CPUTime:      time.Millisecond,
-			LogicalReads: 5,
-			Writes:       6,
-		},
-		QueryHash: "0xAB",
-		Query:     "UPDATE t SET v = 2",
+		ID:   52,
+		Role: RoleBlocked,
 	}
 	// SQL Server names the blocker, but it is not a session.
-	orphan := waiting
-	orphan.ID, orphan.Head, orphan.BlockedSessions, orphan.LongestWait = 53, HeadTransaction, 2, 20*time.Second
-	orphan.Root, orphan.BlockedBy = nil, "Orphaned distributed transaction"
+	orphan := Session{
+		ID:              53,
+		Role:            RoleBlocked,
+		Head:            HeadTransaction,
+		BlockedSessions: 2,
+		LongestWait:     20 * time.Second,
+	}
 
 	sample := Sample{
 		ID:              "a1",
@@ -84,6 +64,7 @@ func TestStream_Rows(t *testing.T) {
 		Server:          server,
 		ServerTime:      time.Date(2026, 12, 1, 13, 0, 0, 1000, time.UTC),
 		Sessions:        5,
+		Heads:           2,
 		BlockedSessions: 2,
 		Threshold: Threshold{
 			Known: true,
@@ -93,6 +74,7 @@ func TestStream_Rows(t *testing.T) {
 	reported := sample
 	reported.ID, reported.Source, reported.Time = "r1", SourceReport, at.Add(-time.Hour)
 	reported.Threshold = Threshold{}
+	reported.Sessions, reported.Heads, reported.BlockedSessions = 1, 0, 0
 	failure := Failure{
 		Time:        at.Add(time.Second),
 		Reason:      "timeout",
@@ -105,8 +87,7 @@ func TestStream_Rows(t *testing.T) {
 		Server:     server,
 		ServerFrom: at.Add(-3 * time.Hour).UTC(),
 		ServerTo:   at.Add(-2 * time.Hour).UTC(),
-		Result:     GapPartial,
-		FilledTo:   at.Add(-90 * time.Minute),
+		Result:     GapIncomplete,
 		Samples:    3,
 		Threshold: Threshold{
 			Duration: 20 * time.Second,
@@ -126,12 +107,15 @@ func TestStream_Rows(t *testing.T) {
 
 	sample.StoredSessions, reported.StoredSessions = 3, 1
 	head := func(session Session) StoredSession {
-		// A session row leaves out what is only in the row of its sample.
-		s := sample
-		s.Sessions, s.StoredSessions, s.BlockedSessions = 0, 0, session.BlockedSessions
-		s.Threshold = Threshold{}
+		session.Role = ""
 		return StoredSession{
-			Sample:  s,
+			Event: EventSession,
+			Sample: Sample{
+				ID:     sample.ID,
+				Source: sample.Source,
+				Time:   sample.Time,
+				Server: server,
+			},
 			Session: session,
 		}
 	}
@@ -143,7 +127,14 @@ func TestStream_Rows(t *testing.T) {
 		"from the time of the sample",
 	)
 	assert.Equal(t, []StoredSession{head(blocker), head(orphan)}, collect(t, recorder.Heads(ctx, at)))
-	assert.Len(t, collect(t, recorder.Reported(ctx, at)), 2, "a session and its sample, by the time of writing")
+	reportRow := reported
+	reportRow.Sessions, reportRow.StoredSessions = 0, 0
+	assert.Equal(t, []StoredSession{
+		{Event: EventSession, Sample: reportRow, Session: Session{
+			ID: waiting.ID,
+		}},
+		{Event: EventSample, Sample: reported},
+	}, collect(t, recorder.Reported(ctx, at)), "a session and its marker, by the time of writing")
 	last, err := recorder.LastSample(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, last)
@@ -156,7 +147,7 @@ func TestStream_Rows(t *testing.T) {
 	gaps := collect(t, recorder.Gaps(ctx, at.Add(-90*time.Minute)))
 	require.Len(t, gaps, 1)
 	for _, g := range []*Gap{&gap, &gaps[0]} {
-		g.Time, g.From, g.To, g.FilledTo = g.Time.UTC(), g.From.UTC(), g.To.UTC(), g.FilledTo.UTC()
+		g.Time, g.From, g.To = g.Time.UTC(), g.From.UTC(), g.To.UTC()
 	}
 	assert.Equal(t, gap, gaps[0])
 	assert.Empty(t, collect(t, recorder.Gaps(ctx, gap.To)))
@@ -298,8 +289,10 @@ func TestStore_Record(t *testing.T) {
 		store := newTestStore(t, t.TempDir())
 		recorder := newTestRecorder(t, store, "local", DefaultPolicy())
 		sample := Sample{
-			ID:   "a",
-			Time: time.Now(),
+			ID:         "a",
+			Time:       time.Now(),
+			ServerTime: time.Now(),
+			Source:     SourceAgent,
 		}
 		reopened, err := recorder.Open(t.Context())
 		require.NoError(t, err)
@@ -323,13 +316,17 @@ func TestStore_Record(t *testing.T) {
 		sessions := make([]Session, 3*queueCapacity)
 		for i := range sessions {
 			sessions[i] = Session{
-				Role: RoleRootBlocker,
-				Head: HeadSession,
+				ID:              i + 1,
+				Role:            RoleRootBlocker,
+				Head:            HeadSession,
+				BlockedSessions: 1,
 			}
 		}
 		require.NoError(t, recorder.AddSample(t.Context(), Sample{
-			ID:   "a",
-			Time: time.Now(),
+			ID:         "a",
+			Time:       time.Now(),
+			ServerTime: time.Now(),
+			Source:     SourceAgent,
 		}, sessions))
 		require.NoError(t, recorder.Flush(t.Context()))
 		assert.Len(t, collect(t, recorder.Heads(t.Context(), time.Time{})), len(sessions))
@@ -356,15 +353,18 @@ func TestStore_DamagedJournal(t *testing.T) {
 			ID:              strconv.Itoa(seconds),
 			Source:          SourceAgent,
 			Time:            now.Add(-time.Duration(seconds) * time.Second),
+			ServerTime:      now.Add(-time.Duration(seconds) * time.Second),
+			Heads:           1,
+			Sessions:        2,
 			Interval:        10 * time.Second,
 			BlockedSessions: 1,
-		}, []Session{{Head: HeadSession}}))
+		}, []Session{{ID: 51, Head: HeadSession, BlockedSessions: 1}}))
 	}
 	require.NoError(t, store.Finalize(t.Context()))
 	sampled, err := recorder.Window(t.Context(), now.Add(-time.Minute), now)
 	require.NoError(t, err)
 	require.Empty(t, sampled.Unsampled)
-	require.Len(t, sampled.Blocking, 6)
+	require.Len(t, sampled.expected, 6)
 
 	journals, err := filepath.Glob(filepath.Join(recorder.Dir(), "*", journalName+"*.journal"))
 	require.NoError(t, err)
@@ -384,7 +384,7 @@ func TestStore_DamagedJournal(t *testing.T) {
 		assert.Equal(t, "Prod 1", streams[0].Job)
 		window, err := streams[0].Window(t.Context(), now.Add(-time.Minute), now)
 		require.NoError(t, err)
-		assert.Empty(t, window.Blocking)
+		assert.Empty(t, window.expected)
 		assert.Equal(t, []Unsampled{{
 			From: now.Add(-time.Minute),
 			To:   now,

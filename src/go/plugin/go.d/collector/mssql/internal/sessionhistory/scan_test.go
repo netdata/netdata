@@ -17,30 +17,24 @@ import (
 func TestFieldParser_Numbers(t *testing.T) {
 	var p fieldParser
 	var row StoredSession
-	p.session(&row, FieldSession, []byte(strconv.Itoa(math.MaxInt)))
-	p.session(&row, FieldTransactionID, []byte("9223372036854775807"))
-	p.session(&row, FieldLogicalReads, []byte("4294967296"))
-	p.session(&row, FieldWrites, []byte("4294967297"))
-	p.session(&row, fieldTime, []byte("1700000000000000"))
-	p.session(&row, FieldDuration, []byte("9223372036854"))
+	p.head(&row, FieldSession, []byte(strconv.Itoa(math.MaxInt)))
+	p.head(&row, FieldTransactionID, []byte("9223372036854775807"))
+	p.head(&row, fieldTime, []byte("1700000000000000"))
+	p.head(&row, FieldLongestWait, []byte("9223372036854"))
 	require.NoError(t, p.err)
 	assert.Equal(t, math.MaxInt, row.Session.ID)
 	assert.Equal(t, int64(math.MaxInt64), row.TransactionID)
-	assert.Equal(t, &Request{
-		LogicalReads: 1 << 32,
-		Writes:       1<<32 + 1,
-	}, row.Request)
 	assert.Equal(t, time.UnixMicro(1700000000000000), row.Time)
-	assert.Equal(t, 9223372036854*time.Millisecond, row.Duration)
+	assert.Equal(t, 9223372036854*time.Millisecond, row.LongestWait)
 
 	for name, test := range map[string]struct{ field, value string }{
 		"native integer overflow":    {FieldSession, strconv.FormatUint(uint64(math.MaxInt)+1, 10)},
-		"positive duration overflow": {FieldInterval, "9223372036855"},
-		"negative duration overflow": {FieldWaitTime, "-9223372036855"},
+		"positive duration overflow": {FieldLongestWait, "9223372036855"},
+		"negative duration overflow": {FieldLongestWait, "-9223372036855"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var p fieldParser
-			p.session(&StoredSession{}, test.field, []byte(test.value))
+			p.head(&StoredSession{}, test.field, []byte(test.value))
 			assert.ErrorIs(t, p.err, strconv.ErrRange)
 		})
 	}

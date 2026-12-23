@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -159,19 +160,23 @@ func TestEventFileCreated(t *testing.T) {
 // reportServer answers the statements of a gap filler. Times are seconds since the start of the test, on the clock of
 // the server, which is three hours behind.
 type reportServer struct {
-	version   string
-	name      string
-	noSession bool
-	threshold int
-	latencyMs int
-	noEvent   bool
-	filter    bool
-	file      any
-	started   any // nil when the event session does not run
-	dropped   int
-	files     []float64 // when each one was created, the current one last
-	reports   []serverReport
-	restarted float64
+	version      string
+	name         string
+	noSession    bool
+	threshold    int
+	latencyMs    int
+	noEvent      bool
+	filter       bool
+	file         any
+	started      any // nil when the event session does not run
+	dropped      int
+	files        []float64 // when each one was created, the current one last
+	reports      []serverReport
+	readDelay    time.Duration
+	retry        []serverReport // the expected single-gap read after truncation
+	coverageErr  error
+	skipCoverage bool
+	restarted    float64
 	// afterRead changes the server when the reports were read.
 	afterRead func(*reportServer)
 }
@@ -222,30 +227,42 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 		mock.ExpectQuery("FROM sys.server_event_sessions AS ses").WithArgs("blocked").WillReturnRows(rows)
 	}
 	expectSource()
-	reports := sqlmock.NewRows(make([]string, 3)).AddRow(reportFile+"_other_0_134000000000000000.xel", clock(5), "")
-	for _, report := range s.reports {
-		reports.AddRow(fileName(s.files[len(s.files)-1]), clock(report.at), report.xml)
-	}
-	args := []driver.Value{reportFile + "_0_*.xel"}
-	for _, gap := range gaps {
-		if gap.Server.Name == s.name {
-			args = append(args, gap.ServerFrom, gap.ServerTo)
+	expectReports := func(gaps []ReportGap, reports []serverReport, delay time.Duration) {
+		rows := sqlmock.NewRows(make([]string, 3)).AddRow(reportFile+"_other_0_134000000000000000.xel", clock(5), "")
+		for _, report := range reports {
+			rows.AddRow(fileName(s.files[len(s.files)-1]), clock(report.at), report.xml)
 		}
+		args := []driver.Value{reportFile + "_0_*.xel"}
+		for _, gap := range gaps {
+			if gap.Server.Name == s.name {
+				args = append(args, gap.ServerFrom, gap.ServerTo)
+			}
+		}
+		mock.ExpectQuery("WHERE object_name = N'blocked_process_report'").WithArgs(args...).
+			WillDelayFor(delay).WillReturnRows(rows)
 	}
-	mock.ExpectQuery("WHERE object_name = N'blocked_process_report'").WithArgs(args...).WillReturnRows(reports)
+	expectReports(gaps, s.reports, s.readDelay)
+	if s.retry != nil {
+		expectReports(gaps[:1], s.retry, 0)
+	}
 	if s.afterRead != nil {
 		s.afterRead(&s)
 	}
 	expectSource()
+	mock.ExpectQuery("FROM sys.databases").
+		WillReturnRows(sqlmock.NewRows(make([]string, 2)).AddRow(5, "orders").AddRow(6, "stock"))
 	if s.started != nil && clock(s.files[len(s.files)-1]).After(gaps[0].ServerFrom) {
 		names := sqlmock.NewRows(make([]string, 1)).AddRow(reportFile + "_other_0_134000000000000000.xel")
 		for _, created := range s.files {
 			names.AddRow(fileName(created))
 		}
-		mock.ExpectQuery("SELECT DISTINCT file_name").WithArgs(reportFile + "_0_*.xel").WillReturnRows(names)
+		query := mock.ExpectQuery("SELECT DISTINCT file_name").WithArgs(reportFile + "_0_*.xel")
+		if s.coverageErr != nil {
+			query.WillReturnError(s.coverageErr)
+		} else {
+			query.WillReturnRows(names)
+		}
 	}
-	mock.ExpectQuery("FROM sys.databases").
-		WillReturnRows(sqlmock.NewRows(make([]string, 2)).AddRow(5, "orders").AddRow(6, "stock"))
 
 	filler := NewGapFiller(db, func(version string, _ int) ServerInfo {
 		var major int
@@ -257,6 +274,9 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 	filler.maxBytes = maxBytes
 	fills, err := filler.Fill(t.Context(), gaps)
 	assert.Equal(t, 1, *connections, "another connection can reach another server")
+	if s.skipCoverage {
+		assert.ErrorContains(t, mock.ExpectationsWereMet(), "SELECT DISTINCT file_name", "the file listing must stay unused")
+	}
 	return fills, time.Since(start), err
 }
 
@@ -339,9 +359,6 @@ func fillText(start time.Time, fill GapFill) []string {
 		))
 	}
 	result := fmt.Sprintf("%s-%s %s, %d samples", seconds(fill.From), seconds(fill.To), fill.Result, fill.Gap.Samples)
-	if !fill.FilledTo.IsZero() {
-		result += " up to " + seconds(fill.FilledTo)
-	}
 	return append(lines, result)
 }
 
@@ -546,6 +563,10 @@ func TestGapFiller_Coverage(t *testing.T) {
 			wantReason: "the event file target changed",
 		},
 		"the threshold is not the same before and after the gap": {
+			change: func(s *reportServer) {
+				s.files = []float64{-4000, -500}
+				s.skipCoverage = true
+			},
 			changeGap:  func(g *sessionhistory.Gap) { g.Threshold = sessionhistory.Threshold{} },
 			wantResult: sessionhistory.GapIncomplete,
 			wantReason: "the blocked process threshold was changed",
@@ -648,25 +669,76 @@ func TestGapFiller_WaitsForEvents(t *testing.T) {
 }
 
 func TestGapFiller_StopsAtLimit(t *testing.T) {
+	for name, test := range map[string]struct {
+		readDelay       time.Duration
+		firstGapReports int
+		want            []string
+	}{
+		"batch reaches the byte limit": {
+			firstGapReports: 2,
+			want: []string{
+				"-900 for 10s: 51 heads 1 (session, 12s); 52 waits for 51",
+				"-890 for 10s: 51 heads 1 (session, 22s); 52 waits for 51",
+				"-1000--800 complete, 2 samples",
+			},
+		},
+		"single gap also reaches the byte limit": {
+			firstGapReports: 3,
+			want: []string{
+				"-900 for 10s: 51 heads 1 (session, 12s); 52 waits for 51",
+				"-890 for 10s: 51 heads 1 (session, 22s); 52 waits for 51",
+				"-1000--800 incomplete, 2 samples",
+			},
+		},
+		"batch reaches the time limit before returning rows": {
+			readDelay:       reportReadTimeout + time.Second,
+			firstGapReports: 2,
+			want: []string{
+				"-900 for 10s: 51 heads 1 (session, 12s); 52 waits for 51",
+				"-890 for 10s: 51 heads 1 (session, 22s); 52 waits for 51",
+				"-1000--800 complete, 2 samples",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				server := defaultReportServer()
+				first := []serverReport{waits(-890, 52, 51, 22), waits(-900, 52, 51, 12), waits(-880, 52, 51, 32)}
+				server.retry = first[:test.firstGapReports]
+				// SQL can send the later gap before any report from the first one.
+				server.reports = append([]serverReport{waits(-300, 52, 51, 12), waits(-310, 52, 51, 22)}, server.retry...)
+				server.readDelay = test.readDelay
+				gaps := openReportGaps(testGap(start, -1000, -800), testGap(start, -400, -100))
+				fills, _, err := server.fill(t, gaps, 2*len(first[0].xml))
+				require.NoError(t, err)
+				require.Len(t, fills, 1, "the second gap needs another read")
+				assert.Equal(t, test.want, fillText(start, fills[0]))
+			})
+		})
+	}
+}
+
+func TestGapFiller_KeepsReportsWhenCoverageLookupFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		server := defaultReportServer()
-		server.reports = []serverReport{
-			waits(-890, 52, 51, 22), waits(-900, 52, 51, 12),
-			// A later gap arrives before the last report of the first one.
-			waits(-300, 52, 51, 12), waits(-880, 52, 51, 32),
-		}
-		gaps := openReportGaps(testGap(start, -1000, -800), testGap(start, -400, -100))
-		fills, _, err := server.fill(t, gaps, 2*len(server.reports[0].xml))
+		server.files = []float64{-4000, -500}
+		server.reports = []serverReport{waits(-450, 52, 51, 12), waits(-200, 52, 51, 12)}
+		server.coverageErr = context.DeadlineExceeded
+		gaps := openReportGaps(testGap(start, -1000, -400), testGap(start, -350, -100))
+		fills, _, err := server.fill(t, gaps, reportReadMaxBytes)
 		require.NoError(t, err)
-		require.Len(t, fills, 1, "the second gap needs another read")
+		require.Len(t, fills, 2)
 		assert.Equal(t, []string{
-			"-900 for 10s: 51 heads 1 (session, 12s); 52 waits for 51",
-			"-890 for 10s: 51 heads 1 (session, 22s); 52 waits for 51",
-			"-1000--800 incomplete, 2 samples",
+			"-450 for 10s: 51 heads 1 (session, 12s); 52 waits for 51",
+			"-1000--400 incomplete, 1 samples",
 		}, fillText(start, fills[0]))
-		assert.NotEmpty(t, fills[0].Reason)
-		assert.Zero(t, fills[0].FilledTo)
+		assert.Equal(t, "the coverage of the event files could not be verified", fills[0].Reason)
+		assert.Equal(t, []string{
+			"-200 for 10s: 51 heads 1 (session, 12s); 52 waits for 51",
+			"-350--100 complete, 1 samples",
+		}, fillText(start, fills[1]))
 	})
 }
 
@@ -801,7 +873,7 @@ func TestGapFiller_InterruptedHeadOnReplay(t *testing.T) {
 		sample := first[0].Samples[0]
 		require.Equal(t, 1, sample.Sessions[0].BlockedSessions)
 		gaps, err := ReportGaps([]sessionhistory.Gap{gap}, func(yield func(sessionhistory.StoredSession, error) bool) {
-			yield(sessionhistory.StoredSession{Sample: sample.Sample, Session: sample.Sessions[0]}, nil)
+			yield(sessionhistory.StoredSession{Event: sessionhistory.EventSession, Sample: sample.Sample, Session: sample.Sessions[0]}, nil)
 		})
 		require.NoError(t, err)
 		server.reports = append(server.reports, waits(-490.1, 53, 51, 26))
@@ -821,7 +893,11 @@ func TestGapFiller_InterruptedHeadOnReplay(t *testing.T) {
 		require.NoError(t, err)
 		defer rec.Release()
 		require.NoError(t, rec.AddSample(t.Context(), sessionhistory.Sample{
-			ID: "live", Source: sessionhistory.SourceAgent, Time: gap.To,
+			ID:         "live",
+			Source:     sessionhistory.SourceAgent,
+			Time:       gap.To,
+			ServerTime: gap.ServerTo,
+			Interval:   10 * time.Second,
 		}, nil))
 		logs := NewHistoryHandler(store).(funcapi.RawMethodHandler)
 		page := logs.HandleRaw(t.Context(), funcapi.RawMethodRequest{
@@ -883,12 +959,14 @@ func TestGapFiller_ContinuesInterruptedFill(t *testing.T) {
 		for _, sample := range all[0].Samples[:3] {
 			for _, session := range sample.Sessions {
 				rows = append(rows, sessionhistory.StoredSession{
+					Event:   sessionhistory.EventSession,
 					Sample:  sample.Sample,
 					Session: session,
 				})
 			}
 			sample.StoredSessions = len(sample.Sessions)
 			rows = append(rows, sessionhistory.StoredSession{
+				Event:  sessionhistory.EventSample,
 				Sample: sample.Sample,
 			})
 		}
@@ -916,6 +994,34 @@ func TestGapFiller_ContinuesInterruptedFill(t *testing.T) {
 		assert.Equal(t, all[0].Samples[3], rest[0].Samples[1])
 		assert.Equal(t, all[0].Gap, rest[0].Gap, "the gap is closed as if nothing had happened")
 	})
+}
+
+func TestReportGaps_RejectsInvalidRound(t *testing.T) {
+	gap := testGap(time.Now(), -1000, -100)
+	first := strconv.FormatInt(gap.ServerFrom.Add(time.Second).UnixMicro(), 36)
+	hash := strings.Repeat("a", 32)
+	for name, id := range map[string]string{
+		"old marker":       first,
+		"invalid start":    "!." + hash,
+		"invalid digest":   first + "." + strings.Repeat("z", 32),
+		"oversized digest": first + "." + hash + "ff",
+		"invalid attempt":  first + "." + hash + "_0",
+	} {
+		t.Run(name, func(t *testing.T) {
+			stored := func(yield func(sessionhistory.StoredSession, error) bool) {
+				yield(sessionhistory.StoredSession{
+					Event: sessionhistory.EventSample,
+					Sample: sessionhistory.Sample{
+						ID:         gap.SampleIDPrefix() + id,
+						ServerTime: gap.ServerTo,
+					},
+				}, nil)
+			}
+			gaps, err := ReportGaps([]sessionhistory.Gap{gap}, stored)
+			require.ErrorContains(t, err, "invalid stored blocked process report")
+			assert.Empty(t, gaps)
+		})
+	}
 }
 
 func TestGapFiller_Errors(t *testing.T) {

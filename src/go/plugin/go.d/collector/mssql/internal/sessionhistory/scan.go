@@ -15,9 +15,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
-// StoredSession is a session row together with its sample. The row has what every session of a sample repeats, so
-// the counts of the sample are zero.
+// StoredSession holds the fields used for blocker ranking or report replay. Event distinguishes rows from markers.
 type StoredSession struct {
+	Event string
 	Sample
 	Session
 }
@@ -28,7 +28,8 @@ func (s *Stream) Samples(ctx context.Context, from time.Time) iter.Seq2[Sample, 
 		Dir:      s.dir,
 		Matches:  []eventjournal.FieldMatch{{Name: FieldEvent, Value: EventSample}},
 		FromUsec: scanStart(from),
-	}, func(r *StoredSession) (Sample, bool) { return r.Sample, !r.Time.Before(from) }, (*fieldParser).session)
+	}, func(r *Sample) (Sample, bool) { return *r, !r.Time.Before(from) },
+		(*fieldParser).sample, (*fieldParser).validateSample)
 }
 
 // LastSample returns the sample that the Agent wrote last, or nil. Samples made from reports do not count,
@@ -41,7 +42,8 @@ func (s *Stream) LastSample(ctx context.Context) (*Sample, error) {
 			{Name: FieldSource, Value: SourceAgent},
 		},
 		NewestFirst: true,
-	}, func(r *StoredSession) (Sample, bool) { return r.Sample, true }, (*fieldParser).session)
+	}, func(r *Sample) (Sample, bool) { return *r, true },
+		(*fieldParser).sample, (*fieldParser).validateSample)
 	for sample, err := range samples {
 		if err != nil {
 			return nil, err
@@ -64,7 +66,8 @@ func (s *Stream) Heads(ctx context.Context, from time.Time) iter.Seq2[StoredSess
 		Dir:      s.dir,
 		Matches:  matches,
 		FromUsec: scanStart(from),
-	}, func(r *StoredSession) (StoredSession, bool) { return *r, !r.Time.Before(from) }, (*fieldParser).session)
+	}, func(r *StoredSession) (StoredSession, bool) { return *r, !r.Time.Before(from) },
+		(*fieldParser).head, (*fieldParser).validateHead)
 }
 
 // Reported reads the sample and session rows that were made from reports and written since from.
@@ -73,7 +76,8 @@ func (s *Stream) Reported(ctx context.Context, from time.Time) iter.Seq2[StoredS
 		Dir:      s.dir,
 		Matches:  []eventjournal.FieldMatch{{Name: FieldSource, Value: SourceReport}},
 		FromUsec: scanStart(from),
-	}, func(r *StoredSession) (StoredSession, bool) { return *r, true }, (*fieldParser).session)
+	}, func(r *StoredSession) (StoredSession, bool) { return *r, true },
+		(*fieldParser).reported, (*fieldParser).validateReported)
 }
 
 // Failures reads the failures since from.
@@ -82,7 +86,8 @@ func (s *Stream) Failures(ctx context.Context, from time.Time) iter.Seq2[Failure
 		Dir:      s.dir,
 		Matches:  []eventjournal.FieldMatch{{Name: FieldEvent, Value: EventFailed}},
 		FromUsec: scanStart(from),
-	}, func(r *Failure) (Failure, bool) { return *r, !r.Time.Before(from) }, (*fieldParser).failure)
+	}, func(r *Failure) (Failure, bool) { return *r, !r.Time.Before(from) },
+		(*fieldParser).failure, (*fieldParser).validateFailure)
 }
 
 // Gaps reads the rows of the gaps that end after from. A row is written after its gap, so none of these is
@@ -92,50 +97,59 @@ func (s *Stream) Gaps(ctx context.Context, from time.Time) iter.Seq2[Gap, error]
 		Dir:      s.dir,
 		Matches:  []eventjournal.FieldMatch{{Name: FieldEvent, Value: EventGap}},
 		FromUsec: scanStart(from),
-	}, func(g *Gap) (Gap, bool) { return *g, g.To.After(from) }, (*fieldParser).gap)
+	}, func(g *Gap) (Gap, bool) { return *g, g.To.After(from) },
+		(*fieldParser).gap, (*fieldParser).validateGap)
 }
 
 // OpenGaps returns the gaps that end after from and are not closed, in order of time.
 func (s *Stream) OpenGaps(ctx context.Context, from time.Time) ([]Gap, error) {
-	gaps, err := s.gaps(ctx, from)
+	gaps, err := s.gaps(ctx, from, time.Time{})
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(gaps, func(g Gap) bool { return g.Result != GapOpen }), nil
 }
 
-// gaps returns the last row of every gap that ends after from, in order of time.
-func (s *Stream) gaps(ctx context.Context, from time.Time) ([]Gap, error) {
+// gaps returns the last row of each gap, in order of time. A nonzero to excludes gaps starting after it.
+func (s *Stream) gaps(ctx context.Context, from, to time.Time) ([]Gap, error) {
 	byStart := make(map[int64]Gap)
 	for gap, err := range s.Gaps(ctx, from) {
 		if err != nil {
 			return nil, err
 		}
-		byStart[gap.From.UnixMicro()] = gap
+		if to.IsZero() || !gap.From.After(to) {
+			byStart[gap.From.UnixMicro()] = gap
+		}
 	}
 	return slices.SortedFunc(maps.Values(byStart), func(a, b Gap) int { return a.From.Compare(b.From) }), nil
 }
 
 func scanStart(from time.Time) uint64 { return uint64(max(0, from.UnixMicro())) }
 
-// scanRows reads rows of type R field by field and yields what selected returns for them.
+// scanRows checks the evidence in each entry before yielding the projected row.
 func scanRows[R, T any](
 	ctx context.Context,
 	cfg eventjournal.ScanConfig,
 	selected func(*R) (T, bool),
 	parse func(*fieldParser, *R, string, []byte),
+	validate func(*fieldParser, *R),
 ) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		var none T
+		var r, empty R
+		var p fieldParser
 		for entry, err := range eventjournal.Scan(ctx, cfg) {
 			if err != nil {
 				yield(none, err)
 				return
 			}
-			var r R
-			var p fieldParser
+			r, p = empty, fieldParser{}
 			err = entry.Fields(func(name, value []byte) error {
-				parse(&p, &r, string(name), value)
+				if string(name) == FieldEvent {
+					p.readEvent(value)
+				} else {
+					parse(&p, &r, string(name), value)
+				}
 				if p.err != nil {
 					return fmt.Errorf("session history field %s: %w", name, p.err)
 				}
@@ -145,6 +159,11 @@ func scanRows[R, T any](
 				yield(none, err)
 				return
 			}
+			validate(&p, &r)
+			if p.err != nil {
+				yield(none, p.err)
+				return
+			}
 			if value, ok := selected(&r); ok && !yield(value, nil) {
 				return
 			}
@@ -152,55 +171,95 @@ func scanRows[R, T any](
 	}
 }
 
-// fieldParser decodes the values of one row and keeps the first error.
+// A decoded zero is valid for these fields, so track their presence separately.
+const (
+	seenInterval uint8 = 1 << iota
+	seenSessions
+	seenHeads
+	seenStoredSessions
+	seenBlockedSessions
+	seenLongestWait
+	seenGapSamples
+)
+
+// fieldParser decodes the evidence from one row and keeps the first error.
 type fieldParser struct {
-	err error
+	event string
+	seen  uint8
+	err   error
 }
 
-func (p *fieldParser) session(r *StoredSession, name string, value []byte) {
+func (p *fieldParser) readEvent(value []byte) {
+	switch string(value) {
+	case EventSample:
+		p.event = EventSample
+	case EventSession:
+		p.event = EventSession
+	case EventFailed:
+		p.event = EventFailed
+	case EventGap:
+		p.event = EventGap
+	}
+}
+
+func (p *fieldParser) sample(r *Sample, name string, value []byte) {
+	switch name {
+	case FieldInterval:
+		p.seen |= seenInterval
+		r.Interval = p.duration(value)
+	case FieldServerTime:
+		r.ServerTime = p.time(value)
+	case FieldSessions:
+		p.seen |= seenSessions
+		r.Sessions = p.int(value)
+	case FieldHeads:
+		p.seen |= seenHeads
+		r.Heads = p.int(value)
+	case FieldStoredSessions:
+		p.seen |= seenStoredSessions
+		r.StoredSessions = p.int(value)
+	case FieldBlockedSessions:
+		p.seen |= seenBlockedSessions
+		r.BlockedSessions = p.int(value)
+	case FieldThreshold:
+		r.Threshold = p.threshold(value)
+	default:
+		p.sampleHeader(r, name, value)
+	}
+}
+
+func (p *fieldParser) sampleHeader(r *Sample, name string, value []byte) {
 	switch name {
 	case fieldTime:
 		r.Time = time.UnixMicro(p.int64(value))
 	case FieldSampleID:
-		r.Sample.ID = string(value)
+		r.ID = string(value)
 	case FieldSource:
-		r.Source = string(value)
-	case FieldInterval:
-		r.Interval = p.duration(value)
+		switch string(value) {
+		case SourceAgent:
+			r.Source = SourceAgent
+		case SourceReport:
+			r.Source = SourceReport
+		}
 	case FieldServer:
 		r.Server.Name = string(value)
 	case FieldServerStart:
 		r.Server.Start = string(value)
-	case FieldServerTime:
-		r.ServerTime = p.time(value)
-	case FieldSessions:
-		r.Sessions = p.int(value)
-	case FieldHeads:
-		r.Heads = p.int(value)
-	case FieldStoredSessions:
-		r.StoredSessions = p.int(value)
-	case FieldBlockedSessions:
-		// The field has the count of the row: of the whole sample, or of one session.
-		n := p.int(value)
-		r.Sample.BlockedSessions, r.Session.BlockedSessions = n, n
-	case FieldThreshold:
-		r.Threshold = p.threshold(value)
-	default:
-		p.sessionDetails(&r.Session, name, value)
 	}
 }
 
-func (p *fieldParser) sessionDetails(r *Session, name string, value []byte) {
+func (p *fieldParser) head(r *StoredSession, name string, value []byte) {
 	switch name {
 	case FieldSession:
-		r.ID = p.int(value)
+		r.Session.ID = p.int(value)
 	case FieldLoginTime:
 		r.LoginTime = p.time(value)
-	case FieldRole:
-		r.Role = string(value)
 	case FieldHead:
 		r.Head = Head(value)
+	case FieldBlockedSessions:
+		r.Session.BlockedSessions = p.int(value)
 	case FieldLongestWait:
+		p.seen |= seenLongestWait
 		r.LongestWait = p.duration(value)
 	case FieldApplication:
 		r.Application = string(value)
@@ -214,69 +273,70 @@ func (p *fieldParser) sessionDetails(r *Session, name string, value []byte) {
 		r.Database = string(value)
 	case FieldStatus:
 		r.Status = string(value)
-	case FieldCommand:
-		r.Command = string(value)
-	case FieldWaitType:
-		r.WaitType = string(value)
-	case FieldWaitCategory:
-		r.WaitCategory = string(value)
-	case FieldWaitTime:
-		r.WaitTime = p.duration(value)
-	case FieldWaitResource:
-		r.WaitResource = string(value)
-	case FieldBlockedBy:
-		r.BlockedBy = string(value)
-	case FieldDuration:
-		r.Duration = p.duration(value)
 	case FieldOpenTransactions:
 		r.OpenTransactions = p.int(value)
 	case FieldTransactionID:
 		r.TransactionID = p.int64(value)
 	case FieldTransactionStart:
 		r.TransactionStart = p.time(value)
-	case FieldIsolationLevel:
-		r.IsolationLevel = string(value)
-	case FieldQueryHash:
-		r.QueryHash = string(value)
 	case FieldQuery:
 		r.Query = string(value)
 	default:
-		p.rootOrRequest(r, name, value)
+		p.sampleHeader(&r.Sample, name, value)
 	}
 }
 
-func (p *fieldParser) rootOrRequest(r *Session, name string, value []byte) {
-	root := func() *Root {
-		if r.Root == nil {
-			r.Root = &Root{}
-		}
-		return r.Root
+func (p *fieldParser) reported(r *StoredSession, name string, value []byte) {
+	if name == FieldSession {
+		r.Session.ID = p.int(value)
+	} else {
+		p.sample(&r.Sample, name, value)
 	}
-	request := func() *Request {
-		if r.Request == nil {
-			r.Request = &Request{}
-		}
-		return r.Request
+}
+
+func (p *fieldParser) validateSample(r *Sample) {
+	p.require(FieldEvent, p.event == EventSample)
+	p.validateSampleHeader(r)
+	p.require(FieldServerTime, !r.ServerTime.IsZero())
+	p.require(FieldInterval, p.seen&seenInterval != 0 && r.Interval >= 0)
+	p.require(FieldSessions, p.seen&seenSessions != 0 && r.Sessions >= 0)
+	p.require(FieldHeads, p.seen&seenHeads != 0 && r.Heads >= 0)
+	p.require(FieldStoredSessions, p.seen&seenStoredSessions != 0 && r.StoredSessions >= 0)
+	p.require(FieldBlockedSessions, p.seen&seenBlockedSessions != 0 && r.BlockedSessions >= 0)
+}
+
+func (p *fieldParser) validateSampleHeader(r *Sample) {
+	p.require(fieldTime, !r.Time.IsZero())
+	p.require(FieldSampleID, r.ID != "" && r.ID != NoSampleID)
+	p.require(FieldSource, r.Source != "")
+}
+
+func (p *fieldParser) validateHead(r *StoredSession) {
+	p.require(FieldEvent, p.event == EventSession)
+	p.validateSampleHeader(&r.Sample)
+	p.require(FieldSession, r.Session.ID > 0)
+	p.require(FieldHead, slices.Contains(heads, r.Head))
+	p.require(FieldBlockedSessions, r.Session.BlockedSessions > 0)
+	p.require(FieldLongestWait, p.seen&seenLongestWait != 0 && r.LongestWait >= 0)
+	r.Event = p.event
+}
+
+func (p *fieldParser) validateReported(r *StoredSession) {
+	switch p.event {
+	case EventSample:
+		p.validateSample(&r.Sample)
+	case EventSession:
+		p.validateSampleHeader(&r.Sample)
+		p.require(FieldSession, r.Session.ID > 0)
+	default:
+		p.require(FieldEvent, false)
 	}
-	switch name {
-	case FieldRootSession:
-		root().Session = p.int(value)
-	case FieldRootApplication:
-		root().Application = string(value)
-	case FieldRootHost:
-		root().Host = string(value)
-	case FieldRootLogin:
-		root().Login = string(value)
-	case FieldRequest:
-		request().ID = p.int(value)
-	case FieldRequestStart:
-		request().Start = p.time(value)
-	case FieldCPUTime:
-		request().CPUTime = p.duration(value)
-	case FieldLogicalReads:
-		request().LogicalReads = p.int64(value)
-	case FieldWrites:
-		request().Writes = p.int64(value)
+	r.Event = p.event
+}
+
+func (p *fieldParser) require(field string, ok bool) {
+	if !ok && p.err == nil {
+		p.err = fmt.Errorf("missing or invalid session history field %s", field)
 	}
 }
 
@@ -289,6 +349,12 @@ func (p *fieldParser) failure(r *Failure, name string, value []byte) {
 	case FieldErrorNumber:
 		r.ErrorNumber = p.int(value)
 	}
+}
+
+func (p *fieldParser) validateFailure(r *Failure) {
+	p.require(FieldEvent, p.event == EventFailed)
+	p.require(fieldTime, !r.Time.IsZero())
+	p.require(FieldReason, r.Reason != "")
 }
 
 func (p *fieldParser) gap(g *Gap, name string, value []byte) {
@@ -309,9 +375,8 @@ func (p *fieldParser) gap(g *Gap, name string, value []byte) {
 		g.ServerTo = p.time(value)
 	case FieldGapResult:
 		g.Result = string(value)
-	case FieldGapFilledTo:
-		g.FilledTo = p.time(value)
 	case FieldGapSamples:
+		p.seen |= seenGapSamples
 		g.Samples = p.int(value)
 	case FieldThreshold:
 		g.Threshold = p.threshold(value)
@@ -319,6 +384,22 @@ func (p *fieldParser) gap(g *Gap, name string, value []byte) {
 		g.MinWait = p.duration(value)
 	case FieldReason:
 		g.Reason = string(value)
+	}
+}
+
+func (p *fieldParser) validateGap(g *Gap) {
+	p.require(FieldEvent, p.event == EventGap)
+	p.require(fieldTime, !g.Time.IsZero())
+	p.require(FieldGapFrom, !g.From.IsZero())
+	p.require(FieldGapTo, !g.To.IsZero())
+	switch g.Result {
+	case GapOpen:
+		p.require(FieldGapServerFrom, !g.ServerFrom.IsZero())
+		p.require(FieldGapServerTo, !g.ServerTo.IsZero())
+	case GapComplete, GapIncomplete, GapNotFilled:
+		p.require(FieldGapSamples, p.seen&seenGapSamples != 0 && g.Samples >= 0)
+	default:
+		p.require(FieldGapResult, false)
 	}
 }
 

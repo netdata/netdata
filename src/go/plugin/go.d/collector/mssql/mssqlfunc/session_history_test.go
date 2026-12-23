@@ -28,6 +28,13 @@ func TestSessionHistory(t *testing.T) {
 	start := time.Now().Add(-30 * time.Minute).Truncate(time.Second)
 	at := func(seconds int) time.Time { return start.Add(time.Duration(seconds) * time.Second) }
 	sample := func(source, id string, seconds int, sessions ...sessionhistory.Session) {
+		var heads, blocked int
+		for _, session := range sessions {
+			if session.Head != "" {
+				heads++
+				blocked += session.BlockedSessions
+			}
+		}
 		require.NoError(t, recorder.AddSample(t.Context(), sessionhistory.Sample{
 			ID:       id,
 			Source:   source,
@@ -37,8 +44,10 @@ func TestSessionHistory(t *testing.T) {
 				Name:  "sql",
 				Start: "2026-12-01T08:00:00.000",
 			},
-			ServerTime: at(seconds),
-			Sessions:   len(sessions),
+			ServerTime:      at(seconds),
+			Heads:           heads,
+			BlockedSessions: blocked,
+			Sessions:        len(sessions),
 			Threshold: sessionhistory.Threshold{
 				Duration: 20 * time.Second,
 				Known:    true,
@@ -103,8 +112,7 @@ func TestSessionHistory(t *testing.T) {
 		To:         at(90),
 		ServerFrom: at(10),
 		ServerTo:   at(90),
-		Result:     sessionhistory.GapPartial,
-		FilledTo:   at(60),
+		Result:     sessionhistory.GapIncomplete,
 		Samples:    1,
 		MinWait:    40 * time.Second,
 		Reason:     "the read took too long",
@@ -162,7 +170,7 @@ func TestSessionHistory(t *testing.T) {
 
 	t.Run("rows at the time they are about", func(t *testing.T) {
 		blocked := "Session 52 waits 1s for 51"
-		assert.Equal(t, []string{"1 sessions, 0 blocked", blocked}, messages(call(t, window(45, 55, ""))))
+		assert.Equal(t, []string{"1 sessions, 1 blocked", blocked}, messages(call(t, window(45, 55, ""))))
 		all := messages(call(t, window(0, 200, "")))
 		require.Len(t, all, 9)
 		assert.Equal(t, 2, strings.Count(strings.Join(all, "\n"), blocked))
@@ -228,6 +236,38 @@ func TestSessionHistory(t *testing.T) {
 		)
 	})
 
+	t.Run("session details in Logs", func(t *testing.T) {
+		body := call(t, window(0, 20, `,"MSSQL_ROLE":["blocked"]`))
+		rows := body["data"].([]any)
+		require.Len(t, rows, 1)
+		cols := body["columns"].(map[string]any)
+		for key, want := range map[string]string{
+			sessionhistory.FieldCommand:         full.Command,
+			sessionhistory.FieldRole:            full.Role,
+			sessionhistory.FieldWaitTime:        "1000",
+			sessionhistory.FieldWaitType:        full.WaitType,
+			sessionhistory.FieldWaitCategory:    full.WaitCategory,
+			sessionhistory.FieldWaitResource:    full.WaitResource,
+			sessionhistory.FieldBlockedBy:       full.BlockedBy,
+			sessionhistory.FieldRootSession:     "51",
+			sessionhistory.FieldRootApplication: full.Root.Application,
+			sessionhistory.FieldRootHost:        full.Root.Host,
+			sessionhistory.FieldRootLogin:       full.Root.Login,
+			sessionhistory.FieldRequest:         "0",
+			sessionhistory.FieldRequestStart:    start.UTC().Format("2006-01-02T15:04:05.000000Z07:00"),
+			sessionhistory.FieldDuration:        "1000",
+			sessionhistory.FieldCPUTime:         "1000",
+			sessionhistory.FieldLogicalReads:    "1",
+			sessionhistory.FieldWrites:          "1",
+			sessionhistory.FieldQueryHash:       full.QueryHash,
+			sessionhistory.FieldIsolationLevel:  full.IsolationLevel,
+		} {
+			require.Contains(t, cols, key)
+			index := int(cols[key].(map[string]any)["index"].(float64))
+			assert.Equal(t, want, rows[0].([]any)[index], key)
+		}
+	})
+
 	t.Run("every field has a name", func(t *testing.T) {
 		columns := call(t, window(0, 200, ""))["columns"].(map[string]any)
 		named := 0
@@ -261,12 +301,20 @@ func (p prefixEncoder) Encode(event string, fields *eventjournal.Fields) error {
 		kind = sessionhistory.EventSample
 		if event == "malformed" {
 			fields.AddString(sessionhistory.FieldSessions, "bad count")
+		} else {
+			fields.AddInt(sessionhistory.FieldSessions, 1)
 		}
+		fields.AddInt(sessionhistory.FieldStoredSessions, 1)
+		fields.AddInt(sessionhistory.FieldHeads, 0)
+		fields.AddInt(sessionhistory.FieldBlockedSessions, 0)
+		fields.AddInt(sessionhistory.FieldInterval, 10000)
+		fields.AddString(sessionhistory.FieldServerTime, p.at.UTC().Format("2006-01-02T15:04:05.000000Z07:00"))
 	case "interrupted":
 		id = "orphan"
 		fields.AddString(sessionhistory.FieldQuery, "unfinished statement")
 	}
 	if kind == sessionhistory.EventSession {
+		fields.AddInt(sessionhistory.FieldSession, 60)
 		fields.AddString(sessionhistory.FieldRole, sessionhistory.RoleRunning)
 	}
 	fields.AddString(sessionhistory.FieldSource, sessionhistory.SourceAgent)
@@ -382,6 +430,59 @@ func TestSessionHistory_InterruptedSample(t *testing.T) {
 	assert.Equal(t, 503, call(`"selections":{}`).Status, "a coverage error must not return apparently complete data")
 }
 
+func TestSessionHistory_FirstChart(t *testing.T) {
+	ctx := t.Context()
+	store := sessionhistorytest.Run(t)
+	rec, err := store.Record(ctx, "prod", sessionhistory.DefaultPolicy())
+	require.NoError(t, err)
+	defer rec.Release()
+	at := time.Now().Add(-time.Minute)
+	require.NoError(t, rec.AddSample(ctx, sessionhistory.Sample{
+		ID: "one", Source: sessionhistory.SourceAgent, Time: at, ServerTime: at, Interval: 10 * time.Second, Sessions: 1,
+	}, []sessionhistory.Session{{ID: 1, Role: sessionhistory.RoleRunning}}))
+	require.NoError(t, rec.Flush(ctx))
+	for _, tc := range []struct{ field, chart, match string }{
+		{sessionhistory.FieldRole, "", "running"},
+		{sessionhistory.FieldSource, sessionhistory.FieldSource, "agent"},
+		{sessionhistory.FieldEvent, sessionhistory.FieldSampleID, "session"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			// Inspect the SDK page before the handler replaces its histogram.
+			// Unmatched inputs must never become dimensions on that first read.
+			values := []any{"unknown1", "unknown2", "unknown3", "unknown4", "unknown5"}
+			for _, match := range []bool{false, true} {
+				if match {
+					values = append(values, tc.match, tc.match)
+				}
+				payload, err := json.Marshal(map[string]any{
+					"after": -300, "histogram": tc.chart, "selections": map[string][]any{tc.field: values},
+				})
+				require.NoError(t, err)
+				q, err := parseSessionQuery(payload)
+				require.NoError(t, err)
+				q.selectCommitted(at.Add(-time.Minute).UnixMicro(), at.Add(time.Minute).UnixMicro(), map[string]bool{"one": true})
+				page, err := json.Marshal(q.fields)
+				require.NoError(t, err)
+				resp := sessionHistoryLogs(&rec.Stream).HandleRaw(ctx, funcapi.RawMethodRequest{
+					Method: sessionHistoryMethodID, Payload: page,
+				})
+				require.Equal(t, 200, resp.RawResponse["status"])
+				require.NotEmpty(t, resp.RawResponse["histogram"])
+				graph, err := json.Marshal(resp.RawResponse["histogram"])
+				require.NoError(t, err)
+				assert.False(t, bytes.Contains(graph, []byte("unknown")))
+				reply := NewHistoryHandler(store).(funcapi.RawMethodHandler).HandleRaw(ctx, funcapi.RawMethodRequest{
+					Method: sessionHistoryMethodID, Payload: payload,
+				})
+				require.Equal(t, 200, reply.RawResponse["status"])
+				assert.Equal(t, match, len(reply.RawResponse["data"].([]any)) > 0)
+				echo := reply.RawResponse["_request"].(map[string]any)["selections"].(map[string]any)
+				assert.Equal(t, values, echo[tc.field])
+			}
+		})
+	}
+}
+
 func TestSessionHistory_ChartLimit(t *testing.T) {
 	store := sessionhistorytest.Run(t)
 	rec, err := store.Record(t.Context(), "prod", sessionhistory.DefaultPolicy())
@@ -389,11 +490,13 @@ func TestSessionHistory_ChartLimit(t *testing.T) {
 	defer rec.Release()
 	start := time.Now().Add(-4 * time.Hour).Truncate(time.Second)
 	for i := range 1001 {
+		at := start.Add(time.Duration(i) * 10 * time.Second)
 		require.NoError(t, rec.AddSample(t.Context(), sessionhistory.Sample{
-			ID:       fmt.Sprintf("sample%d", i),
-			Time:     start.Add(time.Duration(i) * 10 * time.Second),
-			Source:   sessionhistory.SourceAgent,
-			Interval: 10 * time.Second,
+			ID:         fmt.Sprintf("sample%d", i),
+			Time:       at,
+			ServerTime: at,
+			Source:     sessionhistory.SourceAgent,
+			Interval:   10 * time.Second,
 		}, nil))
 	}
 	handler := NewHistoryHandler(store).(funcapi.RawMethodHandler)
@@ -449,10 +552,13 @@ func TestSessionHistory_CheckpointFailure(t *testing.T) {
 	recorder, err := store.Record(t.Context(), "prod", sessionhistory.DefaultPolicy())
 	require.NoError(t, err)
 	defer recorder.Release()
+	at := time.Now().Add(-time.Minute)
 	require.NoError(t, recorder.AddSample(t.Context(), sessionhistory.Sample{
-		ID:     "valid",
-		Source: sessionhistory.SourceAgent,
-		Time:   time.Now().Add(-time.Minute),
+		ID:         "valid",
+		Source:     sessionhistory.SourceAgent,
+		Time:       at,
+		ServerTime: at,
+		Interval:   10 * time.Second,
 	}, nil))
 	require.NoError(t, recorder.Flush(t.Context()))
 	// The invalid timestamp ends the writer. Previously the handler returned the old data with a cursor.

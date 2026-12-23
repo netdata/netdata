@@ -117,6 +117,7 @@ type sessionStream interface {
 
 	LastSample(context.Context) (*sessionhistory.Sample, error)
 	OpenGaps(ctx context.Context, from time.Time) ([]sessionhistory.Gap, error)
+	Failures(ctx context.Context, from time.Time) iter.Seq2[sessionhistory.Failure, error]
 	Reported(ctx context.Context, from time.Time) iter.Seq2[sessionhistory.StoredSession, error]
 }
 
@@ -249,11 +250,13 @@ func (r *sessionRecorder) resume(ctx context.Context) error {
 	}
 	// A journal scan observes cancellation between entries. A blocked filesystem call may outlive this job.
 	type state struct {
-		last *sessionhistory.Sample
-		gaps []sessionhistory.Gap
-		err  error
+		last          *sessionhistory.Sample
+		gaps          []sessionhistory.Gap
+		failureStored bool
+		err           error
 	}
 	stream, from := r.stream, time.Now().Add(-r.maxAge)
+	pending := r.unstored
 	ready := make(chan state, 1)
 	go func() {
 		var result state
@@ -268,6 +271,9 @@ func (r *sessionRecorder) resume(ctx context.Context) error {
 		if result.err == nil && ctx.Err() == nil {
 			result.gaps, result.err = stream.OpenGaps(ctx, from)
 		}
+		if result.err == nil && pending != nil && ctx.Err() == nil {
+			result.failureStored, result.err = hasFailure(ctx, stream, *pending)
+		}
 	}()
 	select {
 	case <-ctx.Done():
@@ -276,6 +282,13 @@ func (r *sessionRecorder) resume(ctx context.Context) error {
 		if result.err != nil {
 			return result.err
 		}
+		// Retry before another identical SQL error can be suppressed.
+		if pending != nil && !result.failureStored {
+			if err := r.write(ctx, func() error { return stream.AddFailure(ctx, *pending) }); err != nil {
+				return err
+			}
+		}
+		r.unstored = nil
 		if r.last == nil || result.last == nil || !result.last.Time.Equal(r.last.Time) {
 			r.lastAt = time.Time{}
 		}
@@ -292,6 +305,19 @@ func (r *sessionRecorder) resume(ctx context.Context) error {
 		}
 		return nil
 	}
+}
+
+// A flush can report an error after the failure row reached the journal.
+func hasFailure(ctx context.Context, stream sessionStream, pending sessionhistory.Failure) (bool, error) {
+	for f, err := range stream.Failures(ctx, pending.Time) {
+		if err != nil {
+			return false, err
+		}
+		if f.Time.Equal(pending.Time) && f.Reason == pending.Reason && f.ErrorNumber == pending.ErrorNumber {
+			return true, nil
+		}
+	}
+	return false, ctx.Err()
 }
 
 func (r *sessionRecorder) store(
@@ -311,29 +337,16 @@ func (r *sessionRecorder) store(
 	})
 }
 
-// write adds rows to the history, after the failure that is still to write, and returns when they are on disk.
+// write adds rows to the history and returns when they are on disk.
 func (r *sessionRecorder) write(ctx context.Context, add func() error) error {
-	err := r.addAndFlush(ctx, add)
+	err := add()
+	if err == nil {
+		err = r.stream.Flush(ctx)
+	}
 	if err != nil {
 		r.resumed, r.outdated = false, true
 	}
 	return err
-}
-
-func (r *sessionRecorder) addAndFlush(ctx context.Context, add func() error) error {
-	if r.unstored != nil {
-		if err := r.stream.AddFailure(ctx, *r.unstored); err != nil {
-			return err
-		}
-	}
-	if err := add(); err != nil {
-		return err
-	}
-	if err := r.stream.Flush(ctx); err != nil {
-		return err
-	}
-	r.unstored = nil
-	return nil
 }
 
 // startFill starts to read reports for the open gaps unless that runs already or has to wait. The last sample must be
@@ -476,9 +489,7 @@ func (r *sessionRecorder) addFailure(ctx context.Context, at time.Time, reason s
 	r.failure = failure
 	if err := r.write(ctx, func() error { return r.stream.AddFailure(ctx, *failure) }); err != nil {
 		r.storageFailed(ctx, err)
-		if r.unstored == nil {
-			r.unstored = failure
-		}
+		r.unstored = failure
 	}
 }
 
