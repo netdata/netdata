@@ -21,6 +21,8 @@ func TestArtifacts(t *testing.T) {
 	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
 	collecttest.NewChartEngine(t, New())
 	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{Defaults: true})
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {

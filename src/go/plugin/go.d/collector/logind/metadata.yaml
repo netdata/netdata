@@ -12,7 +12,12 @@ modules:
           - data-collection.operating-systems
       keywords:
         - logind
+        - systemd-logind
         - systemd
+        - loginctl
+        - login sessions
+        - logged-in users
+        - ssh sessions
       related_resources:
         integrations:
           list: []
@@ -21,24 +26,75 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors number of sessions and users as reported by the `org.freedesktop.login1` DBus API.
-        method_description: ""
+          Monitor how many users are logged in to a Linux host, and how many login sessions they have.
+
+          The charts show how many sessions are:
+
+          - remote, for example over SSH, or local
+          - on a console, graphical, or of another type
+          - active, online, or closing
+
+          A separate chart shows the users by state. The charts show only totals, not the names of the users. To see who is logged in, run `loginctl list-sessions` on the host.
+        method_description: |
+          Every second by default, Netdata asks systemd-logind for the current sessions and users, over the D-Bus system bus of the host. systemd-logind is the systemd service that manages user logins. You see the same data with `loginctl list-sessions` and `loginctl list-users`.
+
+          Netdata only reads this data. It never ends a session or changes a user.
       supported_platforms:
         include: [Linux]
         exclude: []
-      multi_instance: true
+      multi_instance: false
       additional_permissions:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            On a host with systemd-logind, Netdata starts to monitor the sessions and users without any configuration. The stock job is named `logind`.
+
+            On hosts with systemd 239, such as RHEL 8, AlmaLinux 8, and Rocky Linux 8, this integration is off by default. To use it there, see Prerequisites.
         limits:
-          description: ""
+          description: |
+            Netdata counts the sessions that exist at the time of a collection. It does not count a session that starts and ends between two collections, for example a short cron job.
         performance_impact:
-          description: ""
+          description: |
+            The impact is very low on most hosts. At each collection, Netdata sends one request to systemd-logind for every session and every user. If your host has hundreds of sessions, increase `update_every`.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Give a Netdata container access to D-Bus
+            description: |
+              Only if Netdata runs in a container. The [recommended Docker setup](/packaging/docker/README.md#recommended-way) already has these options. If you use your own `docker run` command, add them:
+
+              ```bash
+              -v /run/dbus:/run/dbus:ro
+              --security-opt apparmor=unconfined
+              ```
+
+              The second option is for hosts with AppArmor, such as Ubuntu, where AppArmor can block D-Bus for containers.
+          - title: Turn on the integration on systemd 239
+            description: |
+              Only for hosts with systemd 239, such as RHEL 8, AlmaLinux 8, and Rocky Linux 8. The integration is off there, because it [caused high CPU usage](https://github.com/netdata/netdata/issues/15930) on AlmaLinux 8. To see your version, run `systemctl --version`.
+
+              1. Open `go.d.conf` in the [Netdata config directory](/docs/netdata-agent/configuration/README.md):
+
+                 ```bash
+                 cd /etc/netdata 2>/dev/null || cd /opt/netdata/etc/netdata
+                 sudo ./edit-config go.d.conf
+                 ```
+
+              2. Turn on the `logind` module:
+
+                 ```yaml
+                 modules:
+                   logind: yes
+                 ```
+
+              3. Restart Netdata:
+
+                 ```bash
+                 sudo systemctl restart netdata
+                 ```
+
+              Then check the CPU usage of `go.d.plugin`. If it is too high, increase `update_every`.
       configuration:
         file:
           name: go.d/logind.conf
@@ -48,24 +104,115 @@ modules:
           folding:
             title: Config options
             enabled: true
-          list: []
+          list:
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+            - name: timeout
+              description: D-Bus request timeout, in seconds.
+              default_value: 1
+              required: false
+              detailed_description: |
+                The timeout applies to each request. Netdata sends one request for the list of sessions, one for the list of users, and one for every session and user.
         examples:
           folding:
             title: Config
             enabled: true
-          list: []
+          list:
+            - name: Basic
+              description: All sessions and users of the host. This is the same as the stock job.
+              config: |
+                jobs:
+                  - name: logind
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "connect to logind: system bus not found"
+            cause: |
+              Netdata cannot find the D-Bus system bus. The host does not use systemd or D-Bus is not running. In a container, the directory `/run/dbus` is not mounted.
+            fix: |
+              On the host, check that D-Bus works:
+
+              ```bash
+              systemctl status dbus.socket
+              ```
+
+              For a container, see Prerequisites. If the host does not use systemd, this integration has nothing to monitor.
+          - error: "connect to logind: read unix @->/run/dbus/system_bus_socket: recvmsg: connection reset by peer"
+            when: Netdata runs in a container that does not let it use root privileges, for example with `--user` or `--security-opt no-new-privileges`.
+            cause: |
+              D-Bus closes the connection, because the host has no user with the ID that Netdata uses in the container.
+            fix: |
+              Remove these options from the container. If you need them, create a user with the same ID on the host. The default ID is 201:
+
+              ```bash
+              sudo useradd --system --uid 201 --no-create-home --shell /usr/sbin/nologin netdata-docker
+              ```
+          - error: "list sessions: The name org.freedesktop.login1 was not provided by any .service files"
+            cause: |
+              The host uses D-Bus, but systemd-logind is not installed.
+            fix: |
+              Check the service on the host:
+
+              ```bash
+              systemctl status systemd-logind
+              ```
+
+              If the host does not use systemd-logind, this integration has nothing to monitor.
+          - error: "list sessions: context deadline exceeded"
+            when: The message can also start with `get session properties`, `list users`, or `get user state`.
+            cause: |
+              systemd-logind did not answer within `timeout`. The host is overloaded, or systemd-logind is busy.
+            fix: |
+              See how long an answer takes:
+
+              ```bash
+              time loginctl list-sessions
+              ```
+
+              If the message appears often, increase `timeout`.
+          - error: "No charts appear, and the log shows no error"
+            cause: |
+              The integration is off on hosts with systemd 239. On other hosts, the stock job cannot start, and Netdata does not log the reason for stock jobs.
+            fix: |
+              On systemd 239, turn on the integration, as described in Prerequisites. On other hosts, run the collector in debug mode, as described in Diagnostics, and search for its error message on this page. After you fix the cause, restart Netdata.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        On systemd 256 and later, a logged-in user usually has one more session than you expect. It belongs to the service manager of the user, and counts as `local` and `other`. For example, one SSH login shows as two sessions.
+
+        | Dimension | Sessions by type |
+        |---|---|
+        | `console` | Text logins, for example on a terminal or over SSH |
+        | `graphical` | Desktop sessions (X11, Wayland, or Mir) |
+        | `other` | All other sessions, for example of cron jobs or web consoles |
+
+        | Dimension | Sessions by state |
+        |---|---|
+        | `active` | Sessions in the foreground. A session without a screen, for example over SSH, is always active |
+        | `online` | Sessions in the background, because the screen shows another session |
+        | `closing` | Sessions that ended, but some of their processes still run |
+
+        | Dimension | Users by state |
+        |---|---|
+        | `active` | Users with at least one active session |
+        | `online` | Users with sessions, but none of them is active |
+        | `lingering` | Users who are not logged in, but their services run, because `loginctl enable-linger` allows it |
+        | `closing` | Users who logged out, but some of their processes still run |
+        | `offline` | Always 0, because systemd-logind lists no users in this state |
+
+        For a short time, a new session or user is in the state `opening`. The charts by state do not show it.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The whole host.
           labels: []
           metrics:
             - name: logind.sessions
