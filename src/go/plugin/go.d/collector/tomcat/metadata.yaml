@@ -59,9 +59,9 @@ modules:
         limits:
           description: |
             - Netdata needs the Tomcat Manager application. Applications with an embedded Tomcat, such as those of Spring Boot, do not have it.
-            - Tomcat reports requests per connector, not per web application.
+            - The charts show requests per connector, not per web application: Tomcat leaves the numbers of single applications out of its XML status.
             - Tomcat does not count the threads of some connectors, for example those that use virtual threads (`useVirtualThreads`). Their thread chart shows a negative number of busy threads.
-            - The names of two connectors must differ in more than dots, spaces, backslashes, underscores, and apostrophes. Only connectors on Unix sockets can break this rule, for example with the sockets `/run/app.one` and `/run/app_one`. Netdata then collects nothing from this Tomcat, and the error names both connectors.
+            - Two connectors on Unix sockets need paths that differ in more than dots, spaces, backslashes, and underscores. With `/run/app.one` and `/run/app_one`, Netdata collects nothing from this Tomcat, and the error names both connectors.
         performance_impact:
           description: |
             Every request of Netdata uses one thread of the connector while Tomcat answers it, and is part of the numbers in the charts. Tomcat also writes it to its access log, by default one line per second. To send fewer requests, raise `update_every`.
@@ -80,7 +80,7 @@ modules:
 
               - **Debian and Ubuntu:** install the `-admin` package of your Tomcat version, for example `sudo apt install tomcat10-admin`.
               - **RHEL and its derivatives:** `sudo dnf install tomcat-admin-webapps`.
-              - **Official Docker image:** the application is in the image, but not active. Add this line to your Dockerfile: `RUN cp -r webapps.dist/manager webapps/`.
+              - **Official Docker image:** the application is in the image, but not active. Add this line to your Dockerfile: `RUN cp -r webapps.dist/manager webapps/`. Put the files that you change in the next steps into the image too, or mount them: changes inside a container are lost when it is recreated.
               - **Archive from tomcat.apache.org:** it contains Tomcat Manager in `webapps/manager`. If someone removed this directory, copy it from the archive of the same version.
           - title: Create a Tomcat user for Netdata
             description: |
@@ -102,14 +102,14 @@ modules:
             description: |
               Skip this step if Netdata runs on the same host as Tomcat and connects to `127.0.0.1`, or if Tomcat runs from the packages of Debian or Ubuntu, which accept every address.
 
-              The file `webapps/manager/META-INF/context.xml` in the Tomcat directory lists the addresses that can use Tomcat Manager. Add the one of Netdata, here `192.0.2.10`:
+              The file `webapps/manager/META-INF/context.xml` in the Tomcat directory lists the addresses that can use Tomcat Manager. Add the one of Netdata, here `192.0.2.10`, to the `allow` attribute of the `<Valve>` that is already there:
 
               ```xml
               <Valve className="org.apache.catalina.valves.RemoteCIDRValve"
                      allow="127.0.0.0/8,::1/128,192.0.2.10/32" />
               ```
 
-              Tomcat 8.5 and older use a `RemoteAddrValve`, with a regular expression instead of a list:
+              Many releases have a `RemoteAddrValve` instead, with a regular expression. Keep the valve that your file has, and extend it:
 
               ```xml
               <Valve className="org.apache.catalina.valves.RemoteAddrValve"
@@ -133,7 +133,7 @@ modules:
               required: true
               group: Target
               detailed_description: |
-                The address and port of a `<Connector>` in the Tomcat file `server.xml`. One is enough: Tomcat reports all its connectors at each of them. Netdata adds `/manager/status`, so leave out this path. If a reverse proxy serves Tomcat under a path, keep that path, for example `https://apps.example.com/tomcat`.
+                The address and port of an HTTP or HTTPS `<Connector>` in the Tomcat file `server.xml`. One is enough: Tomcat reports all its connectors at each of them. Netdata adds `/manager/status`, so leave out this path. If a reverse proxy serves Tomcat under a path, keep that path, for example `https://apps.example.com/tomcat`.
             - name: timeout
               description: HTTP request timeout, in seconds.
               default_value: 1
@@ -152,6 +152,8 @@ modules:
               default_value: ""
               required: false
               group: Auth
+              detailed_description: |
+                The examples read the password from the environment of the Netdata service. See [secrets](/src/collectors/SECRETS.md) for this and the other ways to refer to a secret.
 
             - name: tls_skip_verify
               description: Skip verification of the server certificate chain and hostname.
@@ -303,7 +305,9 @@ modules:
               - `username` and `password` are missing or wrong. A job from service discovery has no login, so it always fails with this error or with status code 403 or 404.
               - The user is locked. After 5 wrong passwords, Tomcat rejects this user for 5 minutes, even with the right password. Then `An attempt was made to authenticate the locked user` is in the Tomcat log.
             fix: |
-              Set `username` and `password` to the user from Prerequisites. For a discovered Tomcat, add a job with the same name to `go.d/tomcat.conf`, for example `local`. If the user is locked, correct the password, wait 5 minutes, and restart the job.
+              Set `username` and `password` to the user from Prerequisites, and restart Netdata. For a discovered Tomcat, add a job with the same name to `go.d/tomcat.conf`, for example `local`.
+
+              If Tomcat still rejects the login because the user is locked, wait 5 minutes and restart Netdata again, or set `autodetection_retry`. Correct the password first: while a job still sends the wrong one, the user stays locked.
           - error: "Tomcat Manager denied access; check the addresses that it allows and the roles of the user: GET '`url`/manager/status?XML=true' returned HTTP status code: 403"
             cause: |
               - Tomcat Manager does not accept connections from the address of Netdata. By default, it usually accepts only its own host.
@@ -313,7 +317,7 @@ modules:
           - error: "Tomcat Manager not found; check that it is installed and that the URL is correct: GET '`url`/manager/status?XML=true' returned HTTP status code: 404"
             cause: |
               - Tomcat Manager is not installed, or not active, as in the official Docker image.
-              - `url` ends with `/manager` or `/manager/status`. Netdata adds this path itself.
+              - `url` ends with `/manager`. Netdata adds `/manager/status` itself.
               - `url` points at another web server.
             fix: |
               Set `url` to the address of Tomcat only, for example `http://127.0.0.1:8080`, and install Tomcat Manager as Prerequisites shows.
@@ -368,6 +372,16 @@ modules:
               `tls_skip_verify: yes` also removes the error, but then Netdata accepts any server at that address, and sends it the credentials of the job.
 
               :::
+          - error: "error on HTTP request to '`url`/manager/status?XML=true': Get \"`url`/manager/status?XML=true\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            cause: |
+              `url` has an IP address, and the certificate of Tomcat contains only host names.
+            fix: |
+              Use a host name from the certificate in `url`, for example `https://tomcat.example.com:8443`, and set `tls_ca`. For a server on the same host, you can set `tls_skip_verify: yes` instead.
+          - error: "error on HTTP request to '`url`/manager/status?XML=true': Get \"`url`/manager/status?XML=true\": tls: failed to verify certificate: x509: certificate is valid for `names`, not `host`"
+            cause: |
+              The host name in `url` is not in the certificate of Tomcat.
+            fix: |
+              Use one of the names that the message lists.
           - error: "error on parsing response from '`url`/manager/status?XML=true': expected element type `<status>` but have `<html>`"
             cause: |
               Another web server answered with an HTML page: `url` points at a server other than Tomcat, or a proxy between them returned its own page, such as a login page. For some pages, the message starts with `XML syntax error` instead of `expected element type`.
@@ -400,17 +414,17 @@ modules:
               Start `url` with `http://` or `https://`: `http://localhost:8080`.
           - error: "job output: collector lifecycle failed; resolved configuration details redacted"
             cause: |
-              The job failed or logged a problem, and it uses a secret reference such as `${env:TOMCAT_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret.
+              The job failed or logged a problem, and it uses a secret reference such as `${env:TOMCAT_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Messages that name no configured value, such as a rejected login, stay visible.
             fix: |
               To see the full message, copy the job to `go.d/tomcat.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason: every try of it counts as a wrong password, and Tomcat locks the user after 5 of them.
 
-              If the copy fails only with HTTP status code 401, Netdata reaches Tomcat, and Tomcat rejects the made-up value. The original job then probably fails for another reason that the copy does not show, such as an empty secret.
+              A made-up password makes the copy fail with HTTP status code 401, which is expected. It shows that Netdata reaches Tomcat: run the second `curl` command from Prerequisites with the real password and the address in `url` to see what Tomcat answers.
     metrics:
       folding:
         title: Metrics
         enabled: false
       description: |
-        - Processing time: the time that Tomcat spent on all requests together in one second. Divide it by the number of requests to get the average time of one request. It goes above 1,000 milliseconds when Tomcat works on several requests at once.
+        - Processing time: the time that Tomcat spent on all requests together in one second. Divide it by the number of requests to get the average time of one request. It can go above 1,000 milliseconds, because Tomcat works on several requests at once, and counts the whole time of a request when the request ends.
         - Bandwidth: the size of the request and response bodies, without headers and before compression.
         - Errors: the responses with HTTP status code 400 or higher.
         - JVM memory: the heap that Java has reserved now, split into `used` and `free`. It can grow up to the `-Xmx` limit.
@@ -450,7 +464,7 @@ modules:
           description: These metrics refer to one connector, which is a `<Connector>` element in the Tomcat file `server.xml`.
           labels:
             - name: connector_name
-              description: Name of the connector, for example `http-nio-8080`. It has the protocol and the port, and the address or socket path if the connector has one.
+              description: Name of the connector, for example `http-nio-8080`. It consists of the protocol, the address if one is set, and the port. A connector on a Unix socket has the path of the socket instead of the address and port.
           metrics:
             - name: tomcat.connector_requests
               description: Connector Requests

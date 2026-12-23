@@ -248,7 +248,7 @@
       ]
     },
     "url": {
-      "ui:help": "The address and port of a Tomcat connector. Netdata adds `/manager/status`, so leave out this path. If a reverse proxy serves Tomcat under a path, keep that path, for example `https://apps.example.com/tomcat`."
+      "ui:help": "The address and port of an HTTP or HTTPS connector of Tomcat. Netdata adds `/manager/status`, so leave out this path. If a reverse proxy serves Tomcat under a path, keep that path, for example `https://apps.example.com/tomcat`."
     },
     "timeout": {
       "ui:help": "Accepts decimals, for example `1.5`."

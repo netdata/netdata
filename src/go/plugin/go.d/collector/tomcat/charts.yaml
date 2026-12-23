@@ -1,7 +1,7 @@
 version: v1
 context_namespace: tomcat
 
-# The priorities keep the order that these charts had before.
+# The priorities keep the order of these charts.
 # Every status response lists all connectors and memory pools, so the charts of a missing one go away at once.
 groups:
   - chart_defaults:
@@ -86,7 +86,7 @@ groups:
       - jvm_memory_pool_max
     charts:
       - context: jvm_memory_usage
-        id: jvm_memory_usage # the ID that this chart had before; the derived one starts with tomcat_
+        id: jvm_memory_usage # keeps the ID that existing charts have; the derived one would start with tomcat_
         title: JVM Memory Usage
         units: bytes
         type: stacked
