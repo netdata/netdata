@@ -51,7 +51,3 @@ pacman -S --noconfirm --needed \
     ucrt64/mingw-w64-ucrt-x86_64-protobuf \
     ucrt64/mingw-w64-ucrt-x86_64-zlib
 ${GITHUB_ACTIONS+echo "::endgroup::"}
-
-# Cargo checks out whole git repositories, and some have paths over the 260 characters of Windows. Its git library
-# (libgit2) refuses those unless the git configuration of the user allows them.
-git config --global core.longpaths true
