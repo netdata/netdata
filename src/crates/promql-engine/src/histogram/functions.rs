@@ -4,7 +4,7 @@ use crate::base::accounting::QueryAccounting;
 use crate::histogram::work::HistogramWork;
 use crate::histogram::{AllFloatBucketIterator, Bucket, CUSTOM_BUCKETS_SCHEMA, FloatHistogramRef};
 use crate::model::annotations::AnnotationKind;
-use crate::storage::{Control, StorageError};
+use crate::storage::StorageError;
 use crate::support::numerical::compensated_add;
 use go_std::math::{exp2, log2, source_add, source_div, source_mul, source_sub, sqrt};
 
@@ -20,14 +20,11 @@ impl Distribution {
     pub(crate) fn native(
         self,
         histogram: FloatHistogramRef<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<HistogramFunctionResult, StorageError> {
-        let work = HistogramWork::new(control, account);
+        let work = HistogramWork::new(account);
         let poll = || {
-            control.check()?;
             account.work(1);
-            Ok(())
         };
         match self {
             Self::Quantile(q) => histogram_quantile_with(q, histogram, work, poll),
@@ -80,12 +77,12 @@ impl HistogramFunctionResult {
     }
 }
 
-pub(crate) fn histogram_quantile_with<E: From<StorageError>>(
+pub(crate) fn histogram_quantile_with(
     q: f64,
     h: FloatHistogramRef<'_>,
     work: HistogramWork<'_>,
-    mut poll: impl FnMut() -> Result<(), E>,
-) -> Result<HistogramFunctionResult, E> {
+    mut poll: impl FnMut(),
+) -> Result<HistogramFunctionResult, StorageError> {
     if q < 0.0 {
         return Ok(HistogramFunctionResult::scalar(f64::NEG_INFINITY));
     }
@@ -106,7 +103,7 @@ pub(crate) fn histogram_quantile_with<E: From<StorageError>>(
     let mut count = 0.0;
     let mut bucket = Bucket::default();
     while iterator.advance_with(work).map_err(StorageError::from)? {
-        poll()?;
+        poll();
         bucket = iterator.at();
         if bucket.count == 0.0 {
             continue;
@@ -151,7 +148,7 @@ pub(crate) fn histogram_quantile_with<E: From<StorageError>>(
     if h.sum.is_nan() {
         // Pinned NaN-skew traversal overwrites the interpolation bucket as it finishes.
         while iterator.advance_with(work).map_err(StorageError::from)? {
-            poll()?;
+            poll();
             bucket = iterator.at();
             // Unlike the main scan, Go keeps the old accumulator as the destination here.
             count = source_add(count, bucket.count);
@@ -190,13 +187,13 @@ pub(crate) fn histogram_quantile_with<E: From<StorageError>>(
     Ok(HistogramFunctionResult { value, info })
 }
 
-pub(crate) fn histogram_fraction_with<E: From<StorageError>>(
+pub(crate) fn histogram_fraction_with(
     lower: f64,
     upper: f64,
     h: FloatHistogramRef<'_>,
     work: HistogramWork<'_>,
-    mut poll: impl FnMut() -> Result<(), E>,
-) -> Result<HistogramFunctionResult, E> {
+    mut poll: impl FnMut(),
+) -> Result<HistogramFunctionResult, StorageError> {
     if h.count == 0.0 || lower.is_nan() || upper.is_nan() {
         return Ok(HistogramFunctionResult::scalar(NAN));
     }
@@ -207,7 +204,7 @@ pub(crate) fn histogram_fraction_with<E: From<StorageError>>(
     let (mut lower_set, mut upper_set) = (false, false);
     let mut iterator = AllFloatBucketIterator::new(h, false);
     while iterator.advance_with(work).map_err(StorageError::from)? {
-        poll()?;
+        poll();
         let mut bucket = iterator.at();
         count = add_bucket_count(count, bucket.count);
         let zero = bucket.lower <= 0.0 && bucket.upper >= 0.0;
@@ -250,7 +247,7 @@ pub(crate) fn histogram_fraction_with<E: From<StorageError>>(
     let mut info = None;
     if h.sum.is_nan() {
         while iterator.advance_with(work).map_err(StorageError::from)? {
-            poll()?;
+            poll();
             count = add_bucket_count(count, iterator.at().count);
         }
         if count < h.count {
@@ -288,16 +285,16 @@ pub fn histogram_avg(h: FloatHistogramRef<'_>) -> f64 {
     source_div(h.sum, h.count)
 }
 
-pub(crate) fn histogram_stdvar_with<E: From<StorageError>>(
+pub(crate) fn histogram_stdvar_with(
     h: FloatHistogramRef<'_>,
     work: HistogramWork<'_>,
-    mut poll: impl FnMut() -> Result<(), E>,
-) -> Result<f64, E> {
+    mut poll: impl FnMut(),
+) -> Result<f64, StorageError> {
     let mean = source_div(h.sum, h.count);
     let (mut variance, mut compensation) = (0.0, 0.0);
     let mut iterator = AllFloatBucketIterator::new(h, false);
     while iterator.advance_with(work).map_err(StorageError::from)? {
-        poll()?;
+        poll();
         let bucket = iterator.at();
         if bucket.count == 0.0 {
             continue;
@@ -390,73 +387,6 @@ mod tests {
     }
 
     #[test]
-    fn quantile_and_fraction_polls_interrupt_main_and_nan_tail_scans() {
-        use crate::{
-            base::accounting::EngineAccounting,
-            storage::{Control, Interrupted},
-        };
-        for (quantile, tail) in [(true, false), (true, true), (false, false), (false, true)] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let histogram = FloatHistogramRef {
-                reset_hint: 0,
-                schema: CUSTOM_BUCKETS_SCHEMA,
-                zero_threshold: 0.0,
-                zero_count: 0.0,
-                count: 5.0,
-                sum: if tail { NAN } else { 10.0 },
-                positive_spans: Some(&[Span {
-                    offset: 0,
-                    length: 4,
-                }]),
-                positive_buckets: Some(&[1.0; 4]),
-                negative_spans: None,
-                negative_buckets: None,
-                custom_values: Some(&[1.0, 2.0, 3.0]),
-            }
-            .to_owned_in();
-            let control = Control::default();
-            let mut visited = 0;
-            let poll = || {
-                visited += 1;
-                if visited == 2 {
-                    control.cancellation.cancel();
-                }
-                control.check()?;
-                account.work(1);
-                Ok::<(), StorageError>(())
-            };
-            let result = if quantile {
-                histogram_quantile_with(
-                    if tail { 0.1 } else { 0.5 },
-                    histogram.as_ref(),
-                    HistogramWork::new(&control, &account),
-                    poll,
-                )
-            } else {
-                histogram_fraction_with(
-                    f64::NEG_INFINITY,
-                    if tail { 0.5 } else { f64::INFINITY },
-                    histogram.as_ref(),
-                    HistogramWork::new(&control, &account),
-                    poll,
-                )
-            };
-            assert!(matches!(
-                result,
-                Err(StorageError::Interrupted(Interrupted::Cancelled))
-            ));
-            assert_eq!(visited, 2);
-            assert!(account.snapshot().work > 1);
-            assert_eq!(histogram.positive_buckets.as_deref(), Some(&[1.0; 4][..]));
-            assert_eq!(
-                histogram.custom_values.as_deref(),
-                Some(&[1.0, 2.0, 3.0][..])
-            );
-        }
-    }
-
-    #[test]
     fn variance_nan_provenance_retains_mean_after_each_bucket_product() {
         // Original Go histogramVariance capture; native equality observes these bits.
         let buckets = [
@@ -487,59 +417,6 @@ mod tests {
             assert_eq!(histogram_stdvar(histogram).to_bits(), expected);
             assert_eq!(histogram_stddev(histogram).to_bits(), expected);
         }
-    }
-
-    #[test]
-    fn variance_poll_interrupts_bucket_traversal_without_mutating_input() {
-        use crate::{
-            base::accounting::EngineAccounting,
-            storage::{Control, Interrupted},
-        };
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let histogram = FloatHistogramRef {
-            reset_hint: 0,
-            schema: CUSTOM_BUCKETS_SCHEMA,
-            zero_threshold: 0.0,
-            zero_count: 0.0,
-            count: 2.0,
-            sum: 4.0,
-            positive_spans: Some(&[Span {
-                offset: 1,
-                length: 2,
-            }]),
-            positive_buckets: Some(&[1.0, 1.0]),
-            negative_spans: None,
-            negative_buckets: None,
-            custom_values: Some(&[0.0, 2.0, 4.0]),
-        }
-        .to_owned_in();
-        let control = Control::default();
-        let mut visited = 0;
-        let result = histogram_stdvar_with(
-            histogram.as_ref(),
-            HistogramWork::new(&control, &account),
-            || {
-                visited += 1;
-                if visited == 2 {
-                    control.cancellation.cancel();
-                }
-                control.check()?;
-                account.work(1);
-                Ok::<(), StorageError>(())
-            },
-        );
-        assert_eq!(
-            result,
-            Err(StorageError::Interrupted(Interrupted::Cancelled))
-        );
-        assert_eq!(visited, 2);
-        assert!(account.snapshot().work > 1);
-        assert_eq!(
-            histogram_stdvar(histogram.as_ref()).to_bits(),
-            1.0f64.to_bits()
-        );
-        assert_eq!(histogram.positive_buckets.as_deref(), Some(&[1.0, 1.0][..]));
     }
 
     #[test]

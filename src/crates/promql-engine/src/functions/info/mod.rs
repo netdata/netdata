@@ -16,10 +16,7 @@ use crate::{
     plan::descriptors::Descriptor,
     plan::preparation::{Prepared, SelectorReference},
     plan::rules::{EvaluationError, EvaluationOptions},
-    storage::{
-        Control, Interrupted, QueryProvider, SelectionHints, SelectionRequest, Series,
-        StorageError, TimeBounds,
-    },
+    storage::{QueryProvider, SelectionHints, SelectionRequest, Series, StorageError, TimeBounds},
     support::{heap_sort, position_index::PositionIndex},
 };
 use go_regex::Selector;
@@ -49,32 +46,22 @@ impl Hashes {
         }
     }
 
-    fn find(
-        &self,
-        hash: u64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<usize>, Interrupted> {
-        let matches = |position: usize| Ok(self.values[position] == hash);
-        self.index.find(hash, matches, control, account)
+    fn find(&self, hash: u64, account: &QueryAccounting) -> Option<usize> {
+        let matches = |position: usize| self.values[position] == hash;
+        self.index.find(hash, matches, account)
     }
 
     /// The number of the hash: the count of the hashes before, if it is new.
-    fn add(
-        &mut self,
-        hash: u64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<usize, Interrupted> {
-        if let Some(position) = self.find(hash, control, account)? {
-            return Ok(position);
+    fn add(&mut self, hash: u64, account: &QueryAccounting) -> usize {
+        if let Some(position) = self.find(hash, account) {
+            return position;
         }
         let position = self.values.len();
         self.values.push(hash);
         let values = &self.values;
         self.index
-            .insert_new(hash, position, |prior| Ok(values[prior]), control, account)?;
-        Ok(position)
+            .insert_new(hash, position, |prior| values[prior], account);
+        position
     }
 }
 
@@ -91,37 +78,24 @@ impl Texts {
         }
     }
 
-    fn find(
-        &self,
-        text: &[u8],
-        hash: u64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<usize>, Interrupted> {
-        let matches =
-            |position: usize| label_sets::equal(&self.values[position], text, control, account);
-        self.index.find(hash, matches, control, account)
+    fn find(&self, text: &[u8], hash: u64, account: &QueryAccounting) -> Option<usize> {
+        let matches = |position: usize| label_sets::equal(&self.values[position], text, account);
+        self.index.find(hash, matches, account)
     }
 
-    fn add(
-        &mut self,
-        text: &[u8],
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<usize, Interrupted> {
-        let hash = label_hash::bytes(text, control, account)?;
-        if let Some(position) = self.find(text, hash, control, account)? {
-            return Ok(position);
+    fn add(&mut self, text: &[u8], account: &QueryAccounting) -> usize {
+        let hash = label_hash::bytes(text, account);
+        if let Some(position) = self.find(text, hash, account) {
+            return position;
         }
         let position = self.values.len();
         let mut copy = Vec::new();
-        append_bytes_checked(&mut copy, text, account, control)?;
+        append_bytes_checked(&mut copy, text, account);
         self.values.push(copy);
         let values = &self.values;
-        let hash_of = |prior: usize| label_hash::bytes(&values[prior], control, account);
-        self.index
-            .insert_new(hash, position, hash_of, control, account)?;
-        Ok(position)
+        let hash_of = |prior: usize| label_hash::bytes(&values[prior], account);
+        self.index.insert_new(hash, position, hash_of, account);
+        position
     }
 }
 
@@ -149,10 +123,9 @@ impl Cache {
         hash: u64,
         source: usize,
         drop_name: bool,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<usize, Interrupted> {
-        let ordinal = self.hashes.add(hash, control, account)?;
+    ) -> usize {
+        let ordinal = self.hashes.add(hash, account);
         if ordinal == self.bindings.len() {
             self.bindings.push(Binding {
                 labels,
@@ -160,7 +133,7 @@ impl Cache {
                 source,
             });
         }
-        Ok(ordinal)
+        ordinal
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -194,13 +167,12 @@ impl Plan {
     fn setup(
         rows: Vec<Descriptor>,
         (node, expression, prepared): (NodeId, &ParsedExpression, &Prepared),
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(Self, Vec<Option<Matcher>>), EvaluationError> {
         let Expr::Call { arguments, .. } = &expression.arena[node].expression else {
             unreachable!("INFO call")
         };
-        let reference = prepared.info_reference(expression, arguments[0], control, account)?;
+        let reference = prepared.info_reference(expression, arguments[0], account);
         let mut result = Self {
             rows,
             base_hashes: Hashes::new(),
@@ -219,10 +191,9 @@ impl Plan {
                 unreachable!("INFO label selector")
             };
             for matcher in selector.matchers.iter().flatten() {
-                control.check()?;
                 account.work(1);
-                let copy = Some(matcher.copy_for(Some(account), control)?);
-                if label_sets::equal(&matcher.name, NAME, control, account)? {
+                let copy = Some(matcher.copy_for(Some(account)));
+                if label_sets::equal(&matcher.name, NAME, account) {
                     name_matchers.push(copy);
                 } else {
                     result.data_matchers.push(copy);
@@ -231,7 +202,6 @@ impl Plan {
         }
         let mut positive = false;
         for matcher in name_matchers.iter().flatten() {
-            control.check()?;
             account.work(1);
             if matches!(matcher.kind, MatchType::Equal | MatchType::Regex) {
                 positive = true;
@@ -244,7 +214,7 @@ impl Plan {
             } else {
                 (MatchType::Regex, &b".+_info"[..])
             };
-            name_matchers.insert(0, Some(matcher(NAME, value, kind, control, account)?));
+            name_matchers.insert(0, Some(matcher(NAME, value, kind, account)?));
         }
         Ok((result, name_matchers))
     }
@@ -258,7 +228,7 @@ impl Plan {
             TimeBounds,
             &crate::base::statistics::PrimaryProgress<'_>,
         ),
-        control: &Control,
+        control: &crate::storage::Control,
         account: &QueryAccounting,
         mut read: impl FnMut(
             &crate::plan::catalog::SelectedSeries<'q, Q>,
@@ -266,36 +236,35 @@ impl Plan {
         ) -> Result<Option<(i64, bool)>, E>,
     ) -> Result<(Self, AnnotationBuilder), E>
     where
-        E: From<EvaluationError> + From<Interrupted> + From<StorageError>,
+        E: From<EvaluationError> + From<StorageError>,
     {
         let (_, expression, _) = call;
         let (scope, data_bounds, progress) = scope;
-        let (mut result, name_matchers) = Self::setup(rows, call, control, account)?;
+        let (mut result, name_matchers) = Self::setup(rows, call, account)?;
         let reference = result.reference;
         for position in 0..result.rows.len() {
             // Go's map keeps the last row with a hash.
-            result.bind_base(position, &name_matchers, |_| true, control, account)?;
+            result.bind_base(position, &name_matchers, |_| true, account);
         }
         let mut sites = Vec::new();
         let mut notes = AnnotationBuilder::new();
         for presence in 1..=3 {
-            let Some(mut matchers) = result.identifying_matchers(presence, control, account)?
-            else {
+            let Some(mut matchers) = result.identifying_matchers(presence, account)? else {
                 continue;
             };
-            result.append_matchers(&name_matchers, &mut matchers, control, account)?;
+            result.append_matchers(&name_matchers, &mut matchers, account);
             let (site, warnings) = catalog.select_info(
                 selection_request(reference, scope, &matchers),
                 control,
                 account,
             )?;
             sites.push(site);
-            notes.merge(warnings, &expression.source, Some(control), account)?;
+            notes.merge(warnings, &expression.source, account);
         }
         // All selections expand before the source's series-major raw evaluation starts.
         for series in sites.iter().flat_map(|site| site.rows()) {
-            let views = series.label_views_checked(account, control)?;
-            let labels = OwnedLabels::copy_from_checked(&views, account, control)?;
+            let views = series.label_views_checked(account);
+            let labels = OwnedLabels::copy_from_checked(&views, account);
             let mut time_ms = scope.start_ms;
             let mut productive = false;
             loop {
@@ -308,7 +277,7 @@ impl Plan {
                     ),
                 )? {
                     if histogram {
-                        return Err(E::from(info_type_error(&labels, control, account)?));
+                        return Err(E::from(info_type_error(&labels, account)));
                     }
                     progress.add(1);
                     productive = true;
@@ -321,7 +290,7 @@ impl Plan {
                 };
                 time_ms = next;
             }
-            let hash = label_hash::full(&labels, control, account)?;
+            let hash = label_hash::full(&labels, account)?;
             if productive {
                 result.info.push(InfoRow {
                     labels,
@@ -335,7 +304,7 @@ impl Plan {
         let mut ids = Vec::new();
         let mut owners = Vec::new();
         for (position, row) in result.info.iter().enumerate() {
-            let id = hashes.add(row.hash, control, account)?;
+            let id = hashes.add(row.hash, account);
             ids.push(id);
             if id == owners.len() {
                 owners.push(position);
@@ -344,7 +313,7 @@ impl Plan {
             }
         }
         for (position, id) in ids.into_iter().enumerate() {
-            result.bind_signature(position, owners[id], control, account)?;
+            result.bind_signature(position, owners[id], account)?;
         }
         Ok((result, notes))
     }
@@ -355,44 +324,40 @@ impl Plan {
         position: usize,
         name_matchers: &[Option<Matcher>],
         replaces: impl FnOnce(&Descriptor) -> bool,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
+    ) -> () {
         let row = &self.rows[position];
-        let name = row.labels.get_checked(NAME, account, control)?;
+        let name = row.labels.get_checked(NAME, account);
         let mut ignore = true;
         for matcher in name_matchers.iter().flatten() {
-            ignore &= matcher.matches_with(name, Some(account), Some(control))?;
+            ignore &= matcher.matches_with(name, Some(account));
         }
         if ignore {
-            self.ignore.add(row.hash, control, account)?;
+            self.ignore.add(row.hash, account);
         }
-        let id = self.base_hashes.add(row.hash, control, account)?;
+        let id = self.base_hashes.add(row.hash, account);
         self.base_ids.push(id);
         if id == self.base_owners.len() {
             self.base_owners.push(position);
         } else if replaces(&self.rows[self.base_owners[id]]) {
             self.base_owners[id] = position;
         }
-        Ok(())
     }
 
     fn identifying_matchers(
         &self,
         presence: u8,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<Vec<Option<Matcher>>>, EvaluationError> {
         let mut values: [Texts; 2] = std::array::from_fn(|_| Texts::new());
         let mut found = false;
         for row in &*self.rows {
-            control.check()?;
             account.work(1);
-            if self.ignore.find(row.hash, control, account)?.is_some() {
+            if self.ignore.find(row.hash, account).is_some() {
                 continue;
             }
-            let instance = row.labels.get_checked(IDS[0], account, control)?;
-            let job = row.labels.get_checked(IDS[1], account, control)?;
+            let instance = row.labels.get_checked(IDS[0], account);
+            let job = row.labels.get_checked(IDS[1], account);
             let bits = u8::from(!job.is_empty()) | (u8::from(!instance.is_empty()) << 1);
             if bits != presence {
                 continue;
@@ -400,7 +365,7 @@ impl Plan {
             found = true;
             for (set, value) in values.iter_mut().zip([instance, job]) {
                 if !value.is_empty() {
-                    set.add(value, control, account)?;
+                    set.add(value, account);
                 }
             }
         }
@@ -409,22 +374,22 @@ impl Plan {
         }
         let mut matchers = Vec::new();
         for (name, mut values) in IDS.into_iter().zip(values.map(|set| set.values)) {
-            heap_sort::sort_by_with(&mut values, Some(control), Some(account), |a, b| {
-                label_sets::compare(a, b, control, account)
-            })?;
+            heap_sort::sort(&mut values, account, |a, b| {
+                label_sets::compare(a, b, account)
+            });
             let mut pattern = Vec::new();
             for (index, value) in values.iter().enumerate() {
                 if index != 0 {
                     pattern.push(b'|');
                 }
-                quote_meta(&mut pattern, value, control, account)?;
+                quote_meta(&mut pattern, value, account);
             }
             let kind = if values.is_empty() {
                 MatchType::Equal
             } else {
                 MatchType::Regex
             };
-            matchers.push(Some(matcher(name, &pattern, kind, control, account)?));
+            matchers.push(Some(matcher(name, &pattern, kind, account)?));
         }
         Ok(Some(matchers))
     }
@@ -433,17 +398,14 @@ impl Plan {
         &mut self,
         position: usize,
         owner: usize,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         let row = &self.info[owner];
-        let name = row.labels.get_checked(NAME, account, control)?;
-        let key = signature(&row.labels, name, control, account)?;
-        self.info[position].signature = self.signatures.add(&key, control, account)?;
-        let name = self.info[position]
-            .labels
-            .get_checked(NAME, account, control)?;
-        self.names.add(name, control, account)?;
+        let name = row.labels.get_checked(NAME, account);
+        let key = signature(&row.labels, name, account)?;
+        self.info[position].signature = self.signatures.add(&key, account);
+        let name = self.info[position].labels.get_checked(NAME, account);
+        self.names.add(name, account);
         Ok(())
     }
 
@@ -452,86 +414,75 @@ impl Plan {
         existing_row: usize,
         new_row: usize,
         timestamp: i64,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<EvaluationError, EvaluationError> {
-        let existing = label_sets::render(&self.info[existing_row].labels, control, account)?;
-        let new = label_sets::render(&self.info[new_row].labels, control, account)?;
+    ) -> EvaluationError {
+        let existing = label_sets::render(&self.info[existing_row].labels, account);
+        let new = label_sets::render(&self.info[new_row].labels, account);
         let mut message = Vec::new();
         append_bytes_checked(
             &mut message,
             b"found duplicate series for info metric: existing ",
             account,
-            control,
-        )?;
-        append_bytes_checked(&mut message, &existing, account, control)?;
+        );
+        append_bytes_checked(&mut message, &existing, account);
         write!(message, " @ {}, new ", timestamp).expect("byte writer");
-        append_bytes_checked(&mut message, &new, account, control)?;
+        append_bytes_checked(&mut message, &new, account);
         write!(message, " @ {timestamp}").expect("byte writer");
         account.work(64);
-        Ok(EvaluationError::Runtime(message))
+        EvaluationError::Runtime(message)
     }
 
     fn append_matchers(
         &self,
         name_matchers: &[Option<Matcher>],
         matchers: &mut Vec<Option<Matcher>>,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    ) {
         for matcher in self
             .data_matchers
             .iter()
             .chain(name_matchers.iter())
             .flatten()
         {
-            matchers.push(Some(matcher.copy_for(Some(account), control)?));
+            matchers.push(Some(matcher.copy_for(Some(account))));
         }
-        Ok(())
     }
 
     pub(crate) fn instant_labels(
         &self,
         timestamps: &[i64],
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Vec<Option<(OwnedLabels, u64)>>, EvaluationError> {
         debug_assert_eq!(timestamps.len(), self.info.len());
         let mut step = Step::new(self);
         for (position, &time) in timestamps.iter().enumerate() {
-            step.consider(position, time, control, account)?;
+            step.consider(position, time, account)?;
         }
         let mut output = Vec::new();
         for row in 0..self.rows.len() {
-            output.push(step.output_labels(row, control, account)?);
+            output.push(step.output_labels(row, account)?);
         }
         step.check_duplicates()?;
         Ok(output)
     }
 }
 
-fn info_type_error(
-    labels: &OwnedLabels,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<EvaluationError, EvaluationError> {
-    let rendered = label_sets::render(labels, control, account)?;
+fn info_type_error(labels: &OwnedLabels, account: &QueryAccounting) -> EvaluationError {
+    let rendered = label_sets::render(labels, account);
     let mut error = Vec::new();
     append_bytes_checked(
         &mut error,
         b"this should be an info metric, with float samples: ",
         account,
-        control,
-    )?;
-    append_bytes_checked(&mut error, &rendered, account, control)?;
-    Ok(EvaluationError::Runtime(error))
+    );
+    append_bytes_checked(&mut error, &rendered, account);
+    EvaluationError::Runtime(error)
 }
 
 fn matcher(
     name: &[u8],
     value: &[u8],
     kind: MatchType,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<Matcher, EvaluationError> {
     let compiled = if kind == MatchType::Regex {
@@ -543,8 +494,8 @@ fn matcher(
     };
     let mut owned_name = Vec::new();
     let mut owned_value = Vec::new();
-    append_bytes_checked(&mut owned_name, name, account, control)?;
-    append_bytes_checked(&mut owned_value, value, account, control)?;
+    append_bytes_checked(&mut owned_name, name, account);
+    append_bytes_checked(&mut owned_value, value, account);
     Ok(Matcher {
         kind,
         name: owned_name,
@@ -553,14 +504,8 @@ fn matcher(
     })
 }
 
-fn quote_meta(
-    target: &mut Vec<u8>,
-    value: &[u8],
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<(), Interrupted> {
+fn quote_meta(target: &mut Vec<u8>, value: &[u8], account: &QueryAccounting) {
     for bytes in value.chunks(1024) {
-        control.check()?;
         account.work(bytes.len() as u64);
         for byte in bytes {
             if b"\\.+*?()|[]{}^$".contains(byte) {
@@ -569,31 +514,29 @@ fn quote_meta(
             target.push(*byte);
         }
     }
-    Ok(())
 }
 
 fn signature(
     labels: &OwnedLabels,
     name: &[u8],
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<Vec<u8>, EvaluationError> {
     let mut selected = OwnedLabels::new();
     // ScratchBuilder keeps the explicitly injected name, including an empty name value.
     let mut metric_name = Vec::new();
     let mut metric_value = Vec::new();
-    append_bytes_checked(&mut metric_name, NAME, account, control)?;
-    append_bytes_checked(&mut metric_value, name, account, control)?;
+    append_bytes_checked(&mut metric_name, NAME, account);
+    append_bytes_checked(&mut metric_value, name, account);
     selected.0.push(crate::model::result::OwnedLabel {
         name: metric_name,
         value: metric_value,
     });
     for id in IDS {
-        let value = labels.get_checked(id, account, control)?;
-        selected.set(id, value, account, control)?;
+        let value = labels.get_checked(id, account);
+        selected.set(id, value, account);
     }
     let mut result = Vec::new();
-    label_sets::append(&mut result, &selected, None, control, account)?;
+    label_sets::append(&mut result, &selected, None, account)?;
     Ok(result)
 }
 
@@ -670,15 +613,14 @@ impl<'a> Step<'a> {
     fn output_labels(
         &mut self,
         row: usize,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<(OwnedLabels, u64)>, EvaluationError> {
-        let Some(labels) = self.enrich(row, control, account)? else {
+        let Some(labels) = self.enrich(row, account)? else {
             return Ok(None);
         };
-        let hash = label_hash::full(&labels, control, account)?;
+        let hash = label_hash::full(&labels, account)?;
         let prior = self.seen.values.len();
-        self.duplicate |= self.seen.add(hash, control, account)? < prior;
+        self.duplicate |= self.seen.add(hash, account) < prior;
         Ok(Some((labels, hash)))
     }
 
@@ -695,15 +637,11 @@ impl<'a> Step<'a> {
         &mut self,
         position: usize,
         timestamp: i64,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
-        control.check()?;
         account.work(1);
         if let Some((existing, time)) = self.choose(position, timestamp) {
-            return Err(self
-                .plan
-                .tie_error(existing, position, time, control, account)?);
+            return Err(self.plan.tie_error(existing, position, time, account));
         }
         Ok(())
     }
@@ -729,70 +667,67 @@ impl<'a> Step<'a> {
     fn enrich(
         &mut self,
         row: usize,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<OwnedLabels>, EvaluationError> {
         let base = &self.plan.rows[row];
         let plan = self.plan;
-        if plan.ignore.find(base.hash, control, account)?.is_some() {
-            return Ok(Some(base.labels.copy_checked(account, control)?));
+        if plan.ignore.find(base.hash, account).is_some() {
+            return Ok(Some(base.labels.copy_checked(account)));
         }
         let owner = &plan.rows[plan.base_owners[plan.base_ids[row]]].labels;
         self.matches.clear();
         for name in &*plan.names.values {
-            let signature = signature(owner, name, control, account)?;
-            let hash = label_hash::bytes(&signature, control, account)?;
-            let id = plan.signatures.find(&signature, hash, control, account)?;
+            let signature = signature(owner, name, account)?;
+            let hash = label_hash::bytes(&signature, account);
+            let id = plan.signatures.find(&signature, hash, account);
             if let Some(winner) = id.and_then(|id| self.winners[id]) {
                 self.matches.push(winner.row);
             }
         }
-        heap_sort::sort_by_with(&mut self.matches, Some(control), Some(account), |a, b| {
+        heap_sort::sort(&mut self.matches, account, |a, b| {
             self.plan.info[*a]
                 .labels
-                .compare_checked(&self.plan.info[*b].labels, account, control)
-        })?;
+                .compare_checked(&self.plan.info[*b].labels, account)
+        });
         let mut added = OwnedLabels::new();
         for matched in &*self.matches {
             for label in &*self.plan.info[*matched].labels.0 {
-                control.check()?;
                 account.work(1);
-                if label_sets::equal(&label.name, NAME, control, account)? {
+                if label_sets::equal(&label.name, NAME, account) {
                     continue;
                 }
                 if !self.plan.data_matchers.is_empty() {
                     let mut selected = false;
                     for matcher in self.plan.data_matchers.iter().flatten() {
-                        selected |=
-                            label_sets::equal(&matcher.name, &label.name, control, account)?;
+                        selected |= label_sets::equal(&matcher.name, &label.name, account);
                     }
                     if !selected {
                         continue;
                     }
                 }
-                let value = added.get_checked(&label.name, account, control)?;
-                if !value.is_empty() && !label_sets::equal(value, &label.value, control, account)? {
+                let value = added.get_checked(&label.name, account);
+                if !value.is_empty() && !label_sets::equal(value, &label.value, account) {
                     let mut message = Vec::new();
-                    append_bytes_checked(&mut message, b"conflicting label: ", account, control)?;
-                    append_bytes_checked(&mut message, &label.name, account, control)?;
+                    append_bytes_checked(&mut message, b"conflicting label: ", account);
+                    append_bytes_checked(&mut message, &label.name, account);
                     return Err(EvaluationError::Runtime(message));
                 }
-                if base.labels.position(&label.name, account, control)?.is_ok() {
+                if base.labels.position(&label.name, account).is_ok() {
                     continue;
                 }
-                added.set(&label.name, &label.value, account, control)?;
+                added.set(&label.name, &label.value, account);
             }
         }
         if self.matches.is_empty() {
             for matcher in self.plan.data_matchers.iter().flatten() {
-                if !matcher.matches_with(b"", Some(account), Some(control))? {
+                if !matcher.matches_with(b"", Some(account)) {
                     return Ok(None);
                 }
             }
         }
-        let mut labels = base.labels.copy_checked(account, control)?;
+        let mut labels = base.labels.copy_checked(account);
         for label in &*added.0 {
-            labels.set(&label.name, &label.value, account, control)?;
+            labels.set(&label.name, &label.value, account);
         }
         Ok(Some(labels))
     }

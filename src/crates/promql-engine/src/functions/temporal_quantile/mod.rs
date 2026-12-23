@@ -13,7 +13,7 @@ use crate::{
     histogram::work::HistogramWork,
     model::annotations::AnnotationKind,
     model::value::{SampleRef, SampleValueRef},
-    storage::{Control, StorageError},
+    storage::StorageError,
 };
 use go_std::math::quiet_nan;
 
@@ -142,10 +142,9 @@ impl Step {
     pub(crate) fn receive(
         &mut self,
         sample: SampleRef<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), StorageError> {
-        self.receive_with(sample, HistogramWork::new(control, account))
+        self.receive_with(sample, HistogramWork::new(account))
     }
 
     pub(crate) fn receive_with(
@@ -153,16 +152,15 @@ impl Step {
         sample: SampleRef<'_>,
         work: HistogramWork<'_>,
     ) -> Result<(), StorageError> {
-        work.check_cancelled()?;
         if sample.value.is_stale() {
             return Ok(());
         }
-        work.charge(1);
+        work.step(1);
         if let SampleValueRef::Float(value) = sample.value {
             match &mut self.phase {
                 Phase::Membership(first) => {
                     let key = self.membership.receive(value, work.account())?;
-                    work.charge(1);
+                    work.step(1);
                     first.receive(key);
                 }
                 Phase::Rank(selector) => selector.receive_with(value, work),
@@ -208,12 +206,7 @@ impl Step {
         }
     }
 
-    pub(crate) fn finish_pass(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Pass, StorageError> {
-        control.check().map_err(StorageError::from)?;
+    pub(crate) fn finish_pass(&mut self, account: &QueryAccounting) -> Result<Pass, StorageError> {
         if let Phase::Membership(first) = &mut self.phase {
             if self.membership.count == 0 {
                 return Ok(Pass::Complete(self.output(None, account)));
@@ -239,8 +232,7 @@ impl Step {
                 let mut ordinals = plan.ordinals;
                 if key == NAN_KEY {
                     for ordinal in &mut ordinals {
-                        *ordinal =
-                            all_nan_ordinal(self.membership.count, *ordinal, control, account)?;
+                        *ordinal = all_nan_ordinal(self.membership.count, *ordinal, account)?;
                     }
                 }
                 self.phase = Phase::Fetch {
@@ -257,7 +249,7 @@ impl Step {
         match &mut self.phase {
             Phase::Membership(_) => unreachable!("completed membership"),
             Phase::Rank(selector) => {
-                let Some(keys) = selector.finish_pass(control, account)? else {
+                let Some(keys) = selector.finish_pass(account)? else {
                     return Ok(Pass::Replay);
                 };
                 let values = keys.map(|key| self.membership.value(key));
@@ -324,6 +316,7 @@ impl Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::Control;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::EngineAccounting,
@@ -458,20 +451,16 @@ mod tests {
     }
 
     #[test]
-    fn provisional_rank_accounts_samples_without_adding_a_control_boundary() {
+    fn provisional_rank_counts_its_work() {
         use crate::model::value::SampleValueRef;
 
         fn ranked(account: &QueryAccounting) -> Step {
             let mut step = Step::new(0.5, account);
             assert!(!step.is_ranking());
             for index in 0..2 {
-                step.receive(counter(index).as_ref(), &Control::default(), account)
-                    .unwrap();
+                step.receive(counter(index).as_ref(), account).unwrap();
             }
-            assert!(matches!(
-                step.finish_pass(&Control::default(), account).unwrap(),
-                Pass::Replay
-            ));
+            assert!(matches!(step.finish_pass(account).unwrap(), Pass::Replay));
             assert!(step.is_ranking());
             step
         }
@@ -500,22 +489,6 @@ mod tests {
                 after.statistics.samples.total_queryable_samples,
                 before.statistics.samples.total_queryable_samples
             );
-        }
-        for budget in 1..=4 {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let mut step = ranked(&account);
-            let control = Control::default();
-            let before = account.snapshot().work;
-            crate::testing::test_storage::interrupt_after_work(&account, &control, budget, || {
-                step.receive_rank(counter(0).as_ref(), &account);
-            });
-            assert_eq!(account.snapshot().work - before, 4);
-            assert!(matches!(control.check(), Err(Interrupted::Cancelled)));
-            assert!(matches!(
-                step.finish_pass(&control, &account),
-                Err(StorageError::Interrupted(Interrupted::Cancelled))
-            ));
         }
     }
 

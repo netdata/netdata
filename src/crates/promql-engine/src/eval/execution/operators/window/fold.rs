@@ -184,9 +184,10 @@ impl PrimedWindow {
             Ok(Prime::Position)
         } else {
             let sample = numeric::at_tick(sample, tick);
-            OwnedValue::from_sample_with(sample.value, HistogramWork::streaming(row))
-                .map(Prime::Full)
-                .map_err(Into::into)
+            Ok(Prime::Full(OwnedValue::from_sample_with(
+                sample.value,
+                HistogramWork::streaming(row),
+            )))
         };
         self.initial = Some((sample.time_ms, sample.start_time_ms, value));
     }
@@ -311,7 +312,6 @@ impl PrimedWindow {
         {
             reader.release_inclusive_row(seed, row)?;
         }
-        row.control.check()?;
         if let Some(error) = fault {
             return Err(error);
         }
@@ -571,9 +571,7 @@ impl Slot for Number {
     fn finish(mut self, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
         let mixed = self.floats && self.histograms;
         if let Some(native) = &mut self.native {
-            let result = native
-                .finish(row.control, row.account)
-                .map_err(fold_error)?;
+            let result = native.finish(row.account).map_err(fold_error)?;
             return Ok((result.into(), self.units));
         }
         let mixed_sum_or_avg = mixed && matches!(kind, FoldKind::Sum | FoldKind::Avg);

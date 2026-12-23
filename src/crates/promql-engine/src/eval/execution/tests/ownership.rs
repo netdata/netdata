@@ -292,28 +292,6 @@ fn provider_and_core_regex_filtering_do_not_count_as_compilation() {
 }
 
 #[test]
-fn interrupted_matcher_copy_returns_the_cancellation() {
-    let engine = Engine::default();
-    let source = [b"m{l=\"".as_slice(), &vec![b'a'; 400_000], b"\"}"].concat();
-    let query = engine
-        .compile(&source, EngineOptions::default(), &Control::default())
-        .unwrap();
-    let Expr::Selector(selector) = &query.expression.arena[query.expression.root].expression else {
-        panic!("expected selector")
-    };
-    let account = engine.accounting.query();
-    let control = Control::default();
-    let copy = crate::testing::test_storage::interrupt_during(&account, &control, || {
-        selector
-            .matchers
-            .iter()
-            .flatten()
-            .try_for_each(|matcher| matcher.copy_for(Some(&account), &control).map(drop))
-    });
-    assert_eq!(copy, Err(Interrupted::Cancelled));
-}
-
-#[test]
 fn sink_failures_abort_and_sink_panics_become_internal_errors() {
     for stage in 0..7 {
         let engine = Engine::default();
@@ -486,7 +464,7 @@ fn provider_failures_and_panics_close_every_opened_scope() {
 
 #[cfg(feature = "fixtures")]
 #[test]
-fn preparation_entries_observe_controls_on_failure_and_cancellation() {
+fn preparation_entries_report_a_failed_step_expression() {
     let engine = Engine::default();
     let control = Control::default();
     let query = engine
@@ -499,28 +477,11 @@ fn preparation_entries_observe_controls_on_failure_and_cancellation() {
     for selection in [false, true] {
         let request = QueryRequest::Instant { time_ms: 4000 };
         let result = if selection {
-            query.selection_fixture(request, &control)
+            query.selection_fixture(request)
         } else {
-            query.preparation_fixture(request, &control)
+            query.preparation_fixture(request)
         };
         assert!(matches!(result, Err(EvaluationError::Preparation(_))));
-    }
-    drop(query);
-    let query = engine
-        .compile(b"counter_total", EngineOptions::default(), &control)
-        .unwrap();
-    control.cancellation.cancel();
-    for selection in [false, true] {
-        let request = QueryRequest::Instant { time_ms: 4000 };
-        let result = if selection {
-            query.selection_fixture(request, &control)
-        } else {
-            query.preparation_fixture(request, &control)
-        };
-        assert!(matches!(
-            result,
-            Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-        ));
     }
 }
 

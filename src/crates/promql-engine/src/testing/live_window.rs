@@ -34,13 +34,11 @@ pub(crate) trait WindowKernel {
     fn receive(
         &mut self,
         sample: SampleRef<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), StorageError>;
     /// None requests another pass over the same window.
     fn finish_pass(
         &mut self,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<Self::Output>, StorageError>;
 }
@@ -71,7 +69,7 @@ pub(crate) fn evaluate_passes<S: Series, K: WindowKernel>(
     let mut failure = None;
     let forward = reader.advance_to(end_ms, control, account, |sample, _| {
         if failure.is_none() {
-            failure = kernel.receive(view(sample, end_ms), control, account).err();
+            failure = kernel.receive(view(sample, end_ms), account).err();
         }
         Ok(())
     });
@@ -81,13 +79,13 @@ pub(crate) fn evaluate_passes<S: Series, K: WindowKernel>(
     }
     let mut passes = 1;
     loop {
-        if let Some(output) = kernel.finish_pass(control, account)? {
+        if let Some(output) = kernel.finish_pass(account)? {
             return Ok((output, passes));
         }
         passes += 1;
         let replay = reader.replay(bounds, control, account, |sample, _| {
             kernel
-                .receive(view(sample, end_ms), control, account)
+                .receive(view(sample, end_ms), account)
                 .map_err(|error| keep(&mut failure, error))
         });
         finish(replay, &mut failure)?;

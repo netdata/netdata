@@ -38,21 +38,13 @@ impl<C: VectorCursor> State<C> {
             let result = range.finish(&mut self.units, &row)?;
             if result {
                 let notes = std::mem::replace(&mut range.notes, AnnotationBuilder::new());
-                run.notes.merge(
-                    notes,
-                    &run.compiled.expression.source,
-                    Some(run.control),
-                    run.account,
-                )?;
+                run.notes
+                    .merge(notes, &run.compiled.expression.source, run.account);
             }
         }
         if let Some(notes) = self.instant_notes.take() {
-            run.notes.merge(
-                *notes,
-                &run.compiled.expression.source,
-                Some(run.control),
-                run.account,
-            )?;
+            run.notes
+                .merge(*notes, &run.compiled.expression.source, run.account);
         }
         Ok(())
     }
@@ -66,11 +58,7 @@ pub(super) fn bindings<'r, 'q: 'r, Q: QueryProvider + 'q>(
     time: i64,
     run: &mut FoldRun<'r>,
     row: &mut Row<'_>,
-    mut base_labels: impl FnMut(
-        usize,
-        &Control,
-        &QueryAccounting,
-    ) -> Result<OwnedLabels, ExecutionError>,
+    mut base_labels: impl FnMut(usize, &QueryAccounting) -> Result<OwnedLabels, ExecutionError>,
 ) -> Result<Vec<Option<usize>>, ExecutionError> {
     let (control, account) = (run.control, run.account);
     let prepared = run.scope.prepared;
@@ -79,19 +67,11 @@ pub(super) fn bindings<'r, 'q: 'r, Q: QueryProvider + 'q>(
     let mut samples = base.samples.iter();
     let mut emit = |key: Option<(OwnedLabels, u64)>| -> Result<(), ExecutionError> {
         let sample = samples.next().expect("one info decision per active base");
-        ids.push(
-            key.map(|(labels, hash)| {
-                state.labels.intern(
-                    labels,
-                    hash,
-                    sample.ordinal,
-                    sample.drop_name,
-                    control,
-                    account,
-                )
-            })
-            .transpose()?,
-        );
+        ids.push(key.map(|(labels, hash)| {
+            state
+                .labels
+                .intern(labels, hash, sample.ordinal, sample.drop_name, account)
+        }));
         Ok(())
     };
     if prepared.header.step_ms == 0 && Grid::from(header).steps() == Ok(1) {
@@ -119,8 +99,7 @@ pub(super) fn bindings<'r, 'q: 'r, Q: QueryProvider + 'q>(
         for sample in &base.samples {
             range.observe_base(
                 sample.ordinal,
-                || base_labels(sample.ordinal, control, account),
-                control,
+                || base_labels(sample.ordinal, account),
                 account,
             )?;
         }
@@ -128,7 +107,6 @@ pub(super) fn bindings<'r, 'q: 'r, Q: QueryProvider + 'q>(
         range.join(
             time,
             base.samples.iter().map(|sample| sample.ordinal),
-            control,
             account,
             &mut emit,
         )?;
@@ -147,18 +125,14 @@ fn instant<Q: QueryProvider>(
     time: i64,
     run: &mut FoldRun<'_>,
     row: &mut Row<'_>,
-    mut base_labels: impl FnMut(
-        usize,
-        &Control,
-        &QueryAccounting,
-    ) -> Result<OwnedLabels, ExecutionError>,
+    mut base_labels: impl FnMut(usize, &QueryAccounting) -> Result<OwnedLabels, ExecutionError>,
 ) -> Result<(Vec<Option<(OwnedLabels, u64)>>, AnnotationBuilder), ExecutionError> {
     let (control, account) = (run.control, run.account);
     let mut descriptors = Vec::new();
     for sample in &base.samples {
-        let labels = base_labels(sample.ordinal, control, account)?;
+        let labels = base_labels(sample.ordinal, account)?;
         descriptors.push(crate::plan::descriptors::Descriptor {
-            hash: crate::model::label_hash::full(&labels, control, account)?,
+            hash: crate::model::label_hash::full(&labels, account)?,
             labels,
             ordinal: sample.ordinal,
             kinds: sample.value.as_ref().kind_bit(),
@@ -202,7 +176,7 @@ fn instant<Q: QueryProvider>(
             Ok(point.map(|(timestamp, _, histogram)| (timestamp, histogram)))
         },
     )?;
-    Ok((plan.instant_labels(&timestamps, control, account)?, notes))
+    Ok((plan.instant_labels(&timestamps, account)?, notes))
 }
 
 pub(super) fn apply(
@@ -210,12 +184,10 @@ pub(super) fn apply(
     ids: Vec<Option<usize>>,
     labels: &Cache,
     time: i64,
-    control: &Control,
     mut resume: impl FnMut(usize, ResumePoint<ValueParts>) -> Result<(), ExecutionError>,
 ) -> Result<(), ExecutionError> {
     let mut retained = 0;
     for (index, id) in ids.into_iter().enumerate() {
-        control.check()?;
         let sample = &mut base.samples[index];
         let Some(id) = id else {
             if let Some((source, point)) = sample.value.take_resume() {

@@ -525,13 +525,7 @@ fn a_failed_replay_closes_only_its_reader_and_reports_the_error() {
     assert!(a.advance_to(4, &control, &account, ignore).is_err());
     assert_eq!((b.keep_from(), b.scanned_to()), (Some(0), Some(2)));
     b.replay(bounds(2, 2), &control, &account, ignore).unwrap();
-    control.cancellation.cancel();
-    assert!(matches!(
-        b.release_through(2, &control, &account),
-        Err(ExecutionError::Evaluation(EvaluationError::Interrupted(
-            crate::storage::Interrupted::Cancelled
-        )))
-    ));
+    drop(b);
     assert_eq!(Rc::strong_count(&disk[0]), 1);
     assert_eq!(second.releases.get(), 0);
 }
@@ -759,11 +753,11 @@ fn counter_reset_replay_and_computed_rate_use_independent_anchors() {
         let mut rate = computed_floats(output_bounds, 16, query, move |span, control, emit| {
             let mut kernel = FloatStep::new(window.into(), RateKind::Rate);
             stored.advance_to(span.end_ms, control, query, |s, _| {
-                Ok(kernel.receive(s, control, query)?)
+                Ok(kernel.receive(s, query)?)
             })?;
             assert!(kernel.finish_pass().is_none());
             stored.replay(input_bounds, control, query, |s, _| {
-                Ok(kernel.receive(s, control, query)?)
+                Ok(kernel.receive(s, query)?)
             })?;
             let RateValue::Float(value) = kernel.finish_pass().unwrap().value else {
                 panic!("expected a counter rate");

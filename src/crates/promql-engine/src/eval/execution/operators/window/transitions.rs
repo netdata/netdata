@@ -47,7 +47,6 @@ impl Transitions {
         });
         row.absorb(&arithmetic);
         result?;
-        row.control.check()?;
         if let Some(error) = failure {
             return Err(error);
         }
@@ -219,7 +218,7 @@ struct AnchoredSlot {
 struct AnchoredSeed {
     time_ms: i64,
     start_time_ms: i64,
-    value: Result<OwnedValue, crate::storage::Interrupted>,
+    value: OwnedValue,
     units: u64,
 }
 
@@ -298,7 +297,7 @@ impl AnchoredTransitions {
                 sample,
                 kind == FoldKind::Resets && start_timestamps,
                 arithmetic,
-            )?;
+            );
             false
         } else {
             Previous::advance_with(
@@ -349,25 +348,22 @@ impl AnchoredTransitions {
         let mut prime = None;
         if let Some(seed) = self.seed.take_if(|seed| seed.time_ms <= tick) {
             prime = Some(seed.time_ms);
-            failure = match seed.value {
-                Ok(value) => self
-                    .receive(
-                        scan,
-                        operator,
-                        tick,
-                        nominal_start,
-                        SampleRef {
-                            time_ms: seed.time_ms,
-                            start_time_ms: seed.start_time_ms,
-                            value: value.as_ref(),
-                        },
-                        seed.units,
-                        row,
-                        work,
-                    )
-                    .err(),
-                Err(error) => Some(error.into()),
-            };
+            failure = self
+                .receive(
+                    scan,
+                    operator,
+                    tick,
+                    nominal_start,
+                    SampleRef {
+                        time_ms: seed.time_ms,
+                        start_time_ms: seed.start_time_ms,
+                        value: seed.value.as_ref(),
+                    },
+                    seed.units,
+                    row,
+                    work,
+                )
+                .err();
         }
         scan.advance_live(reader, tick, row, |&sample, lower, grid, row| {
             let sample = numeric::first_window_view(sample, grid);
@@ -396,7 +392,6 @@ impl AnchoredTransitions {
         {
             reader.release_inclusive_row(prime, row)?;
         }
-        row.control.check()?;
         if let Some(error) = failure {
             return Err(error);
         }

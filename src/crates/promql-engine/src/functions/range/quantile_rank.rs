@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned promql/quantile.go:717-738; see NOTICE.
-use crate::{
-    base::accounting::QueryAccounting,
-    storage::{Control, StorageError},
-};
+use crate::{base::accounting::QueryAccounting, storage::StorageError};
 use go_std::math::{floor, source_add, source_mul, source_sub};
 
 pub(crate) const NAN_KEY: u64 = 0;
@@ -127,7 +124,7 @@ impl Selector {
         value: f64,
         work: crate::histogram::work::HistogramWork<'_>,
     ) {
-        self.receive_inner(value, || work.charge(3));
+        self.receive_inner(value, || work.step(3));
     }
 
     fn receive_inner(&mut self, value: f64, work: impl FnOnce()) {
@@ -156,14 +153,12 @@ impl Selector {
 
     pub(crate) fn finish_pass(
         &mut self,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<[u64; 2]>, StorageError> {
         let shift = 60 - 4 * self.nibble;
         let mask = self.mask();
         let representatives = self.prefixes;
         for (lane, representative) in representatives.into_iter().enumerate() {
-            control.check()?;
             let mut selected = None;
             for (digit, count) in self.counters[lane].iter().enumerate() {
                 account.work(1);
@@ -203,7 +198,8 @@ impl Selector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{base::accounting::EngineAccounting, storage::Interrupted};
+
+    use crate::base::accounting::EngineAccounting;
 
     #[test]
     fn completed_populations_preserve_early_and_full_depth_ranks() {
@@ -242,7 +238,7 @@ mod tests {
                     selector.receive(value, &account);
                 }
                 assert_eq!(
-                    selector.finish_pass(&Control::default(), &account).unwrap(),
+                    selector.finish_pass(&account).unwrap(),
                     (pass == passes).then_some(expected),
                     "values={values:?}/q={q}/pass={pass}"
                 );
@@ -282,7 +278,7 @@ mod tests {
                             selector.receive(inverse(key), &account);
                         }
                         assert_eq!(
-                            selector.finish_pass(&Control::default(), &account).unwrap(),
+                            selector.finish_pass(&account).unwrap(),
                             (pass == passes).then_some(expected),
                             "common{common}/reverse{reverse}/q{q}/pass{pass}"
                         );
@@ -293,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn rank_completion_preserves_missing_rank_and_between_lane_cancellation() {
+    fn rank_completion_reports_a_missing_rank() {
         for count in [0, 1] {
             let engine = EngineAccounting::default();
             let account = engine.query();
@@ -302,27 +298,10 @@ mod tests {
                 selector.receive(f64::NAN, &account);
             }
             assert_eq!(
-                selector.finish_pass(&Control::default(), &account),
+                selector.finish_pass(&account),
                 Err(StorageError::Invalid("quantile rank missing during replay"))
             );
         }
-
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let mut selector = Selector::new(Plan::new(0.5, 2));
-        selector.receive(f64::NAN, &account);
-        selector.receive(f64::NAN, &account);
-        let before = account.snapshot().work;
-        let result =
-            crate::testing::test_storage::interrupt_after_work(&account, &control, 1, || {
-                selector.finish_pass(&control, &account)
-            });
-        assert_eq!(
-            result,
-            Err(StorageError::Interrupted(Interrupted::Cancelled))
-        );
-        assert_eq!(account.snapshot().work, before + 1);
     }
 
     #[test]
@@ -343,7 +322,7 @@ mod tests {
                             let bits = if reverse { count - index } else { index + 1 };
                             selector.receive(f64::from_bits(bits), &account);
                         }
-                        result = selector.finish_pass(&Control::default(), &account).unwrap();
+                        result = selector.finish_pass(&account).unwrap();
                         if result.is_some() {
                             break;
                         }
@@ -390,30 +369,5 @@ mod tests {
         let after = account.snapshot();
         assert_eq!(after.work, u64::MAX);
         assert!(after.counter_overflowed);
-    }
-
-    #[test]
-    fn rank_accounting_keeps_interruption_at_the_next_existing_poll() {
-        for budget in 1..=4 {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let mut selector = Selector::new(Plan::new(0.5, 2));
-            let before = account.snapshot();
-            crate::testing::test_storage::interrupt_after_work(&account, &control, budget, || {
-                selector.receive(1.0, &account);
-            });
-            let after = account.snapshot();
-            assert_eq!(after.work - before.work, 3);
-            if budget <= 3 {
-                assert!(matches!(
-                    selector.finish_pass(&control, &account),
-                    Err(StorageError::Interrupted(Interrupted::Cancelled))
-                ));
-                assert_eq!(account.snapshot().work, after.work);
-            } else {
-                control.check().unwrap();
-            }
-        }
     }
 }

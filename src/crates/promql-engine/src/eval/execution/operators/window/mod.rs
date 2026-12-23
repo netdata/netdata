@@ -310,7 +310,6 @@ impl MovingScan {
         } else {
             self.advance_live(reader, tick, row, visit)?;
         }
-        row.control.check()?;
         Ok(())
     }
 
@@ -436,7 +435,7 @@ impl MovingScan {
                 interval_ms: self.schedule.step_ms,
             };
             loop {
-                match kernel.finish_pass(row.control, row.account)? {
+                match kernel.finish_pass(row.account)? {
                     Pass::Complete(result) => return Ok(Some((result, units, None))),
                     Pass::Replay => {}
                     Pass::Backing(_) => {
@@ -498,7 +497,6 @@ impl MovingScan {
         });
         row.absorb(&arithmetic);
         scan?;
-        row.control.check()?;
         if let Some(error) = failure {
             return Err(error);
         }
@@ -686,11 +684,11 @@ impl MovingScan {
                             step.replace_transition_anchor_with(
                                 sample,
                                 crate::histogram::work::HistogramWork::streaming(&arithmetic),
-                            )?;
+                            );
                         }
                         Ok(())
                     })?;
-                    match kernel.finish_pass(control, account)? {
+                    match kernel.finish_pass(account)? {
                         Pass::Complete(result) => break result,
                         Pass::Replay => {}
                         Pass::Backing(_) => {
@@ -741,7 +739,7 @@ impl InstantTail {
             None => state.insert(Box::new(Self::new(capacity, row.account)?)),
         };
         let live = scan.live_memberships(sample.time_ms, lower, capacity);
-        tail.observe(sample, weight(sample.value), live, start_timestamps, row)?;
+        tail.observe(sample, weight(sample.value), live, start_timestamps, row);
         work.max_windows = work.max_windows.max(live as u64);
         work.folds = work.folds.saturating_add(live as u64);
         Ok(())
@@ -763,7 +761,7 @@ impl InstantTail {
         let mut result = if let [Some(first), Some(last)] = &mut tail.points {
             let take_last = next_lower.is_none_or(|lower| last.time_ms() <= lower);
             let last_is_float = last.is_float();
-            let result = first.evaluate(last, counter, take_last, row.control, row.account)?;
+            let result = first.evaluate(last, counter, take_last, row.account)?;
             // A consumed histogram becomes a placeholder that counts no float.
             if take_last && !last_is_float {
                 tail.points[1] = None;
@@ -798,7 +796,7 @@ impl InstantTail {
         live: usize,
         start_timestamps: bool,
         row: &Row,
-    ) -> Result<(), StorageError> {
+    ) -> () {
         let expired = self.points[0].take();
         let removed_float = expired.as_ref().is_some_and(InstantPoint::is_float);
         let current = InstantPoint::capture_with(
@@ -806,7 +804,7 @@ impl InstantTail {
             start_timestamps,
             expired,
             HistogramWork::streaming(row),
-        )?;
+        );
         if current.is_float() != removed_float {
             self.float_samples.resize(
                 self.float_samples.units() + u64::from(current.is_float())
@@ -817,7 +815,6 @@ impl InstantTail {
         self.points[0] = self.points[1].take();
         self.points[1] = Some(current);
         self.units.receive(units, 0..live, row.account);
-        Ok(())
     }
 }
 

@@ -14,7 +14,7 @@ impl FloatHistogram {
         upper_trim: bool,
         work: HistogramWork<'_>,
     ) -> Result<&mut Self, HistogramEvaluationError> {
-        work.step(1)?;
+        work.step(1);
         let custom = self.uses_custom_buckets();
         let mut count = 0.0;
         let mut sum = 0.0;
@@ -45,7 +45,7 @@ impl FloatHistogram {
                 work,
                 |bucket, slot| {
                     if bucket.count == 0.0 {
-                        return Ok(());
+                        return;
                     }
                     *present = true;
                     let (keep, midpoint) =
@@ -61,7 +61,6 @@ impl FloatHistogram {
                         *slot = keep;
                         trimmed = true;
                     }
-                    Ok(())
                 },
             )?;
         }
@@ -84,7 +83,7 @@ impl FloatHistogram {
         if trimmed {
             self.count = count;
             self.sum = sum;
-            self.compact_with(0, |units| work.step(units))?;
+            self.compact_with(0, |units| work.step(units));
         }
         Ok(self)
     }

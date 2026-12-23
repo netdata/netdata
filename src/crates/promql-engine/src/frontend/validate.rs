@@ -8,7 +8,6 @@ use super::{
     token::{TokenKind, TokenKind::*},
     work::Work,
 };
-use crate::storage::Interrupted;
 use std::fmt;
 
 #[derive(Clone, Copy)]
@@ -41,27 +40,20 @@ enum Frame {
     Subquery(NodeId, NodeId),
 }
 
-fn error(
-    errors: &mut Vec<ParseError>,
-    span: Span,
-    message: impl AsRef<[u8]>,
-    work: Work<'_>,
-) -> Result<(), Interrupted> {
+fn error(errors: &mut Vec<ParseError>, span: Span, message: impl AsRef<[u8]>, work: Work<'_>) {
     errors.push(ParseError {
         span,
-        message: work.copy(message.as_ref())?,
+        message: work.copy(message.as_ref()),
     });
-    Ok(())
 }
 fn error_fmt(
     errors: &mut Vec<ParseError>,
     span: Span,
     message: fmt::Arguments<'_>,
     work: Work<'_>,
-) -> Result<(), Interrupted> {
-    let message = work.format(message)?;
+) {
+    let message = work.format(message);
     errors.push(ParseError { span, message });
-    Ok(())
 }
 
 /// Construction errors suppress this entire pass, as in the upstream parser.
@@ -71,13 +63,13 @@ pub(super) fn validate_in(
     root: NodeId,
     errors: &mut Vec<ParseError>,
     work: Work<'_>,
-) -> Result<(), Interrupted> {
+) {
     if !errors.is_empty() {
-        return Ok(());
+        return;
     }
     let mut frames = vec![Frame::Enter(root)];
     while let Some(frame) = frames.pop() {
-        work.step(1)?;
+        work.step(1);
         match frame {
             Frame::Enter(id) => {
                 let span = arena[id].span;
@@ -101,7 +93,7 @@ pub(super) fn validate_in(
                                     operator_quote(operator)
                                 ),
                                 work,
-                            )?;
+                            );
                         }
                         if operator.takes_parameter() {
                             let expected = if operator == COUNT_VALUES {
@@ -143,7 +135,7 @@ pub(super) fn validate_in(
                                         quote::quoted(function.name.as_bytes())
                                     ),
                                     work,
-                                )?;
+                                );
                             }
                         } else {
                             let minimum = nargs - 1;
@@ -156,7 +148,7 @@ pub(super) fn validate_in(
                                         quote::quoted(function.name.as_bytes())
                                     ),
                                     work,
-                                )?;
+                                );
                             } else if function.variadic > 0
                                 && minimum + (function.variadic as usize) < count
                             {
@@ -169,7 +161,7 @@ pub(super) fn validate_in(
                                         quote::quoted(function.name.as_bytes())
                                     ),
                                     work,
-                                )?;
+                                );
                             }
                         }
                         let info_second =
@@ -180,7 +172,7 @@ pub(super) fn validate_in(
                             count
                         };
                         for index in (0..checked).rev() {
-                            work.step(1)?;
+                            work.step(1);
                             frames.push(Frame::Expect(
                                 arguments[index],
                                 function.arguments[index.min(nargs - 1)],
@@ -197,7 +189,7 @@ pub(super) fn validate_in(
                                         arena[second].value_type.diagnostic_name()
                                     ),
                                     work,
-                                )?;
+                                );
                             }
                             let second_span = arena[second].span;
                             match &mut arena[second].expression {
@@ -209,13 +201,13 @@ pub(super) fn validate_in(
                                     second_span,
                                     "expected label selectors only, got vector selector instead",
                                     work,
-                                )?,
+                                ),
                                 _ => error(
                                     errors,
                                     second_span,
                                     "expected label selectors only",
                                     work,
-                                )?,
+                                ),
                             }
                         }
                     }
@@ -230,7 +222,7 @@ pub(super) fn validate_in(
                                 span,
                                 "only + and - operators allowed for unary expressions",
                                 work,
-                            )?;
+                            );
                         }
                         frames.push(Frame::Unary(id, *expression));
                         frames.push(Frame::Enter(*expression));
@@ -246,7 +238,7 @@ pub(super) fn validate_in(
                                 .iter()
                                 .flatten()
                             {
-                                work.step(1)?;
+                                work.step(1);
                                 if matcher.name == b"__name__" {
                                     error_fmt(
                                         errors,
@@ -257,16 +249,15 @@ pub(super) fn validate_in(
                                             quote::quoted(&matcher.value)
                                         ),
                                         work,
-                                    )?;
+                                    );
                                 }
                             }
                         } else if !selector.bypass_empty_matcher_check {
                             let mut all_empty = true;
                             for matcher in selector.matchers.iter().flatten() {
-                                work.step(1)?;
-                                let matches =
-                                    matcher.matches_with(b"", work.account, work.control)?;
-                                work.step(0)?;
+                                work.step(1);
+                                let matches = matcher.matches_with(b"", work.account);
+                                work.step(0);
                                 if !matches {
                                     all_empty = false;
                                     break;
@@ -278,7 +269,7 @@ pub(super) fn validate_in(
                                     span,
                                     "vector selector must contain at least one non-empty matcher",
                                     work,
-                                )?;
+                                );
                             }
                         }
                     }
@@ -287,7 +278,7 @@ pub(super) fn validate_in(
                         span,
                         "unknown node type: *parser.DurationExpr",
                         work,
-                    )?,
+                    ),
                 }
             }
             Frame::Expect(id, wanted, context) => {
@@ -307,10 +298,10 @@ pub(super) fn validate_in(
                             actual.diagnostic_name()
                         ),
                         work,
-                    )?;
+                    );
                 }
             }
-            Frame::Binary(id) => binary(input, arena, id, errors, work)?,
+            Frame::Binary(id) => binary(input, arena, id, errors, work),
             Frame::Unary(id, child) => {
                 let value_type = arena[child].value_type;
                 if !matches!(value_type, ValueType::Scalar | ValueType::Vector) {
@@ -322,7 +313,7 @@ pub(super) fn validate_in(
                             quote::quoted(value_type.diagnostic_name().as_bytes())
                         ),
                         work,
-                    )?;
+                    );
                 }
             }
             Frame::Subquery(id, child) => {
@@ -336,12 +327,11 @@ pub(super) fn validate_in(
                             value_type.name()
                         ),
                         work,
-                    )?;
+                    );
                 }
             }
         }
     }
-    Ok(())
 }
 
 fn operator_quote(operator: TokenKind) -> impl fmt::Display {
@@ -358,7 +348,7 @@ fn binary(
     id: NodeId,
     errors: &mut Vec<ParseError>,
     work: Work<'_>,
-) -> Result<(), Interrupted> {
+) {
     let Expr::Binary {
         operator,
         left,
@@ -374,27 +364,27 @@ fn binary(
     let right_span = arena[right].span;
     let left_type = arena[left].value_type;
     let right_type = arena[right].value_type;
-    let operator_span = || -> Result<Span, Interrupted> {
+    let operator_span = || -> Span {
         let mut start = left_span.end;
         while input.get(start).is_some_and(|&b| space(b)) {
-            work.step(1)?;
+            work.step(1);
             start += 1;
         }
         let mut end = right_span.start.saturating_sub(1);
         while end > 0 && input.get(end).is_some_and(|&b| space(b)) {
-            work.step(1)?;
+            work.step(1);
             end -= 1;
         }
         // The upstream diagnostic stores the final operator byte index, not index + 1.
-        Ok(Span { start, end })
+        Span { start, end }
     };
     if return_bool && !operator.is_comparison() {
         error(
             errors,
-            operator_span()?,
+            operator_span(),
             "bool modifier can only be used on comparison operators",
             work,
-        )?;
+        );
     }
     if operator.is_comparison()
         && !return_bool
@@ -403,10 +393,10 @@ fn binary(
     {
         error(
             errors,
-            operator_span()?,
+            operator_span(),
             "comparisons between scalars must use BOOL modifier",
             work,
-        )?;
+        );
     }
     let Expr::Binary { matching, .. } = &mut arena[id].expression else {
         unreachable!()
@@ -418,17 +408,17 @@ fn binary(
     if matching_value.on {
         for label in matching_value.labels.as_deref().unwrap_or_default() {
             for included in matching_value.include.as_deref().unwrap_or_default() {
-                work.step(1)?;
-                if work.equal(label, included)? {
+                work.step(1);
+                if work.equal(label, included) {
                     error_fmt(
                         errors,
-                        operator_span()?,
+                        operator_span(),
                         format_args!(
                             "label {} must not occur in ON and GROUP clause at once",
                             quote::quoted(label)
                         ),
                         work,
-                    )?;
+                    );
                 }
             }
         }
@@ -442,7 +432,7 @@ fn binary(
                 operator_quote(operator)
             ),
             work,
-        )?;
+        );
     }
     if !matches!(left_type, ValueType::Scalar | ValueType::Vector) {
         error(
@@ -450,7 +440,7 @@ fn binary(
             left_span,
             "binary expression must contain only scalar and instant vector types",
             work,
-        )?;
+        );
     }
     if !matches!(right_type, ValueType::Scalar | ValueType::Vector) {
         error(
@@ -458,7 +448,7 @@ fn binary(
             right_span,
             "binary expression must contain only scalar and instant vector types",
             work,
-        )?;
+        );
     }
     let filled = matching_value.fill_left.is_some() || matching_value.fill_right.is_some();
     if left_type != ValueType::Vector || right_type != ValueType::Vector {
@@ -472,7 +462,7 @@ fn binary(
                 span,
                 "vector matching only allowed between instant vectors",
                 work,
-            )?;
+            );
         }
         if filled {
             error(
@@ -480,7 +470,7 @@ fn binary(
                 span,
                 "filling in missing series only allowed between instant vectors",
                 work,
-            )?;
+            );
         }
         *matching = None;
     } else if operator.is_set() {
@@ -496,7 +486,7 @@ fn binary(
                     operator_quote(operator)
                 ),
                 work,
-            )?;
+            );
         }
         if matching_value.cardinality != Cardinality::ManyToMany {
             error(
@@ -504,7 +494,7 @@ fn binary(
                 span,
                 "set operations must always be many-to-many",
                 work,
-            )?;
+            );
         }
         if filled {
             error(
@@ -512,7 +502,7 @@ fn binary(
                 span,
                 "filling in missing series not allowed for set operators",
                 work,
-            )?;
+            );
         }
     }
     if (left_type == ValueType::Scalar || right_type == ValueType::Scalar) && operator.is_set() {
@@ -524,7 +514,6 @@ fn binary(
                 operator_quote(operator)
             ),
             work,
-        )?;
+        );
     }
-    Ok(())
 }

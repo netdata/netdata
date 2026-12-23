@@ -211,37 +211,6 @@ fn a_histogram_function_meets_no_row_of_a_step_whose_info_join_failed() {
 }
 
 #[test]
-fn info_reference_cancellation_discards_partial_request_flags() {
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"abs(info(m @ 1 or n @ 2))",
-            EngineOptions {
-                parser: ParserOptions {
-                    experimental_functions: true,
-                    ..ParserOptions::default()
-                },
-                ..EngineOptions::default()
-            },
-            &Control::default(),
-        )
-        .unwrap();
-    let control = Control::default();
-    let account = query.execution_accounting();
-    let flags = crate::plan::preprocess::evaluation_flags(
-        &query.expression,
-        &control,
-        &account,
-        None,
-        |_| {
-            control.cancellation.cancel();
-            Ok(false)
-        },
-    );
-    assert!(matches!(flags, Err(Interrupted::Cancelled)));
-}
-
-#[test]
 fn info_duration_errors_precede_request_flags_and_provider_open() {
     let engine = Engine::default();
     let provider = FixtureProvider::new(10, 1, 1);

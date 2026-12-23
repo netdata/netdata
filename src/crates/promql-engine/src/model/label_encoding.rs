@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Reject the pinned stringlabels encoder's truncated equality boundary.
 use crate::{
-    base::accounting::QueryAccounting,
-    model::label_sets,
-    model::result::OwnedLabels,
+    base::accounting::QueryAccounting, model::label_sets, model::result::OwnedLabels,
     plan::rules::EvaluationError,
-    storage::{Control, Interrupted},
 };
 
 pub(crate) const FIELD_BOUNDARY: usize = 1 << 24;
@@ -30,46 +27,32 @@ pub(crate) fn prefix(length: usize) -> ([u8; 4], usize) {
     }
 }
 
-pub(crate) fn field(
-    bytes: &[u8],
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<(), EvaluationError> {
-    control.check()?;
+pub(crate) fn field(bytes: &[u8], account: &QueryAccounting) -> Result<(), EvaluationError> {
     account.work(1);
-    field_length(bytes.len(), control, account)
+    field_length(bytes.len(), account)
 }
 
-pub(crate) fn too_long(
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<EvaluationError, Interrupted> {
-    Ok(EvaluationError::Runtime(label_sets::formatted(
-        format_args!("{TOO_LONG}"),
-        control,
-        account,
-    )?))
+pub(crate) fn too_long(account: &QueryAccounting) -> EvaluationError {
+    EvaluationError::Runtime(label_sets::formatted(format_args!("{TOO_LONG}"), account))
 }
 
 pub(crate) fn field_length(
     length: usize,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<(), EvaluationError> {
     if !fits(length) {
-        return Err(too_long(control, account)?);
+        return Err(too_long(account));
     }
     Ok(())
 }
 
 pub(crate) fn finalized(
     labels: &OwnedLabels,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<(), EvaluationError> {
     for label in &*labels.0 {
-        field(&label.name, control, account)?;
-        field(&label.value, control, account)?;
+        field(&label.name, account)?;
+        field(&label.value, account)?;
     }
     Ok(())
 }

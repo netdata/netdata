@@ -50,28 +50,27 @@ fn locate(
     copies: Option<&mut [Copies]>,
     labels: &OwnedLabels,
     hash: u64,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<(u64, usize, Option<usize>), Interrupted> {
+) -> (u64, usize, Option<usize>) {
     let Some(copies) = copies else {
-        let same = |prior: usize| Ok(rows[prior].same(labels));
-        return Ok((hash, 0, index.find(hash, same, control, account)?));
+        let same = |prior: usize| rows[prior].same(labels);
+        return (hash, 0, index.find(hash, same, account));
     };
     let find = |copies: &[Copies], key, copy| {
-        let same = |prior: usize| Ok(copies[prior].copy == copy && rows[prior].same(labels));
-        index.find(key, same, control, account)
+        let same = |prior: usize| copies[prior].copy == copy && rows[prior].same(labels);
+        index.find(key, same, account)
     };
-    let Some(first) = find(copies, hash, 0)? else {
-        return Ok((hash, 0, None));
+    let Some(first) = find(copies, hash, 0) else {
+        return (hash, 0, None);
     };
     let copy = copies[first].seen;
     copies[first].seen += 1;
     if copy == 0 {
-        return Ok((hash, 0, Some(first)));
+        return (hash, 0, Some(first));
     }
     // Each copy has its own key, so that many equal rows do not form one long probe chain.
     let key = hash ^ crate::model::label_hash::avalanche(copy as u64);
-    Ok((key, copy, find(copies, key, copy)?))
+    (key, copy, find(copies, key, copy))
 }
 
 pub(crate) struct BinaryState {
@@ -100,7 +99,6 @@ impl BinaryState {
         runs: &mut Runs<'r, 'q, Q>,
         delayed: bool,
         clock: NodeClock,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, ExecutionError> {
         let BinarySpec {
@@ -113,15 +111,14 @@ impl BinaryState {
         } = spec;
         let (child, children) = child_run(runs, *left);
         let inherit_left = operator.is_set() && child.mark_may_change(children);
-        let left_rows = child.current_descriptors(0, control, account)?;
+        let left_rows = child.current_descriptors(0, account)?;
         let (child, children) = child_run(runs, *right);
         let inherit =
             inherit_left || *operator == TokenKind::LOR && child.mark_may_change(children);
-        let right_rows = child.current_descriptors(0, control, account)?;
+        let right_rows = child.current_descriptors(0, account)?;
         let plan = crate::functions::binary::vector_matching::Plan::new(
             [left_rows, right_rows],
             matching,
-            control,
             account,
         )?;
         Ok(Self {
@@ -149,15 +146,8 @@ impl BinaryState {
         })
     }
 
-    pub(crate) fn labels(
-        &self,
-        ordinal: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Vec<LabelRef<'_>>, ExecutionError> {
-        self.output_labels[ordinal]
-            .views_checked(account, control)
-            .map_err(Into::into)
+    pub(crate) fn labels(&self, ordinal: usize, account: &QueryAccounting) -> Vec<LabelRef<'_>> {
+        self.output_labels[ordinal].views_checked(account)
     }
 
     pub(crate) fn inherits_late_mark(&self) -> bool {
@@ -216,7 +206,6 @@ impl BinaryState {
         }
         if let OutputNames::Operands(entries) = &mut self.output_names {
             for entry in &mut **entries {
-                parent.control.check()?;
                 let child = if *entry & 2 == 0 {
                     &self.left
                 } else {
@@ -233,7 +222,6 @@ impl BinaryState {
     pub(crate) fn rebind<Q: QueryProvider>(
         &mut self,
         runs: &mut Runs<'_, '_, Q>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let counts = [self.left, self.right].map(|id| runs[id].as_ref().unwrap().cardinality());
@@ -246,14 +234,13 @@ impl BinaryState {
         }
         let mut new_rows = |id: usize, start| {
             let child = runs[id].as_mut().unwrap();
-            child.current_descriptors(start, control, account)
+            child.current_descriptors(start, account)
         };
         let rows = [
             new_rows(self.left, bounds[0])?,
             new_rows(self.right, bounds[1])?,
         ];
-        self.plan
-            .append_rows(rows, &self.matching, control, account)?;
+        self.plan.append_rows(rows, &self.matching, account)?;
         self.fixed_complete = false;
         Ok(())
     }
@@ -270,7 +257,7 @@ impl BinaryState {
         if self.matching_error.is_some() {
             return Ok(Produced::Vector(0));
         }
-        self.rebind(runs, run.control, run.account)?;
+        self.rebind(runs, run.account)?;
         if self.fixed_complete && self.complete {
             self.output_mut().set_computed_time(time);
             return Ok(Produced::Vector(0));
@@ -291,12 +278,13 @@ impl BinaryState {
         output.samples.clear();
         // A fixed join runs again at every step while an operand such as vector(1) does not count as complete.
         for copies in self.copies.iter_mut().flat_map(|copies| copies.iter_mut()) {
-            run.control.check()?;
             copies.seen = 0;
         }
         let mut selected = (0, 0, false);
+        let stride = crate::storage::ControlStride::new(run.control);
         loop {
-            let action = match step.advance(options, &mut self.cache, run.control, run.account) {
+            stride.step()?;
+            let action = match step.advance(options, &mut self.cache, run.account) {
                 Ok(action) => action,
                 // Go finishes both operand matrices before matching. The root clock keeps reading them.
                 Err(error @ (EvaluationError::Invalid(_) | EvaluationError::Runtime(_)))
@@ -317,14 +305,13 @@ impl BinaryState {
                         selected = (side, sample.ordinal, sample.drop_name);
                         let value = OwnedValue::from_sample_with(
                             sample.value.as_ref(),
-                            HistogramWork::new(run.control, run.account),
-                        )?;
+                            HistogramWork::new(run.account),
+                        );
                         step.receive(crate::base::statistics::ValueParts::new(value, run.account));
                     } else {
                         step.activate(
                             side,
                             input.samples.iter().map(|sample| sample.ordinal),
-                            run.control,
                             run.account,
                         )?;
                     }
@@ -346,9 +333,8 @@ impl BinaryState {
                         self.copies.as_deref_mut(),
                         labels,
                         hash,
-                        run.control,
                         run.account,
-                    )?;
+                    );
                     let ordinal = if let Some(ordinal) = existing {
                         // rangeEval fixes a set series' mark when its first point creates the series.
                         if !self.operator.is_set() {
@@ -359,8 +345,7 @@ impl BinaryState {
                         ordinal
                     } else {
                         let ordinal = self.output_labels.len();
-                        self.output_labels
-                            .push(labels.copy_checked(run.account, run.control)?);
+                        self.output_labels.push(labels.copy_checked(run.account));
                         self.output_names.push(drop_name, selected.0, selected.1);
                         if let Some(copies) = &mut self.copies {
                             copies.push(Copies {
@@ -372,10 +357,9 @@ impl BinaryState {
                         self.output_index.insert_new(
                             key,
                             ordinal,
-                            |prior| Ok(self.output_hashes[prior]),
-                            run.control,
+                            |prior| self.output_hashes[prior],
                             run.account,
-                        )?;
+                        );
                         ordinal
                     };
                     let mut sample = TickSample::computed_value(ordinal, parts, time);
@@ -395,9 +379,8 @@ impl BinaryState {
                             b"",
                             run.compiled.expression.arena[node].span,
                             &run.compiled.expression.source,
-                            run.control,
                             run.account,
-                        )?;
+                        );
                     }
                     break;
                 }

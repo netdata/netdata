@@ -21,6 +21,7 @@ fn enumerate(
     account: &QueryAccounting,
     annotations: &mut Annotations,
 ) -> Result<(), ExecutionError> {
+    control.check()?;
     sink.begin_checked(
         OutputHeader {
             value_type: ValueType::Vector,
@@ -35,11 +36,9 @@ fn enumerate(
     let mut stopped = false;
     let mut row = 0_u64;
     let selected_result = (|| -> Result<(), ExecutionError> {
-        control.check_now()?;
         account.provider_call();
         let query = provider.open(bounds, control)?;
         for index in 0..selectors.len().max(1) {
-            control.check_now()?;
             let selector = selectors.get(index).copied();
             let matchers = selector.map_or(&[][..], |value| value.matchers());
             account.provider_call();
@@ -53,12 +52,11 @@ fn enumerate(
                 control,
             )?;
             let failure = loop {
-                control.check_now()?;
                 account.provider_call();
                 match selected.next(control) {
                     Ok(Some(series)) => {
-                        let labels = series.accept_labels(account, control)?;
-                        if !matches_checked(&labels, matchers, Some(account), control)? {
+                        let labels = series.accept_labels(account)?;
+                        if !matches_checked(&labels, matchers, Some(account)) {
                             continue;
                         }
                         let keep_going = sink.metadata_row(row, &labels, control, account)?;
@@ -74,19 +72,15 @@ fn enumerate(
             };
             account.provider_call();
             for index in 0..selected.diagnostic_count() {
-                if failure.is_none() {
-                    control.check()?;
-                }
                 account.work(1);
                 account.provider_call();
                 selected.diagnostic(index, |note| {
                     notes.add_provider(
                         note,
                         selector.map_or(&[][..], |value| value.source()),
-                        failure.is_none().then_some(control),
                         account,
                     )
-                })?;
+                });
             }
             if let Some(error) = failure {
                 return Err(error.into());
@@ -99,7 +93,6 @@ fn enumerate(
     })();
     *annotations = notes.finish();
     selected_result?;
-    control.check()?;
     if !annotations.is_empty() {
         sink.chunk_checked(OutputChunk::Annotations(annotations), control, account)?;
     }
@@ -121,12 +114,10 @@ export! {
         let control = unsafe { control(raw_control) }?;
         let provider = unsafe { provider::Provider::new(raw_provider, &account) }?;
         let observation = account.execution();
-        control.begin_scope();
         let mut annotations = Annotations::default();
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Result<(), ExecutionError>, Invalid> {
             let phase = account.phase(crate::base::statistics::Phase::Execution);
             for value in raw {
-                if let Err(error) = control.check() { return Ok(Err(error.into())); }
                 account.work(1);
                 selectors.push(unsafe { borrow::<selection::Selector, _>(*value) }?);
             }

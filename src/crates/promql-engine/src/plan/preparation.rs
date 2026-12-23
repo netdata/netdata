@@ -9,7 +9,6 @@ use crate::{
     model::result::OutputHeader,
     plan::rules::EvaluationError,
     plan::time::Timing,
-    storage::{Control, Interrupted},
 };
 use go_std::math;
 use std::io::Write;
@@ -109,7 +108,6 @@ impl<'p> Prepared<'p> {
         preprocessing: &'p crate::plan::preprocess::Preprocessing,
         header: OutputHeader,
         no_step_interval_ms: i64,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, EvaluationError> {
         Self::with_timing(
@@ -118,7 +116,6 @@ impl<'p> Prepared<'p> {
             header,
             Timing::milliseconds(header),
             no_step_interval_ms,
-            control,
             account,
         )
     }
@@ -135,7 +132,6 @@ impl<'p> Prepared<'p> {
         header: OutputHeader,
         timing: Timing,
         no_step_interval_ms: i64,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, EvaluationError> {
         let context = QueryContext::timing(timing);
@@ -154,7 +150,6 @@ impl<'p> Prepared<'p> {
         let mut needed = false;
         let mut has_info = false;
         for (index, node) in expression.arena.nodes.iter().enumerate() {
-            control.check()?;
             account.work(1);
             has_info |= preprocessing.visited[index]
                 && matches!(&node.expression, Expr::Call { function: Some(function), .. }
@@ -180,7 +175,6 @@ impl<'p> Prepared<'p> {
         let durations = if needed {
             let mut durations = Vec::new();
             for node in &expression.arena.nodes {
-                control.check()?;
                 account.work(1);
                 durations.push(match &node.expression {
                     Expr::Selector(selector) => [0, 0, selector.modifiers.original_offset],
@@ -196,14 +190,13 @@ impl<'p> Prepared<'p> {
             }
             let mut tasks = vec![expression.root];
             while let Some(node) = tasks.pop() {
-                control.check()?;
                 account.work(1);
                 let value = &expression.arena[node].expression;
                 match value {
                     Expr::Selector(selector) => {
                         if let Some(offset) = selector.modifiers.original_offset_expression {
                             durations[node.0][OFFSET_SLOT] =
-                                duration(expression, offset, true, context, control, account)?;
+                                duration(expression, offset, true, context, account)?;
                         }
                     }
                     Expr::Matrix {
@@ -211,7 +204,7 @@ impl<'p> Prepared<'p> {
                         ..
                     } => {
                         durations[node.0][RANGE_SLOT] =
-                            duration(expression, *range, false, context, control, account)?;
+                            duration(expression, *range, false, context, account)?;
                     }
                     Expr::Subquery {
                         range_expression,
@@ -221,21 +214,20 @@ impl<'p> Prepared<'p> {
                     } => {
                         if let Some(offset) = modifiers.original_offset_expression {
                             durations[node.0][OFFSET_SLOT] =
-                                duration(expression, offset, true, context, control, account)?;
+                                duration(expression, offset, true, context, account)?;
                         }
                         if let Some(step) = step_expression {
                             durations[node.0][STEP_SLOT] =
-                                duration(expression, *step, false, context, control, account)?;
+                                duration(expression, *step, false, context, account)?;
                         }
                         if let Some(range) = range_expression {
                             durations[node.0][RANGE_SLOT] =
-                                duration(expression, *range, false, context, control, account)?;
+                                duration(expression, *range, false, context, account)?;
                         }
                     }
                     _ => (),
                 }
                 for child in value.children().rev() {
-                    control.check()?;
                     account.work(1);
                     tasks.push(child);
                 }
@@ -257,23 +249,17 @@ impl<'p> Prepared<'p> {
         if has_info {
             result.request_flags = Some(crate::plan::preprocess::evaluation_flags(
                 expression,
-                control,
                 account,
                 None,
-                |root| {
-                    result
-                        .info_reference_details(expression, root, control, account)
-                        .map(|(_, uniform)| uniform)
-                },
-            )?);
+                |root| result.info_reference_details(expression, root, account).1,
+            ));
         }
         result.scopes = Some(crate::plan::scopes::Scopes::new(
             expression,
             &result,
             no_step_interval_ms,
-            control,
             account,
-        )?);
+        ));
         Ok(result)
     }
 
@@ -291,10 +277,8 @@ impl<'p> Prepared<'p> {
     pub(crate) fn activate(
         &self,
         header: OutputHeader,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<i64>, EvaluationError> {
-        control.check()?;
         account.work(1);
         if header.end_ms < header.start_ms {
             return Ok(None);
@@ -302,25 +286,17 @@ impl<'p> Prepared<'p> {
         crate::plan::scopes::Grid::from(header)
             .steps()
             .map(Some)
-            .map_err(|fault| self.grid_error(fault, control, account))
+            .map_err(|fault| self.grid_error(fault, account))
     }
 
     fn grid_error(
         &self,
         fault: crate::plan::scopes::GridFault,
-        control: &Control,
         account: &QueryAccounting,
     ) -> EvaluationError {
         let mut message = Vec::new();
-        match crate::model::result::append_bytes_checked(
-            &mut message,
-            fault.message(),
-            account,
-            control,
-        ) {
-            Ok(()) => EvaluationError::WrappedRuntime(message),
-            Err(error) => error.into(),
-        }
+        crate::model::result::append_bytes_checked(&mut message, fault.message(), account);
+        EvaluationError::WrappedRuntime(message)
     }
     pub(crate) fn flags(&self) -> &crate::plan::preprocess::EvaluationFlags {
         self.request_flags
@@ -428,16 +404,10 @@ impl<'p> Prepared<'p> {
             .map_or(fallback, |scopes| scopes.value(node).header(fallback))
     }
 
-    pub(crate) fn index_error(
-        &self,
-        index: i64,
-        length: i64,
-        control: &Control,
-    ) -> Result<(), EvaluationError> {
+    pub(crate) fn index_error(&self, index: i64, length: i64) -> Result<(), EvaluationError> {
         if index >= 0 && index < length {
             return Ok(());
         }
-        control.check()?;
         let mut message = Vec::new();
         write!(
             message,
@@ -447,18 +417,13 @@ impl<'p> Prepared<'p> {
         Err(EvaluationError::WrappedRuntime(message))
     }
 
-    pub(crate) fn statistics_index(
-        &self,
-        node: NodeId,
-        index: i64,
-        control: &Control,
-    ) -> Result<(), EvaluationError> {
+    pub(crate) fn statistics_index(&self, node: NodeId, index: i64) -> Result<(), EvaluationError> {
         if let Some(length) = self
             .scopes
             .as_ref()
             .and_then(|scopes| scopes.tracking(node))
         {
-            self.index_error(index, length, control)?;
+            self.index_error(index, length)?;
         }
         Ok(())
     }
@@ -467,7 +432,6 @@ impl<'p> Prepared<'p> {
         &self,
         node: NodeId,
         time_ms: i64,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         if self.flags().boundaries[node.0]
@@ -486,22 +450,17 @@ impl<'p> Prepared<'p> {
             .value(node);
         let index =
             crate::plan::scopes::quotient(time_ms.wrapping_sub(grid.start_ms), grid.interval_ms)
-                .map_err(|fault| self.grid_error(fault, control, account))?;
-        self.statistics_index(node, index, control)
+                .map_err(|fault| self.grid_error(fault, account))?;
+        self.statistics_index(node, index)
     }
 
     pub(crate) fn slice_capacity(
         &self,
         capacity: i64,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         if capacity < 0 {
-            return Err(self.grid_error(
-                crate::plan::scopes::GridFault::NegativeCapacity,
-                control,
-                account,
-            ));
+            return Err(self.grid_error(crate::plan::scopes::GridFault::NegativeCapacity, account));
         }
         Ok(())
     }
@@ -509,7 +468,6 @@ impl<'p> Prepared<'p> {
     pub(crate) fn subquery_scope(
         &self,
         node: NodeId,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<crate::plan::scopes::Grid, EvaluationError> {
         match self
@@ -519,7 +477,7 @@ impl<'p> Prepared<'p> {
             .child(node)
         {
             Ok(grid) => Ok(grid),
-            Err(fault) => Err(self.grid_error(fault, control, account)),
+            Err(fault) => Err(self.grid_error(fault, account)),
         }
     }
 
@@ -527,16 +485,14 @@ impl<'p> Prepared<'p> {
         &self,
         expression: &ParsedExpression,
         root: NodeId,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<SelectorReference, Interrupted> {
-        let (reference, uniform) =
-            self.info_reference_details(expression, root, control, account)?;
-        Ok(if uniform {
+    ) -> SelectorReference {
+        let (reference, uniform) = self.info_reference_details(expression, root, account);
+        if uniform {
             reference
         } else {
             SelectorReference::default()
-        })
+        }
     }
 
     // Scalar paths and selector-free vector branches must not supply an info-series reference.
@@ -544,9 +500,8 @@ impl<'p> Prepared<'p> {
         &self,
         expression: &ParsedExpression,
         root: NodeId,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(SelectorReference, bool), Interrupted> {
+    ) -> (SelectorReference, bool) {
         enum Task {
             Visit(NodeId, SelectorReference),
             Finish(usize, bool),
@@ -558,13 +513,11 @@ impl<'p> Prepared<'p> {
         let mut uniform = true;
         let mut reference_free = false;
         while let Some(task) = tasks.pop() {
-            control.check()?;
             account.work(1);
             match task {
                 Task::Finish(base, check_reference_free) => {
                     let mut has_selector = false;
                     while values.len() > base {
-                        control.check()?;
                         account.work(1);
                         has_selector |= values.pop().unwrap();
                     }
@@ -621,7 +574,6 @@ impl<'p> Prepared<'p> {
                     } else {
                         tasks.push(Task::Finish(values.len(), true));
                         for child in value.children().rev() {
-                            control.check()?;
                             account.work(1);
                             tasks.push(Task::Visit(child, scope));
                         }
@@ -629,10 +581,10 @@ impl<'p> Prepared<'p> {
                 }
             }
         }
-        Ok((
+        (
             first.unwrap_or_default(),
             first.is_some() && uniform && !reference_free,
-        ))
+        )
     }
 
     #[cfg(feature = "fixtures")]
@@ -735,14 +687,12 @@ fn duration(
     root: NodeId,
     allowed_negative: bool,
     context: QueryContext,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<i64, EvaluationError> {
     let mut tasks = Vec::new();
     let mut values = Vec::new();
     tasks.push((root, false));
     while let Some((node, finish)) = tasks.pop() {
-        control.check()?;
         account.work(1);
         match &expression.arena[node].expression {
             Expr::Number { value, .. } => values.push(*value),
@@ -787,17 +737,8 @@ fn duration(
                         ));
                     }
                     DIV => lhs / rhs,
-                    MOD | POW => {
-                        let check = || {
-                            account.work(1);
-                            control.check()
-                        };
-                        if *operator == MOD {
-                            math::modulo_with(lhs, rhs, check)?
-                        } else {
-                            math::pow_with(lhs, rhs, check)?
-                        }
-                    }
+                    MOD => math::modulo(lhs, rhs),
+                    POW => math::pow(lhs, rhs),
                     _ => unreachable!("validated duration operator"),
                 };
                 values.push(value);

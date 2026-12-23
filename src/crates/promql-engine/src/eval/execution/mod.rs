@@ -183,37 +183,26 @@ impl Engine {
     ) -> Result<CompiledQuery, CompileError> {
         let _compilation = account.compilation();
         catch_unwind(AssertUnwindSafe(|| {
-            control.begin_scope();
             control.check().map_err(CompileError::Interrupted)?;
             if options.lookback_ms == 0 {
                 options.lookback_ms = EngineOptions::default().lookback_ms;
             }
             options.validate().map_err(CompileError::InvalidOption)?;
-            let output = parser::parse_in(source, options.parser, Some(account), Some(control))
-                .map_err(CompileError::Interrupted)?;
-            control.check().map_err(CompileError::Interrupted)?;
+            let output = parser::parse_in(source, options.parser, Some(account));
             if !output.errors.is_empty() {
                 return Err(CompileError::Parse(output.errors));
             }
             let mut owned_source = Vec::with_capacity(source.len());
-            crate::model::result::append_bytes_checked(&mut owned_source, source, account, control)
-                .map_err(CompileError::Interrupted)?;
+            crate::model::result::append_bytes_checked(&mut owned_source, source, account);
             let mut expression = ParsedExpression {
                 source: owned_source,
                 arena: output.arena,
                 root: output.root.expect("valid expression has a root"),
             };
-            crate::histogram::stats::configure(&mut expression, control, account)
-                .map_err(CompileError::Interrupted)?;
-            let preprocessing = crate::plan::preprocess::preprocess(&expression, control, account)
-                .map_err(CompileError::Interrupted)?;
-            let timestamp_selectors = crate::histogram::stats::timestamp_selectors(
-                &expression,
-                &preprocessing,
-                control,
-                account,
-            )
-            .map_err(CompileError::Interrupted)?;
+            crate::histogram::stats::configure(&mut expression, account);
+            let preprocessing = crate::plan::preprocess::preprocess(&expression, account);
+            let timestamp_selectors =
+                crate::histogram::stats::timestamp_selectors(&expression, &preprocessing, account);
             Ok(CompiledQuery {
                 expression,
                 preprocessing,
@@ -241,7 +230,6 @@ impl CompiledQuery {
     pub fn preparation_fixture(
         &self,
         request: QueryRequest,
-        control: &Control,
     ) -> Result<serde_json::Value, EvaluationError> {
         let header = match request {
             QueryRequest::Instant { time_ms } => OutputHeader {
@@ -262,22 +250,19 @@ impl CompiledQuery {
             },
         };
         let account = self.engine.query();
-        control.begin_scope();
         let prepared = Prepared::new(
             &self.expression,
             &self.preprocessing,
             header,
             self.options.no_step_subquery_interval_ms,
-            control,
             &account,
         )?;
         let bounds = crate::plan::bounds::find(
             &self.expression,
             self.evaluation_options(header, header.start_ms, &prepared),
             &prepared,
-            control,
             &account,
-        )?;
+        );
         let mut snapshot = prepared.snapshot(&self.expression);
         snapshot["bounds"] = serde_json::json!([bounds.start_ms, bounds.end_ms]);
         Ok(snapshot)
@@ -287,31 +272,26 @@ impl CompiledQuery {
     pub fn selection_fixture(
         &self,
         request: QueryRequest,
-        control: &Control,
     ) -> Result<serde_json::Value, EvaluationError> {
         use serde_json::json;
         let account = self.engine.query();
-        control.begin_scope();
         let header = self.header(request)?;
         let prepared = Prepared::new(
             &self.expression,
             &self.preprocessing,
             header,
             self.options.no_step_subquery_interval_ms,
-            control,
             &account,
         )?;
         let options = self.evaluation_options(header, header.start_ms, &prepared);
-        let bounds =
-            crate::plan::bounds::find(&self.expression, options, &prepared, control, &account)?;
+        let bounds = crate::plan::bounds::find(&self.expression, options, &prepared, &account);
         let sites = crate::plan::bounds::selection_sites(
             &self.expression,
             options,
             &prepared,
             self.options.no_step_subquery_interval_ms,
-            control,
             &account,
-        )?;
+        );
         let bytes = |value: &[u8]| {
             value
                 .iter()
@@ -461,7 +441,6 @@ impl CompiledQuery {
         account: &QueryAccounting,
         annotations: &mut Annotations,
     ) -> Result<QueryObservations, ExecutionError> {
-        control.begin_scope();
         let observation = account.execution();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let execution_phase = account.phase(crate::base::statistics::Phase::Execution);
@@ -475,19 +454,18 @@ impl CompiledQuery {
                 header,
                 timing,
                 self.options.no_step_subquery_interval_ms,
-                control,
                 account,
             )?;
             let data_bounds = crate::plan::bounds::find(
                 &self.expression,
                 self.evaluation_options(prepared.header, prepared.header.start_ms, &prepared),
                 &prepared,
-                control,
                 account,
-            )?;
-            let plan = operators::PreparedQuery::prepare(self, &prepared, control, account)?;
+            );
+            let plan = operators::PreparedQuery::prepare(self, &prepared, account)?;
             sink.begin_checked(prepared.header, control, account)?;
             {
+                control.check().map_err(EvaluationError::from)?;
                 account.provider_call();
                 let query = provider
                     .open(data_bounds, control)
@@ -511,7 +489,6 @@ impl CompiledQuery {
                 plan.run(self, &catalog, scope, control, account, sink, annotations)?;
                 drop(evaluation_phase);
             }
-            control.check().map_err(EvaluationError::from)?;
             if !annotations.is_empty() {
                 sink.chunk_checked(OutputChunk::Annotations(annotations), control, account)?;
             }
@@ -607,15 +584,14 @@ impl CompiledQuery {
     fn grouping_drops_metadata(
         grouping: Option<&[Vec<u8>]>,
         without: bool,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<bool, Interrupted> {
+    ) -> bool {
         for name in [b"__name__".as_slice(), b"__type__", b"__unit__"] {
-            if crate::model::label_sets::keep_name(name, grouping, without, control, account)? {
-                return Ok(false);
+            if crate::model::label_sets::keep_name(name, grouping, without, account) {
+                return false;
             }
         }
-        Ok(true)
+        true
     }
 
     fn evaluation_options(

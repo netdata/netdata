@@ -20,11 +20,10 @@ fn prepare_and_drop(query: &[u8]) {
         &compiled.preprocessing,
         header,
         compiled.options.no_step_subquery_interval_ms,
-        &control,
         &account,
     )
     .unwrap();
-    let plan = PreparedQuery::prepare(&compiled, &prepared, &control, &account).unwrap();
+    let plan = PreparedQuery::prepare(&compiled, &prepared, &account).unwrap();
     drop(plan);
     drop(prepared);
     drop(compiled);

@@ -12,7 +12,6 @@ use crate::{
     model::result::OwnedValue,
     model::value::SampleRef,
     plan::rules::EvaluationError,
-    storage::Control,
 };
 
 #[derive(Default)]
@@ -156,30 +155,28 @@ impl Kernel {
         match self {
             Self::Fold(step) => step.receive_with(*sample, work).map_err(fold_error),
             Self::Rate(step) => step.receive_with(sample, work).map_err(Into::into),
-            Self::Numeric(step) => step
+            Self::Numeric(step) => Ok(step
                 .as_mut()
                 .expect("numeric pass")
-                .receive_with(*sample, work)
-                .map_err(Into::into),
-            Self::Mad(step) => step.receive_with(*sample, work).map_err(Into::into),
+                .receive_with(*sample, work)),
+            Self::Mad(step) => Ok(step.receive_with(*sample, work)),
             Self::Quantile(step) => step.receive_with(*sample, work).map_err(Into::into),
         }
     }
 
     pub(crate) fn finish_pass(
         &mut self,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Pass, EvaluationError> {
         let output: Output = match self {
             Self::Fold(step) => {
-                let Some(result) = step.finish_pass(control, account).map_err(fold_error)? else {
+                let Some(result) = step.finish_pass(account).map_err(fold_error)? else {
                     return Ok(Pass::Replay);
                 };
                 result.into()
             }
             Self::Rate(step) => {
-                let Some(result) = step.finish_pass(control, account)? else {
+                let Some(result) = step.finish_pass(account)? else {
                     return Ok(Pass::Replay);
                 };
                 result.into()
@@ -193,7 +190,7 @@ impl Kernel {
                 result.into()
             }
             Self::Mad(step) => {
-                let result = match step.finish_pass(control, account)? {
+                let result = match step.finish_pass(account)? {
                     crate::functions::temporal_quantile::Pass::Replay => return Ok(Pass::Replay),
                     crate::functions::temporal_quantile::Pass::Backing(backing) => {
                         return Ok(Pass::Backing(backing));
@@ -203,7 +200,7 @@ impl Kernel {
                 result.into()
             }
             Self::Quantile(step) => {
-                let result = match step.finish_pass(control, account)? {
+                let result = match step.finish_pass(account)? {
                     temporal_quantile::Pass::Replay => return Ok(Pass::Replay),
                     temporal_quantile::Pass::Backing(backing) => return Ok(Pass::Backing(backing)),
                     temporal_quantile::Pass::Complete(result) => result,

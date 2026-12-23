@@ -12,7 +12,6 @@ use crate::{
     model::result::{OwnedLabels, OwnedValue, append_bytes_checked},
     plan::preparation::Prepared,
     plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions},
-    storage::{Control, Interrupted},
     support::heap_sort,
     support::position_index::PositionIndex,
 };
@@ -42,7 +41,6 @@ impl Plan {
         expression: &ParsedExpression,
         node: NodeId,
         prepared: &Prepared,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, EvaluationError> {
         let Expr::Aggregate {
@@ -54,56 +52,50 @@ impl Plan {
         else {
             unreachable!("typed count_values parameter")
         };
-        control.check()?;
         account.work(1);
         let parameter = prepared
             .preprocessing
-            .child(expression, node, *parameter, control, account)?;
+            .child(expression, node, *parameter, account);
         let Expr::String(name) = &expression.arena[parameter].expression else {
             assert!(matches!(
                 expression.arena[parameter].expression,
                 Expr::Paren(_)
             ));
-            return Err(label_functions::string_literal_error(control, account)?);
+            return Err(label_functions::string_literal_error(account));
         };
-        if !label_functions::valid_name(name, account, control)? {
+        if !label_functions::valid_name(name, account) {
             let mut message = Vec::new();
-            append_bytes_checked(&mut message, b"invalid label name ", account, control)?;
-            label_sets::quoted(&mut message, name, control, account)?;
+            append_bytes_checked(&mut message, b"invalid label name ", account);
+            label_sets::quoted(&mut message, name, account);
             return Err(EvaluationError::Runtime(message));
         }
         let mut destination = Vec::new();
-        append_bytes_checked(&mut destination, name, account, control)?;
+        append_bytes_checked(&mut destination, name, account);
         let mut names = Vec::new();
         for name in grouping.as_deref().unwrap_or(&[]) {
             let mut copy = Vec::new();
-            append_bytes_checked(&mut copy, name, account, control)?;
+            append_bytes_checked(&mut copy, name, account);
             names.push(copy);
         }
         if !without {
             let mut copy = Vec::new();
-            append_bytes_checked(&mut copy, &destination, account, control)?;
+            append_bytes_checked(&mut copy, &destination, account);
             names.push(copy);
         }
-        heap_sort::sort_by_with(&mut names, Some(control), Some(account), |left, right| {
-            label_sets::compare(left, right, control, account)
-        })?;
+        heap_sort::sort(&mut names, account, |left, right| {
+            label_sets::compare(left, right, account)
+        });
         Ok(Self {
             destination,
             grouping: names,
             without: *without,
         })
     }
-    fn hash(
-        &self,
-        labels: &OwnedLabels,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<u64, Interrupted> {
+    fn hash(&self, labels: &OwnedLabels, account: &QueryAccounting) -> u64 {
         if !self.without && self.grouping.is_empty() {
-            Ok(0)
+            0
         } else {
-            label_hash::grouping(labels, control, account)
+            label_hash::grouping(labels, account)
         }
     }
 }
@@ -127,60 +119,47 @@ impl Cache {
         self.entries.len()
     }
 
-    fn find(
-        &self,
-        hash: u64,
-        labels: &OwnedLabels,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<usize>, Interrupted> {
+    fn find(&self, hash: u64, labels: &OwnedLabels, account: &QueryAccounting) -> Option<usize> {
         if let Some(lookup) = &self.lookup {
             return lookup.find(
                 hash,
-                |prior| label_sets::same(&self.entries[prior].labels, labels, control, account),
-                control,
+                |prior| label_sets::same(&self.entries[prior].labels, labels, account),
                 account,
             );
         }
         for (ordinal, candidate) in self.entries.iter().enumerate() {
-            control.check()?;
             account.work(1);
-            if label_sets::same(&candidate.labels, labels, control, account)? {
-                return Ok(Some(ordinal));
+            if label_sets::same(&candidate.labels, labels, account) {
+                return Some(ordinal);
             }
         }
-        Ok(None)
+        None
     }
     fn insert(
         &mut self,
         hash: u64,
         labels: &OwnedLabels,
         plan: &Plan,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<usize, EvaluationError> {
-        let labels = labels.copy_checked(account, control)?;
+    ) -> usize {
+        let labels = labels.copy_checked(account);
         let ordinal = self.entries.len();
         let binding = Binding { labels };
         if ordinal < LINEAR_ENTRIES {
             self.entries.push(binding);
-            return Ok(ordinal);
+            return ordinal;
         }
-        control.check()?;
         self.entries.reserve(1);
-        control.check()?;
         insert_position(
             &mut self.lookup,
             hash,
             ordinal,
-            |prior| plan.hash(&self.entries[prior].labels, control, account),
-            control,
+            |prior| plan.hash(&self.entries[prior].labels, account),
             account,
-        )?;
+        );
         // The index and reserved vector become visible together, before another fallible check.
         self.entries.push(binding);
-        control.check()?;
-        Ok(ordinal)
+        ordinal
     }
 }
 #[derive(Clone, Copy)]
@@ -213,7 +192,6 @@ impl<'a> Step<'a> {
     pub(crate) fn receive(
         &mut self,
         sample: EvaluatedSample<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         let mut value = Vec::new();
@@ -222,24 +200,20 @@ impl<'a> Step<'a> {
                 go_std::strconv::append_fixed(&mut value, *value_float)
             }
             OwnedValue::Histogram(histogram) => {
-                crate::histogram::text::append(&mut value, histogram.as_ref(), control, account)?
+                crate::histogram::text::append(&mut value, histogram.as_ref(), account)?
             }
         }
-        let labels = self.group_labels(&sample.labels, &value, control, account)?;
-        let hash = self.plan.hash(&labels, control, account)?;
+        let labels = self.group_labels(&sample.labels, &value, account)?;
+        let hash = self.plan.hash(&labels, account);
         if let Some(lookup) = &self.lookup {
-            if let Some(position) = lookup.find(
-                hash,
-                |prior| Ok(self.groups[prior].hash == hash),
-                control,
-                account,
-            )? {
+            if let Some(position) =
+                lookup.find(hash, |prior| self.groups[prior].hash == hash, account)
+            {
                 self.groups[position].count = self.groups[position].count.wrapping_add(1);
                 return Ok(());
             }
         } else {
             for group in &mut *self.groups {
-                control.check()?;
                 account.work(1);
                 if group.hash == hash {
                     group.count = group.count.wrapping_add(1);
@@ -258,91 +232,80 @@ impl<'a> Step<'a> {
             self.groups.push(group);
             return Ok(());
         }
-        control.check()?;
         self.groups.reserve(1);
-        control.check()?;
         insert_position(
             &mut self.lookup,
             hash,
             self.groups.len(),
-            |prior| Ok(self.groups[prior].hash),
-            control,
+            |prior| self.groups[prior].hash,
             account,
-        )?;
+        );
         self.groups.push(group);
-        control.check()?;
         Ok(())
     }
     fn group_labels(
         &self,
         source: &OwnedLabels,
         value: &[u8],
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<OwnedLabels, EvaluationError> {
         let destination = &self.plan.destination;
         let mut inserted = false;
         // Validate the virtual replacement before discarding any field through grouping.
         for label in &*source.0 {
-            control.check()?;
             account.work(1);
-            let order = label_sets::compare(destination, &label.name, control, account)?;
+            let order = label_sets::compare(destination, &label.name, account);
             if !inserted && !order.is_gt() {
-                crate::model::label_encoding::field(destination, control, account)?;
-                crate::model::label_encoding::field(value, control, account)?;
+                crate::model::label_encoding::field(destination, account)?;
+                crate::model::label_encoding::field(value, account)?;
                 inserted = true;
             }
             if !order.is_eq() {
-                crate::model::label_encoding::field(&label.name, control, account)?;
-                crate::model::label_encoding::field(&label.value, control, account)?;
+                crate::model::label_encoding::field(&label.name, account)?;
+                crate::model::label_encoding::field(&label.value, account)?;
             }
         }
         if !inserted {
-            crate::model::label_encoding::field(destination, control, account)?;
-            crate::model::label_encoding::field(value, control, account)?;
+            crate::model::label_encoding::field(destination, account)?;
+            crate::model::label_encoding::field(value, account)?;
         }
-        let mut labels = source.copy_filtered_checked(account, control, |label| {
-            if label_sets::equal(&label.name, destination, control, account)? {
-                return Ok(false);
+        let mut labels = source.copy_filtered_checked(account, |label| {
+            if label_sets::equal(&label.name, destination, account) {
+                return false;
             }
             label_sets::keep_name(
                 &label.name,
                 Some(&self.plan.grouping),
                 self.plan.without,
-                control,
                 account,
             )
-        })?;
+        });
         if label_sets::keep_name(
             destination,
             Some(&self.plan.grouping),
             self.plan.without,
-            control,
             account,
-        )? {
-            labels.set(destination, value, account, control)?;
+        ) {
+            labels.set(destination, value, account);
         }
-        control.check()?;
         Ok(labels)
     }
     pub(crate) fn finish_in_order(
         &mut self,
         options: EvaluationOptions,
         preparation: Preparation<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         // Finish reorders groups; their collection positions must not survive that boundary.
         self.lookup = None;
         if !options.delayed_name_removal || options.start_ms != options.end_ms {
             for group in &mut *self.groups {
-                group.full_hash = label_hash::full(&group.labels, control, account)?;
+                group.full_hash = label_hash::full(&group.labels, account)?;
             }
-            heap_sort::sort(&mut self.groups, control, account, |left, right| {
+            heap_sort::sort(&mut self.groups, account, |left, right| {
                 left.full_hash.cmp(&right.full_hash)
-            })?;
+            });
             for pair in self.groups.windows(2) {
-                control.check()?;
                 account.work(1);
                 if pair[0].full_hash == pair[1].full_hash {
                     return Err(EvaluationError::Invalid(
@@ -352,15 +315,13 @@ impl<'a> Step<'a> {
             }
         }
         if !options.delayed_name_removal || options.start_ms != options.end_ms {
-            heap_sort::sort(&mut self.groups, control, account, |a, b| {
-                a.ordinal.cmp(&b.ordinal)
-            })?;
+            heap_sort::sort(&mut self.groups, account, |a, b| a.ordinal.cmp(&b.ordinal));
         }
         for group in &mut *self.groups {
             let mut cache = preparation.cache.borrow_mut();
-            group.ordinal = match cache.find(group.hash, &group.labels, control, account)? {
+            group.ordinal = match cache.find(group.hash, &group.labels, account) {
                 Some(ordinal) => ordinal,
-                None => cache.insert(group.hash, &group.labels, self.plan, control, account)?,
+                None => cache.insert(group.hash, &group.labels, self.plan, account),
             };
         }
         Ok(())
@@ -388,30 +349,28 @@ fn insert_position(
     lookup: &mut Option<Box<PositionIndex>>,
     hash: u64,
     position: usize,
-    mut hash_of: impl FnMut(usize) -> Result<u64, Interrupted>,
-    control: &Control,
+    mut hash_of: impl FnMut(usize) -> u64,
     account: &QueryAccounting,
-) -> Result<(), Interrupted> {
+) {
     if let Some(lookup) = lookup {
-        lookup.insert_new(hash, position, hash_of, control, account)?;
+        lookup.insert_new(hash, position, hash_of, account);
     } else if position == LINEAR_ENTRIES {
         // Tiny owners retain their original scan; publish the complete index only after growth.
         let mut index = PositionIndex::new();
         for prior in 0..position {
-            control.check()?;
             account.work(1);
-            let prior_hash = hash_of(prior)?;
-            index.insert_new(prior_hash, prior, &mut hash_of, control, account)?;
+            let prior_hash = hash_of(prior);
+            index.insert_new(prior_hash, prior, &mut hash_of, account);
         }
-        index.insert_new(hash, position, hash_of, control, account)?;
+        index.insert_new(hash, position, hash_of, account);
         *lookup = Some(Box::new(index));
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::{
         base::accounting::EngineAccounting, histogram::work::HistogramWork,
         testing::test_storage::group_preparation,
@@ -466,13 +425,12 @@ mod tests {
     fn count_values_lookup_keeps_group_collisions_and_transfers_exact_bindings() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let plan = plan();
         let cache = RefCell::new(Cache::new());
         let first = labels(&[(b"a", b"b\xffx\xffy")]);
         let second = labels(&[(b"a", b"b"), (b"x", b"y")]);
-        let hash = plan.hash(&first, &control, &account).unwrap();
-        assert_eq!(hash, plan.hash(&second, &control, &account).unwrap());
+        let hash = plan.hash(&first, &account);
+        assert_eq!(hash, plan.hash(&second, &account));
         let mut step = Step::new(&plan);
         for index in 0..16 {
             step.receive(
@@ -480,18 +438,13 @@ mod tests {
                     labels(&[(b"a", index.to_string().as_bytes())]),
                     OwnedValue::Float(7.0),
                 ),
-                &control,
                 &account,
             )
             .unwrap();
         }
         for key in [&first, &second] {
             step.receive(
-                sample(
-                    key.copy_checked(&account, &control).unwrap(),
-                    OwnedValue::Float(7.0),
-                ),
-                &control,
+                sample(key.copy_checked(&account), OwnedValue::Float(7.0)),
                 &account,
             )
             .unwrap();
@@ -500,180 +453,26 @@ mod tests {
         assert_eq!(step.groups.len(), 17);
         let collided = step.groups.iter().find(|group| group.hash == hash).unwrap();
         assert_eq!(collided.count, 2);
-        assert!(label_sets::same(&collided.labels, &first, &control, &account).unwrap());
-        step.finish_in_order(options(), Preparation { cache: &cache }, &control, &account)
+        assert!(label_sets::same(&collided.labels, &first, &account));
+        step.finish_in_order(options(), Preparation { cache: &cache }, &account)
             .unwrap();
         assert!(step.lookup.is_none());
         drop(step);
         let mut step = Step::new(&plan);
         step.receive(
-            sample(
-                second.copy_checked(&account, &control).unwrap(),
-                OwnedValue::Float(7.0),
-            ),
-            &control,
+            sample(second.copy_checked(&account), OwnedValue::Float(7.0)),
             &account,
         )
         .unwrap();
-        step.finish_in_order(options(), Preparation { cache: &cache }, &control, &account)
+        step.finish_in_order(options(), Preparation { cache: &cache }, &account)
             .unwrap();
         drop(step);
         let mut cache = cache.into_inner();
         assert_eq!(cache.entries.len(), 18);
         for key in [labels(&[]), labels(&[(b"a", b"new")])] {
-            let hash = plan.hash(&key, &control, &account).unwrap();
-            assert_eq!(cache.find(hash, &key, &control, &account).unwrap(), None);
-            cache.insert(hash, &key, &plan, &control, &account).unwrap();
-        }
-    }
-
-    #[test]
-    fn count_values_lookup_growth_cancellation_keeps_a_consistent_table() {
-        for prior in [8, 10] {
-            let successful_work = {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
-                let control = Control::default();
-                let plan = plan();
-                let mut cache = Cache::new();
-                for index in 0..prior {
-                    let key = labels(&[(b"a", index.to_string().as_bytes())]);
-                    let hash = plan.hash(&key, &control, &account).unwrap();
-                    cache.insert(hash, &key, &plan, &control, &account).unwrap();
-                }
-                let key = labels(&[(b"a", b"new")]);
-                let hash = plan.hash(&key, &control, &account).unwrap();
-                let before = account.snapshot().work;
-                cache.insert(hash, &key, &plan, &control, &account).unwrap();
-                account.snapshot().work - before
-            };
-            let mut after_append = 0;
-            for budget in 1..=successful_work {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
-                {
-                    let control = Control::default();
-                    let plan = plan();
-                    let mut cache = Cache::new();
-                    for index in 0..prior {
-                        let key = labels(&[(b"a", index.to_string().as_bytes())]);
-                        let hash = plan.hash(&key, &control, &account).unwrap();
-                        cache.insert(hash, &key, &plan, &control, &account).unwrap();
-                    }
-                    let key = labels(&[(b"a", b"new")]);
-                    let hash = plan.hash(&key, &control, &account).unwrap();
-                    let result = crate::testing::test_storage::interrupt_after_work(
-                        &account,
-                        &control,
-                        budget,
-                        || cache.insert(hash, &key, &plan, &control, &account),
-                    );
-                    assert!(matches!(
-                        result,
-                        Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                    ));
-                    after_append += usize::from(cache.entries.len() == prior + 1);
-                    let fresh = Control::default();
-                    for (ordinal, binding) in cache.entries.iter().enumerate() {
-                        let hash = plan.hash(&binding.labels, &fresh, &account).unwrap();
-                        assert_eq!(
-                            cache.find(hash, &binding.labels, &fresh, &account).unwrap(),
-                            Some(ordinal)
-                        );
-                    }
-                    assert!(cache.entries.len() >= prior);
-                }
-            }
-            assert!(after_append != 0);
-        }
-        for prior in [8, 10] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let mut lookup = None;
-            if prior == 10 {
-                for position in 8..prior {
-                    insert_position(
-                        &mut lookup,
-                        position as u64,
-                        position,
-                        |prior| Ok(prior as u64),
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                }
-            }
-            let mut calls = 0;
-            let result = insert_position(
-                &mut lookup,
-                prior as u64,
-                prior,
-                |_| {
-                    calls += 1;
-                    if prior == 10 || calls == 3 {
-                        control.cancellation.cancel();
-                    }
-                    Ok(0)
-                },
-                &control,
-                &account,
-            );
-            assert!(matches!(result, Err(Interrupted::Cancelled)));
-            assert_eq!(lookup.is_some(), prior == 10);
-        }
-    }
-
-    #[test]
-    fn count_values_lookup_long_copy_and_rehash_are_interruptible() {
-        for rehash in [false, true] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            {
-                let control = Control::default();
-                let plan = plan();
-                let mut cache = Cache::new();
-                for index in 0..if rehash { 10 } else { 1 } {
-                    let mut text = vec![b'x'; if rehash { 32769 } else { 1 }];
-                    text[0] = b'a' + index;
-                    let key = labels(&[(b"a", &text)]);
-                    let hash = plan.hash(&key, &control, &account).unwrap();
-                    cache.insert(hash, &key, &plan, &control, &account).unwrap();
-                }
-                let text = vec![b'z'; if rehash { 1 } else { 32769 }];
-                let key = labels(&[(b"a", &text)]);
-                let hash = plan.hash(&key, &control, &account).unwrap();
-                let before = account.snapshot().work;
-                drop(key.copy_checked(&account, &control).unwrap());
-                let copy_work = account.snapshot().work - before;
-                let before = account.snapshot().work;
-                let result = crate::testing::test_storage::interrupt_after_work(
-                    &account,
-                    &control,
-                    if rehash { copy_work + 64 } else { 64 },
-                    || cache.insert(hash, &key, &plan, &control, &account),
-                );
-                assert!(matches!(
-                    result,
-                    Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                ));
-                let reached = account.snapshot().work - before;
-                if rehash {
-                    assert!(reached >= copy_work + 32768);
-                } else {
-                    assert!(reached >= 1024 && reached < copy_work);
-                }
-                assert_eq!(cache.entries.len(), if rehash { 10 } else { 1 });
-                assert_eq!(cache.lookup.is_some(), rehash);
-                let fresh = Control::default();
-                for (ordinal, binding) in cache.entries.iter().enumerate() {
-                    let hash = plan.hash(&binding.labels, &fresh, &account).unwrap();
-                    assert_eq!(
-                        cache.find(hash, &binding.labels, &fresh, &account).unwrap(),
-                        Some(ordinal)
-                    );
-                }
-            }
+            let hash = plan.hash(&key, &account);
+            assert_eq!(cache.find(hash, &key, &account), None);
+            cache.insert(hash, &key, &plan, &account);
         }
     }
 
@@ -682,14 +481,12 @@ mod tests {
         use crate::{histogram::FloatHistogram, model::value::SampleValueRef};
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let plan = plan();
         let mut step = Step::new(&plan);
         for index in 0..9 {
             let key = index.to_string();
             step.receive(
                 sample(labels(&[(b"a", key.as_bytes())]), OwnedValue::Float(7.0)),
-                &control,
                 &account,
             )
             .unwrap();
@@ -702,15 +499,14 @@ mod tests {
         };
         let value = OwnedValue::from_sample_with(
             SampleValueRef::FloatHistogram(histogram.as_ref()),
-            HistogramWork::new(&control, &account),
-        )
-        .unwrap();
+            HistogramWork::new(&account),
+        );
         let crate::model::value::SampleValueRef::FloatHistogram(raw) = value.as_ref() else {
             panic!("raw float histogram")
         };
         assert_eq!(raw.zero_count, 1.0);
         let error = step
-            .receive(sample(labels(&[(b"a", b"0")]), value), &control, &account)
+            .receive(sample(labels(&[(b"a", b"0")]), value), &account)
             .unwrap_err();
         let EvaluationError::Storage(crate::storage::StorageError::Runtime {
             wrapped: false,
@@ -730,7 +526,6 @@ mod tests {
                     labels(&[(b"a", b"0"), (b"id", &oversized)]),
                     OwnedValue::Float(7.0),
                 ),
-                &control,
                 &account,
             )
             .unwrap_err();
@@ -745,7 +540,6 @@ mod tests {
     fn count_values_keeps_the_grouping_label_and_drops_a_large_payload() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let mut plan = plan();
         plan.without = false;
         let padding = vec![b'p'; 16 * 1024];
@@ -769,13 +563,12 @@ mod tests {
                     source_start_time_ms: 0,
                     drop_name: false,
                 },
-                &control,
                 &account,
             )
             .unwrap();
             assert_eq!(group_preparation::raw(&source), original);
         }
-        step.finish_in_order(options(), Preparation { cache: &cache }, &control, &account)
+        step.finish_in_order(options(), Preparation { cache: &cache }, &account)
             .unwrap();
         let result = step.next(1000, &account).unwrap();
         assert_eq!(result.ordinal, 0);
@@ -825,7 +618,6 @@ mod tests {
         ];
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         for without in [false, true] {
             for destination in [b"0".as_slice(), b"v", b"zz", b"__name__"] {
                 for fields in inputs {
@@ -842,12 +634,8 @@ mod tests {
                     let original = group_preparation::raw(&source);
                     let mut step = Step::new(&plan);
                     for _ in 0..2 {
-                        step.receive(
-                            borrowed_sample(&source, OwnedValue::Float(-0.0)),
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
+                        step.receive(borrowed_sample(&source, OwnedValue::Float(-0.0)), &account)
+                            .unwrap();
                     }
                     let mut expected: BTreeMap<&[u8], &[u8]> = fields.iter().copied().collect();
                     expected.insert(destination, b"-0");
@@ -873,18 +661,13 @@ mod tests {
         // Group hashes deliberately merge these raw byte aliases,while bindings remain exact.
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let plan = plan();
         let first = labels(&[(b"a", b"b\xffx\xffy")]);
         let second = labels(&[(b"a", b"b"), (b"x", b"y")]);
         let mut step = Step::new(&plan);
         for source in [&first, &second] {
-            step.receive(
-                borrowed_sample(source, OwnedValue::Float(7.0)),
-                &control,
-                &account,
-            )
-            .unwrap();
+            step.receive(borrowed_sample(source, OwnedValue::Float(7.0)), &account)
+                .unwrap();
         }
         assert_eq!(step.groups.len(), 1);
         assert_eq!(step.groups[0].count, 2);
@@ -895,168 +678,18 @@ mod tests {
     }
 
     #[test]
-    fn count_values_borrowed_interrupts_comparison_copy_and_replacement() {
-        for (without, empty) in [(false, false), (false, true), (true, false), (true, true)] {
-            let work = {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
-                let control = Control::default();
-                let mut plan = plan();
-                plan.without = without;
-                let source = labels(if empty {
-                    &[]
-                } else {
-                    &[(b"id", b"x"), (b"padding", b"drop"), (b"v", b"old")]
-                });
-                let step = Step::new(&plan);
-                let before = account.snapshot().work;
-                step.group_labels(&source, b"7", &control, &account)
-                    .map(drop)
-                    .unwrap();
-                account.snapshot().work - before
-            };
-            assert!(work > 0 && work < 4096);
-            for budget in 1..=work {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
-                let control = Control::default();
-                let mut plan = plan();
-                plan.without = without;
-                let source = labels(if empty {
-                    &[]
-                } else {
-                    &[(b"id", b"x"), (b"padding", b"drop"), (b"v", b"old")]
-                });
-                let original = group_preparation::raw(&source);
-                let step = Step::new(&plan);
-                let outcome = crate::testing::test_storage::interrupt_after_work(
-                    &account,
-                    &control,
-                    budget,
-                    || {
-                        step.group_labels(&source, b"7", &control, &account)
-                            .map(drop)
-                    },
-                );
-                assert!(
-                    matches!(
-                        outcome,
-                        Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                    ),
-                    "without={without} empty={empty} budget={budget} work={work}"
-                );
-                assert_eq!(group_preparation::raw(&source), original);
-                assert!(step.groups.len() <= 1);
-                assert!(step.groups.iter().all(|group| group.count == 1));
-            }
-        }
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        {
-            let plan = plan();
-            let source = labels(&[]);
-            let mut complete = Step::new(&plan);
-            let before = account.snapshot().work;
-            complete
-                .receive(
-                    borrowed_sample(&source, OwnedValue::Float(7.0)),
-                    &control,
-                    &account,
-                )
-                .unwrap();
-            let work = account.snapshot().work - before;
-            assert_eq!(complete.groups.len(), 1);
-            assert!(complete.groups[0].labels.0.is_empty());
-            drop(complete);
-            let mut step = Step::new(&plan);
-            let outcome = crate::testing::test_storage::interrupt_after_work(
-                &account,
-                &control,
-                work,
-                || {
-                    step.receive(
-                        borrowed_sample(&source, OwnedValue::Float(7.0)),
-                        &control,
-                        &account,
-                    )
-                },
-            );
-            assert!(matches!(
-                outcome,
-                Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-            ));
-            assert!(
-                step.groups.is_empty(),
-                "final discarded-destination cancellation must precede publication"
-            );
-        }
-        for phase in ["comparison", "copy", "replacement"] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let mut plan = plan();
-            plan.without = false;
-            let long = vec![b'x'; 32769];
-            let mut other = long.clone();
-            *other.last_mut().unwrap() = b'y';
-            let source = match phase {
-                "comparison" => {
-                    plan.destination.clear();
-                    plan.destination.extend_from_slice(&long);
-                    labels(&[(&other, b"one")])
-                }
-                "copy" => labels(&[(b"id", &long)]),
-                _ => labels(&[(b"id", b"x")]),
-            };
-            let original = group_preparation::raw(&source);
-            let step = Step::new(&plan);
-            let before = account.snapshot().work;
-            let outcome = crate::testing::test_storage::interrupt_after_work(
-                &account,
-                &control,
-                4096,
-                || {
-                    step.group_labels(
-                        &source,
-                        if phase == "replacement" { &long } else { b"7" },
-                        &control,
-                        &account,
-                    )
-                    .map(drop)
-                },
-            );
-            assert!(
-                matches!(
-                    outcome,
-                    Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                ),
-                "phase={phase}"
-            );
-            assert!(account.snapshot().work - before >= 4096);
-            assert!(step.groups.is_empty());
-            assert_eq!(group_preparation::raw(&source), original);
-        }
-    }
-
-    #[test]
     fn count_values_borrowed_preserves_full_validation_and_overwrite_errors() {
         use crate::{histogram::FloatHistogram, model::value::SampleValueRef};
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let mut plan = plan();
         plan.without = false;
         let mut step = Step::new(&plan);
         for index in 0..9 {
             let id = index.to_string();
             let source = labels(&[(b"id", id.as_bytes())]);
-            step.receive(
-                borrowed_sample(&source, OwnedValue::Float(7.0)),
-                &control,
-                &account,
-            )
-            .unwrap();
+            step.receive(borrowed_sample(&source, OwnedValue::Float(7.0)), &account)
+                .unwrap();
         }
         assert!(step.lookup.is_some());
         let oversized = vec![b'x'; crate::model::label_encoding::FIELD_BOUNDARY];
@@ -1069,11 +702,10 @@ mod tests {
         };
         let value = OwnedValue::from_sample_with(
             SampleValueRef::FloatHistogram(histogram.as_ref()),
-            HistogramWork::new(&control, &account),
-        )
-        .unwrap();
+            HistogramWork::new(&account),
+        );
         let error = step
-            .receive(borrowed_sample(&source, value), &control, &account)
+            .receive(borrowed_sample(&source, value), &account)
             .unwrap_err();
         let EvaluationError::Storage(crate::storage::StorageError::Runtime {
             wrapped: false,
@@ -1087,11 +719,7 @@ mod tests {
             b"histograms with custom buckets have no zero bucket"
         );
         let error = step
-            .receive(
-                borrowed_sample(&source, OwnedValue::Float(7.0)),
-                &control,
-                &account,
-            )
+            .receive(borrowed_sample(&source, OwnedValue::Float(7.0)), &account)
             .unwrap_err();
         let EvaluationError::Runtime(message) = error else {
             panic!("discarded field still validates")
@@ -1101,12 +729,8 @@ mod tests {
         assert_eq!(step.groups.len(), 9);
         assert!(step.groups.iter().all(|group| group.count == 1));
         let source = labels(&[(b"id", b"0"), (b"v", &oversized)]);
-        step.receive(
-            borrowed_sample(&source, OwnedValue::Float(7.0)),
-            &control,
-            &account,
-        )
-        .unwrap();
+        step.receive(borrowed_sample(&source, OwnedValue::Float(7.0)), &account)
+            .unwrap();
         assert_eq!(step.groups.len(), 9);
         assert_eq!(
             step.groups
@@ -1127,11 +751,10 @@ mod tests {
         let source = labels(&[(b"id", b"0")]);
         let value = OwnedValue::from_sample_with(
             SampleValueRef::FloatHistogram(histogram.as_ref()),
-            HistogramWork::new(&control, &account),
-        )
-        .unwrap();
+            HistogramWork::new(&account),
+        );
         assert!(matches!(
-            step.receive(borrowed_sample(&source, value), &control, &account),
+            step.receive(borrowed_sample(&source, value), &account),
             Err(EvaluationError::Storage(
                 crate::storage::StorageError::Runtime { wrapped: false, .. }
             ))

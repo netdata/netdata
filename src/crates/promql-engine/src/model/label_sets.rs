@@ -9,156 +9,108 @@ use crate::{
     },
     model::result::{OwnedLabel, OwnedLabels, append_bytes_checked},
     plan::rules::EvaluationError,
-    storage::{Control, Interrupted},
 };
 use std::fmt::{self, Write};
 
-pub(crate) fn compare(
-    left: &[u8],
-    right: &[u8],
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<std::cmp::Ordering, Interrupted> {
-    compare_with(left, right, control, Some(account))
+pub(crate) fn compare(left: &[u8], right: &[u8], account: &QueryAccounting) -> std::cmp::Ordering {
+    compare_with(left, right, Some(account))
 }
 pub(crate) fn compare_with(
     left: &[u8],
     right: &[u8],
-    control: &Control,
     account: Option<&QueryAccounting>,
-) -> Result<std::cmp::Ordering, Interrupted> {
-    control.check()?;
-    for (index, (left, right)) in left.chunks(1024).zip(right.chunks(1024)).enumerate() {
-        // The entry check already covers the first chunk; no work intervenes.
-        if index != 0 {
-            control.check()?;
-        }
+) -> std::cmp::Ordering {
+    for (left, right) in left.chunks(1024).zip(right.chunks(1024)) {
         if let Some(account) = account {
             account.work(left.len().min(right.len()) as u64);
         }
         let order = left.cmp(right);
         if !order.is_eq() {
-            return Ok(order);
+            return order;
         }
     }
-    Ok(left.len().cmp(&right.len()))
+    left.len().cmp(&right.len())
 }
 
-pub(crate) fn same(
-    left: &OwnedLabels,
-    right: &OwnedLabels,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<bool, Interrupted> {
+pub(crate) fn same(left: &OwnedLabels, right: &OwnedLabels, account: &QueryAccounting) -> bool {
     if left.0.len() != right.0.len() {
-        return Ok(false);
+        return false;
     }
-    same_iter(
-        left.0.iter().map(Ok),
-        right.0.iter().map(Ok),
-        control,
-        account,
-    )
+    same_iter(left.0.iter(), right.0.iter(), account)
 }
 
 pub(crate) fn same_pair(
     left: [&OwnedLabels; 2],
     right: [&OwnedLabels; 2],
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<bool, Interrupted> {
-    control.check()?;
+) -> bool {
     let result = same_iter(
-        left.into_iter().flat_map(|labels| labels.0.iter()).map(Ok),
-        right.into_iter().flat_map(|labels| labels.0.iter()).map(Ok),
-        control,
+        left.into_iter().flat_map(|labels| labels.0.iter()),
+        right.into_iter().flat_map(|labels| labels.0.iter()),
         account,
-    )?;
-    control.check()?;
-    Ok(result)
+    );
+    result
 }
 
 fn same_iter<'a, 'b>(
-    mut left: impl Iterator<Item = Result<&'a OwnedLabel, Interrupted>>,
-    mut right: impl Iterator<Item = Result<&'b OwnedLabel, Interrupted>>,
-    control: &Control,
+    mut left: impl Iterator<Item = &'a OwnedLabel>,
+    mut right: impl Iterator<Item = &'b OwnedLabel>,
     account: &QueryAccounting,
-) -> Result<bool, Interrupted> {
+) -> bool {
     loop {
-        match (left.next().transpose()?, right.next().transpose()?) {
+        match (left.next(), right.next()) {
             (Some(left), Some(right)) => {
-                if !equal(&left.name, &right.name, control, account)?
-                    || !equal(&left.value, &right.value, control, account)?
+                if !equal(&left.name, &right.name, account)
+                    || !equal(&left.value, &right.value, account)
                 {
-                    return Ok(false);
+                    return false;
                 }
             }
-            (None, None) => return Ok(true),
-            _ => return Ok(false),
+            (None, None) => return true,
+            _ => return false,
         }
     }
 }
 
-pub(crate) fn equal(
-    left: &[u8],
-    right: &[u8],
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<bool, Interrupted> {
-    equal_with(left, right, control, |units| account.work(units))
+pub(crate) fn equal(left: &[u8], right: &[u8], account: &QueryAccounting) -> bool {
+    equal_with(left, right, |units| account.work(units))
 }
 
-fn equal_with(
-    left: &[u8],
-    right: &[u8],
-    control: &Control,
-    mut work: impl FnMut(u64),
-) -> Result<bool, Interrupted> {
-    control.check()?;
+fn equal_with(left: &[u8], right: &[u8], mut work: impl FnMut(u64)) -> bool {
     if left.len() != right.len() {
         work(1);
-        return Ok(false);
+        return false;
     }
-    for (index, (left, right)) in left.chunks(1024).zip(right.chunks(1024)).enumerate() {
-        // The entry check already covers the first chunk; no work intervenes.
-        if index != 0 {
-            control.check()?;
-        }
+    for (left, right) in left.chunks(1024).zip(right.chunks(1024)) {
         work(left.len() as u64);
         if left != right {
-            return Ok(false);
+            return false;
         }
     }
-    Ok(true)
+    true
 }
 
-pub(crate) fn named(
-    name: &[u8],
-    names: &[Vec<u8>],
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<bool, Interrupted> {
+pub(crate) fn named(name: &[u8], names: &[Vec<u8>], account: &QueryAccounting) -> bool {
     for candidate in names {
-        if equal(name, candidate, control, account)? {
-            return Ok(true);
+        if equal(name, candidate, account) {
+            return true;
         }
     }
-    Ok(false)
+    false
 }
 
 pub(crate) fn keep_name(
     name: &[u8],
     names: Option<&[Vec<u8>]>,
     without: bool,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<bool, Interrupted> {
-    let found = named(name, names.unwrap_or(&[]), control, account)?;
-    Ok(if without {
+) -> bool {
+    let found = named(name, names.unwrap_or(&[]), account);
+    if without {
         name != b"__name__" && !found
     } else {
         found
-    })
+    }
 }
 
 /// Where the labels that a match reads stand in the labels of a row.
@@ -172,18 +124,16 @@ impl MatchingPart {
     pub(crate) fn new(
         labels: &OwnedLabels,
         matching: &VectorMatching,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(Self, u64), EvaluationError> {
         let (mut position, mut first, mut end, mut count) = (0, 0, 0, 0);
-        let hash = crate::model::label_hash::full_filtered(labels, control, account, |label| {
+        let hash = crate::model::label_hash::full_filtered(labels, account, |label| {
             let keep = keep_name(
                 &label.name,
                 matching.labels.as_deref(),
                 !matching.on,
-                control,
                 account,
-            )?;
+            );
             if keep {
                 if count == 0 {
                     first = position;
@@ -192,7 +142,7 @@ impl MatchingPart {
                 count += 1;
             }
             position += 1;
-            Ok(keep)
+            keep
         })?;
         // Interior omissions require filtering; ignored prefixes/suffixes can be trimmed.
         let part = Self {
@@ -221,62 +171,52 @@ impl<'a> MatchingLabels<'a> {
     fn next_checked(
         &mut self,
         matching: &VectorMatching,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Option<&'a OwnedLabel>, Interrupted> {
+    ) -> Option<&'a OwnedLabel> {
         while let Some((label, tail)) = self.labels.split_first() {
             self.labels = tail;
-            control.check()?;
             account.work(1);
             if !self.filtered
                 || keep_name(
                     &label.name,
                     matching.labels.as_deref(),
                     !matching.on,
-                    control,
                     account,
-                )?
+                )
             {
-                return Ok(Some(label));
+                return Some(label);
             }
         }
-        control.check()?;
-        Ok(None)
+        None
     }
     pub(crate) fn same(
         mut self,
         mut right: Self,
         matching: &VectorMatching,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<bool, Interrupted> {
-        control.check()?;
+    ) -> bool {
         let matched = same_iter(
-            std::iter::from_fn(|| self.next_checked(matching, control, account).transpose()),
-            std::iter::from_fn(|| right.next_checked(matching, control, account).transpose()),
-            control,
+            std::iter::from_fn(|| self.next_checked(matching, account)),
+            std::iter::from_fn(|| right.next_checked(matching, account)),
             account,
-        )?;
-        control.check()?;
-        Ok(matched)
+        );
+        matched
     }
 }
 
 pub(crate) fn equal_encoded(
     stored: &[u8],
     operands: [&OwnedLabels; 2],
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<bool, Interrupted> {
-    equal_encoded_with(stored, operands, control, |units| account.work(units))
+) -> bool {
+    equal_encoded_with(stored, operands, |units| account.work(units))
 }
 
 fn equal_encoded_with(
     mut stored: &[u8],
     operands: [&OwnedLabels; 2],
-    control: &Control,
     mut observe: impl FnMut(u64),
-) -> Result<bool, Interrupted> {
+) -> bool {
     // Small prefixes must not each take the query observations lock.
     let mut pending = 0;
     let mut work = |units| {
@@ -286,47 +226,40 @@ fn equal_encoded_with(
         }
     };
     let result = (|| {
-        control.check()?;
         // The caller validates both complete streams before probing any cache entry.
         for label in operands.into_iter().flat_map(|labels| labels.0.iter()) {
-            control.check()?;
             work(1);
             for field in [&*label.name, &*label.value] {
                 let (prefix, length) = crate::model::label_encoding::prefix(field.len());
                 for part in [&prefix[..length], field] {
                     let Some((head, tail)) = stored.split_at_checked(part.len()) else {
                         work(1);
-                        return Ok(false);
+                        return false;
                     };
-                    if !equal_with(head, part, control, &mut work)? {
-                        return Ok(false);
+                    if !equal_with(head, part, &mut work) {
+                        return false;
                     }
                     stored = tail;
                 }
             }
         }
-        control.check()?;
-        Ok(stored.is_empty())
+        stored.is_empty()
     })();
-    // Keep completed work even when a later poll interrupts the comparison.
     if pending != 0 {
         observe(pending);
     }
-    let matched = result?;
-    control.check()?;
-    Ok(matched)
+    result
 }
 
 fn field(
     target: &mut Vec<u8>,
     value: &[u8],
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<(), EvaluationError> {
-    crate::model::label_encoding::field(value, control, account)?;
+    crate::model::label_encoding::field(value, account)?;
     let (prefix, length) = crate::model::label_encoding::prefix(value.len());
     target.extend_from_slice(&prefix[..length]);
-    append_bytes_checked(target, value, account, control)?;
+    append_bytes_checked(target, value, account);
     Ok(())
 }
 
@@ -334,20 +267,18 @@ pub(crate) fn append(
     target: &mut Vec<u8>,
     labels: &OwnedLabels,
     matching: Option<&VectorMatching>,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<(), EvaluationError> {
-    append_selected(target, labels, matching, None, control, account)
+    append_selected(target, labels, matching, None, account)
 }
 
 pub(crate) fn append_without(
     target: &mut Vec<u8>,
     labels: &OwnedLabels,
     excluded: &[u8],
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<(), EvaluationError> {
-    append_selected(target, labels, None, Some(excluded), control, account)
+    append_selected(target, labels, None, Some(excluded), account)
 }
 
 fn append_selected(
@@ -355,11 +286,9 @@ fn append_selected(
     labels: &OwnedLabels,
     matching: Option<&VectorMatching>,
     excluded: Option<&[u8]>,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<(), EvaluationError> {
     for label in &*labels.0 {
-        control.check()?;
         account.work(1);
         if excluded.is_some_and(|excluded| &*label.name == excluded) {
             continue;
@@ -369,14 +298,13 @@ fn append_selected(
                 &label.name,
                 matching.labels.as_deref(),
                 !matching.on,
-                control,
                 account,
-            )?
+            )
         {
             continue;
         }
-        field(target, &label.name, control, account)?;
-        field(target, &label.value, control, account)?;
+        field(target, &label.name, account)?;
+        field(target, &label.value, account)?;
     }
     Ok(())
 }
@@ -384,20 +312,18 @@ fn append_selected(
 pub(crate) fn matched(
     labels: &OwnedLabels,
     matching: &VectorMatching,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<OwnedLabels, Interrupted> {
-    let mut result = labels.copy_checked(account, control)?;
-    result.retain_labels_checked(account, control, |label| {
+) -> OwnedLabels {
+    let mut result = labels.copy_checked(account);
+    result.retain_labels_checked(account, |label| {
         keep_name(
             &label.name,
             matching.labels.as_deref(),
             !matching.on,
-            control,
             account,
         )
-    })?;
-    Ok(result)
+    });
+    result
 }
 
 pub(crate) fn projected(
@@ -406,9 +332,8 @@ pub(crate) fn projected(
     operator: TokenKind,
     matching: &VectorMatching,
     drop_name: bool,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<OwnedLabels, crate::plan::rules::EvaluationError> {
+) -> OwnedLabels {
     if matching.cardinality == Cardinality::OneToOne
         && matching
             .include
@@ -419,73 +344,51 @@ pub(crate) fn projected(
         // never through `DropReserved`: an empty first label name is no failure here.
         let remove_reserved =
             drop_name || crate::functions::binary::value::changes_metadata(operator);
-        return left
-            .copy_filtered_checked(account, control, |label| {
-                if remove_reserved && crate::plan::rules::metadata(&label.name) {
-                    return Ok(false);
-                }
-                let selected = named(
-                    &label.name,
-                    matching.labels.as_deref().unwrap_or(&[]),
-                    control,
-                    account,
-                )?;
-                Ok(if matching.on { selected } else { !selected })
-            })
-            .map_err(Into::into);
-    }
-    let mut result = left.copy_checked(account, control)?;
-    if drop_name || crate::functions::binary::value::changes_metadata(operator) {
-        result.retain_labels_checked(account, control, |label| {
-            Ok::<_, Interrupted>(!crate::plan::rules::metadata(&label.name))
-        })?;
-    }
-    if matching.cardinality == Cardinality::OneToOne {
-        result.retain_labels_checked(account, control, |label| {
+        return left.copy_filtered_checked(account, |label| {
+            if remove_reserved && crate::plan::rules::metadata(&label.name) {
+                return false;
+            }
             let selected = named(
                 &label.name,
                 matching.labels.as_deref().unwrap_or(&[]),
-                control,
                 account,
-            )?;
-            Ok::<_, Interrupted>(if matching.on { selected } else { !selected })
-        })?;
+            );
+            if matching.on { selected } else { !selected }
+        });
+    }
+    let mut result = left.copy_checked(account);
+    if drop_name || crate::functions::binary::value::changes_metadata(operator) {
+        result.retain_labels_checked(account, |label| !crate::plan::rules::metadata(&label.name));
+    }
+    if matching.cardinality == Cardinality::OneToOne {
+        result.retain_labels_checked(account, |label| {
+            let selected = named(
+                &label.name,
+                matching.labels.as_deref().unwrap_or(&[]),
+                account,
+            );
+            if matching.on { selected } else { !selected }
+        });
     }
     for name in matching.include.as_deref().unwrap_or(&[]) {
-        let value = right.get_checked(name, account, control)?;
-        result.set(name, value, account, control)?;
+        let value = right.get_checked(name, account);
+        result.set(name, value, account);
     }
-    Ok(result)
+    result
 }
 
 pub(crate) struct Writer<'a> {
     bytes: &'a mut Vec<u8>,
-    control: Option<&'a Control>,
     account: &'a QueryAccounting,
-    failure: Option<Interrupted>,
 }
 impl Write for Writer<'_> {
     fn write_str(&mut self, value: &str) -> fmt::Result {
-        if let Some(control) = self.control {
-            append_bytes_checked(self.bytes, value.as_bytes(), self.account, control).map_err(
-                |error| {
-                    self.failure = Some(error);
-                    fmt::Error
-                },
-            )
-        } else {
-            self.account.work(value.len() as u64);
-            self.bytes.extend_from_slice(value.as_bytes());
-            Ok(())
-        }
+        append_bytes_checked(self.bytes, value.as_bytes(), self.account);
+        Ok(())
     }
 }
 
-pub(crate) fn render(
-    labels: &OwnedLabels,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<Vec<u8>, EvaluationError> {
+pub(crate) fn render(labels: &OwnedLabels, account: &QueryAccounting) -> std::vec::Vec<u8> {
     let mut bytes = vec![b'{'];
     for (position, label) in labels.0.iter().enumerate() {
         if position != 0 {
@@ -494,78 +397,38 @@ pub(crate) fn render(
         let mut legacy = !label.name.is_empty()
             && (label.name[0].is_ascii_alphabetic() || label.name[0] == b'_');
         for chunk in label.name.chunks(1024) {
-            control.check()?;
             account.work(chunk.len() as u64);
             legacy &= chunk
                 .iter()
                 .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
         }
         if legacy {
-            append_bytes_checked(&mut bytes, &label.name, account, control)?;
+            append_bytes_checked(&mut bytes, &label.name, account);
         } else {
-            quoted(&mut bytes, &label.name, control, account)?;
+            quoted(&mut bytes, &label.name, account);
         }
         bytes.push(b'=');
-        quoted(&mut bytes, &label.value, control, account)?;
+        quoted(&mut bytes, &label.value, account);
     }
     bytes.push(b'}');
-    Ok(bytes)
+    bytes
 }
-pub(crate) fn quoted(
-    bytes: &mut Vec<u8>,
-    value: &[u8],
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<(), Interrupted> {
-    write_checked(bytes, control, account, |writer| {
-        quote::write_bytes(value, writer)
-    })
+pub(crate) fn quoted(bytes: &mut Vec<u8>, value: &[u8], account: &QueryAccounting) {
+    write_checked(bytes, account, |writer| quote::write_bytes(value, writer))
 }
 
-pub(crate) fn formatted(
-    arguments: fmt::Arguments<'_>,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<Vec<u8>, Interrupted> {
+pub(crate) fn formatted(arguments: fmt::Arguments<'_>, account: &QueryAccounting) -> Vec<u8> {
     let mut bytes = Vec::new();
-    write_checked(&mut bytes, control, account, |writer| {
-        writer.write_fmt(arguments)
-    })?;
-    Ok(bytes)
+    write_checked(&mut bytes, account, |writer| writer.write_fmt(arguments));
+    bytes
 }
 
 pub(crate) fn write_checked(
     bytes: &mut Vec<u8>,
-    control: &Control,
     account: &QueryAccounting,
     write: impl FnOnce(&mut Writer<'_>) -> fmt::Result,
-) -> Result<(), Interrupted> {
-    write_with_control(bytes, Some(control), account, write)
-}
-pub(crate) fn write_with_control(
-    bytes: &mut Vec<u8>,
-    control: Option<&Control>,
-    account: &QueryAccounting,
-    write: impl FnOnce(&mut Writer<'_>) -> fmt::Result,
-) -> Result<(), Interrupted> {
-    if let Some(control) = control {
-        control.check()?;
-    }
-    let mut writer = Writer {
-        bytes,
-        control,
-        account,
-        failure: None,
-    };
-    let result = write(&mut writer);
-    if let Some(error) = writer.failure {
-        return Err(error);
-    }
-    result.expect("byte writer");
-    if let Some(control) = control {
-        control.check()?;
-    }
-    Ok(())
+) {
+    write(&mut Writer { bytes, account }).expect("byte writer");
 }
 
 #[cfg(test)]
@@ -594,10 +457,9 @@ mod projection_tests {
     fn matching_view<'a>(
         labels: &'a OwnedLabels,
         matching: &VectorMatching,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(MatchingLabels<'a>, u64), EvaluationError> {
-        let (part, hash) = MatchingPart::new(labels, matching, control, account)?;
+        let (part, hash) = MatchingPart::new(labels, matching, account)?;
         Ok((part.of(labels), hash))
     }
 
@@ -605,7 +467,6 @@ mod projection_tests {
     fn matching_views_keep_canonical_identity_raw_order_and_interleaved_omissions() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let inputs: &[&[(&[u8], &[u8])]] = &[
             &[],
             &[(b"__name__", b"m")],
@@ -653,7 +514,7 @@ mod projection_tests {
                 .iter()
                 .map(|source| {
                     let mut key = Vec::new();
-                    append(&mut key, source, Some(&matching), &control, &account).unwrap();
+                    append(&mut key, source, Some(&matching), &account).unwrap();
                     key
                 })
                 .collect::<Vec<_>>();
@@ -661,12 +522,8 @@ mod projection_tests {
                 .iter()
                 .zip(&encoded)
                 .map(|(source, key)| {
-                    let (view, hash) =
-                        matching_view(source, &matching, &control, &account).unwrap();
-                    assert_eq!(
-                        hash,
-                        crate::model::label_hash::bytes(key, &control, &account).unwrap()
-                    );
+                    let (view, hash) = matching_view(source, &matching, &account).unwrap();
+                    assert_eq!(hash, crate::model::label_hash::bytes(key, &account));
                     view
                 })
                 .collect::<Vec<_>>();
@@ -682,7 +539,7 @@ mod projection_tests {
             for (left, a) in views.iter().enumerate() {
                 for (right, b) in views.iter().enumerate() {
                     assert_eq!(
-                        a.same(*b, &matching, &control, &account).unwrap(),
+                        a.same(*b, &matching, &account),
                         encoded[left] == encoded[right]
                     );
                     comparisons += 1;
@@ -693,10 +550,9 @@ mod projection_tests {
     }
 
     #[test]
-    fn matching_views_observe_long_selected_bytes_and_terminal_filtered_tails() {
+    fn matching_views_agree_whether_or_not_labels_are_filtered() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let mut matching = matching(b"a");
         let name = b"c".to_vec();
         matching.labels.as_mut().unwrap().push(name);
@@ -709,40 +565,11 @@ mod projection_tests {
                 (b"z", &value),
             ]);
             let contiguous = labels(&[(b"a", &value), (b"c", b"tail")]);
-            let before = account.snapshot();
-            let (left, hash) = matching_view(&interleaved, &matching, &control, &account).unwrap();
-            let hash_work = account.snapshot().work - before.work;
-            let (right, other_hash) =
-                matching_view(&contiguous, &matching, &control, &account).unwrap();
+            let (left, hash) = matching_view(&interleaved, &matching, &account).unwrap();
+            let (right, other_hash) = matching_view(&contiguous, &matching, &account).unwrap();
             assert_eq!(hash, other_hash);
             assert!(left.filtered && !right.filtered);
-            let start = account.snapshot().work;
-            assert!(left.same(right, &matching, &control, &account).unwrap());
-            let equality_work = account.snapshot().work - start;
-            for (hashing, work) in [(true, hash_work), (false, equality_work)] {
-                assert!(work > 2);
-                for remaining in [1, work / 2, work] {
-                    let cancelled = Control::default();
-                    let result = crate::testing::test_storage::interrupt_after_work(
-                        &account,
-                        &cancelled,
-                        remaining,
-                        || {
-                            if hashing {
-                                matching_view(&interleaved, &matching, &cancelled, &account)
-                                    .map(|_| true)
-                            } else {
-                                left.same(right, &matching, &cancelled, &account)
-                                    .map_err(Into::into)
-                            }
-                        },
-                    );
-                    assert!(matches!(
-                        result,
-                        Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                    ));
-                }
-            }
+            assert!(left.same(right, &matching, &account));
         }
     }
 
@@ -750,10 +577,9 @@ mod projection_tests {
     fn matching_views_validate_selected_fields_and_leave_omitted_fields_unencoded() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let matching = matching(b"keep");
         let base = labels(&[(b"keep", b"value")]);
-        let (expected, hash) = matching_view(&base, &matching, &control, &account).unwrap();
+        let (expected, hash) = matching_view(&base, &matching, &account).unwrap();
         let bytes = vec![b'x'; crate::model::label_encoding::FIELD_BOUNDARY];
         for oversized_name in [false, true] {
             let source = labels(&[
@@ -763,11 +589,11 @@ mod projection_tests {
                     if oversized_name { b"v" } else { &bytes },
                 ),
             ]);
-            let (view, actual) = matching_view(&source, &matching, &control, &account).unwrap();
+            let (view, actual) = matching_view(&source, &matching, &account).unwrap();
             assert_eq!(actual, hash);
             assert!(!view.filtered);
-            assert!(view.same(expected, &matching, &control, &account).unwrap());
-            let result = matching_view(&source, &VectorMatching::default(), &control, &account);
+            assert!(view.same(expected, &matching, &account));
+            let result = matching_view(&source, &VectorMatching::default(), &account);
             assert!(matches!(result, Err(EvaluationError::Runtime(ref message))
                 if &**message == crate::model::label_encoding::TOO_LONG.as_bytes()));
         }
@@ -777,7 +603,6 @@ mod projection_tests {
     fn borrowed_keys_keep_canonical_boundaries_split_aliases_and_complete_bytes() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let empty = OwnedLabels::new();
         for (width, prefix) in [
             (1, &[1][..]),
@@ -797,7 +622,7 @@ mod projection_tests {
                 &[(b"first", b"x"), (&name, &value), (b"tail", &[0, 255])];
             let source = labels(fields);
             let mut encoded = Vec::new();
-            append(&mut encoded, &source, None, &control, &account).unwrap();
+            append(&mut encoded, &source, None, &account).unwrap();
             let mut expected = vec![5];
             expected.extend_from_slice(b"first\x01x");
             expected.extend_from_slice(prefix);
@@ -806,9 +631,9 @@ mod projection_tests {
             expected.extend_from_slice(&value);
             expected.extend_from_slice(&[4, b't', b'a', b'i', b'l', 2, 0, 255]);
             assert_eq!(&*encoded, &expected);
-            let hash = crate::model::label_hash::bytes(&expected, &control, &account).unwrap();
+            let hash = crate::model::label_hash::bytes(&expected, &account);
             assert_eq!(
-                crate::model::label_hash::full(&source, &control, &account).unwrap(),
+                crate::model::label_hash::full(&source, &account).unwrap(),
                 hash
             );
             let mut trailing = expected.clone();
@@ -820,16 +645,16 @@ mod projection_tests {
                 let right = labels(&fields[split..]);
                 let operands = [&left, &right];
                 assert_eq!(
-                    crate::model::label_hash::full_pair(&left, &right, &control, &account).unwrap(),
+                    crate::model::label_hash::full_pair(&left, &right, &account).unwrap(),
                     hash
                 );
                 let start = account.snapshot().work;
-                assert!(equal_encoded(&encoded, operands, &control, &account).unwrap());
+                assert!(equal_encoded(&encoded, operands, &account));
                 let work = account.snapshot().work - start;
                 assert_eq!(work, (expected.len() + fields.len()) as u64);
-                assert!(same_pair(operands, [&source, &empty], &control, &account).unwrap());
-                assert!(same_pair([&empty, &source], operands, &control, &account).unwrap());
-                assert!(!same_pair(operands, [&source; 2], &control, &account).unwrap());
+                assert!(same_pair(operands, [&source, &empty], &account));
+                assert!(same_pair([&empty, &source], operands, &account));
+                assert!(!same_pair(operands, [&source; 2], &account));
                 for malformed in [
                     &expected[..0],
                     &expected[..1],
@@ -837,27 +662,16 @@ mod projection_tests {
                     &trailing,
                     &noncanonical,
                 ] {
-                    assert!(!equal_encoded(malformed, operands, &control, &account).unwrap());
-                }
-                for remaining in [1, work / 2, work] {
-                    let cancelled = Control::default();
-                    let result = crate::testing::test_storage::interrupt_after_work(
-                        &account,
-                        &cancelled,
-                        remaining,
-                        || equal_encoded(&encoded, operands, &cancelled, &account),
-                    );
-                    assert!(matches!(result, Err(Interrupted::Cancelled)));
+                    assert!(!equal_encoded(malformed, operands, &account));
                 }
             }
         }
     }
 
     #[test]
-    fn byte_comparisons_preserve_chunk_work_and_entry_interruption() {
+    fn byte_comparisons_count_the_bytes_they_compare() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         for width in [0, 1, 1023, 1024, 1025, 2049] {
             let left = vec![b'x'; width];
             let mut changed = left.clone();
@@ -867,17 +681,11 @@ mod projection_tests {
             let longer = vec![b'x'; width + 1];
             for right in [&left, &changed, &longer] {
                 let before = account.snapshot();
-                assert_eq!(
-                    compare(&left, right, &control, &account),
-                    Ok(left.cmp(right))
-                );
+                assert_eq!(compare(&left, right, &account), left.cmp(right));
                 assert_eq!(account.snapshot().work - before.work, width as u64);
-                assert_eq!(
-                    compare_with(&left, right, &control, None),
-                    Ok(left.cmp(right))
-                );
+                assert_eq!(compare_with(&left, right, None), left.cmp(right));
                 let before_equal = account.snapshot().work;
-                assert_eq!(equal(&left, right, &control, &account), Ok(left == *right));
+                assert_eq!(equal(&left, right, &account), left == *right);
                 assert_eq!(
                     account.snapshot().work - before_equal,
                     if left.len() == right.len() {
@@ -886,96 +694,30 @@ mod projection_tests {
                         1
                     }
                 );
-                for cancel in [false, true] {
-                    let interrupted = Control {
-                        deadline: Some(std::time::Instant::now()),
-                        ..Control::default()
-                    };
-                    if cancel {
-                        interrupted.cancellation.cancel();
-                    }
-                    let error = if cancel {
-                        Interrupted::Cancelled
-                    } else {
-                        Interrupted::Deadline
-                    };
-                    let before = account.snapshot().work;
-                    assert_eq!(compare(&left, right, &interrupted, &account), Err(error));
-                    assert_eq!(compare_with(&left, right, &interrupted, None), Err(error));
-                    assert_eq!(equal(&left, right, &interrupted, &account), Err(error));
-                    assert_eq!(account.snapshot().work, before);
-                }
             }
         }
     }
 
     #[test]
-    fn byte_comparisons_interrupt_before_later_chunks() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let value = vec![b'x'; 4097];
-        for threshold in [1, 1024, 1025, 2048, 2049, 4096] {
-            for equality in [false, true] {
-                let control = Control::default();
-                let before = account.snapshot().work;
-                let result = crate::testing::test_storage::interrupt_after_work(
-                    &account,
-                    &control,
-                    threshold,
-                    || {
-                        if equality {
-                            equal(&value, &value, &control, &account)
-                        } else {
-                            compare(&value, &value, &control, &account).map(|order| order.is_eq())
-                        }
-                    },
-                );
-                assert_eq!(result, Err(Interrupted::Cancelled));
-                assert_eq!(
-                    account.snapshot().work - before,
-                    threshold.div_ceil(1024) * 1024
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn shared_label_equality_keeps_empty_phases_and_pair_terminal_controls() {
+    fn shared_label_equality_handles_empty_sets_and_pairs() {
         let engine = EngineAccounting::default();
         let account = engine.query();
         let empty = OwnedLabels::new();
         let value = vec![255; 4097];
         let source = labels(&[(b"first", b"x"), (b"value", &value)]);
-        let cancelled = Control::default();
-        cancelled.cancellation.cancel();
-        assert!(same(&empty, &empty, &cancelled, &account).unwrap());
-        assert!(!same(&empty, &source, &cancelled, &account).unwrap());
-        assert!(matches!(
-            same_pair([&empty; 2], [&empty; 2], &cancelled, &account),
-            Err(Interrupted::Cancelled)
-        ));
-        let control = Control::default();
+        assert!(same(&empty, &empty, &account));
+        assert!(!same(&empty, &source, &account));
+        assert!(same_pair([&empty; 2], [&empty; 2], &account));
         let before = account.snapshot();
-        assert!(same_pair([&source, &empty], [&empty, &source], &control, &account).unwrap());
+        assert!(same_pair([&source, &empty], [&empty, &source], &account));
         let work = account.snapshot().work - before.work;
         assert!(work > 0);
-        for budget in [1, work / 2, work] {
-            let control = Control::default();
-            let result = crate::testing::test_storage::interrupt_after_work(
-                &account,
-                &control,
-                budget,
-                || same_pair([&source, &empty], [&empty, &source], &control, &account),
-            );
-            assert!(matches!(result, Err(Interrupted::Cancelled)));
-        }
     }
 
     #[test]
-    fn borrowed_key_accounting_batches_updates_and_keeps_partial_work_and_controls() {
+    fn borrowed_key_comparisons_count_their_work_in_batches() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         for width in [1, 254, 255, 1023, 1024, 1025, 32769] {
             let value = vec![b'x'; width];
             let left = labels(&[(b"a", &value)]);
@@ -983,38 +725,19 @@ mod projection_tests {
             let operands = [&left, &right];
             let mut encoded = Vec::new();
             for source in operands {
-                append(&mut encoded, source, None, &control, &account).unwrap();
+                append(&mut encoded, source, None, &account).unwrap();
             }
             let expected_work = (encoded.len() + 2) as u64;
             let before = account.snapshot();
             let mut updates = Vec::new();
-            assert!(
-                equal_encoded_with(&encoded, operands, &control, |units| {
-                    updates.push(units);
-                    account.work(units);
-                })
-                .unwrap()
-            );
+            assert!(equal_encoded_with(&encoded, operands, |units| {
+                updates.push(units);
+                account.work(units);
+            }));
             assert_eq!(updates.iter().sum::<u64>(), expected_work);
             assert!(updates.len() as u64 <= expected_work.div_ceil(1024));
             assert!(updates.iter().all(|units| (1..=2047).contains(units)));
             assert_eq!(account.snapshot().work - before.work, expected_work);
-            for threshold in [1, expected_work / 2, expected_work] {
-                let cancelled = Control::default();
-                let start = account.snapshot().work;
-                assert_eq!(
-                    crate::testing::test_storage::interrupt_after_work(
-                        &account,
-                        &cancelled,
-                        threshold,
-                        || equal_encoded(&encoded, operands, &cancelled, &account)
-                    ),
-                    Err(Interrupted::Cancelled)
-                );
-                let reached = account.snapshot().work - start;
-                assert!((threshold..=threshold + 2046).contains(&reached));
-                assert!(reached <= expected_work);
-            }
         }
         let left = labels(&[(b"a", b"x")]);
         let right = labels(&[(b"b", b"y")]);
@@ -1032,52 +755,23 @@ mod projection_tests {
             let start = account.snapshot().work;
             let mut updates = Vec::new();
             assert_eq!(
-                equal_encoded_with(stored, operands, &control, |units| {
+                equal_encoded_with(stored, operands, |units| {
                     updates.push(units);
                     account.work(units);
                 }),
-                Ok(matched)
+                matched
             );
             assert_eq!(updates, [expected_work]);
             assert_eq!(account.snapshot().work - start, expected_work);
-            let cancelled = Control::default();
-            assert_eq!(
-                crate::testing::test_storage::interrupt_after_work(
-                    &account,
-                    &cancelled,
-                    expected_work,
-                    || equal_encoded(stored, operands, &cancelled, &account)
-                ),
-                Err(Interrupted::Cancelled)
-            );
-        }
-        for cancelled in [false, true] {
-            let expired = Control {
-                deadline: Some(std::time::Instant::now()),
-                ..Control::default()
-            };
-            if cancelled {
-                expired.cancellation.cancel();
-            }
-            let before = account.snapshot().work;
-            assert_eq!(
-                equal_encoded(b"", operands, &expired, &account),
-                Err(if cancelled {
-                    Interrupted::Cancelled
-                } else {
-                    Interrupted::Deadline
-                })
-            );
-            assert_eq!(account.snapshot().work, before);
         }
         let empty = labels(&[]);
         let before = account.snapshot().work;
         for (stored, expected) in [(&b""[..], true), (&b"x"[..], false)] {
             assert_eq!(
-                equal_encoded_with(stored, [&empty, &empty], &control, |_| {
+                equal_encoded_with(stored, [&empty, &empty], |_| {
                     panic!("empty operands do not charge byte work")
                 }),
-                Ok(expected)
+                expected
             );
         }
         assert_eq!(account.snapshot().work, before);
@@ -1091,7 +785,6 @@ mod projection_tests {
             for drop_name in [false, true] {
                 let engine = EngineAccounting::default();
                 let account = engine.query();
-                let control = Control::default();
                 let source = labels(&[
                     (b"", b"generated"),
                     (b"__name__", b"m"),
@@ -1100,10 +793,8 @@ mod projection_tests {
                     (b"instance", b"a"),
                 ]);
                 let matching = matching(b"instance");
-                let outcome = projected(
-                    &source, &source, operator, &matching, drop_name, &control, &account,
-                );
-                let output = outcome.unwrap();
+                let outcome = projected(&source, &source, operator, &matching, drop_name, &account);
+                let output = outcome;
                 assert_eq!(output.0.len(), 1);
                 assert_eq!(&*output.0[0].name, b"instance");
                 assert_eq!(&*output.0[0].value, b"a");
@@ -1112,41 +803,9 @@ mod projection_tests {
     }
 
     #[test]
-    fn one_to_one_projection_interrupts_the_field_copy() {
-        for pending in [false, true] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let value = vec![b'x'; 16_384];
-            let source = labels(&[(b"instance", &value)]);
-            let matching = matching(b"instance");
-            if pending {
-                control.cancellation.cancel();
-            }
-            let outcome =
-                crate::testing::test_storage::interrupt_during(&account, &control, || {
-                    projected(
-                        &source,
-                        &source,
-                        TokenKind::DIV,
-                        &matching,
-                        false,
-                        &control,
-                        &account,
-                    )
-                });
-            assert!(matches!(
-                outcome,
-                Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-            ));
-        }
-    }
-
-    #[test]
     fn compact_projection_keeps_matching_and_group_include_semantics() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let source = labels(&[
             (b"__name__", b"m"),
             (b"__type__", b"gauge"),
@@ -1164,10 +823,8 @@ mod projection_tests {
                         if empty_fields {
                             matching.labels.as_mut().unwrap().clear();
                         }
-                        let result = projected(
-                            &source, &source, operator, &matching, drop_name, &control, &account,
-                        )
-                        .unwrap();
+                        let result =
+                            projected(&source, &source, operator, &matching, drop_name, &account);
                         let actual: Vec<_> = result
                             .0
                             .iter()
@@ -1209,16 +866,7 @@ mod projection_tests {
                 include.push(field);
             }
             matching.include = Some(include);
-            let output = projected(
-                &source,
-                &other,
-                TokenKind::DIV,
-                &matching,
-                false,
-                &control,
-                &account,
-            )
-            .unwrap();
+            let output = projected(&source, &other, TokenKind::DIV, &matching, false, &account);
             let actual: Vec<_> = output
                 .0
                 .iter()

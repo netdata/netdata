@@ -1,30 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Counter and zero-threshold logic derives from the pinned Prometheus model; see NOTICE.
+use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
 use crate::histogram::{
     Bucket, COUNTER_RESET, CUSTOM_BUCKETS_SCHEMA, FloatBucketIterator, FloatHistogramRef, NOT_RESET,
 };
 use crate::support::numerical::compensated_add;
-use crate::{
-    histogram::work::{HistogramEvaluationError, HistogramWork},
-    storage::Interrupted,
-};
 
 pub(crate) fn custom_bounds_match_with(
     left: Option<&[f64]>,
     right: Option<&[f64]>,
     work: HistogramWork<'_>,
-) -> Result<bool, Interrupted> {
+) -> bool {
     let (left, right) = (left.unwrap_or(&[]), right.unwrap_or(&[]));
     if left.len() != right.len() {
-        return Ok(false);
+        return false;
     }
     for (left, right) in left.iter().zip(right) {
-        work.step(1)?;
+        work.step(1);
         if left != right {
-            return Ok(false);
+            return false;
         }
     }
-    Ok(true)
+    true
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -68,7 +65,7 @@ pub(crate) fn zero_count_for_threshold_with(
     correction: Option<FloatHistogramRef<'_>>,
     work: HistogramWork<'_>,
 ) -> Result<ZeroCount, HistogramEvaluationError> {
-    work.step(1)?;
+    work.step(1);
     let mut compensation = correction.map_or(0.0, |value| value.zero_count);
     if threshold == histogram.zero_threshold {
         return Ok(ZeroCount {
@@ -88,13 +85,13 @@ pub(crate) fn zero_count_for_threshold_with(
         ));
     }
     'outer: loop {
-        work.step(1)?;
+        work.step(1);
         let mut count = histogram.zero_count;
         let mut index = 0;
         let mut iterator = histogram.bucket_iterator_with(true, 0.0, histogram.schema, work)?;
         while iterator.advance_with(work)? {
             let bucket = iterator.at_with(work)?;
-            work.step(1)?;
+            work.step(1);
             if bucket.lower >= threshold {
                 break;
             }
@@ -118,7 +115,7 @@ pub(crate) fn zero_count_for_threshold_with(
         let mut iterator = histogram.bucket_iterator_with(false, 0.0, histogram.schema, work)?;
         while iterator.advance_with(work)? {
             let bucket = iterator.at_with(work)?;
-            work.step(1)?;
+            work.step(1);
             if bucket.upper <= -threshold {
                 break;
             }
@@ -153,7 +150,7 @@ pub(crate) fn detect_reset_with(
     previous: FloatHistogramRef<'_>,
     work: HistogramWork<'_>,
 ) -> Result<bool, HistogramEvaluationError> {
-    work.step(1)?;
+    work.step(1);
     if current.reset_hint == COUNTER_RESET {
         return Ok(true);
     }
@@ -167,7 +164,7 @@ pub(crate) fn detect_reset_with(
         if previous.schema != CUSTOM_BUCKETS_SCHEMA {
             return Ok(true);
         }
-        if !custom_bounds_match_with(current.custom_values, previous.custom_values, work)? {
+        if !custom_bounds_match_with(current.custom_values, previous.custom_values, work) {
             return detect_custom_reset(current, previous, work);
         }
     }
@@ -199,7 +196,7 @@ fn remaining_nonzero(
     work: HistogramWork<'_>,
 ) -> Result<bool, HistogramEvaluationError> {
     loop {
-        work.step(1)?;
+        work.step(1);
         if iterator.current_count() != 0.0 {
             return Ok(true);
         }
@@ -214,7 +211,7 @@ fn reset_between_iterators(
     previous: &mut FloatBucketIterator<'_>,
     work: HistogramWork<'_>,
 ) -> Result<bool, HistogramEvaluationError> {
-    work.step(1)?;
+    work.step(1);
     if !previous.advance_with(work)? {
         return Ok(false);
     }
@@ -222,9 +219,9 @@ fn reset_between_iterators(
         return remaining_nonzero(previous, work);
     }
     loop {
-        work.step(1)?;
+        work.step(1);
         while current.current_index() < previous.current_index() {
-            work.step(1)?;
+            work.step(1);
             if !current.advance_with(work)? {
                 return remaining_nonzero(previous, work);
             }
@@ -249,7 +246,7 @@ fn rollup_for_bound(
     bound: f64,
     work: HistogramWork<'_>,
 ) -> Result<(f64, Bucket, bool), HistogramEvaluationError> {
-    work.step(1)?;
+    work.step(1);
     if !started {
         if !iterator.advance_with(work)? {
             return Ok((0.0, Bucket::default(), false));
@@ -258,7 +255,7 @@ fn rollup_for_bound(
     }
     let mut sum = 0.0;
     while bucket.upper <= bound {
-        work.step(1)?;
+        work.step(1);
         sum += bucket.count;
         if !iterator.advance_with(work)? {
             return Ok((sum, Bucket::default(), false));
@@ -282,7 +279,7 @@ fn detect_custom_reset(
     let (mut current_started, mut current_more) = (false, false);
     let (mut previous_started, mut previous_more) = (false, false);
     while current_index <= current_bounds.len() && previous_index <= previous_bounds.len() {
-        work.step(1)?;
+        work.step(1);
         let current_bound = current_bounds
             .get(current_index)
             .copied()

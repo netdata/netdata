@@ -100,42 +100,42 @@ impl Replay {
         }
     }
 
-    pub(crate) fn new<E>(
+    pub(crate) fn new(
         operation: Operation,
         bounds: &mut [Bound],
         account: &QueryAccounting,
-        mut poll: impl FnMut() -> Result<(), E>,
-    ) -> Result<Self, E> {
+        mut poll: impl FnMut(),
+    ) -> Self {
         let mut replay = Self::initial(operation, account);
         if let Operation::Quantile(q) = operation {
             if q.is_nan() {
                 replay.complete();
-                return Ok(replay);
+                return replay;
             }
             if q < 0.0 {
                 replay.result.value = f64::NEG_INFINITY;
                 replay.complete();
-                return Ok(replay);
+                return replay;
             }
             if q > 1.0 {
                 replay.result.value = f64::INFINITY;
                 replay.complete();
-                return Ok(replay);
+                return replay;
             }
         }
         sort_by_with(
             bounds,
             |a, b| bound_order(a.upper_bound, b.upper_bound),
             &mut poll,
-        )?;
+        );
         // Source tests exercise empty helper panics; actual query groups are nonempty.
         if bounds[bounds.len() - 1].upper_bound != f64::INFINITY {
             replay.complete();
-            return Ok(replay);
+            return replay;
         }
         replay.groups = 1;
         for index in 1..bounds.len() {
-            poll()?;
+            poll();
             if bounds[index].upper_bound != bounds[index - 1].upper_bound {
                 replay.groups += 1;
             }
@@ -145,7 +145,7 @@ impl Replay {
             Operation::Fraction(_, _) => Phase::FractionTotal,
         };
         replay.reset_sweep();
-        Ok(replay)
+        replay
     }
 
     pub(crate) fn from_prepared(q: f64, bounds: &[Bound], parts: ResultParts) -> Self {
@@ -190,16 +190,12 @@ impl Replay {
     }
 
     /// Resume through the evaluator's frame loop, rather than a recursive count callback.
-    pub(crate) fn next<E>(
-        &mut self,
-        bounds: &[Bound],
-        mut poll: impl FnMut() -> Result<(), E>,
-    ) -> Result<Action, E> {
+    pub(crate) fn next(&mut self, bounds: &[Bound], mut poll: impl FnMut()) -> Action {
         assert!(!self.waiting, "count request has not completed");
         loop {
-            poll()?;
+            poll();
             if self.phase == Phase::Done {
-                return Ok(Action::Done(self.take_result()));
+                return Action::Done(self.take_result());
             }
             if self.prepared {
                 let Some(position) = self.prepared_position(bounds) else {
@@ -232,7 +228,7 @@ impl Replay {
                 continue;
             }
             self.waiting = true;
-            return Ok(Action::Count(bounds[self.position].ordinal));
+            return Action::Count(bounds[self.position].ordinal);
         }
     }
 
@@ -491,11 +487,10 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut poll = || {
             polls += 1;
-            Ok::<_, std::convert::Infallible>(())
         };
-        let mut replay = Replay::new(operation, &mut bounds, &account, &mut poll).unwrap();
+        let mut replay = Replay::new(operation, &mut bounds, &account, &mut poll);
         loop {
-            match replay.next(&bounds, &mut poll).unwrap() {
+            match replay.next(&bounds, &mut poll) {
                 Action::Count(ordinal) => {
                     reads += 1;
                     replay.receive(
@@ -528,10 +523,7 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        base::accounting::EngineAccounting,
-        storage::{Control, Interrupted},
-    };
+    use crate::base::accounting::EngineAccounting;
 
     fn result_bits(result: &BucketQuantileResult) -> (u64, bool, bool, u64, u64, u64) {
         (
@@ -602,13 +594,10 @@ mod tests {
                         ordinal,
                     })
                     .collect();
-                let mut replay = Replay::new(Operation::Quantile(q), &mut bounds, &account, || {
-                    Ok::<_, ()>(())
-                })
-                .unwrap();
+                let mut replay = Replay::new(Operation::Quantile(q), &mut bounds, &account, || ());
                 let mut reads = 0;
                 let result = loop {
-                    match replay.next(&bounds, || Ok::<_, ()>(())).unwrap() {
+                    match replay.next(&bounds, || ()) {
                         Action::Count(ordinal) => {
                             reads += 1;
                             replay.receive(
@@ -678,12 +667,9 @@ mod tests {
                     ordinal,
                 })
                 .collect();
-            let mut replay = Replay::new(Operation::Quantile(0.75), &mut bounds, &account, || {
-                Ok::<_, ()>(())
-            })
-            .unwrap();
+            let mut replay = Replay::new(Operation::Quantile(0.75), &mut bounds, &account, || ());
             let result = loop {
-                match replay.next(&bounds, || Ok::<_, ()>(())).unwrap() {
+                match replay.next(&bounds, || ()) {
                     Action::Count(ordinal) => {
                         replay.receive(counts[ordinal], Some(OwnedSamples::new(&account, 1)))
                     }
@@ -695,53 +681,6 @@ mod tests {
             drop((replay, result));
             assert_eq!(account.current_samples(), 0);
         }
-    }
-
-    #[test]
-    fn promotion_boundary_polls_after_the_completed_correction() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let mut bounds: Vec<_> = (0..30)
-            .map(|ordinal| Bound {
-                upper_bound: if ordinal == 29 {
-                    f64::INFINITY
-                } else {
-                    ordinal as f64 + 1.0
-                },
-                ordinal,
-            })
-            .collect();
-        let mut replay = Replay::new(Operation::Quantile(0.95), &mut bounds, &account, || {
-            Ok::<_, ()>(())
-        })
-        .unwrap();
-        for ordinal in 0..30 {
-            assert!(matches!(
-                replay.next(&bounds, || Ok::<_, ()>(())).unwrap(),
-                Action::Count(value) if value == ordinal
-            ));
-            replay.receive(ordinal as f64 + 1.0, Some(OwnedSamples::new(&account, 1)));
-        }
-        let mut polls = 0;
-        assert!(matches!(
-            replay.next(&bounds, || {
-                polls += 1;
-                if polls == 2 {
-                    Err(Interrupted::Cancelled)
-                } else {
-                    Ok(())
-                }
-            }),
-            Err(Interrupted::Cancelled)
-        ));
-        assert_eq!(polls, 2);
-        assert_eq!(account.current_samples(), 1);
-        assert!(replay.correction_samples.is_none());
-        assert!(replay.previous_samples.is_none());
-        assert!(replay.count_samples.is_none());
-        assert!(replay.prepared);
-        drop(replay);
-        assert_eq!(account.current_samples(), 0);
     }
 
     #[test]
@@ -760,10 +699,9 @@ mod tests {
                 },
             ];
             let mut replay = Replay::new(Operation::Quantile(q), &mut bounds, &query, || {
-                Err("must not sort")
-            })
-            .unwrap();
-            let Action::Done(result) = replay.next(&bounds, || Ok::<_, ()>(())).unwrap() else {
+                panic!("must not sort")
+            });
+            let Action::Done(result) = replay.next(&bounds, || ()) else {
                 panic!("unexpected read")
             };
             assert_eq!(result.result.value.to_bits(), expected.to_bits());
@@ -800,7 +738,7 @@ mod tests {
             },
         );
         let result = loop {
-            match replay.next(&bounds, || Ok::<_, ()>(())).unwrap() {
+            match replay.next(&bounds, || ()) {
                 Action::Count(ordinal) => {
                     replay.receive([2.0, 4.0][ordinal], Some(OwnedSamples::new(&account, 1)))
                 }
@@ -814,95 +752,6 @@ mod tests {
         assert_eq!(account.current_samples(), 1);
         drop(result);
         assert_eq!(account.current_samples(), 0);
-    }
-
-    #[test]
-    fn cancellation_releases_a_result_completed_by_the_last_received_count() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let bounds = [
-            Bound {
-                upper_bound: 1.0,
-                ordinal: 0,
-            },
-            Bound {
-                upper_bound: f64::INFINITY,
-                ordinal: 1,
-            },
-        ];
-        let mut replay = Replay::from_prepared(
-            0.5,
-            &bounds,
-            ResultParts {
-                result: BucketQuantileResult::new(NAN),
-                samples: OwnedSamples::new(&account, 0),
-            },
-        );
-        assert!(matches!(
-            replay.next(&bounds, || Ok::<_, ()>(())).unwrap(),
-            Action::Count(1)
-        ));
-        replay.receive(0.0, Some(OwnedSamples::new(&account, 1)));
-        assert_eq!(account.current_samples(), 2);
-        assert_eq!(account.snapshot().statistics.samples.peak_samples, 2);
-        let control = Control::default();
-        control.cancellation.cancel();
-        assert!(matches!(
-            replay.next(&bounds, || control.check()),
-            Err(Interrupted::Cancelled)
-        ));
-        drop(replay);
-        assert_eq!(account.current_samples(), 0);
-    }
-
-    #[test]
-    fn cancellation_interrupts_all_count_sweeps() {
-        for phase in [
-            Phase::QuantileTotal,
-            Phase::QuantileProbe,
-            Phase::QuantileEndpoint,
-            Phase::FractionTotal,
-            Phase::FractionRanks,
-        ] {
-            let engine = EngineAccounting::default();
-            let query = engine.query();
-            let mut bounds = Vec::new();
-            for ordinal in 1..=80 {
-                bounds.push(Bound {
-                    upper_bound: ordinal as f64,
-                    ordinal,
-                });
-            }
-            bounds.push(Bound {
-                upper_bound: f64::INFINITY,
-                ordinal: 80,
-            });
-            let operation = if matches!(phase, Phase::FractionTotal | Phase::FractionRanks) {
-                Operation::Fraction(25.0, 75.0)
-            } else {
-                Operation::Quantile(0.55)
-            };
-            let mut replay =
-                Box::new(Replay::new(operation, &mut bounds, &query, || Ok::<_, ()>(())).unwrap());
-            loop {
-                if replay.phase == phase {
-                    break;
-                }
-                match replay.next(&bounds, || Ok::<_, ()>(())).unwrap() {
-                    Action::Count(ordinal) => replay.receive(
-                        ordinal as f64,
-                        Some(crate::base::statistics::OwnedSamples::new(&query, 1)),
-                    ),
-                    Action::Done(_) => panic!("phase was never reached: {phase:?}"),
-                }
-            }
-            let control = Control::default();
-            control.cancellation.cancel();
-            assert!(matches!(
-                replay.next(&bounds, || control.check()),
-                Err(Interrupted::Cancelled)
-            ));
-        }
     }
 
     #[test]
@@ -920,20 +769,15 @@ mod tests {
             upper_bound: f64::INFINITY,
             ordinal: 100_001,
         });
-        let control = Control::default();
-        let poll = || {
-            control.check()?;
-            query.work(1);
-            Ok::<_, Interrupted>(())
-        };
+        let poll = || query.work(1);
         for operation in [
             Operation::Quantile(0.5),
             Operation::Fraction(25_000.0, 75_000.0),
         ] {
-            let mut replay = Box::new(Replay::new(operation, &mut bounds, &query, poll).unwrap());
+            let mut replay = Box::new(Replay::new(operation, &mut bounds, &query, poll));
             let mut reads = 0usize;
             let result = loop {
-                match replay.next(&bounds, poll).unwrap() {
+                match replay.next(&bounds, poll) {
                     Action::Count(ordinal) => {
                         reads += 1;
                         replay.receive(

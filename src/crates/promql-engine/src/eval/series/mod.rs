@@ -246,7 +246,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         account: &QueryAccounting,
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<Endpoint, ExecutionError> {
-        self.check_forward(end_ms, control)?;
+        self.check_forward(end_ms)?;
         let mut row = Row::new(control, account);
         let result = (|| {
             while self.scanned_to() != Some(end_ms) {
@@ -262,13 +262,13 @@ impl<S: SeriesSource> SeriesReader<S> {
             }
             Ok(())
         })();
-        self.finish(result, control)?;
+        self.finish(result)?;
         Ok(self.endpoint())
     }
 
     #[cfg(test)]
-    fn check_forward(&mut self, end_ms: i64, control: &Control) -> Result<(), ExecutionError> {
-        self.check(control)?;
+    fn check_forward(&mut self, end_ms: i64) -> Result<(), ExecutionError> {
+        self.check()?;
         if end_ms < self.bounds.start_ms
             || end_ms > self.bounds.end_ms
             || self.scanned_to().is_some_and(|last| end_ms < last)
@@ -286,7 +286,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         account: &QueryAccounting,
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        self.check(control)?;
+        self.check()?;
         if bounds.start_ms > bounds.end_ms
             || self.keep_from().is_none_or(|first| bounds.start_ms < first)
             || self.scanned_to().is_none_or(|last| bounds.end_ms > last)
@@ -302,7 +302,7 @@ impl<S: SeriesSource> SeriesReader<S> {
             visit(point.sample, i64::from(point.rollup_interval_s) * 1000)?;
             Ok(ControlFlow::Continue(()))
         });
-        self.finish(result, control)
+        self.finish(result)
     }
 
     #[cfg(test)]
@@ -312,7 +312,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
-        self.check(control)?;
+        self.check()?;
         // Caller validation failures do not close an otherwise usable stream.
         if time_ms < self.bounds.start_ms
             || self.released_through().is_some_and(|old| time_ms <= old)
@@ -324,7 +324,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         }
         let mut row = Row::new(control, account);
         let result = self.release_inclusive_row(time_ms, &mut row);
-        self.finish(result, control)
+        self.finish(result)
     }
 
     pub(crate) fn release_inclusive_row(
@@ -642,18 +642,13 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     #[cfg(test)]
-    fn check(&mut self, control: &Control) -> Result<(), ExecutionError> {
+    fn check(&mut self) -> Result<(), ExecutionError> {
         self.check_stream()?;
-        self.finish(Ok(()), control)
+        self.finish(Ok(()))
     }
 
     #[cfg(test)]
-    fn finish(
-        &mut self,
-        result: Result<(), ExecutionError>,
-        control: &Control,
-    ) -> Result<(), ExecutionError> {
-        let result = result.and_then(|()| control.check().map_err(ExecutionError::from));
+    fn finish(&mut self, result: Result<(), ExecutionError>) -> Result<(), ExecutionError> {
         if result.is_err() {
             self.source.take();
             // A closed stream retains no examined position.

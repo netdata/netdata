@@ -157,11 +157,7 @@ impl TickVector {
         }
     }
 
-    pub(super) fn copy_checked(
-        input: &Self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Self, ExecutionError> {
+    pub(super) fn copy_checked(input: &Self, account: &QueryAccounting) -> TickVector {
         let mut output = Self::with_capacity(input.time_ms, input.samples.len());
         for sample in &input.samples {
             let source = match &sample.value {
@@ -184,7 +180,7 @@ impl TickVector {
             };
             // The copy stands for the same histogram that Go shares between the two vectors, so it
             // keeps every field, also those that Go's own `Copy` drops for custom buckets.
-            let value = OwnedValue::from_sample_with(source, HistogramWork::new(control, account))?;
+            let value = OwnedValue::from_sample_with(source, HistogramWork::new(account));
             output.samples.push(TickSample {
                 ordinal: sample.ordinal,
                 value: TickValue::Computed {
@@ -195,7 +191,7 @@ impl TickVector {
                 drop_name: sample.drop_name,
             });
         }
-        Ok(output)
+        output
     }
 
     pub(super) fn set_request_time(&mut self, time_ms: i64) {
@@ -263,30 +259,25 @@ impl GroupMarks {
         reactive: bool,
         floats_first: bool,
         group_of: impl Fn(usize) -> usize,
-        control: &Control,
-    ) -> Result<(), Interrupted> {
+    ) {
         for flags in &mut self.flags {
-            control.check()?;
             *flags &= Self::DROP;
         }
         for row in &output.samples {
-            control.check()?;
             if self.flags.len() <= row.ordinal {
                 self.flags.resize(row.ordinal + 1, 0);
             }
             self.flags[row.ordinal] = Self::EMITTED | u8::from(row.drop_name);
         }
         if !reactive || output.samples.is_empty() {
-            return Ok(());
+            return;
         }
         for (ordinal, member) in self.members.iter_mut().enumerate() {
-            control.check()?;
             if *member != 0 && self.flags[group_of(ordinal)] & Self::EMITTED != 0 {
                 *member = 0;
             }
         }
         for row in input {
-            control.check()?;
             let Some(flags) = self.flags.get_mut(group_of(row.ordinal)) else {
                 continue;
             };
@@ -305,25 +296,17 @@ impl GroupMarks {
             }
             self.members[row.ordinal] = 1 + u8::from(row.drop_name);
         }
-        Ok(())
     }
 
-    fn finish(
-        &mut self,
-        group_of: impl Fn(usize) -> usize,
-        child: impl Fn(usize, bool) -> bool,
-        control: &Control,
-    ) -> Result<(), Interrupted> {
+    fn finish(&mut self, group_of: impl Fn(usize) -> usize, child: impl Fn(usize, bool) -> bool) {
         if !self.members.is_empty() {
             self.flags.fill(0);
             for (ordinal, member) in self.members.iter().copied().enumerate() {
-                control.check()?;
                 if member != 0 && child(ordinal, member == 2) {
                     self.flags[group_of(ordinal)] = Self::DROP;
                 }
             }
         }
-        Ok(())
     }
 
     fn dropped(&self, ordinal: usize) -> bool {
@@ -370,28 +353,25 @@ impl FirstSeen {
         &mut self,
         row: &mut TickVector,
         first: impl Fn(usize) -> usize,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    ) {
         let mut previous = None;
         let mut sorted = true;
         for sample in &row.samples {
-            control.check()?;
             let rank = self.rank(sample.ordinal, first(sample.ordinal));
             sorted &= previous.is_none_or(|last| last <= rank);
             previous = Some(rank);
         }
         if !sorted {
-            crate::support::heap_sort::sort(&mut row.samples, control, account, |a, b| {
+            crate::support::heap_sort::sort(&mut row.samples, account, |a, b| {
                 if self.ranks.is_empty() {
                     a.ordinal.cmp(&b.ordinal)
                 } else {
                     let rank = |sample: &TickSample| (self.ranks[sample.ordinal], sample.ordinal);
                     rank(a).cmp(&rank(b))
                 }
-            })?;
+            });
         }
-        Ok(())
     }
 }
 
@@ -436,20 +416,14 @@ impl FirstMembers {
     }
 
     /// After the input of a step: a member's place can fall at a step where it has no point.
-    pub(super) fn settle(
-        &mut self,
-        key: impl Fn(usize) -> usize,
-        control: &Control,
-    ) -> Result<(), Interrupted> {
+    pub(super) fn settle(&mut self, key: impl Fn(usize) -> usize) {
         if let (Some(places), Some(members)) = (&mut self.places, &self.members) {
             for (member, &group) in members.iter().enumerate() {
-                control.check()?;
                 if group != usize::MAX {
                     places[group] = places[group].min(key(member));
                 }
             }
         }
-        Ok(())
     }
 
     fn key(&self, group: usize) -> usize {
@@ -526,7 +500,6 @@ impl MapOperator {
         ast: NodeId,
         query: &CompiledQuery,
         prepared: &Prepared<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<(Option<Self>, NodeId)>, ExecutionError> {
         if let Expr::Call {
@@ -536,8 +509,7 @@ impl MapOperator {
         {
             let operator = match function.name {
                 "absent" => {
-                    let (root, child) =
-                        SeriesRoot::from_expression(query, prepared, ast, control, account)?;
+                    let (root, child) = SeriesRoot::from_expression(query, prepared, ast, account);
                     return Ok(Some((root.absence().map(Self::Absence), child)));
                 }
                 "info" => Some(Self::Info),
@@ -547,37 +519,30 @@ impl MapOperator {
                     &query.expression,
                     prepared,
                     ast,
-                    control,
                     account,
-                )?
+                )
                 .map(Self::Sort),
             };
             if let Some(operator) = operator {
-                let child =
-                    query
-                        .expression
-                        .arena
-                        .unparenthesized(arguments[0], control, account)?;
+                let child = query
+                    .expression
+                    .arena
+                    .unparenthesized(arguments[0], account);
                 return Ok(Some((Some(operator), child)));
             }
             if let Some(histogram) = crate::histogram::call::Function::parse(function.name) {
-                let child = query.expression.arena.unparenthesized(
-                    arguments[histogram.vector_argument()],
-                    control,
-                    account,
-                )?;
+                let child = query
+                    .expression
+                    .arena
+                    .unparenthesized(arguments[histogram.vector_argument()], account);
                 return Ok(Some((Some(Self::HistogramCall(histogram)), child)));
             }
         }
         let mut owner = Vec::new();
-        let Some(child) = maps::map_child(query, prepared, ast, &mut owner, control, account)?
-        else {
+        let Some(child) = maps::map_child(query, prepared, ast, &mut owner, account)? else {
             return Ok(None);
         };
-        let child = query
-            .expression
-            .arena
-            .unparenthesized(child, control, account)?;
+        let child = query.expression.arena.unparenthesized(child, account);
         Ok(Some((owner.first().copied().map(Self::Value), child)))
     }
 }
@@ -623,6 +588,7 @@ impl<'q> SelectionLabels<'q> {
             let roster = catalog.roster_view(selector);
             let mut hashes = Vec::new();
             for (ordinal, member) in roster.iter().enumerate() {
+                control.check()?;
                 let mut label_depth = 0;
                 let mut check = 0;
                 let result = labels::rewrite_prepared(
@@ -633,15 +599,13 @@ impl<'q> SelectionLabels<'q> {
                     self.root_cleanup,
                     member,
                     |depth| label_depth = depth,
-                    control,
                     account,
                     |row| {
                         if roster.len() > 1 {
                             if hashes.len() == check {
                                 hashes.push(Vec::with_capacity(roster.len()));
                             }
-                            hashes[check]
-                                .push(crate::model::label_hash::full(row, control, account)?);
+                            hashes[check].push(crate::model::label_hash::full(row, account)?);
                             check += 1;
                         }
                         Ok(())
@@ -660,7 +624,7 @@ impl<'q> SelectionLabels<'q> {
             }
             let mut collision = false;
             for keys in hashes {
-                if !MergeGuard::new(keys, control, account)?.is_empty() {
+                if !MergeGuard::new(keys, account).is_empty() {
                     collision = true;
                     break;
                 }
@@ -690,20 +654,17 @@ impl<'q> SelectionLabels<'q> {
             projection,
             self.delayed,
             |projection| {
-                if !projected_keys_collide(catalog, selector, projection, control, account)? {
+                if !projected_keys_collide(catalog, selector, projection, account)? {
                     return Ok(false);
                 }
                 let roster = catalog.roster_view(selector);
-                let labels = |i: usize| projected_labels(&roster[i], projection, control);
+                let labels = |i: usize| projected_labels(&roster[i], projection);
                 let classes = CollisionState::new_with_growth(
                     roster.len(),
                     false,
                     |_| true,
-                    |i| {
-                        projected_hash(&roster[i], projection, control, account).map_err(Into::into)
-                    },
-                    |a, b| Ok(labels(a)?.1[..] == labels(b)?.1[..]),
-                    control,
+                    |i| projected_hash(&roster[i], projection, account).map_err(Into::into),
+                    |a, b| Ok(labels(a).1[..] == labels(b).1[..]),
                     account,
                 )?;
                 Ok(classes.has_collisions())
@@ -733,7 +694,6 @@ impl<'q> SelectionLabels<'q> {
         depth: usize,
         finalize: bool,
         series: &impl Series,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(OwnedLabels, bool), ExecutionError> {
         labels::rewrite_prepared(
@@ -744,7 +704,6 @@ impl<'q> SelectionLabels<'q> {
             finalize && depth == 0 && self.root_cleanup,
             series,
             |_| {},
-            control,
             account,
             |_| Ok(()),
         )
@@ -1311,19 +1270,10 @@ impl CollisionState {
     pub(super) fn new(
         count: usize,
         hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
-        mut same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
-        control: &Control,
+        mut same: impl FnMut(usize, usize) -> bool,
         account: &QueryAccounting,
     ) -> Result<Self, ExecutionError> {
-        Self::new_with_growth(
-            count,
-            false,
-            |_| true,
-            hash,
-            |a, b| same(a, b).map_err(Into::into),
-            control,
-            account,
-        )
+        Self::new_with_growth(count, false, |_| true, hash, |a, b| Ok(same(a, b)), account)
     }
 
     fn new_with_growth(
@@ -1332,7 +1282,6 @@ impl CollisionState {
         available: impl Fn(usize) -> bool,
         mut hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
         mut same: impl FnMut(usize, usize) -> Result<bool, ExecutionError>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, ExecutionError> {
         let mut hashes = Vec::with_capacity(count);
@@ -1363,7 +1312,6 @@ impl CollisionState {
                         Ok(false)
                     }
                 },
-                control,
                 account,
             )? {
                 if by_ordinal.is_empty() {
@@ -1379,13 +1327,7 @@ impl CollisionState {
                 };
                 by_ordinal[ordinal] = class;
             } else {
-                positions.insert_new(
-                    hash,
-                    ordinal,
-                    |position| Ok(hashes[position]),
-                    control,
-                    account,
-                )?;
+                positions.insert_new(hash, ordinal, |position| hashes[position], account);
             }
         }
         let mut stamps = Vec::with_capacity(first.len());
@@ -1409,8 +1351,7 @@ impl CollisionState {
         count: usize,
         available: impl Fn(usize) -> bool,
         mut hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
-        mut same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
-        control: &Control,
+        mut same: impl FnMut(usize, usize) -> bool,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let start = self.by_ordinal.len();
@@ -1429,10 +1370,9 @@ impl CollisionState {
             }
             let hash = hash(ordinal)?;
             growth.hashes.push(hash);
-            if let Some(prior) =
-                growth
-                    .positions
-                    .find(hash, |prior| same(ordinal, prior), control, account)?
+            if let Some(prior) = growth
+                .positions
+                .find(hash, |prior| same(ordinal, prior), account)
             {
                 let class = if self.by_ordinal[prior] == usize::MAX {
                     let class = self.stamps.len();
@@ -1451,10 +1391,9 @@ impl CollisionState {
                 growth.positions.insert_new(
                     hash,
                     ordinal,
-                    |position| Ok(growth.hashes[position]),
-                    control,
+                    |position| growth.hashes[position],
                     account,
-                )?;
+                );
             }
         }
         Ok(())
@@ -1501,68 +1440,53 @@ impl CollisionState {
         };
     }
 
-    pub(super) fn duplicate(
-        &mut self,
-        ordinal: usize,
-        control: &Control,
-    ) -> Result<bool, ExecutionError> {
+    pub(super) fn duplicate(&mut self, ordinal: usize) -> bool {
         if self.stamps.is_empty() {
-            return Ok(false);
+            return false;
         }
         let class = self.by_ordinal[ordinal];
         if class == usize::MAX {
-            return Ok(false);
+            return false;
         }
         if self.stamps[class] == self.generation {
             // Match the evaluator's completed-comparison cancellation boundary.
-            control.check()?;
-            return Ok(true);
+            return true;
         }
         self.stamps[class] = self.generation;
-        Ok(false)
+        false
     }
 
-    pub(super) fn check(
-        &mut self,
-        vector: &TickVector,
-        control: &Control,
-    ) -> Result<(), ExecutionError> {
-        self.check_ordinals(vector.samples.iter().map(|sample| sample.ordinal), control)
+    pub(super) fn check(&mut self, vector: &TickVector) -> Result<(), ExecutionError> {
+        self.check_ordinals(vector.samples.iter().map(|sample| sample.ordinal))
     }
 
     /// Raw matrix functions append one output series per productive input series.
     /// The same ordinal can contribute at many ticks, including disjoint windows.
     /// Go checks the function's matrix before any map above it can filter a value.
-    pub(super) fn conflicting_series(
-        &mut self,
-        ordinal: usize,
-        control: &Control,
-    ) -> Result<bool, ExecutionError> {
+    pub(super) fn conflicting_series(&mut self, ordinal: usize) -> bool {
         if self.has_collisions() {
-            control.check()?;
             let class = self.by_ordinal[ordinal];
             if let Some(first) = self.stamps.get_mut(class) {
                 let owner = ordinal as u64 + 1;
                 if *first != 0 && *first != owner {
-                    return Ok(true);
+                    return true;
                 }
                 *first = owner;
             }
         }
-        Ok(false)
+        false
     }
 
     pub(super) fn check_ordinals(
         &mut self,
         ordinals: impl IntoIterator<Item = usize>,
-        control: &Control,
     ) -> Result<(), ExecutionError> {
         if !self.has_collisions() {
             return Ok(());
         }
         self.begin();
         for ordinal in ordinals {
-            if self.duplicate(ordinal, control)? {
+            if self.duplicate(ordinal) {
                 return Err(
                     EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET).into(),
                 );
@@ -1612,12 +1536,7 @@ enum MatrixConsumer {
 }
 
 impl MatrixConsumer {
-    fn at(
-        mut ast: NodeId,
-        compiled: &CompiledQuery,
-        prepared: &Prepared<'_>,
-        control: &Control,
-    ) -> Result<Self, Interrupted> {
+    fn at(mut ast: NodeId, compiled: &CompiledQuery, prepared: &Prepared<'_>) -> Self {
         let mut invariant = false;
         let mut root_owns_merge = true;
         // Transparent syntax can own Go's invariant wrapper even when it has no graph node.
@@ -1629,7 +1548,6 @@ impl MatrixConsumer {
             .enumerate()
             .skip(ast.0 + 1)
         {
-            control.check()?;
             if !parent.expression.children().any(|id| id == ast) {
                 continue;
             }
@@ -1645,13 +1563,13 @@ impl MatrixConsumer {
                     ast = NodeId(index);
                     root_owns_merge = false;
                 }
-                _ if invariant => return Ok(Self::Invariant),
-                Expr::Unary { .. } | Expr::Subquery { .. } => return Ok(Self::Matrix),
-                expr if label_functions::is_label_call(expr) => return Ok(Self::Matrix),
-                _ => return Ok(Self::Vector),
+                _ if invariant => return Self::Invariant,
+                Expr::Unary { .. } | Expr::Subquery { .. } => return Self::Matrix,
+                expr if label_functions::is_label_call(expr) => return Self::Matrix,
+                _ => return Self::Vector,
             }
         }
-        Ok(if invariant || prepared.flags().boundaries[ast.0] {
+        if invariant || prepared.flags().boundaries[ast.0] {
             if root_owns_merge {
                 // Root publication accounts for the child before unwrapping it.
                 Self::RootInvariant
@@ -1660,7 +1578,7 @@ impl MatrixConsumer {
             }
         } else {
             Self::Matrix
-        })
+        }
     }
 }
 
@@ -1683,7 +1601,6 @@ impl MatrixLanes {
         &mut self,
         collisions: &CollisionState,
         input: &mut TickVector,
-        control: &Control,
         resume: &mut impl FnMut(usize, ResumePoint<ValueParts>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         self.classes
@@ -1693,7 +1610,6 @@ impl MatrixLanes {
             let Some(class) = self.classes.get_mut(collisions.by_ordinal[sample.ordinal]) else {
                 continue;
             };
-            control.check()?;
             if class.time != input.time_ms {
                 class.time = input.time_ms;
                 class.kinds = 0;
@@ -1857,35 +1773,28 @@ impl MapState {
             })
     }
 
-    fn remember_productive(
-        &mut self,
-        input: &TickVector,
-        control: &Control,
-    ) -> Result<(), Interrupted> {
+    fn remember_productive(&mut self, input: &TickVector) {
         if !input.samples.is_empty() && self.may_choose_representative() {
             let productive = &mut self.names().productive;
             for sample in &input.samples {
-                control.check()?;
                 if productive.len() <= sample.ordinal {
                     productive.resize(sample.ordinal + 1, 0);
                 }
                 productive[sample.ordinal] = 1 + u8::from(sample.drop_name);
             }
         }
-        Ok(())
     }
 
-    fn finish_names(&mut self, control: &Control) -> Result<(), Interrupted> {
+    fn finish_names(&mut self) {
         let Some(names) = self.names.as_deref_mut() else {
-            return Ok(());
+            return;
         };
         if names.productive.is_empty() {
-            return Ok(());
+            return;
         }
         if let Some(c) = self.labels.as_mut().and_then(MapLabels::collisions) {
             names.representatives.resize(c.stamps.len(), usize::MAX);
             for (id, kind) in names.productive.iter().enumerate() {
-                control.check()?;
                 if *kind != 0
                     && let Some(&class) = c.by_ordinal.get(id)
                     && class != usize::MAX
@@ -1895,7 +1804,6 @@ impl MapState {
                 }
             }
         }
-        Ok(())
     }
 
     fn name_source(&self, ordinal: usize, fallback: bool) -> (usize, bool) {
@@ -1923,16 +1831,14 @@ impl MapState {
     fn check_label_drop(
         &self,
         input: &TickVector,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let Some(rows) = &self.undroppable else {
             return Ok(());
         };
         for sample in &input.samples {
-            control.check()?;
             if rows.binary_search(&sample.ordinal).is_ok() {
-                return Err(crate::plan::rules::reserved_name_failure(account, control)?.into());
+                return Err(crate::plan::rules::reserved_name_failure(account).into());
             }
         }
         Ok(())
@@ -1980,6 +1886,7 @@ impl MapState {
                 }
             }
             input.samples.truncate(floats);
+            let stride = crate::storage::ControlStride::new(control);
             go_std::sort::try_sort_by_with(
                 &mut input.samples,
                 |left, right| {
@@ -2001,14 +1908,14 @@ impl MapState {
                     )
                 },
                 || {
-                    control.check()?;
+                    stride.step()?;
                     account.work(1);
                     Ok::<_, ExecutionError>(())
                 },
             )?;
             input.set_computed_time(time);
             self.fixed_complete = self.fixed;
-            return self.check_copies(input, defer_failure, control);
+            return self.check_copies(input, defer_failure);
         }
         debug_assert!(matches!(operator, MapOperator::Value(_)));
         if matches!(
@@ -2018,7 +1925,7 @@ impl MapState {
             ))
         ) {
             // Go drops the labels of a row here before it finds that the row has no value.
-            self.check_label_drop(input, control, account)?;
+            self.check_label_drop(input, account)?;
         }
         let mut retained = 0;
         for index in 0..input.samples.len() {
@@ -2084,8 +1991,8 @@ impl MapState {
         }
         input.samples.truncate(retained);
         input.set_computed_time(time);
-        self.check_label_drop(input, control, account)?;
-        self.remember_productive(input, control)?;
+        self.check_label_drop(input, account)?;
+        self.remember_productive(input);
         // Label calls and immediate negation merge a matrix, where each sample
         // kind has its own timestamp lane.
         let check = if matches!(operator, MapOperator::Value(Map::Labels(_)))
@@ -2100,7 +2007,7 @@ impl MapState {
             {
                 if self.matrix_lanes.is_none() {
                     self.matrix_lanes = Some(Box::new(MatrixLanes {
-                        consumer: MatrixConsumer::at(ast, compiled, prepared, control)?,
+                        consumer: MatrixConsumer::at(ast, compiled, prepared),
                         invariant_mixed: false,
                         classes: Vec::new(),
                     }));
@@ -2108,12 +2015,12 @@ impl MapState {
                 self.matrix_lanes
                     .as_mut()
                     .expect("matrix collisions")
-                    .gather(collisions, input, control, resume)
+                    .gather(collisions, input, resume)
             } else {
                 Ok(())
             }
         } else if let Some(collisions) = self.collisions() {
-            collisions.check(input, control)
+            collisions.check(input)
         } else {
             Ok(())
         };
@@ -2147,12 +2054,11 @@ impl MapState {
         &mut self,
         input: &mut TickVector,
         defer_failure: bool,
-        control: &Control,
     ) -> Result<(), ExecutionError> {
         let Some(collisions) = self.collisions() else {
             return Ok(());
         };
-        match collisions.check(input, control) {
+        match collisions.check(input) {
             Err(ExecutionError::Evaluation(EvaluationError::Invalid(
                 crate::histogram::call::DUPLICATE_LABELSET,
             ))) if defer_failure => {
@@ -2184,18 +2090,16 @@ impl AbsenceState {
         call: NodeId,
         argument: NodeId,
         compiled: &CompiledQuery,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Self, ExecutionError> {
-        let labels =
-            crate::functions::absence::labels(&compiled.expression, argument, account, control)?;
-        Ok(Self {
+    ) -> AbsenceState {
+        let labels = crate::functions::absence::labels(&compiled.expression, argument, account);
+        Self {
             labels,
             drop_name: Self::drops_name(compiled, call),
             output: Some(TickVector::with_capacity(0, 1)),
             fixed_complete: false,
             _sample: crate::base::statistics::OwnedSamples::new(account, 1),
-        })
+        }
     }
 
     fn evaluate(
@@ -2203,7 +2107,6 @@ impl AbsenceState {
         input: &TickVector,
         time: i64,
         fixed: bool,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let output = self.output.as_mut().expect("absence vector");
@@ -2213,7 +2116,7 @@ impl AbsenceState {
             output.samples.clear();
             if input.samples.is_empty() {
                 // Duplicate matchers may have removed a provisional label before this point.
-                crate::model::label_encoding::finalized(&self.labels, control, account)?;
+                crate::model::label_encoding::finalized(&self.labels, account)?;
                 let mut sample = TickSample::synthetic_float(0, 1.0, time);
                 sample.drop_name = self.drop_name;
                 output.samples.push(sample);
@@ -2316,15 +2219,14 @@ impl HistogramState {
     fn rebind(
         &mut self,
         rows: Vec<crate::plan::descriptors::Descriptor>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         self.positions
             .resize(self.positions.len() + rows.len(), usize::MAX);
         if let Some(plan) = &mut self.plan {
-            plan.append_rows(rows, control, account)?;
+            plan.append_rows(rows, account)?;
         } else {
-            self.plan = Some(crate::histogram::call::Plan::new(rows, control, account)?);
+            self.plan = Some(crate::histogram::call::Plan::new(rows, account)?);
         }
         self.fixed_complete = false;
         Ok(())
@@ -2359,7 +2261,6 @@ impl HistogramState {
                 .set_computed_time(time);
             return Ok(());
         }
-        let control = run.control;
         let account = run.account;
         self.positions.fill(usize::MAX);
         for (position, sample) in input.samples.iter().enumerate() {
@@ -2372,23 +2273,18 @@ impl HistogramState {
         let mut step = crate::histogram::call::Step::new_current(plan, spec.arguments, account);
         loop {
             let preparation = crate::histogram::call::Preparation { cache: &self.cache };
-            let action = match step.advance(
-                options,
-                preparation,
-                &compiled.expression.source,
-                control,
-                account,
-            ) {
-                Err(EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET))
-                    if run.plan.first != run.plan.last =>
-                {
-                    // Go completes the vector argument across the range before this call can fail.
-                    self.duplicate = true;
-                    output.samples.clear();
-                    break;
-                }
-                result => result?,
-            };
+            let action =
+                match step.advance(options, preparation, &compiled.expression.source, account) {
+                    Err(EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET))
+                        if run.plan.first != run.plan.last =>
+                    {
+                        // Go completes the vector argument across the range before this call can fail.
+                        self.duplicate = true;
+                        output.samples.clear();
+                        break;
+                    }
+                    result => result?,
+                };
             match action {
                 crate::histogram::call::Action::Child { argument, ordinal } => {
                     if let Some(scalar) = spec.arguments.scalar_index(argument) {
@@ -2407,9 +2303,8 @@ impl HistogramState {
                                 source_start_time_ms: 0,
                                 drop_name: false,
                             },
-                            control,
                             account,
-                        )?;
+                        );
                         continue;
                     }
                     let feed = |position: usize,
@@ -2419,8 +2314,8 @@ impl HistogramState {
                         let labels = plan.labels(sample.ordinal);
                         let value = OwnedValue::from_sample_with(
                             sample.value.as_ref(),
-                            HistogramWork::new(control, account),
-                        )?;
+                            HistogramWork::new(account),
+                        );
                         step.receive(
                             crate::plan::rules::EvaluatedSample {
                                 ordinal: sample.ordinal,
@@ -2434,9 +2329,8 @@ impl HistogramState {
                                 source_start_time_ms: sample.value.start_ms(),
                                 drop_name: sample.drop_name,
                             },
-                            control,
                             account,
-                        )?;
+                        );
                         Ok(())
                     };
                     if let Some(ordinal) = ordinal {
@@ -2458,9 +2352,8 @@ impl HistogramState {
                         self.cache.get_mut().callbacks.collect(
                             notes,
                             &compiled.expression.source,
-                            control,
                             account,
-                        )?;
+                        );
                     }
                     break;
                 }
@@ -2724,7 +2617,6 @@ impl<'q> Graph<'q> {
         index: usize,
         produced: Produced,
         states: &mut [RuntimeState<'_, '_, '_, Q>],
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let Produced::Vector(owner) = produced else {
@@ -2735,11 +2627,8 @@ impl<'q> Graph<'q> {
                 let mut output = states[owner].take_output();
                 let rows = &states[Self::row_labels(nodes, states, index)];
                 let first = |ordinal| rows.first_equal(ordinal);
-                let result = order
-                    .borrow_mut()
-                    .arrange(&mut output, first, control, account);
+                order.borrow_mut().arrange(&mut output, first, account);
                 states[owner].restore_output(output);
-                result?;
             }
             // The rows stand in the order of the input, but for a joined row whose member changes.
             MatrixOrder::Input if states[index].joined_rows().is_none() => {}
@@ -2747,7 +2636,6 @@ impl<'q> Graph<'q> {
                 let mut output = states[owner].take_output();
                 if matches!(nodes[index].order, MatrixOrder::Input) {
                     for sample in &output.samples {
-                        control.check()?;
                         Self::reach(nodes, states, index, sample.ordinal);
                     }
                 }
@@ -2757,18 +2645,14 @@ impl<'q> Graph<'q> {
                     let mut previous = 0;
                     let mut sorted = true;
                     for sample in &output.samples {
-                        control.check()?;
                         let key = key(sample);
                         sorted &= previous <= key;
                         previous = key;
                     }
                     if !sorted {
-                        crate::support::heap_sort::sort(
-                            &mut output.samples,
-                            control,
-                            account,
-                            |a, b| key(a).cmp(&key(b)),
-                        )?;
+                        crate::support::heap_sort::sort(&mut output.samples, account, |a, b| {
+                            key(a).cmp(&key(b))
+                        });
                     }
                     Ok::<_, Interrupted>(())
                 })();
@@ -2895,7 +2779,6 @@ impl<'q> Graph<'q> {
         ordered_labels: bool,
         query: &'q CompiledQuery,
         prepared: &Prepared<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<usize, ExecutionError> {
         let histogram = match &map {
@@ -2905,17 +2788,13 @@ impl<'q> Graph<'q> {
                     ast,
                     &query.expression,
                     prepared,
-                    control,
                     account,
-                )?;
-                arguments.validate(control, account)?;
-                let parameters =
-                    arguments.scalar_nodes(ast, &query.expression, prepared, control, account)?;
+                );
+                arguments.validate(account)?;
+                let parameters = arguments.scalar_nodes(ast, &query.expression, prepared, account);
                 let mut literals = Vec::new();
                 for parameter in &parameters {
-                    literals.push(scalar::parameter(
-                        query, prepared, *parameter, control, account,
-                    )?);
+                    literals.push(scalar::parameter(query, prepared, *parameter, account)?);
                 }
                 Some(HistogramSpec {
                     arguments,
@@ -2939,9 +2818,7 @@ impl<'q> Graph<'q> {
             else {
                 continue;
             };
-            let Some(operand) =
-                scalar::graph_operand(query, prepared, parameter, control, account)?
-            else {
+            let Some(operand) = scalar::graph_operand(query, prepared, parameter, account) else {
                 return Err(EvaluationError::Unsupported(
                     "streaming evaluator does not cover this expression",
                 )
@@ -2971,8 +2848,7 @@ impl<'q> Graph<'q> {
                 if literal.is_some() {
                     continue;
                 }
-                let Some(operand) =
-                    scalar::graph_operand(query, prepared, *parameter, control, account)?
+                let Some(operand) = scalar::graph_operand(query, prepared, *parameter, account)
                 else {
                     return Err(EvaluationError::Unsupported(
                         "streaming evaluator does not cover this expression",
@@ -3060,7 +2936,6 @@ impl<'q> Graph<'q> {
         mut node: NodeId,
         root_ast: NodeId,
         scope: Option<Grid>,
-        control: &Control,
         account: &'q QueryAccounting,
     ) -> Result<Option<Self>, ExecutionError> {
         if !matches!(
@@ -3102,7 +2977,6 @@ impl<'q> Graph<'q> {
         let mut map_nodes = Vec::new();
         let mut invariant_depth = None;
         loop {
-            control.check()?;
             account.work(1);
             if invariant_depth.is_none() && prepared.flags().invariants[node.0] {
                 invariant_depth = Some(maps.len());
@@ -3293,7 +3167,6 @@ impl<'q> Graph<'q> {
                     query.options.delayed_name_removal,
                     query,
                     prepared,
-                    control,
                     root_ast,
                     account,
                     GraphInput::Storage,
@@ -3314,8 +3187,7 @@ impl<'q> Graph<'q> {
                 graph.selection_labels = selection_roster.then_some(selection_labels);
                 return Ok(Some(graph));
             }
-            let Some((operator, child)) =
-                MapOperator::parse(node, query, prepared, control, account)?
+            let Some((operator, child)) = MapOperator::parse(node, query, prepared, account)?
             else {
                 return Ok(None);
             };
@@ -3325,8 +3197,7 @@ impl<'q> Graph<'q> {
                 continue;
             }
             let previous_maps = maps.len();
-            let Some(map_child) =
-                maps::map_child(query, prepared, node, &mut maps, control, account)?
+            let Some(map_child) = maps::map_child(query, prepared, node, &mut maps, account)?
             else {
                 return Ok(None);
             };
@@ -3336,8 +3207,8 @@ impl<'q> Graph<'q> {
             if let Some(operator) = operator {
                 graph_maps.push((node, operator));
             }
-            let child = arena.unparenthesized(child, control, account)?;
-            debug_assert_eq!(child, arena.unparenthesized(map_child, control, account)?);
+            let child = arena.unparenthesized(child, account);
+            debug_assert_eq!(child, arena.unparenthesized(map_child, account));
             node = child;
         }
     }
@@ -3351,7 +3222,6 @@ impl<'q> Graph<'q> {
         grid: Grid,
         query: &'q CompiledQuery,
         prepared: &Prepared<'_>,
-        control: &Control,
         root_ast: NodeId,
         account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
@@ -3363,7 +3233,6 @@ impl<'q> Graph<'q> {
             query.options.delayed_name_removal,
             query,
             prepared,
-            control,
             root_ast,
             account,
             GraphInput::Storage,
@@ -3458,7 +3327,6 @@ impl<'q> Graph<'q> {
         delayed: bool,
         query: &'q CompiledQuery,
         prepared: &Prepared<'_>,
-        control: &Control,
         root_ast: NodeId,
         account: &'q QueryAccounting,
         input: GraphInput,
@@ -3508,11 +3376,10 @@ impl<'q> Graph<'q> {
                 *operator = MapOperator::Value(*value);
             }
             plan.projection = if delayed { LabelProjection::All } else { child };
-            let query_root =
-                query
-                    .expression
-                    .arena
-                    .unparenthesized(query.expression.root, control, account)?;
+            let query_root = query
+                .expression
+                .arena
+                .unparenthesized(query.expression.root, account);
             let root_cleanup = delayed
                 && ids.first() == Some(&query_root)
                 && plan.root.absence().is_none()
@@ -3575,18 +3442,14 @@ impl<'q> Graph<'q> {
                 )
                 .into());
             };
-            let rule =
-                parameter_aggregates::Spec::prepare(root, query, prepared, control, account)?;
+            let rule = parameter_aggregates::Spec::prepare(root, query, prepared, account)?;
             if rule.is_none() && !crate::functions::aggregate::aggregation::ordinary(*operator) {
                 return Err(EvaluationError::Unsupported(
                     "streaming evaluator does not cover this expression",
                 )
                 .into());
             }
-            let mut child = query
-                .expression
-                .arena
-                .unparenthesized(*child, control, account)?;
+            let mut child = query.expression.arena.unparenthesized(*child, account);
             let mut inner_maps = Vec::new();
             let raw = matches!(plan.operator, Operator::Raw);
             while !matches!(
@@ -3597,8 +3460,7 @@ impl<'q> Graph<'q> {
                 && (raw || child != plan.fold)
             {
                 let ast = child;
-                let Some((operator, next)) =
-                    MapOperator::parse(ast, query, prepared, control, account)?
+                let Some((operator, next)) = MapOperator::parse(ast, query, prepared, account)?
                 else {
                     return Err(EvaluationError::Unsupported(
                         "streaming evaluator does not cover this expression",
@@ -3623,9 +3485,8 @@ impl<'q> Graph<'q> {
                         &query.expression,
                         child,
                         arguments[0],
-                        control,
                         account,
-                    )?;
+                    );
                     inner_maps.push((child, MapOperator::Absence(argument)));
                 }
                 plan.maps.clear();
@@ -3685,9 +3546,7 @@ impl<'q> Graph<'q> {
                 )),
                 Operator::Window(_) | Operator::Numeric(_) => {
                     let mut spec = WindowSpec::window(plan, query, prepared);
-                    spec.operands = spec
-                        .plan
-                        .range_operands(query, prepared, control, account)?;
+                    spec.operands = spec.plan.range_operands(query, prepared, account);
                     Operation::Window(spec)
                 }
                 Operator::Single(window) => {
@@ -3696,9 +3555,7 @@ impl<'q> Graph<'q> {
                         window,
                         operands: Vec::new(),
                     };
-                    spec.operands = spec
-                        .plan
-                        .range_operands(query, prepared, control, account)?;
+                    spec.operands = spec.plan.range_operands(query, prepared, account);
                     Operation::Stored(spec)
                 }
             }
@@ -3734,7 +3591,7 @@ impl<'q> Graph<'q> {
             let plan = outer_plan.expect("outer subquery plan");
             let projection = plan.projection;
             let ast = plan.argument;
-            let operands = plan.range_operands(query, prepared, control, account)?;
+            let operands = plan.range_operands(query, prepared, account);
             let fixed_node = fixed && prepared.flags().invariants[ast.0];
             nodes.push(Node {
                 name_policy: NamePolicy::Keep,
@@ -3771,14 +3628,13 @@ impl<'q> Graph<'q> {
                 false,
                 query,
                 prepared,
-                control,
                 account,
             )?;
         }
         for (aggregate, rule, inner_maps) in aggregates.into_iter().rev() {
             for (ast, map) in inner_maps.into_iter().rev() {
                 parent = Self::append_map(
-                    ast, map, parent, &mut nodes, fixed, false, query, prepared, control, account,
+                    ast, map, parent, &mut nodes, fixed, false, query, prepared, account,
                 )?;
             }
             let mut children = child_nodes(&[parent]);
@@ -3836,7 +3692,7 @@ impl<'q> Graph<'q> {
         }
         for (depth, (ast, map)) in maps.into_iter().enumerate().rev() {
             parent = Self::append_map(
-                ast, map, parent, &mut nodes, fixed, ordered, query, prepared, control, account,
+                ast, map, parent, &mut nodes, fixed, ordered, query, prepared, account,
             )?;
             if let Some((request_maps, value_time)) = stored_clock {
                 nodes[parent].fixed = (window_maps || distribution) && depth >= request_maps;
@@ -3847,10 +3703,7 @@ impl<'q> Graph<'q> {
             nodes.push(Node {
                 name_policy: NamePolicy::Keep,
                 order: MatrixOrder::Emitted,
-                ast: query
-                    .expression
-                    .arena
-                    .unparenthesized(root_ast, control, account)?,
+                ast: query.expression.arena.unparenthesized(root_ast, account),
                 children: child_nodes(&[parent]),
                 metadata: None,
                 operation: Operation::Absence(argument),
@@ -3894,11 +3747,10 @@ impl<'q> Graph<'q> {
             };
         }
         if delayed {
-            let query_root =
-                query
-                    .expression
-                    .arena
-                    .unparenthesized(query.expression.root, control, account)?;
+            let query_root = query
+                .expression
+                .arena
+                .unparenthesized(query.expression.root, account);
             for node in &mut nodes {
                 if matches!(node.operation, Operation::Map(_)) && node.ast != query_root {
                     // A parent matches on the full labels before delayed root cleanup.
@@ -3929,7 +3781,6 @@ impl<'q> Graph<'q> {
         grid: Grid,
         query: &'q CompiledQuery,
         prepared: &Prepared<'_>,
-        control: &Control,
         account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
         Self::raw(
@@ -3939,7 +3790,6 @@ impl<'q> Graph<'q> {
             query.options.delayed_name_removal,
             query,
             prepared,
-            control,
             ast,
             account,
             GraphInput::Empty,
@@ -3952,7 +3802,6 @@ impl<'q> Graph<'q> {
         inner: Grid,
         query: &'q CompiledQuery,
         prepared: &Prepared<'_>,
-        control: &Control,
         root_ast: NodeId,
         account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
@@ -3964,7 +3813,6 @@ impl<'q> Graph<'q> {
             query.options.delayed_name_removal,
             query,
             prepared,
-            control,
             root_ast,
             account,
             GraphInput::Subquery(SubquerySpec {
@@ -4003,7 +3851,6 @@ impl<'q> Graph<'q> {
         maps: Vec<(NodeId, MapOperator)>,
         query: &'q CompiledQuery,
         prepared: &Prepared<'_>,
-        control: &Control,
         root_ast: NodeId,
         account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
@@ -4052,7 +3899,6 @@ impl<'q> Graph<'q> {
             query.options.delayed_name_removal,
             query,
             prepared,
-            control,
             root_ast,
             account,
             GraphInput::Subquery(SubquerySpec {
@@ -4134,7 +3980,6 @@ impl<'q> Graph<'q> {
         map_grid: Grid,
         query: &'q CompiledQuery,
         prepared: &Prepared<'_>,
-        control: &Control,
         root_ast: NodeId,
         account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
@@ -4151,7 +3996,6 @@ impl<'q> Graph<'q> {
             query.options.delayed_name_removal,
             query,
             prepared,
-            control,
             root_ast,
             account,
             GraphInput::Binary(
@@ -4342,9 +4186,10 @@ impl<'q> Graph<'q> {
                     return Ok(Produced::Vector(owner));
                 }
                 let child = nodes[index].children[0];
-                order.validate_strings(&run.compiled.expression, run.control, run.account)?;
+                order.validate_strings(&run.compiled.expression, run.account)?;
                 // Both the permutation and the cursor resume tokens stay in the child's tick vector.
                 let mut output = inputs[owner].take_output();
+                let stride = crate::storage::ControlStride::new(run.control);
                 let sorted = go_std::sort::try_sort_by_with(
                     &mut output.samples,
                     |left, right| {
@@ -4361,7 +4206,7 @@ impl<'q> Graph<'q> {
                         )
                     },
                     || {
-                        run.control.check()?;
+                        stride.step()?;
                         run.account.work(1);
                         Ok::<_, ExecutionError>(())
                     },
@@ -4369,7 +4214,7 @@ impl<'q> Graph<'q> {
                 output.set_computed_time(time);
                 let checked = sorted.and_then(|()| {
                     let several = run.plan.map_grid.start_ms != run.plan.map_grid.end_ms;
-                    state.check_copies(&mut output, several, run.control)
+                    state.check_copies(&mut output, several)
                 });
                 inputs[owner].restore_output(output);
                 checked?;
@@ -4405,8 +4250,7 @@ impl<'q> Graph<'q> {
                 }
                 if nodes[owner].fixed && !nodes[index].fixed {
                     // A dynamic map must not rewrite the fixed child's cached values for the next tick.
-                    let mut output =
-                        TickVector::copy_checked(inputs[owner].output(), run.control, run.account)?;
+                    let mut output = TickVector::copy_checked(inputs[owner].output(), run.account);
                     let mut resume =
                         |_: usize, _: ResumePoint<ValueParts>| -> Result<(), ExecutionError> {
                             unreachable!("independent map values need no selector resume")
@@ -4465,7 +4309,7 @@ impl<'q> Graph<'q> {
                 }
                 let independent = nodes[owner].fixed && !nodes[index].fixed;
                 let mut output = if independent {
-                    TickVector::copy_checked(inputs[owner].output(), run.control, run.account)?
+                    TickVector::copy_checked(inputs[owner].output(), run.account)
                 } else {
                     inputs[owner].take_output()
                 };
@@ -4477,7 +4321,7 @@ impl<'q> Graph<'q> {
                     time,
                     run,
                     row,
-                    |ordinal, control, account| {
+                    |ordinal, account| {
                         let views = Self::labels(
                             nodes,
                             inputs,
@@ -4485,21 +4329,15 @@ impl<'q> Graph<'q> {
                             selection,
                             nodes[index].children[0],
                             ordinal,
-                            control,
                             account,
                         )?;
-                        Ok(OwnedLabels::copy_from_checked(&views, account, control)?)
+                        Ok(OwnedLabels::copy_from_checked(&views, account))
                     },
                 )
                 .and_then(|ids| {
-                    info::apply(
-                        &mut output,
-                        ids,
-                        &state.labels,
-                        time,
-                        run.control,
-                        |source, point| inputs[owner].resume(source, point),
-                    )
+                    info::apply(&mut output, ids, &state.labels, time, |source, point| {
+                        inputs[owner].resume(source, point)
+                    })
                 });
                 if independent {
                     state.output = Some(output);
@@ -4531,7 +4369,6 @@ impl<'q> Graph<'q> {
                     inputs[owner].output(),
                     time,
                     nodes[index].fixed,
-                    run.control,
                     run.account,
                 )?;
                 Ok(Produced::Vector(index))
@@ -4550,7 +4387,7 @@ impl<'q> Graph<'q> {
                 Ok(Produced::Vector(index))
             }
             (Operation::Scalar(_), RuntimeState::Scalar(state)) => {
-                let value = state.evaluate(time, run.control, run.account)?;
+                let value = state.evaluate(time, run.account)?;
                 Ok(Produced::Scalar(value))
             }
             _ => unreachable!("graph operation and runtime node differ"),
@@ -4582,14 +4419,9 @@ impl<'q> Graph<'q> {
             let source = inputs[owner].output();
             let output = current.output();
             if let RuntimeState::Rule(rule) = &*current {
-                marks.observe(
-                    output,
-                    rule.ordered_input(source),
-                    reactive,
-                    true,
-                    |id| rule.quantile_group(id),
-                    run.control,
-                )?;
+                marks.observe(output, rule.ordered_input(source), reactive, true, |id| {
+                    rule.quantile_group(id)
+                });
             } else {
                 let floats_first = matches!(
                     operator,
@@ -4601,8 +4433,7 @@ impl<'q> Graph<'q> {
                     reactive,
                     floats_first,
                     |id| current.group_of(id),
-                    run.control,
-                )?;
+                );
             }
         }
         Ok(produced)
@@ -4687,23 +4518,18 @@ impl<'q> Graph<'q> {
         right: usize,
         run: &FoldRun<'_>,
     ) -> Result<std::cmp::Ordering, ExecutionError> {
-        let control = run.control;
         let account = run.account;
         let expression = &run.compiled.expression;
         if let Some(projection) = Self::source_projection(&nodes[child].operation) {
             let left = ProjectedLabels(&roster[left], projection);
             let right = ProjectedLabels(&roster[right], projection);
-            return Ok(order.compare_labels(expression, &left, &right, control, account)?);
+            return Ok(order.compare_labels(expression, &left, &right, account));
         }
-        let left = Self::labels(
-            nodes, inputs, roster, selection, child, left, control, account,
-        )?;
+        let left = Self::labels(nodes, inputs, roster, selection, child, left, account)?;
         // Rewriting the right member can replace the child's transient label row.
-        let left = OwnedLabels::copy_from_checked(&left, account, control)?;
-        let right = Self::labels(
-            nodes, inputs, roster, selection, child, right, control, account,
-        )?;
-        Ok(order.compare_labels(expression, &left, &*right, control, account)?)
+        let left = OwnedLabels::copy_from_checked(&left, account);
+        let right = Self::labels(nodes, inputs, roster, selection, child, right, account)?;
+        Ok(order.compare_labels(expression, &left, &*right, account))
     }
 
     fn labels<'a, Q>(
@@ -4713,7 +4539,6 @@ impl<'q> Graph<'q> {
         selection: Option<&SelectionLabels<'_>>,
         index: usize,
         ordinal: usize,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Vec<LabelRef<'a>>, ExecutionError>
     where
@@ -4725,41 +4550,32 @@ impl<'q> Graph<'q> {
             let RuntimeState::Subquery(source) = &mut states[input] else {
                 unreachable!("computed window requires subquery input")
             };
-            return source.computed_labels(ordinal, nodes[index].projection, control, account);
+            return source.computed_labels(ordinal, nodes[index].projection, account);
         }
         if let Some(projection) = Self::source_projection(&nodes[index].operation) {
-            return projected_labels(&roster[ordinal], projection, control)
-                .map(|(_, labels)| labels);
+            return Ok(projected_labels(&roster[ordinal], projection).1);
         }
         match (&nodes[index].operation, &mut states[index]) {
-            (Operation::Info, RuntimeState::Info(state)) => state
-                .labels
-                .labels(ordinal)
-                .views_checked(account, control)
-                .map_err(Into::into),
-            (Operation::Aggregate, RuntimeState::Aggregate(state)) => state.descriptors[ordinal]
-                .labels
-                .views_checked(account, control)
-                .map_err(Into::into),
-            (Operation::Aggregate, RuntimeState::ComputedAggregate(state)) => state.descriptors
-                [ordinal]
-                .labels
-                .views_checked(account, control)
-                .map_err(Into::into),
-            (Operation::Rule, RuntimeState::Rule(state)) => state.labels(ordinal, control, account),
-            (Operation::Binary, RuntimeState::Binary(state)) => {
-                state.labels(ordinal, control, account)
+            (Operation::Info, RuntimeState::Info(state)) => {
+                Ok(state.labels.labels(ordinal).views_checked(account))
             }
+            (Operation::Aggregate, RuntimeState::Aggregate(state)) => {
+                Ok(state.descriptors[ordinal].labels.views_checked(account))
+            }
+            (Operation::Aggregate, RuntimeState::ComputedAggregate(state)) => {
+                Ok(state.descriptors[ordinal].labels.views_checked(account))
+            }
+            (Operation::Rule, RuntimeState::Rule(state)) => Ok(state.labels(ordinal, account)),
+            (Operation::Binary, RuntimeState::Binary(state)) => Ok(state.labels(ordinal, account)),
             (Operation::Subquery, RuntimeState::Subquery(state)) => {
-                state.labels(ordinal, control, account)
+                Ok(state.labels(ordinal, account))
             }
             (Operation::Map(MapOperator::HistogramCall(_)), RuntimeState::Histogram(state)) => {
                 let cache = state.cache.get_mut();
-                cache
+                Ok(cache
                     .binding_labels(ordinal)
                     .expect("emitted histogram binding")
-                    .views_checked(account, control)
-                    .map_err(Into::into)
+                    .views_checked(account))
             }
             (Operation::Map(_), RuntimeState::Map(state)) => {
                 match state.labels.as_mut().expect("initialized map labels") {
@@ -4767,20 +4583,15 @@ impl<'q> Graph<'q> {
                     MapLabels::Selection { labels, .. } => {
                         let selection = selection.expect("selection label specification");
                         let depth = selection.depth(nodes[index].ast).expect("selection map");
-                        *labels = selection
-                            .rewrite(depth, true, &roster[ordinal], control, account)?
-                            .0;
-                        labels.views_checked(account, control).map_err(Into::into)
+                        *labels = selection.rewrite(depth, true, &roster[ordinal], account)?.0;
+                        Ok(labels.views_checked(account))
                     }
-                    MapLabels::Owned { labels, .. } => labels[ordinal]
-                        .views_checked(account, control)
-                        .map_err(Into::into),
+                    MapLabels::Owned { labels, .. } => Ok(labels[ordinal].views_checked(account)),
                 }
             }
-            (Operation::Absence(_), RuntimeState::Absence(state)) => state
-                .labels
-                .views_checked(account, control)
-                .map_err(Into::into),
+            (Operation::Absence(_), RuntimeState::Absence(state)) => {
+                Ok(state.labels.views_checked(account))
+            }
             (Operation::ToVector, RuntimeState::Conversion(_)) => Ok(Vec::new()),
             (Operation::ToScalar, RuntimeState::Conversion(_)) => {
                 unreachable!("scalar output has no vector labels")
@@ -4821,7 +4632,6 @@ impl<'q> Graph<'q> {
         selection: Option<&SelectionLabels<'_>>,
         input: usize,
         start: usize,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Vec<crate::plan::descriptors::Descriptor>, ExecutionError>
     where
@@ -4834,11 +4644,9 @@ impl<'q> Graph<'q> {
                 rows.push(crate::plan::descriptors::Descriptor::unavailable(ordinal));
                 continue;
             }
-            let labels = Self::labels(
-                nodes, states, roster, selection, input, ordinal, control, account,
-            )?;
-            let owned = OwnedLabels::copy_from_checked(&labels, account, control)?;
-            let hash = crate::model::label_hash::full(&owned, control, account)?;
+            let labels = Self::labels(nodes, states, roster, selection, input, ordinal, account)?;
+            let owned = OwnedLabels::copy_from_checked(&labels, account);
+            let hash = crate::model::label_hash::full(&owned, account)?;
             rows.push(crate::plan::descriptors::Descriptor {
                 labels: owned,
                 ordinal,
@@ -4919,7 +4727,6 @@ impl<'q> Graph<'q> {
         selection: Option<&SelectionLabels<'_>>,
         index: usize,
         compiled: &CompiledQuery,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError>
     where
@@ -4946,17 +4753,11 @@ impl<'q> Graph<'q> {
                     state.input_names.push(Vec::new());
                     continue;
                 }
-                let labels = Self::labels(
-                    nodes, inputs, roster, selection, input, ordinal, control, account,
-                )?;
+                let labels =
+                    Self::labels(nodes, inputs, roster, selection, input, ordinal, account)?;
                 let mut name = Vec::new();
                 if let Some(label) = labels.iter().find(|label| label.name == b"__name__") {
-                    crate::model::result::append_bytes_checked(
-                        &mut name,
-                        label.value,
-                        account,
-                        control,
-                    )?;
+                    crate::model::result::append_bytes_checked(&mut name, label.value, account);
                 }
                 state.input_names.push(name);
             }
@@ -4983,7 +4784,7 @@ impl<'q> Graph<'q> {
                     if !state.excludes(ordinal)
                         && Self::available(nodes, inputs, input, ordinal)
                         && selection
-                            .rewrite(depth, false, &roster[ordinal], control, account)?
+                            .rewrite(depth, false, &roster[ordinal], account)?
                             .1
                     {
                         state.record_name_write(ordinal);
@@ -5005,7 +4806,7 @@ impl<'q> Graph<'q> {
                 };
                 let rewrite = |ordinal: usize| {
                     selection
-                        .rewrite(depth, false, &roster[ordinal], control, account)
+                        .rewrite(depth, false, &roster[ordinal], account)
                         .map(|(row, _)| row)
                 };
                 Some(CollisionState::new_with_growth(
@@ -5013,11 +4814,10 @@ impl<'q> Graph<'q> {
                     false,
                     valid,
                     |ordinal| {
-                        crate::model::label_hash::full(&rewrite(ordinal)?, control, account)
+                        crate::model::label_hash::full(&rewrite(ordinal)?, account)
                             .map_err(Into::into)
                     },
                     |left, right| Ok(rewrite(left)?.same(&rewrite(right)?)),
-                    control,
                     account,
                 )?)
             } else {
@@ -5097,12 +4897,10 @@ impl<'q> Graph<'q> {
                 labels.push(OwnedLabels::new());
                 continue;
             }
-            let child = Self::labels(
-                nodes, inputs, roster, selection, input, ordinal, control, account,
-            )?;
-            let mut output = OwnedLabels::copy_from_checked(&child, account, control)?;
+            let child = Self::labels(nodes, inputs, roster, selection, input, ordinal, account)?;
+            let mut output = OwnedLabels::copy_from_checked(&child, account);
             if let Some(operation) = &label_operation {
-                let rewrote_name = match operation.apply(&mut output, account, control) {
+                let rewrote_name = match operation.apply(&mut output, account) {
                     Err(error) if crate::model::label_encoding::is_too_long(&error) => {
                         state.exclude(ordinal);
                         labels.push(OwnedLabels::new());
@@ -5116,23 +4914,21 @@ impl<'q> Graph<'q> {
                 match nodes[index].projection {
                     _ if defer_cleanup || keeps_written => {}
                     LabelProjection::DropReserved if rewrote_name => {
-                        output.retain_labels_checked(account, control, |label| {
-                            Ok::<_, Interrupted>(
-                                &*label.name == b"__name__"
-                                    || !crate::plan::rules::metadata(&label.name),
-                            )
-                        })?;
+                        output.retain_labels_checked(account, |label| {
+                            &*label.name == b"__name__"
+                                || !crate::plan::rules::metadata(&label.name)
+                        });
                     }
                     LabelProjection::DropReserved => {
-                        crate::plan::rules::drop_reserved(&mut output, false, account, control)?
+                        crate::plan::rules::drop_reserved(&mut output, false, account)?
                     }
                     LabelProjection::DropName if !rewrote_name => {
-                        crate::plan::rules::drop_reserved(&mut output, true, account, control)?
+                        crate::plan::rules::drop_reserved(&mut output, true, account)?
                     }
                     _ => {}
                 }
             } else if !checks_copies {
-                match crate::plan::rules::drop_reserved(&mut output, name_only, account, control) {
+                match crate::plan::rules::drop_reserved(&mut output, name_only, account) {
                     Err(error) if crate::plan::rules::is_reserved_name_failure(&error) => {
                         state.undroppable.get_or_insert_default().push(ordinal);
                     }
@@ -5144,9 +4940,8 @@ impl<'q> Graph<'q> {
         if start != count {
             state.fixed_complete = false;
         }
-        let hash = |ordinal| {
-            crate::model::label_hash::full(&labels[ordinal], control, account).map_err(Into::into)
-        };
+        let hash =
+            |ordinal| crate::model::label_hash::full(&labels[ordinal], account).map_err(Into::into);
         let available =
             |ordinal| !state.excludes(ordinal) && Self::available(nodes, inputs, input, ordinal);
         let same = |left: usize, right: usize| labels[left].same(&labels[right]);
@@ -5157,14 +4952,7 @@ impl<'q> Graph<'q> {
             previous_collisions.filter(|state| !grew || state.growth.is_some())
         {
             if grew {
-                collisions.append_available(
-                    count,
-                    available,
-                    hash,
-                    |a, b| Ok(same(a, b)),
-                    control,
-                    account,
-                )?;
+                collisions.append_available(count, available, hash, |a, b| same(a, b), account)?;
             }
             collisions
         } else {
@@ -5177,7 +4965,6 @@ impl<'q> Graph<'q> {
                 available,
                 hash,
                 |left, right| Ok(same(left, right)),
-                control,
                 account,
             )?
         };
@@ -5192,7 +4979,6 @@ impl<'q> Graph<'q> {
         roster: &[crate::plan::catalog::SelectedSeries<'_, Q>],
         selection: Option<&SelectionLabels<'_>>,
         compiled: &CompiledQuery,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError>
     where
@@ -5207,10 +4993,9 @@ impl<'q> Graph<'q> {
             let RuntimeState::Histogram(state) = &mut current[0] else {
                 unreachable!("histogram runtime")
             };
-            let rows = Self::current_descriptors(
-                nodes, inputs, roster, selection, input, 0, control, account,
-            )?;
-            state.rebind(rows, control, account)?;
+            let rows =
+                Self::current_descriptors(nodes, inputs, roster, selection, input, 0, account)?;
+            state.rebind(rows, account)?;
         } else {
             let (inputs, current) = states.split_at_mut(index);
             Self::rebind_map(
@@ -5221,7 +5006,6 @@ impl<'q> Graph<'q> {
                 selection,
                 index,
                 compiled,
-                control,
                 account,
             )?;
         }
@@ -5259,16 +5043,14 @@ impl<'q> Graph<'q> {
                     selection,
                     input,
                     *bound,
-                    run.control,
                     run.account,
                 )?;
                 state.rebind(
                     rows,
-                    run.control,
                     run.account,
                     &run.compiled.expression,
                     nodes[index].ast,
-                )?;
+                );
             }
             RuntimeState::Histogram(state) => {
                 let rows = Self::current_descriptors(
@@ -5278,10 +5060,9 @@ impl<'q> Graph<'q> {
                     selection,
                     input,
                     *bound,
-                    run.control,
                     run.account,
                 )?;
-                state.rebind(rows, run.control, run.account)?;
+                state.rebind(rows, run.account)?;
             }
             RuntimeState::Map(_) => {
                 Self::rebind_map(
@@ -5292,7 +5073,6 @@ impl<'q> Graph<'q> {
                     selection,
                     index,
                     run.compiled,
-                    run.control,
                     run.account,
                 )?;
             }
@@ -5304,10 +5084,9 @@ impl<'q> Graph<'q> {
                     selection,
                     input,
                     *bound,
-                    run.control,
                     run.account,
                 )?;
-                state.rebind(rows, run)?;
+                state.rebind(rows, run);
             }
             RuntimeState::Selector(_)
             | RuntimeState::AggregateSelector(_)
@@ -5334,7 +5113,6 @@ impl<'q> Graph<'q> {
         &mut self,
         compiled: &'q CompiledQuery,
         prepared: &Prepared<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         // Outer calls validate their literals before expanding their child.
@@ -5346,12 +5124,11 @@ impl<'q> Graph<'q> {
                         node.ast,
                         prepared,
                         account,
-                        control,
                     )?);
                 node.prepare_label = false;
             }
             if let Some(rule) = &mut node.rule {
-                rule.bind_count(node.ast, compiled, prepared, control, account)?;
+                rule.bind_count(node.ast, compiled, prepared, account)?;
             }
         }
         Ok(())
@@ -5376,7 +5153,7 @@ impl<'q> Graph<'q> {
             let graph = &mut chains[id];
             resources.push(graph_run::ChainResources::new(private, id));
             if !deferred {
-                graph.bind_reached_literals(compiled, prepared, control, account)?;
+                graph.bind_reached_literals(compiled, prepared, account)?;
             }
             let deferred = deferred || graph.arguments.is_some();
             if let Some(binary) = &graph.binary {
@@ -5424,10 +5201,9 @@ impl<'q> Graph<'q> {
         };
         if let Some(labels) = labels {
             if labels.selector_clock.is_none() {
-                prepared.activate(prepared.evaluator_header(), control, account)?;
+                prepared.activate(prepared.evaluator_header(), account)?;
             }
-            labels.calls =
-                labels::prepare_calls(&labels.maps, compiled, prepared, account, control)?;
+            labels.calls = labels::prepare_calls(&labels.maps, compiled, prepared, account)?;
         }
         match catalog.expand(plan.selector, control, account) {
             Ok(notes) => {
@@ -5447,18 +5223,17 @@ impl<'q> Graph<'q> {
         resources: &mut [graph_run::ChainResources],
         completed: bool,
         compiled: &CompiledQuery,
-        control: Option<&Control>,
         account: &QueryAccounting,
         annotations: &mut Annotations,
-    ) -> Result<(), ExecutionError> {
+    ) -> () {
         let mut notes = AnnotationBuilder::new();
         let mut merge = |resource: &mut graph_run::ChainResources| {
             let child = std::mem::replace(&mut resource.notes, AnnotationBuilder::new());
-            notes.merge(child, &compiled.expression.source, control, account)
+            notes.merge(child, &compiled.expression.source, account)
         };
         if completed {
             for resource in resources {
-                merge(resource)?;
+                merge(resource);
             }
         } else if let Some(failed) = resources
             .iter()
@@ -5476,14 +5251,13 @@ impl<'q> Graph<'q> {
                         .iter_mut()
                         .filter(|r| subtree.contains(&r.operand))
                     {
-                        merge(resource)?;
+                        merge(resource);
                     }
                 }
             }
-            merge(&mut resources[failed])?;
+            merge(&mut resources[failed]);
         }
         *annotations = notes.finish();
-        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5549,13 +5323,12 @@ impl<'q> Graph<'q> {
             &mut resources,
             completed_body || result.is_ok(),
             compiled,
-            result.is_ok().then_some(control),
             account,
             annotations,
         );
         match result {
             Err(error) => Err(error),
-            Ok(()) => annotation_result,
+            Ok(()) => Ok(annotation_result),
         }
     }
 }

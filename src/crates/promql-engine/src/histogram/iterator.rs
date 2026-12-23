@@ -172,7 +172,7 @@ impl<'a> FloatBucketIterator<'a> {
         work: crate::histogram::work::HistogramWork<'_>,
     ) -> Result<bool, HistogramEvaluationError> {
         loop {
-            work.step(1)?;
+            work.step(1);
             if !self.advance_unfiltered(work)? {
                 return Ok(false);
             }
@@ -198,8 +198,7 @@ impl<'a> FloatBucketIterator<'a> {
         }
         let mut span = self.layout.spans[self.span_index];
         if self.layout.schema == self.target_schema {
-            let Some(position) = self.advance_position_with(self.layout.buckets.len(), work)?
-            else {
+            let Some(position) = self.advance_position_with(self.layout.buckets.len(), work) else {
                 return Ok(false);
             };
             self.current_count = self.layout.buckets[position];
@@ -211,7 +210,7 @@ impl<'a> FloatBucketIterator<'a> {
         let mut first = true;
         self.current_count = 0.0;
         'merge: loop {
-            work.step(1)?;
+            work.step(1);
             original_index = if self.bucket_index == 0 {
                 span.offset
             } else {
@@ -221,7 +220,7 @@ impl<'a> FloatBucketIterator<'a> {
                 return Ok(!first);
             }
             while within_span >= span.length {
-                work.step(1)?;
+                work.step(1);
                 within_span = 0;
                 span_index += 1;
                 if span_index >= self.layout.spans.len() {
@@ -253,10 +252,10 @@ impl<'a> FloatBucketIterator<'a> {
         &mut self,
         bucket_count: usize,
         work: crate::histogram::work::HistogramWork<'_>,
-    ) -> Result<Option<usize>, crate::storage::Interrupted> {
-        work.step(1)?;
+    ) -> Option<usize> {
+        work.step(1);
         let Some(mut span) = self.layout.spans.get(self.span_index).copied() else {
-            return Ok(None);
+            return None;
         };
         self.current_index = if self.bucket_index == 0 {
             span.offset
@@ -264,14 +263,14 @@ impl<'a> FloatBucketIterator<'a> {
             self.current_index.wrapping_add(1)
         };
         if self.bucket_index >= bucket_count {
-            return Ok(None);
+            return None;
         }
         while self.within_span >= span.length {
-            work.step(1)?;
+            work.step(1);
             self.within_span = 0;
             self.span_index += 1;
             let Some(next) = self.layout.spans.get(self.span_index).copied() else {
-                return Ok(None);
+                return None;
             };
             span = next;
             self.current_index = self.current_index.wrapping_add(span.offset);
@@ -279,7 +278,7 @@ impl<'a> FloatBucketIterator<'a> {
         self.within_span = self.within_span.wrapping_add(1);
         let position = self.bucket_index;
         self.bucket_index += 1;
-        Ok(Some(position))
+        Some(position)
     }
 
     #[cfg(any(test, feature = "fixtures"))]
@@ -331,17 +330,14 @@ pub(crate) struct ProductiveReverse<'a> {
     current_count: f64,
 }
 impl ProductiveReverse<'_> {
-    pub(crate) fn advance_with(
-        &mut self,
-        work: crate::histogram::work::HistogramWork<'_>,
-    ) -> Result<bool, crate::storage::Interrupted> {
-        work.step(1)?;
+    pub(crate) fn advance_with(&mut self, work: crate::histogram::work::HistogramWork<'_>) -> bool {
+        work.step(1);
         if self.remaining == 0 {
-            return Ok(false);
+            return false;
         }
         self.current_index = self.current_index.wrapping_sub(1);
         while self.within_span == 0 {
-            work.step(1)?;
+            work.step(1);
             self.current_index = self
                 .current_index
                 .wrapping_sub(self.layout.spans[self.span_end - 1].offset);
@@ -351,7 +347,7 @@ impl ProductiveReverse<'_> {
         self.within_span -= 1;
         self.remaining -= 1;
         self.current_count = self.layout.buckets[self.remaining];
-        Ok(true)
+        true
     }
     pub(crate) fn at_with(
         &self,
@@ -382,7 +378,7 @@ pub(crate) fn visit_float_buckets_mut_with(
     buckets: &mut [f64],
     custom_values: Option<&[f64]>,
     work: crate::histogram::work::HistogramWork<'_>,
-    mut visit: impl FnMut(Bucket, &mut f64) -> Result<(), crate::storage::Interrupted>,
+    mut visit: impl FnMut(Bucket, &mut f64),
 ) -> Result<(), HistogramEvaluationError> {
     let layout = Layout {
         schema,
@@ -392,12 +388,12 @@ pub(crate) fn visit_float_buckets_mut_with(
         custom_values: if positive { custom_values } else { None },
     };
     let mut cursor = FloatBucketIterator::from_layout(layout, 0.0, schema);
-    while let Some(position) = cursor.advance_position_with(buckets.len(), work)? {
+    while let Some(position) = cursor.advance_position_with(buckets.len(), work) {
         let slot = &mut buckets[position];
         visit(
             layout.at_with(schema, cursor.current_index, *slot, work)?,
             slot,
-        )?;
+        );
     }
     Ok(())
 }
@@ -416,7 +412,7 @@ impl<'a> ReverseFloatBucketIterator<'a> {
         histogram: FloatHistogramRef<'a>,
         positive: bool,
         work: HistogramWork<'_>,
-    ) -> Result<Self, crate::storage::Interrupted> {
+    ) -> Self {
         let layout = Layout::new(histogram, positive);
         let span_index = layout.spans.len() as isize - 1;
         let within_span = if span_index >= 0 {
@@ -426,40 +422,36 @@ impl<'a> ReverseFloatBucketIterator<'a> {
         };
         let mut current_index = 0_i32;
         for span in layout.spans {
-            work.step(1)?;
+            work.step(1);
             current_index =
                 current_index.wrapping_add(span.offset.wrapping_add(span.length as i32));
         }
-        Ok(Self {
+        Self {
             layout,
             span_index,
             within_span,
             bucket_index: layout.buckets.len() as isize - 1,
             current_index,
             current_count: 0.0,
-        })
+        }
     }
 
     #[cfg(any(test, feature = "fixtures"))]
     pub fn advance(&mut self) -> bool {
         self.advance_with(HistogramWork::default())
-            .expect("inert histogram work")
     }
 
-    pub(crate) fn advance_with(
-        &mut self,
-        work: HistogramWork<'_>,
-    ) -> Result<bool, crate::storage::Interrupted> {
-        work.step(1)?;
+    pub(crate) fn advance_with(&mut self, work: HistogramWork<'_>) -> bool {
+        work.step(1);
         self.current_index = self.current_index.wrapping_sub(1);
         if self.bucket_index < 0 {
-            return Ok(false);
+            return false;
         }
         while self.within_span < 0 {
-            work.step(1)?;
+            work.step(1);
             self.span_index -= 1;
             if self.span_index < 0 {
-                return Ok(false);
+                return false;
             }
             self.within_span =
                 (self.layout.spans[self.span_index as usize].length as i32).wrapping_sub(1);
@@ -470,7 +462,7 @@ impl<'a> ReverseFloatBucketIterator<'a> {
         self.current_count = self.layout.buckets[self.bucket_index as usize];
         self.bucket_index -= 1;
         self.within_span = self.within_span.wrapping_sub(1);
-        Ok(true)
+        true
     }
 
     #[cfg(any(test, feature = "fixtures"))]
@@ -518,10 +510,10 @@ impl<'a> AllFloatBucketIterator<'a> {
         reverse: bool,
         work: HistogramWork<'_>,
     ) -> Result<Self, HistogramEvaluationError> {
-        work.step(1)?;
+        work.step(1);
         Ok(Self {
             histogram,
-            left: ReverseFloatBucketIterator::new_with(histogram, reverse, work)?,
+            left: ReverseFloatBucketIterator::new_with(histogram, reverse, work),
             right: FloatBucketIterator::new_with(histogram, !reverse, 0.0, histogram.schema, work)?,
             state: -1,
             current: Bucket::default(),
@@ -539,10 +531,10 @@ impl<'a> AllFloatBucketIterator<'a> {
         work: HistogramWork<'_>,
     ) -> Result<bool, HistogramEvaluationError> {
         loop {
-            work.step(1)?;
+            work.step(1);
             match self.state {
                 -1 => {
-                    if self.left.advance_with(work)? {
+                    if self.left.advance_with(work) {
                         self.current = self.left.at_with(work)?;
                         self.clip(true);
                         return Ok(true);

@@ -911,29 +911,6 @@ fn histogram_call_replay_keeps_history_independent_raw_workspace() {
 }
 
 #[test]
-fn histogram_preprocessing_stops_before_enqueuing_cancelled_variadic_arguments() {
-    let engine = Engine::default();
-    let control = Control::default();
-    let mut source = "(".repeat(8191);
-    source.push_str("label_join(counter_total,\"destination\",\",\"");
-    for _ in 0..10_000 {
-        source.push_str(",\"id\"");
-    }
-    source.push(')');
-    source.push_str(&")".repeat(8191));
-    let mut query = engine
-        .compile(source.as_bytes(), EngineOptions::default(), &control)
-        .unwrap();
-    let account = engine.accounting.query();
-    let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
-        crate::histogram::stats::configure(&mut query.expression, &control, &account)
-    });
-    assert_eq!(result, Err(Interrupted::Cancelled));
-    let observed = account.snapshot();
-    assert_eq!(observed.work, 8192);
-}
-
-#[test]
 fn histogram_call_argument_failure_aborts_and_closes_the_provider() {
     for source in [
         "histogram_quantile(0.5,sum_over_time(counter_total[1000000s]))",

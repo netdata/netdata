@@ -140,6 +140,7 @@ where
         frame: EvaluationFrame,
         row: &mut Row,
     ) -> Result<Produced, ExecutionError> {
+        self.run.control.check()?;
         let node = frame.node;
         let produced = Graph::evaluate_operator(
             runs,
@@ -168,16 +169,14 @@ where
             self.root,
             produced,
             &mut self.states,
-            self.run.control,
             self.run.account,
         )?;
         if self.nodes[self.root].fixed && !self.blocked_before_input() {
             let index = (time - self.run.plan.first) / self.run.plan.schedule.step_ms;
-            self.run.scope.prepared.statistics_index(
-                self.nodes[self.root].ast,
-                index,
-                self.run.control,
-            )?;
+            self.run
+                .scope
+                .prepared
+                .statistics_index(self.nodes[self.root].ast, index)?;
         }
         self.complete = Some(time);
         Ok(produced)
@@ -594,12 +593,8 @@ where
                         _ => None,
                     };
                     let Some(operand) = operand else { break };
-                    let Some((ast, cursor)) = operand.advance_binding(
-                        local.time,
-                        resume.take(),
-                        owner.run.control,
-                        owner.run.account,
-                    )?
+                    let Some((ast, cursor)) =
+                        operand.advance_binding(local.time, resume.take(), owner.run.account)?
                     else {
                         position += 1;
                         continue;
@@ -647,7 +642,6 @@ where
                         child,
                         produced,
                         &mut owner.states[..parent.node],
-                        owner.run.control,
                         owner.run.account,
                     )?;
                     parent.input = Some(produced);
@@ -658,9 +652,7 @@ where
                     match &mut owner.states[parent.node] {
                         RuntimeState::Map(state) => state.scalar_values.push((ast, value)),
                         RuntimeState::Histogram(state) => state.set_scalar(ast, value),
-                        RuntimeState::Rule(state) => {
-                            state.set_parameter(value, owner.run.control, owner.run.account)
-                        }
+                        RuntimeState::Rule(state) => state.set_parameter(value, owner.run.account),
                         _ => unreachable!("operator with scalar arguments"),
                     }
                 }

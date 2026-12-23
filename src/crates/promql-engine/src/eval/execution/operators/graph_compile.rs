@@ -33,7 +33,6 @@ pub(super) fn compile_operands<'q>(
     root: Fragment<'q>,
     query: &'q CompiledQuery,
     prepared: &Prepared<'_>,
-    control: &Control,
     account: &'q QueryAccounting,
 ) -> Result<Vec<graph::Graph<'q>>, ExecutionError> {
     enum Visit<'q> {
@@ -78,19 +77,13 @@ pub(super) fn compile_operands<'q>(
             }
         }
         let Some(visit) = pending.pop() else { break };
-        control.check()?;
         let (mut chain, next) = match visit {
             Visit::Operand(ast, grid) => {
-                let ast = query
-                    .expression
-                    .arena
-                    .unparenthesized(ast, control, account)?;
+                let ast = query.expression.arena.unparenthesized(ast, account);
                 fragment = Some(if let Some(grid) = grid.filter(|grid| grid.is_empty()) {
                     // Go returns an empty matrix before it looks at the expression
                     // (engine.go:2116): nothing below may be refused, opened or reported.
-                    Fragment::Ready(graph::Graph::empty(
-                        ast, grid, query, prepared, control, account,
-                    )?)
+                    Fragment::Ready(graph::Graph::empty(ast, grid, query, prepared, account)?)
                 } else if vector_vector_binary(query, ast) {
                     Fragment::Binary {
                         ast,
@@ -98,11 +91,8 @@ pub(super) fn compile_operands<'q>(
                         parents: None,
                     }
                 } else {
-                    let (root, input) =
-                        SeriesRoot::from_expression(query, prepared, ast, control, account)?;
-                    Plan::prepare(
-                        query, prepared, root, input, ast, true, grid, control, account,
-                    )?
+                    let (root, input) = SeriesRoot::from_expression(query, prepared, ast, account);
+                    Plan::prepare(query, prepared, root, input, ast, true, grid, account)?
                 });
                 continue;
             }
@@ -117,7 +107,7 @@ pub(super) fn compile_operands<'q>(
                     Fragment::BareSubquery { ast, inner } => {
                         let child = results.pop().expect("subquery operand");
                         graph::Graph::bare_subquery(
-                            child, &chains, inner, query, prepared, control, ast, account,
+                            child, &chains, inner, query, prepared, ast, account,
                         )?
                     }
                     Fragment::Subquery {
@@ -129,8 +119,8 @@ pub(super) fn compile_operands<'q>(
                     } => {
                         let child = results.pop().expect("subquery operand");
                         graph::Graph::subquery_graph(
-                            child, &chains, window, aggregate, maps, query, prepared, control,
-                            root_ast, account,
+                            child, &chains, window, aggregate, maps, query, prepared, root_ast,
+                            account,
                         )?
                     }
                     Fragment::Binary { ast, grid, parents } => {
@@ -162,7 +152,6 @@ pub(super) fn compile_operands<'q>(
                                 grid,
                                 query,
                                 prepared,
-                                control,
                                 parent.root_ast,
                                 account,
                             )?,

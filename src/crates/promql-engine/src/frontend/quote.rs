@@ -4,12 +4,8 @@
 use go_regex::{decode_rune, is_print};
 use std::fmt::{self, Write};
 
-pub(crate) fn valid_utf8(
-    bytes: &[u8],
-    account: &crate::base::accounting::QueryAccounting,
-    control: &crate::storage::Control,
-) -> Result<bool, crate::storage::Interrupted> {
-    super::work::Work::new(Some(account), Some(control)).valid_utf8(bytes)
+pub(crate) fn valid_utf8(bytes: &[u8], account: &crate::base::accounting::QueryAccounting) -> bool {
+    super::work::Work::new(Some(account)).valid_utf8(bytes)
 }
 
 fn write_escaped(r: u32, delimiter: char, out: &mut impl std::fmt::Write) -> std::fmt::Result {

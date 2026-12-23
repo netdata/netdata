@@ -11,7 +11,6 @@ use crate::histogram::{
     CUSTOM_BUCKETS_SCHEMA, FloatHistogram, FloatHistogramRef, GAUGE, HistogramBounds,
     HistogramError, Span, UNKNOWN_RESET, bucket_bound,
 };
-use crate::storage::Interrupted;
 use crate::support::numerical::{compensated_add, compensated_sub};
 use go_std::math::{source_add, source_neg, source_sub};
 
@@ -45,7 +44,7 @@ impl FloatHistogram {
         work: HistogramWork<'_>,
     ) -> Result<(), HistogramEvaluationError> {
         for positive in [true, false] {
-            work.step(1)?;
+            work.step(1);
             let mut count = 0;
             // Bounds are independent of counts; scan the borrowed prefix before zeroing it.
             let mut iterator =
@@ -68,7 +67,7 @@ impl FloatHistogram {
                 &mut self.negative_buckets
             };
             for index in 0..count {
-                work.step(1)?;
+                work.step(1);
                 values.as_mut().unwrap()[index] = 0.0;
                 if let Some(correction) = correction.as_mut() {
                     let values = if positive {
@@ -87,16 +86,16 @@ impl FloatHistogram {
                 Some(&mut correction.positive_buckets),
                 0,
                 |units| work.step(units),
-            )?;
+            );
             compact_float_pair_with(
                 &mut self.negative_buckets,
                 &mut self.negative_spans,
                 Some(&mut correction.negative_buckets),
                 0,
                 |units| work.step(units),
-            )?;
+            );
         } else {
-            self.compact_with(0, |units| work.step(units))?;
+            self.compact_with(0, |units| work.step(units));
         }
         Ok(())
     }
@@ -109,7 +108,7 @@ impl FloatHistogram {
     ) -> Result<(f64, f64), HistogramEvaluationError> {
         let (mut count, mut threshold, mut comp) = (other.zero_count, other.zero_threshold, 0.0);
         while threshold != self.zero_threshold {
-            work.step(1)?;
+            work.step(1);
             if self.zero_threshold > threshold {
                 let zero = zero_count_for_threshold_with(other, self.zero_threshold, None, work)?;
                 (count, threshold, comp) = (zero.count, zero.threshold, zero.compensation);
@@ -138,7 +137,7 @@ impl FloatHistogram {
         negative: bool,
         work: HistogramWork<'_>,
     ) -> Result<HistogramArithmetic, HistogramEvaluationError> {
-        work.step(1)?;
+        work.step(1);
         if self.uses_custom_buckets() != (other.schema == CUSTOM_BUCKETS_SCHEMA) {
             return Err(HistogramError::IncompatibleSchema.into());
         }
@@ -162,7 +161,7 @@ impl FloatHistogram {
             self.sum = source_add(other.sum, self.sum);
         }
         if self.uses_custom_buckets() {
-            if custom_bounds_match_with(self.custom_values.as_deref(), other.custom_values, work)? {
+            if custom_bounds_match_with(self.custom_values.as_deref(), other.custom_values, work) {
                 merge_buckets(
                     self.schema,
                     self.zero_threshold,
@@ -178,7 +177,7 @@ impl FloatHistogram {
             } else {
                 flags.nhcb_bounds_reconciled = true;
                 let bounds =
-                    intersect_bounds(self.custom_values.as_deref(), other.custom_values, work)?;
+                    intersect_bounds(self.custom_values.as_deref(), other.custom_values, work);
                 map_custom(
                     &mut self.positive_spans,
                     &mut self.positive_buckets,
@@ -269,12 +268,12 @@ impl FloatHistogram {
         Ok(flags)
     }
 
-    fn new_correction_with(&self, work: HistogramWork<'_>) -> Result<Self, Interrupted> {
+    fn new_correction_with(&self, work: HistogramWork<'_>) -> Self {
         let mut positive_spans = None;
         let mut negative_spans = None;
-        clone_spans_with(&mut positive_spans, &self.positive_spans, work)?;
-        clone_spans_with(&mut negative_spans, &self.negative_spans, work)?;
-        Ok(Self {
+        clone_spans_with(&mut positive_spans, &self.positive_spans, work);
+        clone_spans_with(&mut negative_spans, &self.negative_spans, work);
+        Self {
             reset_hint: self.reset_hint,
             schema: self.schema,
             zero_threshold: self.zero_threshold,
@@ -283,18 +282,18 @@ impl FloatHistogram {
             positive_buckets: Some(zeros_with(
                 self.positive_buckets.as_ref().map_or(0, |v| v.len()),
                 work,
-            )?),
+            )),
             negative_buckets: if self.uses_custom_buckets() {
                 None
             } else {
                 Some(zeros_with(
                     self.negative_buckets.as_ref().map_or(0, |v| v.len()),
                     work,
-                )?)
+                ))
             },
             custom_values: self.custom_values.clone(),
             ..Self::default()
-        })
+        }
     }
 
     pub(crate) fn kahan_add_with(
@@ -303,7 +302,7 @@ impl FloatHistogram {
         correction: &mut Option<Self>,
         work: HistogramWork<'_>,
     ) -> Result<HistogramArithmetic, HistogramEvaluationError> {
-        work.step(1)?;
+        work.step(1);
         if self.uses_custom_buckets() != (other.schema == CUSTOM_BUCKETS_SCHEMA) {
             return Err(HistogramError::IncompatibleSchema.into());
         }
@@ -312,7 +311,7 @@ impl FloatHistogram {
             nhcb_bounds_reconciled: false,
         };
         if correction.is_none() {
-            *correction = Some(self.new_correction_with(work)?);
+            *correction = Some(self.new_correction_with(work));
         }
         let correction = correction.as_mut().unwrap();
         if !self.uses_custom_buckets() {
@@ -325,7 +324,7 @@ impl FloatHistogram {
         (self.count, correction.count) = compensated_add(other.count, self.count, correction.count);
         (self.sum, correction.sum) = compensated_add(other.sum, self.sum, correction.sum);
         if self.uses_custom_buckets() {
-            if custom_bounds_match_with(self.custom_values.as_deref(), other.custom_values, work)? {
+            if custom_bounds_match_with(self.custom_values.as_deref(), other.custom_values, work) {
                 merge_buckets(
                     self.schema,
                     self.zero_threshold,
@@ -341,7 +340,7 @@ impl FloatHistogram {
             } else {
                 flags.nhcb_bounds_reconciled = true;
                 let bounds =
-                    intersect_bounds(self.custom_values.as_deref(), other.custom_values, work)?;
+                    intersect_bounds(self.custom_values.as_deref(), other.custom_values, work);
                 map_custom(
                     &mut self.positive_spans,
                     &mut self.positive_buckets,
@@ -355,8 +354,8 @@ impl FloatHistogram {
                 self.custom_values = bounds;
                 correction.custom_values = self.custom_values.clone();
             }
-            clone_spans_with(&mut correction.positive_spans, &self.positive_spans, work)?;
-            work.step(1)?;
+            clone_spans_with(&mut correction.positive_spans, &self.positive_spans, work);
+            work.step(1);
             return Ok(flags);
         }
         let (mut positive, mut negative) = (None, None);
@@ -450,36 +449,36 @@ impl FloatHistogram {
         )?;
         correction.schema = self.schema;
         correction.zero_threshold = self.zero_threshold;
-        clone_spans_with(&mut correction.positive_spans, &self.positive_spans, work)?;
-        clone_spans_with(&mut correction.negative_spans, &self.negative_spans, work)?;
-        work.step(1)?;
+        clone_spans_with(&mut correction.positive_spans, &self.positive_spans, work);
+        clone_spans_with(&mut correction.negative_spans, &self.negative_spans, work);
+        work.step(1);
         Ok(flags)
     }
 }
 
-fn zeros_with(len: usize, work: HistogramWork<'_>) -> Result<Vec<f64>, Interrupted> {
-    work.step(1)?;
+fn zeros_with(len: usize, work: HistogramWork<'_>) -> Vec<f64> {
+    work.step(1);
     let mut result = Vec::with_capacity(len);
     while result.len() < len {
         let end = result.len() + (len - result.len()).min(1024);
-        work.step(end - result.len())?;
+        work.step(end - result.len());
         result.resize(end, 0.0);
     }
-    work.step(1)?;
-    Ok(result)
+    work.step(1);
+    result
 }
 
 fn clone_spans_with(
     destination: &mut Option<Vec<Span>>,
     source: &Option<Vec<Span>>,
     work: HistogramWork<'_>,
-) -> Result<(), Interrupted> {
-    work.step(1)?;
+) {
+    work.step(1);
     if let Some(source) = source {
         let destination = destination.get_or_insert_with(|| Vec::with_capacity(source.len()));
         destination.clear();
         destination.reserve(source.len());
-        work.extend(destination, source)?;
+        work.extend(destination, source);
     } else {
         *destination = None;
     }
@@ -504,7 +503,7 @@ fn insert_float_bucket(
     work: HistogramWork<'_>,
 ) -> Result<(), HistogramEvaluationError> {
     // The source appends before evaluating the destination and source slices, in that order.
-    buckets.push_copy_with(0.0, |units| work.step(units))?;
+    buckets.push_copy_with(0.0, |units| work.step(units));
     let length = buckets.len();
     let destination = index.wrapping_add(1);
     for address in [destination, index] {
@@ -523,9 +522,9 @@ fn insert_float_bucket(
     }
     let index = usize::try_from(index).expect("checked source slice address");
     let destination = usize::try_from(destination).expect("checked destination slice address");
-    buckets.copy_within_with(index..length - 1, destination, |units| work.step(units))?;
+    buckets.copy_within_with(index..length - 1, destination, |units| work.step(units));
     buckets[index] = value;
-    work.step(1)?;
+    work.step(1);
     Ok(())
 }
 
@@ -542,7 +541,7 @@ fn merge_buckets(
     other_correction: Option<&[f64]>,
     work: HistogramWork<'_>,
 ) -> Result<(), HistogramEvaluationError> {
-    work.step(1)?;
+    work.step(1);
     let (mut new_spans, mut new_buckets, mut new_correction) = (Vec::new(), Vec::new(), Vec::new());
     let spans_a = spans.as_mut().unwrap_or(&mut new_spans);
     let buckets_a = buckets.as_mut().unwrap_or(&mut new_buckets);
@@ -566,9 +565,9 @@ fn merge_buckets(
             .is_some()
         && (!(-4..=8).contains(&schema) || bucket_bound(left.offset, schema, None) > threshold)
     {
-        work.step(1)?;
+        work.step(1);
         for (index, (bucket, &incoming)) in buckets_a.iter_mut().zip(buckets_b).enumerate() {
-            work.step(1)?;
+            work.step(1);
             let mut value = incoming;
             let mut comp = other_correction.map_or(0.0, |values| values[index]);
             if negative {
@@ -586,16 +585,17 @@ fn merge_buckets(
                 comp,
             );
         }
-        return work.step(1).map_err(HistogramEvaluationError::from);
+        work.step(1);
+        return Ok(());
     }
     let (mut span_a, mut bucket_a, mut in_span) = (-1isize, -1i64, 0i32);
     let (mut index_a, mut index_b, mut bucket_b, mut lower_than_threshold) =
         (0i32, 0i32, 0usize, true);
     for span_b in other_spans.unwrap_or(&[]) {
-        work.step(1)?;
+        work.step(1);
         index_b = index_b.wrapping_add(span_b.offset);
         for _ in 0..span_b.length {
-            work.step(1)?;
+            work.step(1);
             'process: {
                 if lower_than_threshold
                     && (-4..=8).contains(&schema)
@@ -635,7 +635,7 @@ fn merge_buckets(
                                 length: 1,
                             },
                             |units| work.step(units),
-                        )?;
+                        );
                         if spans_a.len() > 1 {
                             spans_a[1].offset =
                                 spans_a[1].offset.wrapping_sub(index_b.wrapping_add(1));
@@ -667,7 +667,7 @@ fn merge_buckets(
                 }
                 let mut delta = index_b.wrapping_sub(index_a);
                 loop {
-                    work.step(1)?;
+                    work.step(1);
                     let remaining = (spans_a[span_a as usize].length as i32).wrapping_sub(in_span);
                     if delta < remaining {
                         bucket_a = bucket_a.wrapping_add(i64::from(delta));
@@ -735,7 +735,7 @@ fn merge_buckets(
                                     length: 1,
                                 },
                                 |units| work.step(units),
-                            )?;
+                            );
                         }
                         break 'process;
                     } else {
@@ -761,7 +761,7 @@ fn merge_buckets(
     {
         *correction = Some(new_correction);
     }
-    work.step(1)?;
+    work.step(1);
     Ok(())
 }
 
@@ -769,12 +769,12 @@ fn intersect_bounds(
     left: Option<&[f64]>,
     right: Option<&[f64]>,
     work: HistogramWork<'_>,
-) -> Result<Option<HistogramBounds>, Interrupted> {
-    work.step(1)?;
+) -> Option<HistogramBounds> {
+    work.step(1);
     let (left, right) = (left.unwrap_or(&[]), right.unwrap_or(&[]));
     let (mut i, mut j, mut result) = (0, 0, None::<Vec<f64>>);
     while i < left.len() && j < right.len() {
-        work.step(1)?;
+        work.step(1);
         if left[i] == right[j] {
             result
                 .get_or_insert_with(|| Vec::with_capacity(left.len().min(right.len())))
@@ -788,12 +788,12 @@ fn intersect_bounds(
         }
     }
     if let Some(values) = result {
-        work.step(values.len())?;
+        work.step(values.len());
         let result = HistogramBounds::from(values);
-        work.step(1)?;
-        Ok(Some(result))
+        work.step(1);
+        Some(result)
     } else {
-        Ok(None)
+        None
     }
 }
 
@@ -809,8 +809,8 @@ fn map_custom(
     work: HistogramWork<'_>,
 ) -> Result<(), HistogramEvaluationError> {
     let intersected = intersected.unwrap_or(&[]);
-    let mut target = zeros_with(intersected.len() + 1, work)?;
-    let mut comp_target = zeros_with(intersected.len() + 1, work)?;
+    let mut target = zeros_with(intersected.len() + 1, work);
+    let mut comp_target = zeros_with(intersected.len() + 1, work);
     let comp_buckets = correction.as_deref().and_then(|values| values.as_deref());
     for (source_spans, source_buckets, bounds, subtract, with_comp) in [
         (spans.as_deref(), buckets.as_deref(), bounds, false, true),
@@ -822,7 +822,7 @@ fn map_custom(
             false,
         ),
     ] {
-        work.step(1)?;
+        work.step(1);
         let (source_spans, source_buckets, bounds) = (
             source_spans.unwrap_or(&[]),
             source_buckets.unwrap_or(&[]),
@@ -830,10 +830,10 @@ fn map_custom(
         );
         let (mut source_index, mut bucket_index, mut intersect_index) = (0i64, 0, 0);
         for span in source_spans {
-            work.step(1)?;
+            work.step(1);
             source_index = source_index.wrapping_add(i64::from(span.offset));
             for _ in 0..span.length {
-                work.step(1)?;
+                work.step(1);
                 if bucket_index < source_buckets.len() {
                     let mut target_index = target.len() - 1;
                     if source_index < bounds.len() as i64 {
@@ -842,7 +842,7 @@ fn map_custom(
                         }
                         let bound = bounds[source_index as usize];
                         while intersect_index < intersected.len() {
-                            work.step(1)?;
+                            work.step(1);
                             if intersected[intersect_index] >= bound {
                                 target_index = intersect_index;
                                 break;
@@ -878,7 +878,7 @@ fn map_custom(
     dest_spans.clear();
     let (mut written, mut last_index) = (0, -1i32);
     for index in 0..target.len() {
-        work.step(1)?;
+        work.step(1);
         if target[index] == 0.0 && comp_target[index] == 0.0 {
             continue;
         }
@@ -900,7 +900,7 @@ fn map_custom(
                     length: 1,
                 },
                 |units| work.step(units),
-            )?;
+            );
         }
         last_index = index;
     }
@@ -918,11 +918,9 @@ fn map_custom(
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
-    use crate::{
-        base::accounting::EngineAccounting, storage::Control,
-        testing::test_storage::interrupt_during,
-    };
+    use crate::base::accounting::EngineAccounting;
 
     #[test]
     fn large_logical_bucket_addresses_keep_source_errors() {
@@ -980,7 +978,6 @@ mod tests {
                 for negative in [false, true] {
                     let engine = EngineAccounting::default();
                     let account = engine.query();
-                    let control = Control::default();
                     let mut spans = Some(source_spans.to_vec());
                     let mut buckets = Some(vec![1.0; count].to_vec());
                     let mut correction = Some(vec![0.0; count].to_vec());
@@ -997,7 +994,7 @@ mod tests {
                         }]),
                         Some(&[2.0]),
                         paired.then_some(&[0.0]),
-                        HistogramWork::new(&control, &account),
+                        HistogramWork::new(&account),
                     );
                     let Err(HistogramEvaluationError::Source(
                         crate::storage::StorageError::Runtime {
@@ -1019,74 +1016,6 @@ mod tests {
                     );
                 }
             }
-        }
-    }
-
-    #[test]
-    fn sparse_prefix_and_zero_run_suffix_moves_interrupt_in_bounded_chunks() {
-        for compact in [false, true] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let mut buckets = Vec::with_capacity(32_768);
-            buckets.extend_from_slice(&vec![1.0; 16_384]);
-            if compact {
-                buckets[1] = 0.0;
-            }
-            let mut histogram = FloatHistogram {
-                count: 16_384.0,
-                sum: 16_384.0,
-                positive_spans: Some(
-                    [Span {
-                        offset: 100,
-                        length: 16_384,
-                    }]
-                    .to_vec(),
-                ),
-                positive_buckets: Some(buckets),
-                ..FloatHistogram::default()
-            };
-            let source = FloatHistogram {
-                count: 1.0,
-                sum: 1.0,
-                positive_spans: Some(vec![Span {
-                    offset: 99,
-                    length: 1,
-                }]),
-                positive_buckets: Some(vec![1.0]),
-                ..FloatHistogram::default()
-            };
-            let before = account.snapshot().work;
-            let result = interrupt_during(&account, &control, || {
-                if compact {
-                    compact_float_pair_with(
-                        &mut histogram.positive_buckets,
-                        &mut histogram.positive_spans,
-                        None,
-                        0,
-                        |units| {
-                            assert!(units <= 1024);
-                            HistogramWork::new(&control, &account).step(units)
-                        },
-                    )
-                    .map_err(HistogramEvaluationError::from)
-                } else {
-                    histogram
-                        .add_or_sub_with(
-                            source.as_ref(),
-                            false,
-                            HistogramWork::new(&control, &account),
-                        )
-                        .map(|_| ())
-                }
-            });
-            assert!(matches!(
-                result,
-                Err(HistogramEvaluationError::Interrupted(
-                    Interrupted::Cancelled
-                ))
-            ));
-            assert!(account.snapshot().work - before <= 8192 + 1024);
         }
     }
 
@@ -1188,7 +1117,6 @@ mod tests {
                         for paired in [false, true] {
                             let engine = EngineAccounting::default();
                             let account = engine.query();
-                            let control = Control::default();
                             let span = Span {
                                 offset,
                                 length: count as u32,
@@ -1219,7 +1147,7 @@ mod tests {
                                 Some(&[span]),
                                 Some(&source),
                                 paired.then_some(&source_comp),
-                                HistogramWork::new(&control, &account),
+                                HistogramWork::new(&account),
                             )
                             .unwrap();
                             let expected = if negative {
@@ -1265,7 +1193,6 @@ mod tests {
         for threshold in [1.0, f64::NAN] {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let control = Control::default();
             let span = Span {
                 offset: 0,
                 length: 4,
@@ -1282,7 +1209,7 @@ mod tests {
                 Some(&[span]),
                 Some(&[2.0; 4]),
                 None,
-                HistogramWork::new(&control, &account),
+                HistogramWork::new(&account),
             )
             .unwrap();
             let expected = if threshold.is_nan() {
@@ -1381,7 +1308,6 @@ mod tests {
         for short in 0..3 {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let control = Control::default();
             let span = Span {
                 offset: 0,
                 length: 2,
@@ -1401,7 +1327,7 @@ mod tests {
                 Some(&[span]),
                 Some(source),
                 Some(source_comp),
-                HistogramWork::new(&control, &account),
+                HistogramWork::new(&account),
             );
             let Err(HistogramEvaluationError::Source(crate::storage::StorageError::Runtime {
                 wrapped: true,
@@ -1415,55 +1341,6 @@ mod tests {
                 b"unexpected error: runtime error: index out of range [1] with length 1"
             );
             assert_eq!(buckets.as_deref(), Some(&[3.25, 1.0][..]));
-            assert_eq!(spans.as_deref(), Some(&[span][..]));
-        }
-    }
-
-    #[test]
-    fn aligned_merge_checks_initial_bucket_and_final_control() {
-        let count = 4096;
-        for stop in [1, 2, 3, 128, count as u64 + 2] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let span = Span {
-                offset: 0,
-                length: count as u32,
-            };
-            let mut spans = Some([span].to_vec());
-            let mut buckets = Some(vec![1.0; count].to_vec());
-            let source = vec![2.0; count];
-            let result = crate::testing::test_storage::interrupt_after_work(
-                &account,
-                &control,
-                stop,
-                || {
-                    merge_buckets(
-                        0,
-                        0.0,
-                        false,
-                        &mut spans,
-                        &mut buckets,
-                        None,
-                        Some(&[span]),
-                        Some(&source),
-                        None,
-                        HistogramWork::new(&control, &account),
-                    )
-                },
-            );
-            assert!(matches!(
-                result,
-                Err(HistogramEvaluationError::Interrupted(
-                    Interrupted::Cancelled
-                ))
-            ));
-            assert!(account.snapshot().work <= stop);
-            let values = buckets.as_ref().unwrap();
-            let changed = values.iter().take_while(|&&v| v == 3.0).count();
-            assert!(values[changed..].iter().all(|&v| v == 1.0));
-            assert!(changed as u64 <= stop.saturating_sub(2));
-            assert_eq!(changed == 0, stop <= 2);
             assert_eq!(spans.as_deref(), Some(&[span][..]));
         }
     }

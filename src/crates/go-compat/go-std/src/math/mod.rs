@@ -5,7 +5,7 @@ mod exponential;
 mod hyperbolic;
 mod trigonometric;
 
-pub use elementary::{ceil, floor, log, log2, log10, max, min, modulo_with, pow_with, sqrt};
+pub use elementary::{ceil, floor, log, log2, log10, max, min, modulo, pow, sqrt};
 pub use exponential::{exp, exp2};
 pub use hyperbolic::{acosh, asinh, atanh, cosh, sinh, tanh};
 pub use trigonometric::{acos, asin, atan, atan2, cos, sin, tan};

@@ -199,24 +199,18 @@ impl Arguments {
             if !slot.before_input
                 && let Some(notes) = input.take()
             {
-                parent.notes.merge(
-                    notes,
-                    &parent.compiled.expression.source,
-                    Some(parent.control),
-                    parent.account,
-                )?;
+                parent
+                    .notes
+                    .merge(notes, &parent.compiled.expression.source, parent.account);
             }
             if slot.reached {
                 return Ok(Some(slot.child));
             }
         }
         if let Some(notes) = input.take() {
-            parent.notes.merge(
-                notes,
-                &parent.compiled.expression.source,
-                Some(parent.control),
-                parent.account,
-            )?;
+            parent
+                .notes
+                .merge(notes, &parent.compiled.expression.source, parent.account);
         }
         Ok(None)
     }

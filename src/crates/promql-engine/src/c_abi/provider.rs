@@ -201,7 +201,6 @@ impl storage::QueryProvider for Query<'_> {
         let mut matchers = Vec::new();
         let mut grouping = Vec::new();
         for matcher in request.matchers.iter().flatten() {
-            control.check()?;
             provider.account.work(1);
             matchers.push(types::Matcher {
                 kind: matcher.kind as u32,
@@ -211,7 +210,6 @@ impl storage::QueryProvider for Query<'_> {
             });
         }
         for name in request.hints.grouping.into_iter().flatten() {
-            control.check()?;
             provider.account.work(1);
             grouping.push(types::Bytes::of(name));
         }
@@ -231,7 +229,6 @@ impl storage::QueryProvider for Query<'_> {
                 len: grouping.len() as u64,
             },
         };
-        control.check_now()?;
         let mut handle = std::ptr::null_mut();
         let mut error = types::Bytes::default();
         let status = unsafe {
@@ -287,14 +284,12 @@ impl<'a> storage::SeriesSelection for Selection<'a> {
             };
             let labels = unsafe { checked::slice(series.labels.data, series.labels.len) }?;
             for label in labels {
-                control.check()?;
                 provider.account.work(1);
                 result.labels.push(LabelRef {
                     name: unsafe { checked::bytes(label.name) }?,
                     value: unsafe { checked::bytes(label.value) }?,
                 });
             }
-            control.check()?;
             return Ok(Some(result));
         }
         // Copy returned error bytes before the terminal diagnostics are built.
@@ -303,15 +298,8 @@ impl<'a> storage::SeriesSelection for Selection<'a> {
         } else {
             unsafe { provider.status(status, error) }
         };
-        let diagnostic_control = returned.is_ok().then_some(control);
-        if let Some(control) = diagnostic_control {
-            control.check()?;
-        }
         let notes = unsafe { checked::slice(diagnostics.data, diagnostics.len) }?;
         for note in notes {
-            if let Some(control) = diagnostic_control {
-                control.check()?;
-            }
             provider.account.work(1);
             let severity = match note.severity {
                 0 => crate::model::annotations::Severity::Info,
@@ -335,9 +323,6 @@ impl<'a> storage::SeriesSelection for Selection<'a> {
             });
         }
         returned?;
-        if let Some(control) = diagnostic_control {
-            control.check()?;
-        }
         Ok(None)
     }
     fn diagnostic_count(&self) -> usize {
@@ -444,42 +429,30 @@ impl Cursor<'_> {
         Self::credit_point(callback, row);
         if sample.value.kind == types::VALUE_FLOAT {
             let bits = unsafe { sample.value.payload.float_bits };
-            return self.finish_point(callback, row, SampleValueRef::Float(f64::from_bits(bits)));
+            return Ok(self.finish_point(SampleValueRef::Float(f64::from_bits(bits))));
         }
-        self.validated_histogram(callback, row)
+        self.validated_histogram()
     }
 
     // Keep the histogram view off the float cursor's stack.
     #[inline(never)]
-    fn validated_histogram(
-        &mut self,
-        callback: &checked::Callback<'_>,
-        row: Option<&crate::model::point::Row<'_>>,
-    ) -> Result<storage::CursorNext<'_>, StorageError> {
+    fn validated_histogram(&mut self) -> Result<storage::CursorNext<'_>, StorageError> {
         let value = unsafe { histogram_value(self.point.point.sample.value) }?;
-        self.finish_point(callback, row, value)
+        Ok(self.finish_point(value))
     }
 
     #[inline(always)]
-    fn finish_point<'a>(
-        &'a mut self,
-        callback: &checked::Callback<'_>,
-        row: Option<&crate::model::point::Row<'_>>,
-        value: SampleValueRef<'a>,
-    ) -> Result<storage::CursorNext<'a>, StorageError> {
-        if row.is_none() {
-            callback.control.check()?;
-        }
+    fn finish_point<'a>(&'a mut self, value: SampleValueRef<'a>) -> storage::CursorNext<'a> {
         self.point.valid = true;
         let point = &self.point.point;
-        Ok(storage::CursorNext::Point(crate::model::point::Point {
+        storage::CursorNext::Point(crate::model::point::Point {
             sample: SampleRef {
                 time_ms: point.sample.time_ms,
                 start_time_ms: point.sample.start_time_ms,
                 value,
             },
             rollup_interval_s: point.rollup_interval_s,
-        }))
+        })
     }
 
     // Keep typed point validation out of the HTTP scalar callback's frame.

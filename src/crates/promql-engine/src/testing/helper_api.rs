@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Entry points of the conformance helper programs (`src/bin`): thin calls into the live kernels and the test
 //! vocabulary the helpers print. Nothing here is part of the product; the Agent build does not compile it.
-use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::{
@@ -26,9 +25,9 @@ use crate::{
         work::{HistogramEvaluationError, HistogramWork},
     },
     model::{annotations::AnnotationBuilder, result::CollectedResult},
-    storage::{Control, Provider, StorageError},
+    storage::{Control, Provider},
 };
-use go_std::math::{modulo_with, pow_with, sqrt};
+use go_std::math::sqrt;
 
 impl TokenKind {
     /// The Go lexer's item name, for the frontend helper's token dump.
@@ -155,16 +154,7 @@ pub fn native_histogram_annotation(
         start: start as usize,
         end: start as usize,
     };
-    builder
-        .add(
-            info.annotation(),
-            metric_name,
-            span,
-            query,
-            &Control::default(),
-            &account,
-        )
-        .expect("uncancelled annotation");
+    builder.add(info.annotation(), metric_name, span, query, &account);
     let notes = builder.finish();
     let note = notes.iter().next().expect("one annotation");
     (note.raw_message.to_vec(), note.message.to_vec())
@@ -181,10 +171,9 @@ pub fn reduce_float_in_place(
         .map_err(HistogramEvaluationError::arithmetic)
 }
 
-/// Go's `sort.Sort` order through the live sort program, without control checks.
+/// Go's `sort.Sort` order through the live sort program.
 pub fn sort_by<T>(data: &mut [T], compare: impl Fn(&T, &T) -> std::cmp::Ordering) {
-    go_std::sort::sort_by_with(data, compare, || Ok::<_, std::convert::Infallible>(()))
-        .unwrap_or_else(|error| match error {});
+    go_std::sort::sort_by_with(data, compare, || ());
 }
 
 // Histogram kernels: each entry runs the live `_with` kernel with inert work.
@@ -192,20 +181,6 @@ pub fn sort_by<T>(data: &mut [T], compare: impl Fn(&T, &T) -> std::cmp::Ordering
 /// Work without a control or an account.
 fn inert() -> HistogramWork<'static> {
     HistogramWork::default()
-}
-
-fn compact_pair(
-    buckets: &mut Option<Vec<f64>>,
-    spans: &mut Option<Vec<BucketSpan>>,
-    correction: Option<&mut Option<Vec<f64>>>,
-    max_empty: i64,
-) {
-    let result: Result<(), Infallible> =
-        compact_float_pair_with(buckets, spans, correction, max_empty, |_| Ok(()));
-    match result {
-        Ok(()) => (),
-        Err(never) => match never {},
-    }
 }
 
 impl FloatHistogram {
@@ -236,32 +211,36 @@ impl FloatHistogram {
 
     /// Compact paired counts; correction span headers follow the upstream helper's lifecycle.
     pub fn kahan_compact(&mut self, max_empty: i64, correction: &mut Self) {
-        compact_pair(
+        compact_float_pair_with(
             &mut self.positive_buckets,
             &mut self.positive_spans,
             Some(&mut correction.positive_buckets),
             max_empty,
+            |_| (),
         );
-        compact_pair(
+        compact_float_pair_with(
             &mut self.negative_buckets,
             &mut self.negative_spans,
             Some(&mut correction.negative_buckets),
             max_empty,
+            |_| (),
         );
     }
 
     pub fn compact(&mut self, max_empty_buckets: i64) {
-        compact_pair(
+        compact_float_pair_with(
             &mut self.positive_buckets,
             &mut self.positive_spans,
             None,
             max_empty_buckets,
+            |_| (),
         );
-        compact_pair(
+        compact_float_pair_with(
             &mut self.negative_buckets,
             &mut self.negative_spans,
             None,
             max_empty_buckets,
+            |_| (),
         );
     }
 
@@ -308,13 +287,11 @@ impl FloatHistogram {
 
     /// Copy only the fields that upstream uses for this schema.
     pub fn copy(&self) -> Self {
-        self.copy_with(inert()).expect("inert histogram work")
+        self.copy_with(inert())
     }
 
     pub fn copy_to(&self, destination: &mut Self) {
-        self.as_ref()
-            .copy_fields_to_with(destination, inert())
-            .expect("inert histogram work");
+        self.as_ref().copy_fields_to_with(destination, inert());
         destination.custom_values = if self.uses_custom_buckets() {
             self.custom_values.as_ref().cloned()
         } else {
@@ -323,19 +300,11 @@ impl FloatHistogram {
     }
 
     pub fn mul(&mut self, factor: f64) {
-        let result: Result<(), Infallible> = self.mul_with(factor, || Ok(()));
-        match result {
-            Ok(()) => (),
-            Err(never) => match never {},
-        }
+        self.mul_with(factor, || ());
     }
 
     pub fn div(&mut self, divisor: f64) {
-        let result: Result<(), Infallible> = self.div_with(divisor, || Ok(()));
-        match result {
-            Ok(()) => (),
-            Err(never) => match never {},
-        }
+        self.div_with(divisor, || ());
     }
 
     pub fn trim_buckets(&mut self, threshold: f64, upper_trim: bool) -> &mut Self {
@@ -395,8 +364,7 @@ impl<'a> FloatHistogramRef<'a> {
     }
 
     pub fn copy_to(self, destination: &mut FloatHistogram) {
-        self.copy_to_with(destination, inert())
-            .expect("inert histogram work");
+        self.copy_to_with(destination, inert());
     }
 
     pub fn to_owned(self) -> FloatHistogram {
@@ -404,25 +372,22 @@ impl<'a> FloatHistogramRef<'a> {
     }
 
     pub(crate) fn to_owned_in(self) -> FloatHistogram {
-        self.to_owned_with(inert()).expect("inert histogram work")
+        self.to_owned_with(inert())
     }
 
     pub fn equals(self, other: Self) -> bool {
         self.equals_with(other, inert())
-            .expect("inert histogram work")
     }
 
     pub fn has_overflow(self) -> bool {
         self.has_overflow_with(inert())
-            .expect("inert histogram work")
     }
 }
 
 #[cfg(feature = "fixtures")]
 impl crate::histogram::IntegerHistogramRef<'_> {
     pub fn to_float_into(self, destination: &mut FloatHistogram) {
-        self.to_float_into_with(destination, inert())
-            .expect("inert histogram work");
+        self.to_float_into_with(destination, inert());
     }
 }
 
@@ -435,16 +400,16 @@ impl<'a> FloatBucketIterator<'a> {
 
 impl<'a> ReverseFloatBucketIterator<'a> {
     pub fn new(histogram: FloatHistogramRef<'a>, positive: bool) -> Self {
-        Self::new_with(histogram, positive, inert()).expect("inert histogram work")
+        Self::new_with(histogram, positive, inert())
     }
 }
 
 pub fn custom_bounds_match(left: Option<&[f64]>, right: Option<&[f64]>) -> bool {
-    custom_bounds_match_with(left, right, inert()).expect("inert histogram work")
+    custom_bounds_match_with(left, right, inert())
 }
 
 pub fn histogram_quantile(q: f64, h: FloatHistogramRef<'_>) -> HistogramFunctionResult {
-    histogram_quantile_with(q, h, inert(), || Ok::<(), StorageError>(())).unwrap()
+    histogram_quantile_with(q, h, inert(), || ()).unwrap()
 }
 
 pub fn histogram_fraction(
@@ -452,11 +417,11 @@ pub fn histogram_fraction(
     upper: f64,
     h: FloatHistogramRef<'_>,
 ) -> HistogramFunctionResult {
-    histogram_fraction_with(lower, upper, h, inert(), || Ok::<(), StorageError>(())).unwrap()
+    histogram_fraction_with(lower, upper, h, inert(), || ()).unwrap()
 }
 
 pub fn histogram_stdvar(h: FloatHistogramRef<'_>) -> f64 {
-    histogram_stdvar_with(h, inert(), || Ok::<(), StorageError>(())).unwrap()
+    histogram_stdvar_with(h, inert(), || ()).unwrap()
 }
 
 pub fn histogram_stddev(h: FloatHistogramRef<'_>) -> f64 {
@@ -505,22 +470,9 @@ impl CompiledQuery {
 // Frontend entry points of the frontend helper.
 
 pub fn parse(input: &[u8], options: ParserOptions) -> ParseOutput {
-    parse_in(input, options, None, None).expect("inert parser")
+    parse_in(input, options, None)
 }
 
 // Numeric entry points of the kernel helper.
 
-fn completed(result: Result<f64, Infallible>) -> f64 {
-    match result {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-
-pub fn modulo(left: f64, right: f64) -> f64 {
-    completed(modulo_with(left, right, || Ok(())))
-}
-
-pub fn pow(left: f64, right: f64) -> f64 {
-    completed(pow_with(left, right, || Ok(())))
-}
+pub use go_std::math::{modulo, pow};

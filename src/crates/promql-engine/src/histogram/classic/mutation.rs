@@ -71,12 +71,12 @@ pub(crate) struct Mutation {
 }
 
 impl Mutation {
-    pub(crate) fn new<E>(
+    pub(crate) fn new(
         q: f64,
         bounds: &mut [Bound],
         account: &QueryAccounting,
-        mut poll: impl FnMut() -> Result<(), E>,
-    ) -> Result<Self, E> {
+        mut poll: impl FnMut(),
+    ) -> Self {
         let mut state = Self {
             phase: Phase::Done,
             result: BucketQuantileResult::new(NAN),
@@ -92,31 +92,31 @@ impl Mutation {
         };
         if q.is_nan() {
             state.result_samples.resize(1);
-            return Ok(state);
+            return state;
         }
         if q < 0.0 {
             state.result.value = f64::NEG_INFINITY;
             state.result_samples.resize(1);
-            return Ok(state);
+            return state;
         }
         if q > 1.0 {
             state.result.value = f64::INFINITY;
             state.result_samples.resize(1);
-            return Ok(state);
+            return state;
         }
         sort_by_with(
             bounds,
             |a, b| bound_order(a.upper_bound, b.upper_bound),
             &mut poll,
-        )?;
+        );
         if bounds[bounds.len() - 1].upper_bound != f64::INFINITY {
             state.result_samples.resize(1);
-            return Ok(state);
+            return state;
         }
         state.phase = Phase::Coalesce;
         state.run = Some(bounds[0]);
         state.position = 1;
-        Ok(state)
+        state
     }
 
     pub(crate) fn next(
@@ -124,11 +124,11 @@ impl Mutation {
         bounds: &mut [Bound],
         producers: &mut Producers,
         row_base: usize,
-        mut poll: impl FnMut() -> Result<(), EvaluationError>,
+        mut poll: impl FnMut(),
     ) -> Result<Action, EvaluationError> {
         assert!(!self.waiting, "mutation count request has not completed");
         loop {
-            poll()?;
+            poll();
             match self.phase {
                 Phase::Done => {
                     let empty = crate::base::statistics::OwnedSamples::new(
@@ -246,7 +246,6 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
     use crate::{
         base::accounting::EngineAccounting,
         histogram::classic::replay::{self, Replay},
-        storage::Control,
     };
     use serde_json::json;
 
@@ -256,7 +255,6 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
     let inputs = request["buckets"].as_array().map_or(&[][..], Vec::as_slice);
     let engine = EngineAccounting::default();
     let account = engine.query();
-    let control = Control::default();
     let mut bounds = Vec::new();
     for (ordinal, bucket) in inputs.iter().enumerate() {
         bounds.push(Bound {
@@ -271,11 +269,9 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
         let q = number(q);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut poll = || {
-                control.check()?;
                 account.work(1);
-                Ok::<_, EvaluationError>(())
             };
-            let mut mutation = Mutation::new(q, &mut bounds, &account, &mut poll).unwrap();
+            let mut mutation = Mutation::new(q, &mut bounds, &account, &mut poll);
             let (length, result) = loop {
                 match mutation
                     .next(&mut bounds, &mut producers, inputs.len(), &mut poll)
@@ -299,7 +295,7 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
             };
             let mut replay = Replay::from_prepared(q, &bounds[..length], result);
             loop {
-                match replay.next(&bounds[..length], &mut poll).unwrap() {
+                match replay.next(&bounds[..length], &mut poll) {
                     replay::Action::Count(reference) => {
                         let value = if reference < inputs.len() {
                             reads += 1;
@@ -378,11 +374,10 @@ mod tests {
                 upper_bound: 1.0,
                 ordinal: 0,
             }];
-            let mut mutation =
-                Mutation::new(q, &mut bounds, &account, || Err("no sorting")).unwrap();
+            let mut mutation = Mutation::new(q, &mut bounds, &account, || panic!("no sorting"));
             assert_eq!(account.current_samples(), 1);
             let Action::Done { length, result } = mutation
-                .next(&mut bounds, &mut producers, 1, || Ok(()))
+                .next(&mut bounds, &mut producers, 1, || ())
                 .unwrap()
             else {
                 panic!("no count request")
@@ -391,9 +386,7 @@ mod tests {
             drop(mutation);
             let mut replay = Replay::from_prepared(q, &bounds[..length], result);
             assert_eq!(account.current_samples(), 1);
-            let replay::Action::Done(result) =
-                replay.next(&bounds[..length], || Ok::<_, ()>(())).unwrap()
-            else {
+            let replay::Action::Done(result) = replay.next(&bounds[..length], || ()) else {
                 panic!("no count request")
             };
             drop(replay);
@@ -410,15 +403,9 @@ mod tests {
         producers: &mut Producers,
         raw: &[f64],
     ) -> BucketQuantileResult {
-        let mut mutation = Mutation::new(q, bounds, producers.accounting(), || {
-            Ok::<_, EvaluationError>(())
-        })
-        .unwrap();
+        let mut mutation = Mutation::new(q, bounds, producers.accounting(), || ());
         let (length, result) = loop {
-            match mutation
-                .next(bounds, producers, raw.len(), || Ok(()))
-                .unwrap()
-            {
+            match mutation.next(bounds, producers, raw.len(), || ()).unwrap() {
                 Action::Count(key) => {
                     let value = if key < raw.len() {
                         raw[key]
@@ -439,10 +426,7 @@ mod tests {
         };
         let mut replay = Replay::from_prepared(q, &bounds[..length], result);
         loop {
-            match replay
-                .next(&bounds[..length], || Ok::<_, EvaluationError>(()))
-                .unwrap()
-            {
+            match replay.next(&bounds[..length], || ()) {
                 replay::Action::Count(key) => {
                     let value = if key < raw.len() {
                         raw[key]

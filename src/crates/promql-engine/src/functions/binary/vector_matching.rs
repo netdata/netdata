@@ -13,7 +13,6 @@ use crate::{
     model::sample_labels::SampleLabels,
     plan::descriptors::Descriptor,
     plan::rules::{EvaluationError, EvaluationOptions},
-    storage::{Control, Interrupted},
     support::position_index::{PositionIndex, SignatureIndex},
 };
 pub(crate) struct Side {
@@ -56,21 +55,20 @@ impl Cache {
         many: usize,
         operands: [&OwnedLabels; 2],
         rows: Option<[usize; 2]>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(u64, Option<usize>), EvaluationError> {
-        let hash = label_hash::full_pair(operands[0], operands[1], control, account)?;
+        let hash = label_hash::full_pair(operands[0], operands[1], account)?;
         let position = self.index.find(
             hash,
             |position| {
                 let entry = &self.entries[position];
                 if entry.hash != hash {
-                    return Ok(false);
+                    return false;
                 }
                 match &entry.key {
                     CacheKey::Rows(stored) => {
                         if rows == Some(*stored) {
-                            return Ok(true);
+                            return true;
                         }
                         label_sets::same_pair(
                             [
@@ -78,18 +76,16 @@ impl Cache {
                                 &sides[1 - many].rows[stored[1 - many]].labels,
                             ],
                             operands,
-                            control,
                             account,
                         )
                     }
                     CacheKey::Encoded(stored) => {
-                        label_sets::equal_encoded(stored, operands, control, account)
+                        label_sets::equal_encoded(stored, operands, account)
                     }
                 }
             },
-            control,
             account,
-        )?;
+        );
         Ok((hash, position))
     }
 }
@@ -102,7 +98,6 @@ impl Plan {
     pub(crate) fn new(
         rows: [Vec<Descriptor>; 2],
         matching: &VectorMatching,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, EvaluationError> {
         let side = || Side {
@@ -114,7 +109,7 @@ impl Plan {
             signatures: Vec::new(),
             index: PositionIndex::new(),
         };
-        plan.append_rows(rows, matching, control, account)?;
+        plan.append_rows(rows, matching, account)?;
         Ok(plan)
     }
 
@@ -123,14 +118,13 @@ impl Plan {
         &mut self,
         rows: [Vec<Descriptor>; 2],
         matching: &VectorMatching,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         for (side, rows) in rows.into_iter().enumerate() {
             self.sides[side].rows.reserve(rows.len());
             for row in rows {
                 let signature = if row.available() {
-                    self.signature(side, &row.labels, matching, control, account)?
+                    self.signature(side, &row.labels, matching, account)?
                 } else {
                     usize::MAX
                 };
@@ -138,7 +132,6 @@ impl Plan {
                 self.sides[side].rows.push(row);
             }
         }
-        control.check()?;
         Ok(())
     }
 
@@ -148,35 +141,25 @@ impl Plan {
         side: usize,
         row: &OwnedLabels,
         matching: &VectorMatching,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<usize, EvaluationError> {
-        let (part, hash) = label_sets::MatchingPart::new(row, matching, control, account)?;
+        let (part, hash) = label_sets::MatchingPart::new(row, matching, account)?;
         let signatures = &mut self.signatures;
         let found = self.index.find(
             hash,
             |position| {
                 let first = &signatures[position];
                 let labels = &self.sides[first.side].rows[first.row].labels;
-                Ok(first.hash == hash
-                    && part
-                        .of(row)
-                        .same(first.part.of(labels), matching, control, account)?)
+                first.hash == hash && part.of(row).same(first.part.of(labels), matching, account)
             },
-            control,
             account,
-        )?;
+        );
         if let Some(position) = found {
             return Ok(position);
         }
         let position = signatures.len();
-        self.index.insert_new(
-            hash,
-            position,
-            |prior| Ok(signatures[prior].hash),
-            control,
-            account,
-        )?;
+        self.index
+            .insert_new(hash, position, |prior| signatures[prior].hash, account);
         signatures.push(Signature {
             side,
             row: self.sides[side].rows.len(),
@@ -290,13 +273,11 @@ impl<'a> Step<'a> {
         &mut self,
         side: usize,
         ordinals: impl ExactSizeIterator<Item = usize>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         debug_assert_eq!(side, usize::from(matches!(self.phase, Phase::Right)));
         self.active[side].reserve(ordinals.len());
         for row in ordinals {
-            control.check()?;
             account.work(1);
             if !self.plan.sides[side]
                 .rows
@@ -336,53 +317,27 @@ impl<'a> Step<'a> {
     fn swapped(&self) -> bool {
         self.matching.cardinality == Cardinality::OneToMany
     }
-    fn record_seen(
-        &mut self,
-        hash: u64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    fn record_seen(&mut self, hash: u64, account: &QueryAccounting) {
         if self
             .seen_index
-            .find(
-                hash,
-                |position| Ok(self.seen[position] == hash),
-                control,
-                account,
-            )?
+            .find(hash, |position| self.seen[position] == hash, account)
             .is_some()
         {
             self.duplicate = true;
         } else {
             let position = self.seen.len();
             self.seen.push(hash);
-            self.seen_index.insert_new(
-                hash,
-                position,
-                |prior| Ok(self.seen[prior]),
-                control,
-                account,
-            )?;
+            self.seen_index
+                .insert_new(hash, position, |prior| self.seen[prior], account);
         }
-        Ok(())
     }
-    fn labels(
-        &self,
-        operand: Operand,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<SampleLabels<'a>, Interrupted> {
+    fn labels(&self, operand: Operand, account: &QueryAccounting) -> SampleLabels<'a> {
         let labels = &self.plan.sides[operand.side].rows[operand.row].labels;
-        Ok(if operand.fill.is_some() {
-            SampleLabels::Owned(label_sets::matched(
-                labels,
-                self.matching,
-                control,
-                account,
-            )?)
+        if operand.fill.is_some() {
+            SampleLabels::Owned(label_sets::matched(labels, self.matching, account))
         } else {
             SampleLabels::Borrowed(labels)
-        })
+        }
     }
     fn result_labels(
         &self,
@@ -390,7 +345,6 @@ impl<'a> Step<'a> {
         operands: [&OwnedLabels; 2],
         rows: Option<[usize; 2]>,
         drop_name: bool,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<usize, EvaluationError> {
         let (hash, position) = cache.position(
@@ -398,7 +352,6 @@ impl<'a> Step<'a> {
             usize::from(self.swapped()),
             operands,
             rows,
-            control,
             account,
         )?;
         if let Some(position) = position {
@@ -409,7 +362,7 @@ impl<'a> Step<'a> {
         } else {
             let mut bytes = Vec::new();
             for labels in operands {
-                label_sets::append(&mut bytes, labels, None, control, account)?;
+                label_sets::append(&mut bytes, labels, None, account)?;
             }
             CacheKey::Encoded(bytes)
         };
@@ -419,36 +372,25 @@ impl<'a> Step<'a> {
             self.operator,
             self.matching,
             drop_name,
-            control,
             account,
-        )?;
+        );
         let position = cache.entries.len();
         cache.entries.push(CacheEntry { key, hash, labels });
-        cache.index.insert_new(
-            hash,
-            position,
-            |prior| Ok(cache.entries[prior].hash),
-            control,
-            account,
-        )?;
+        cache
+            .index
+            .insert_new(hash, position, |prior| cache.entries[prior].hash, account);
         Ok(position)
     }
 
-    fn prepare_active(
-        &mut self,
-        side: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    fn prepare_active(&mut self, side: usize, account: &QueryAccounting) {
         let active = &self.active[side];
         let signatures = &self.plan.sides[side].signatures;
         let index = &mut self.active_index[side];
         for position in 0..active.len() {
-            control.check()?;
             account.work(1);
             let signature = signatures[active[position].row];
             let key_of = |prior: usize| signatures[active[prior].row];
-            if let Some(prior) = index.find(signature, key_of, control, account)? {
+            if let Some(prior) = index.find(signature, key_of, account) {
                 self.duplicate_pairs[side].get_or_insert((position, prior));
             } else {
                 index.insert_new(
@@ -456,55 +398,44 @@ impl<'a> Step<'a> {
                     position,
                     self.plan.signatures.len(),
                     key_of,
-                    control,
                     account,
-                )?;
+                );
             }
         }
-        Ok(())
     }
 
     fn first_active(
         &self,
         side: usize,
         signature: usize,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Option<usize>, Interrupted> {
+    ) -> Option<usize> {
         self.active_index[side].find(
             signature,
             |position| self.signature(side, self.active[side][position]),
-            control,
             account,
         )
     }
 
-    fn reservation_position(
-        &self,
-        signature: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(usize, usize), Interrupted> {
+    fn reservation_position(&self, signature: usize, account: &QueryAccounting) -> (usize, usize) {
         let many = usize::from(self.swapped());
-        if let Some(position) = self.first_active(many, signature, control, account)? {
-            return Ok((many, position));
+        if let Some(position) = self.first_active(many, signature, account) {
+            return (many, position);
         }
-        Ok((
+        (
             1 - many,
-            self.first_active(1 - many, signature, control, account)?
+            self.first_active(1 - many, signature, account)
                 .expect("chosen signature has an active row"),
-        ))
+        )
     }
 
     fn reserve_pair(
         &mut self,
         signature: usize,
         hash: u64,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
-        let (reserved_side, reserved_position) =
-            self.reservation_position(signature, control, account)?;
+        let (reserved_side, reserved_position) = self.reservation_position(signature, account);
         if self.matching.cardinality == Cardinality::OneToOne {
             if self.active[reserved_side][reserved_position].reserved {
                 return Err(EvaluationError::Invalid(
@@ -517,10 +448,9 @@ impl<'a> Step<'a> {
                 .reservation_index
                 .find(
                     key_hash,
-                    |position| Ok(self.reservations[position] == (signature, hash)),
-                    control,
+                    |position| self.reservations[position] == (signature, hash),
                     account,
-                )?
+                )
                 .is_some()
             {
                 return Err(EvaluationError::Invalid(
@@ -534,29 +464,19 @@ impl<'a> Step<'a> {
                 position,
                 |prior| {
                     let (signature, hash) = self.reservations[prior];
-                    Ok(reservation_hash(signature, hash))
+                    reservation_hash(signature, hash)
                 },
-                control,
                 account,
-            )?;
+            );
         }
         self.active[reserved_side][reserved_position].reserved = true;
         Ok(())
     }
-    fn reserved(
-        &self,
-        signature: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, Interrupted> {
-        let (side, position) = self.reservation_position(signature, control, account)?;
-        Ok(self.active[side][position].reserved)
+    fn reserved(&self, signature: usize, account: &QueryAccounting) -> bool {
+        let (side, position) = self.reservation_position(signature, account);
+        self.active[side][position].reserved
     }
-    fn validate(
-        &self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
+    fn validate(&self, account: &QueryAccounting) -> Result<(), EvaluationError> {
         if self.operator.is_set() {
             return Ok(());
         }
@@ -564,15 +484,14 @@ impl<'a> Step<'a> {
         if let Some((position, previous)) = self.duplicate_pairs[side] {
             let active = &self.active[side][position];
             let previous = &self.active[side][previous];
-            control.check()?;
             account.work(1);
             let row = &self.plan.sides[side].rows[active.row].labels;
             let prior = &self.plan.sides[side].rows[previous.row].labels;
-            let group = label_sets::matched(row, self.matching, control, account)?;
-            let group = label_sets::render(&group, control, account)?;
-            let mut a = label_sets::render(row, control, account)?;
-            let mut b = label_sets::render(prior, control, account)?;
-            if label_sets::compare(&a, &b, control, account)?.is_gt() {
+            let group = label_sets::matched(row, self.matching, account);
+            let group = label_sets::render(&group, account);
+            let mut a = label_sets::render(row, account);
+            let mut b = label_sets::render(prior, account);
+            if label_sets::compare(&a, &b, account).is_gt() {
                 std::mem::swap(&mut a, &mut b);
             }
             let mut message = Vec::new();
@@ -592,30 +511,17 @@ impl<'a> Step<'a> {
                 &b,
                 b"];many-to-many matching not allowed: matching labels must be unique on one side",
             ] {
-                append_bytes_checked(&mut message, bytes, account, control)?;
+                append_bytes_checked(&mut message, bytes, account);
             }
             return Err(EvaluationError::Runtime(message));
         }
         Ok(())
     }
-    fn present(
-        &self,
-        side: usize,
-        signature: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, Interrupted> {
-        Ok(self
-            .first_active(side, signature, control, account)?
-            .is_some())
+    fn present(&self, side: usize, signature: usize, account: &QueryAccounting) -> bool {
+        self.first_active(side, signature, account).is_some()
     }
-    fn choose(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, Interrupted> {
+    fn choose(&mut self, account: &QueryAccounting) -> bool {
         loop {
-            control.check()?;
             account.work(1);
             if self.operator.is_set() {
                 let side = usize::from(self.retry);
@@ -625,14 +531,14 @@ impl<'a> Step<'a> {
                         self.position = 0;
                         continue;
                     }
-                    return Ok(false);
+                    return false;
                 };
                 self.position += 1;
                 let signature = self.signature(side, active);
                 let present = if self.operator == TokenKind::LOR && !self.retry {
                     false
                 } else {
-                    self.present(1 - side, signature, control, account)?
+                    self.present(1 - side, signature, account)
                 };
                 let keep = match self.operator {
                     TokenKind::LAND => present,
@@ -649,7 +555,7 @@ impl<'a> Step<'a> {
                     position: self.position - 1,
                     fill: None,
                 }));
-                return Ok(true);
+                return true;
             }
             let many = usize::from(self.swapped());
             let one = 1 - many;
@@ -660,7 +566,7 @@ impl<'a> Step<'a> {
                     self.position = 0;
                     continue;
                 }
-                return Ok(false);
+                return false;
             };
             self.position += 1;
             let signature = self.signature(side, active);
@@ -671,7 +577,7 @@ impl<'a> Step<'a> {
                 fill: None,
             };
             let (left, right) = if self.retry {
-                if self.reserved(signature, control, account)? {
+                if self.reserved(signature, account) {
                     continue;
                 }
                 let fake = Operand {
@@ -680,22 +586,21 @@ impl<'a> Step<'a> {
                 };
                 (fake, own)
             } else {
-                let right =
-                    if let Some(position) = self.first_active(one, signature, control, account)? {
-                        Operand {
-                            side: one,
-                            row: self.active[one][position].row,
-                            position,
-                            fill: None,
-                        }
-                    } else if let Some(fill) = self.matching.fill_right {
-                        Operand {
-                            fill: Some(fill),
-                            ..own
-                        }
-                    } else {
-                        continue;
-                    };
+                let right = if let Some(position) = self.first_active(one, signature, account) {
+                    Operand {
+                        side: one,
+                        row: self.active[one][position].row,
+                        position,
+                        fill: None,
+                    }
+                } else if let Some(fill) = self.matching.fill_right {
+                    Operand {
+                        fill: Some(fill),
+                        ..own
+                    }
+                } else {
+                    continue;
+                };
                 (own, right)
             };
             self.choice = Some(Choice::Pair {
@@ -703,21 +608,19 @@ impl<'a> Step<'a> {
                 right,
                 signature,
             });
-            return Ok(true);
+            return true;
         }
     }
     pub(crate) fn advance<'b>(
         &mut self,
         options: EvaluationOptions,
         cache: &'b mut Cache,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Action<'b>, EvaluationError>
     where
         'a: 'b,
     {
         loop {
-            control.check()?;
             account.work(1);
             match self.phase {
                 Phase::StartLeft => {
@@ -752,18 +655,18 @@ impl<'a> Step<'a> {
                     if self.operator.is_set() {
                         let side = usize::from(self.operator != TokenKind::LOR);
                         if !self.active[1 - side].is_empty() {
-                            self.prepare_active(side, control, account)?;
+                            self.prepare_active(side, account);
                         }
                     } else {
                         let one = usize::from(!self.swapped());
-                        self.prepare_active(one, control, account)?;
-                        self.validate(control, account)?;
-                        self.prepare_active(1 - one, control, account)?;
+                        self.prepare_active(one, account);
+                        self.validate(account)?;
+                        self.prepare_active(1 - one, account);
                     }
                     self.phase = Phase::Pairs;
                 }
                 Phase::Pairs => {
-                    let chosen = self.choose(control, account)?;
+                    let chosen = self.choose(account);
                     self.phase = if chosen {
                         Phase::ReadLeft
                     } else {
@@ -815,7 +718,6 @@ impl<'a> Step<'a> {
                     let (labels, parts, hash) = match self.choice.expect("binary choice") {
                         Choice::Set(operand) => {
                             let descriptor = &self.plan.sides[operand.side].rows[operand.row];
-                            control.check()?;
                             (&descriptor.labels, value, descriptor.hash)
                         }
                         Choice::Pair {
@@ -829,13 +731,8 @@ impl<'a> Step<'a> {
                             } else {
                                 (value, other)
                             };
-                            let pair = value::evaluate(
-                                self.operator,
-                                lhs.value,
-                                rhs.value,
-                                control,
-                                account,
-                            )?;
+                            let pair =
+                                value::evaluate(self.operator, lhs.value, rhs.value, account)?;
                             if pair.diagnostic.is_some() {
                                 self.last_diagnostic = pair.diagnostic;
                             }
@@ -850,22 +747,17 @@ impl<'a> Step<'a> {
                             } else {
                                 None
                             };
-                            let left = self.labels(left, control, account)?;
-                            let right = self.labels(right, control, account)?;
+                            let left = self.labels(left, account);
+                            let right = self.labels(right, account);
                             let position = self.result_labels(
                                 cache,
                                 [left.as_ref(), right.as_ref()],
                                 rows,
                                 !options.delayed_name_removal && self.return_bool,
-                                control,
                                 account,
                             )?;
-                            let hash = label_hash::full(
-                                &cache.entries[position].labels,
-                                control,
-                                account,
-                            )?;
-                            self.reserve_pair(signature, hash, control, account)?;
+                            let hash = label_hash::full(&cache.entries[position].labels, account)?;
+                            self.reserve_pair(signature, hash, account)?;
                             if self.return_bool {
                                 value = OwnedValue::Float(f64::from(pair.keep));
                             } else if !pair.keep {
@@ -879,7 +771,7 @@ impl<'a> Step<'a> {
                             )
                         }
                     };
-                    self.record_seen(hash, control, account)?;
+                    self.record_seen(hash, account);
                     return Ok(Action::Sample {
                         labels,
                         hash,
@@ -906,15 +798,12 @@ fn reservation_hash(signature: usize, hash: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use crate::{base::accounting::EngineAccounting, storage::LabelRef};
 
-    fn labels(value: &[u8]) -> OwnedLabels {
-        OwnedLabels::copy_from(&[LabelRef { name: b"id", value }])
-    }
-
     #[test]
-    fn matching_signatures_borrow_bytes_after_complete_constructor_controls() {
+    fn matching_signatures_borrow_bytes() {
         for count in [0, 1, 8] {
             for mode in 0..3 {
                 for collapsed in [false, true] {
@@ -922,7 +811,6 @@ mod tests {
                         for width in [16, 4096] {
                             let engine = EngineAccounting::default();
                             let account = engine.query();
-                            let control = Control::default();
                             let mut matching = VectorMatching::default();
                             if mode != 0 {
                                 let mut names = Vec::new();
@@ -958,8 +846,7 @@ mod tests {
                                             value: &value,
                                         },
                                     ]);
-                                    let hash =
-                                        label_hash::full(&labels, &control, &account).unwrap();
+                                    let hash = label_hash::full(&labels, &account).unwrap();
                                     rows.push(Descriptor {
                                         labels,
                                         hash,
@@ -970,8 +857,7 @@ mod tests {
                                 rows
                             });
                             let [left, right] = sides;
-                            let plan =
-                                Plan::new([left, right], &matching, &control, &account).unwrap();
+                            let plan = Plan::new([left, right], &matching, &account).unwrap();
                             let unique = mode == 0 || !collapsed;
                             assert_eq!(
                                 plan.signatures.len(),
@@ -1015,7 +901,6 @@ mod tests {
     fn rows_that_come_later_match_as_if_they_were_there_at_the_start() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let mut names = Vec::new();
         let name = b"job".to_vec();
         names.push(name);
@@ -1053,7 +938,7 @@ mod tests {
         };
         for (left, right) in [(0, 0), (0, 6), (6, 0), (1, 4), (3, 3), (5, 1)] {
             let first = [rows(0, 0..left), rows(1, 0..right)];
-            let mut plan = Plan::new(first, &matching, &control, &account).unwrap();
+            let mut plan = Plan::new(first, &matching, &account).unwrap();
             // One row at a time on the left, two on the right.
             for step in 0..6 {
                 let [left, right] = [0, 1].map(|side| plan.sides[side].rows.len());
@@ -1061,7 +946,7 @@ mod tests {
                     rows(0, left..(left + 1).min(6)),
                     rows(1, right..(right + 2).min(6)),
                 ];
-                plan.append_rows(added, &matching, &control, &account)
+                plan.append_rows(added, &matching, &account)
                     .unwrap_or_else(|_| panic!("step {step}"));
             }
             assert_eq!(plan.signatures.len(), 5);
@@ -1088,52 +973,9 @@ mod tests {
     }
 
     #[test]
-    fn matching_signature_construction_is_interruptible() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let matching = VectorMatching::default();
-        let inputs = || {
-            std::array::from_fn(|_| {
-                let mut rows = Vec::new();
-                for position in 0..9 {
-                    rows.push(Descriptor {
-                        labels: labels(format!("{position:06}").as_bytes()),
-                        hash: 0,
-                        ordinal: 9 - position,
-                        kinds: 1,
-                    });
-                }
-                rows
-            })
-        };
-        let [left, right] = inputs();
-        let before = account.snapshot().work;
-        let plan = Plan::new([left, right], &matching, &Control::default(), &account).unwrap();
-        let work = account.snapshot().work - before;
-        assert_eq!(plan.signatures.len(), 9);
-        drop(plan);
-        assert!(work > 2);
-        for remaining in [1, work / 2, work] {
-            let [left, right] = inputs();
-            let cancelled = Control::default();
-            let result = crate::testing::test_storage::interrupt_after_work(
-                &account,
-                &cancelled,
-                remaining,
-                || Plan::new([left, right], &matching, &cancelled, &account),
-            );
-            assert!(matches!(
-                result,
-                Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-            ));
-        }
-    }
-
-    #[test]
     fn matching_signature_ids_keep_mixed_views_and_reject_late_selected_fields() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let mut names = Vec::new();
         for name in [b"a", b"c"] {
             let field = name.to_vec();
@@ -1184,7 +1026,7 @@ mod tests {
         ];
         let left = rows(&[&interleaved, &base, &reversed]);
         let right = rows(&[&base, &changed, &interleaved]);
-        let plan = Plan::new([left, right], &matching, &control, &account).unwrap();
+        let plan = Plan::new([left, right], &matching, &account).unwrap();
         assert_eq!(plan.signatures.len(), 3);
         assert_eq!(&*plan.sides[0].signatures, &[0, 0, 1]);
         assert_eq!(&*plan.sides[1].signatures, &[0, 2, 0]);
@@ -1200,7 +1042,6 @@ mod tests {
         let result = Plan::new(
             [rows(&[&base]), rows(&[&base, &invalid])],
             &matching,
-            &control,
             &account,
         );
         assert!(matches!(result, Err(EvaluationError::Runtime(ref message))

@@ -676,7 +676,7 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
         Err(error) => return Err(format!("fixture compilation failed: {error:?}").into()),
     };
     if request["op"].as_str() == Some("prepare") {
-        let scope = match query.preparation_fixture(query_request, &control) {
+        let scope = match query.preparation_fixture(query_request) {
             Ok(snapshot) => snapshot,
             Err(EvaluationError::Preparation(message)) => {
                 json!({"error": failure("preprocess", "*errors.errorString", &message)})
@@ -687,7 +687,7 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
     }
     if request["op"].as_str() == Some("select-plan") {
         let scope = query
-            .selection_fixture(query_request, &control)
+            .selection_fixture(query_request)
             .map_err(|error| format!("fixture selection projection failed: {error:?}"))?;
         return Ok(json!({"id": id, "scope": scope}));
     }

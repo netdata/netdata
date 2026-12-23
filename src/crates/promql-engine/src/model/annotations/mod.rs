@@ -4,7 +4,6 @@ use crate::{
     base::accounting::QueryAccounting,
     frontend::{Span, token as tokens},
     model::label_hash,
-    storage::{Control, Interrupted},
     support::position_index::PositionIndex,
 };
 use go_std::strconv::{FloatTextStyle, float_text};
@@ -260,15 +259,10 @@ impl Annotation {
         }
     }
 
-    fn format(
-        &mut self,
-        query: &[u8],
-        control: Option<&Control>,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    fn format(&mut self, query: &[u8], account: &QueryAccounting) {
         let mut message = Vec::new();
-        append(&mut message, &self.raw_message, control, account)?;
-        write_with(&mut message, control, account, |message| {
+        append(&mut message, &self.raw_message, account);
+        write_with(&mut message, account, |message| {
             if !query.is_empty()
                 && let Some(details) = &self.monotonicity
             {
@@ -291,15 +285,11 @@ impl Annotation {
                 write!(message, " ({} occurrences)", self.occurrences)?;
             }
             Ok(())
-        })?;
+        });
         if let Some(span) = self.span {
-            write_position_suffix_with(query, span.start as isize, &mut message, control, account)?;
-        }
-        if let Some(control) = control {
-            control.check()?;
+            write_position_suffix_with(query, span.start as isize, &mut message, account);
         }
         self.message = message;
-        Ok(())
     }
     fn as_ref(&self) -> AnnotationRef<'_> {
         AnnotationRef {
@@ -371,13 +361,11 @@ impl CallbackAnnotations {
         &mut self,
         local: AnnotationBuilder,
         query: &[u8],
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
-        self.values.merge(local, query, Some(control), account)?;
+    ) {
+        self.values.merge(local, query, account);
         let entries = &self.values.entries;
         for count in &mut *self.counts {
-            control.check()?;
             account.work(1);
             // With a pre-existing warning, each callback adds its cumulative local
             // count. With a shared warning, Go doubles it after merging new samples.
@@ -386,7 +374,6 @@ impl CallbackAnnotations {
             count.unshared_sum = count.unshared_sum.wrapping_add(local);
         }
         for (entry, value) in entries.iter().enumerate().skip(self.counted) {
-            control.check()?;
             account.work(1);
             if value.kind == AnnotationKind::HistogramQuantileForcedMonotonicity {
                 self.counts.push(CallbackCount {
@@ -397,16 +384,14 @@ impl CallbackAnnotations {
             }
             self.counted = entry + 1;
         }
-        Ok(())
     }
 
     pub(crate) fn publish(
         &mut self,
         outer: &mut AnnotationBuilder,
         query: &[u8],
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    ) {
         let mut counts = self.counts.drain(..);
         self.counted = 0;
         let values = std::mem::replace(&mut self.values, AnnotationBuilder::new());
@@ -414,18 +399,17 @@ impl CallbackAnnotations {
             if entry.kind == AnnotationKind::HistogramQuantileForcedMonotonicity {
                 let count = counts.next().expect("count for each special warning");
                 let inherited = outer
-                    .position(&entry, control, account)?
+                    .position(&entry, account)
                     .is_some_and(|position| outer.entries[position].kind == entry.kind);
                 entry.occurrences = if inherited {
                     count.unshared_sum
                 } else {
                     entry.occurrences.wrapping_add(count.shared_excess)
                 };
-                entry.format(query, Some(control), account)?;
+                entry.format(query, account);
             }
-            outer.merge_one(entry, query, Some(control), account, false)?;
+            outer.merge_one(entry, query, account, false);
         }
-        Ok(())
     }
 }
 
@@ -442,25 +426,18 @@ impl AnnotationBuilder {
     }
 
     /// The entry with the text of `other`.
-    fn position(
-        &self,
-        other: &Annotation,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<usize>, Interrupted> {
+    fn position(&self, other: &Annotation, account: &QueryAccounting) -> Option<usize> {
         self.index.find(
             other.hash,
             |position| {
                 let entry = &self.entries[position];
-                Ok(entry.hash == other.hash
+                entry.hash == other.hash
                     && crate::model::label_sets::equal(
                         &entry.raw_message,
                         &other.raw_message,
-                        control,
                         account,
-                    )?)
+                    )
             },
-            control,
             account,
         )
     }
@@ -471,16 +448,10 @@ impl AnnotationBuilder {
         metric: &[u8],
         span: Span,
         query: &[u8],
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    ) {
         let mut raw_message = Vec::new();
-        append(
-            &mut raw_message,
-            kind.prefix().as_bytes(),
-            Some(control),
-            account,
-        )?;
+        append(&mut raw_message, kind.prefix().as_bytes(), account);
         if let AnnotationKind::IncompatibleBinaryTypes {
             left_histogram,
             operator,
@@ -488,72 +459,59 @@ impl AnnotationBuilder {
         } = kind
         {
             let operation = operator.text().expect("binary operator text");
-            crate::model::label_sets::quoted(
-                &mut raw_message,
-                operation.as_bytes(),
-                control,
-                account,
-            )?;
+            crate::model::label_sets::quoted(&mut raw_message, operation.as_bytes(), account);
             let left = if left_histogram { "histogram" } else { "float" };
             let right = if right_histogram {
                 "histogram"
             } else {
                 "float"
             };
-            write_with(&mut raw_message, Some(control), account, |out| {
+            write_with(&mut raw_message, account, |out| {
                 write!(out, ": {left} {operation} {right}")
-            })?;
+            });
         } else if let AnnotationKind::IncompatibleBinaryLayout(operator) = kind {
             append(
                 &mut raw_message,
                 operator.text().expect("binary operator text").as_bytes(),
-                Some(control),
                 account,
-            )?;
+            );
         } else if let Some(operation) = kind.operation() {
-            append(
-                &mut raw_message,
-                operation.name().as_bytes(),
-                Some(control),
-                account,
-            )?;
+            append(&mut raw_message, operation.name().as_bytes(), account);
         } else if let AnnotationKind::HistogramIgnoredInAggregation(operator) = kind {
             append(
                 &mut raw_message,
                 operator.text().expect("aggregation text").as_bytes(),
-                Some(control),
                 account,
-            )?;
-            append(&mut raw_message, b" aggregation", Some(control), account)?;
+            );
+            append(&mut raw_message, b" aggregation", account);
         } else if kind.optional_metric_name() {
-            write_metric_name(metric, &mut raw_message, control, account)?;
+            write_metric_name(metric, &mut raw_message, account);
         } else if !matches!(
             kind,
             AnnotationKind::MixedFloatsHistogramsAggregation | AnnotationKind::SortInRangeQuery
         ) {
-            crate::model::label_sets::quoted(&mut raw_message, metric, control, account)?;
+            crate::model::label_sets::quoted(&mut raw_message, metric, account);
         }
-        self.add_generated(kind, raw_message, span, query, control, account, None)
+        self.add_generated(kind, raw_message, span, query, account, None)
     }
     pub(crate) fn add_invalid_quantile(
         &mut self,
         q: f64,
         span: Span,
         query: &[u8],
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    ) {
         let kind = AnnotationKind::InvalidQuantile;
         let mut raw = Vec::new();
-        write_with(&mut raw, Some(control), account, |out| {
+        write_with(&mut raw, account, |out| {
             write!(
                 out,
                 "{}, got {}",
                 kind.prefix(),
                 float_text(q, FloatTextStyle::Shortest)
             )
-        })?;
-        self.add_generated(kind, raw, span, query, control, account, None)
+        });
+        self.add_generated(kind, raw, span, query, account, None)
     }
     pub(crate) fn add_invalid_ratio(
         &mut self,
@@ -561,12 +519,11 @@ impl AnnotationBuilder {
         capped: f64,
         span: Span,
         query: &[u8],
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    ) {
         let kind = AnnotationKind::InvalidRatio;
         let mut raw = Vec::new();
-        write_with(&mut raw, Some(control), account, |out| {
+        write_with(&mut raw, account, |out| {
             write!(
                 out,
                 "{}, got {}, capping to {}",
@@ -574,8 +531,8 @@ impl AnnotationBuilder {
                 float_text(ratio, FloatTextStyle::Shortest),
                 float_text(capped, FloatTextStyle::Shortest)
             )
-        })?;
-        self.add_generated(kind, raw, span, query, control, account, None)
+        });
+        self.add_generated(kind, raw, span, query, account, None)
     }
     pub(crate) fn add_bad_bucket(
         &mut self,
@@ -583,16 +540,15 @@ impl AnnotationBuilder {
         label: &[u8],
         span: Span,
         query: &[u8],
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    ) {
         let kind = AnnotationKind::BadBucketLabel;
         let mut raw = Vec::new();
-        append(&mut raw, kind.prefix().as_bytes(), Some(control), account)?;
-        append(&mut raw, b" of ", Some(control), account)?;
-        crate::model::label_sets::quoted(&mut raw, label, control, account)?;
-        write_metric_name(metric, &mut raw, control, account)?;
-        self.add_generated(kind, raw, span, query, control, account, None)
+        append(&mut raw, kind.prefix().as_bytes(), account);
+        append(&mut raw, b" of ", account);
+        crate::model::label_sets::quoted(&mut raw, label, account);
+        write_metric_name(metric, &mut raw, account);
+        self.add_generated(kind, raw, span, query, account, None)
     }
     pub(crate) fn add_monotonicity(
         &mut self,
@@ -600,14 +556,13 @@ impl AnnotationBuilder {
         span: Span,
         details: Monotonicity,
         query: &[u8],
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    ) {
         let kind = AnnotationKind::HistogramQuantileForcedMonotonicity;
         let mut raw = Vec::new();
-        append(&mut raw, kind.prefix().as_bytes(), Some(control), account)?;
-        write_metric_name(metric, &mut raw, control, account)?;
-        self.add_generated(kind, raw, span, query, control, account, Some(details))
+        append(&mut raw, kind.prefix().as_bytes(), account);
+        write_metric_name(metric, &mut raw, account);
+        self.add_generated(kind, raw, span, query, account, Some(details))
     }
     #[allow(clippy::too_many_arguments)]
     fn add_generated(
@@ -616,54 +571,44 @@ impl AnnotationBuilder {
         raw_message: Vec<u8>,
         span: Span,
         query: &[u8],
-        control: &Control,
         account: &QueryAccounting,
         details: Option<Monotonicity>,
-    ) -> Result<(), Interrupted> {
+    ) {
         let mut entry = Annotation {
             kind,
-            hash: label_hash::bytes(&raw_message, control, account)?,
+            hash: label_hash::bytes(&raw_message, account),
             raw_message,
             span: Some(span),
             occurrences: 1,
             message: Vec::new(),
             monotonicity: details.map(Box::new),
         };
-        let found = self.position(&entry, control, account)?;
+        let found = self.position(&entry, account);
         // A series raises the same text at each step: do not format it again.
         if let Some(position) = found
             && !kind.counts_occurrences()
             && self.entries[position].kind == kind
             && self.entries[position].span == entry.span
         {
-            return Ok(());
+            return;
         }
-        entry.format(query, Some(control), account)?;
-        self.merge_at(found, entry, query, Some(control), account, true)
+        entry.format(query, account);
+        self.merge_at(found, entry, query, account, true)
     }
     pub(crate) fn add_provider(
         &mut self,
         diagnostic: crate::storage::ProviderDiagnosticRef<'_>,
         query: &[u8],
-        control: Option<&Control>,
         account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    ) {
         let mut raw_message = Vec::new();
         let mut message = Vec::new();
-        append(&mut raw_message, diagnostic.message, control, account)?;
-        append(&mut message, diagnostic.message, control, account)?;
+        append(&mut raw_message, diagnostic.message, account);
+        append(&mut message, diagnostic.message, account);
         if let Some(position) = diagnostic.position {
-            write_position_suffix_with(
-                query,
-                position.start as isize,
-                &mut message,
-                control,
-                account,
-            )?;
+            write_position_suffix_with(query, position.start as isize, &mut message, account);
         }
-        let hash = checked(control, |control| {
-            label_hash::bytes(&raw_message, control, account)
-        })?;
+        let hash = label_hash::bytes(&raw_message, account);
         self.merge_one(
             Annotation {
                 kind: AnnotationKind::Provider(diagnostic.severity),
@@ -675,7 +620,6 @@ impl AnnotationBuilder {
                 monotonicity: None,
             },
             query,
-            control,
             account,
             false,
         )
@@ -684,14 +628,11 @@ impl AnnotationBuilder {
         &mut self,
         incoming: Annotation,
         query: &[u8],
-        control: Option<&Control>,
         account: &QueryAccounting,
         one_graph: bool,
-    ) -> Result<(), Interrupted> {
-        let found = checked(control, |control| {
-            self.position(&incoming, control, account)
-        })?;
-        self.merge_at(found, incoming, query, control, account, one_graph)
+    ) {
+        let found = self.position(&incoming, account);
+        self.merge_at(found, incoming, query, account, one_graph)
     }
 
     /// `found`: the entry with the text of `incoming`.
@@ -702,19 +643,13 @@ impl AnnotationBuilder {
         found: Option<usize>,
         incoming: Annotation,
         query: &[u8],
-        control: Option<&Control>,
         account: &QueryAccounting,
         one_graph: bool,
-    ) -> Result<(), Interrupted> {
-        if let Some(control) = control {
-            control.check()?;
-        }
+    ) {
         if let Some(index) = found {
             if incoming.kind == self.entries[index].kind && incoming.kind.counts_occurrences() {
                 // Special merges retain the previous object's first position.
                 let previous = &mut self.entries[index];
-                let occurrences = previous.occurrences;
-                let details = previous.monotonicity.as_ref().map(|details| **details);
                 if let Some(details) = &incoming.monotonicity {
                     previous
                         .monotonicity
@@ -722,49 +657,24 @@ impl AnnotationBuilder {
                         .expect("monotonicity payload")
                         .merge(details);
                 }
-                previous.occurrences = occurrences.wrapping_add(incoming.occurrences);
-                if let Err(error) = previous.format(query, control, account) {
-                    previous.occurrences = occurrences;
-                    if let Some(details) = details {
-                        **previous.monotonicity.as_mut().unwrap() = details;
-                    }
-                    return Err(error);
-                }
+                previous.occurrences = previous.occurrences.wrapping_add(incoming.occurrences);
+                previous.format(query, account);
             } else if !self.entries[index].contains(&incoming, one_graph) {
                 self.entries[index] = incoming;
             }
         } else {
             let entries = &self.entries;
-            let hash_of = |prior: usize| Ok(entries[prior].hash);
-            checked(control, |control| {
-                self.index
-                    .insert_new(incoming.hash, entries.len(), hash_of, control, account)
-            })?;
+            let hash_of = |prior: usize| entries[prior].hash;
+            self.index
+                .insert_new(incoming.hash, entries.len(), hash_of, account);
             self.entries.push(incoming);
         }
-        Ok(())
     }
-    pub(crate) fn merge(
-        &mut self,
-        child: Self,
-        query: &[u8],
-        control: Option<&Control>,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
-        if let Some(control) = control {
-            control.check()?;
-        }
+    pub(crate) fn merge(&mut self, child: Self, query: &[u8], account: &QueryAccounting) {
         for entry in child.entries {
-            if let Some(control) = control {
-                control.check()?;
-            }
             account.work(1);
-            self.merge_one(entry, query, control, account, false)?;
+            self.merge_one(entry, query, account, false);
         }
-        if let Some(control) = control {
-            control.check()?;
-        }
-        Ok(())
     }
     pub(crate) fn finish(self) -> Annotations {
         Annotations {
@@ -777,48 +687,21 @@ impl AnnotationBuilder {
     }
 }
 
-/// Without a control the notes of a failed query are kept, whatever stopped it.
-fn checked<R>(control: Option<&Control>, run: impl FnOnce(&Control) -> R) -> R {
-    match control {
-        Some(control) => run(control),
-        None => run(&Control::default()),
-    }
-}
-fn append(
-    out: &mut Vec<u8>,
-    bytes: &[u8],
-    control: Option<&Control>,
-    account: &QueryAccounting,
-) -> Result<(), Interrupted> {
-    if let Some(control) = control {
-        control.check()?;
-        crate::model::result::append_bytes_checked(out, bytes, account, control)?;
-        control.check()?;
-    } else {
-        account.work(bytes.len() as u64);
-        out.extend_from_slice(bytes);
-    }
-    Ok(())
+fn append(out: &mut Vec<u8>, bytes: &[u8], account: &QueryAccounting) {
+    crate::model::result::append_bytes_checked(out, bytes, account);
 }
 fn write_with(
     out: &mut Vec<u8>,
-    control: Option<&Control>,
     account: &QueryAccounting,
     write: impl FnOnce(&mut crate::model::label_sets::Writer<'_>) -> fmt::Result,
-) -> Result<(), Interrupted> {
-    crate::model::label_sets::write_with_control(out, control, account, write)
+) {
+    crate::model::label_sets::write_checked(out, account, write)
 }
-fn write_metric_name(
-    metric: &[u8],
-    raw: &mut Vec<u8>,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<(), Interrupted> {
+fn write_metric_name(metric: &[u8], raw: &mut Vec<u8>, account: &QueryAccounting) {
     if !metric.is_empty() {
-        append(raw, b" for metric name ", Some(control), account)?;
-        crate::model::label_sets::quoted(raw, metric, control, account)?;
+        append(raw, b" for metric name ", account);
+        crate::model::label_sets::quoted(raw, metric, account);
     }
-    Ok(())
 }
 
 #[cfg(feature = "fixtures")]
@@ -827,24 +710,17 @@ pub mod fixture;
 fn position(
     query: &[u8],
     start: isize,
-    control: Option<&Control>,
     account: Option<&QueryAccounting>,
-) -> Result<Option<(usize, usize)>, Interrupted> {
-    if let Some(control) = control {
-        control.check()?;
-    }
+) -> Option<(usize, usize)> {
     if query.is_empty() {
-        return Ok(None);
+        return None;
     }
     if start < 0 || start as usize > query.len() {
-        return Ok(Some((0, 0)));
+        return Some((0, 0));
     }
     let start = start as usize;
     let (mut line, mut column) = (1, start + 1);
     for (chunk_index, bytes) in query[..start].chunks(1024).enumerate() {
-        if let Some(control) = control {
-            control.check()?;
-        }
         if let Some(account) = account {
             account.work(bytes.len() as u64);
         }
@@ -855,10 +731,7 @@ fn position(
             }
         }
     }
-    if let Some(control) = control {
-        control.check()?;
-    }
-    Ok(Some((line, column)))
+    Some((line, column))
 }
 fn render_position(position: Option<(usize, usize)>, out: &mut impl Write) -> fmt::Result {
     match position {
@@ -871,144 +744,44 @@ fn write_position_suffix_with(
     query: &[u8],
     start: isize,
     out: &mut Vec<u8>,
-    control: Option<&Control>,
     account: &QueryAccounting,
-) -> Result<(), Interrupted> {
-    let position = position(query, start, control, Some(account))?;
-    write_with(out, control, account, |writer| {
-        render_position(position, writer)
-    })
+) {
+    let position = position(query, start, Some(account));
+    write_with(out, account, |writer| render_position(position, writer))
 }
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use crate::base::accounting::EngineAccounting;
-    #[test]
-    fn cancelled_empty_provider_diagnostic_does_not_publish_a_note() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let mut builder = AnnotationBuilder::new();
-        control.cancellation.cancel();
-        let result = builder.add_provider(
-            crate::storage::ProviderDiagnosticRef {
-                message: b"",
-                severity: Severity::Info,
-                position: None,
-            },
-            b"m",
-            Some(&control),
-            &account,
-        );
-        assert_eq!(result, Err(Interrupted::Cancelled));
-        assert!(builder.entries.is_empty());
-    }
 
     #[test]
     fn deferred_callbacks_visit_only_the_warnings_that_they_count_on_later_ticks() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let mut callbacks = CallbackAnnotations::deferred();
         let span = Span { start: 0, end: 1 };
         for metric in [b"a", b"b", b"a"] {
             let mut local = AnnotationBuilder::new();
-            local
-                .add(
-                    AnnotationKind::NativeHistogramNotCounter,
-                    metric,
-                    span,
-                    b"m",
-                    &control,
-                    &account,
-                )
-                .unwrap();
+            local.add(
+                AnnotationKind::NativeHistogramNotCounter,
+                metric,
+                span,
+                b"m",
+                &account,
+            );
             let details = Monotonicity::new(1, 1.0, 2.0, 1.0);
-            local
-                .add_monotonicity(metric, span, details, b"m", &control, &account)
-                .unwrap();
-            callbacks.collect(local, b"m", &control, &account).unwrap();
+            local.add_monotonicity(metric, span, details, b"m", &account);
+            callbacks.collect(local, b"m", &account);
         }
         assert_eq!(callbacks.values.entries.len(), 4);
 
         // An empty tick has no incoming merge work. It adds to the two counts, once each.
         let empty = AnnotationBuilder::new();
         let before = account.snapshot().work;
-        callbacks.collect(empty, b"m", &control, &account).unwrap();
+        callbacks.collect(empty, b"m", &account);
         assert_eq!(account.snapshot().work - before, 2);
-    }
-
-    #[test]
-    fn callback_diagnostic_merge_stops_while_it_compares_long_equal_texts() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let local = || {
-            let mut local = AnnotationBuilder::new();
-            for index in 0..16 {
-                let mut metric = vec![b'x'; 16_384];
-                metric.extend_from_slice(index.to_string().as_bytes());
-                local
-                    .add(
-                        AnnotationKind::NativeHistogramNotCounter,
-                        &metric,
-                        Span {
-                            start: index,
-                            end: index + 1,
-                        },
-                        b"m",
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-            }
-            local
-        };
-        let mut callbacks = CallbackAnnotations::deferred();
-        callbacks
-            .collect(local(), b"m", &control, &account)
-            .unwrap();
-        let mut again = local();
-        for entry in &mut *again.entries {
-            entry.span = Some(Span { start: 20, end: 21 });
-        }
-        let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
-            callbacks.collect(again, b"m", &control, &account)
-        });
-        assert_eq!(result, Err(Interrupted::Cancelled));
-        let last = callbacks.values.entries.last().unwrap();
-        assert_eq!(
-            last.span,
-            Some(Span { start: 15, end: 16 }),
-            "the merge must stop before the last text"
-        );
-    }
-
-    #[test]
-    fn provider_position_scan_honors_control_even_when_message_is_empty() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let mut builder = AnnotationBuilder::new();
-        let query = vec![b' '; 32_768];
-        let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
-            builder.add_provider(
-                crate::storage::ProviderDiagnosticRef {
-                    message: b"",
-                    severity: Severity::Info,
-                    position: Some(Span {
-                        start: query.len(),
-                        end: query.len(),
-                    }),
-                },
-                &query,
-                Some(&control),
-                &account,
-            )
-        });
-        assert_eq!(result, Err(Interrupted::Cancelled));
-        assert!(builder.entries.is_empty());
     }
 
     #[test]
@@ -1021,18 +794,8 @@ mod tests {
                 start,
                 end: start + 1,
             };
-            builder
-                .add_invalid_quantile(
-                    f64::NEG_INFINITY,
-                    span,
-                    b"a+b",
-                    &Control::default(),
-                    &account,
-                )
-                .unwrap();
-            builder
-                .add_bad_bucket(b"", b"\xff\n", span, b"a+b", &Control::default(), &account)
-                .unwrap();
+            builder.add_invalid_quantile(f64::NEG_INFINITY, span, b"a+b", &account);
+            builder.add_bad_bucket(b"", b"\xff\n", span, b"a+b", &account);
         }
         let notes = builder.finish();
         assert_eq!(notes.len(), 2);
@@ -1052,34 +815,28 @@ mod tests {
         let account = engine.query();
         let query = b"a+b+c";
         let mut builder = AnnotationBuilder::new();
-        builder
-            .add_monotonicity(
-                b"m",
-                Span { start: 0, end: 1 },
-                Monotonicity::new(2001, 2.0, 5.0, 3.0),
-                query,
-                &Control::default(),
-                &account,
-            )
-            .unwrap();
+        builder.add_monotonicity(
+            b"m",
+            Span { start: 0, end: 1 },
+            Monotonicity::new(2001, 2.0, 5.0, 3.0),
+            query,
+            &account,
+        );
         let original = &**builder.entries[0].monotonicity.as_ref().unwrap() as *const Monotonicity;
         let mut child = AnnotationBuilder::new();
         for (start, ts, min, max, diff) in [(2, -1001, 1.0, 4.0, 2.0), (4, 3001, 3.0, 6.0, 5.0)] {
-            child
-                .add_monotonicity(
-                    b"m",
-                    Span {
-                        start,
-                        end: start + 1,
-                    },
-                    Monotonicity::new(ts, min, max, diff),
-                    query,
-                    &Control::default(),
-                    &account,
-                )
-                .unwrap();
+            child.add_monotonicity(
+                b"m",
+                Span {
+                    start,
+                    end: start + 1,
+                },
+                Monotonicity::new(ts, min, max, diff),
+                query,
+                &account,
+            );
         }
-        builder.merge(child, query, None, &account).unwrap();
+        builder.merge(child, query, &account);
         let entry = &builder.entries[0];
         assert_eq!(
             &**entry.monotonicity.as_ref().unwrap() as *const Monotonicity,
@@ -1100,16 +857,7 @@ mod tests {
             Monotonicity::new(0, -0.0, payload, -0.0),
             Monotonicity::new(-999, 0.0, 4.0, 0.0),
         ] {
-            builder
-                .add_monotonicity(
-                    b"",
-                    Span { start: 0, end: 1 },
-                    details,
-                    b"",
-                    &Control::default(),
-                    &account,
-                )
-                .unwrap();
+            builder.add_monotonicity(b"", Span { start: 0, end: 1 }, details, b"", &account);
         }
         let entry = &builder.entries[0];
         let details = entry.monotonicity.as_ref().unwrap();
@@ -1123,43 +871,33 @@ mod tests {
     fn opaque_replacement_restarts_the_monotonicity_payload() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let mut builder = AnnotationBuilder::new();
         let query = b"a+b+c";
-        builder
-            .add_monotonicity(
-                b"m",
-                Span { start: 0, end: 1 },
-                Monotonicity::new(0, 1.0, 2.0, 1.0),
-                query,
-                &Control::default(),
-                &account,
-            )
-            .unwrap();
+        builder.add_monotonicity(
+            b"m",
+            Span { start: 0, end: 1 },
+            Monotonicity::new(0, 1.0, 2.0, 1.0),
+            query,
+            &account,
+        );
         let raw = builder.entries[0].raw_message.to_vec();
-        builder
-            .add_provider(
-                crate::storage::ProviderDiagnosticRef {
-                    message: &raw,
-                    severity: Severity::Warning,
-                    position: None,
-                },
-                query,
-                Some(&control),
-                &account,
-            )
-            .unwrap();
+        builder.add_provider(
+            crate::storage::ProviderDiagnosticRef {
+                message: &raw,
+                severity: Severity::Warning,
+                position: None,
+            },
+            query,
+            &account,
+        );
         assert!(builder.entries[0].monotonicity.is_none());
-        builder
-            .add_monotonicity(
-                b"m",
-                Span { start: 4, end: 5 },
-                Monotonicity::new(3000, 2.0, 4.0, 2.0),
-                query,
-                &Control::default(),
-                &account,
-            )
-            .unwrap();
+        builder.add_monotonicity(
+            b"m",
+            Span { start: 4, end: 5 },
+            Monotonicity::new(3000, 2.0, 4.0, 2.0),
+            query,
+            &account,
+        );
         assert_eq!(builder.entries[0].span, Some(Span { start: 4, end: 5 }));
         assert_eq!(builder.entries[0].occurrences, 1);
     }
@@ -1167,31 +905,25 @@ mod tests {
     fn a_generated_text_replaces_the_same_text_of_a_provider_at_the_same_place() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let mut builder = AnnotationBuilder::new();
         let (kind, span) = (
             AnnotationKind::PossibleNonCounter,
             Span { start: 0, end: 1 },
         );
         let add = |builder: &mut AnnotationBuilder| {
-            builder
-                .add(kind, b"m", span, b"m", &control, &account)
-                .unwrap();
+            builder.add(kind, b"m", span, b"m", &account);
         };
         add(&mut builder);
         let raw = builder.entries[0].raw_message.to_vec();
-        builder
-            .add_provider(
-                crate::storage::ProviderDiagnosticRef {
-                    message: &raw,
-                    severity: Severity::Warning,
-                    position: Some(span),
-                },
-                b"m",
-                Some(&control),
-                &account,
-            )
-            .unwrap();
+        builder.add_provider(
+            crate::storage::ProviderDiagnosticRef {
+                message: &raw,
+                severity: Severity::Warning,
+                position: Some(span),
+            },
+            b"m",
+            &account,
+        );
         assert_eq!(
             builder.entries[0].kind,
             AnnotationKind::Provider(Severity::Warning)
@@ -1204,66 +936,53 @@ mod tests {
     fn opaque_overlap_text_is_replaced_by_a_new_generated_overlap() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let mut builder = AnnotationBuilder::new();
         let query = b"a+b+c";
         for start in [0, 2] {
-            builder
-                .add(
-                    AnnotationKind::StartTimeOverlap,
-                    b"m",
-                    Span {
-                        start,
-                        end: start + 1,
-                    },
-                    query,
-                    &Control::default(),
-                    &account,
-                )
-                .unwrap();
-        }
-        let raw = b"PromQL warning: sample has start time that overlaps with previous sample timestamp for metric \"m\"";
-        builder
-            .add_provider(
-                crate::storage::ProviderDiagnosticRef {
-                    message: raw,
-                    severity: Severity::Info,
-                    position: None,
+            builder.add(
+                AnnotationKind::StartTimeOverlap,
+                b"m",
+                Span {
+                    start,
+                    end: start + 1,
                 },
                 query,
-                Some(&control),
                 &account,
-            )
-            .unwrap();
+            );
+        }
+        let raw = b"PromQL warning: sample has start time that overlaps with previous sample timestamp for metric \"m\"";
+        builder.add_provider(
+            crate::storage::ProviderDiagnosticRef {
+                message: raw,
+                severity: Severity::Info,
+                position: None,
+            },
+            query,
+            &account,
+        );
         assert_eq!(
             builder.entries[0].kind,
             AnnotationKind::Provider(Severity::Info)
         );
         assert_eq!(builder.entries[0].occurrences, 1);
         assert_eq!(&*builder.entries[0].message, raw);
-        builder
-            .add(
-                AnnotationKind::StartTimeOverlap,
-                b"m",
-                Span { start: 4, end: 5 },
-                query,
-                &Control::default(),
-                &account,
-            )
-            .unwrap();
+        builder.add(
+            AnnotationKind::StartTimeOverlap,
+            b"m",
+            Span { start: 4, end: 5 },
+            query,
+            &account,
+        );
         assert_eq!(builder.entries[0].kind, AnnotationKind::StartTimeOverlap);
         assert_eq!(builder.entries[0].occurrences, 1);
         assert_eq!(builder.entries[0].span, Some(Span { start: 4, end: 5 }));
-        builder
-            .add(
-                AnnotationKind::StartTimeOverlap,
-                b"m",
-                Span { start: 0, end: 1 },
-                query,
-                &Control::default(),
-                &account,
-            )
-            .unwrap();
+        builder.add(
+            AnnotationKind::StartTimeOverlap,
+            b"m",
+            Span { start: 0, end: 1 },
+            query,
+            &account,
+        );
         assert_eq!(builder.entries[0].occurrences, 2);
         assert!(
             builder.entries[0]
@@ -1282,19 +1001,16 @@ mod tests {
                 AnnotationKind::MismatchedCustomBuckets(HistogramOperation::Aggregation),
                 AnnotationKind::MixedExponentialCustomHistograms,
             ] {
-                builder
-                    .add(
-                        kind,
-                        metric,
-                        Span {
-                            start,
-                            end: start + 1,
-                        },
-                        b"a+b",
-                        &Control::default(),
-                        &account,
-                    )
-                    .unwrap();
+                builder.add(
+                    kind,
+                    metric,
+                    Span {
+                        start,
+                        end: start + 1,
+                    },
+                    b"a+b",
+                    &account,
+                );
             }
         }
         let result = builder.finish();
@@ -1324,28 +1040,10 @@ mod tests {
             AnnotationKind::PossibleNonCounter,
             AnnotationKind::StartTimeOverlap,
         ] {
-            first
-                .add(
-                    kind,
-                    b"m\xff\n",
-                    Span { start: 0, end: 1 },
-                    query,
-                    &Control::default(),
-                    &account,
-                )
-                .unwrap();
-            second
-                .add(
-                    kind,
-                    b"m\xff\n",
-                    Span { start: 4, end: 5 },
-                    query,
-                    &Control::default(),
-                    &account,
-                )
-                .unwrap();
+            first.add(kind, b"m\xff\n", Span { start: 0, end: 1 }, query, &account);
+            second.add(kind, b"m\xff\n", Span { start: 4, end: 5 }, query, &account);
         }
-        first.merge(second, query, None, &account).unwrap();
+        first.merge(second, query, &account);
         let result = first.finish();
         assert_eq!(result.len(), 2);
         let generic = result

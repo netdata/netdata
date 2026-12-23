@@ -8,7 +8,6 @@ use crate::{
     model::result::OwnedValue,
     model::value::{SampleRef, SampleValueRef},
     plan::rules::EvaluationError,
-    storage::Control,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -50,7 +49,6 @@ impl PointwiseFunction {
         self,
         sample: SampleRef<'_>,
         account: &QueryAccounting,
-        control: &Control,
     ) -> Result<Option<f64>, EvaluationError> {
         match self {
             Self::Timestamp { .. } => return Ok(Some(sample.time_ms as f64 / 1000.0)),
@@ -72,10 +70,8 @@ impl PointwiseFunction {
             SampleValueRef::IntegerHistogram(_)
                 if matches!(self, Self::HistogramStdVar | Self::HistogramStdDev) =>
             {
-                let OwnedValue::Histogram(value) = OwnedValue::from_sample_with(
-                    sample.value,
-                    HistogramWork::new(control, account),
-                )?
+                let OwnedValue::Histogram(value) =
+                    OwnedValue::from_sample_with(sample.value, HistogramWork::new(account))
                 else {
                     unreachable!("integer histogram conversion");
                 };
@@ -102,11 +98,9 @@ impl PointwiseFunction {
             Self::HistogramStdVar | Self::HistogramStdDev => {
                 let variance = crate::histogram::functions::histogram_stdvar_with(
                     histogram,
-                    HistogramWork::new(control, account),
+                    HistogramWork::new(account),
                     || {
-                        control.check()?;
                         account.work(1);
-                        Ok::<(), EvaluationError>(())
                     },
                 )?;
                 if matches!(self, Self::HistogramStdDev) {
@@ -132,12 +126,12 @@ impl PointwiseFunction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::testing::samples::IntegerHistogram;
     use crate::{
         base::accounting::EngineAccounting,
         histogram::{CUSTOM_BUCKETS_SCHEMA, Span},
-        storage::{Interrupted, StorageError},
-        testing::test_storage::interrupt_after_work,
+        storage::StorageError,
     };
 
     fn sample(value: SampleValueRef<'_>) -> SampleRef<'_> {
@@ -151,7 +145,6 @@ mod tests {
     #[test]
     fn clocks_and_parameterized_floats_keep_source_values_and_effects() {
         let account = EngineAccounting::default().query();
-        let control = Control::default();
         let histogram = IntegerHistogram::default();
         let native = sample(SampleValueRef::IntegerHistogram(histogram.as_ref()));
         let float = sample(SampleValueRef::Float(3.0));
@@ -188,15 +181,12 @@ mod tests {
             ),
         ] {
             assert!(function.drops_metadata());
-            assert_eq!(
-                function.apply(source, &account, &control).unwrap(),
-                expected
-            );
+            assert_eq!(function.apply(source, &account).unwrap(), expected);
         }
         let sgn = PointwiseFunction::parse("sgn").unwrap();
         for value in [-0.0, f64::from_bits(0xfff8_0000_0000_0527)] {
             let result = sgn
-                .apply(sample(SampleValueRef::Float(value)), &account, &control)
+                .apply(sample(SampleValueRef::Float(value)), &account)
                 .unwrap();
             assert_eq!(result.map(f64::to_bits), Some(value.to_bits()));
         }
@@ -205,7 +195,6 @@ mod tests {
     #[test]
     fn simple_histogram_statistics_use_only_the_borrowed_header() {
         let account = EngineAccounting::default().query();
-        let control = Control::default();
         let integer = IntegerHistogram {
             schema: CUSTOM_BUCKETS_SCHEMA,
             count: (1 << 53) + 1,
@@ -229,12 +218,12 @@ mod tests {
                 SampleValueRef::IntegerHistogram(integer.as_ref()),
                 SampleValueRef::FloatHistogram(float.as_ref()),
             ] {
-                let result = function.apply(sample(value), &account, &control).unwrap();
+                let result = function.apply(sample(value), &account).unwrap();
                 assert_eq!(result.map(f64::to_bits), Some(expected.to_bits()));
             }
             assert_eq!(
                 function
-                    .apply(sample(SampleValueRef::Float(1.0)), &account, &control)
+                    .apply(sample(SampleValueRef::Float(1.0)), &account)
                     .unwrap(),
                 None
             );
@@ -258,7 +247,6 @@ mod tests {
             ..Default::default()
         };
         let float = integer.as_ref().to_float();
-        let control = Control::default();
         for value in [
             SampleValueRef::IntegerHistogram(integer.as_ref()),
             SampleValueRef::FloatHistogram(float.as_ref()),
@@ -268,16 +256,15 @@ mod tests {
                 (PointwiseFunction::HistogramStdVar, 2.0),
                 (PointwiseFunction::HistogramStdDev, std::f64::consts::SQRT_2),
             ] {
-                let result = function.apply(sample(value), &account, &control).unwrap();
+                let result = function.apply(sample(value), &account).unwrap();
                 assert_eq!(result.map(f64::to_bits), Some(expected.to_bits()));
             }
         }
     }
 
     #[test]
-    fn variance_reports_bucket_errors_and_closes_interrupted_conversion() {
+    fn variance_reports_bucket_errors() {
         let account = EngineAccounting::default().query();
-        let control = Control::default();
         let malformed_integer = IntegerHistogram {
             schema: CUSTOM_BUCKETS_SCHEMA,
             count: 1,
@@ -296,32 +283,11 @@ mod tests {
             SampleValueRef::IntegerHistogram(malformed_integer.as_ref()),
             SampleValueRef::FloatHistogram(malformed_float.as_ref()),
         ] {
-            let error = variance
-                .apply(sample(value), &account, &control)
-                .unwrap_err();
+            let error = variance.apply(sample(value), &account).unwrap_err();
             assert!(
                 matches!(&error, EvaluationError::Storage(StorageError::Runtime { wrapped: false, message })
                 if &**message == b"index 2 out of bounds for custom bounds of length 1")
             );
         }
-
-        let integer = IntegerHistogram {
-            count: 128,
-            sum: 128.0,
-            positive_spans: Some(vec![Span {
-                offset: 0,
-                length: 128,
-            }]),
-            positive_buckets: Some(vec![1; 128]),
-            ..Default::default()
-        };
-        let source = sample(SampleValueRef::IntegerHistogram(integer.as_ref()));
-        let result = interrupt_after_work(&account, &control, 16, || {
-            variance.apply(source, &account, &control)
-        });
-        assert_eq!(
-            result,
-            Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-        );
     }
 }

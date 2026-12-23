@@ -337,40 +337,23 @@ fn adapted_labels_borrow_the_provider_bytes_and_count_one_step_each() {
 
 #[test]
 fn adapted_label_failures_count_their_work_and_close_every_phase() {
-    use crate::storage::{Interrupted, Provider, QueryProvider, SeriesSelection, StorageError};
-    let mut cases = Vec::new();
-    for index in [0, 4, 8] {
-        for value in [false, true] {
-            cases.push((9, Some((index, value)), None, false));
-        }
-    }
-    for count in [0, 9] {
-        cases.push((count, None, None, true));
-    }
-    for budget in [4, 8, 9] {
-        cases.push((9, None, Some(budget), false));
-    }
-    for index in [3, 7, 8] {
-        for value in [false, true] {
-            cases.push((9, Some((index, value)), Some(index as u64 + 1), false));
-        }
-    }
-    assert_eq!(cases.len(), 17);
-    for (count, bad, budget, prior) in cases {
+    use crate::storage::{Provider, QueryProvider, SeriesSelection, StorageError};
+    for (index, value) in [0, 4, 8]
+        .into_iter()
+        .flat_map(|index| [(index, false), (index, true)])
+    {
         let engine = crate::base::accounting::EngineAccounting::default();
         let account = engine.query();
         let control = CoreControl::default();
-        let mut fixture = label_fixture(count);
-        if let Some((index, value)) = bad {
-            let invalid = types::Bytes {
-                data: ptr::null(),
-                len: 1,
-            };
-            if value {
-                fixture.labels[index].value = invalid;
-            } else {
-                fixture.labels[index].name = invalid;
-            }
+        let mut fixture = label_fixture(9);
+        let invalid = types::Bytes {
+            data: ptr::null(),
+            len: 1,
+        };
+        if value {
+            fixture.labels[index].value = invalid;
+        } else {
+            fixture.labels[index].name = invalid;
         }
         let table = fixture.table();
         let provider = unsafe { provider::Provider::new(&table, &account) }.unwrap();
@@ -389,35 +372,15 @@ fn adapted_label_failures_count_their_work_and_close_every_phase() {
                 &control,
             )
             .unwrap();
-        if prior {
-            control.cancellation.cancel();
-        }
         let before = account.snapshot();
-        let result = if let Some(budget) = budget {
-            crate::testing::test_storage::interrupt_after_work(&account, &control, budget, || {
-                selection.next(&control)
-            })
-        } else {
-            selection.next(&control)
-        };
-        let error = result
-            .err()
-            .expect("expected metadata interruption or field error");
-        if bad.is_some() {
-            assert!(
-                matches!(error, StorageError::Invalid("null or misaligned pointer")),
-                "{error:?}"
-            );
-        } else {
-            assert!(
-                matches!(error, StorageError::Interrupted(Interrupted::Cancelled)),
-                "{error:?}"
-            );
-        }
+        let error = selection.next(&control).err().expect("a field error");
+        assert!(
+            matches!(error, StorageError::Invalid("null or misaligned pointer")),
+            "{error:?}"
+        );
         let after = account.snapshot();
         // A failed conversion also closes the series and counts one step for it.
-        let work = bad.map_or_else(|| budget.unwrap_or(0), |(index, _)| index as u64 + 1) + 1;
-        assert_eq!(after.work - before.work, work);
+        assert_eq!(after.work - before.work, index as u64 + 2);
         drop(selection);
         drop(query);
         for (index, (opened, closed)) in fixture.opened.iter().zip(&fixture.closed).enumerate() {

@@ -11,7 +11,7 @@ use crate::{
     model::sample_labels::SampleLabels,
     model::value::SampleValueRef,
     plan::rules::EvaluatedSample,
-    storage::{Control, Interrupted, StorageError},
+    storage::StorageError,
     support::numerical::compensated_add,
 };
 use go_std::math::{source_add, source_div, source_mul, source_sub, sqrt};
@@ -83,15 +83,9 @@ impl Group {
         operator: TokenKind,
         value: &OwnedValue,
         drop_name: bool,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<AnnotationKind>, StorageError> {
-        self.add_with(
-            operator,
-            value,
-            drop_name,
-            HistogramWork::new(control, account),
-        )
+        self.add_with(operator, value, drop_name, HistogramWork::new(account))
     }
 
     pub(crate) fn add_with(
@@ -116,13 +110,13 @@ impl Group {
     ) -> Result<Option<AnnotationKind>, StorageError> {
         self.accumulate(operator, value, drop_name, work, || {
             let sum = match value {
-                SampleValueRef::FloatHistogram(histogram) => histogram.to_owned_with(work)?,
-                SampleValueRef::IntegerHistogram(histogram) => histogram.to_float_with(work)?,
+                SampleValueRef::FloatHistogram(histogram) => histogram.to_owned_with(work),
+                SampleValueRef::IntegerHistogram(histogram) => histogram.to_float_with(work),
                 SampleValueRef::Float(_) => {
                     unreachable!("only a histogram initializes a native group")
                 }
             };
-            Ok(OwnedHistogram::new(sum, work.account()))
+            OwnedHistogram::new(sum, work.account())
         })
     }
 
@@ -132,7 +126,7 @@ impl Group {
         value: SampleValueRef<'_>,
         drop_name: bool,
         work: HistogramWork<'_>,
-        copy_first: impl FnOnce() -> Result<OwnedHistogram, Interrupted>,
+        copy_first: impl FnOnce() -> OwnedHistogram,
     ) -> Result<Option<AnnotationKind>, StorageError> {
         use TokenKind::*;
         let account = work.account();
@@ -151,7 +145,7 @@ impl Group {
                     if is_histogram {
                         self.native = Some(Box::new(NativeAccumulator::new(
                             operator == AVG,
-                            copy_first()?,
+                            copy_first(),
                         )));
                         self.has_histogram = true;
                     } else {
@@ -197,7 +191,7 @@ impl Group {
                         let histogram = match value {
                             SampleValueRef::FloatHistogram(histogram) => histogram,
                             SampleValueRef::IntegerHistogram(histogram) => {
-                                converted = histogram.to_float_with(work)?;
+                                converted = histogram.to_float_with(work);
                                 converted.as_ref()
                             }
                             SampleValueRef::Float(_) => unreachable!("native input"),
@@ -216,7 +210,6 @@ impl Group {
                             Err(HistogramEvaluationError::Arithmetic(error)) => {
                                 Err(work.source(format_args!("{error}"), false).into())
                             }
-                            Err(HistogramEvaluationError::Interrupted(error)) => Err(error.into()),
                             Err(HistogramEvaluationError::Source(error)) => Err(error),
                         };
                     }
@@ -282,7 +275,6 @@ impl Group {
         ordinal: usize,
         operator: TokenKind,
         time_ms: i64,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(Option<EvaluatedSample<'a>>, Option<AnnotationKind>), StorageError> {
         use TokenKind::*;
@@ -296,18 +288,16 @@ impl Group {
         }
         let (value, annotation) = if self.has_histogram {
             let native = *self.native.take().expect("live histogram group");
-            let mut result = match native.finish(self.count, Finalization::Vector, control, account)
-            {
+            let mut result = match native.finish(self.count, Finalization::Vector, account) {
                 Ok(result) => result,
-                Err(HistogramEvaluationError::Interrupted(error)) => return Err(error.into()),
                 Err(HistogramEvaluationError::Source(error)) => return Err(error),
                 Err(HistogramEvaluationError::Arithmetic(error)) => {
-                    return Err(HistogramWork::new(control, account)
+                    return Err(HistogramWork::new(account)
                         .source(format_args!("{error}"), false)
                         .into());
                 }
             };
-            result.value.compact_checked(control, account)?;
+            result.value.compact_checked(account);
             (
                 OwnedValue::Histogram(result.value),
                 result
@@ -332,7 +322,6 @@ impl Group {
             };
             (OwnedValue::Float(value), None)
         };
-        control.check()?;
         account.work(1);
         Ok((
             Some(EvaluatedSample {
@@ -355,29 +344,12 @@ impl Group {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::{
         base::accounting::EngineAccounting,
         histogram::{FloatHistogram, Span},
         model::value::SampleValueRef,
     };
-
-    #[test]
-    fn each_finished_group_checks_for_a_cancelled_query() {
-        let account = EngineAccounting::default().query();
-        let control = Control::default();
-        let labels = OwnedLabels::new();
-        let work = HistogramWork::new(&control, &account);
-        let mut group = Group::new();
-        let one = SampleValueRef::Float(1.0);
-        group
-            .add_sample_with(TokenKind::SUM, one, false, work)
-            .unwrap();
-        control.cancellation.cancel();
-        assert!(matches!(
-            group.finish(&labels, 0, TokenKind::SUM, 0, &control, &account),
-            Err(StorageError::Interrupted(Interrupted::Cancelled))
-        ));
-    }
 
     #[test]
     fn sequential_schema_failure_and_mixed_kind_precedence_match_source() {
@@ -419,15 +391,7 @@ mod tests {
                 let notes: Vec<_> = order
                     .into_iter()
                     .filter_map(|index| {
-                        state
-                            .add(
-                                operator,
-                                &values[index],
-                                true,
-                                &Control::default(),
-                                &account,
-                            )
-                            .unwrap()
+                        state.add(operator, &values[index], true, &account).unwrap()
                     })
                     .collect();
                 assert_eq!(
@@ -438,9 +402,7 @@ mod tests {
                         vec![]
                     }
                 );
-                let (result, note) = state
-                    .finish(&labels, 0, operator, 1000, &Control::default(), &account)
-                    .unwrap();
+                let (result, note) = state.finish(&labels, 0, operator, 1000, &account).unwrap();
                 assert!(result.is_none());
                 assert_eq!(
                     note,

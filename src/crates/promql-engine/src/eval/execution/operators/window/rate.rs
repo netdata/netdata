@@ -286,12 +286,7 @@ impl<const STARTS: usize> RateSlots<STARTS> {
         Ok(())
     }
 
-    fn settle(
-        &mut self,
-        input: RateInput,
-        kind: RateKind,
-        row: &Row,
-    ) -> Result<(RateResult, u64), ExecutionError> {
+    fn settle(&mut self, input: RateInput, kind: RateKind, row: &Row) -> (RateResult, u64) {
         let slot = self.slots.settle(RateSlot::default());
         let (units, float_count) = if self.slots.is_single() {
             (
@@ -318,7 +313,6 @@ impl<const STARTS: usize> RateSlots<STARTS> {
                 let last = self.last;
                 let mut value = source_sub(last.value, slot.first_value);
                 for &(_, addend) in &self.resets[self.reset_head..] {
-                    row.control.check()?;
                     row.work(1);
                     value = source_add(value, addend);
                 }
@@ -334,13 +328,13 @@ impl<const STARTS: usize> RateSlots<STARTS> {
                 extrapolated_float(input, kind, points).map_or(RateValue::Empty, RateValue::Float)
             }
         };
-        Ok((
+        (
             RateResult {
                 value,
                 start_time_overlap: overlap,
             },
             units,
-        ))
+        )
     }
 
     fn expire_resets(&mut self, lower: i64) {
@@ -447,7 +441,7 @@ fn settle<const STARTS: usize>(
         || window.into(),
         |(request, offset)| RateInput::for_offset(window, request, offset),
     );
-    let (result, units) = slots.settle(input, kind, row)?;
+    let (result, units) = slots.settle(input, kind, row);
     let mut output = if let Some(native) = &mut slots.native {
         let window = native.windows.settle(NativeRateWindow::default());
         let output = if result.value == RateValue::Histogram {

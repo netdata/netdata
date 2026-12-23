@@ -11,24 +11,21 @@ use crate::{
     histogram::{COUNTER_RESET, FloatHistogramRef, NOT_RESET},
     model::result::{OwnedHistogram, OwnedValue},
     model::value::SampleValueRef,
-    storage::{Control, Interrupted, StorageError},
+    storage::StorageError,
 };
 use tokens::TokenKind;
 
 pub(crate) fn timestamp_selectors(
     expression: &ParsedExpression,
     preprocessing: &crate::plan::preprocess::Preprocessing,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<Vec<bool>, Interrupted> {
+) -> Vec<bool> {
     let mut result = Vec::new();
     for _ in &expression.arena.nodes {
-        control.check()?;
         account.work(1);
         result.push(false);
     }
     for (index, node) in expression.arena.nodes.iter().enumerate() {
-        control.check()?;
         account.work(1);
         if let Expr::Call {
             function: Some(function),
@@ -41,15 +38,14 @@ pub(crate) fn timestamp_selectors(
                 expression,
                 crate::frontend::ast::NodeId(index),
                 argument,
-                control,
                 account,
-            )?;
+            );
             if matches!(expression.arena[argument].expression, Expr::Selector(_)) {
                 result[argument.0] = true;
             }
         }
     }
-    Ok(result)
+    result
 }
 
 #[derive(Clone, Copy)]
@@ -129,8 +125,7 @@ impl StatisticsDecoder {
         value: SampleValueRef<'_>,
         work: HistogramWork<'_>,
     ) -> Result<Projection, StorageError> {
-        work.check()?;
-        work.charge(1);
+        work.step(1);
         if let SampleValueRef::Float(value) = value {
             return Ok(Projection::Float(value));
         }
@@ -146,7 +141,7 @@ impl StatisticsDecoder {
         let histogram = match value {
             SampleValueRef::FloatHistogram(histogram) => histogram,
             SampleValueRef::IntegerHistogram(_) => {
-                let OwnedValue::Histogram(histogram) = OwnedValue::copy_from_with(value, work)?
+                let OwnedValue::Histogram(histogram) = OwnedValue::copy_from_with(value, work)
                 else {
                     unreachable!()
                 };
@@ -167,11 +162,11 @@ impl StatisticsDecoder {
                 };
             }
             if let Some(previous) = &mut self.last {
-                previous.copy_from_sample_with(SampleValueRef::FloatHistogram(histogram), work)?;
+                previous.copy_from_sample_with(SampleValueRef::FloatHistogram(histogram), work);
                 previous.set_reset_hint(hint);
             } else {
                 let OwnedValue::Histogram(mut histogram) =
-                    OwnedValue::copy_from_with(SampleValueRef::FloatHistogram(histogram), work)?
+                    OwnedValue::copy_from_with(SampleValueRef::FloatHistogram(histogram), work)
                 else {
                     unreachable!()
                 };
@@ -186,21 +181,15 @@ impl StatisticsDecoder {
     pub(crate) fn project(
         &mut self,
         value: SampleValueRef<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Projection, StorageError> {
-        self.project_with(value, HistogramWork::new(control, account))
+        self.project_with(value, HistogramWork::new(account))
     }
 }
 
-pub(crate) fn configure(
-    expression: &mut ParsedExpression,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<(), Interrupted> {
+pub(crate) fn configure(expression: &mut ParsedExpression, account: &QueryAccounting) {
     let mut tasks = vec![(expression.root, false, false)];
     while let Some((node, mut enabled, mut blocked)) = tasks.pop() {
-        control.check()?;
         account.work(1);
         if let Expr::Selector(selector) = &mut expression.arena[node].expression {
             selector.skip_histogram_buckets = enabled && !blocked;
@@ -223,7 +212,6 @@ pub(crate) fn configure(
                     }
                 }
                 for &child in arguments.iter().rev() {
-                    control.check()?;
                     account.work(1);
                     tasks.push((child, enabled, blocked));
                 }
@@ -288,11 +276,11 @@ pub(crate) fn configure(
             _ => (),
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
@@ -338,16 +326,12 @@ mod tests {
         // The reader decodes every sample it reads in source order; only 4000 is a member.
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let mut decoder = StatisticsDecoder::default();
         let mut hints = Vec::new();
         for index in 0..4 {
             let sample = sample(index);
             let (projection, _samples) = decoder
-                .next_with(
-                    sample.as_ref().value,
-                    HistogramWork::new(&control, &account),
-                )
+                .next_with(sample.as_ref().value, HistogramWork::new(&account))
                 .unwrap();
             if sample.time_ms > 3000 {
                 let SampleValueRef::FloatHistogram(histogram) = projection.as_ref() else {

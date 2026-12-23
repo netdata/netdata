@@ -12,7 +12,7 @@ use crate::{
     model::annotations::{AnnotationKind, HistogramOperation},
     model::result::{OwnedHistogram, OwnedValue},
     model::value::{SampleRef, SampleValueRef},
-    storage::{Control, StorageError},
+    storage::StorageError,
 };
 use std::sync::Arc;
 
@@ -130,10 +130,9 @@ impl Step {
     pub(crate) fn receive(
         &mut self,
         sample: SampleRef<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), StorageError> {
-        self.receive_with(&sample, HistogramWork::new(control, account))
+        self.receive_with(&sample, HistogramWork::new(account))
     }
 
     pub(crate) fn receive_with(
@@ -144,13 +143,12 @@ impl Step {
         match self {
             Self::Float { step, .. } => step.receive_with(*sample, work),
             Self::Native(step) => step.receive_with(*sample, work),
-            Self::Instant(step) => step.receive_with(sample, work),
+            Self::Instant(step) => Ok(step.receive_with(sample, work)),
         }
     }
 
     pub(crate) fn finish_pass(
         &mut self,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<RateOutput>, StorageError> {
         let nonempty = match self {
@@ -172,8 +170,8 @@ impl Step {
                 }
                 Ok(Some(RateOutput::from_float(result, nonempty)))
             }
-            Self::Native(step) => step.finish_pass(control, account),
-            Self::Instant(step) => step.finish(control, account).map(Some),
+            Self::Native(step) => step.finish_pass(account),
+            Self::Instant(step) => step.finish(account).map(Some),
         }?;
         if let Some(output) = &mut result {
             output.nonempty = nonempty;
@@ -183,15 +181,10 @@ impl Step {
     }
 }
 
-fn arithmetic_error(
-    error: HistogramEvaluationError,
-    control: &Control,
-    account: &QueryAccounting,
-) -> StorageError {
+fn arithmetic_error(error: HistogramEvaluationError, account: &QueryAccounting) -> StorageError {
     match error {
-        HistogramEvaluationError::Interrupted(error) => error.into(),
         HistogramEvaluationError::Source(error) => error,
-        HistogramEvaluationError::Arithmetic(error) => HistogramWork::new(control, account)
+        HistogramEvaluationError::Arithmetic(error) => HistogramWork::new(account)
             .source(format_args!("{error}"), false)
             .into(),
     }
@@ -199,17 +192,16 @@ fn arithmetic_error(
 
 fn own_histogram(
     value: SampleValueRef<'_>,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<OwnedHistogram, StorageError> {
-    own_histogram_with(value, HistogramWork::new(control, account))
+    own_histogram_with(value, HistogramWork::new(account))
 }
 
 fn own_histogram_with(
     value: SampleValueRef<'_>,
     work: HistogramWork<'_>,
 ) -> Result<OwnedHistogram, StorageError> {
-    let OwnedValue::Histogram(value) = OwnedValue::from_sample_with(value, work)? else {
+    let OwnedValue::Histogram(value) = OwnedValue::from_sample_with(value, work) else {
         return Err(StorageError::Invalid(
             "provider replay changed sample kinds",
         ));
@@ -321,10 +313,9 @@ impl NativeStep {
     fn receive(
         &mut self,
         sample: SampleRef<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), StorageError> {
-        self.receive_with(sample, HistogramWork::new(control, account))
+        self.receive_with(sample, HistogramWork::new(account))
     }
 
     fn receive_with(
@@ -332,7 +323,6 @@ impl NativeStep {
         sample: SampleRef<'_>,
         work: HistogramWork<'_>,
     ) -> Result<(), StorageError> {
-        work.check()?;
         if sample.value.is_stale() {
             return Ok(());
         }
@@ -356,7 +346,7 @@ impl NativeStep {
                             } else {
                                 0
                             };
-                            last.value.retain_from_sample_with(sample.value, work)?;
+                            last.value.retain_from_sample_with(sample.value, work);
                         } else {
                             self.last =
                                 Some(HistogramPoint::copy_with(sample, self.input.window, work)?);
@@ -434,7 +424,7 @@ impl NativeStep {
                 if let Some(converted) = converted {
                     self.previous = Some(converted);
                 } else if let Some(previous) = &mut self.previous {
-                    previous.retain_from_sample_with(sample.value, work)?;
+                    previous.retain_from_sample_with(sample.value, work);
                 } else {
                     self.previous = Some(own_histogram_with(sample.value, work)?);
                 }
@@ -445,11 +435,7 @@ impl NativeStep {
         Ok(())
     }
 
-    fn prepare_endpoints(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, StorageError> {
+    fn prepare_endpoints(&mut self, account: &QueryAccounting) -> Result<bool, StorageError> {
         let first = self.first.as_ref().expect("native first");
         let second = self.second.as_ref().expect("native second");
         if self.kind != RateKind::Delta {
@@ -462,7 +448,7 @@ impl NativeStep {
                 || detect_reset_with(
                     second.value.as_ref(),
                     first.value.as_ref(),
-                    HistogramWork::new(control, account),
+                    HistogramWork::new(account),
                 )?
             {
                 let empty = FloatHistogram::default();
@@ -472,7 +458,6 @@ impl NativeStep {
                         custom_values: second.value.as_ref().custom_values,
                         ..empty.as_ref()
                     }),
-                    control,
                     account,
                 )?);
             }
@@ -491,20 +476,16 @@ impl NativeStep {
             .min(self.effective_first().as_ref().schema);
         Ok(true)
     }
-    fn subtract(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, StorageError> {
+    fn subtract(&mut self, account: &QueryAccounting) -> Result<bool, StorageError> {
         let mut value = self
             .last()
             .value
-            .copy_to_schema_checked(self.schema, control, account)
-            .map_err(|error| arithmetic_error(error, control, account))?;
+            .copy_to_schema_checked(self.schema, account)
+            .map_err(|error| arithmetic_error(error, account))?;
         match value.arithmetic_with(
             self.effective_first().as_ref(),
             true,
-            HistogramWork::new(control, account),
+            HistogramWork::new(account),
         ) {
             Ok(flags) => {
                 if flags.nhcb_bounds_reconciled {
@@ -517,14 +498,13 @@ impl NativeStep {
                 self.output = RateOutput::only(AnnotationKind::MixedExponentialCustomHistograms);
                 return Ok(false);
             }
-            Err(error) => return Err(arithmetic_error(error, control, account)),
+            Err(error) => return Err(arithmetic_error(error, account)),
         }
         self.value = Some(value);
         Ok(true)
     }
     fn finish_pass(
         &mut self,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<RateOutput>, StorageError> {
         match self.phase {
@@ -533,7 +513,7 @@ impl NativeStep {
                     return Ok(Some(std::mem::take(&mut self.output)));
                 }
                 if self.count > 1 {
-                    if !self.prepare_endpoints(control, account)? {
+                    if !self.prepare_endpoints(account)? {
                         return Ok(Some(std::mem::take(&mut self.output)));
                     }
                     // First-pair reset preparation is complete; keep only a required last fallback.
@@ -545,7 +525,7 @@ impl NativeStep {
                         self.index = 0;
                         return Ok(None);
                     }
-                    if !self.subtract(control, account)? {
+                    if !self.subtract(account)? {
                         return Ok(Some(std::mem::take(&mut self.output)));
                     }
                     if self.first.as_ref().unwrap().value.as_ref().reset_hint != GAUGE
@@ -561,7 +541,7 @@ impl NativeStep {
                         AnnotationKind::MixedExponentialCustomHistograms,
                     )));
                 }
-                if !self.subtract(control, account)? {
+                if !self.subtract(account)? {
                     return Ok(Some(std::mem::take(&mut self.output)));
                 }
                 let first = self.first.as_ref().unwrap();
@@ -581,22 +561,18 @@ impl NativeStep {
         }
         if let Some(value) = &mut self.value {
             value.set_reset_hint(GAUGE);
-            value.compact_checked(control, account)?;
+            value.compact_checked(account);
         }
-        self.finish(control, account).map(Some)
+        self.finish(account).map(Some)
     }
-    fn finish(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<RateOutput, StorageError> {
+    fn finish(&mut self, account: &QueryAccounting) -> Result<RateOutput, StorageError> {
         let first = self.first.as_ref().expect("native first");
         if uses_first_start(self.input, self.kind, first.time, first.start) {
             if let Some(value) = &mut self.value {
                 match value.arithmetic_with(
                     first.value.as_ref(),
                     false,
-                    HistogramWork::new(control, account),
+                    HistogramWork::new(account),
                 ) {
                     Ok(flags) => {
                         if flags.nhcb_bounds_reconciled {
@@ -612,15 +588,15 @@ impl NativeStep {
                             .note(AnnotationKind::MixedExponentialCustomHistograms);
                         return Ok(std::mem::take(&mut self.output));
                     }
-                    Err(error) => return Err(arithmetic_error(error, control, account)),
+                    Err(error) => return Err(arithmetic_error(error, account)),
                 }
             } else {
                 // The singleton extension retains its original hint and uncompacted layout.
                 self.value = Some(
                     first
                         .value
-                        .copy_to_schema_checked(first.value.as_ref().schema, control, account)
-                        .map_err(|error| arithmetic_error(error, control, account))?,
+                        .copy_to_schema_checked(first.value.as_ref().schema, account)
+                        .map_err(|error| arithmetic_error(error, account))?,
                 );
             }
         }
@@ -641,7 +617,7 @@ impl NativeStep {
         ) else {
             return Ok(std::mem::take(&mut self.output));
         };
-        value.mul_with_work(factor, HistogramWork::new(control, account))?;
+        value.mul_with_work(factor, HistogramWork::new(account));
         self.output.value = Some(OwnedValue::Histogram(value));
         Ok(std::mem::take(&mut self.output))
     }
@@ -665,7 +641,7 @@ fn add_native_reset(
         Err(HistogramEvaluationError::Arithmetic(HistogramError::IncompatibleSchema)) => {
             *mismatch = true;
         }
-        Err(error) => return Err(arithmetic_error(error, work.control(), work.account())),
+        Err(error) => return Err(arithmetic_error(error, work.account())),
     }
     Ok(())
 }
@@ -713,7 +689,7 @@ impl NativeRateEvents {
                 Ok(true)
             } else {
                 detect_reset_with(current.value.as_ref(), previous.value.as_ref(), work)
-                    .map_err(|error| arithmetic_error(error, work.control(), work.account()))
+                    .map_err(|error| arithmetic_error(error, work.account()))
             };
             if overlap || !matches!(reset, Ok(false)) {
                 let (reset, fault) = match reset {
@@ -806,7 +782,7 @@ impl NativeRateWindow {
             return Ok(RateOutput::default());
         };
         let last = self.last.expect("productive native rate");
-        let (control, account) = (row.control, row.account);
+        let account = row.account;
         let work = HistogramWork::streaming(row);
         let mut step = NativeStep::new(input, kind);
         step.count = self.count;
@@ -830,7 +806,7 @@ impl NativeRateWindow {
                 )?);
             }
             if kind != RateKind::Delta {
-                if !step.prepare_endpoints(control, account)? {
+                if !step.prepare_endpoints(account)? {
                     return Ok(step.output);
                 }
                 if (step.custom && self.exponential) || (!step.custom && self.custom) {
@@ -844,7 +820,7 @@ impl NativeRateWindow {
                 step.schema = step
                     .schema
                     .min(self.schema.expect("native counter population"));
-                if !step.subtract(control, account)? {
+                if !step.subtract(account)? {
                     return Ok(step.output);
                 }
                 step.phase = NativePass::Resets;
@@ -861,7 +837,6 @@ impl NativeRateWindow {
                     if event.time > last.time || step.mismatch {
                         break;
                     }
-                    control.check()?;
                     if event.overlap {
                         step.output.note(AnnotationKind::StartTimeOverlap);
                     }
@@ -881,7 +856,7 @@ impl NativeRateWindow {
             }
         }
         let mut result = step
-            .finish_pass(control, account)?
+            .finish_pass(account)?
             .expect("native forward rate complete");
         result.nonempty = true;
         Ok(result)
@@ -924,23 +899,13 @@ impl InstantStep {
     }
 
     #[cfg(test)]
-    fn receive(
-        &mut self,
-        sample: SampleRef<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), StorageError> {
-        self.receive_with(&sample, HistogramWork::new(control, account))
+    fn receive(&mut self, sample: SampleRef<'_>, account: &QueryAccounting) {
+        self.receive_with(&sample, HistogramWork::new(account))
     }
 
-    pub(crate) fn receive_with(
-        &mut self,
-        sample: &SampleRef<'_>,
-        work: HistogramWork<'_>,
-    ) -> Result<(), StorageError> {
-        work.check_cancelled()?;
+    pub(crate) fn receive_with(&mut self, sample: &SampleRef<'_>, work: HistogramWork<'_>) -> () {
         if sample.value.is_stale() {
-            return Ok(());
+            return;
         }
         let account = work.account();
         let points = if let SampleValueRef::Float(value) = sample.value {
@@ -951,7 +916,7 @@ impl InstantStep {
                 && let (OwnedValue::Float(a), OwnedValue::Float(b)) =
                     (&mut first.point.value, &mut last.point.value)
             {
-                work.step_cancellable(1)?;
+                work.step(1);
                 *a = *b;
                 first.point.time = last.point.time;
                 first.point.start = last.point.start;
@@ -962,7 +927,7 @@ impl InstantStep {
                 } else {
                     0
                 };
-                return Ok(());
+                return;
             }
             &mut self.floats
         } else {
@@ -985,7 +950,7 @@ impl InstantStep {
             self.start_timestamps,
             expired.map(|p| p.point),
             work,
-        )?;
+        );
         if let Some(samples) = &mut float_samples {
             if !work.is_streaming() {
                 samples.resize(1);
@@ -997,12 +962,10 @@ impl InstantStep {
             point,
             float_samples,
         });
-        Ok(())
     }
     pub(crate) fn finish_window(
         &mut self,
         consume_through: i64,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<RateOutput, StorageError> {
         let times = std::array::from_fn::<_, 4, _>(|index| {
@@ -1021,19 +984,15 @@ impl InstantStep {
             .as_ref()
             .expect("selected first instant operand")
             .point
-            .evaluate(&mut latest.point, self.counter, consume, control, account);
+            .evaluate(&mut latest.point, self.counter, consume, account);
         if !consume {
             *self.operand_mut(last) = Some(latest);
         }
         result
     }
 
-    fn finish(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<RateOutput, StorageError> {
-        let output = self.finish_window(i64::MAX, control, account);
+    fn finish(&mut self, account: &QueryAccounting) -> Result<RateOutput, StorageError> {
+        let output = self.finish_window(i64::MAX, account);
         self.floats = [None, None];
         self.histograms = [None, None];
         output
@@ -1090,23 +1049,23 @@ impl InstantPoint {
         use_start: bool,
         expired: Option<Self>,
         work: HistogramWork<'_>,
-    ) -> Result<Self, StorageError> {
+    ) -> InstantPoint {
         let value = match (expired.map(|point| point.value), sample.value) {
             // An integer histogram takes a new point: to convert it into an old one counts other work.
             (Some(OwnedValue::Histogram(mut value)), SampleValueRef::FloatHistogram(_)) => {
-                value.retain_from_sample_with(sample.value, work)?;
+                value.retain_from_sample_with(sample.value, work);
                 OwnedValue::Histogram(value)
             }
             (expired, _) => {
                 drop(expired);
-                OwnedValue::from_sample_with(sample.value, work)?
+                OwnedValue::from_sample_with(sample.value, work)
             }
         };
-        Ok(Self {
+        Self {
             time: sample.time_ms,
             start: if use_start { sample.start_time_ms } else { 0 },
             value,
-        })
+        }
     }
 
     pub(crate) fn evaluate(
@@ -1114,7 +1073,6 @@ impl InstantPoint {
         last: &mut Self,
         counter: bool,
         take_latest: bool,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<RateOutput, StorageError> {
         let interval = last.time.wrapping_sub(self.time);
@@ -1155,7 +1113,7 @@ impl InstantPoint {
                         .negative_buckets
                         .is_none_or(|values| !values.is_empty());
                 let (mut value, original) = if take_latest && identity {
-                    HistogramWork::new(control, account).step(1)?;
+                    HistogramWork::new(account).step(1);
                     // A stored window consumes its last point. An overlapping window still owns it.
                     let OwnedValue::Histogram(value) =
                         std::mem::replace(&mut last.value, OwnedValue::Float(0.))
@@ -1165,8 +1123,8 @@ impl InstantPoint {
                     (value, None)
                 } else {
                     let copied = last_value
-                        .copy_to_schema_checked(last_h.schema, control, account)
-                        .map_err(|error| arithmetic_error(error, control, account))?;
+                        .copy_to_schema_checked(last_h.schema, account)
+                        .map_err(|error| arithmetic_error(error, account))?;
                     (copied, Some(last_h))
                 };
                 // Reset detection uses the original fields before normalization or subtraction.
@@ -1178,14 +1136,9 @@ impl InstantPoint {
                 }
                 if !counter
                     || !(start_timestamp_reset(self.start, self.time, last.start, last.time)
-                        || detect_reset_with(
-                            last_h,
-                            first_h,
-                            HistogramWork::new(control, account),
-                        )?)
+                        || detect_reset_with(last_h, first_h, HistogramWork::new(account))?)
                 {
-                    match value.arithmetic_with(first_h, true, HistogramWork::new(control, account))
-                    {
+                    match value.arithmetic_with(first_h, true, HistogramWork::new(account)) {
                         Ok(flags) => {
                             if flags.nhcb_bounds_reconciled {
                                 output.note(AnnotationKind::MismatchedCustomBuckets(
@@ -1199,16 +1152,13 @@ impl InstantPoint {
                             output.note(AnnotationKind::MixedExponentialCustomHistograms);
                             return Ok(output);
                         }
-                        Err(error) => return Err(arithmetic_error(error, control, account)),
+                        Err(error) => return Err(arithmetic_error(error, account)),
                     }
                 }
                 value.set_reset_hint(GAUGE);
-                value.compact_checked(control, account)?;
+                value.compact_checked(account);
                 if counter {
-                    value.div_with_work(
-                        interval as f64 / 1000.0,
-                        HistogramWork::new(control, account),
-                    )?;
+                    value.div_with_work(interval as f64 / 1000.0, HistogramWork::new(account));
                 }
                 Some(OwnedValue::Histogram(value))
             }
@@ -1225,6 +1175,7 @@ impl InstantPoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::Control;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::EngineAccounting,
@@ -1242,17 +1193,15 @@ mod tests {
         fn receive(
             &mut self,
             sample: SampleRef<'_>,
-            control: &Control,
             account: &QueryAccounting,
         ) -> Result<(), StorageError> {
-            Step::receive(self, sample, control, account)
+            Step::receive(self, sample, account)
         }
         fn finish_pass(
             &mut self,
-            control: &Control,
             account: &QueryAccounting,
         ) -> Result<Option<RateOutput>, StorageError> {
-            Step::finish_pass(self, control, account)
+            Step::finish_pass(self, account)
         }
     }
 
@@ -1274,7 +1223,6 @@ mod tests {
         for count in [2, 3, 4] {
             for kind in [RateKind::Rate, RateKind::Increase, RateKind::Delta] {
                 let account = EngineAccounting::default().query();
-                let control = Control::default();
                 let samples: Vec<_> = (0..count)
                     .map(|index| {
                         let mut sample = native(index);
@@ -1289,14 +1237,12 @@ mod tests {
                     .collect();
                 let mut step = NativeStep::new(window(count).into(), kind);
                 for sample in &samples {
-                    step.receive(sample.as_ref(), &control, &account).unwrap();
+                    step.receive(sample.as_ref(), &account).unwrap();
                 }
-                let (mut output, owners) = crate::testing::test_storage::observe_sample_owners(
-                    &account,
-                    &control,
-                    false,
-                    || step.finish_pass(&control, &account).unwrap(),
-                );
+                let (mut output, owners) =
+                    crate::testing::test_storage::observe_sample_owners(&account, || {
+                        step.finish_pass(&account).unwrap()
+                    });
                 assert_eq!(owners.released, u64::from(count > 2));
                 assert_eq!(owners.created, u64::from(kind == RateKind::Delta));
                 assert_eq!(step.second.is_some(), count == 2);
@@ -1308,9 +1254,9 @@ mod tests {
                         break;
                     }
                     for sample in &samples {
-                        step.receive(sample.as_ref(), &control, &account).unwrap();
+                        step.receive(sample.as_ref(), &account).unwrap();
                     }
-                    output = step.finish_pass(&control, &account).unwrap();
+                    output = step.finish_pass(&account).unwrap();
                 }
                 let output = output.expect("completed native rate");
                 let Some(OwnedValue::Histogram(histogram)) = &output.value else {
@@ -1337,10 +1283,9 @@ mod tests {
     }
 
     #[test]
-    fn native_second_owner_keeps_custom_zero_and_preparation_error_ownership() {
-        for interrupted in [false, true] {
+    fn native_second_owner_keeps_its_custom_zero() {
+        {
             let account = EngineAccounting::default().query();
-            let control = Control::default();
             let mut step = NativeStep::new(window(3).into(), RateKind::Increase);
             let samples: Vec<_> = (0..3)
                 .map(|index| {
@@ -1357,28 +1302,18 @@ mod tests {
                 })
                 .collect();
             for sample in &samples {
-                step.receive(sample.as_ref(), &control, &account).unwrap();
+                step.receive(sample.as_ref(), &account).unwrap();
             }
             let second = step.second.as_ref().unwrap().value.as_ref();
             let old_bounds = second.custom_values.unwrap().as_ptr();
             let old_weight =
                 crate::base::statistics::weight(SampleValueRef::FloatHistogram(second));
             let before = account.current_samples();
-            if interrupted {
-                control.cancellation.cancel();
-            }
-            let (result, owners) = crate::testing::test_storage::observe_sample_owners(
-                &account,
-                &control,
-                false,
-                || step.finish_pass(&control, &account),
-            );
-            if interrupted {
-                assert!(matches!(result, Err(StorageError::Interrupted(_))));
-                assert!(step.second.is_some());
-                assert_eq!(owners.created, 0);
-                assert_eq!(owners.released, 0);
-            } else {
+            let (result, owners) =
+                crate::testing::test_storage::observe_sample_owners(&account, || {
+                    step.finish_pass(&account)
+                });
+            {
                 assert!(result.unwrap().is_none());
                 assert!(step.second.is_none());
                 assert_eq!(owners.created, 1);
@@ -1392,13 +1327,13 @@ mod tests {
                         + crate::base::statistics::weight(SampleValueRef::FloatHistogram(zero))
                 );
                 for sample in &samples {
-                    step.receive(sample.as_ref(), &control, &account).unwrap();
+                    step.receive(sample.as_ref(), &account).unwrap();
                 }
-                assert!(step.finish_pass(&control, &account).unwrap().is_none());
+                assert!(step.finish_pass(&account).unwrap().is_none());
                 for sample in &samples {
-                    step.receive(sample.as_ref(), &control, &account).unwrap();
+                    step.receive(sample.as_ref(), &account).unwrap();
                 }
-                let output = step.finish_pass(&control, &account).unwrap().unwrap();
+                let output = step.finish_pass(&account).unwrap().unwrap();
                 let Some(OwnedValue::Histogram(value)) = &output.value else {
                     panic!("custom result required")
                 };
@@ -1413,7 +1348,7 @@ mod tests {
     }
 
     #[test]
-    fn native_second_owner_replay_faults_and_retirement_cancellation_close_the_cursor() {
+    fn native_second_owner_replay_faults_close_the_cursor() {
         for kind in [RateKind::Rate, RateKind::Increase] {
             for page in [1, 17, 1024] {
                 let control = Control::default();
@@ -1439,12 +1374,12 @@ mod tests {
                 assert_closed(&normal, &account);
                 let operations = normal.operations.into_inner();
                 for pass in [3, 4] {
-                    for cancel in [false, true] {
+                    {
                         let control = Control::default();
                         let operation = pass_first_read(&operations, pass);
                         let source = ScriptedSeries {
-                            failure: (!cancel).then_some(operation),
-                            cancel_at: cancel.then_some(operation),
+                            failure: Some(operation),
+                            cancel_at: None,
                             ..ScriptedSeries::new(
                                 GeneratedSeries::new(3, page, native),
                                 &control,
@@ -1459,9 +1394,7 @@ mod tests {
                             &control,
                             &account,
                         );
-                        if cancel {
-                            assert!(matches!(result, Err(StorageError::Interrupted(_))));
-                        } else {
+                        {
                             assert!(
                                 matches!(result, Err(StorageError::Provider(ref message)) if message.as_slice() == b"rate acquisition failed")
                             );
@@ -1475,28 +1408,20 @@ mod tests {
         }
         for kind in [RateKind::Rate, RateKind::Increase, RateKind::Delta] {
             let account = EngineAccounting::default().query();
-            let control = Control::default();
             let mut step = NativeStep::new(window(3).into(), kind);
             for index in 0..3 {
-                step.receive(native(index).as_ref(), &control, &account)
-                    .unwrap();
+                step.receive(native(index).as_ref(), &account).unwrap();
             }
-            let (result, owners) = crate::testing::test_storage::observe_sample_owners(
-                &account,
-                &control,
-                true,
-                || step.finish_pass(&control, &account),
-            );
+            let (result, owners) =
+                crate::testing::test_storage::observe_sample_owners(&account, || {
+                    step.finish_pass(&account)
+                });
             assert_eq!(owners.released, 1);
             assert!(step.second.is_none());
-            if kind == RateKind::Delta {
-                assert!(matches!(result, Err(StorageError::Interrupted(_))));
-            } else {
+            if kind != RateKind::Delta {
                 assert!(result.unwrap().is_none());
-                assert!(matches!(
-                    step.receive(native(0).as_ref(), &control, &account),
-                    Err(StorageError::Interrupted(_))
-                ));
+            } else {
+                drop(result);
             }
             drop(step);
             assert_eq!(account.current_samples(), 0);
@@ -1508,7 +1433,6 @@ mod tests {
         for shape in ["ordinary", "custom", "empty", "extra-custom"] {
             for (counter, reset) in [(false, false), (true, false), (true, true)] {
                 let account = EngineAccounting::default().query();
-                let control = Control::default();
                 let mut step = InstantStep {
                     counter,
                     start_timestamps: true,
@@ -1536,19 +1460,17 @@ mod tests {
                         "extra-custom" => histogram.custom_values = Some(vec![1.0].into()),
                         _ => {}
                     }
-                    step.receive(sample.as_ref(), &control, &account).unwrap();
+                    step.receive(sample.as_ref(), &account);
                 }
                 let OwnedValue::Histogram(last) = &step.histograms[1].as_ref().unwrap().point.value
                 else {
                     unreachable!()
                 };
                 let pointer = last.as_ref().positive_buckets.unwrap().as_ptr();
-                let (output, owners) = crate::testing::test_storage::observe_sample_owners(
-                    &account,
-                    &control,
-                    false,
-                    || step.finish(&control, &account).unwrap(),
-                );
+                let (output, owners) =
+                    crate::testing::test_storage::observe_sample_owners(&account, || {
+                        step.finish(&account).unwrap()
+                    });
                 assert_eq!(owners.created, u64::from(shape != "ordinary"));
                 assert_eq!(owners.released, 1 + u64::from(shape != "ordinary"));
                 let Some(OwnedValue::Histogram(value)) = &output.value else {
@@ -1575,66 +1497,9 @@ mod tests {
     }
 
     #[test]
-    fn instant_native_final_owner_observes_entry_and_bucket_interruption() {
-        for counter in [false, true] {
-            for budget in [None, Some(1), Some(3), Some(1024), Some(4096)] {
-                let account = EngineAccounting::default().query();
-                let control = Control::default();
-                let mut step = InstantStep {
-                    counter,
-                    start_timestamps: false,
-                    floats: [None, None],
-                    histograms: [None, None],
-                };
-                for index in 0..2 {
-                    let mut sample = native(index);
-                    let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
-                        unreachable!()
-                    };
-                    histogram.reset_hint = if counter { 0 } else { GAUGE };
-                    histogram.positive_spans.as_mut().unwrap()[0].length = 4096;
-                    histogram.positive_buckets = Some(vec![index as f64 + 1.0; 4096]);
-                    step.receive(sample.as_ref(), &control, &account).unwrap();
-                }
-                let (result, owners) = crate::testing::test_storage::observe_sample_owners(
-                    &account,
-                    &control,
-                    false,
-                    || {
-                        if let Some(budget) = budget {
-                            crate::testing::test_storage::interrupt_after_work(
-                                &account,
-                                &control,
-                                budget,
-                                || step.finish(&control, &account),
-                            )
-                        } else {
-                            control.cancellation.cancel();
-                            step.finish(&control, &account)
-                        }
-                    },
-                );
-                assert!(
-                    matches!(
-                        result,
-                        Err(StorageError::Interrupted(
-                            crate::storage::Interrupted::Cancelled
-                        ))
-                    ),
-                    "{counter}/{budget:?}"
-                );
-                assert_eq!(owners.created, 0);
-                assert_eq!(owners.released, 2);
-                assert!(step.histograms.iter().all(Option::is_none));
-            }
-        }
-    }
-
-    #[test]
     fn instant_native_final_owner_reports_partial_errors_and_schema_warnings() {
         for mode in ["error", "custom-first", "custom-last"] {
             let account = EngineAccounting::default().query();
-            let control = Control::default();
             let mut step = InstantStep {
                 counter: false,
                 start_timestamps: false,
@@ -1655,14 +1520,12 @@ mod tests {
                     histogram.schema = crate::histogram::CUSTOM_BUCKETS_SCHEMA;
                     histogram.custom_values = Some(vec![1.0].into());
                 }
-                step.receive(sample.as_ref(), &control, &account).unwrap();
+                step.receive(sample.as_ref(), &account);
             }
-            let (result, owners) = crate::testing::test_storage::observe_sample_owners(
-                &account,
-                &control,
-                false,
-                || step.finish(&control, &account),
-            );
+            let (result, owners) =
+                crate::testing::test_storage::observe_sample_owners(&account, || {
+                    step.finish(&account)
+                });
             assert_eq!(owners.created, u64::from(mode == "custom-last"));
             assert_eq!(owners.released, 2 + u64::from(mode == "custom-last"));
             if mode == "error" {
@@ -1696,7 +1559,6 @@ mod tests {
         for (counter, varying) in [(false, false), (true, false), (false, true), (true, true)] {
             let account = EngineAccounting::default().query();
             let reference_account = EngineAccounting::default().query();
-            let control = Control::default();
             let create = || InstantStep {
                 counter,
                 start_timestamps: false,
@@ -1705,97 +1567,35 @@ mod tests {
             };
             let mut actual = create();
             let mut reference = create();
-            let (_, owners) = crate::testing::test_storage::observe_sample_owners(
-                &account,
-                &control,
-                false,
-                || {
-                    for index in 0..32 {
-                        let mut sample = native(index);
-                        if varying {
-                            let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
-                                unreachable!()
-                            };
-                            let width = 2 + index % 3;
-                            histogram.positive_spans.as_mut().unwrap()[0].length = width as u32;
-                            histogram.positive_buckets = Some(vec![index as f64 + 1.0; width]);
-                        }
-                        actual.receive(sample.as_ref(), &control, &account).unwrap();
-                        // Without a retained histogram the reference takes the fresh-copy path.
-                        drop(reference.histograms[0].take());
-                        reference
-                            .receive(sample.as_ref(), &control, &reference_account)
-                            .unwrap();
-                        assert_eq!(
-                            account.current_samples(),
-                            reference_account.current_samples()
-                        );
+            let (_, owners) = crate::testing::test_storage::observe_sample_owners(&account, || {
+                for index in 0..32 {
+                    let mut sample = native(index);
+                    if varying {
+                        let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
+                            unreachable!()
+                        };
+                        let width = 2 + index % 3;
+                        histogram.positive_spans.as_mut().unwrap()[0].length = width as u32;
+                        histogram.positive_buckets = Some(vec![index as f64 + 1.0; width]);
                     }
-                },
-            );
+                    actual.receive(sample.as_ref(), &account);
+                    // Without a retained histogram the reference takes the fresh-copy path.
+                    drop(reference.histograms[0].take());
+                    reference.receive(sample.as_ref(), &reference_account);
+                    assert_eq!(
+                        account.current_samples(),
+                        reference_account.current_samples()
+                    );
+                }
+            });
             assert_eq!(owners.created, 2);
             let before = reference_account.snapshot();
             let after = account.snapshot();
             assert_eq!(after.work, before.work);
             assert_eq!(after.statistics.samples, before.statistics.samples);
-            let expected = reference.finish(&control, &reference_account).unwrap();
-            let output = actual.finish(&control, &account).unwrap();
+            let expected = reference.finish(&reference_account).unwrap();
+            let output = actual.finish(&account).unwrap();
             assert_instant_outputs_equal(&output, &expected);
-        }
-    }
-
-    #[test]
-    fn instant_native_expired_owners_preserve_partial_copy_credit() {
-        for budget in [1, 3, 1024, 2048] {
-            let account = EngineAccounting::default().query();
-            let control = Control::default();
-            let mut step = InstantStep {
-                counter: true,
-                start_timestamps: false,
-                floats: [None, None],
-                histograms: [None, None],
-            };
-            let mut sample = native(0);
-            let SampleValue::FloatHistogram(histogram) = &mut sample.value else {
-                unreachable!()
-            };
-            histogram.positive_spans.as_mut().unwrap()[0].length = 4096;
-            histogram.positive_buckets = Some(vec![1.0; 4096]);
-            for index in 0..2 {
-                sample.time_ms = (index + 1) * 1000;
-                step.receive(sample.as_ref(), &control, &account).unwrap();
-            }
-            let peak = account.snapshot().statistics.samples.peak_samples;
-            let (result, owners) = crate::testing::test_storage::observe_sample_owners(
-                &account,
-                &control,
-                false,
-                || {
-                    crate::testing::test_storage::interrupt_after_work(
-                        &account,
-                        &control,
-                        budget,
-                        || step.receive(sample.as_ref(), &control, &account),
-                    )
-                },
-            );
-            assert!(matches!(
-                result,
-                Err(StorageError::Interrupted(
-                    crate::storage::Interrupted::Cancelled
-                ))
-            ));
-            assert_eq!(owners.created, 0);
-            assert_eq!(owners.released, 1);
-            assert_eq!(account.snapshot().statistics.samples.peak_samples, peak);
-            assert!(step.histograms[0].is_some());
-            assert!(step.histograms[1].is_none());
-            assert_eq!(
-                account.current_samples(),
-                crate::base::statistics::weight(
-                    step.histograms[0].as_ref().unwrap().point.value.as_ref()
-                )
-            );
         }
     }
 
@@ -1803,7 +1603,6 @@ mod tests {
     fn instant_native_expired_owners_reuse_integer_origin_with_cloned_query() {
         let account = EngineAccounting::default().query();
         let reference_account = EngineAccounting::default().query();
-        let control = Control::default();
         let create = || InstantStep {
             counter: false,
             start_timestamps: false,
@@ -1827,28 +1626,19 @@ mod tests {
                         ..crate::testing::samples::IntegerHistogram::default()
                     });
             }
-            let (_, owners) = crate::testing::test_storage::observe_sample_owners(
-                &account,
-                &control,
-                false,
-                || {
-                    actual
-                        .receive(sample.as_ref(), &control, &account.clone())
-                        .unwrap();
-                },
-            );
+            let (_, owners) = crate::testing::test_storage::observe_sample_owners(&account, || {
+                actual.receive(sample.as_ref(), &account.clone());
+            });
             assert_eq!(owners.created, u64::from(index < 2));
             drop(reference.histograms[0].take());
-            reference
-                .receive(sample.as_ref(), &control, &reference_account)
-                .unwrap();
+            reference.receive(sample.as_ref(), &reference_account);
             assert_eq!(
                 account.current_samples(),
                 reference_account.current_samples()
             );
         }
-        let expected = reference.finish(&control, &reference_account).unwrap();
-        let output = actual.finish(&control, &account).unwrap();
+        let expected = reference.finish(&reference_account).unwrap();
+        let output = actual.finish(&account).unwrap();
         assert_instant_outputs_equal(&output, &expected);
     }
 
@@ -1857,7 +1647,6 @@ mod tests {
         for shape in ["width", "custom", "empty"] {
             let account = EngineAccounting::default().query();
             let reference_account = EngineAccounting::default().query();
-            let control = Control::default();
             let create = || InstantStep {
                 counter: false,
                 start_timestamps: false,
@@ -1887,26 +1676,20 @@ mod tests {
                     }
                     _ => unreachable!(),
                 }
-                let (_, owners) = crate::testing::test_storage::observe_sample_owners(
-                    &account,
-                    &control,
-                    false,
-                    || {
-                        actual.receive(sample.as_ref(), &control, &account).unwrap();
-                    },
-                );
+                let (_, owners) =
+                    crate::testing::test_storage::observe_sample_owners(&account, || {
+                        actual.receive(sample.as_ref(), &account);
+                    });
                 assert_eq!(owners.created, u64::from(index < 2), "{shape}/{index}");
                 drop(reference.histograms[0].take());
-                reference
-                    .receive(sample.as_ref(), &control, &reference_account)
-                    .unwrap();
+                reference.receive(sample.as_ref(), &reference_account);
             }
             let before = reference_account.snapshot();
             let after = account.snapshot();
             assert_eq!(after.work, before.work);
             assert_eq!(after.statistics.samples, before.statistics.samples);
-            let expected = reference.finish(&control, &reference_account).unwrap();
-            let output = actual.finish(&control, &account).unwrap();
+            let expected = reference.finish(&reference_account).unwrap();
+            let output = actual.finish(&account).unwrap();
             assert_instant_outputs_equal(&output, &expected);
         }
     }
@@ -2227,11 +2010,8 @@ mod tests {
                         );
                         let mut input = window(count.max(1));
                         input.start_timestamps = start_timestamps;
-                        let (result, owners) = crate::testing::test_storage::observe_sample_owners(
-                            &account,
-                            &control,
-                            false,
-                            || {
+                        let (result, owners) =
+                            crate::testing::test_storage::observe_sample_owners(&account, || {
                                 evaluate(
                                     &source,
                                     input,
@@ -2239,8 +2019,7 @@ mod tests {
                                     &control,
                                     &account,
                                 )
-                            },
-                        );
+                            });
                         let output = result.unwrap();
                         let value = output.value.as_ref().map(|value| {
                             let OwnedValue::Float(value) = value else {
@@ -2287,20 +2066,14 @@ mod tests {
             let control = Control::default();
             let row = crate::eval::series::Row::new(&control, &account);
             let mut step = InstantStep::new(counter, false);
-            let (_, owners) = crate::testing::test_storage::observe_sample_owners(
-                &account,
-                &control,
-                false,
-                || {
-                    for index in 0..4096 {
-                        step.receive_with(
-                            &crate::testing::test_storage::counter(index).as_ref(),
-                            HistogramWork::streaming(&row),
-                        )
-                        .unwrap();
-                    }
-                },
-            );
+            let (_, owners) = crate::testing::test_storage::observe_sample_owners(&account, || {
+                for index in 0..4096 {
+                    step.receive_with(
+                        &crate::testing::test_storage::counter(index).as_ref(),
+                        HistogramWork::streaming(&row),
+                    );
+                }
+            });
             // Each input charges one unit of work, but only two floats can be live.
             assert_eq!(row.work.get(), 4096);
             assert_eq!((owners.created, owners.released), (2, 0));
@@ -2332,65 +2105,18 @@ mod tests {
                 point(5000, 0, f64::from_bits(crate::model::value::STALE_NAN_BITS)),
                 point(6000, 4000, 10.0),
             ] {
-                step.receive_with(&sample, HistogramWork::streaming(&row))
-                    .unwrap();
+                step.receive_with(&sample, HistogramWork::streaming(&row));
             }
             assert_eq!(row.work.get(), 3);
             // The live pair spans 2 s. A new counter starts at the preceding
             // sample time, so irate is 10/2 with starts and (10-8)/2 without.
             // A gauge always gives the unscaled difference, 10-8.
-            let output = step.finish_window(0, &control, &account).unwrap();
+            let output = step.finish_window(0, &account).unwrap();
             assert!(matches!(output.value, Some(OwnedValue::Float(value)) if value == expected));
             drop(output);
             step.expire(4000);
             assert_eq!(account.current_samples(), 1);
             step.expire(6000);
-            assert_eq!(account.current_samples(), 0);
-        }
-    }
-
-    #[test]
-    fn instant_float_owner_expiry_precedes_checked_copy_failure() {
-        for counter in [false, true] {
-            let account = EngineAccounting::default().query();
-            let control = Control::default();
-            let mut step = Step::new(window(3).into(), RateFunction::Instant { counter });
-            for index in 0..2 {
-                step.receive(
-                    crate::testing::test_storage::counter(index).as_ref(),
-                    &control,
-                    &account,
-                )
-                .unwrap();
-            }
-            assert_eq!(account.current_samples(), 2);
-            let (result, owners) = crate::testing::test_storage::observe_sample_owners(
-                &account,
-                &control,
-                true,
-                || {
-                    step.receive(
-                        crate::testing::test_storage::counter(2).as_ref(),
-                        &control,
-                        &account,
-                    )
-                },
-            );
-            assert!(matches!(result, Err(StorageError::Interrupted(_))));
-            assert_eq!(owners.created, 0);
-            assert_eq!(owners.released, 1);
-            assert_eq!(account.current_samples(), 1);
-            let Step::Instant(ref tail) = step else {
-                unreachable!()
-            };
-            assert_eq!(tail.floats[0].as_ref().unwrap().point.time, 2000);
-            assert!(matches!(
-                tail.floats[0].as_ref().unwrap().point.value,
-                OwnedValue::Float(2.0)
-            ));
-            assert!(tail.floats[1].is_none());
-            assert!(tail.histograms.iter().all(Option::is_none));
-            drop(step);
             assert_eq!(account.current_samples(), 0);
         }
     }
@@ -2422,7 +2148,6 @@ mod tests {
     #[test]
     fn streamed_native_endpoints_and_replay_ordinals_preserve_u32_rollover() {
         let account = EngineAccounting::default().query();
-        let control = Control::default();
         let prefix = u64::from(u32::MAX);
         let window = RateWindow {
             start_ms: 0,
@@ -2445,11 +2170,11 @@ mod tests {
         };
         for time in [1, 2, prefix as i64] {
             sample.time_ms = time;
-            step.receive(sample, &control, &account).unwrap();
+            step.receive(sample, &account).unwrap();
         }
         step.count = prefix;
         sample.time_ms = (prefix + 1) as i64;
-        step.receive(sample, &control, &account).unwrap();
+        step.receive(sample, &account).unwrap();
         assert_eq!(step.count, prefix + 1);
         assert_eq!(step.first.as_ref().unwrap().time, 1);
         assert_eq!(step.second.as_ref().unwrap().time, 2);
@@ -2457,9 +2182,9 @@ mod tests {
 
         step.phase = NativePass::Schemas;
         step.index = prefix;
-        step.receive(sample, &control, &account).unwrap();
+        step.receive(sample, &account).unwrap();
         assert_eq!(step.index, prefix + 1);
-        step.receive(sample, &control, &account).unwrap();
+        step.receive(sample, &account).unwrap();
         assert_eq!(step.index, prefix + 2);
     }
 
@@ -2468,7 +2193,6 @@ mod tests {
         for counter in [false, true] {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let control = Control::default();
             let mut step = Step::new(window(2).into(), RateFunction::Instant { counter });
             for (time_ms, value) in [(0, 0.0), (10, 10.0)] {
                 step.receive(
@@ -2477,7 +2201,6 @@ mod tests {
                         start_time_ms: 0,
                         value: SampleValueRef::Float(value),
                     },
-                    &control,
                     &account,
                 )
                 .unwrap();
@@ -2485,9 +2208,9 @@ mod tests {
             for time_ms in [10, 20] {
                 let mut sample = native(0);
                 sample.time_ms = time_ms;
-                step.receive(sample.as_ref(), &control, &account).unwrap();
+                step.receive(sample.as_ref(), &account).unwrap();
             }
-            let result = step.finish_pass(&control, &account).unwrap().unwrap();
+            let result = step.finish_pass(&account).unwrap().unwrap();
             assert!(result.value.is_none());
             assert_eq!(
                 result.annotations[0],
@@ -2501,7 +2224,6 @@ mod tests {
     fn instant_equal_selected_times_finish_before_histogram_warnings() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let mut step = Step::new(window(2).into(), RateFunction::Instant { counter: true });
         for value in [0.0, 10.0] {
             step.receive(
@@ -2510,15 +2232,14 @@ mod tests {
                     start_time_ms: 0,
                     value: SampleValueRef::Float(value),
                 },
-                &control,
                 &account,
             )
             .unwrap();
         }
         let mut sample = native(0);
         sample.time_ms = 10;
-        step.receive(sample.as_ref(), &control, &account).unwrap();
-        let result = step.finish_pass(&control, &account).unwrap().unwrap();
+        step.receive(sample.as_ref(), &account).unwrap();
+        let result = step.finish_pass(&account).unwrap().unwrap();
         assert!(result.value.is_none());
         assert!(result.annotations.iter().all(Option::is_none));
     }

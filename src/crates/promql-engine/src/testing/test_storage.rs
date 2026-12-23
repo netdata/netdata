@@ -73,11 +73,7 @@ pub(crate) mod group_preparation {
             .collect()
     }
 
-    pub(crate) fn expression(
-        source: &str,
-        account: &QueryAccounting,
-        control: &Control,
-    ) -> ParsedExpression {
+    pub(crate) fn expression(source: &str, account: &QueryAccounting) -> ParsedExpression {
         let parsed = parser::parse_in(
             source.as_bytes(),
             ParserOptions {
@@ -85,9 +81,7 @@ pub(crate) mod group_preparation {
                 ..ParserOptions::default()
             },
             Some(account),
-            Some(control),
-        )
-        .unwrap();
+        );
         assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
         let owned = source.as_bytes().to_vec();
         ParsedExpression {
@@ -97,11 +91,7 @@ pub(crate) mod group_preparation {
         }
     }
 
-    pub(crate) fn rows(
-        raw: Vec<RawLabels>,
-        account: &QueryAccounting,
-        control: &Control,
-    ) -> Vec<Descriptor> {
+    pub(crate) fn rows(raw: Vec<RawLabels>, account: &QueryAccounting) -> Vec<Descriptor> {
         let count = raw.len();
         let mut result = Vec::new();
         for (position, fields) in raw.into_iter().enumerate() {
@@ -109,7 +99,7 @@ pub(crate) mod group_preparation {
             for (name, value) in fields {
                 labels.push(&name, &value);
             }
-            let hash = label_hash::full(&labels, control, account).unwrap();
+            let hash = label_hash::full(&labels, account).unwrap();
             result.push(Descriptor {
                 labels,
                 ordinal: 100 + 3 * (count - position),
@@ -126,7 +116,6 @@ pub(crate) mod group_preparation {
         fields: usize,
         unique: bool,
         account: &QueryAccounting,
-        control: &Control,
     ) -> Vec<Descriptor> {
         assert!(fields >= 4);
         rows(
@@ -155,7 +144,6 @@ pub(crate) mod group_preparation {
                 })
                 .collect(),
             account,
-            control,
         )
     }
 
@@ -176,12 +164,7 @@ pub(crate) mod group_preparation {
         )
     }
 
-    pub(crate) fn raw_case(
-        case: usize,
-        reverse: bool,
-        account: &QueryAccounting,
-        control: &Control,
-    ) -> RawCase {
+    pub(crate) fn raw_case(case: usize, reverse: bool, account: &QueryAccounting) -> RawCase {
         let fields: &[&[(&[u8], &[u8])]] = &[
             &[(b"a", b"b\xffc\xffd")],
             &[(b"a", b"b"), (b"c", b"d")],
@@ -247,7 +230,7 @@ pub(crate) mod group_preparation {
                     bytes.extend_from_slice(value);
                     bytes.push(255);
                 }
-                label_hash::bytes(&bytes, control, account).unwrap()
+                label_hash::bytes(&bytes, account)
             };
             let position = expected
                 .iter()
@@ -264,12 +247,7 @@ pub(crate) mod group_preparation {
         if matches!(case, 3 | 5) {
             assert_eq!(expected.len(), 4);
         }
-        (
-            rows(input, account, control),
-            expected,
-            bindings,
-            grouping.into(),
-        )
+        (rows(input, account), expected, bindings, grouping.into())
     }
 }
 
@@ -285,10 +263,31 @@ thread_local! {
     static UNIT_INTERRUPTION: std::cell::RefCell<Option<UnitInterruption>> = const { std::cell::RefCell::new(None) };
     static UNIT_TRANSFER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
+/// A look of the test storage at the control. It does not count as one of the engine: a provider may
+/// have none.
+fn provider_check(control: &Control) -> Result<(), crate::storage::Interrupted> {
+    control.check_remaining().0
+}
+thread_local! {
+    /// The work of this thread since the engine last looked at a control, and the most there was.
+    static STRETCH: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+pub(crate) fn control_checked() {
+    STRETCH.set((0, STRETCH.get().1));
+}
+/// Returns the operation's result and the most work it did without a look at the control.
+pub(crate) fn longest_stretch<R>(operation: impl FnOnce() -> R) -> (R, u64) {
+    STRETCH.set((0, 0));
+    let result = operation();
+    (result, STRETCH.get().1)
+}
 pub(crate) fn units_observed(amount: u64) {
     if UNIT_TRANSFER.get() != 0 {
         return;
     }
+    let (stretch, longest) = STRETCH.get();
+    let stretch = stretch.saturating_add(amount);
+    STRETCH.set((stretch, longest.max(stretch)));
     UNIT_INTERRUPTION.with_borrow_mut(|entry| {
         let Some(entry) = entry else { return };
         match &mut entry.after {
@@ -395,8 +394,6 @@ pub(crate) struct SampleOwnerCounts {
 struct SampleOwnerObservation {
     query: usize,
     counts: SampleOwnerCounts,
-    cancel_on_release: bool,
-    cancellation: crate::storage::Cancellation,
 }
 #[cfg(test)]
 thread_local! {
@@ -405,8 +402,6 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn observe_sample_owners<R>(
     account: &QueryAccounting,
-    control: &Control,
-    cancel_on_release: bool,
     operation: impl FnOnce() -> R,
 ) -> (R, SampleOwnerCounts) {
     struct Restore(Option<SampleOwnerObservation>);
@@ -419,8 +414,6 @@ pub(crate) fn observe_sample_owners<R>(
         entry.replace(SampleOwnerObservation {
             query: account.test_identity(),
             counts: SampleOwnerCounts::default(),
-            cancel_on_release,
-            cancellation: control.cancellation.clone(),
         })
     });
     let _restore = Restore(previous);
@@ -448,9 +441,6 @@ pub(crate) fn sample_owner_resized(account: &QueryAccounting, previous: u64, nex
             && entry.query == account.test_identity()
         {
             entry.counts.released += 1;
-            if entry.cancel_on_release {
-                entry.cancellation.cancel();
-            }
         }
     });
 }
@@ -640,7 +630,7 @@ impl GeneratedVector<'_> {
             control.cancellation.cancel();
         }
         // U5 keeps the cancellation poll at page load, never per sample.
-        control.check()?;
+        provider_check(control)?;
         let acquisition = self.acquisitions;
         self.acquisitions += 1;
         self.source
@@ -945,7 +935,7 @@ impl Series for GeneratedSeries {
         bounds: TimeBounds,
         control: &Control,
     ) -> Result<Self::Vector<'_>, StorageError> {
-        control.check()?;
+        provider_check(control)?;
         if self.fail_open {
             return Err(StorageError::Provider(self.failure_message().to_vec()));
         }
@@ -1282,7 +1272,7 @@ impl crate::storage::Provider for FixtureProvider {
         _bounds: crate::storage::TimeBounds,
         control: &Control,
     ) -> Result<Self::Query<'_>, StorageError> {
-        control.check()?;
+        provider_check(control)?;
         self.counts.scopes_opened.fetch_add(1, Ordering::Relaxed);
         Ok(FixtureQuery { provider: self })
     }
@@ -1308,17 +1298,16 @@ impl crate::storage::QueryProvider for FixtureQuery<'_> {
         request: crate::storage::SelectionRequest<'_>,
         control: &Control,
     ) -> Result<Self::Selection<'_>, StorageError> {
-        control.check()?;
+        provider_check(control)?;
         let account = crate::base::accounting::EngineAccounting::default().query();
         let matchers = if self.provider.filter_selectors {
             let mut copies = Vec::new();
             for matcher in request.matchers {
-                control.check()?;
+                provider_check(control)?;
                 copies.push(
                     matcher
                         .as_ref()
-                        .map(|matcher| matcher.copy_for(Some(&account), control))
-                        .transpose()?,
+                        .map(|matcher| matcher.copy_for(Some(&account))),
                 );
             }
             Some(copies)
@@ -1342,7 +1331,7 @@ impl<'a> crate::storage::SeriesSelection for FixtureSelection<'a> {
     type Series = FixtureHandle<'a>;
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError> {
         loop {
-            control.check()?;
+            provider_check(control)?;
             let Some(data) = self.provider.series.get(self.index) else {
                 return Ok(None);
             };
@@ -1353,7 +1342,7 @@ impl<'a> crate::storage::SeriesSelection for FixtureSelection<'a> {
                         .iter()
                         .map(|(name, value)| LabelRef { name, value }),
                 );
-                if !matches_checked(&labels, matchers, Some(&self.account), control)? {
+                if !matches_checked(&labels, matchers, Some(&self.account)) {
                     continue;
                 }
             }

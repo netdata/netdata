@@ -159,53 +159,43 @@ pub fn max(left: f64, right: f64) -> f64 {
     }
 }
 
-pub fn modulo_with<E>(
-    left: f64,
-    right: f64,
-    mut check: impl FnMut() -> Result<(), E>,
-) -> Result<f64, E> {
+pub fn modulo(left: f64, right: f64) -> f64 {
     if right == 0.0 || left.is_infinite() || left.is_nan() || right.is_nan() {
-        return Ok(NAN);
+        return NAN;
     }
     let divisor = right.abs();
     let (divisor_fraction, divisor_exponent) = frexp(divisor);
     let mut remainder = if left < 0.0 { -left } else { left };
     while remainder >= divisor {
-        check()?;
         let (fraction, mut exponent) = frexp(remainder);
         if fraction < divisor_fraction {
             exponent -= 1;
         }
         remainder -= super::exponential::ldexp(divisor, i64::from(exponent - divisor_exponent));
     }
-    Ok(if left < 0.0 { -remainder } else { remainder })
+    if left < 0.0 { -remainder } else { remainder }
 }
 
 fn odd_integer(value: f64) -> bool {
     value.abs() < (1_u64 << 53) as f64 && value == value.trunc() && value as i64 & 1 == 1
 }
 
-pub fn pow_with<E>(left: f64, right: f64, check: impl FnMut() -> Result<(), E>) -> Result<f64, E> {
-    pow_kernel(left, right, true, check)
+pub fn pow(left: f64, right: f64) -> f64 {
+    pow_kernel(left, right, true)
 }
 
-fn pow_kernel<E>(
-    left: f64,
-    right: f64,
-    fused: bool,
-    mut check: impl FnMut() -> Result<(), E>,
-) -> Result<f64, E> {
+fn pow_kernel(left: f64, right: f64, fused: bool) -> f64 {
     if right == 0.0 || left == 1.0 {
-        return Ok(1.0);
+        return 1.0;
     }
     if right == 1.0 {
-        return Ok(left);
+        return left;
     }
     if left.is_nan() || right.is_nan() {
-        return Ok(NAN);
+        return NAN;
     }
     if left == 0.0 {
-        return Ok(if right < 0.0 {
+        return if right < 0.0 {
             if left.is_sign_negative() && odd_integer(right) {
                 f64::NEG_INFINITY
             } else {
@@ -215,43 +205,43 @@ fn pow_kernel<E>(
             left
         } else {
             0.0
-        });
+        };
     }
     if right.is_infinite() {
-        return Ok(if left == -1.0 {
+        return if left == -1.0 {
             1.0
         } else if (left.abs() < 1.0) == (right == f64::INFINITY) {
             0.0
         } else {
             f64::INFINITY
-        });
+        };
     }
     if left.is_infinite() {
         return if left == f64::NEG_INFINITY {
-            pow_kernel(1.0 / left, -right, fused, check)
+            pow_kernel(1.0 / left, -right, fused)
         } else {
-            Ok(if right < 0.0 { 0.0 } else { f64::INFINITY })
+            if right < 0.0 { 0.0 } else { f64::INFINITY }
         };
     }
     if right == 0.5 {
-        return Ok(sqrt(left));
+        return sqrt(left);
     }
     if right == -0.5 {
-        return Ok(crate::math::source_div(1.0, sqrt(left)));
+        return crate::math::source_div(1.0, sqrt(left));
     }
     let mut integer = right.abs().trunc();
     let mut fraction = right.abs() - integer;
     if fraction != 0.0 && left < 0.0 {
-        return Ok(NAN);
+        return NAN;
     }
     if integer >= (1_u64 << 63) as f64 {
-        return Ok(if left == -1.0 {
+        return if left == -1.0 {
             1.0
         } else if (left.abs() < 1.0) == (right > 0.0) {
             0.0
         } else {
             f64::INFINITY
-        });
+        };
     }
     let mut result = 1.0;
     let mut result_exponent = 0;
@@ -265,7 +255,6 @@ fn pow_kernel<E>(
     let (mut factor, mut exponent) = frexp(left);
     let mut bits = integer as i64;
     while bits != 0 {
-        check()?;
         if !(-4096..=4096).contains(&exponent) {
             result_exponent += exponent;
             break;
@@ -286,33 +275,17 @@ fn pow_kernel<E>(
         result = 1.0 / result;
         result_exponent = -result_exponent;
     }
-    Ok(super::exponential::ldexp(
-        result,
-        i64::from(result_exponent),
-    ))
+    super::exponential::ldexp(result, i64::from(result_exponent))
 }
 
 #[cfg(any(test, feature = "fixtures"))]
 pub fn pow_dispatch(left: f64, right: f64, fused: bool) -> f64 {
-    let result: Result<f64, std::convert::Infallible> = pow_kernel(left, right, fused, || Ok(()));
-    match result {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
+    pow_kernel(left, right, fused)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::convert::Infallible;
-
-    fn modulo(left: f64, right: f64) -> f64 {
-        modulo_with(left, right, || Ok::<_, Infallible>(())).unwrap()
-    }
-
-    fn pow(left: f64, right: f64) -> f64 {
-        pow_with(left, right, || Ok::<_, Infallible>(())).unwrap()
-    }
 
     #[test]
     fn square_root_and_half_power_preserve_canonical_exception_bits() {
@@ -375,12 +348,6 @@ mod tests {
         let input = std::hint::black_box(0.5);
         let exponent = std::hint::black_box(1.5);
         assert_eq!(pow(input, exponent).to_bits(), 0x3fd6_a09e_667f_3bcd);
-        assert_eq!(
-            pow_with(input, exponent, || Ok::<_, ()>(()))
-                .unwrap()
-                .to_bits(),
-            0x3fd6_a09e_667f_3bcd
-        );
         assert!(pow(input, exponent) >= 0.3535533905932738);
         let exp_input = std::hint::black_box(f64::from_bits(0x3fd2_bec3_3301_8868));
         assert_eq!(
@@ -444,31 +411,5 @@ mod tests {
                 f64::INFINITY
             );
         }
-    }
-
-    #[test]
-    fn numerical_loops_observe_interruption_without_an_iteration_cap() {
-        let mut work = 0;
-        let result = modulo_with(f64::MAX, f64::from_bits(3), || {
-            work += 1;
-            if work == 5 {
-                Err("interrupted")
-            } else {
-                Ok(())
-            }
-        });
-        assert_eq!(result, Err("interrupted"));
-        assert_eq!(work, 5);
-        let mut work = 0;
-        let result = pow_with(1.01, 123.0, || {
-            work += 1;
-            if work == 3 {
-                Err("interrupted")
-            } else {
-                Ok(())
-            }
-        });
-        assert_eq!(result, Err("interrupted"));
-        assert_eq!(work, 3);
     }
 }

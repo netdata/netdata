@@ -328,8 +328,8 @@ fn foreign_output_preserves_errors_and_the_successful_commit_boundary() {
 }
 
 #[test]
-fn wide_projected_rows_check_deadlines_by_stride_and_preserve_every_label() {
-    use crate::storage::{CONTROL_STRIDE, clock_reads};
+fn wide_projected_rows_preserve_every_label() {
+    use crate::storage::CONTROL_STRIDE;
     let names: Vec<_> = (0..2 * CONTROL_STRIDE)
         .map(|i| format!("zz{i:06}"))
         .collect();
@@ -364,7 +364,6 @@ fn wide_projected_rows_check_deadlines_by_stride_and_preserve_every_label() {
             ..instant(1000)
         };
         let mut report = ptr::null_mut();
-        clock_reads::take();
         assert_eq!(
             netdata_promql_execute(
                 query,
@@ -376,28 +375,11 @@ fn wide_projected_rows_check_deadlines_by_stride_and_preserve_every_label() {
             ),
             types::OK
         );
-        let (clocks, checks) = clock_reads::take_both();
         // The input has one point per second, so each open-left window emits just that point.
         assert_eq!(
             *delivery.values.borrow(),
             [1, 2, 3, 4].map(|i| (1000 * i, types::VALUE_FLOAT, (i as f64).to_bits()))
         );
-        let owned = |sites: &clock_reads::Sites, owner: &str| -> u64 {
-            sites
-                .iter()
-                .filter(|((file, _), _)| file.ends_with(owner))
-                .map(|(_, count)| count)
-                .sum()
-        };
-        for owner in ["eval/execution/operators/mod.rs", "c_abi/output.rs"] {
-            let (reads, checked) = (owned(&clocks, owner), owned(&checks, owner));
-            // The owner still observes the deadline through full checks, which read the clock once
-            // per CLOCK_CHECKS; reads stay within endpoint checks and two stride boundaries per row.
-            assert!(
-                checked > 0 && reads <= 4 * 8,
-                "{owner} made {checked} deadline checks and {reads} reads"
-            );
-        }
         assert_eq!(netdata_promql_report_release(report), types::OK);
         assert_eq!(netdata_promql_control_release(token), types::OK);
         assert_eq!(netdata_promql_query_release(query), types::OK);
@@ -655,66 +637,6 @@ fn provider_errors_preserve_upstream_phase_precedence_and_scratch_lifetimes() {
             }
         }
     }
-}
-
-#[test]
-fn cancellation_at_selection_end_skips_the_terminal_diagnostic_roster() {
-    let mut work = Vec::new();
-    for count in [0, 16_384] {
-        unsafe {
-            let engine = engine();
-            let query = compiled(engine, b"m");
-            let mut token = ptr::null_mut();
-            assert_eq!(
-                netdata_promql_control_create(engine, ptr::null(), &mut token),
-                types::OK
-            );
-            let mut fixture = Fixture::new();
-            fixture.cancel_stage = 7;
-            fixture.cancellation = token;
-            fixture.diagnostics = (0..count)
-                .map(|_| types::ProviderDiagnostic {
-                    message: types::Bytes::of(b""),
-                    severity: 0,
-                    position_present: 0,
-                    position: types::Position::default(),
-                })
-                .collect();
-            let provider = fixture.table();
-            let mut result = ptr::null_mut();
-            let mut report = ptr::null_mut();
-            assert_eq!(
-                netdata_promql_collect(
-                    query,
-                    &provider,
-                    &instant(1000),
-                    token,
-                    &mut result,
-                    &mut report
-                ),
-                types::CANCELLED
-            );
-            assert!(result.is_null() && !report.is_null());
-            assert_eq!(fixture.cancelled_status.get(), types::OK);
-            let mut observations = types::QueryObservations::default();
-            assert_eq!(
-                netdata_promql_report_observations(report, &mut observations),
-                types::OK
-            );
-            work.push(observations.work);
-            for index in 0..4 {
-                assert_eq!(fixture.opened[index].get(), fixture.closed[index].get());
-            }
-            assert_eq!(netdata_promql_report_release(report), types::OK);
-            assert_eq!(netdata_promql_query_release(query), types::OK);
-            assert_eq!(netdata_promql_control_release(token), types::OK);
-            assert_eq!(netdata_promql_engine_release(engine), types::OK);
-        }
-    }
-    assert_eq!(
-        work[0], work[1],
-        "a successful terminal callback cancellation must stop before diagnostic conversion"
-    );
 }
 
 #[test]

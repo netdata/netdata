@@ -73,24 +73,12 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, EvaluationError> {
-        let requests = bounds::selection_sites(
-            expression,
-            options,
-            prepared,
-            no_step_interval_ms,
-            control,
-            account,
-        )?;
+        let requests =
+            bounds::selection_sites(expression, options, prepared, no_step_interval_ms, account);
         let native_lookback = query.can_use_tier_lookback();
         if query.requests_tier_plan()
-            && let Some(plan) = bounds::tier_resolution(
-                expression,
-                &requests,
-                options,
-                native_lookback,
-                control,
-                account,
-            )?
+            && let Some(plan) =
+                bounds::tier_resolution(expression, &requests, options, native_lookback, account)
         {
             let implicit_first = if native_lookback && !plan.counter && !plan.average {
                 // DBengine starts at Unix second one. Zero disables the native age in this hook.
@@ -108,7 +96,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         }
         let mut sites = Vec::new();
         for node in &expression.arena.nodes {
-            control.check()?;
             account.work(1);
             if matches!(&node.expression, Expr::Call { function: Some(f), .. } if f.name == "info")
             {
@@ -118,7 +105,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             sites.push(None);
         }
         for request in requests {
-            control.check_now()?;
             account.provider_call();
             let Expr::Selector(selector) = &expression.arena[request.node].expression else {
                 unreachable!("selection site")
@@ -190,7 +176,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<SiteSelection<'q, Q>, EvaluationError> {
-        control.check_now()?;
         account.provider_call();
         let selection = bounded::select(self.query, request, control)?;
         Ok(SiteSelection::Open(selection))
@@ -251,29 +236,16 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         let mut series = Vec::new();
         let mut failure = None;
         loop {
-            if let Err(error) = control.check_now() {
-                return Err(ExpansionFailure {
-                    error: error.into(),
-                    annotations,
-                });
-            }
             account.provider_call();
             let result = selection.next(control);
             match result {
                 Ok(Some(value)) => {
-                    if let Err(error) = control.check() {
-                        return Err(ExpansionFailure {
-                            error: error.into(),
-                            annotations,
-                        });
-                    }
                     let result = value
-                        .accept_labels(account, control)
+                        .accept_labels(account)
                         .map_err(EvaluationError::from)
                         .and_then(|labels| {
                             if let Some(matchers) = matchers {
-                                matches_checked(&labels, matchers, Some(account), control)
-                                    .map_err(EvaluationError::from)
+                                Ok(matches_checked(&labels, matchers, Some(account)))
                             } else {
                                 Ok(true)
                             }
@@ -298,41 +270,14 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
                 }
             }
         }
-        if failure.is_none()
-            && let Err(error) = control.check()
-        {
-            return Err(ExpansionFailure {
-                error: error.into(),
-                annotations,
-            });
-        }
         account.provider_call();
         let count = selection.diagnostic_count();
         for index in 0..count {
-            if failure.is_none()
-                && let Err(error) = control.check()
-            {
-                return Err(ExpansionFailure {
-                    error: error.into(),
-                    annotations,
-                });
-            }
             account.work(1);
             account.provider_call();
-            let result = selection.diagnostic(index, |diagnostic| {
-                annotations.add_provider(
-                    diagnostic,
-                    &self.expression.source,
-                    failure.is_none().then_some(control),
-                    account,
-                )
+            selection.diagnostic(index, |diagnostic| {
+                annotations.add_provider(diagnostic, &self.expression.source, account)
             });
-            if let Err(error) = result {
-                return Err(ExpansionFailure {
-                    error: error.into(),
-                    annotations: AnnotationBuilder::new(),
-                });
-            }
         }
         if let Some(message) = failure {
             return Err(ExpansionFailure {
@@ -386,7 +331,7 @@ mod tests {
         eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
         model::result::OwnedValue,
         plan::rules::EvaluationError,
-        storage::{Control, Interrupted, StorageError},
+        storage::{Control, StorageError},
         testing::test_storage::{FixtureProvider, observe_label_reads},
     };
     use std::sync::atomic::Ordering;
@@ -513,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn validation_errors_and_label_cancellation_precede_filtering() {
+    fn validation_errors_precede_filtering() {
         for page in [1, 17, 1024] {
             for (malformed, expected) in [
                 (0, "empty label name"),
@@ -560,86 +505,6 @@ mod tests {
                 assert_eq!(report.observations.samples_fetched, 0);
                 provider.assert_closed();
             }
-            for cancel_at in [1, 16, 32] {
-                let provider = provider(1, 32, page);
-                let engine = Engine::default();
-                let control = Control::default();
-                let query = engine
-                    .compile(
-                        b"counter_total{instance=\"absent\"}",
-                        EngineOptions::default(),
-                        &control,
-                    )
-                    .unwrap();
-                let (report, reads) = observe_label_reads(&control, Some(cancel_at), || {
-                    query.collect_reported(
-                        &provider,
-                        QueryRequest::Instant { time_ms: 3000 },
-                        &control,
-                    )
-                });
-                assert!(matches!(
-                    &report.result,
-                    Err(ExecutionError::Evaluation(EvaluationError::Storage(
-                        StorageError::Interrupted(Interrupted::Cancelled)
-                    )))
-                ));
-                assert_eq!(reads, cancel_at);
-                assert!(report.annotations.is_empty());
-                assert_eq!(report.observations.samples_fetched, 0);
-                assert_eq!(
-                    provider.series[0]
-                        .source
-                        .counters
-                        .opened
-                        .load(Ordering::Relaxed),
-                    0
-                );
-                provider.assert_closed();
-            }
-        }
-        for page in [1, 17, 1024] {
-            let mut provider = provider(1, 3, page);
-            provider.series[0].labels[1].1 = vec![b'a'; 65_536];
-            provider.series[0].source.fail_page = Some(0);
-            let source = format!("counter_total{{instance=\"{}\"}}", "a".repeat(65_536));
-            let engine = Engine::default();
-            let control = Control::default();
-            let query = engine
-                .compile(source.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
-            let account = query.execution_accounting();
-            let report = crate::testing::test_storage::interrupt_after_work(
-                &account,
-                &control,
-                8192,
-                || {
-                    query.collect_reported_in(
-                        &provider,
-                        QueryRequest::Instant { time_ms: 3000 },
-                        &control,
-                        &account,
-                    )
-                },
-            );
-            assert!(matches!(
-                &report.result,
-                Err(ExecutionError::Evaluation(EvaluationError::Interrupted(
-                    Interrupted::Cancelled
-                )))
-            ));
-            assert!(control.cancellation.cancelled());
-            assert!((8192..9216).contains(&report.observations.work));
-            assert_eq!(report.observations.samples_fetched, 0);
-            assert_eq!(
-                provider.series[0]
-                    .source
-                    .counters
-                    .opened
-                    .load(Ordering::Relaxed),
-                0
-            );
-            provider.assert_closed();
         }
     }
 }

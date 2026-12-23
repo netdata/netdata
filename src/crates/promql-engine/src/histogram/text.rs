@@ -6,29 +6,17 @@ use crate::{
     histogram::{Bucket, FloatHistogramRef},
     model::result::append_bytes_checked,
     plan::rules::EvaluationError,
-    storage::{Control, Interrupted},
 };
 use go_std::strconv::{FloatTextStyle, float_text};
 
-fn number(
-    output: &mut Vec<u8>,
-    value: f64,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<(), Interrupted> {
+fn number(output: &mut Vec<u8>, value: f64, account: &QueryAccounting) {
     append_bytes_checked(
         output,
         float_text(value, FloatTextStyle::Shortest).as_bytes(),
         account,
-        control,
     )
 }
-fn bucket(
-    output: &mut Vec<u8>,
-    value: Bucket,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<(), Interrupted> {
+fn bucket(output: &mut Vec<u8>, value: Bucket, account: &QueryAccounting) {
     append_bytes_checked(
         output,
         if value.lower_inclusive {
@@ -37,32 +25,29 @@ fn bucket(
             b", ("
         },
         account,
-        control,
-    )?;
-    number(output, value.lower, control, account)?;
-    append_bytes_checked(output, b",", account, control)?;
-    number(output, value.upper, control, account)?;
+    );
+    number(output, value.lower, account);
+    append_bytes_checked(output, b",", account);
+    number(output, value.upper, account);
     append_bytes_checked(
         output,
         if value.upper_inclusive { b"]:" } else { b"):" },
         account,
-        control,
-    )?;
-    number(output, value.count, control, account)
+    );
+    number(output, value.count, account)
 }
 
 pub(crate) fn append(
     output: &mut Vec<u8>,
     histogram: FloatHistogramRef<'_>,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<(), EvaluationError> {
-    let work = HistogramWork::new(control, account);
-    work.step(1)?;
-    append_bytes_checked(output, b"{count:", account, control)?;
-    number(output, histogram.count, control, account)?;
-    append_bytes_checked(output, b", sum:", account, control)?;
-    number(output, histogram.sum, control, account)?;
+    let work = HistogramWork::new(account);
+    work.step(1);
+    append_bytes_checked(output, b"{count:", account);
+    number(output, histogram.count, account);
+    append_bytes_checked(output, b", sum:", account);
+    number(output, histogram.sum, account);
     let mut negative = histogram.bucket_iterator_with(false, 0.0, histogram.schema, work)?;
     let mut reversed = None;
     while negative.advance_with(work)? {
@@ -70,34 +55,34 @@ pub(crate) fn append(
         reversed = Some(negative.reverse_productive_prefix());
     }
     if let Some(mut reversed) = reversed {
-        while reversed.advance_with(work)? {
+        while reversed.advance_with(work) {
             let value = reversed.at_with(work)?;
             if value.count != 0.0 {
-                bucket(output, value, control, account)?;
+                bucket(output, value, account);
             }
         }
     }
     if histogram.zero_count != 0.0 {
-        bucket(output, histogram.zero_bucket_with(work)?, control, account)?;
+        bucket(output, histogram.zero_bucket_with(work)?, account);
     }
     let mut positive = histogram.bucket_iterator_with(true, 0.0, histogram.schema, work)?;
     while positive.advance_with(work)? {
         let value = positive.at_with(work)?;
         if value.count != 0.0 {
-            bucket(output, value, control, account)?;
+            bucket(output, value, account);
         }
     }
-    append_bytes_checked(output, b"}", account, control)?;
+    append_bytes_checked(output, b"}", account);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::{
         base::accounting::EngineAccounting,
         histogram::{FloatHistogram, Span},
-        testing::test_storage::interrupt_during,
     };
 
     #[test]
@@ -117,19 +102,13 @@ mod tests {
                 ..FloatHistogram::default()
             };
             let mut output = Vec::new();
-            append(
-                &mut output,
-                histogram.as_ref(),
-                &Control::default(),
-                &account,
-            )
-            .unwrap();
+            append(&mut output, histogram.as_ref(), &account).unwrap();
             assert_eq!(&*output, b"{count:1, sum:1, [-0.5,-0.25):1}");
         }
     }
 
     #[test]
-    fn omitted_negative_buckets_are_skipped_and_remain_interruptible() {
+    fn omitted_negative_buckets_are_skipped() {
         let engine = EngineAccounting::default();
         for length in [1024, 100_000] {
             let account = engine.query();
@@ -141,27 +120,8 @@ mod tests {
                 ..FloatHistogram::default()
             };
             let mut output = Vec::new();
-            append(
-                &mut output,
-                histogram.as_ref(),
-                &Control::default(),
-                &account,
-            )
-            .unwrap();
+            append(&mut output, histogram.as_ref(), &account).unwrap();
             assert_eq!(&*output, b"{count:1, sum:1}");
-            drop(output);
-            let account = engine.query();
-            let control = Control::default();
-            if length == 100_000 {
-                let mut output = Vec::new();
-                let outcome = interrupt_during(&account, &control, || {
-                    append(&mut output, histogram.as_ref(), &control, &account)
-                });
-                assert!(matches!(
-                    outcome,
-                    Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                ));
-            }
         }
     }
 }

@@ -3,7 +3,7 @@
 use crate::{
     base::accounting::QueryAccounting,
     model::value::{SampleRef, SampleValueRef},
-    storage::{Control, CursorAction, Interrupted, SelectorSpan, StorageError, TimeBounds},
+    storage::{CursorAction, SelectorSpan, StorageError, TimeBounds},
 };
 
 #[derive(Clone, Copy)]
@@ -133,7 +133,7 @@ pub(crate) trait Projector {
     /// Statistics decoders can change state even when the current future point is not elected.
     const ACCESS_UNSELECTED: bool = true;
     type Value;
-    type Error: From<StorageError> + From<Interrupted>;
+    type Error: From<StorageError>;
     fn moved(&mut self) {}
     fn clear(&mut self) {}
     fn sample_units(&self, _: &Self::Value, source: SampleValueRef<'_>) -> u64 {
@@ -142,7 +142,6 @@ pub(crate) trait Projector {
     fn project(
         &mut self,
         value: SampleValueRef<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self::Value, Self::Error>;
     fn project_with(
@@ -150,7 +149,7 @@ pub(crate) trait Projector {
         value: SampleValueRef<'_>,
         work: crate::histogram::work::HistogramWork<'_>,
     ) -> Result<Self::Value, Self::Error> {
-        self.project(value, work.control(), work.account())
+        self.project(value, work.account())
     }
 }
 impl<P: Projector> Projector for &mut P {
@@ -169,10 +168,9 @@ impl<P: Projector> Projector for &mut P {
     fn project(
         &mut self,
         value: SampleValueRef<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self::Value, Self::Error> {
-        (**self).project(value, control, account)
+        (**self).project(value, account)
     }
     fn project_with(
         &mut self,
@@ -185,17 +183,12 @@ impl<P: Projector> Projector for &mut P {
 pub(crate) struct Plain<F>(pub(crate) F);
 impl<T, E, F> Projector for Plain<F>
 where
-    E: From<StorageError> + From<Interrupted>,
+    E: From<StorageError>,
     F: FnMut(SampleValueRef<'_>) -> Result<T, E>,
 {
     type Value = T;
     type Error = E;
-    fn project(
-        &mut self,
-        value: SampleValueRef<'_>,
-        _: &Control,
-        _: &QueryAccounting,
-    ) -> Result<T, E> {
+    fn project(&mut self, value: SampleValueRef<'_>, _: &QueryAccounting) -> Result<T, E> {
         self.0(value)
     }
 }
@@ -381,6 +374,7 @@ fn scheduled<P: Projector>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::Control;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::EngineAccounting,
@@ -445,7 +439,7 @@ mod tests {
             InstantWindow::single(lookup_ms, lookback_ms, data_bounds),
             control,
             account,
-            |value| Ok(OwnedValue::copy_from_checked(value, control, account)?),
+            |value| Ok(OwnedValue::copy_from_checked(value, account)),
         )
     }
     fn assert_closed(series: &GeneratedSeries) {
@@ -647,34 +641,5 @@ mod tests {
             drop(bytes);
             assert_closed(&series);
         }
-    }
-
-    #[test]
-    fn cancellation_inside_one_large_histogram_projection_releases_every_owner() {
-        fn large_histogram(_: usize) -> Sample {
-            Sample {
-                time_ms: 0,
-                start_time_ms: 0,
-                value: SampleValue::FloatHistogram(FloatHistogram {
-                    positive_buckets: Some(vec![1.0; 100_000]),
-                    ..FloatHistogram::default()
-                }),
-            }
-        }
-        let account = EngineAccounting::default().query();
-        let control = Control::default();
-        let series = GeneratedSeries::new(1, 1, large_histogram);
-        let (result, _) = interrupt_after_units(&control, 8192, || {
-            owned(&series, 0, 1000, bounds(1000), &control, &account)
-        });
-        assert!(matches!(
-            result,
-            Err(StorageError::Interrupted(Interrupted::Cancelled))
-        ));
-        let work = account.snapshot().work;
-        assert!((8192..100_000).contains(&work));
-        assert_eq!(series.counters.next_calls.load(Ordering::Relaxed), 1);
-        drop(result);
-        assert_closed(&series);
     }
 }

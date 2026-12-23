@@ -34,15 +34,13 @@ export! {
         let control = unsafe { control(raw_control) }?;
         let account = engine.core.accounting.query();
         let timing = account.compilation();
-        control.begin_scope();
         let value = (|| -> Result<Selector, CompileError> {
             control.check().map_err(CompileError::Interrupted)?;
             let parsed = parser::parse_metric_selector_in(source, engine.options.parser,
-                Some(&account), Some(&control))
-                .map_err(CompileError::Interrupted)?;
+                Some(&account));
             if !parsed.errors.is_empty() { return Err(CompileError::Parse(parsed.errors)); }
             let mut owned = Vec::with_capacity(source.len());
-            crate::model::result::append_bytes_checked(&mut owned, source, &account, &control).map_err(CompileError::Interrupted)?;
+            crate::model::result::append_bytes_checked(&mut owned, source, &account);
             Ok(Selector { expression: ParsedExpression { source: owned, arena: parsed.arena, root: parsed.root.expect("valid selector root") }, account: account.clone() })
         })();
         drop(timing);
@@ -70,40 +68,33 @@ export! {
         unsafe { out.write(0) };
         let selector = unsafe { borrow::<Selector, _>(value) }?;
         let control = unsafe { control(raw_control) }?;
-        control.begin_scope();
+        if let Err(error) = control.check() { return Ok(interrupted_status(error)); }
         for matcher in selector.matchers().iter().flatten() {
-            match matcher.matches_with(b"", Some(&selector.account), Some(&control)) {
-                Ok(false) => { unsafe { out.write(1) }; return Ok(types::OK); },
-                Ok(true) => (),
-                Err(error) => return Ok(interrupted_status(error)),
+            if !matcher.matches_with(b"", Some(&selector.account)) {
+                unsafe { out.write(1) };
+                break;
             }
         }
-        control.check().map_or_else(|error| Ok(interrupted_status(error)), |()| Ok(types::OK))
+        Ok(types::OK)
     }
     fn netdata_promql_selector_matches(value: *const types::Selector, labels: types::Labels, raw_control: *const types::Control, out: *mut u32) {
         let out = checked::object(out)?;
         unsafe { out.write(0) };
         let selector = unsafe { borrow::<Selector, _>(value) }?;
         let control = unsafe { control(raw_control) }?;
-        control.begin_scope();
         let raw = unsafe { checked::slice(labels.data, labels.len) }?;
         if let Err(error) = control.check() { return Ok(interrupted_status(error)); }
         let mut values = Vec::with_capacity(raw.len());
-        let mut status = types::OK;
         for label in raw {
-            if let Err(error) = control.check() { status = interrupted_status(error); break; }
             selector.account.work(1);
             values.push(LabelRef { name: unsafe { checked::bytes(label.name) }?, value: unsafe { checked::bytes(label.value) }? });
         }
-        if status != types::OK { return Ok(status); }
-        match validate_labels_checked(&values, &selector.account, &control) {
+        match validate_labels_checked(&values, &selector.account) {
             Ok(()) => (),
-            Err(StorageError::Interrupted(error)) => return Ok(interrupted_status(error)),
             Err(_) => return Err(Invalid("invalid selector label set")),
         }
-        match matches_checked(&values, selector.matchers(), Some(&selector.account), &control) {
-            Ok(value) => { unsafe { out.write(u32::from(value)) }; Ok(types::OK) },
-            Err(error) => Ok(interrupted_status(error)),
-        }
+        let matched = matches_checked(&values, selector.matchers(), Some(&selector.account));
+        unsafe { out.write(u32::from(matched)) };
+        Ok(types::OK)
     }
 }

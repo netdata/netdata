@@ -10,7 +10,7 @@ use crate::{
     model::result::{OwnedLabels, OwnedValue},
     model::sample_labels::SampleLabels,
     plan::preparation::Prepared,
-    storage::{Control, Interrupted, StorageError},
+    storage::{Interrupted, StorageError},
 };
 
 pub(crate) fn supports_selector_clock(
@@ -38,29 +38,28 @@ pub(crate) fn matrix_argument(
     expression: &ParsedExpression,
     prepared: &Prepared,
     node: NodeId,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<Option<(usize, NodeId)>, Interrupted> {
+) -> Option<(usize, NodeId)> {
     let Expr::Call {
         function: Some(function),
         arguments,
     } = &expression.arena[node].expression
     else {
-        return Ok(None);
+        return None;
     };
     let Some(position) = function
         .arguments
         .iter()
         .position(|kind| *kind == ValueType::Matrix)
     else {
-        return Ok(None);
+        return None;
     };
-    Ok(Some((
+    Some((
         position,
         prepared
             .preprocessing
-            .child(expression, node, arguments[position], control, account)?,
-    )))
+            .child(expression, node, arguments[position], account),
+    ))
 }
 
 pub(crate) struct MatrixModifierError {
@@ -70,20 +69,14 @@ pub(crate) struct MatrixModifierError {
 }
 
 impl MatrixModifierError {
-    pub(crate) fn evaluation_error(
-        &self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> EvaluationError {
-        crate::model::label_sets::formatted(
+    pub(crate) fn evaluation_error(&self, account: &QueryAccounting) -> EvaluationError {
+        EvaluationError::Runtime(crate::model::label_sets::formatted(
             format_args!(
                 "{} modifier can only be used with: {} - not with {}",
                 self.modifier, self.allowed, self.function
             ),
-            control,
             account,
-        )
-        .map_or_else(EvaluationError::from, EvaluationError::Runtime)
+        ))
     }
 }
 
@@ -91,14 +84,13 @@ pub(crate) fn matrix_modifier_error(
     expression: &ParsedExpression,
     prepared: &Prepared,
     node: NodeId,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<Option<MatrixModifierError>, Interrupted> {
-    let Some((_, argument)) = matrix_argument(expression, prepared, node, control, account)? else {
-        return Ok(None);
+) -> Option<MatrixModifierError> {
+    let Some((_, argument)) = matrix_argument(expression, prepared, node, account) else {
+        return None;
     };
     let Expr::Matrix { selector, .. } = expression.arena[argument].expression else {
-        return Ok(None);
+        return None;
     };
     let Expr::Selector(selector) = &expression.arena[selector].expression else {
         unreachable!("typed matrix selector")
@@ -126,13 +118,13 @@ pub(crate) fn matrix_modifier_error(
             matches!(function.name, "delta" | "increase" | "rate"),
         )
     } else {
-        return Ok(None);
+        return None;
     };
-    Ok((!safe).then_some(MatrixModifierError {
+    (!safe).then_some(MatrixModifierError {
         modifier,
         allowed,
         function: function.name,
-    }))
+    })
 }
 
 #[derive(Debug, PartialEq)]
@@ -195,16 +187,15 @@ pub(crate) fn drop_reserved(
     labels: &mut OwnedLabels,
     name_only: bool,
     account: &QueryAccounting,
-    control: &Control,
 ) -> Result<(), EvaluationError> {
-    check_reserved_name(labels.0.first().map(|label| &*label.name), account, control)?;
-    labels.retain_labels_checked(account, control, |label| {
-        Ok::<_, Interrupted>(if name_only {
+    check_reserved_name(labels.0.first().map(|label| &*label.name), account)?;
+    labels.retain_labels_checked(account, |label| {
+        if name_only {
             &*label.name != b"__name__"
         } else {
             !metadata(&label.name)
-        })
-    })?;
+        }
+    });
     Ok(())
 }
 
@@ -214,27 +205,19 @@ const RESERVED_NAME_FAILURE: &str =
 pub(crate) fn check_reserved_name(
     first: Option<&[u8]>,
     account: &QueryAccounting,
-    control: &Control,
 ) -> Result<(), EvaluationError> {
-    control.check()?;
     account.work(1);
     // Pinned DropReserved indexes the first sorted name before calling its predicate.
     if first.is_some_and(|name| name.is_empty()) {
-        return Err(reserved_name_failure(account, control)?);
+        return Err(reserved_name_failure(account));
     }
     Ok(())
 }
 
-pub(crate) fn reserved_name_failure(
-    account: &QueryAccounting,
-    control: &Control,
-) -> Result<EvaluationError, Interrupted> {
-    Ok(EvaluationError::WrappedRuntime(
-        crate::model::label_sets::formatted(
-            format_args!("{RESERVED_NAME_FAILURE}"),
-            control,
-            account,
-        )?,
+pub(crate) fn reserved_name_failure(account: &QueryAccounting) -> EvaluationError {
+    EvaluationError::WrappedRuntime(crate::model::label_sets::formatted(
+        format_args!("{RESERVED_NAME_FAILURE}"),
+        account,
     ))
 }
 
@@ -248,7 +231,6 @@ pub(crate) fn scalar_binary(
     operator: TokenKind,
     left: f64,
     right: f64,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<f64, EvaluationError> {
     use TokenKind::*;
@@ -260,17 +242,8 @@ pub(crate) fn scalar_binary(
         ATAN2 => go_std::math::atan2(left, right),
         MIN => go_std::math::min(left, right),
         MAX => go_std::math::max(left, right),
-        POW | MOD => {
-            let check = || {
-                account.work(1);
-                control.check()
-            };
-            if operator == POW {
-                go_std::math::pow_with(left, right, check)?
-            } else {
-                go_std::math::modulo_with(left, right, check)?
-            }
-        }
+        POW => go_std::math::pow(left, right),
+        MOD => go_std::math::modulo(left, right),
         EQLC => f64::from(left == right),
         NEQ => f64::from(left != right),
         GTR => f64::from(left > right),
@@ -284,9 +257,8 @@ pub(crate) fn scalar_binary(
                         "operator {:?} not allowed for Scalar operations",
                         operator.text().expect("typed trim operator")
                     ),
-                    control,
                     account,
-                )?,
+                ),
             ));
         }
         _ => return Err(EvaluationError::Unsupported("binary numerical kernel")),
@@ -297,9 +269,10 @@ pub(crate) fn scalar_binary(
 mod filter_tests {
     use super::*;
     use crate::base::accounting::EngineAccounting;
+    use crate::storage::Control;
 
     #[test]
-    fn native_variance_keeps_bucket_errors_and_interruptions_after_group_done() {
+    fn native_variance_keeps_bucket_errors_after_group_done() {
         use crate::testing::samples::{Sample, SampleValue};
         use crate::{
             eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
@@ -387,7 +360,7 @@ mod filter_tests {
             ),
         ] {
             let account = EngineAccounting::default().query();
-            let error = scalar_binary(operator, 1.0, 2.0, &Control::default(), &account)
+            let error = scalar_binary(operator, 1.0, 2.0, &account)
                 .expect_err("typed scalar trim is a source execution error");
             let EvaluationError::Runtime(message) = &error else {
                 panic!("scalar trim must preserve the plain runtime error");

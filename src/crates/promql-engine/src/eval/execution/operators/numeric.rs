@@ -96,7 +96,6 @@ impl MovingRegression {
             }
             Ok(Some(sample.time_ms))
         })?;
-        row.control.check()?;
         if let Some(error) = allocation_failure {
             return Err(error);
         }
@@ -239,11 +238,10 @@ pub(super) fn at_time(
     mut window: NumericWindow,
     tick: i64,
     operands: &mut RangeOperands,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<NumericWindow, ExecutionError> {
     for (slot, operand) in operands {
-        window.parameters[*slot] = operand.evaluate(tick, control, account)?;
+        window.parameters[*slot] = operand.evaluate(tick, account)?;
     }
     Ok(window)
 }
@@ -339,7 +337,7 @@ impl Plan {
                 end_ms: tick.min(bounds.end_ms),
             };
             if range.start_ms <= range.end_ms {
-                let window = at_time(window, tick, range_operands, control, account)?;
+                let window = at_time(window, tick, range_operands, account)?;
                 let quantile = window.parameters[0];
                 let grid = Grid {
                     start_ms: self.first,
@@ -495,20 +493,12 @@ pub(super) fn ranked_window(
             })?;
         }
         row.samples_read(distinct);
-        let output = finish_window(
-            &mut step,
-            control,
-            account,
-            work,
-            scratch,
-            &arithmetic,
-            |visit| {
-                reader.window_row(range.start_ms, grid.end_ms, row, &mut |point| {
-                    visit(first_window_view(point.sample, grid))?;
-                    Ok(ControlFlow::Continue(()))
-                })
-            },
-        )?;
+        let output = finish_window(&mut step, account, work, scratch, &arithmetic, |visit| {
+            reader.window_row(range.start_ms, grid.end_ms, row, &mut |point| {
+                visit(first_window_view(point.sample, grid))?;
+                Ok(ControlFlow::Continue(()))
+            })
+        })?;
         Ok((output, units))
     })();
     row.absorb(&arithmetic);
@@ -518,7 +508,6 @@ pub(super) fn ranked_window(
 /// A kernel can request another visit to its own window, including a pass for exact float bits.
 pub(super) fn finish_window(
     step: &mut Kernel,
-    control: &Control,
     account: &QueryAccounting,
     work: &mut WindowWork,
     scratch: &mut Vec<u64>,
@@ -528,7 +517,7 @@ pub(super) fn finish_window(
     ) -> Result<(), ExecutionError>,
 ) -> Result<Output, ExecutionError> {
     loop {
-        let pass = match step.finish_pass(control, account)? {
+        let pass = match step.finish_pass(account)? {
             Pass::Backing(backing) => {
                 let center = match step {
                     Kernel::Mad(step) => step.backing_center(),

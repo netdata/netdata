@@ -30,25 +30,24 @@ impl MatrixPlan {
     pub(super) fn prepare(
         query: &CompiledQuery,
         prepared: &Prepared<'_>,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Option<Self>, ExecutionError> {
+    ) -> Option<MatrixPlan> {
         if query.value_type() != ValueType::Matrix || prepared.header.step_ms != 0 {
-            return Ok(None);
+            return None;
         }
         let arena = &query.expression.arena;
-        let root = arena.unparenthesized(query.expression.root, control, account)?;
+        let root = arena.unparenthesized(query.expression.root, account);
         let Expr::Matrix {
             selector, range, ..
         } = arena[root].expression
         else {
-            return Ok(None);
+            return None;
         };
         let Expr::Selector(source) = &arena[selector].expression else {
             unreachable!("typed matrix selector")
         };
         if source.skip_histogram_buckets {
-            return Ok(None);
+            return None;
         }
         let tick = prepared.header.start_ms;
         let offset = prepared.adjusted_offset(selector, &source.modifiers, tick);
@@ -66,10 +65,10 @@ impl MatrixPlan {
                     .and_then(|start| start.checked_sub(lookback_ms)),
                 end_ms.checked_add(if smoothed { lookback_ms } else { 0 }),
             ) else {
-                return Ok(None);
+                return None;
             };
             if range_ns < 0 || lookback_ms < 0 || end.checked_sub(start).is_none() {
-                return Ok(None);
+                return None;
             }
             Some(ExtendedMatrix {
                 smoothed,
@@ -83,13 +82,13 @@ impl MatrixPlan {
         } else {
             None
         };
-        Ok(Some(Self {
+        Some(Self {
             root,
             selector,
             lower_ms,
             end_ms,
             extension,
-        }))
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -105,7 +104,7 @@ impl MatrixPlan {
     ) -> Result<(), ExecutionError> {
         let prepared = scope.prepared;
         if prepared
-            .activate(prepared.evaluator_header(), control, account)?
+            .activate(prepared.evaluator_header(), account)?
             .is_none()
         {
             return Ok(());
@@ -122,15 +121,13 @@ impl MatrixPlan {
         let mut source_row = crate::eval::series::Row::new(control, account);
         source_row.begin()?;
         for (ordinal, series) in catalog.roster_view(self.selector).iter().enumerate() {
-            control.check()?;
-            let labels = series.label_views_checked(account, control)?;
+            let labels = series.label_views_checked(account);
             let mut statistics_pending = true;
             let mut check_statistics = || -> Result<(), ExecutionError> {
                 if statistics_pending {
                     prepared.sample_statistics_time(
                         self.root,
                         prepared.header.start_ms,
-                        control,
                         account,
                     )?;
                     statistics_pending = false;
@@ -226,7 +223,7 @@ impl ExtendedMatrix {
             Ok(())
         })?;
         let output = range.matrix();
-        let points = output.checked(self.smoothed, scope.prepared, control, account)?;
+        let points = output.checked(self.smoothed, scope.prepared, account)?;
         check_statistics()?;
         let mut logical = 0;
         if let Some(points) = points {
@@ -261,8 +258,8 @@ fn emit_point(
     let converted = if let SampleValueRef::IntegerHistogram(_) = value {
         Some(OwnedValue::from_sample_with(
             value,
-            HistogramWork::new(control, account),
-        )?)
+            HistogramWork::new(account),
+        ))
     } else {
         None
     };

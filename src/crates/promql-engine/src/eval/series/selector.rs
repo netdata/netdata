@@ -92,11 +92,10 @@ impl crate::eval::instant_select::Projector for FullValue {
     fn project(
         &mut self,
         value: crate::model::value::SampleValueRef<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<ValueParts, ExecutionError> {
         Ok(ValueParts::new(
-            OwnedValue::from_sample_with(value, HistogramWork::new(control, account))?,
+            OwnedValue::from_sample_with(value, HistogramWork::new(account)),
             account,
         ))
     }
@@ -106,7 +105,7 @@ impl crate::eval::instant_select::Projector for FullValue {
         work: crate::histogram::work::HistogramWork<'_>,
     ) -> Result<ValueParts, ExecutionError> {
         Ok(ValueParts::new(
-            OwnedValue::from_sample_with(value, work)?,
+            OwnedValue::from_sample_with(value, work),
             work.account(),
         ))
     }
@@ -131,13 +130,9 @@ impl crate::eval::instant_select::Projector for HeaderValue {
     fn project(
         &mut self,
         value: crate::model::value::SampleValueRef<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<ValueParts, ExecutionError> {
-        self.project_with(
-            value,
-            crate::histogram::work::HistogramWork::new(control, account),
-        )
+        self.project_with(value, crate::histogram::work::HistogramWork::new(account))
     }
     fn project_with(
         &mut self,
@@ -161,7 +156,6 @@ pub(crate) fn scan_projected<S: SeriesSource>(
     mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
 ) -> Result<(), ExecutionError> {
     schedule.validate()?;
-    control.begin_scope();
     let mut seed = None;
     let mut previous = None;
     let mut tick = schedule.start_ms;
@@ -209,7 +203,6 @@ pub(crate) fn scan_projected<S: SeriesSource>(
             None => break,
         }
     }
-    control.check()?;
     Ok(())
 }
 
@@ -275,7 +268,6 @@ impl crate::eval::instant_select::Projector for ClockProjection {
     fn project(
         &mut self,
         _value: crate::model::value::SampleValueRef<'_>,
-        _control: &Control,
         _account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         Ok(())
@@ -301,8 +293,6 @@ impl<S: SeriesSource> ClockMember<S> {
         span: SelectorSpan,
         row: &mut Row,
     ) -> Result<Option<SampleRef<'static>>, ExecutionError> {
-        let control = row.control;
-        control.begin_scope();
         let window = crate::eval::instant_select::InstantWindow::for_selector(
             tick,
             self.lookback_ms,
@@ -328,9 +318,7 @@ impl<S: SeriesSource> ClockMember<S> {
         row: &mut Row,
         mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        let control = row.control;
         let account = row.account;
-        control.begin_scope();
         let bounds = self.reader.bounds;
         if tick >= bounds.start_ms
             && !self.exhausted

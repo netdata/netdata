@@ -328,7 +328,7 @@ fn range_hash_collisions_wait_for_later_provider_errors_and_observe_controls() {
                         let mut labels = crate::model::result::OwnedLabels::new();
                         labels.push(b"a", value);
                         assert_eq!(
-                            crate::model::label_hash::full(&labels, &control, &account).unwrap(),
+                            crate::model::label_hash::full(&labels, &account).unwrap(),
                             0x9c71_0b2e_3747_e3bd
                         );
                     }
@@ -456,7 +456,7 @@ fn unequal_labels_with_the_same_full_hash_keep_separate_timelines() {
         let mut labels = crate::model::result::OwnedLabels::new();
         labels.push(b"a", value);
         assert_eq!(
-            crate::model::label_hash::full(&labels, &control, &account).unwrap(),
+            crate::model::label_hash::full(&labels, &account).unwrap(),
             0x9c71_0b2e_3747_e3bd
         );
     }

@@ -1,28 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::{
-    base::accounting::QueryAccounting,
-    histogram::HistogramError,
-    storage::{Control, Interrupted, StorageError},
-};
-use std::io::Write;
+use crate::{base::accounting::QueryAccounting, histogram::HistogramError, storage::StorageError};
 
+/// Counts the work of the histogram code: in the open row, in the query, or nowhere (tests and helper programs).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct HistogramWork<'a> {
-    control: Option<&'a Control>,
     account: Option<&'a QueryAccounting>,
     row: Option<&'a crate::eval::series::Row<'a>>,
 }
 impl<'a> HistogramWork<'a> {
-    pub(crate) fn new(control: &'a Control, account: &'a QueryAccounting) -> Self {
+    pub(crate) fn new(account: &'a QueryAccounting) -> Self {
         Self {
-            control: Some(control),
             account: Some(account),
             row: None,
         }
     }
     pub(crate) fn streaming(row: &'a crate::eval::series::Row<'a>) -> Self {
         Self {
-            control: Some(row.control),
             account: Some(row.account),
             row: Some(row),
         }
@@ -33,85 +26,28 @@ impl<'a> HistogramWork<'a> {
     pub(crate) fn is_streaming(self) -> bool {
         self.row.is_some()
     }
-    pub(crate) fn control(self) -> &'a Control {
-        self.control.expect("histogram work control")
-    }
-    pub(crate) fn check(self) -> Result<(), Interrupted> {
-        if self.row.is_some() {
-            return Ok(());
-        }
-        self.control().check()
-    }
-    pub(crate) fn check_cancelled(self) -> Result<(), Interrupted> {
-        if self.row.is_some() {
-            return Ok(());
-        }
-        self.control().check_cancelled()
-    }
-    pub(crate) fn charge(self, units: u64) {
-        if let Some(row) = self.row {
-            row.work(units);
-            return;
-        }
-        self.account().work(units);
-    }
-
-    /// Cancellation-only variant for constant-time work inside loops that own deadline checks.
-    pub(crate) fn step_cancellable(self, units: usize) -> Result<(), Interrupted> {
+    pub(crate) fn step(self, units: usize) {
         if let Some(row) = self.row {
             row.work(units as u64);
-            return Ok(());
-        }
-        if let Some(control) = self.control {
-            control.check_cancelled()?;
-        }
-        if let Some(account) = self.account {
+        } else if let Some(account) = self.account {
             account.work(units as u64);
         }
-        Ok(())
     }
-    #[cfg_attr(test, track_caller)]
-    pub(crate) fn step(self, units: usize) -> Result<(), Interrupted> {
-        if let Some(row) = self.row {
-            row.work(units as u64);
-            return Ok(());
-        }
-        if let Some(control) = self.control {
-            control.check()?;
-        }
-        if let Some(account) = self.account {
-            account.work(units as u64);
-        }
-        Ok(())
-    }
-    /// Appends in blocks and polls before each.
-    pub(crate) fn extend<T: Copy>(
-        self,
-        target: &mut Vec<T>,
-        source: &[T],
-    ) -> Result<(), Interrupted> {
-        for chunk in source.chunks(1024) {
-            self.step(chunk.len())?;
-            target.extend_from_slice(chunk);
-        }
-        Ok(())
+    pub(crate) fn extend<T: Copy>(self, target: &mut Vec<T>, source: &[T]) {
+        self.step(source.len());
+        target.extend_from_slice(source);
     }
     pub(crate) fn source(
         self,
         arguments: std::fmt::Arguments<'_>,
         wrapped: bool,
     ) -> HistogramEvaluationError {
-        let message = if wrapped && self.control.is_some() {
+        let message = if wrapped && self.account.is_some() {
             self.diagnostic(format_args!("unexpected error: {arguments}"))
         } else {
             self.diagnostic(arguments)
         };
-        match message {
-            Ok(message) => {
-                HistogramEvaluationError::Source(StorageError::Runtime { wrapped, message })
-            }
-            Err(error) => error.into(),
-        }
+        HistogramEvaluationError::Source(StorageError::Runtime { wrapped, message })
     }
     pub(crate) fn index_error(self, index: i64, length: usize) -> HistogramEvaluationError {
         if index < 0 {
@@ -126,19 +62,10 @@ impl<'a> HistogramWork<'a> {
             )
         }
     }
-    fn diagnostic(self, arguments: std::fmt::Arguments<'_>) -> Result<Vec<u8>, Interrupted> {
-        match (self.control, self.account) {
-            (Some(control), Some(account)) => {
-                crate::model::label_sets::formatted(arguments, control, account)
-            }
-            (None, None) => {
-                let mut message = Vec::new();
-                message
-                    .write_fmt(arguments)
-                    .expect("inert diagnostic writer");
-                Ok(message)
-            }
-            _ => unreachable!("complete histogram work capability"),
+    fn diagnostic(self, arguments: std::fmt::Arguments<'_>) -> Vec<u8> {
+        match self.account {
+            Some(account) => crate::model::label_sets::formatted(arguments, account),
+            None => std::fmt::format(arguments).into_bytes(),
         }
     }
 }
@@ -146,17 +73,11 @@ impl<'a> HistogramWork<'a> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum HistogramEvaluationError {
     Arithmetic(HistogramError),
-    Interrupted(Interrupted),
     Source(StorageError),
 }
 impl From<HistogramError> for HistogramEvaluationError {
     fn from(error: HistogramError) -> Self {
         Self::Arithmetic(error)
-    }
-}
-impl From<Interrupted> for HistogramEvaluationError {
-    fn from(error: Interrupted) -> Self {
-        Self::Interrupted(error)
     }
 }
 impl HistogramEvaluationError {
@@ -169,7 +90,6 @@ impl HistogramEvaluationError {
     pub(crate) fn arithmetic(self) -> HistogramError {
         match self {
             Self::Arithmetic(error) => error,
-            Self::Interrupted(_) => unreachable!("inert histogram operation"),
             Self::Source(StorageError::Runtime { message, .. }) => {
                 panic!("{}", String::from_utf8_lossy(&message))
             }
@@ -181,7 +101,6 @@ impl From<HistogramEvaluationError> for StorageError {
     fn from(error: HistogramEvaluationError) -> Self {
         match error {
             HistogramEvaluationError::Source(error) => error,
-            HistogramEvaluationError::Interrupted(error) => error.into(),
             HistogramEvaluationError::Arithmetic(error) => {
                 panic!("unhandled returned histogram error: {error}")
             }
@@ -190,109 +109,9 @@ impl From<HistogramEvaluationError> for StorageError {
 }
 impl From<HistogramEvaluationError> for crate::plan::rules::EvaluationError {
     fn from(error: HistogramEvaluationError) -> Self {
-        match error {
-            HistogramEvaluationError::Interrupted(error) => error.into(),
-            error => StorageError::from(error).into(),
-        }
+        StorageError::from(error).into()
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        base::accounting::EngineAccounting,
-        histogram::counter::detect_reset_with,
-        histogram::{FloatHistogram, Span},
-        model::result::OwnedValue,
-        model::value::SampleValueRef,
-        testing::test_storage::interrupt_during,
-    };
-
-    #[test]
-    fn long_native_operations_observe_cancellation_inside_bucket_loops() {
-        let histogram = FloatHistogram {
-            count: 400_000.0,
-            sum: 400_000.0,
-            positive_spans: Some(vec![Span {
-                offset: 0,
-                length: 400_000,
-            }]),
-            positive_buckets: Some(vec![1.0; 400_000]),
-            ..FloatHistogram::default()
-        };
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let copied = interrupt_during(&account, &control, || {
-            histogram
-                .as_ref()
-                .copy_to_schema_with(-4, HistogramWork::new(&control, &account))
-        });
-        assert!(matches!(
-            copied,
-            Err(HistogramEvaluationError::Interrupted(
-                Interrupted::Cancelled
-            ))
-        ));
-
-        let account = engine.query();
-        let control = Control::default();
-        let reset = interrupt_during(&account, &control, || {
-            detect_reset_with(
-                histogram.as_ref(),
-                histogram.as_ref(),
-                HistogramWork::new(&control, &account),
-            )
-        });
-        assert_eq!(
-            reset,
-            Err(HistogramEvaluationError::Interrupted(
-                Interrupted::Cancelled
-            ))
-        );
-
-        let account = engine.query();
-        let control = Control::default();
-        let equality = interrupt_during(&account, &control, || {
-            histogram
-                .as_ref()
-                .equals_with(histogram.as_ref(), HistogramWork::new(&control, &account))
-        });
-        assert_eq!(equality, Err(Interrupted::Cancelled));
-
-        let account = engine.query();
-        let control = Control::default();
-        let OwnedValue::Histogram(mut trimmed) =
-            OwnedValue::copy_from(SampleValueRef::FloatHistogram(histogram.as_ref()), &account)
-        else {
-            unreachable!()
-        };
-        let trim = interrupt_during(&account, &control, || {
-            trimmed.trim_checked(f64::INFINITY, false, &control, &account)
-        });
-        assert_eq!(trim, Err(StorageError::Interrupted(Interrupted::Cancelled)));
-        drop(trimmed);
-
-        let account = engine.query();
-        let control = Control::default();
-        let OwnedValue::Histogram(mut value) =
-            OwnedValue::copy_from(SampleValueRef::FloatHistogram(histogram.as_ref()), &account)
-        else {
-            unreachable!()
-        };
-        let arithmetic = interrupt_during(&account, &control, || {
-            value.arithmetic_with(
-                histogram.as_ref(),
-                false,
-                HistogramWork::new(&control, &account),
-            )
-        });
-        assert!(matches!(
-            arithmetic,
-            Err(HistogramEvaluationError::Interrupted(
-                Interrupted::Cancelled
-            ))
-        ));
-    }
-}
+mod tests {}

@@ -4,7 +4,7 @@ use crate::testing::samples::IntegerHistogram;
 use crate::{
     base::accounting::EngineAccounting,
     histogram::{FloatHistogram, Span},
-    model::result::{OutputChunk, OutputError, OutputSink},
+    model::result::{OutputChunk, OutputSink},
     model::value::{SampleRef, SampleValueRef},
     storage::{Control, LabelRef},
 };
@@ -368,52 +368,6 @@ fn series_descriptors_preserve_complete_payloads_and_release_temporary_owners() 
         _ => float(index as i64, -1, index as u64),
     });
     measured(&LABELS, &mixed, 3, true);
-}
-
-#[test]
-fn singleton_float_delivery_preserves_work_interruption_boundaries() {
-    for threshold in 1..=4 {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let values = [float(42, 11, 1.0f64.to_bits())];
-        let mut fixture = Points {
-            labels: &LABELS,
-            points: &values,
-            verify: true,
-            calls: Cell::new(0),
-            aborts: Cell::new(0),
-            checksum: Cell::new(0),
-        };
-        let table = fixture.table();
-        let mut sink = unsafe { output::Sink::new(&table) }.unwrap();
-        let result = crate::testing::test_storage::interrupt_after_work(
-            &account,
-            &control,
-            threshold,
-            || {
-                sink.chunk_checked(
-                    OutputChunk::Series {
-                        series_id: usize::MAX,
-                        labels: &LABELS,
-                        points: &values,
-                    },
-                    &control,
-                    &account,
-                )
-            },
-        );
-        assert!(matches!(
-            result,
-            Err(OutputError::Interrupted(
-                crate::storage::Interrupted::Cancelled
-            ))
-        ));
-        assert_eq!(account.snapshot().work, threshold);
-        assert_eq!(fixture.calls.get(), 0);
-        drop(sink);
-        assert_eq!(fixture.aborts.get(), 1);
-    }
 }
 
 #[test]

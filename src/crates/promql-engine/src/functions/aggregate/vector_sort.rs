@@ -7,7 +7,6 @@ use crate::{
     model::result::{LabelSet, label_position},
     plan::preparation::Prepared,
     plan::rules::EvaluationError,
-    storage::{Control, Interrupted},
 };
 use std::cmp::Ordering;
 
@@ -54,53 +53,49 @@ impl Order {
         expression: &ParsedExpression,
         prepared: &Prepared,
         node: NodeId,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Option<Self>, Interrupted> {
+    ) -> Option<Self> {
         let Expr::Call {
             function: Some(function),
             arguments,
         } = &expression.arena[node].expression
         else {
-            return Ok(None);
+            return None;
         };
         let descending = match Function::parse(function.name) {
-            Some(Function::Numeric(descending)) => return Ok(Some(Self::Numeric(descending))),
+            Some(Function::Numeric(descending)) => return Some(Self::Numeric(descending)),
             Some(Function::Labels(descending)) => descending,
-            None => return Ok(None),
+            None => return None,
         };
         let mut labels = Vec::new();
         for &argument in &arguments[1..] {
-            control.check()?;
             account.work(1);
             labels.push(
                 prepared
                     .preprocessing
-                    .child(expression, node, argument, control, account)?,
+                    .child(expression, node, argument, account),
             );
         }
-        Ok(Some(Self::Labels {
+        Some(Self::Labels {
             descending,
             arguments: labels,
-        }))
+        })
     }
 
     pub(crate) fn validate_strings(
         &self,
         expression: &ParsedExpression,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         let Self::Labels { arguments, .. } = self else {
             return Ok(());
         };
         for &node in &**arguments {
-            control.check()?;
             account.work(1);
             if !matches!(expression.arena[node].expression, Expr::String(_)) {
                 return Err(crate::functions::label_functions::string_literal_error(
-                    control, account,
-                )?);
+                    account,
+                ));
             }
         }
         Ok(())
@@ -110,9 +105,8 @@ impl Order {
         expression: &ParsedExpression,
         left: &(impl LabelSet + ?Sized),
         right: &(impl LabelSet + ?Sized),
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Ordering, Interrupted> {
+    ) -> Ordering {
         let Self::Labels {
             descending,
             arguments,
@@ -121,25 +115,24 @@ impl Order {
             unreachable!()
         };
         for &node in &**arguments {
-            control.check()?;
             account.work(1);
             let Expr::String(name) = &expression.arena[node].expression else {
                 unreachable!("validated sort label")
             };
-            let a = label_value(left, name, account, control)?;
-            let b = label_value(right, name, account, control)?;
-            if label_sets::equal(a, b, control, account)? {
+            let a = label_value(left, name, account);
+            let b = label_value(right, name, account);
+            if label_sets::equal(a, b, account) {
                 continue;
             }
-            let before = natural_before(a, b, control, account)?;
-            return Ok(if before != *descending {
+            let before = natural_before(a, b, account);
+            return if before != *descending {
                 Ordering::Less
             } else {
                 Ordering::Greater
-            });
+            };
         }
-        let order = compare_full_labels(left, right, control, account)?;
-        Ok(if *descending { order.reverse() } else { order })
+        let order = compare_full_labels(left, right, account);
+        if *descending { order.reverse() } else { order }
     }
 }
 
@@ -147,23 +140,20 @@ fn label_value<'a>(
     labels: &'a (impl LabelSet + ?Sized),
     name: &[u8],
     account: &QueryAccounting,
-    control: &Control,
-) -> Result<&'a [u8], Interrupted> {
+) -> &'a [u8] {
     // Go's `Labels.Get("")` returns "" without looking (labels_stringlabels.go 192-195),
     // also when an empty name was written by `histogram_quantiles`.
     if name.is_empty() || !labels.keeps_label(name) {
-        return Ok(b"");
+        return b"";
     }
-    Ok(label_position(labels, name, account, control)?
-        .map_or(&b""[..], |index| labels.label_at(index).value))
+    label_position(labels, name, account).map_or(&b""[..], |index| labels.label_at(index).value)
 }
 
 fn compare_full_labels(
     left: &(impl LabelSet + ?Sized),
     right: &(impl LabelSet + ?Sized),
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<Ordering, Interrupted> {
+) -> Ordering {
     let mut left = (0..left.label_count())
         .map(|i| left.label_at(i))
         .filter(|label| left.keeps_label(label.name));
@@ -173,100 +163,83 @@ fn compare_full_labels(
     loop {
         let (a, b) = match (left.next(), right.next()) {
             (Some(a), Some(b)) => (a, b),
-            (None, None) => return Ok(Ordering::Equal),
-            (None, Some(_)) => return Ok(Ordering::Less),
-            (Some(_), None) => return Ok(Ordering::Greater),
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
         };
-        control.check()?;
         account.work(1);
-        let order = label_sets::compare(a.name, b.name, control, account)?;
+        let order = label_sets::compare(a.name, b.name, account);
         if !order.is_eq() {
-            return Ok(order);
+            return order;
         }
-        let order = label_sets::compare(a.value, b.value, control, account)?;
+        let order = label_sets::compare(a.value, b.value, account);
         if !order.is_eq() {
-            return Ok(order);
+            return order;
         }
     }
 }
-fn chunk_end(
-    value: &[u8],
-    start: usize,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<usize, Interrupted> {
+fn chunk_end(value: &[u8], start: usize, account: &QueryAccounting) -> usize {
     let digits = value[start].is_ascii_digit();
     let mut end = start;
     while end < value.len() && value[end].is_ascii_digit() == digits {
-        control.check()?;
         account.work(1);
         end += 1;
     }
-    Ok(end)
+    end
 }
-fn chunk_integer(
-    value: &[u8],
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<Option<i64>, Interrupted> {
+fn chunk_integer(value: &[u8], account: &QueryAccounting) -> Option<i64> {
     let mut number = 0_i64;
     for &byte in value {
-        control.check()?;
         account.work(1);
         if !byte.is_ascii_digit() {
-            return Ok(None);
+            return None;
         }
         let Some(next) = number
             .checked_mul(10)
             .and_then(|n| n.checked_add(i64::from(byte - b'0')))
         else {
-            return Ok(None);
+            return None;
         };
         number = next;
     }
-    Ok(Some(number))
+    Some(number)
 }
-fn natural_before(
-    a: &[u8],
-    b: &[u8],
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<bool, Interrupted> {
+fn natural_before(a: &[u8], b: &[u8], account: &QueryAccounting) -> bool {
     let (mut left, mut right) = (0, 0);
     while left < a.len() {
-        control.check()?;
         account.work(1);
         if right == b.len() {
-            return Ok(false);
+            return false;
         }
-        let next_left = chunk_end(a, left, control, account)?;
-        let next_right = chunk_end(b, right, control, account)?;
+        let next_left = chunk_end(a, left, account);
+        let next_right = chunk_end(b, right, account);
         let a_chunk = &a[left..next_left];
         let b_chunk = &b[right..next_right];
         let order = match (
-            chunk_integer(a_chunk, control, account)?,
-            chunk_integer(b_chunk, control, account)?,
+            chunk_integer(a_chunk, account),
+            chunk_integer(b_chunk, account),
         ) {
             (Some(a), Some(b)) => a.cmp(&b),
-            _ => label_sets::compare(a_chunk, b_chunk, control, account)?,
+            _ => label_sets::compare(a_chunk, b_chunk, account),
         };
         if !order.is_eq() {
-            return Ok(order.is_lt());
+            return order.is_lt();
         }
         if next_left == a.len() {
-            return Ok(true);
+            return true;
         }
         if next_right == b.len() {
-            return Ok(false);
+            return false;
         }
         left = next_left;
         right = next_right;
     }
-    Ok(false)
+    false
 }
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use crate::base::accounting::EngineAccounting;
 
@@ -274,7 +247,6 @@ mod tests {
     fn natural_order_preserves_source_nonstrict_and_overflow_cases() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         for (left, right, before) in [
             (b"".as_slice(), b"v1".as_slice(), false),
             (b"v1", b"", false),
@@ -284,22 +256,7 @@ mod tests {
             (b"v9223372036854775807", b"v9223372036854775808", true),
             (b"v9223372036854775808", b"v9223372036854775807", false),
         ] {
-            assert_eq!(
-                natural_before(left, right, &control, &account).unwrap(),
-                before
-            );
+            assert_eq!(natural_before(left, right, &account), before);
         }
-    }
-
-    #[test]
-    fn natural_chunk_walk_is_interruptible() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let name = vec![b'a'; 100_000];
-        let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
-            natural_before(&name, b"b", &control, &account)
-        });
-        assert!(matches!(result, Err(Interrupted::Cancelled)));
     }
 }

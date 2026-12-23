@@ -32,7 +32,6 @@ pub use crate::histogram::iterator::{AllFloatBucketIterator, Bucket, FloatBucket
 pub use crate::histogram::layout::HistogramError;
 use crate::histogram::layout::{compact_float_pair_with, reduce_float_copy_with};
 use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
-use crate::storage::Interrupted;
 use go_std::math::{source_div, source_mul};
 use std::sync::Arc;
 
@@ -50,8 +49,8 @@ impl HistogramBounds {
     pub(crate) fn from_slice(values: &[f64]) -> Self {
         values.to_vec().into()
     }
-    fn from_slice_with(values: &[f64], work: HistogramWork<'_>) -> Result<Self, Interrupted> {
-        Ok(copy_slice_with(values, work)?.into())
+    fn from_slice_with(values: &[f64], work: HistogramWork<'_>) -> Self {
+        copy_slice_with(values, work).into()
     }
     #[cfg(test)]
     pub fn same_allocation(&self, other: &Self) -> bool {
@@ -70,23 +69,23 @@ impl From<Vec<f64>> for HistogramBounds {
     }
 }
 
-fn copy_slice_with<T: Copy>(values: &[T], work: HistogramWork<'_>) -> Result<Vec<T>, Interrupted> {
-    work.step(1)?;
+fn copy_slice_with<T: Copy>(values: &[T], work: HistogramWork<'_>) -> Vec<T> {
+    work.step(1);
     let mut result = Vec::with_capacity(values.len());
-    work.extend(&mut result, values)?;
-    work.step(1)?;
-    Ok(result)
+    work.extend(&mut result, values);
+    work.step(1);
+    result
 }
 
 fn retain_optional_with<T: Copy>(
     destination: &mut Option<Vec<T>>,
     source: Option<&[T]>,
     work: HistogramWork<'_>,
-) -> Result<(), Interrupted> {
-    work.step(1)?;
+) {
+    work.step(1);
     let Some(source) = source else {
         *destination = None;
-        return Ok(());
+        return;
     };
     let destination = destination.get_or_insert_default();
     destination.clear();
@@ -152,11 +151,11 @@ fn overwrite_with<T: Copy>(
     destination: &mut Option<Vec<T>>,
     source: Option<&[T]>,
     work: HistogramWork<'_>,
-) -> Result<(), Interrupted> {
-    work.step(1)?;
+) {
+    work.step(1);
     let source = source.unwrap_or(&[]);
     if destination.is_none() && source.is_empty() {
-        return Ok(());
+        return;
     }
     let destination = destination.get_or_insert_default();
     destination.clear();
@@ -215,18 +214,14 @@ impl FloatHistogram {
         }
     }
 
-    pub(crate) fn compact_with<E>(
-        &mut self,
-        max_empty_buckets: i64,
-        mut poll: impl FnMut(usize) -> Result<(), E>,
-    ) -> Result<(), E> {
+    pub(crate) fn compact_with(&mut self, max_empty_buckets: i64, mut poll: impl FnMut(usize)) {
         compact_float_pair_with(
             &mut self.positive_buckets,
             &mut self.positive_spans,
             None,
             max_empty_buckets,
             &mut poll,
-        )?;
+        );
         compact_float_pair_with(
             &mut self.negative_buckets,
             &mut self.negative_spans,
@@ -236,12 +231,12 @@ impl FloatHistogram {
         )
     }
 
-    pub(crate) fn copy_with(&self, work: HistogramWork<'_>) -> Result<Self, Interrupted> {
+    pub(crate) fn copy_with(&self, work: HistogramWork<'_>) -> Self {
         let mut result = Self::default();
-        self.as_ref().copy_fields_to_with(&mut result, work)?;
+        self.as_ref().copy_fields_to_with(&mut result, work);
         result.custom_values = if self.uses_custom_buckets() {
             if let Some(values) = &self.custom_values {
-                work.step(values.len())?;
+                work.step(values.len());
                 Some(values.clone())
             } else {
                 None
@@ -249,39 +244,30 @@ impl FloatHistogram {
         } else {
             None
         };
-        work.step(1)?;
-        Ok(result)
+        work.step(1);
+        result
     }
 
-    pub(crate) fn mul_with<E>(
-        &mut self,
-        factor: f64,
-        mut poll: impl FnMut() -> Result<(), E>,
-    ) -> Result<(), E> {
-        poll()?;
+    pub(crate) fn mul_with(&mut self, factor: f64, mut poll: impl FnMut()) {
+        poll();
         self.zero_count = source_mul(self.zero_count, factor);
         self.count = source_mul(self.count, factor);
         self.sum = source_mul(self.sum, factor);
         for bucket in self.positive_buckets.iter_mut().flatten() {
-            poll()?;
+            poll();
             *bucket = source_mul(*bucket, factor);
         }
         for bucket in self.negative_buckets.iter_mut().flatten() {
-            poll()?;
+            poll();
             *bucket = source_mul(*bucket, factor);
         }
         if factor < 0.0 {
             self.reset_hint = GAUGE;
         }
-        Ok(())
     }
 
-    pub(crate) fn div_with<E>(
-        &mut self,
-        divisor: f64,
-        mut poll: impl FnMut() -> Result<(), E>,
-    ) -> Result<(), E> {
-        poll()?;
+    pub(crate) fn div_with(&mut self, divisor: f64, mut poll: impl FnMut()) {
+        poll();
         self.zero_count = source_div(self.zero_count, divisor);
         self.count = source_div(self.count, divisor);
         self.sum = source_div(self.sum, divisor);
@@ -291,20 +277,19 @@ impl FloatHistogram {
             self.negative_spans = None;
             self.positive_buckets = None;
             self.negative_buckets = None;
-            return Ok(());
+            return;
         }
         for bucket in self.positive_buckets.iter_mut().flatten() {
-            poll()?;
+            poll();
             *bucket = source_div(*bucket, divisor);
         }
         for bucket in self.negative_buckets.iter_mut().flatten() {
-            poll()?;
+            poll();
             *bucket = source_div(*bucket, divisor);
         }
         if divisor < 0.0 {
             self.reset_hint = GAUGE;
         }
-        Ok(())
     }
 }
 
@@ -343,9 +328,9 @@ impl<'a> FloatHistogramRef<'a> {
         target: i32,
         work: HistogramWork<'_>,
     ) -> Result<FloatHistogram, HistogramEvaluationError> {
-        work.step(1)?;
+        work.step(1);
         if target == self.schema {
-            return Ok(self.to_owned_with(work)?);
+            return Ok(self.to_owned_with(work));
         }
         if self.schema == CUSTOM_BUCKETS_SCHEMA {
             return Err(work.source(
@@ -393,8 +378,8 @@ impl<'a> FloatHistogramRef<'a> {
         self,
         destination: &mut FloatHistogram,
         work: HistogramWork<'_>,
-    ) -> Result<(), Interrupted> {
-        work.step(1)?;
+    ) {
+        work.step(1);
         destination.reset_hint = self.reset_hint;
         destination.schema = self.schema;
         destination.count = self.count;
@@ -407,89 +392,75 @@ impl<'a> FloatHistogramRef<'a> {
         } else {
             destination.zero_threshold = self.zero_threshold;
             destination.zero_count = self.zero_count;
-            overwrite_with(&mut destination.negative_spans, self.negative_spans, work)?;
+            overwrite_with(&mut destination.negative_spans, self.negative_spans, work);
             overwrite_with(
                 &mut destination.negative_buckets,
                 self.negative_buckets,
                 work,
-            )?;
+            );
         }
-        overwrite_with(&mut destination.positive_spans, self.positive_spans, work)?;
+        overwrite_with(&mut destination.positive_spans, self.positive_spans, work);
         overwrite_with(
             &mut destination.positive_buckets,
             self.positive_buckets,
             work,
-        )?;
-        Ok(())
+        );
     }
 
-    pub(crate) fn copy_to_with(
-        self,
-        destination: &mut FloatHistogram,
-        work: HistogramWork<'_>,
-    ) -> Result<(), Interrupted> {
-        self.copy_fields_to_with(destination, work)?;
+    pub(crate) fn copy_to_with(self, destination: &mut FloatHistogram, work: HistogramWork<'_>) {
+        self.copy_fields_to_with(destination, work);
         // Retaining a provider view requires ownership independent of the page.
         destination.custom_values = if self.schema == CUSTOM_BUCKETS_SCHEMA {
             if let Some(values) = self.custom_values {
-                Some(HistogramBounds::from_slice_with(values, work)?)
+                Some(HistogramBounds::from_slice_with(values, work))
             } else {
                 None
             }
         } else {
             None
         };
-        work.step(1)?;
-        Ok(())
+        work.step(1);
     }
 
-    pub(crate) fn to_owned_with(
-        self,
-        work: HistogramWork<'_>,
-    ) -> Result<FloatHistogram, Interrupted> {
+    pub(crate) fn to_owned_with(self, work: HistogramWork<'_>) -> FloatHistogram {
         let mut result = FloatHistogram::default();
-        self.copy_to_with(&mut result, work)?;
-        Ok(result)
+        self.copy_to_with(&mut result, work);
+        result
     }
-    pub(crate) fn to_owned_fields_with(
-        self,
-        work: HistogramWork<'_>,
-    ) -> Result<FloatHistogram, Interrupted> {
+    pub(crate) fn to_owned_fields_with(self, work: HistogramWork<'_>) -> FloatHistogram {
         let mut result = FloatHistogram::default();
-        self.retain_fields_to_with(&mut result, work)?;
-        Ok(result)
+        self.retain_fields_to_with(&mut result, work);
+        result
     }
     pub(crate) fn retain_fields_to_with(
         self,
         destination: &mut FloatHistogram,
         work: HistogramWork<'_>,
-    ) -> Result<(), Interrupted> {
+    ) {
         // Pointer retention preserves fields until a separate source Copy operation.
-        work.step(1)?;
+        work.step(1);
         destination.reset_hint = self.reset_hint;
         destination.schema = self.schema;
         destination.zero_threshold = self.zero_threshold;
         destination.zero_count = self.zero_count;
         destination.count = self.count;
         destination.sum = self.sum;
-        retain_optional_with(&mut destination.positive_spans, self.positive_spans, work)?;
-        retain_optional_with(&mut destination.negative_spans, self.negative_spans, work)?;
+        retain_optional_with(&mut destination.positive_spans, self.positive_spans, work);
+        retain_optional_with(&mut destination.negative_spans, self.negative_spans, work);
         retain_optional_with(
             &mut destination.positive_buckets,
             self.positive_buckets,
             work,
-        )?;
+        );
         retain_optional_with(
             &mut destination.negative_buckets,
             self.negative_buckets,
             work,
-        )?;
+        );
         destination.custom_values = self
             .custom_values
-            .map(|values| HistogramBounds::from_slice_with(values, work))
-            .transpose()?;
-        work.step(1)?;
-        Ok(())
+            .map(|values| HistogramBounds::from_slice_with(values, work));
+        work.step(1);
     }
 }
 
@@ -497,32 +468,27 @@ fn decode_deltas(
     destination: &mut Option<Vec<f64>>,
     deltas: Option<&[i64]>,
     work: HistogramWork<'_>,
-) -> Result<(), Interrupted> {
-    work.step(1)?;
+) {
+    work.step(1);
     let deltas = deltas.unwrap_or(&[]);
     if destination.is_none() && deltas.is_empty() {
-        return Ok(());
+        return;
     }
     let destination = destination.get_or_insert_default();
     destination.clear();
     destination.reserve(deltas.len());
     let mut current = 0.0;
     for &delta in deltas {
-        work.step(1)?;
+        work.step(1);
         // Convert before adding: integer accumulation changes rounding above 2^53.
         current += delta as f64;
         destination.push(current);
     }
-    Ok(())
 }
 
 impl IntegerHistogramRef<'_> {
-    fn convert_fields_to_with(
-        self,
-        destination: &mut FloatHistogram,
-        work: HistogramWork<'_>,
-    ) -> Result<(), Interrupted> {
-        work.step(1)?;
+    fn convert_fields_to_with(self, destination: &mut FloatHistogram, work: HistogramWork<'_>) {
+        work.step(1);
         destination.reset_hint = self.reset_hint;
         destination.schema = self.schema;
         destination.count = self.count as f64;
@@ -535,53 +501,47 @@ impl IntegerHistogramRef<'_> {
         } else {
             destination.zero_threshold = self.zero_threshold;
             destination.zero_count = self.zero_count as f64;
-            overwrite_with(&mut destination.negative_spans, self.negative_spans, work)?;
+            overwrite_with(&mut destination.negative_spans, self.negative_spans, work);
             decode_deltas(
                 &mut destination.negative_buckets,
                 self.negative_buckets,
                 work,
-            )?;
+            );
         }
-        overwrite_with(&mut destination.positive_spans, self.positive_spans, work)?;
+        overwrite_with(&mut destination.positive_spans, self.positive_spans, work);
         decode_deltas(
             &mut destination.positive_buckets,
             self.positive_buckets,
             work,
-        )?;
-        Ok(())
+        );
     }
 
     pub(crate) fn to_float_into_with(
         self,
         destination: &mut FloatHistogram,
         work: HistogramWork<'_>,
-    ) -> Result<(), Interrupted> {
-        self.convert_fields_to_with(destination, work)?;
+    ) {
+        self.convert_fields_to_with(destination, work);
         destination.custom_values = if self.schema == CUSTOM_BUCKETS_SCHEMA {
             if let Some(values) = self.custom_values {
-                Some(HistogramBounds::from_slice_with(values, work)?)
+                Some(HistogramBounds::from_slice_with(values, work))
             } else {
                 None
             }
         } else {
             None
         };
-        work.step(1)?;
-        Ok(())
+        work.step(1);
     }
 
     #[cfg(test)]
     pub fn to_float(self) -> FloatHistogram {
         self.to_float_with(HistogramWork::default())
-            .expect("inert histogram work")
     }
-    pub(crate) fn to_float_with(
-        self,
-        work: HistogramWork<'_>,
-    ) -> Result<FloatHistogram, Interrupted> {
+    pub(crate) fn to_float_with(self, work: HistogramWork<'_>) -> FloatHistogram {
         let mut result = FloatHistogram::default();
-        self.to_float_into_with(&mut result, work)?;
-        Ok(result)
+        self.to_float_into_with(&mut result, work);
+        result
     }
 }
 

@@ -8,7 +8,6 @@ use crate::{
     model::annotations::{AnnotationKind, HistogramOperation},
     model::result::OwnedValue,
     plan::rules::{EvaluationError, scalar_binary},
-    storage::Control,
 };
 
 #[derive(Clone, Copy)]
@@ -45,7 +44,6 @@ pub(crate) fn evaluate_scalar(
     scalar_left: bool,
     return_bool: bool,
     vector: OwnedValue,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<Pair, EvaluationError> {
     let vector_float = match &vector {
@@ -58,7 +56,7 @@ pub(crate) fn evaluate_scalar(
     } else {
         (vector, scalar)
     };
-    let mut pair = evaluate(operator, left, right, control, account)?;
+    let mut pair = evaluate(operator, left, right, account)?;
     if let Some(value) = &mut pair.value {
         if return_bool {
             *value = OwnedValue::Float(f64::from(pair.keep));
@@ -75,11 +73,9 @@ pub(crate) fn evaluate(
     operator: TokenKind,
     left: OwnedValue,
     right: OwnedValue,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<Pair, EvaluationError> {
     use TokenKind::*;
-    control.check()?;
     account.work(1);
     let incompatible = Diagnostic::Annotation(AnnotationKind::IncompatibleBinaryTypes {
         left_histogram: matches!(&left, OwnedValue::Histogram(_)),
@@ -91,7 +87,7 @@ pub(crate) fn evaluate(
             if matches!(operator, TRIM_LOWER | TRIM_UPPER) {
                 Pair::invalid(incompatible)
             } else {
-                let result = scalar_binary(operator, left, right, control, account)?;
+                let result = scalar_binary(operator, left, right, account)?;
                 if operator.is_comparison() {
                     Pair::valid(OwnedValue::Float(left), result != 0.0, None)
                 } else {
@@ -101,8 +97,8 @@ pub(crate) fn evaluate(
         }
         (OwnedValue::Float(factor), OwnedValue::Histogram(mut histogram)) if operator == MUL => {
             histogram.normalize_copy_fields();
-            histogram.mul_with_work(factor, HistogramWork::new(control, account))?;
-            histogram.compact_checked(control, account)?;
+            histogram.mul_with_work(factor, HistogramWork::new(account));
+            histogram.compact_checked(account);
             Pair::valid(OwnedValue::Histogram(histogram), true, None)
         }
         (OwnedValue::Histogram(mut histogram), OwnedValue::Float(value))
@@ -110,15 +106,15 @@ pub(crate) fn evaluate(
         {
             histogram.normalize_copy_fields();
             match operator {
-                MUL => histogram.mul_with_work(value, HistogramWork::new(control, account))?,
-                DIV => histogram.div_with_work(value, HistogramWork::new(control, account))?,
+                MUL => histogram.mul_with_work(value, HistogramWork::new(account)),
+                DIV => histogram.div_with_work(value, HistogramWork::new(account)),
                 TRIM_LOWER | TRIM_UPPER => {
-                    histogram.trim_checked(value, operator == TRIM_UPPER, control, account)?;
+                    histogram.trim_checked(value, operator == TRIM_UPPER, account)?;
                 }
                 _ => unreachable!(),
             }
             if matches!(operator, MUL | DIV) {
-                histogram.compact_checked(control, account)?;
+                histogram.compact_checked(account);
             }
             Pair::valid(OwnedValue::Histogram(histogram), true, None)
         }
@@ -126,7 +122,7 @@ pub(crate) fn evaluate(
             if matches!(operator, EQLC | NEQ) {
                 let equal = left
                     .as_ref()
-                    .equals_with(right.as_ref(), HistogramWork::new(control, account))?;
+                    .equals_with(right.as_ref(), HistogramWork::new(account));
                 Pair::valid(
                     OwnedValue::Histogram(left),
                     equal == (operator == EQLC),
@@ -137,10 +133,9 @@ pub(crate) fn evaluate(
                 let result = match left.arithmetic_with(
                     right.as_ref(),
                     operator == SUB,
-                    HistogramWork::new(control, account),
+                    HistogramWork::new(account),
                 ) {
                     Ok(result) => result,
-                    Err(HistogramEvaluationError::Interrupted(error)) => return Err(error.into()),
                     Err(HistogramEvaluationError::Source(error)) => return Err(error.into()),
                     Err(HistogramEvaluationError::Arithmetic(error)) => {
                         return Ok(Pair::invalid(
@@ -157,7 +152,7 @@ pub(crate) fn evaluate(
                 if operator == SUB {
                     left.set_reset_hint(GAUGE);
                 }
-                left.compact_checked(control, account)?;
+                left.compact_checked(account);
                 let operation = if operator == ADD {
                     HistogramOperation::Addition
                 } else {

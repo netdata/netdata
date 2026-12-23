@@ -99,7 +99,6 @@ impl crate::eval::instant_select::Projector for FoldProjection {
     fn project(
         &mut self,
         value: SampleValueRef<'_>,
-        _: &Control,
         account: &QueryAccounting,
     ) -> Result<FoldSeed, ExecutionError> {
         Ok(match value {
@@ -458,28 +457,25 @@ fn selector_collisions<'r, 'q, Q: QueryProvider + 'q>(
     super::graph::CollisionState::new(
         roster.len(),
         |ordinal| {
-            let (_, labels) =
-                projected_labels(&roster[ordinal], LabelProjection::All, run.control)?;
-            crate::model::label_hash::full_views(labels.iter().copied(), run.control, run.account)
+            let (_, labels) = projected_labels(&roster[ordinal], LabelProjection::All);
+            crate::model::label_hash::full_views(labels.iter().copied(), run.account)
                 .map_err(Into::into)
         },
         |left, right| {
             let left = &roster[left];
             let right = &roster[right];
             if left.label_count() != right.label_count() {
-                return Ok(false);
+                return false;
             }
             for index in 0..left.label_count() {
-                run.control.check()?;
                 let a = left.label(index);
                 let b = right.label(index);
                 if a.name != b.name || a.value != b.value {
-                    return Ok(false);
+                    return false;
                 }
             }
-            Ok(true)
+            true
         },
-        run.control,
         run.account,
     )
 }
@@ -496,38 +492,32 @@ pub(super) fn projected_collisions<Q: QueryProvider>(
     {
         return Ok(super::graph::CollisionState::empty());
     }
-    collisions_at::<Q>(roster, plan.projection, run.control, account)
+    collisions_at::<Q>(roster, plan.projection, account)
 }
 
 fn collisions_at<Q: QueryProvider>(
     roster: &[crate::plan::catalog::SelectedSeries<'_, Q>],
     projection: LabelProjection,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<super::graph::CollisionState, ExecutionError> {
     let mut projected = Vec::with_capacity(roster.len());
     for row in roster {
-        let (_, labels) = projected_labels(row, projection, control)?;
+        let (_, labels) = projected_labels(row, projection);
         projected.push(labels);
     }
     super::graph::CollisionState::new(
         roster.len(),
         |ordinal| {
-            crate::model::label_hash::full_views(
-                projected[ordinal].iter().copied(),
-                control,
-                account,
-            )
-            .map_err(Into::into)
+            crate::model::label_hash::full_views(projected[ordinal].iter().copied(), account)
+                .map_err(Into::into)
         },
         |left, right| {
-            Ok(projected[left].len() == projected[right].len()
+            projected[left].len() == projected[right].len()
                 && projected[left]
                     .iter()
                     .zip(projected[right].iter())
-                    .all(|(a, b)| a.name == b.name && a.value == b.value))
+                    .all(|(a, b)| a.name == b.name && a.value == b.value)
         },
-        control,
         account,
     )
 }
@@ -559,23 +549,18 @@ impl LabelChecks {
 
     /// The first map depth at which `ordinal` repeats a label set of this tick. `reached`
     /// counts the maps that produced a value for it.
-    pub(super) fn duplicate(
-        &mut self,
-        ordinal: usize,
-        reached: usize,
-        control: &Control,
-    ) -> Result<Option<usize>, ExecutionError> {
+    pub(super) fn duplicate(&mut self, ordinal: usize, reached: usize) -> Option<usize> {
         for check in self
             .first
             .as_deref_mut()
             .into_iter()
             .chain([&mut self.last])
         {
-            if check.depth < reached && check.classes.duplicate(ordinal, control)? {
-                return Ok(Some(check.depth));
+            if check.depth < reached && check.classes.duplicate(ordinal) {
+                return Some(check.depth);
             }
         }
-        Ok(None)
+        None
     }
 
     /// Classes of equal final labels.
@@ -632,18 +617,16 @@ impl LabelChecks {
 /// Whether a member has a metadata label besides the name.
 fn other_metadata<Q: QueryProvider>(
     roster: &[crate::plan::catalog::SelectedSeries<'_, Q>],
-    control: &Control,
-) -> Result<bool, ExecutionError> {
+) -> bool {
     for row in roster {
         for index in 0..row.label_count() {
-            control.check()?;
             let name = row.label(index).name;
             if name != b"__name__" && crate::plan::rules::metadata(name) {
-                return Ok(true);
+                return true;
             }
         }
     }
-    Ok(false)
+    false
 }
 
 /// Classes of a window's own output labels. With a label-keeping function and fused maps that
@@ -694,7 +677,7 @@ pub(super) fn window_collisions<Q: QueryProvider>(
         },
         // Without `__type__` or `__unit__` the two projections give the same classes, and a
         // duplicate at the second map implies one at the first: one check suffices.
-        Some(_) if !other_metadata::<Q>(roster, run.control)? => LabelChecks {
+        Some(_) if !other_metadata::<Q>(roster) => LabelChecks {
             first: None,
             last: LabelCheck {
                 depth: first.0,
@@ -703,7 +686,7 @@ pub(super) fn window_collisions<Q: QueryProvider>(
             failed: None,
         },
         Some(second) => {
-            let classes = collisions_at::<Q>(roster, first.1, run.control, run.account)?;
+            let classes = collisions_at::<Q>(roster, first.1, run.account)?;
             LabelChecks {
                 first: classes.has_collisions().then(|| {
                     Box::new(LabelCheck {
@@ -775,7 +758,6 @@ where
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         for (ordinal, row) in roster.iter().enumerate() {
-            run.control.check()?;
             let bounds = RawSelector::<T>::reader_bounds(row, bounds, plan.schedule.width);
             match crate::eval::series::open_cursor(row, bounds, run.control, account) {
                 Ok(reader) => self.readers.push(reader),
@@ -903,7 +885,7 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q> {
                 self.close_readers();
             }
             if self.check_collisions {
-                self.collisions.check(&output, run.control)?;
+                self.collisions.check(&output)?;
             }
             self.output = Some(output);
         }
@@ -1016,9 +998,7 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q, FoldSeed> {
                 match result {
                     Ok(Some(note)) => {
                         let name = run.member_name(membership.name, drop_name);
-                        if let Err(error) = run.group_annotation(aggregate.root, note, name) {
-                            failure = Some(error);
-                        }
+                        run.group_annotation(aggregate.root, note, name);
                     }
                     Ok(None) => {}
                     Err(error) => failure = Some(error.into()),
@@ -1033,7 +1013,7 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q, FoldSeed> {
                 .filter_map(|(ordinal, member)| {
                     member.input.seed.as_ref()?.selected().map(|_| ordinal)
                 });
-            self.collisions.check_ordinals(present, run.control)?;
+            self.collisions.check_ordinals(present)?;
         }
         if let Some(error) = failure {
             return Err(error);
@@ -1080,10 +1060,7 @@ impl SelectionValue for crate::eval::instant_statistics::OwnedProjection {
             return Ok(None);
         };
         let (time, _, value) = point.parts();
-        let owned = OwnedValue::from_sample_with(
-            value.as_ref(),
-            HistogramWork::new(run.control, run.account),
-        )?;
+        let owned = OwnedValue::from_sample_with(value.as_ref(), HistogramWork::new(run.account));
         Ok(Some(super::graph::TickSample::computed_value(
             ordinal,
             ValueParts::new(owned, run.account),
@@ -1166,7 +1143,6 @@ where
             schedule.lookback_ms.max(1),
         );
         for (ordinal, row) in roster.iter().enumerate() {
-            run.control.check()?;
             let series = row;
             let span = series.native_selector_span();
             let bounds = span.read_bounds(run.scope.data_bounds, schedule.lookback_ms);
@@ -1313,7 +1289,7 @@ where
                 member.reader = None;
             }
         }
-        self.collisions.check(&output, run.control)?;
+        self.collisions.check(&output)?;
         output.set_request_time(time);
         self.output = Some(output);
         self.fixed_complete = self.fixed;
@@ -1540,7 +1516,6 @@ where
             catalog.query().set_forward_range(0, 0, 0);
         }
         for (ordinal, row) in roster.iter().enumerate() {
-            run.control.check()?;
             run.account.work(1);
             let series = row;
             let span = series.native_selector_span();
@@ -1634,7 +1609,7 @@ where
             }
         }
         if self.failure.is_none() {
-            self.collisions.check(&output, run.control)?;
+            self.collisions.check(&output)?;
         }
         output.set_request_time(time);
         self.output = Some(output);
@@ -1725,7 +1700,6 @@ where
             return Ok(());
         };
         for (ordinal, row) in self.roster.iter().enumerate() {
-            run.control.check()?;
             let mut forward = (!self.statistics_only
                 || window::special::MovingSpecial::disjoint(&scan))
             .then(|| Box::new(window::special::MovingSpecial::new(&scan)));
@@ -1762,22 +1736,16 @@ where
         self.roster.len()
     }
 
-    fn notes(
-        run: &mut FoldRun<'_>,
-        kinds: &[Option<AnnotationKind>],
-        name: &[u8],
-    ) -> Result<(), ExecutionError> {
+    fn notes(run: &mut FoldRun<'_>, kinds: &[Option<AnnotationKind>], name: &[u8]) -> () {
         for kind in kinds.iter().copied().flatten() {
             run.notes.add(
                 kind,
                 name,
                 run.compiled.expression.arena[run.plan.argument].span,
                 &run.compiled.expression.source,
-                run.control,
                 run.account,
-            )?;
+            );
         }
-        Ok(())
     }
 
     pub(super) fn evaluate(
@@ -1846,9 +1814,9 @@ where
                 }
                 if result.annotations.iter().any(Option::is_some) {
                     let series = &self.roster[member.ordinal];
-                    let name = maps::series_label(series, b"__name__", run.control, run.account)?
-                        .unwrap_or_default();
-                    Self::notes(run, &result.annotations, name)?;
+                    let name =
+                        maps::series_label(series, b"__name__", run.account).unwrap_or_default();
+                    Self::notes(run, &result.annotations, name);
                 }
                 if let Some(value) = result.value.take() {
                     output
@@ -1875,7 +1843,6 @@ where
                 Some(run.scope.data_bounds),
             );
             for (ordinal, series_row) in self.roster.iter().enumerate() {
-                run.control.check()?;
                 run.account.work(1);
                 let result = crate::eval::series::selector::smooth_once(
                     series_row,
@@ -1884,10 +1851,9 @@ where
                     row,
                 )?;
                 if result.annotations.iter().any(Option::is_some) {
-                    let name =
-                        maps::series_label(series_row, b"__name__", run.control, run.account)?
-                            .unwrap_or_default();
-                    Self::notes(run, &result.annotations, name)?;
+                    let name = maps::series_label(series_row, b"__name__", run.account)
+                        .unwrap_or_default();
+                    Self::notes(run, &result.annotations, name);
                 }
                 if let Some(value) = result.into_parts() {
                     output
@@ -1898,7 +1864,7 @@ where
                 }
             }
         }
-        self.collisions.check(&output, run.control)?;
+        self.collisions.check(&output)?;
         output.set_request_time(time);
         self.output = Some(output);
         self.fixed_complete = self.fixed;
@@ -2006,7 +1972,6 @@ where
             let mut keep = Vec::with_capacity(roster.len());
             let mut ordinals = Vec::with_capacity(roster.len());
             for (ordinal, row) in roster.iter().enumerate() {
-                run.control.check()?;
                 let bounds = WindowInput::reader_bounds(row, bounds, plan.schedule.width);
                 match crate::eval::series::open_window_cursor(
                     row,
@@ -2049,7 +2014,6 @@ where
             return Ok(());
         }
         for (ordinal, row) in roster.iter().enumerate() {
-            run.control.check()?;
             let bounds = WindowInput::reader_bounds(row, bounds, plan.schedule.width);
             match crate::eval::series::open_cursor(row, bounds, run.control, account) {
                 Ok(reader) => self.readers.push(reader),
@@ -2098,7 +2062,6 @@ where
                 window,
                 request_time,
                 &mut self.operands,
-                run.control,
                 run.account,
             )?),
             _ => None,
@@ -2162,7 +2125,7 @@ where
                             )?
                         };
                         let name = membership.at(source).name;
-                        run.annotations(&result, Some(window.parameters[0]), name)?;
+                        run.annotations(&result, Some(window.parameters[0]), name);
                         let before = run.progress.units();
                         let produced = run.value_reaching(
                             source,
@@ -2193,7 +2156,7 @@ where
                                     let value = OwnedValue::from_sample_with(
                                         value,
                                         crate::histogram::work::HistogramWork::streaming(row),
-                                    )?;
+                                    );
                                     let float_samples = crate::base::statistics::hold_float(
                                         run.account,
                                         value.as_ref(),
@@ -2288,9 +2251,9 @@ where
             };
             // Go checks the function's matrix, then each map's output, before a later map filters it.
             if let Some(reached) = reached {
-                self.duplicate |= self.collisions.conflicting_series(source, run.control)?;
+                self.duplicate |= self.collisions.conflicting_series(source);
                 if let Some(checks) = &mut self.label_checks
-                    && let Some(depth) = checks.duplicate(source, reached, run.control)?
+                    && let Some(depth) = checks.duplicate(source, reached)
                 {
                     repeated = Some(repeated.map_or(depth, |first| first.min(depth)));
                 }
@@ -2391,7 +2354,7 @@ impl GroupFold {
         )?;
         if let Some(kind) = annotation {
             let name = run.member_name(member.name, drop_name);
-            run.group_annotation(self.root, kind, name)?;
+            run.group_annotation(self.root, kind, name);
         }
         Ok(())
     }
@@ -2419,7 +2382,7 @@ impl GroupFold {
                     row,
                 )?;
             }
-            fold.first.settle(&key, run.control)?;
+            fold.first.settle(&key);
             Ok(())
         })
     }
@@ -2468,12 +2431,7 @@ impl GroupFold {
                 self.reached
                     .extend((0..self.groups.len()).filter(|&i| self.groups[i].is_reached()));
             } else {
-                crate::support::heap_sort::sort(
-                    &mut self.reached,
-                    run.control,
-                    run.account,
-                    Ord::cmp,
-                )?;
+                crate::support::heap_sort::sort(&mut self.reached, run.account, Ord::cmp);
             }
         }
         for &i in &self.reached {
@@ -2481,16 +2439,10 @@ impl GroupFold {
             if !group.seen {
                 continue;
             }
-            let (sample, annotation) = group.finish(
-                &descriptors[i].labels,
-                i,
-                self.operator,
-                time,
-                run.control,
-                run.account,
-            )?;
+            let (sample, annotation) =
+                group.finish(&descriptors[i].labels, i, self.operator, time, run.account)?;
             if let Some(kind) = annotation {
-                run.group_annotation(self.root, kind, b"")?;
+                run.group_annotation(self.root, kind, b"");
             }
             if let Some(sample) = sample {
                 output
@@ -2533,15 +2485,10 @@ impl<'d, 'r> AggregateState<'d, 'r> {
                 super::graph::CollisionState::new(
                     descriptors.len(),
                     |ordinal| {
-                        crate::model::label_hash::full(
-                            &descriptors[ordinal].labels,
-                            run.control,
-                            run.account,
-                        )
-                        .map_err(Into::into)
+                        crate::model::label_hash::full(&descriptors[ordinal].labels, run.account)
+                            .map_err(Into::into)
                     },
-                    |left, right| Ok(descriptors[left].labels.same(&descriptors[right].labels)),
-                    run.control,
+                    |left, right| descriptors[left].labels.same(&descriptors[right].labels),
                     run.account,
                 )
             })
@@ -2637,19 +2584,17 @@ fn raw_labels(labels: &OwnedLabels) -> impl Iterator<Item = LabelRef<'_>> {
 fn same_group_key<'a>(
     prior: &OwnedLabels,
     labels: impl Iterator<Item = LabelRef<'a>>,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<bool, Interrupted> {
+) -> bool {
     let mut left = grouping_bytes(raw_labels(prior));
     let mut right = grouping_bytes(labels);
     loop {
-        control.check()?;
         account.work(1);
         for _ in 0..256 {
             match (left.next(), right.next()) {
                 (Some(a), Some(b)) if a == b => {}
-                (None, None) => return Ok(true),
-                _ => return Ok(false),
+                (None, None) => return true,
+                _ => return false,
             }
         }
     }
@@ -2691,7 +2636,7 @@ impl ComputedAggregateState {
         &mut self,
         children: Vec<crate::plan::descriptors::Descriptor>,
         run: &mut FoldRun<'_>,
-    ) -> Result<(), ExecutionError> {
+    ) -> () {
         let Memberships::Owned(membership) = &mut self.membership else {
             unreachable!("computed names are owned");
         };
@@ -2713,10 +2658,9 @@ impl ComputedAggregateState {
                 membership,
                 &mut self.positions,
                 run,
-            )?;
+            );
         }
         self.fold.grow(self.descriptors.len());
-        Ok(())
     }
 
     pub(super) fn evaluate(
@@ -3048,7 +2992,7 @@ impl Plan {
                     &mut run.work,
                 )?,
             };
-            run.window_notes(&result.annotations, name)?;
+            run.window_notes(&result.annotations, name);
             let before = run.progress.units();
             let produced = run.value_reaching(
                 ordinal,
@@ -3083,7 +3027,7 @@ impl Plan {
                         let value = OwnedValue::from_sample_with(
                             value,
                             crate::histogram::work::HistogramWork::streaming(row),
-                        )?;
+                        );
                         let float_samples =
                             crate::base::statistics::hold_float(run.account, value.as_ref());
                         ValueParts {
@@ -3186,45 +3130,36 @@ impl Plan {
         membership: &mut Vec<Membership<Vec<u8>>>,
         positions: &mut crate::support::position_index::PositionIndex,
         run: &mut FoldRun<'_>,
-    ) -> Result<(), ExecutionError> {
+    ) -> () {
         let Expr::Aggregate {
             grouping, without, ..
         } = &run.compiled.expression.arena[root].expression
         else {
             unreachable!("computed aggregate")
         };
-        run.control.check()?;
         let hash = crate::plan::descriptors::group_hash(
             &child.labels,
             grouping.as_deref(),
             *without,
-            run.control,
             run.account,
-        )?;
+        );
         let labels = crate::plan::descriptors::copy_group_key(
             &child.labels,
             grouping.as_deref(),
             *without,
-            run.control,
             run.account,
-        )?;
+        );
         let group = positions.find(
             hash,
             |position| {
                 let descriptor = &descriptors[position];
                 if descriptor.hash != hash {
-                    return Ok(false);
+                    return false;
                 }
-                same_group_key(
-                    &descriptor.labels,
-                    raw_labels(&labels),
-                    run.control,
-                    run.account,
-                )
+                same_group_key(&descriptor.labels, raw_labels(&labels), run.account)
             },
-            run.control,
             run.account,
-        )?;
+        );
         let group = if let Some(group) = group {
             group
         } else {
@@ -3233,19 +3168,15 @@ impl Plan {
             positions.insert_new(
                 hash,
                 group,
-                |position| Ok(descriptors[position].hash),
-                run.control,
+                |position| descriptors[position].hash,
                 run.account,
-            )?;
+            );
             group
         };
-        let name = child
-            .labels
-            .get_checked(b"__name__", run.account, run.control)?;
+        let name = child.labels.get_checked(b"__name__", run.account);
         let mut owned = Vec::new();
-        crate::model::result::append_bytes_checked(&mut owned, name, run.account, run.control)?;
+        crate::model::result::append_bytes_checked(&mut owned, name, run.account);
         membership.push(Membership { group, name: owned });
-        Ok(())
     }
 
     pub(super) fn prepare_computed_group_members(
@@ -3253,7 +3184,7 @@ impl Plan {
         root: NodeId,
         children: &[GroupDescriptor],
         run: &mut FoldRun<'_>,
-    ) -> Result<(Vec<GroupDescriptor>, Memberships<'static>), ExecutionError> {
+    ) -> (Vec<GroupDescriptor>, Memberships<'static>) {
         let mut descriptors = Vec::<GroupDescriptor>::new();
         let mut membership = Vec::with_capacity(children.len());
         let mut positions = crate::support::position_index::PositionIndex::new();
@@ -3265,9 +3196,9 @@ impl Plan {
                 &mut membership,
                 &mut positions,
                 run,
-            )?;
+            );
         }
-        Ok((descriptors, Memberships::Owned(membership)))
+        (descriptors, Memberships::Owned(membership))
     }
 
     pub(super) fn prepare_selector_members<'a, 'q, Q: QueryProvider + 'q>(
@@ -3277,10 +3208,9 @@ impl Plan {
     ) -> Result<(Vec<Member<'a, RawSelector>>, Memberships<'a>), ExecutionError> {
         let mut members = Vec::with_capacity(roster.len());
         let mut membership = Vec::with_capacity(roster.len());
-        for (ordinal, row) in roster.iter().enumerate() {
+        for (ordinal, series) in roster.iter().enumerate() {
             run.control.check()?;
-            let series = row;
-            let (name, _) = projected_labels(series, self.projection, run.control)?;
+            let (name, _) = projected_labels(series, self.projection);
             let (input, state) = RawSelector::open((), self, series);
             members.push(Member {
                 through: None,
@@ -3304,10 +3234,9 @@ impl Plan {
     ) -> Result<(Vec<Member<'a, WindowInput>>, Memberships<'a>), ExecutionError> {
         let mut members = Vec::with_capacity(roster.len());
         let mut membership = Vec::with_capacity(roster.len());
-        for (ordinal, row) in roster.iter().enumerate() {
+        for (ordinal, series) in roster.iter().enumerate() {
             run.control.check()?;
-            let series = row;
-            let (name, _) = projected_labels(series, self.projection, run.control)?;
+            let (name, _) = projected_labels(series, self.projection);
             let (input, state) = WindowInput::open(operator, self, series);
             members.push(Member {
                 through: None,
@@ -3330,7 +3259,7 @@ impl Plan {
         run: &mut FoldRun<'_>,
         config: I::Config,
     ) -> Result<(Vec<GroupDescriptor>, Vec<Member<'a, I>>, Memberships<'a>), ExecutionError> {
-        let (control, account) = (run.control, run.account);
+        let account = run.account;
         let Expr::Aggregate {
             grouping, without, ..
         } = &run.compiled.expression.arena[root].expression
@@ -3349,20 +3278,18 @@ impl Plan {
             } else {
                 self.projection
             };
-        for row in roster {
-            control.check()?;
-            let series = row;
-            let (name, labels) = projected_labels(series, input_labels, control)?;
-            let hash = group_hash_refs(&labels, grouping.as_deref(), *without, control, account)?;
+        for series in roster {
+            run.control.check()?;
+            let (name, labels) = projected_labels(series, input_labels);
+            let hash = group_hash_refs(&labels, grouping.as_deref(), *without, account);
             projected.clear();
             for label in &*labels {
                 if crate::model::label_sets::keep_name(
                     label.name,
                     grouping.as_deref(),
                     *without,
-                    control,
                     account,
-                )? {
+                ) {
                     projected.push(*label);
                 }
             }
@@ -3371,27 +3298,20 @@ impl Plan {
                 |position| {
                     let prior = &descriptors[position];
                     if prior.hash != hash {
-                        return Ok(false);
+                        return false;
                     }
-                    same_group_key(&prior.labels, projected.iter().copied(), control, account)
+                    same_group_key(&prior.labels, projected.iter().copied(), account)
                 },
-                control,
                 account,
-            )? {
+            ) {
                 group
             } else {
                 let group = descriptors.len();
                 descriptors.push(GroupDescriptor {
                     hash,
-                    labels: OwnedLabels::copy_from_checked(&projected, account, control)?,
+                    labels: OwnedLabels::copy_from_checked(&projected, account),
                 });
-                positions.insert_new(
-                    hash,
-                    group,
-                    |position| Ok(descriptors[position].hash),
-                    control,
-                    account,
-                )?;
+                positions.insert_new(hash, group, |position| descriptors[position].hash, account);
                 group
             };
             let (input, state) = I::open(config, self, series);

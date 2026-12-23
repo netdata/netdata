@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Statistics decoding and access epochs derive from pinned PromQL/storage; see NOTICE.
+#[cfg(test)]
+use crate::storage::Control;
 use crate::{
     base::accounting::QueryAccounting,
     eval::instant_select::Projector,
     histogram::stats::{Projection, StatisticsDecoder},
     model::value::SampleValueRef,
-    storage::{Control, Interrupted, StorageError},
+    storage::StorageError,
 };
 #[cfg(test)]
 use crate::{
@@ -47,7 +49,7 @@ impl<E> Default for ScheduledProjection<E> {
         Self(StatisticsDecoder::default(), std::marker::PhantomData)
     }
 }
-impl<E: From<StorageError> + From<Interrupted>> Projector for ScheduledProjection<E> {
+impl<E: From<StorageError>> Projector for ScheduledProjection<E> {
     type Value = OwnedProjection;
     type Error = E;
     fn moved(&mut self) {
@@ -62,11 +64,10 @@ impl<E: From<StorageError> + From<Interrupted>> Projector for ScheduledProjectio
     fn project(
         &mut self,
         value: SampleValueRef<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<OwnedProjection, E> {
         self.0
-            .project(value, control, account)
+            .project(value, account)
             .map(|value| OwnedProjection::new(value, account))
             .map_err(Into::into)
     }
@@ -136,7 +137,6 @@ pub(crate) fn select<S: Series>(
     })();
     owned(
         selected.map_err(crate::eval::series::storage_error)?,
-        control,
         account,
     )
 }
@@ -144,7 +144,6 @@ pub(crate) fn select<S: Series>(
 #[cfg(test)]
 fn owned(
     selected: Option<(i64, OwnedProjection)>,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<Option<(i64, crate::base::statistics::ValueParts)>, StorageError> {
     selected
@@ -158,7 +157,7 @@ fn owned(
                     },
                     histogram @ Projection::Histogram { .. } => {
                         crate::base::statistics::ValueParts::new(
-                            OwnedValue::copy_from_checked(histogram.as_ref(), control, account)?,
+                            OwnedValue::copy_from_checked(histogram.as_ref(), account),
                             account,
                         )
                     }
@@ -171,6 +170,7 @@ fn owned(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::Control;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::EngineAccounting,

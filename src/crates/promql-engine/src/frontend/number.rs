@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned Prometheus parse.go and common/model/time.go literal algorithms; see NOTICE.
 use super::{quote, work::Work};
-use crate::storage::Interrupted;
 use go_std::strconv::{digit, parse_float};
 
 #[derive(Debug)]
@@ -10,7 +9,7 @@ pub struct Number {
     pub error: Option<Vec<u8>>,
 }
 
-fn integer(mut input: &[u8], work: Work<'_>) -> Result<Option<i64>, Interrupted> {
+fn integer(mut input: &[u8], work: Work<'_>) -> Option<i64> {
     let negative = input.first() == Some(&b'-');
     if matches!(input.first(), Some(b'+' | b'-')) {
         input = &input[1..];
@@ -28,13 +27,13 @@ fn integer(mut input: &[u8], work: Work<'_>) -> Result<Option<i64>, Interrupted>
     };
     let digits = &input[prefix..];
     if digits.is_empty() {
-        return Ok(None);
+        return None;
     }
     let limit = (i64::MAX as u64) + u64::from(negative);
     let mut value = 0u64;
     let mut saw_digit = false;
     for (index, &byte) in digits.iter().enumerate() {
-        work.step(1)?;
+        work.step(1);
         if byte == b'_' {
             if (index == 0 && prefix == 0)
                 || (index > 0 && digit(digits[index - 1]) >= base)
@@ -42,70 +41,70 @@ fn integer(mut input: &[u8], work: Work<'_>) -> Result<Option<i64>, Interrupted>
                     .get(index + 1)
                     .is_none_or(|&next| digit(next) >= base)
             {
-                return Ok(None);
+                return None;
             }
             continue;
         }
         let d = digit(byte);
         if d >= base {
-            return Ok(None);
+            return None;
         }
         let Some(next) = value
             .checked_mul(u64::from(base))
             .and_then(|value| value.checked_add(u64::from(d)))
         else {
-            return Ok(None);
+            return None;
         };
         value = next;
         if value > limit {
-            return Ok(None);
+            return None;
         }
         saw_digit = true;
     }
     if !saw_digit {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(if negative {
+    Some(if negative {
         (value as i64).wrapping_neg()
     } else {
         value as i64
-    }))
+    })
 }
 
 /// Parse a NUMBER token using the upstream integer-first conversion.
 #[cfg(any(test, feature = "fixtures"))]
 pub fn number(input: &[u8]) -> Number {
-    number_in(input, Work::default()).expect("inert number parsing")
+    number_in(input, Work::default())
 }
 
-pub(super) fn number_in(input: &[u8], work: Work<'_>) -> Result<Number, Interrupted> {
-    work.step(0)?;
-    if let Some(value) = integer(input, work)? {
-        return Ok(Number {
+pub(super) fn number_in(input: &[u8], work: Work<'_>) -> Number {
+    work.step(0);
+    if let Some(value) = integer(input, work) {
+        return Number {
             value: value as f64,
             error: None,
-        });
+        };
     }
     let parsed = parse_float(input);
     let Some(error) = parsed.error else {
-        return Ok(Number {
+        return Number {
             value: parsed.value,
             error: None,
-        });
+        };
     };
     let reason = error.description();
-    Ok(Number {
+    Number {
         value: parsed.value,
         error: Some(work.format(format_args!(
             "error parsing number: strconv.ParseFloat: parsing {}: {reason}",
             quote::quoted(input)
-        ))?),
-    })
+        ))),
+    }
 }
 
 #[cfg(any(test, feature = "fixtures"))]
 pub fn duration(input: &[u8]) -> Result<i64, Vec<u8>> {
-    duration_in(input, Work::default()).expect("inert duration parsing")
+    duration_in(input, Work::default())
 }
 
 #[cfg(feature = "fixtures")]
@@ -119,16 +118,13 @@ pub fn float_fixture(input: &[u8]) -> (f64, &'static str) {
     (parsed.value, error)
 }
 
-pub(super) fn duration_in(
-    input: &[u8],
-    work: Work<'_>,
-) -> Result<Result<i64, Vec<u8>>, Interrupted> {
-    work.step(0)?;
+pub(super) fn duration_in(input: &[u8], work: Work<'_>) -> Result<i64, Vec<u8>> {
+    work.step(0);
     if input == b"0" {
-        return Ok(Ok(0));
+        return Ok(0);
     }
     if input.is_empty() {
-        return Ok(Err(work.copy(b"empty duration string")?));
+        return Err(work.copy(b"empty duration string"));
     }
     let invalid = || {
         work.format(format_args!(
@@ -140,40 +136,40 @@ pub(super) fn duration_in(
     let mut total = 0u64;
     let mut last_unit = 0;
     while !rest.is_empty() {
-        work.step(1)?;
+        work.step(1);
         let mut count = 0;
         for &byte in rest {
-            work.step(1)?;
+            work.step(1);
             if !byte.is_ascii_digit() {
                 break;
             }
             count += 1;
         }
         if count == 0 {
-            return Ok(Err(invalid()?));
+            return Err(invalid());
         }
         let mut amount = 0u64;
         for &byte in &rest[..count] {
-            work.step(1)?;
+            work.step(1);
             let Some(next) = amount
                 .checked_mul(10)
                 .and_then(|value| value.checked_add(u64::from(byte - b'0')))
             else {
-                return Ok(Err(invalid()?));
+                return Err(invalid());
             };
             amount = next;
         }
         rest = &rest[count..];
         let mut count = 0;
         for &byte in rest {
-            work.step(1)?;
+            work.step(1);
             if byte.is_ascii_digit() {
                 break;
             }
             count += 1;
         }
         if count == 0 {
-            return Ok(Err(invalid()?));
+            return Err(invalid());
         }
         let unit = &rest[..count];
         rest = &rest[count..];
@@ -186,26 +182,26 @@ pub(super) fn duration_in(
             b"s" => (6, 1_000_000_000),
             b"ms" => (7, 1_000_000),
             _ => {
-                return Ok(Err(work.format(format_args!(
+                return Err(work.format(format_args!(
                     "unknown unit {} in duration {}",
                     quote::quoted(unit),
                     quote::quoted(input)
-                ))?));
+                )));
             }
         };
         if position <= last_unit {
-            return Ok(Err(invalid()?));
+            return Err(invalid());
         }
         last_unit = position;
         if amount > (1u64 << 63) / multiplier {
-            return Ok(Err(work.copy(b"duration out of range")?));
+            return Err(work.copy(b"duration out of range"));
         }
         total += amount * multiplier;
         if total > i64::MAX as u64 {
-            return Ok(Err(work.copy(b"duration out of range")?));
+            return Err(work.copy(b"duration out of range"));
         }
     }
-    Ok(Ok(total as i64))
+    Ok(total as i64)
 }
 
 pub fn seconds(nanoseconds: i64) -> f64 {

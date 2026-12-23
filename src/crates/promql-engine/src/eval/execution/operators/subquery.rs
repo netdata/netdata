@@ -96,7 +96,6 @@ impl ComputedRange {
         function: RangeFunction,
         parameters: [f64; 2],
         parameter_nodes: [Option<NodeId>; 2],
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, ExecutionError> {
         let Expr::Subquery {
@@ -119,7 +118,7 @@ impl ComputedRange {
             .end(grid.start_ms)
             .checked_sub(schedule.width)
             .ok_or_else(unsupported)?;
-        let inner = prepared.subquery_scope(argument, control, account)?;
+        let inner = prepared.subquery_scope(argument, account)?;
         // A call that is fixed as a whole runs once.
         let windows = (!prepared.flags().invariants[node.0])
             .then(|| {
@@ -273,7 +272,7 @@ impl ForwardWindow {
                     if !sample.value.is_stale() {
                         work.max_windows = work.max_windows.max(live as u64);
                         work.folds = work.folds.saturating_add(live as u64);
-                        state.receive(sample, live, row)?;
+                        state.receive(sample, live, row);
                     }
                     Ok(())
                 };
@@ -359,17 +358,16 @@ impl ComputedInstant {
         sample: SampleRef<'_>,
         live: usize,
         row: &crate::eval::series::Row,
-    ) -> Result<(), ExecutionError> {
+    ) -> () {
         self.tails.receive_with(
             &sample,
             crate::histogram::work::HistogramWork::streaming(row),
-        )?;
+        );
         self.logical.receive(
             crate::base::statistics::weight(sample.value),
             0..live,
             row.account,
         );
-        Ok(())
     }
 
     fn settle(
@@ -384,10 +382,7 @@ impl ComputedInstant {
         let (units, _) = self.logical.settle();
         let next = (!final_tick).then(|| physical + scan.schedule.step_ms);
         let lower = next.map_or(i64::MAX, |next| next - scan.schedule.width);
-        let mut result: Output = self
-            .tails
-            .finish_window(lower, row.control, row.account)?
-            .into();
+        let mut result: Output = self.tails.finish_window(lower, row.account)?.into();
         result.nonempty = units != 0;
         if let Some(next) = next {
             self.tails.expire(lower);
@@ -397,7 +392,7 @@ impl ComputedInstant {
             {
                 let live =
                     scan.live_memberships(companion.time_ms, lower, scan.live_capacity(next));
-                self.receive(companion, live, row)?;
+                self.receive(companion, live, row);
                 work.max_windows = work.max_windows.max(live as u64);
                 work.folds = work.folds.saturating_add(live as u64);
             }
@@ -439,13 +434,12 @@ impl TypedRow {
         &self,
         delayed: bool,
         projection: LabelProjection,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let first = self.labels.0.first().map(|label| &label.name[..]);
         if first == Some(b"") && !delayed && (self.drop_name || projection != LabelProjection::All)
         {
-            crate::plan::rules::check_reserved_name(first, account, control)?;
+            crate::plan::rules::check_reserved_name(first, account)?;
         }
         Ok(())
     }
@@ -527,12 +521,12 @@ impl SubqueryState {
         spec: &'r mut super::graph::SubquerySpec,
         runs: &mut graph_run::Runs<'r, 'q, Q>,
         compiled: &CompiledQuery,
-    ) -> Result<Self, ExecutionError> {
+    ) -> SubqueryState {
         let child = runs[spec.child].as_ref().expect("subquery producer");
         child.set_progress_publish(spec.bare);
         let delayed = compiled.options.delayed_name_removal;
         let keeps_copies = delayed && !child.merges_labels();
-        Ok(Self {
+        Self {
             inner: spec.inner,
             blocked: false,
             next_inner: spec.inner.start_ms,
@@ -560,7 +554,7 @@ impl SubqueryState {
             order: Vec::new(),
             keys: Vec::new(),
             output: Some(super::graph::TickVector::with_capacity(0, 0)),
-        })
+        }
     }
 
     pub(super) fn discards_matrix(&self) -> bool {
@@ -588,17 +582,9 @@ impl SubqueryState {
         self.rows.len()
     }
 
-    pub(super) fn labels(
-        &self,
-        ordinal: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Vec<LabelRef<'_>>, ExecutionError> {
+    pub(super) fn labels(&self, ordinal: usize, account: &QueryAccounting) -> Vec<LabelRef<'_>> {
         debug_assert!(self.matrix_use != MatrixUse::Publish);
-        self.rows[ordinal]
-            .labels
-            .views_checked(account, control)
-            .map_err(Into::into)
+        self.rows[ordinal].labels.views_checked(account)
     }
 
     pub(super) fn representative(&self, ordinal: usize) -> usize {
@@ -616,7 +602,6 @@ impl SubqueryState {
         drop_name: bool,
         inner_time: i64,
         last_retained: i64,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<usize, ExecutionError> {
         while self.bindings.len() <= ordinal {
@@ -627,26 +612,22 @@ impl SubqueryState {
             self.observe_name(ring, ordinal, drop_name);
             return Ok(ring);
         }
-        let source = child.local_labels(ordinal, control, account)?;
-        let labels = OwnedLabels::copy_from_checked(&source, account, control)?;
+        let source = child.local_labels(ordinal, account)?;
+        let labels = OwnedLabels::copy_from_checked(&source, account);
         let metric_index = source
             .iter()
             .position(|label| label.name == b"__name__")
             .unwrap_or(usize::MAX);
         drop(source);
-        let hash = crate::model::label_hash::full(&labels, control, account)?;
-        let known = self.identities.find(
-            hash,
-            |prior| Ok(self.rows[prior].labels.same(&labels)),
-            control,
-            account,
-        )?;
+        let hash = crate::model::label_hash::full(&labels, account)?;
+        let known =
+            self.identities
+                .find(hash, |prior| self.rows[prior].labels.same(&labels), account);
         let row = if let Some(row) = known
             && !(self.keeps_copies && self.values[row].is_some())
         {
             row
         } else {
-            control.check()?;
             let row = self.rows.len();
             let bounds = TimeBounds {
                 start_ms: self.inner.start_ms,
@@ -676,13 +657,8 @@ impl SubqueryState {
             self.values.push(None);
             self.hashes.push(hash);
             if known.is_none() {
-                self.identities.insert_new(
-                    hash,
-                    row,
-                    |prior| Ok(self.hashes[prior]),
-                    control,
-                    account,
-                )?;
+                self.identities
+                    .insert_new(hash, row, |prior| self.hashes[prior], account);
             }
             row
         };
@@ -721,18 +697,16 @@ impl SubqueryState {
     fn arrange<Q: QueryProvider>(
         &mut self,
         runs: &graph_run::Runs<'_, '_, Q>,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
+    ) -> () {
         let child = runs[self.child].as_ref().expect("subquery producer");
         if child.emits_matrix_order() {
-            return Ok(());
+            return;
         }
         self.keys.clear();
         self.order.clear();
         let mut sorted = true;
         for row in &*self.rows {
-            control.check()?;
             let key = child.matrix_key(row.representative);
             sorted &= self.keys.last().is_none_or(|&last| last <= key);
             self.keys.push(key);
@@ -742,11 +716,10 @@ impl SubqueryState {
                 self.order.push(ring);
             }
             let keys = &self.keys;
-            crate::support::heap_sort::sort(&mut self.order, control, account, |&a, &b| {
+            crate::support::heap_sort::sort(&mut self.order, account, |&a, &b| {
                 (keys[a], a).cmp(&(keys[b], b))
-            })?;
+            });
         }
-        Ok(())
     }
 
     /// The row at `position` of the matrix, and the number that sorts it there.
@@ -800,7 +773,6 @@ impl SubqueryState {
                 } else {
                     self.inner.end_ms
                 },
-                run.control,
                 run.account,
             )?;
             let prior = self.values[binding].take();
@@ -811,7 +783,6 @@ impl SubqueryState {
             };
             let kind = sample.value.as_ref().kind_bit();
             if kinds & kind != 0 {
-                run.control.check()?;
                 return Err(
                     EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET).into(),
                 );
@@ -822,8 +793,8 @@ impl SubqueryState {
             }
             let mut value = OwnedValue::from_sample_with(
                 sample.value.as_ref(),
-                HistogramWork::new(run.control, run.account),
-            )?;
+                HistogramWork::new(run.account),
+            );
             value.clear_subquery_reset_hint();
             let float_samples = crate::base::statistics::hold_float(run.account, value.as_ref());
             let current = (
@@ -922,11 +893,7 @@ impl SubqueryState {
         }
         let vector = child.take_output(owner);
         let result = if self.matrix_use == MatrixUse::Publish {
-            self.output = Some(super::graph::TickVector::copy_checked(
-                &vector,
-                run.control,
-                run.account,
-            )?);
+            self.output = Some(super::graph::TickVector::copy_checked(&vector, run.account));
             Ok(())
         } else {
             self.stage(
@@ -947,7 +914,6 @@ impl SubqueryState {
         &self,
         ordinal: usize,
         projection: LabelProjection,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Vec<LabelRef<'_>>, ExecutionError> {
         let (ring, drop) = if projection == LabelProjection::All
@@ -962,9 +928,8 @@ impl SubqueryState {
         };
         let row = &self.rows[ring];
         labels::publication_views(
-            row.labels.views_checked(account, control)?,
+            row.labels.views_checked(account),
             drop && !self.delayed,
-            control,
             account,
         )
     }
@@ -990,7 +955,6 @@ impl SubqueryState {
 fn repeats_series(
     rows: &[TypedRow],
     drops_name: bool,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<bool, ExecutionError> {
     fn is_reserved(label: &OwnedLabel) -> bool {
@@ -1006,7 +970,6 @@ fn repeats_series(
     let mut first = None;
     let mut possible = false;
     for row in rows.iter().filter(|row| row.produced) {
-        control.check()?;
         possible |= if drops_name {
             !views(first.get_or_insert(row), is_reserved).eq(views(row, is_reserved))
         } else {
@@ -1025,21 +988,20 @@ fn repeats_series(
     let mut seen = Vec::new();
     for row in rows.iter().filter(|row| row.produced) {
         let drops = drops_name || row.drop_name;
-        let hash =
-            crate::model::label_hash::full_filtered(&row.labels, control, account, |label| {
-                Ok(!drops || !is_reserved(label))
-            })?;
+        let hash = crate::model::label_hash::full_filtered(&row.labels, account, |label| {
+            !drops || !is_reserved(label)
+        })?;
         let same = |position: usize| {
             let (other, prior): (u64, &TypedRow) = seen[position];
-            Ok(other == hash && result(prior).eq(result(row)))
+            other == hash && result(prior).eq(result(row))
         };
-        if positions.find(hash, same, control, account)?.is_some() {
+        if positions.find(hash, same, account).is_some() {
             return Ok(true);
         }
         let position = seen.len();
         seen.push((hash, row));
-        let hash_at = |position: usize| Ok(seen[position].0);
-        positions.insert_new(hash, position, hash_at, control, account)?;
+        let hash_at = |position: usize| seen[position].0;
+        positions.insert_new(hash, position, hash_at, account);
     }
     Ok(false)
 }
@@ -1077,7 +1039,7 @@ impl ComputedWindowState {
         let plan = &spec.plan;
         if source.discards_matrix() {
             plan.matrix_call
-                .finish_generic(run.scope.prepared, run.control, run.account)?;
+                .finish_generic(run.scope.prepared, run.account)?;
             self.output
                 .as_mut()
                 .expect("generic window output")
@@ -1107,7 +1069,7 @@ impl ComputedWindowState {
         let mut output = self.output.take().expect("computed window output");
         output.samples.clear();
         let final_tick = fixed || time == plan.last;
-        source.arrange(runs, run.control, run.account)?;
+        source.arrange(runs, run.account);
         for position in 0..source.rows.len() {
             let (ordinal, _) = source.row_at(position);
             let typed = &mut source.rows[ordinal];
@@ -1163,7 +1125,6 @@ impl ComputedWindowState {
                 }
                 WindowState::Transition(state, failure) => {
                     if let Some((_, error)) = failure.take_if(|(tick, _)| *tick <= physical) {
-                        row.control.check()?;
                         return Err(error);
                     }
                     let (result, units) =
@@ -1210,14 +1171,9 @@ impl ComputedWindowState {
                 }
             };
             if units != 0 {
-                typed.check_label_drop(
-                    source.delayed,
-                    plan.operator.labels(),
-                    run.control,
-                    run.account,
-                )?;
+                typed.check_label_drop(source.delayed, plan.operator.labels(), run.account)?;
             }
-            run.window_notes(&result.annotations, typed.metric())?;
+            run.window_notes(&result.annotations, typed.metric());
             typed.produced |= result.value.is_some();
             let produced = run.value(
                 ordinal,
@@ -1239,7 +1195,7 @@ impl ComputedWindowState {
                         let value = OwnedValue::from_sample_with(
                             value,
                             crate::histogram::work::HistogramWork::streaming(row),
-                        )?;
+                        );
                         let float_samples =
                             crate::base::statistics::hold_float(run.account, value.as_ref());
                         ValueParts {
@@ -1275,7 +1231,7 @@ impl ComputedWindowState {
         }
         if final_tick && self.checks_series {
             let drops_name = plan.operator.labels() != LabelProjection::All;
-            self.duplicate = repeats_series(&source.rows, drops_name, run.control, run.account)?;
+            self.duplicate = repeats_series(&source.rows, drops_name, run.account)?;
         }
         if self.duplicate {
             output.samples.clear();
@@ -1299,13 +1255,13 @@ impl ComputedWindowState {
         let Operator::Numeric(window) = plan.operator else {
             unreachable!("numeric computed window")
         };
-        let window = numeric::at_time(window, time, &mut self.operands, run.control, run.account)?;
+        let window = numeric::at_time(window, time, &mut self.operands, run.account)?;
         let clock = source.clock;
         let physical = clock.end(time);
         let final_tick = plan.fixed.is_some() || time == plan.last;
         let mut output = self.output.take().expect("computed numeric output");
         output.samples.clear();
-        source.arrange(runs, run.control, run.account)?;
+        source.arrange(runs, run.account);
         for position in 0..source.rows.len() {
             let (ordinal, order) = source.row_at(position);
             let typed = &mut source.rows[ordinal];
@@ -1357,15 +1313,10 @@ impl ComputedWindowState {
                 }
             };
             if units != 0 {
-                typed.check_label_drop(
-                    source.delayed,
-                    plan.operator.labels(),
-                    run.control,
-                    run.account,
-                )?;
+                typed.check_label_drop(source.delayed, plan.operator.labels(), run.account)?;
             }
             run.smoothing_units(order, units);
-            run.annotations(&result, Some(window.parameters[0]), typed.metric())?;
+            run.annotations(&result, Some(window.parameters[0]), typed.metric());
             typed.produced |= result.value.is_some();
             let produced = run.value(
                 ordinal,
@@ -1387,7 +1338,7 @@ impl ComputedWindowState {
                         let value = OwnedValue::from_sample_with(
                             value,
                             crate::histogram::work::HistogramWork::streaming(row),
-                        )?;
+                        );
                         let float_samples =
                             crate::base::statistics::hold_float(run.account, value.as_ref());
                         ValueParts {
@@ -1418,7 +1369,7 @@ impl ComputedWindowState {
         run.credit_smoothing_prefix();
         if final_tick && self.checks_series {
             let drops_name = plan.operator.labels() != LabelProjection::All;
-            self.duplicate = repeats_series(&source.rows, drops_name, run.control, run.account)?;
+            self.duplicate = repeats_series(&source.rows, drops_name, run.account)?;
         }
         if self.duplicate {
             output.samples.clear();

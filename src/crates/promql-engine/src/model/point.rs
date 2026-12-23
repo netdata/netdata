@@ -7,7 +7,7 @@ use crate::{
     c_abi::checked::Callback,
     eval::execution::ExecutionError,
     model::value::SampleRef,
-    storage::{CONTROL_STRIDE, Control, ControlStride, Interrupted},
+    storage::{Control, ControlStride, Interrupted},
 };
 use std::cell::Cell;
 
@@ -29,7 +29,7 @@ pub struct Row<'a> {
     provider_calls: Cell<u64>,
     samples_fetched: Cell<u64>,
     overflow: Cell<bool>,
-    stride: Cell<u32>,
+    stride: ControlStride<'a>,
 }
 
 impl<'a> Row<'a> {
@@ -43,7 +43,7 @@ impl<'a> Row<'a> {
             provider_calls: Cell::new(0),
             samples_fetched: Cell::new(0),
             overflow: Cell::new(false),
-            stride: Cell::new(CONTROL_STRIDE),
+            stride: ControlStride::new(control),
         }
     }
 
@@ -52,15 +52,14 @@ impl<'a> Row<'a> {
         debug_assert_eq!(self.samples_read.get(), 0);
         debug_assert_eq!(self.provider_calls.get(), 0);
         debug_assert_eq!(self.samples_fetched.get(), 0);
-        // The row's point reads follow; a row shorter than a stride never reads the clock in `tick`.
-        self.control.check_now()?;
+        self.control.check()?;
         Ok(())
     }
 
-    /// One delivered point: cancellation at every point, the deadline every `CONTROL_STRIDE`
-    /// points of this row. Window replays of computed or resident data poll nowhere else.
+    /// One delivered or replayed point, or one lookup without a point. The only check while a
+    /// window is read.
     pub(crate) fn tick(&self) -> Result<(), Interrupted> {
-        ControlStride::tick_shared(self.control, &self.stride)
+        self.stride.step()
     }
 
     pub(crate) fn work(&self, amount: u64) {

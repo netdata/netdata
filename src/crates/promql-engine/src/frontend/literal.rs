@@ -4,7 +4,6 @@
 use std::fmt;
 
 use super::{bytes::Bytes, work::Work};
-use crate::storage::Interrupted;
 use go_regex::decode_rune;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,46 +29,41 @@ fn hex(byte: u8) -> Result<u32, SyntaxError> {
 /// Decode Go-style byte escapes without converting them to Unicode characters.
 #[cfg(any(test, feature = "fixtures"))]
 pub fn unquote(input: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, SyntaxError> {
-    unquote_in(input, Work::default())
-        .expect("inert literal decoding")
-        .map(|value| match value {
-            Bytes::Borrowed(bytes) => std::borrow::Cow::Borrowed(bytes),
-            Bytes::Owned(bytes) => std::borrow::Cow::Owned(bytes),
-        })
+    unquote_in(input, Work::default()).map(|value| match value {
+        Bytes::Borrowed(bytes) => std::borrow::Cow::Borrowed(bytes),
+        Bytes::Owned(bytes) => std::borrow::Cow::Owned(bytes),
+    })
 }
 
-pub(super) fn unquote_in<'a>(
-    input: &'a [u8],
-    work: Work<'_>,
-) -> Result<Result<Bytes<'a>, SyntaxError>, Interrupted> {
-    work.step(0)?;
+pub(super) fn unquote_in<'a>(input: &'a [u8], work: Work<'_>) -> Result<Bytes<'a>, SyntaxError> {
+    work.step(0);
     if input.len() < 2 {
-        return Ok(Err(SyntaxError));
+        return Err(SyntaxError);
     }
     let delimiter = input[0];
     if input.last() != Some(&delimiter) {
-        return Ok(Err(SyntaxError));
+        return Err(SyntaxError);
     }
     let body = &input[1..input.len() - 1];
     if delimiter == b'`' {
-        return if work.contains(body, b'`')? {
-            Ok(Err(SyntaxError))
+        return if work.contains(body, b'`') {
+            Err(SyntaxError)
         } else {
-            Ok(Ok(Bytes::Borrowed(body)))
+            Ok(Bytes::Borrowed(body))
         };
     }
-    if !matches!(delimiter, b'\'' | b'"') || work.contains(body, b'\n')? {
-        return Ok(Err(SyntaxError));
+    if !matches!(delimiter, b'\'' | b'"') || work.contains(body, b'\n') {
+        return Err(SyntaxError);
     }
-    if !work.contains(body, b'\\')? && !work.contains(body, delimiter)? {
-        return Ok(Ok(Bytes::Borrowed(body)));
+    if !work.contains(body, b'\\') && !work.contains(body, delimiter) {
+        return Ok(Bytes::Borrowed(body));
     }
     let mut rest = body;
     let mut out = Vec::new();
     while let Some(&first) = rest.first() {
-        work.step(1)?;
+        work.step(1);
         if first == delimiter {
-            return Ok(Err(SyntaxError));
+            return Err(SyntaxError);
         }
         if first >= 0x80 {
             let (r, width) = decode_rune(rest);
@@ -89,7 +83,7 @@ pub(super) fn unquote_in<'a>(
             continue;
         }
         let Some(&code) = rest.get(1) else {
-            return Ok(Err(SyntaxError));
+            return Err(SyntaxError);
         };
         rest = &rest[2..];
         match code {
@@ -109,12 +103,12 @@ pub(super) fn unquote_in<'a>(
                     _ => 8,
                 };
                 if rest.len() < count {
-                    return Ok(Err(SyntaxError));
+                    return Err(SyntaxError);
                 }
                 let mut value = 0u32;
                 for &digit in &rest[..count] {
                     let Ok(digit) = hex(digit) else {
-                        return Ok(Err(SyntaxError));
+                        return Err(SyntaxError);
                     };
                     value = (value << 4) | digit;
                 }
@@ -123,7 +117,7 @@ pub(super) fn unquote_in<'a>(
                     out.push(value as u8);
                 } else {
                     if value > 0x10ffff {
-                        return Ok(Err(SyntaxError));
+                        return Err(SyntaxError);
                     }
                     let mut encoded = [0; 4];
                     out.extend_from_slice(
@@ -136,25 +130,25 @@ pub(super) fn unquote_in<'a>(
             }
             b'0'..=b'7' => {
                 if rest.len() < 2 {
-                    return Ok(Err(SyntaxError));
+                    return Err(SyntaxError);
                 }
                 let mut value = u32::from(code - b'0');
                 for &digit in &rest[..2] {
                     if !matches!(digit, b'0'..=b'7') {
-                        return Ok(Err(SyntaxError));
+                        return Err(SyntaxError);
                     }
                     value = (value << 3) | u32::from(digit - b'0');
                 }
                 if value > 255 {
-                    return Ok(Err(SyntaxError));
+                    return Err(SyntaxError);
                 }
                 out.push(value as u8);
                 rest = &rest[2..];
             }
-            _ => return Ok(Err(SyntaxError)),
+            _ => return Err(SyntaxError),
         }
     }
-    Ok(Ok(Bytes::Owned(out)))
+    Ok(Bytes::Owned(out))
 }
 
 #[cfg(test)]

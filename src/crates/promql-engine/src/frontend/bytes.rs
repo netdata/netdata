@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::storage::Interrupted;
 use std::ops::Deref;
 
 use super::work::Work;
@@ -11,16 +10,16 @@ pub enum Bytes<'a> {
     Owned(Vec<u8>),
 }
 impl Bytes<'_> {
-    pub(super) fn copy_in(&self, work: Work<'_>) -> Result<Self, Interrupted> {
-        Ok(match self {
+    pub(super) fn copy_in(&self, work: Work<'_>) -> Self {
+        match self {
             Self::Borrowed(bytes) => Self::Borrowed(bytes),
-            Self::Owned(bytes) => Self::Owned(work.copy(bytes)?),
-        })
+            Self::Owned(bytes) => Self::Owned(work.copy(bytes)),
+        }
     }
-    pub(super) fn into_owned(self, work: Work<'_>) -> Result<Vec<u8>, Interrupted> {
+    pub(super) fn into_owned(self, work: Work<'_>) -> Vec<u8> {
         match self {
             Self::Borrowed(bytes) => work.copy(bytes),
-            Self::Owned(bytes) => Ok(bytes),
+            Self::Owned(bytes) => bytes,
         }
     }
 }

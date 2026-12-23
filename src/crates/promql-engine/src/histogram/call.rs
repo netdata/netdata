@@ -16,7 +16,6 @@ use crate::{
     plan::descriptors::Descriptor,
     plan::preparation::Prepared,
     plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions, drop_reserved, metadata},
-    storage::{Control, Interrupted},
     support::heap_sort,
     support::position_index::{PositionIndex, SignatureIndex},
 };
@@ -75,16 +74,15 @@ impl<'a> Arguments<'a> {
         node: NodeId,
         expression: &'a ParsedExpression,
         prepared: &Prepared,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Self, Interrupted> {
+    ) -> Self {
         let Expr::Call { arguments, .. } = &expression.arena[node].expression else {
             unreachable!("typed histogram call")
         };
         let child = |index| {
             prepared
                 .preprocessing
-                .child(expression, node, arguments[index], control, account)
+                .child(expression, node, arguments[index], account)
         };
         let mut result = Self {
             function,
@@ -94,33 +92,28 @@ impl<'a> Arguments<'a> {
             } else {
                 function.vector_argument()
             },
-            vector_span: expression.arena[child(function.vector_argument())?].span,
+            vector_span: expression.arena[child(function.vector_argument())].span,
             destination: if matches!(function, Function::Quantiles) {
-                Some(&expression.arena[child(1)?].expression)
+                Some(&expression.arena[child(1)].expression)
             } else {
                 None
             },
         };
         for index in 0..result.scalar_count {
-            control.check()?;
             account.work(1);
             result.scalar_spans[index] =
-                expression.arena[child(function.scalar_argument(index))?].span;
+                expression.arena[child(function.scalar_argument(index))].span;
         }
-        Ok(result)
+        result
     }
 
-    pub(crate) fn validate(
-        &self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
+    pub(crate) fn validate(&self, account: &QueryAccounting) -> Result<(), EvaluationError> {
         if matches!(self.function, Function::Quantiles)
             && !matches!(self.destination, Some(Expr::String(_)))
         {
             return Err(crate::functions::label_functions::string_literal_error(
-                control, account,
-            )?);
+                account,
+            ));
         }
         Ok(())
     }
@@ -134,25 +127,22 @@ impl<'a> Arguments<'a> {
         node: NodeId,
         expression: &ParsedExpression,
         prepared: &Prepared,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Vec<NodeId>, Interrupted> {
+    ) -> Vec<NodeId> {
         let Expr::Call { arguments, .. } = &expression.arena[node].expression else {
             unreachable!("typed histogram call")
         };
         let mut result = Vec::new();
         for index in 0..self.scalar_count {
-            control.check()?;
             account.work(1);
             result.push(prepared.preprocessing.child(
                 expression,
                 node,
                 arguments[self.function.scalar_argument(index)],
-                control,
                 account,
-            )?);
+            ));
         }
-        Ok(result)
+        result
     }
 }
 struct Row {
@@ -203,32 +193,29 @@ fn lookup_group(
     keys: &[Vec<u8>],
     index: &PositionIndex,
     key: &[u8],
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<(Option<usize>, u64), Interrupted> {
+) -> (Option<usize>, u64) {
     // Tiny sets avoid a full hash walk and a table allocation.
     if keys.len() <= 2 {
         for (position, prior) in keys.iter().enumerate() {
-            if label_sets::equal(key, prior, control, account)? {
-                return Ok((Some(position), 0));
+            if label_sets::equal(key, prior, account) {
+                return (Some(position), 0);
             }
         }
-        return Ok((None, 0));
+        return (None, 0);
     }
-    let hash = label_hash::bytes(key, control, account)?;
+    let hash = label_hash::bytes(key, account);
     let group = index.find(
         hash,
-        |position| label_sets::equal(key, &keys[position], control, account),
-        control,
+        |position| label_sets::equal(key, &keys[position], account),
         account,
-    )?;
-    Ok((group, hash))
+    );
+    (group, hash)
 }
 
 impl Plan {
     pub(crate) fn new(
         rows: Vec<Descriptor>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, EvaluationError> {
         let mut result = Self {
@@ -241,69 +228,51 @@ impl Plan {
             native_pending_index: PositionIndex::new(),
         };
         if rows.is_empty() {
-            control.check()?;
         } else {
-            result.append_rows(rows, control, account)?;
+            result.append_rows(rows, account)?;
         }
         Ok(result)
     }
 
-    fn resolve_native(
-        &mut self,
-        group: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
+    fn resolve_native(&mut self, group: usize, account: &QueryAccounting) -> () {
         if self.native_pending.is_empty() {
-            return Ok(());
+            return;
         }
-        let hash = label_hash::bytes(&self.keys[group], control, account)?;
+        let hash = label_hash::bytes(&self.keys[group], account);
         let pending = self.native_pending_index.find(
             hash,
             |position| {
                 label_sets::equal(
                     &self.keys[group],
                     &self.native_pending[position].key,
-                    control,
                     account,
                 )
             },
-            control,
             account,
-        )?;
+        );
         if let Some(pending) = pending
             && self.native_pending[pending].resolved.is_none()
         {
             for row in &self.native_pending[pending].rows {
-                control.check()?;
                 account.work(1);
                 self.metadata[*row].native_group = Some(group);
             }
             self.native_pending[pending].resolved = Some(group);
         }
-        Ok(())
     }
 
-    fn record_native(
-        &mut self,
-        position: usize,
-        key: Vec<u8>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        let (group, _) = lookup_group(&self.keys, &self.key_index, &key, control, account)?;
-        control.check()?;
+    fn record_native(&mut self, position: usize, key: Vec<u8>, account: &QueryAccounting) -> () {
+        let (group, _) = lookup_group(&self.keys, &self.key_index, &key, account);
         if let Some(group) = group {
             self.metadata[position].native_group = Some(group);
-            return Ok(());
+            return;
         }
-        let hash = label_hash::bytes(&key, control, account)?;
+        let hash = label_hash::bytes(&key, account);
         let pending = self.native_pending_index.find(
             hash,
-            |prior| label_sets::equal(&key, &self.native_pending[prior].key, control, account),
-            control,
+            |prior| label_sets::equal(&key, &self.native_pending[prior].key, account),
             account,
-        )?;
+        );
         if let Some(pending) = pending {
             self.native_pending[pending].rows.push(position);
         } else {
@@ -318,40 +287,33 @@ impl Plan {
             self.native_pending_index.insert_new(
                 hash,
                 position,
-                |prior| Ok(self.native_pending[prior].hash),
-                control,
+                |prior| self.native_pending[prior].hash,
                 account,
-            )?;
+            );
         }
-        Ok(())
     }
 
     pub(crate) fn append_rows(
         &mut self,
         rows: Vec<Descriptor>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         let start = self.rows.len();
         for row in rows {
-            control.check()?;
             account.work(1);
             let mut bound = None;
             let mut group = None;
             if row.kinds & 1 != 0 {
-                let parsed =
-                    go_std::strconv::parse_float(row.labels.get_checked(b"le", account, control)?);
+                let parsed = go_std::strconv::parse_float(row.labels.get_checked(b"le", account));
                 if parsed.error.is_none() {
                     bound = Some(parsed.value);
                     let mut key = Vec::new();
-                    label_sets::append_without(&mut key, &row.labels, b"le", control, account)?;
-                    let (found, hash) =
-                        lookup_group(&self.keys, &self.key_index, &key, control, account)?;
+                    label_sets::append_without(&mut key, &row.labels, b"le", account)?;
+                    let (found, hash) = lookup_group(&self.keys, &self.key_index, &key, account);
                     group = found;
-                    control.check()?;
                     if group.is_none() {
-                        let mut labels = row.labels.copy_checked(account, control)?;
-                        labels.set(b"le", b"", account, control)?;
+                        let mut labels = row.labels.copy_checked(account);
+                        labels.set(b"le", b"", account);
                         let position = self.groups.len();
                         group = Some(position);
                         self.groups.push(Group { labels });
@@ -360,21 +322,19 @@ impl Plan {
                             let first = if self.keys.len() == 3 { 0 } else { position };
                             for inserted in first..self.keys.len() {
                                 let hash = if self.keys.len() == 3 {
-                                    label_hash::bytes(&self.keys[inserted], control, account)?
+                                    label_hash::bytes(&self.keys[inserted], account)
                                 } else {
                                     hash
                                 };
                                 self.key_index.insert_new(
                                     hash,
                                     inserted,
-                                    |prior| label_hash::bytes(&self.keys[prior], control, account),
-                                    control,
+                                    |prior| label_hash::bytes(&self.keys[prior], account),
                                     account,
-                                )?;
-                                control.check()?;
+                                );
                             }
                         }
-                        self.resolve_native(position, control, account)?;
+                        self.resolve_native(position, account);
                     }
                 }
             }
@@ -392,10 +352,9 @@ impl Plan {
                 continue;
             }
             let mut key = Vec::new();
-            label_sets::append(&mut key, &row.labels, None, control, account)?;
-            self.record_native(position, key, control, account)?;
+            label_sets::append(&mut key, &row.labels, None, account)?;
+            self.record_native(position, key, account);
         }
-        control.check()?;
         Ok(())
     }
 
@@ -473,20 +432,18 @@ fn lookup_active_group(
     groups: &[ActiveGroup],
     index: &SignatureIndex,
     group: usize,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<Option<usize>, Interrupted> {
+) -> Option<usize> {
     if groups.len() <= 4 {
         for (position, prior) in groups.iter().enumerate() {
-            control.check()?;
             account.work(1);
             if prior.group == group {
-                return Ok(Some(position));
+                return Some(position);
             }
         }
-        return Ok(None);
+        return None;
     }
-    index.find(group, |position| groups[position].group, control, account)
+    index.find(group, |position| groups[position].group, account)
 }
 #[derive(Clone, Copy)]
 enum Phase {
@@ -569,13 +526,7 @@ impl<'a> Step<'a> {
         }
     }
 
-    pub(crate) fn receive(
-        &mut self,
-        sample: EvaluatedSample<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
-        control.check()?;
+    pub(crate) fn receive(&mut self, sample: EvaluatedSample<'_>, account: &QueryAccounting) {
         account.work(1);
         match self.phase {
             Phase::Scalar(index) => {
@@ -610,22 +561,20 @@ impl<'a> Step<'a> {
             }
             _ => unreachable!("histogram phase consumes child"),
         }
-        Ok(())
     }
     fn begin(
         &mut self,
         options: EvaluationOptions,
         preparation: Preparation<'a>,
         query: &[u8],
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
         if matches!(self.arguments.function, Function::Quantiles)
             && !matches!(self.arguments.destination, Some(Expr::String(_)))
         {
             return Err(crate::functions::label_functions::string_literal_error(
-                control, account,
-            )?);
+                account,
+            ));
         }
         for index in 0..self.arguments.scalar_count {
             let Some(q) = self.parameters[index] else {
@@ -636,13 +585,7 @@ impl<'a> Step<'a> {
                 && (q.is_nan() || !(0.0..=1.0).contains(&q))
                 && let Some(notes) = &mut self.notes
             {
-                notes.add_invalid_quantile(
-                    q,
-                    self.arguments.scalar_spans[index],
-                    query,
-                    control,
-                    account,
-                )?;
+                notes.add_invalid_quantile(q, self.arguments.scalar_spans[index], query, account);
             }
         }
         {
@@ -652,7 +595,6 @@ impl<'a> Step<'a> {
         }
         let mut group_index = SignatureIndex::new();
         for active in &*self.active {
-            control.check()?;
             account.work(1);
             if active.kind != 1 {
                 continue;
@@ -660,20 +602,18 @@ impl<'a> Step<'a> {
             let row = &self.plan.rows[active.row];
             let Some(group) = self.plan.metadata[active.row].group else {
                 if let Some(notes) = &mut self.notes {
-                    let metric = metric_name(&row.labels, options, control, account)?;
+                    let metric = metric_name(&row.labels, options, account);
                     notes.add_bad_bucket(
                         metric,
-                        row.labels.get_checked(b"le", account, control)?,
+                        row.labels.get_checked(b"le", account),
                         self.arguments.vector_span,
                         query,
-                        control,
                         account,
-                    )?;
+                    );
                 }
                 continue;
             };
-            let found = lookup_active_group(&self.groups, &group_index, group, control, account)?;
-            control.check()?;
+            let found = lookup_active_group(&self.groups, &group_index, group, account);
             if let Some(position) = found {
                 // Counts become ordered offsets after native suppression and enumeration.
                 self.groups[position].bounds.end = self.groups[position]
@@ -703,10 +643,8 @@ impl<'a> Step<'a> {
                         position,
                         self.plan.groups.len(),
                         |prior| self.groups[prior].group,
-                        control,
                         account,
-                    )?;
-                    control.check()?;
+                    );
                 }
             } else if self.groups.len() > 5 {
                 group_index.insert_new(
@@ -714,10 +652,8 @@ impl<'a> Step<'a> {
                     self.groups.len() - 1,
                     self.plan.groups.len(),
                     |prior| self.groups[prior].group,
-                    control,
                     account,
-                )?;
-                control.check()?;
+                );
             }
         }
         let mut skipped = 0;
@@ -728,8 +664,7 @@ impl<'a> Step<'a> {
             let Some(group) = self.plan.metadata[active.row].native_group else {
                 continue;
             };
-            let found = lookup_active_group(&self.groups, &group_index, group, control, account)?;
-            control.check()?;
+            let found = lookup_active_group(&self.groups, &group_index, group, account);
             if let Some(position) = found
                 && !self.groups[position].skip
             {
@@ -740,30 +675,22 @@ impl<'a> Step<'a> {
                 if let Some(notes) = &mut self.notes {
                     notes.add(
                         AnnotationKind::MixedClassicNativeHistograms,
-                        metric_name(
-                            &self.plan.rows[active.row].labels,
-                            options,
-                            control,
-                            account,
-                        )?,
+                        metric_name(&self.plan.rows[active.row].labels, options, account),
                         self.arguments.vector_span,
                         query,
-                        control,
                         account,
-                    )?;
+                    );
                 }
             }
         }
         // Enumeration changes positions; its lookup must be rebuilt afterward.
         drop(group_index);
-        self.enumerate_groups(control, account)?;
+        self.enumerate_groups(account);
         if self.groups.len() - skipped <= 4 {
             for group in &mut *self.groups {
-                control.check()?;
                 group.bounds.start = self.bounds.len();
                 if !group.skip {
                     for active in &*self.active {
-                        control.check()?;
                         account.work(1);
                         if active.kind == 1
                             && self.plan.metadata[active.row].group == Some(group.group)
@@ -783,7 +710,6 @@ impl<'a> Step<'a> {
             let mut group_index = SignatureIndex::new();
             let mut total = 0usize;
             for position in 0..self.groups.len() {
-                control.check()?;
                 account.work(1);
                 let count = if self.groups[position].skip {
                     0
@@ -793,10 +719,8 @@ impl<'a> Step<'a> {
                         position,
                         self.plan.groups.len(),
                         |prior| self.groups[prior].group,
-                        control,
                         account,
-                    )?;
-                    control.check()?;
+                    );
                     self.groups[position].bounds.end
                 };
                 let end = total
@@ -815,13 +739,11 @@ impl<'a> Step<'a> {
                 ordinal: 0,
             }; 64];
             while self.bounds.len() < total {
-                control.check()?;
                 let count = (total - self.bounds.len()).min(empty.len());
                 account.work(count as u64);
                 self.bounds.extend_from_slice(&empty[..count]);
             }
             for active in &*self.active {
-                control.check()?;
                 account.work(1);
                 if active.kind != 1 {
                     continue;
@@ -829,13 +751,8 @@ impl<'a> Step<'a> {
                 let Some(group) = self.plan.metadata[active.row].group else {
                     continue;
                 };
-                let found = group_index.find(
-                    group,
-                    |position| self.groups[position].group,
-                    control,
-                    account,
-                )?;
-                control.check()?;
+                let found =
+                    group_index.find(group, |position| self.groups[position].group, account);
                 if let Some(position) = found {
                     let cursor = &mut self.groups[position].bounds;
                     assert!(cursor.start < cursor.end, "histogram bound cursor overflow");
@@ -851,7 +768,6 @@ impl<'a> Step<'a> {
             }
             let mut start = 0;
             for group in &mut *self.groups {
-                control.check()?;
                 account.work(1);
                 assert_eq!(
                     group.bounds.start, group.bounds.end,
@@ -861,54 +777,38 @@ impl<'a> Step<'a> {
                 start = group.bounds.end;
             }
         }
-        control.check()?;
         self.phase = Phase::Choose;
         Ok(())
     }
-    fn enumerate_groups(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    fn enumerate_groups(&mut self, account: &QueryAccounting) {
         // Freeze each source enumeration before its emitted groups drop metadata.
-        heap_sort::sort_by_with(
-            &mut self.groups,
-            Some(control),
-            Some(account),
-            |left, right| {
-                compare_stored(
-                    &self.plan.groups[left.group].labels,
-                    left.dropped,
-                    &self.plan.groups[right.group].labels,
-                    right.dropped,
-                    control,
-                    account,
-                )
-                .map(|order| order.then_with(|| left.group.cmp(&right.group)))
-            },
-        )
+        heap_sort::sort(&mut self.groups, account, |left, right| {
+            compare_stored(
+                &self.plan.groups[left.group].labels,
+                left.dropped,
+                &self.plan.groups[right.group].labels,
+                right.dropped,
+                account,
+            )
+            .then_with(|| left.group.cmp(&right.group))
+        })
     }
-    fn choose(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, Interrupted> {
+    fn choose(&mut self, account: &QueryAccounting) -> bool {
         loop {
             while self.position < self.active.len() + self.groups.len() {
-                control.check()?;
                 account.work(1);
                 let position = self.position;
                 self.position += 1;
                 if let Some(active) = self.active.get(position) {
                     if active.kind == 2 && !active.skip {
                         self.choice = Some(BindingKey::Native(active.row));
-                        return Ok(true);
+                        return true;
                     }
                 } else {
                     let group = &self.groups[position - self.active.len()];
                     if !group.skip {
                         self.choice = Some(BindingKey::Classic(group.group));
-                        return Ok(true);
+                        return true;
                     }
                 }
             }
@@ -919,31 +819,30 @@ impl<'a> Step<'a> {
             }
             self.quantile += 1;
             self.position = 0;
-            self.enumerate_groups(control, account)?;
+            self.enumerate_groups(account);
         }
-        Ok(false)
+        false
     }
     fn labels(
         &self,
         options: EvaluationOptions,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<OwnedLabels, EvaluationError> {
         let source = match self.choice.expect("chosen histogram") {
             BindingKey::Classic(group) => &self.plan.groups[group].labels,
             BindingKey::Native(row) => &self.plan.rows[row].labels,
         };
-        let mut result = source.copy_checked(account, control)?;
+        let mut result = source.copy_checked(account);
         if !options.delayed_name_removal {
-            drop_reserved(&mut result, false, account, control)?;
+            drop_reserved(&mut result, false, account)?;
         }
         if let Some(destination) = self.destination() {
             let text = float_text(
                 self.parameters[self.quantile].unwrap(),
                 FloatTextStyle::OpenMetrics,
             );
-            result.set(destination, text.as_bytes(), account, control)?;
-            crate::model::label_encoding::finalized(&result, control, account)?;
+            result.set(destination, text.as_bytes(), account);
+            crate::model::label_encoding::finalized(&result, account)?;
         }
         Ok(result)
     }
@@ -958,11 +857,10 @@ impl<'a> Step<'a> {
         entry: &Binding,
         key: BindingKey,
         occurrence: usize,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<bool, Interrupted> {
+    ) -> bool {
         if entry.key != key || entry.occurrence != occurrence {
-            return Ok(false);
+            return false;
         }
         if let Some(destination) = self.destination() {
             let text = float_text(
@@ -970,52 +868,40 @@ impl<'a> Step<'a> {
                 FloatTextStyle::OpenMetrics,
             );
             return label_sets::equal(
-                entry.labels.get_checked(destination, account, control)?,
+                entry.labels.get_checked(destination, account),
                 text.as_bytes(),
-                control,
                 account,
             );
         }
-        Ok(true)
+        true
     }
-    fn place(
-        &self,
-        key: BindingKey,
-        occurrence: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<u64, Interrupted> {
+    fn place(&self, key: BindingKey, occurrence: usize, account: &QueryAccounting) -> u64 {
         let row = match key {
             BindingKey::Classic(group) => 2 * group,
             BindingKey::Native(row) => 2 * row + 1,
         };
         let place = label_hash::avalanche((row * self.parameters.len() + occurrence) as u64);
         if self.destination().is_none() {
-            return Ok(place);
+            return place;
         }
         let text = float_text(
             self.parameters[self.quantile].unwrap(),
             FloatTextStyle::OpenMetrics,
         );
-        Ok(place ^ label_hash::bytes(text.as_bytes(), control, account)?)
+        place ^ label_hash::bytes(text.as_bytes(), account)
     }
-    fn occurrence(
-        &self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<usize, Interrupted> {
+    fn occurrence(&self, account: &QueryAccounting) -> usize {
         let mut count = 0;
         let current = float_text(
             self.parameters[self.quantile].unwrap(),
             FloatTextStyle::OpenMetrics,
         );
         for value in &self.parameters[..self.quantile] {
-            control.check()?;
             account.work(1);
             count +=
                 usize::from(float_text(value.unwrap(), FloatTextStyle::OpenMetrics) == current);
         }
-        Ok(count)
+        count
     }
     #[allow(clippy::too_many_arguments)]
     fn bind(
@@ -1025,24 +911,23 @@ impl<'a> Step<'a> {
         occurrence: usize,
         place: u64,
         options: EvaluationOptions,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<usize, EvaluationError> {
-        let labels = self.labels(options, control, account)?;
-        let hash = label_hash::full(&labels, control, account)?;
+        let labels = self.labels(options, account)?;
+        let hash = label_hash::full(&labels, account)?;
         let ordinal = cache.bindings.len();
         let bindings = &cache.bindings;
         let find = |labels: Option<&OwnedLabels>| {
             let matches = |position: usize| {
                 let prior: &Binding = &bindings[position];
-                Ok(prior.hash == hash && labels.is_none_or(|labels| prior.labels.same(labels)))
+                prior.hash == hash && labels.is_none_or(|labels| prior.labels.same(labels))
             };
-            cache.by_labels.find(hash, matches, control, account)
+            cache.by_labels.find(hash, matches, account)
         };
-        let first = find(Some(&labels))?;
+        let first = find(Some(&labels));
         let twin = match first {
             Some(first) => Some(first),
-            None => find(None)?,
+            None => find(None),
         };
         let twin = twin.map_or(ordinal, |prior| bindings[prior].twin);
         cache.bindings.push(Binding {
@@ -1056,15 +941,11 @@ impl<'a> Step<'a> {
             step: 0,
         });
         let bindings = &cache.bindings;
-        let place_of = |prior: usize| Ok(bindings[prior].place);
-        cache
-            .by_place
-            .insert_new(place, ordinal, place_of, control, account)?;
+        let place_of = |prior: usize| bindings[prior].place;
+        cache.by_place.insert_new(place, ordinal, place_of, account);
         if first.is_none() {
-            let hash_of = |prior: usize| Ok(bindings[prior].hash);
-            cache
-                .by_labels
-                .insert_new(hash, ordinal, hash_of, control, account)?;
+            let hash_of = |prior: usize| bindings[prior].hash;
+            cache.by_labels.insert_new(hash, ordinal, hash_of, account);
         }
         Ok(ordinal)
     }
@@ -1074,27 +955,25 @@ impl<'a> Step<'a> {
         samples: Option<crate::base::statistics::OwnedSamples>,
         options: EvaluationOptions,
         preparation: Preparation<'a>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<EvaluatedSample<'a>, EvaluationError> {
         let key = self.choice.expect("chosen histogram");
         // Delayed instant parents may consume repeated labels before final cleanup.
-        let occurrence = self.occurrence(control, account)?;
-        let place = self.place(key, occurrence, control, account)?;
+        let occurrence = self.occurrence(account);
+        let place = self.place(key, occurrence, account);
         let ordinal = {
             let cache = &mut *preparation.cache.borrow_mut();
             let found = cache.by_place.find(
                 place,
                 |position| {
                     let entry = &cache.bindings[position];
-                    self.binding_matches(entry, key, occurrence, control, account)
+                    self.binding_matches(entry, key, occurrence, account)
                 },
-                control,
                 account,
-            )?;
+            );
             let ordinal = match found {
                 Some(ordinal) => ordinal,
-                None => self.bind(cache, key, occurrence, place, options, control, account)?,
+                None => self.bind(cache, key, occurrence, place, options, account)?,
             };
             let twin = cache.bindings[ordinal].twin;
             let last = std::mem::replace(&mut cache.bindings[twin].step, cache.step);
@@ -1131,11 +1010,9 @@ impl<'a> Step<'a> {
         options: EvaluationOptions,
         preparation: Preparation<'a>,
         query: &[u8],
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Action<'a>, EvaluationError> {
         loop {
-            control.check()?;
             account.work(1);
             match self.phase {
                 Phase::StartScalar(argument) => {
@@ -1170,9 +1047,9 @@ impl<'a> Step<'a> {
                         Phase::Begin
                     }
                 }
-                Phase::Begin => self.begin(options, preparation, query, control, account)?,
+                Phase::Begin => self.begin(options, preparation, query, account)?,
                 Phase::Choose => {
-                    if !self.choose(control, account)? {
+                    if !self.choose(account) {
                         self.phase = Phase::Finished;
                         continue;
                     }
@@ -1193,11 +1070,9 @@ impl<'a> Step<'a> {
                                     &mut self.bounds[self.groups[position].bounds.clone()],
                                     account,
                                     || {
-                                        control.check()?;
                                         account.work(1);
-                                        Ok::<_, Interrupted>(())
                                     },
-                                )?);
+                                ));
                                 self.phase = Phase::Mutate(position);
                                 continue;
                             }
@@ -1219,11 +1094,9 @@ impl<'a> Step<'a> {
                                 &mut self.bounds[self.groups[position].bounds.clone()],
                                 account,
                                 || {
-                                    control.check()?;
                                     account.work(1);
-                                    Ok::<_, Interrupted>(())
                                 },
-                            )?);
+                            ));
                             self.phase = Phase::Classic(position);
                         }
                     }
@@ -1243,25 +1116,23 @@ impl<'a> Step<'a> {
                             self.parameters[1].unwrap(),
                         ),
                     };
-                    let result = operation.native(histogram.as_ref(), control, account)?;
+                    let result = operation.native(histogram.as_ref(), account)?;
                     if let Some(info) = result.info
                         && let Some(notes) = &mut self.notes
                     {
                         notes.add(
                             info.annotation(),
-                            metric_name(&self.plan.rows[row].labels, options, control, account)?,
+                            metric_name(&self.plan.rows[row].labels, options, account),
                             self.arguments.vector_span,
                             query,
-                            control,
                             account,
-                        )?;
+                        );
                     }
                     return Ok(Action::Sample(self.emit(
                         result.value,
                         None,
                         options,
                         preparation,
-                        control,
                         account,
                     )?));
                 }
@@ -1275,10 +1146,8 @@ impl<'a> Step<'a> {
                         .as_mut()
                         .expect("classic count continuation")
                         .next(&self.bounds[bounds], || {
-                            control.check()?;
                             account.work(1);
-                            Ok::<_, Interrupted>(())
-                        })? {
+                        }) {
                         replay::Action::Count(row) => {
                             if row >= self.plan.rows.len() {
                                 let value = *self.producers.get(row - self.plan.rows.len()).ok_or(
@@ -1312,9 +1181,8 @@ impl<'a> Step<'a> {
                                     metric_name(
                                         &self.plan.groups[self.groups[position].group].labels,
                                         options,
-                                        control,
                                         account,
-                                    )?,
+                                    ),
                                     self.arguments.vector_span,
                                     Monotonicity::new(
                                         options.time_ms,
@@ -1323,9 +1191,8 @@ impl<'a> Step<'a> {
                                         result.max_decrease,
                                     ),
                                     query,
-                                    control,
                                     account,
-                                )?;
+                                );
                             }
                             self.drop_live(position, preparation, options);
                             self.replay = None;
@@ -1334,7 +1201,6 @@ impl<'a> Step<'a> {
                                 Some(parts.samples),
                                 options,
                                 preparation,
-                                control,
                                 account,
                             )?));
                         }
@@ -1347,9 +1213,7 @@ impl<'a> Step<'a> {
                         &mut self.producers,
                         self.plan.rows.len(),
                         || {
-                            control.check()?;
                             account.work(1);
-                            Ok(())
                         },
                     )? {
                         mutation::Action::Count(row) => {
@@ -1427,13 +1291,12 @@ impl<'a> Step<'a> {
 fn metric_name<'a>(
     labels: &'a OwnedLabels,
     options: EvaluationOptions,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<&'a [u8], Interrupted> {
+) -> &'a [u8] {
     if options.delayed_name_removal {
-        labels.get_checked(b"__name__", account, control)
+        labels.get_checked(b"__name__", account)
     } else {
-        Ok(b"")
+        b""
     }
 }
 
@@ -1442,9 +1305,8 @@ fn compare_stored(
     left_dropped: bool,
     right: &OwnedLabels,
     right_dropped: bool,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<Ordering, Interrupted> {
+) -> Ordering {
     let mut left = left
         .0
         .iter()
@@ -1454,20 +1316,19 @@ fn compare_stored(
         .iter()
         .filter(|label| !right_dropped || !metadata(&label.name));
     loop {
-        control.check()?;
         account.work(1);
         match (left.next(), right.next()) {
             (Some(left), Some(right)) => {
                 for (left, right) in [(&left.name, &right.name), (&left.value, &right.value)] {
-                    let order = label_sets::compare(left, right, control, account)?;
+                    let order = label_sets::compare(left, right, account);
                     if !order.is_eq() {
-                        return Ok(order);
+                        return order;
                     }
                 }
             }
-            (None, None) => return Ok(Ordering::Equal),
-            (None, _) => return Ok(Ordering::Less),
-            (_, None) => return Ok(Ordering::Greater),
+            (None, None) => return Ordering::Equal,
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
         }
     }
 }
@@ -1505,17 +1366,13 @@ mod tests {
                 for second_first in [false, true] {
                     let engine = EngineAccounting::default();
                     let account = engine.query();
-                    let control = Control::default();
                     let mut encoded = Vec::new();
                     for value in [FIRST, SECOND] {
                         let mut labels = OwnedLabels::new();
                         labels.push(b"a", value);
                         let mut key = Vec::new();
-                        label_sets::append(&mut key, &labels, None, &control, &account).unwrap();
-                        assert_eq!(
-                            label_hash::bytes(&key, &control, &account).unwrap(),
-                            0x9c71_0b2e_3747_e3bd
-                        );
+                        label_sets::append(&mut key, &labels, None, &account).unwrap();
+                        assert_eq!(label_hash::bytes(&key, &account), 0x9c71_0b2e_3747_e3bd);
                         encoded.push(key);
                     }
                     assert_ne!(&*encoded[0], &*encoded[1]);
@@ -1568,7 +1425,7 @@ mod tests {
                             }
                         }
                     }
-                    let plan = Plan::new(rows, &control, &account).unwrap();
+                    let plan = Plan::new(rows, &account).unwrap();
                     assert_eq!(plan.groups.len(), prefix + 2);
                     assert_eq!(plan.metadata.len(), expected.len());
                     for (metadata, (group, native)) in plan.metadata.iter().zip(expected) {
@@ -1578,8 +1435,7 @@ mod tests {
                         assert_eq!(
                             plan.groups[prefix + index]
                                 .labels
-                                .get_checked(b"a", &account, &control)
-                                .unwrap(),
+                                .get_checked(b"a", &account),
                             value
                         );
                     }
@@ -1638,12 +1494,11 @@ mod tests {
         ];
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let mut rows = Vec::new();
         for &(kind, labels, _, _) in cases {
             row(&mut rows, kind, labels);
         }
-        let plan = Plan::new(rows, &control, &account).unwrap();
+        let plan = Plan::new(rows, &account).unwrap();
         assert_eq!(plan.groups.len(), 4);
         assert!(plan.groups[0].labels.0.is_empty());
         assert_eq!(&*plan.groups[1].labels.0[0].name, b"a");
@@ -1651,17 +1506,11 @@ mod tests {
             assert_eq!((metadata.group, metadata.native_group), (group, native));
         }
         assert_eq!(
-            plan.groups[2]
-                .labels
-                .get_checked(b"__type__", &account, &control)
-                .unwrap(),
+            plan.groups[2].labels.get_checked(b"__type__", &account),
             b"counter"
         );
         assert_eq!(
-            plan.groups[3]
-                .labels
-                .get_checked(b"__type__", &account, &control)
-                .unwrap(),
+            plan.groups[3].labels.get_checked(b"__type__", &account),
             b"gauge"
         );
     }
@@ -1679,7 +1528,6 @@ mod tests {
         ];
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let mut rows = Vec::new();
         for &(bound, _) in cases {
             let mut labels = vec![(b"a".as_slice(), b"same".as_slice())];
@@ -1688,7 +1536,7 @@ mod tests {
             }
             row(&mut rows, 1, &labels);
         }
-        let plan = Plan::new(rows, &control, &account).unwrap();
+        let plan = Plan::new(rows, &account).unwrap();
         assert_eq!(plan.groups.len(), 1);
         for (metadata, &(_, expected)) in plan.metadata.iter().zip(cases) {
             match (metadata.bound, expected) {
@@ -1712,19 +1560,18 @@ mod tests {
         for count in 0usize..=2 {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let control = Control::default();
             let index = PositionIndex::new();
             let mut keys = Vec::new();
             for position in 0..count {
                 let mut labels = OwnedLabels::new();
                 labels.push(b"a", &vec![b'x' + position as u8; 65536]);
                 let mut key = Vec::new();
-                label_sets::append(&mut key, &labels, None, &control, &account).unwrap();
+                label_sets::append(&mut key, &labels, None, &account).unwrap();
                 keys.push(key);
             }
             let key = keys.last().map_or(b"".as_slice(), |key| &**key);
             let before = account.snapshot();
-            let (group, hash) = lookup_group(&keys, &index, key, &control, &account).unwrap();
+            let (group, hash) = lookup_group(&keys, &index, key, &account);
             let after = account.snapshot();
             assert_eq!(group, count.checked_sub(1));
             assert_eq!(hash, 0);
@@ -1788,212 +1635,12 @@ mod tests {
     }
 
     #[test]
-    fn current_histogram_emission_polls_before_sample_ownership() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let mut rows = Vec::new();
-        row(&mut rows, 2, &[(b"a", b"00000000")]);
-        let plan = Plan::new(rows, &control, &account).unwrap();
-        let mut total = 0;
-        let mut cancelled = Vec::new();
-        for budget in 0.. {
-            if budget != 0 && budget >= total {
-                break;
-            }
-            let query = engine.query();
-            let cache = current_cache();
-            let mut step = distribution_step(&plan, &query);
-            step.active.push(Active {
-                row: 0,
-                kind: 2,
-                skip: false,
-            });
-            assert!(step.choose(&control, &query).unwrap());
-            let preparation = Preparation { cache: &cache };
-            let before = query.snapshot().work;
-            if budget == 0 {
-                let sample = step
-                    .emit(
-                        0.5,
-                        None,
-                        distribution_options(),
-                        preparation,
-                        &control,
-                        &query,
-                    )
-                    .unwrap();
-                total = query.snapshot().work - before;
-                assert_eq!(sample.ordinal, 0);
-                assert!(sample.labels.0.is_empty());
-                assert!(sample.drop_name && sample.float_samples.is_some());
-                assert_eq!(cache.borrow().binding_count(), 1);
-                drop(sample);
-            } else {
-                let control = Control::default();
-                let outcome = crate::testing::test_storage::interrupt_after_work(
-                    &query,
-                    &control,
-                    budget,
-                    || {
-                        step.emit(
-                            0.5,
-                            None,
-                            distribution_options(),
-                            preparation,
-                            &control,
-                            &query,
-                        )
-                    },
-                );
-                assert!(query.snapshot().work - before >= budget);
-                match outcome {
-                    Err(EvaluationError::Interrupted(Interrupted::Cancelled)) => {
-                        assert_eq!(query.snapshot().statistics.samples.peak_samples, 0);
-                        cancelled.push(budget);
-                    }
-                    // Work after the last poll completes; the caller's next advance polls first.
-                    Ok(sample) => assert!(sample.float_samples.is_some(), "budget={budget}"),
-                    Err(error) => panic!("budget={budget}: {error:?}"),
-                }
-            }
-        }
-        assert!(total > 1);
-        let last = cancelled.len();
-        assert!(last > 0);
-        assert_eq!(cancelled, (1..=last as u64).collect::<Vec<_>>());
-    }
-
-    /// Drive a classic `histogram_quantile` through its count replay, answering each count request. `replay`
-    /// gets the work range (exclusive start, inclusive end) of each step call that continues the count replay
-    /// to its next count request.
-    fn classic_quantile(
-        plan: &Plan,
-        control: &Control,
-        account: &QueryAccounting,
-        replay: &mut Vec<(u64, u64)>,
-    ) -> Result<f64, EvaluationError> {
-        let cache = current_cache();
-        let mut step = distribution_step(plan, account);
-        for row in 0..2 {
-            step.active.push(Active {
-                row,
-                kind: 1,
-                skip: false,
-            });
-        }
-        let mut value = None;
-        loop {
-            let preparation = Preparation { cache: &cache };
-            let replaying = matches!(
-                step.phase,
-                Phase::Classic(_)
-                    | Phase::Count {
-                        mutating: false,
-                        ..
-                    }
-            );
-            let before = account.snapshot().work;
-            let action = step.advance(distribution_options(), preparation, b"", control, account);
-            if replaying && matches!(action, Ok(Action::Child { .. })) {
-                replay.push((before, account.snapshot().work));
-            }
-            match action? {
-                Action::Child {
-                    ordinal: Some(&ordinal),
-                    ..
-                } => {
-                    let sample = EvaluatedSample {
-                        ordinal,
-                        labels: crate::model::sample_labels::SampleLabels::Borrowed(
-                            &plan.rows[ordinal].labels,
-                        ),
-                        value: OwnedValue::Float([1.0, 2.0][ordinal]),
-                        float_samples: Some(crate::base::statistics::OwnedSamples::new(account, 1)),
-                        source_time_ms: 2000,
-                        source_start_time_ms: 0,
-                        drop_name: false,
-                    };
-                    step.receive(sample, control, account)?;
-                }
-                Action::Child { ordinal: None, .. } => panic!("no scalar or vector child here"),
-                Action::Sample(sample) => {
-                    let OwnedValue::Float(result) = sample.value else {
-                        panic!("classic quantile is a float");
-                    };
-                    value = Some(result);
-                }
-                Action::Done(_) => return Ok(value.expect("one classic sample")),
-            }
-        }
-    }
-
-    #[test]
-    fn classic_count_replay_stops_at_the_first_poll_after_a_cancellation() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let mut rows = Vec::new();
-        for bound in [b"1".as_slice(), b"+Inf"] {
-            row(&mut rows, 1, &[(b"a", b"same"), (b"le", bound)]);
-        }
-        let plan = Plan::new(rows, &control, &account).unwrap();
-        let query = engine.query();
-        let mut replay = Vec::new();
-        let total = {
-            let before = query.snapshot().work;
-            // Half of the two observations fall in the bucket that ends at 1.
-            assert_eq!(
-                classic_quantile(&plan, &control, &query, &mut replay).unwrap(),
-                1.0
-            );
-            for range in &mut replay {
-                *range = (range.0 - before, range.1 - before);
-            }
-            query.snapshot().work - before
-        };
-        let mut cancelled = 0;
-        for budget in 1..total {
-            // The work units charged while the step continues the count replay to a count request; other units
-            // can be followed by work that does not poll (a received count's label comparison, the emission).
-            if !replay
-                .iter()
-                .any(|&(start, end)| start < budget && budget <= end)
-            {
-                continue;
-            }
-            let query = engine.query();
-            let control = Control::default();
-            let before = query.snapshot().work;
-            let outcome = crate::testing::test_storage::interrupt_after_work(
-                &query,
-                &control,
-                budget,
-                || classic_quantile(&plan, &control, &query, &mut Vec::new()),
-            );
-            // Each replay unit is charged right after a poll, so the cancellation it raises ends the step at
-            // the next poll, before any further work.
-            assert!(
-                matches!(
-                    outcome,
-                    Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                ),
-                "budget={budget}: {outcome:?}"
-            );
-            assert_eq!(query.snapshot().work - before, budget, "budget={budget}");
-            cancelled += 1;
-        }
-        assert!(cancelled > 0);
-    }
-
-    #[test]
     fn active_distribution_grouping_work_avoids_all_pairs() {
         let mut measured = Vec::new();
         for count in [128, 512] {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let control = Control::default();
-            let plan = Plan::new(interrupt_rows(count, 0), &control, &account).unwrap();
+            let plan = Plan::new(interrupt_rows(count, 0), &account).unwrap();
             let cache = current_cache();
             let mut step = distribution_step(&plan, &account);
             for row in 0..2 * count {
@@ -2008,7 +1655,6 @@ mod tests {
                 distribution_options(),
                 Preparation { cache: &cache },
                 b"",
-                &control,
                 &account,
             )
             .unwrap();
@@ -2045,7 +1691,6 @@ mod tests {
     fn active_distribution_keeps_sparse_order_skipped_ranges_and_native_phases() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let mut rows = Vec::new();
         for group in 0..18 {
             let value = format!("{:08}", 18 - group);
@@ -2065,7 +1710,7 @@ mod tests {
             row(&mut rows, 2, &[(b"__name__", b"h"), (b"a", value)]);
         }
         row(&mut rows, 1, &[(b"__name__", b"h"), (b"a", b"bad")]);
-        let plan = Plan::new(rows, &control, &account).unwrap();
+        let plan = Plan::new(rows, &account).unwrap();
         assert_eq!(plan.groups.len(), 18);
         let cache = current_cache();
         cache.borrow_mut().live.resize(18, Live::Absent);
@@ -2110,7 +1755,6 @@ mod tests {
             distribution_options(),
             Preparation { cache: &cache },
             b"",
-            &control,
             &account,
         )
         .unwrap();
@@ -2179,155 +1823,5 @@ mod tests {
                 AnnotationKind::MixedClassicNativeHistograms
             ]
         );
-    }
-
-    #[test]
-    fn active_distribution_interruption_discards_partial_ranges_before_choose() {
-        for count in [1, 2, 128, 512] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let plan = Plan::new(interrupt_rows(count, 0), &control, &account).unwrap();
-            let cache = current_cache();
-            let mut step = distribution_step(&plan, &account);
-            for row in 0..2 * count {
-                step.active.push(Active {
-                    row,
-                    kind: 1,
-                    skip: false,
-                });
-            }
-            let before = account.snapshot().work;
-            step.begin(
-                distribution_options(),
-                Preparation { cache: &cache },
-                b"",
-                &control,
-                &account,
-            )
-            .unwrap();
-            let total = account.snapshot().work - before;
-            drop(step);
-            drop(cache);
-            let mut budgets = vec![
-                1,
-                (total / 4).max(1),
-                (total / 2).max(1),
-                (total - 1).max(1),
-                total,
-            ];
-            // A run of consecutive budgets inside the ordering sort reaches every poll of a sift step.
-            budgets.extend((0..16).map(|offset| (total / 2 + offset).clamp(1, total)));
-            if total >= 8192 {
-                budgets.push(8192);
-            }
-            budgets.sort_unstable();
-            budgets.dedup();
-            for budget in budgets {
-                let control = Control::default();
-                let cache = current_cache();
-                let mut step = distribution_step(&plan, &account);
-                for row in 0..2 * count {
-                    step.active.push(Active {
-                        row,
-                        kind: 1,
-                        skip: false,
-                    });
-                }
-                let before = account.snapshot().work;
-                let outcome = crate::testing::test_storage::interrupt_after_work(
-                    &account,
-                    &control,
-                    budget,
-                    || {
-                        step.begin(
-                            distribution_options(),
-                            Preparation { cache: &cache },
-                            b"",
-                            &control,
-                            &account,
-                        )
-                    },
-                );
-                assert!(
-                    matches!(
-                        outcome,
-                        Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                    ),
-                    "count={count},budget={budget}"
-                );
-                assert!(!matches!(step.phase, Phase::Choose));
-                assert!(account.snapshot().work - before >= budget);
-            }
-        }
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let plan = Plan::new(Vec::new(), &control, &account).unwrap();
-        let cache = current_cache();
-        let mut step = distribution_step(&plan, &account);
-        control.cancellation.cancel();
-        assert!(matches!(
-            step.begin(
-                distribution_options(),
-                Preparation { cache: &cache },
-                b"",
-                &control,
-                &account,
-            ),
-            Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-        ));
-        assert!(!matches!(step.phase, Phase::Choose));
-    }
-
-    #[test]
-    fn constructor_interruption_prevents_terminal_publication() {
-        for count in [2, 128, 512] {
-            for last_kind in 0..=3 {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
-                let control = Control::default();
-                let rows = interrupt_rows(count, last_kind);
-                let before = account.snapshot().work;
-                let plan = Plan::new(rows, &control, &account).unwrap();
-                let total = account.snapshot().work - before;
-                assert_eq!(
-                    plan.groups.len(),
-                    count + usize::from(last_kind == 1 || last_kind == 3)
-                );
-                assert_eq!(
-                    plan.metadata.last().unwrap().native_group,
-                    (last_kind == 2).then_some(0)
-                );
-                drop(plan);
-                let mut budgets = vec![1, total / 4, total / 2, total - 1, total];
-                if total >= 8192 {
-                    budgets.push(8192);
-                }
-                budgets.sort_unstable();
-                budgets.dedup();
-                for budget in budgets {
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
-                    let control = Control::default();
-                    let rows = interrupt_rows(count, last_kind);
-                    let before = account.snapshot().work;
-                    let outcome = crate::testing::test_storage::interrupt_after_work(
-                        &account,
-                        &control,
-                        budget,
-                        || Plan::new(rows, &control, &account),
-                    );
-                    assert!(
-                        matches!(
-                            &outcome,
-                            Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                        ),
-                        "count={count},kind={last_kind},budget={budget}"
-                    );
-                    assert!(account.snapshot().work - before >= budget);
-                }
-            }
-        }
     }
 }

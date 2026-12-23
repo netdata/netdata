@@ -20,7 +20,6 @@ pub(crate) fn open_cursor<'a, S: Series>(
     control: &Control,
     account: &'a QueryAccounting,
 ) -> Result<SeriesReader<CursorSource<S::Vector<'a>>>, StorageError> {
-    control.check_now()?;
     if bounds.start_ms > bounds.end_ms {
         return Err(StorageError::Invalid("invalid stream bounds"));
     }
@@ -363,7 +362,6 @@ pub(crate) fn open_matrix_observed<'a, S: Series>(
     account: &'a QueryAccounting,
     initial: impl FnMut(SampleRef<'_>, &Row) -> Result<(), ExecutionError>,
 ) -> Result<Option<MatrixStream<CursorSource<S::Vector<'a>>>>, ExecutionError> {
-    control.check_now()?;
     prime_matrix_observed(
         open_source(series, physical, control, account)?,
         physical,
@@ -545,7 +543,6 @@ pub(crate) fn open_window_cursor<'a, S: Series>(
     )>,
     ExecutionError,
 > {
-    control.check_now()?;
     let source = open_source(series, bounds, control, account)?;
     let reader = prime_matrix_observed(source, bounds, initial_matrix, control, account, initial)?;
     Ok(reader.map(|matrix| {
@@ -653,23 +650,22 @@ fn prime_matrix_observed<C: VectorCursor>(
                 }
                 time_ms
             }
-            Ok(CursorNext::End) => return control.check().map(|()| None).map_err(Into::into),
+            Ok(CursorNext::End) => return Ok(None),
             Ok(CursorNext::BeforeNext) => {
                 return Err(StorageError::Invalid("missing terminal matrix reset").into());
             }
             Err(StorageError::Provider(_)) if lower_ms == end_ms => {
-                return control.check().map(|()| None).map_err(Into::into);
+                return Ok(None);
             }
             Err(error) => return Err(error.into()),
         };
         if lower_ms == end_ms {
-            return control.check().map(|()| None).map_err(Into::into);
+            return Ok(None);
         }
-        control.check()?;
         bounds.start_ms = first.max(seek_ms);
         if bounds.start_ms > bounds.end_ms {
             while let Ok(CursorNext::Point(_)) = source.read(physical, &mut row) {}
-            return control.check().map(|()| None).map_err(Into::into);
+            return Ok(None);
         }
         if seek_ms > first {
             source.release(seek_ms, &mut row)?;

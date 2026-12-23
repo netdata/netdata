@@ -69,11 +69,10 @@ impl StoredWindow {
 fn at_time(
     mut window: StoredWindow,
     operands: &mut RangeOperands,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<StoredWindow, ExecutionError> {
     for (slot, operand) in operands {
-        window.parameters[*slot] = operand.evaluate(window.value_time_ms, control, account)?;
+        window.parameters[*slot] = operand.evaluate(window.value_time_ms, account)?;
     }
     Ok(window)
 }
@@ -125,7 +124,6 @@ where
         let mut members = Vec::new();
         if changing {
             for (ordinal, row) in roster.iter().enumerate() {
-                run.control.check()?;
                 let reader = match open_matrix(
                     row,
                     run.scope.data_bounds,
@@ -184,7 +182,6 @@ where
         time: i64,
         ordinal: usize,
         series: &impl Series,
-        control: &Control,
         account: &QueryAccounting,
         row: &mut crate::eval::series::Row,
     ) -> Result<(Option<ValueParts>, usize), ExecutionError> {
@@ -195,7 +192,7 @@ where
         };
         let (value, reached) = effects.apply_reaching(point, time, ordinal, |_| {
             Ok(crate::frontend::bytes::Bytes::Borrowed(
-                maps::series_label(series, b"__name__", control, account)?.unwrap_or_default(),
+                maps::series_label(series, b"__name__", account).unwrap_or_default(),
             ))
         })?;
         let Some(value) = value else {
@@ -207,7 +204,7 @@ where
                 let value = OwnedValue::from_sample_with(
                     value,
                     crate::histogram::work::HistogramWork::streaming(row),
-                )?;
+                );
                 let float_samples = crate::base::statistics::hold_float(account, value.as_ref());
                 Ok((
                     Some(ValueParts {
@@ -228,7 +225,7 @@ where
         row: &mut crate::eval::series::Row,
     ) -> Result<super::graph::TickVector, ExecutionError> {
         let physical = Self::physical(spec, run);
-        let window = at_time(spec.window, &mut self.operands, run.control, run.account)?;
+        let window = at_time(spec.window, &mut self.operands, run.account)?;
         let mut output =
             super::graph::TickVector::with_capacity(window.value_time_ms, roster.len());
         // Go checks the function's matrix, then each map's output, before a later map filters it.
@@ -240,7 +237,6 @@ where
         }
         let mut repeated: Option<usize> = None;
         for (ordinal, series_row) in roster.iter().enumerate() {
-            run.control.check()?;
             let series = series_row;
             let value = if let Some((kind, smoothed)) = window.extended_rate {
                 let (request, offset) = run.rate_clock(&spec.plan, physical.end_ms);
@@ -272,7 +268,6 @@ where
                     run.scope.prepared.sample_statistics_time(
                         spec.plan.fold,
                         window.value_time_ms,
-                        run.control,
                         run.account,
                     )?;
                 }
@@ -315,7 +310,7 @@ where
                 continue;
             };
             if check {
-                duplicate |= self.collisions.duplicate(ordinal, run.control)?;
+                duplicate |= self.collisions.duplicate(ordinal);
             }
             let (value, reached) = Self::map_value(
                 &mut run.map_effects,
@@ -323,12 +318,11 @@ where
                 window.value_time_ms,
                 ordinal,
                 series,
-                run.control,
                 run.account,
                 row,
             )?;
             if let Some(checks) = &mut self.label_checks
-                && let Some(depth) = checks.duplicate(ordinal, reached, run.control)?
+                && let Some(depth) = checks.duplicate(ordinal, reached)
             {
                 repeated = Some(repeated.map_or(depth, |first| first.min(depth)));
             }
@@ -369,7 +363,7 @@ where
         let physical = Self::physical(spec, run);
         let mut window = spec.window;
         window.value_time_ms = time;
-        window = at_time(window, &mut self.operands, run.control, run.account)?;
+        window = at_time(window, &mut self.operands, run.account)?;
         let final_tick = time.wrapping_add(window.output.interval_ms) > window.output.end_ms;
         let read = if self.first {
             Read::Forward
@@ -410,7 +404,7 @@ where
                 continue;
             };
             if check {
-                duplicate |= self.collisions.duplicate(member.ordinal, run.control)?;
+                duplicate |= self.collisions.duplicate(member.ordinal);
             }
             let (value, reached) = Self::map_value(
                 &mut run.map_effects,
@@ -418,12 +412,11 @@ where
                 time,
                 member.ordinal,
                 series,
-                run.control,
                 run.account,
                 row,
             )?;
             if let Some(checks) = &mut self.label_checks
-                && let Some(depth) = checks.duplicate(member.ordinal, reached, run.control)?
+                && let Some(depth) = checks.duplicate(member.ordinal, reached)
             {
                 repeated = Some(repeated.map_or(depth, |first| first.min(depth)));
             }
@@ -529,7 +522,6 @@ impl FoldRun<'_> {
             self.scope.prepared.sample_statistics_time(
                 self.plan.fold,
                 window.value_time_ms,
-                self.control,
                 self.account,
             )?;
         }
@@ -623,7 +615,6 @@ impl FoldRun<'_> {
                 self.scope.prepared.sample_statistics_time(
                     self.plan.fold,
                     window.value_time_ms,
-                    self.control,
                     self.account,
                 )?;
             }
@@ -683,13 +674,10 @@ impl FoldRun<'_> {
                             if window.anchored_transition
                                 && sample.time_ms <= input.range_start_ms =>
                         {
-                            kernel_error = step
-                                .replace_transition_anchor_with(
-                                    sample,
-                                    crate::histogram::work::HistogramWork::streaming(&arithmetic),
-                                )
-                                .err()
-                                .map(Into::into);
+                            step.replace_transition_anchor_with(
+                                sample,
+                                crate::histogram::work::HistogramWork::streaming(&arithmetic),
+                            );
                         }
                         Reducer::Window(kernel) => {
                             kernel_error = kernel
@@ -747,7 +735,6 @@ impl FoldRun<'_> {
             self.scope.prepared.sample_statistics_time(
                 self.plan.fold,
                 window.value_time_ms,
-                control,
                 account,
             )?;
             let result = match reducer {
@@ -760,7 +747,6 @@ impl FoldRun<'_> {
                     .into(),
                 Reducer::Window(mut kernel) => numeric::finish_window(
                     &mut kernel,
-                    control,
                     account,
                     &mut self.work,
                     &mut self.numeric_scratch,
@@ -785,7 +771,7 @@ impl FoldRun<'_> {
         mut result: Output,
         units: u64,
     ) -> Result<Option<ValueParts>, ExecutionError> {
-        let (control, account) = (self.control, self.account);
+        let account = self.account;
         if units == 0 {
             return Ok(None);
         }
@@ -794,14 +780,14 @@ impl FoldRun<'_> {
             || result.annotations.iter().any(Option::is_some)
             || matches!(window.function, RangeFunction::Rate(kind) if kind.checks_counter_name())
         {
-            let name = projected_labels(series, LabelProjection::All, control)?.0;
+            let name = projected_labels(series, LabelProjection::All).0;
             result.check_counter_name(window.function, name);
-            self.annotations(&result, Some(window.parameters[0]), name)?;
+            self.annotations(&result, Some(window.parameters[0]), name);
         }
         if let Some(value) = result.value {
             if window.labels() != LabelProjection::All {
                 let first = (series.label_count() != 0).then(|| series.label(0).name);
-                crate::plan::rules::check_reserved_name(first, account, control)?;
+                crate::plan::rules::check_reserved_name(first, account)?;
             }
             return Ok(Some(ValueParts {
                 value,

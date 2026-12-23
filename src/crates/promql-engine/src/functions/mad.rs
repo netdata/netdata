@@ -8,7 +8,7 @@ use crate::{
     },
     model::annotations::AnnotationKind,
     model::value::{SampleRef, SampleValueRef},
-    storage::{Control, StorageError},
+    storage::StorageError,
 };
 use go_std::math::{quiet_nan, source_sub};
 
@@ -39,12 +39,8 @@ impl Median {
         self.selector.receive_with(value, work);
         value
     }
-    fn finish_pass(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<[u64; 2]>, StorageError> {
-        self.selector.finish_pass(control, account)
+    fn finish_pass(&mut self, account: &QueryAccounting) -> Result<Option<[u64; 2]>, StorageError> {
+        self.selector.finish_pass(account)
     }
 }
 
@@ -79,34 +75,25 @@ impl Step {
     }
 
     #[cfg(test)]
-    pub(crate) fn receive(
-        &mut self,
-        sample: SampleRef<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), StorageError> {
-        self.receive_with(
-            sample,
-            crate::histogram::work::HistogramWork::new(control, account),
-        )
+    pub(crate) fn receive(&mut self, sample: SampleRef<'_>, account: &QueryAccounting) {
+        self.receive_with(sample, crate::histogram::work::HistogramWork::new(account))
     }
 
     pub(crate) fn receive_with(
         &mut self,
         sample: SampleRef<'_>,
         work: crate::histogram::work::HistogramWork<'_>,
-    ) -> Result<(), StorageError> {
-        work.check_cancelled()?;
+    ) -> () {
         if sample.value.is_stale() {
-            return Ok(());
+            return;
         }
         match &mut self.phase {
             Phase::Membership(first) => {
-                work.charge(1);
+                work.step(1);
                 if let SampleValueRef::Float(value) = sample.value {
                     self.count += 1;
                     self.raw_nan |= value.is_nan();
-                    work.charge(2);
+                    work.step(2);
                     first.receive(ordered_key(value));
                     self.observe(value);
                 } else {
@@ -120,7 +107,6 @@ impl Step {
                 }
             }
         }
-        Ok(())
     }
 
     fn observe(&mut self, value: f64) {
@@ -158,7 +144,6 @@ impl Step {
 
     pub(crate) fn finish_pass(
         &mut self,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<crate::functions::temporal_quantile::Pass, StorageError> {
         if let Phase::Membership(first) = &self.phase {
@@ -178,7 +163,7 @@ impl Step {
         let Phase::Rank(median) = &mut self.phase else {
             unreachable!("completed membership")
         };
-        let Some(keys) = median.finish_pass(control, account)? else {
+        let Some(keys) = median.finish_pass(account)? else {
             return Ok(crate::functions::temporal_quantile::Pass::Replay);
         };
         let ambiguous_nan = self.mixed_nan && keys.contains(&NAN_KEY);
@@ -220,12 +205,13 @@ impl Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::Control;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::EngineAccounting,
         histogram::FloatHistogram,
         model::value::STALE_NAN_BITS,
-        storage::{Interrupted, Series, TimeBounds},
+        storage::{Series, TimeBounds},
         testing::{
             live_window,
             test_storage::{
@@ -240,17 +226,16 @@ mod tests {
         fn receive(
             &mut self,
             sample: SampleRef<'_>,
-            control: &Control,
             account: &QueryAccounting,
         ) -> Result<(), StorageError> {
-            Step::receive(self, sample, control, account)
+            Step::receive(self, sample, account);
+            Ok(())
         }
         fn finish_pass(
             &mut self,
-            control: &Control,
             account: &QueryAccounting,
         ) -> Result<Option<NumericRangeOutput>, StorageError> {
-            match Step::finish_pass(self, control, account)? {
+            match Step::finish_pass(self, account)? {
                 crate::functions::temporal_quantile::Pass::Complete(output) => Ok(Some(output)),
                 crate::functions::temporal_quantile::Pass::Replay => Ok(None),
                 crate::functions::temporal_quantile::Pass::Backing(_) => {
@@ -452,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn errors_and_cancellation_end_every_median_replay_phase() {
+    fn errors_end_every_median_replay_phase() {
         for page in [1, 17, 1024] {
             // The ladder has one nonzero key at every nibble. A zero majority
             // forces all 16 center digits and all 16 deviation digits.
@@ -464,7 +449,7 @@ mod tests {
             drop(evaluate(&normal, window(35), &control, &account).unwrap());
             let operations = normal.operations.into_inner();
             for pass in [1, 2, 16, 17, 32] {
-                for cancel in [false, true] {
+                {
                     let engine = EngineAccounting::default();
                     let account = engine.query();
                     let control = Control::default();
@@ -472,17 +457,9 @@ mod tests {
                     let operation = pass_first_read(&operations, pass);
                     let mut source =
                         ScriptedSeries::new(ladder(), &control, b"injected median replay failure");
-                    if cancel {
-                        source.cancel_at = Some(operation);
-                    } else {
-                        source.failure = Some(operation);
-                    }
+                    source.failure = Some(operation);
                     let error = evaluate(&source, window(35), &control, &account).unwrap_err();
-                    if cancel {
-                        assert_eq!(error, StorageError::Interrupted(Interrupted::Cancelled));
-                    } else {
-                        assert!(matches!(error, StorageError::Provider(_)));
-                    }
+                    assert!(matches!(error, StorageError::Provider(_)));
                     let passes = 1 + source
                         .operations
                         .borrow()

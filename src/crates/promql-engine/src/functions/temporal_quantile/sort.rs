@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Inverse all-NaN permutation of pinned Go sort/zsortinterface.go; see NOTICE.
-use crate::{
-    base::accounting::QueryAccounting,
-    storage::{Control, StorageError},
-};
+use crate::{base::accounting::QueryAccounting, storage::StorageError};
 
 fn bits(value: u128) -> u32 {
     u128::BITS - value.leading_zeros()
@@ -75,7 +72,6 @@ fn pattern_partners(count: u64) -> [u64; 3] {
 pub(crate) fn all_nan_ordinal(
     count: u64,
     mut position: u64,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<u64, StorageError> {
     if position >= count {
@@ -86,7 +82,6 @@ pub(crate) fn all_nan_ordinal(
     let mut balanced = true;
     let mut phases = 0;
     while remaining > 12 && limit > 0 {
-        control.check()?;
         account.work(1);
         if !balanced {
             limit -= 1;
@@ -100,7 +95,6 @@ pub(crate) fn all_nan_ordinal(
             position = remaining - 1 - position;
         } else {
             for last in 0..remaining {
-                control.check()?;
                 account.work(1);
                 if position < last {
                     position = inverse_sift(position, 0, last);
@@ -108,14 +102,12 @@ pub(crate) fn all_nan_ordinal(
                 position = swapped(position, 0, last);
             }
             for root in 0..=(remaining - 1) / 2 {
-                control.check()?;
                 account.work(1);
                 position = inverse_sift(position, root, remaining);
             }
         }
     }
     for phase in (0..phases).rev() {
-        control.check()?;
         account.work(1);
         let length = count - phase;
         let was_balanced = phase == 0 || (u128::from(length) + 1) / 8 <= 1;
@@ -147,10 +139,8 @@ pub(crate) fn all_nan_ordinal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        base::accounting::EngineAccounting, storage::Interrupted,
-        testing::test_storage::interrupt_during,
-    };
+
+    use crate::base::accounting::EngineAccounting;
 
     #[test]
     fn inverse_sort_retains_original_go_selected_origins() {
@@ -165,30 +155,14 @@ mod tests {
         ] {
             let engine = EngineAccounting::default();
             let account = engine.query();
-            let control = Control::default();
             for (position, origin) in [0, (count - 1) / 2, count - 1].into_iter().zip(expected) {
                 assert_eq!(
-                    all_nan_ordinal(count, position, &control, &account).unwrap(),
+                    all_nan_ordinal(count, position, &account).unwrap(),
                     origin,
                     "count{count}/rank{position}"
                 );
             }
             assert!(account.snapshot().work < 5 * count);
         }
-    }
-
-    #[test]
-    fn inverse_heap_walk_checks_cancellation_without_raw_storage() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let result = interrupt_during(&account, &control, || {
-            all_nan_ordinal(100_000, 49_999, &control, &account)
-        });
-        assert!(matches!(
-            result,
-            Err(StorageError::Interrupted(Interrupted::Cancelled))
-        ));
-        assert!(account.snapshot().work >= 8192);
     }
 }

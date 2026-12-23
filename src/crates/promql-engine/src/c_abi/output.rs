@@ -8,7 +8,7 @@ use crate::{
     base::accounting::{QueryAccounting, QueryObservations},
     model::result::{OutputChunk, OutputError, OutputHeader, OutputSink},
     model::value::SampleValueRef,
-    storage::{Control, ControlStride, Interrupted},
+    storage::{Control, Interrupted},
 };
 
 pub(crate) fn value_type(value: crate::frontend::ast::ValueType) -> u32 {
@@ -115,33 +115,26 @@ pub(crate) fn annotation(value: crate::model::annotations::AnnotationRef<'_>) ->
 
 fn output_labels(
     values: &[crate::storage::LabelRef<'_>],
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<Vec<types::Label>, Interrupted> {
-    control.check()?;
+) -> Vec<types::Label> {
     let mut labels = Vec::new();
-    fill_output_labels(&mut labels, values, control, account)?;
-    Ok(labels)
+    fill_output_labels(&mut labels, values, account);
+    labels
 }
 
 fn fill_output_labels(
     labels: &mut Vec<types::Label>,
     values: &[crate::storage::LabelRef<'_>],
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<(), Interrupted> {
+) {
     labels.clear();
-    // Both callers check the full deadline before conversion and before delivery.
-    let mut stride = ControlStride::new(control);
     for value in values {
-        stride.tick()?;
         account.work(1);
         labels.push(types::Label {
             name: types::Bytes::of(value.name),
             value: types::Bytes::of(value.value),
         });
     }
-    Ok(())
 }
 
 pub(crate) struct Sink {
@@ -184,7 +177,7 @@ impl Sink {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<bool, OutputError> {
-        let labels = output_labels(values, control, account)?;
+        let labels = output_labels(values, account);
         let row = types::Chunk {
             kind: types::CHUNK_SERIES,
             reserved: 0,
@@ -199,7 +192,6 @@ impl Sink {
                 },
             },
         };
-        control.check()?;
         let mut error = types::Bytes::default();
         let status = unsafe {
             self.table.chunk.expect("validated metadata output")(
@@ -275,8 +267,7 @@ impl OutputSink for Sink {
         let callback = self
             .final_identity
             .ok_or(OutputError::FinalIdentityUnavailable)?;
-        let labels = output_labels(labels, control, account)?;
-        control.check()?;
+        let labels = output_labels(labels, account);
         let mut error = types::Bytes::default();
         let status = unsafe {
             callback(
@@ -321,7 +312,6 @@ impl OutputSink for Sink {
         account: &QueryAccounting,
     ) -> Result<(), OutputError> {
         let value = header(value);
-        control.check()?;
         let mut error = types::Bytes::default();
         let status = unsafe {
             self.table.begin.expect("validated output begin")(
@@ -349,7 +339,6 @@ impl OutputSink for Sink {
             OutputChunk::Annotations(value) => {
                 annotations = Vec::new();
                 for value in value.iter() {
-                    control.check()?;
                     account.work(1);
                     annotations.push(annotation(value));
                 }
@@ -390,13 +379,11 @@ impl OutputSink for Sink {
                 points: source_points,
             } => {
                 let labels = self.labels.get_or_insert_with(Vec::new);
-                fill_output_labels(labels, source_labels, control, account)?;
+                fill_output_labels(labels, source_labels, account);
                 let point_view = if let [point] = source_points
                     && let SampleValueRef::Float(value) = point.value
                 {
-                    control.check()?;
                     account.work(1);
-                    control.check_cancelled()?;
                     account.work(1);
                     singleton = types::Sample {
                         time_ms: point.time_ms,
@@ -413,7 +400,6 @@ impl OutputSink for Sink {
                     integer_histograms = Vec::new();
                     // Finish all histogram buffers before recording pointers that growth could invalidate.
                     for point in source_points {
-                        control.check()?;
                         account.work(1);
                         match point.value {
                             SampleValueRef::Float(_) => (),
@@ -427,7 +413,6 @@ impl OutputSink for Sink {
                     }
                     let (mut float_index, mut integer_index) = (0, 0);
                     for point in source_points {
-                        control.check()?;
                         account.work(1);
                         let value = match point.value {
                             SampleValueRef::Float(value) => float_value(value),
@@ -481,7 +466,6 @@ impl OutputSink for Sink {
                 }
             }
         };
-        control.check()?;
         let mut error = types::Bytes::default();
         let status = unsafe {
             self.table.chunk.expect("validated output chunk")(

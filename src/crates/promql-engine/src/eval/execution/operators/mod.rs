@@ -49,7 +49,6 @@ impl<'q> PreparedQuery<'q> {
     pub(super) fn prepare(
         query: &'q CompiledQuery,
         prepared: &Prepared<'_>,
-        control: &Control,
         account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
         let header = prepared.evaluator_header();
@@ -57,25 +56,23 @@ impl<'q> PreparedQuery<'q> {
             // Go activates the evaluation grid after Select and before reaching the expression.
             return Ok(Self::InactiveGrid);
         }
-        if let Some(plan) = scalar::ScalarPlan::prepare(query, prepared, control, account)? {
+        if let Some(plan) = scalar::ScalarPlan::prepare(query, prepared, account) {
             return Ok(Self::Scalar(plan));
         }
-        let root =
-            query
-                .expression
-                .arena
-                .unparenthesized(query.expression.root, control, account)?;
+        let root = query
+            .expression
+            .arena
+            .unparenthesized(query.expression.root, account);
         let fragment = if matches!(
             query.expression.arena[root].expression,
             Expr::Subquery { .. }
         ) {
             Fragment::BareSubquery {
                 ast: root,
-                inner: prepared.subquery_scope(root, control, account)?,
+                inner: prepared.subquery_scope(root, account)?,
             }
         } else {
-            let (series_root, input) =
-                SeriesRoot::from_expression(query, prepared, root, control, account)?;
+            let (series_root, input) = SeriesRoot::from_expression(query, prepared, root, account);
             if vector_vector_binary(query, root) {
                 Fragment::Binary {
                     ast: root,
@@ -89,13 +86,10 @@ impl<'q> PreparedQuery<'q> {
                 input,
                 query.expression.root,
                 None,
-                control,
                 account,
             )? {
                 Fragment::Ready(graph)
-            } else if let Some(plan) =
-                matrix::MatrixPlan::prepare(query, prepared, control, account)?
-            {
+            } else if let Some(plan) = matrix::MatrixPlan::prepare(query, prepared, account) {
                 return Ok(Self::Matrix(plan));
             } else {
                 Plan::prepare(
@@ -106,12 +100,11 @@ impl<'q> PreparedQuery<'q> {
                     query.expression.root,
                     false,
                     None,
-                    control,
                     account,
                 )?
             }
         };
-        compile_operands(fragment, query, prepared, control, account).map(Self::Graph)
+        compile_operands(fragment, query, prepared, account).map(Self::Graph)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -134,7 +127,7 @@ impl<'q> PreparedQuery<'q> {
             Self::InactiveGrid => {
                 scope
                     .prepared
-                    .activate(scope.prepared.evaluator_header(), control, account)?;
+                    .activate(scope.prepared.evaluator_header(), account)?;
                 Ok(())
             }
         };
@@ -248,7 +241,6 @@ impl MatrixCall {
     fn finish_generic(
         self,
         prepared: &Prepared<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         match self {
@@ -257,13 +249,12 @@ impl MatrixCall {
                     format_args!(
                         "unexpected error: interface conversion: parser.Expr is *parser.ParenExpr, not *parser.MatrixSelector"
                     ),
-                    control,
                     account,
-                )?;
+                );
                 Err(EvaluationError::WrappedRuntime(text).into())
             }
             Self::Generic(RangeFunction::Rate(RateFunction::Instant { .. })) => {
-                prepared.index_error(0, 0, control).map_err(Into::into)
+                prepared.index_error(0, 0).map_err(Into::into)
             }
             _ => Ok(()),
         }
@@ -323,21 +314,12 @@ impl FoldRun<'_> {
         std::mem::replace(self.notes, AnnotationBuilder::new())
     }
 
-    fn merge_notes(&mut self, later: AnnotationBuilder) -> Result<(), ExecutionError> {
-        self.notes.merge(
-            later,
-            &self.compiled.expression.source,
-            Some(self.control),
-            self.account,
-        )?;
-        Ok(())
+    fn merge_notes(&mut self, later: AnnotationBuilder) -> () {
+        self.notes
+            .merge(later, &self.compiled.expression.source, self.account);
     }
 
-    fn window_notes(
-        &mut self,
-        kinds: &[Option<AnnotationKind>],
-        metric: &[u8],
-    ) -> Result<(), ExecutionError> {
+    fn window_notes(&mut self, kinds: &[Option<AnnotationKind>], metric: &[u8]) -> () {
         let span = self.argument_span(self.plan.argument);
         for kind in kinds.iter().copied().flatten() {
             self.notes.add(
@@ -345,11 +327,9 @@ impl FoldRun<'_> {
                 metric,
                 span,
                 &self.compiled.expression.source,
-                self.control,
                 self.account,
-            )?;
+            );
         }
-        Ok(())
     }
 
     /// The metric name that an aggregation sees on a member. A function that drops the name has
@@ -362,12 +342,7 @@ impl FoldRun<'_> {
         }
     }
 
-    fn group_annotation(
-        &mut self,
-        root: NodeId,
-        kind: AnnotationKind,
-        metric: &[u8],
-    ) -> Result<(), ExecutionError> {
+    fn group_annotation(&mut self, root: NodeId, kind: AnnotationKind, metric: &[u8]) -> () {
         let expression = &self.compiled.expression;
         let Expr::Aggregate {
             expression: Some(child),
@@ -376,22 +351,18 @@ impl FoldRun<'_> {
         else {
             unreachable!("grouped aggregate")
         };
-        let child = self.scope.prepared.preprocessing.child(
-            expression,
-            root,
-            *child,
-            self.control,
-            self.account,
-        )?;
+        let child = self
+            .scope
+            .prepared
+            .preprocessing
+            .child(expression, root, *child, self.account);
         self.notes.add(
             kind,
             metric,
             expression.arena[child].span,
             &expression.source,
-            self.control,
             self.account,
-        )?;
-        Ok(())
+        );
     }
 
     fn annotations(
@@ -399,9 +370,9 @@ impl FoldRun<'_> {
         result: &crate::functions::range::step::Output,
         quantile: Option<f64>,
         metric: &[u8],
-    ) -> Result<(), ExecutionError> {
+    ) -> () {
         if !result.invalid_quantile && result.annotations.iter().all(Option::is_none) {
-            return Ok(());
+            return;
         }
         let expression = &self.compiled.expression;
         let Expr::Call { arguments, .. } = &expression.arena[self.plan.fold].expression else {
@@ -411,30 +382,21 @@ impl FoldRun<'_> {
             expression,
             self.plan.fold,
             arguments[0],
-            self.control,
             self.account,
-        )?;
+        );
         let span = self.argument_span(id);
         if result.invalid_quantile {
             self.notes.add_invalid_quantile(
                 quantile.expect("ranked quantile parameter"),
                 span,
                 &expression.source,
-                self.control,
                 self.account,
-            )?;
+            );
         }
         for kind in result.annotations.into_iter().flatten() {
-            self.notes.add(
-                kind,
-                metric,
-                span,
-                &expression.source,
-                self.control,
-                self.account,
-            )?;
+            self.notes
+                .add(kind, metric, span, &expression.source, self.account);
         }
-        Ok(())
     }
 
     fn credit_input(
@@ -445,14 +407,11 @@ impl FoldRun<'_> {
         first_label: Option<&[u8]>,
     ) -> Result<(), ExecutionError> {
         self.progress.add(units);
-        self.scope.prepared.sample_statistics_time(
-            self.plan.fold,
-            time,
-            self.control,
-            self.account,
-        )?;
+        self.scope
+            .prepared
+            .sample_statistics_time(self.plan.fold, time, self.account)?;
         if present && self.plan.projection != LabelProjection::All {
-            crate::plan::rules::check_reserved_name(first_label, self.account, self.control)?;
+            crate::plan::rules::check_reserved_name(first_label, self.account)?;
         }
         Ok(())
     }
@@ -494,7 +453,7 @@ impl FoldRun<'_> {
             && matches!(value, SampleValueRef::Float(_))
             && crate::functions::range::rates::possible_non_counter_name(name)
         {
-            self.window_notes(&[Some(AnnotationKind::PossibleNonCounter)], name)?;
+            self.window_notes(&[Some(AnnotationKind::PossibleNonCounter)], name);
         }
         if self.map_effects.is_empty() {
             return Ok((Some(SelectorValue::Borrowed(value)), Some(0)));
@@ -570,7 +529,6 @@ impl Plan {
         root_ast: NodeId,
         force_graph: bool,
         grid_override: Option<Grid>,
-        control: &Control,
         account: &'q QueryAccounting,
     ) -> Result<Fragment<'q>, ExecutionError> {
         let unsupported =
@@ -604,7 +562,7 @@ impl Plan {
         let mut inner_grid = grid;
         let map_grid = inner_grid;
         let mut graph_maps = Vec::<(NodeId, graph::MapOperator)>::new();
-        if has_graph_input(query, node, control, account)? {
+        if has_graph_input(query, node, account)? {
             while !matches!(
                 arena[node].expression,
                 Expr::Aggregate { .. } | Expr::Selector(_)
@@ -613,7 +571,7 @@ impl Plan {
             {
                 let ast = node;
                 let Some((operator, child)) =
-                    graph::MapOperator::parse(ast, query, prepared, control, account)?
+                    graph::MapOperator::parse(ast, query, prepared, account)?
                 else {
                     return Err(unsupported().into());
                 };
@@ -629,7 +587,7 @@ impl Plan {
                 ..
             } if graph_aggregate(&arena[node].expression) => {
                 let root = node;
-                node = arena.unparenthesized(*child, control, account)?;
+                node = arena.unparenthesized(*child, account);
                 Some(root)
             }
             _ => None,
@@ -643,7 +601,7 @@ impl Plan {
             || aggregate.is_some()
             || !graph_maps.is_empty()
         {
-            graph_input(query, node, prepared, control, account)?
+            graph_input(query, node, prepared, account)?
         } else {
             (node, None)
         };
@@ -652,14 +610,11 @@ impl Plan {
                 return Err(unsupported().into());
             }
             if number_leaf(query, node) {
-                let number =
-                    match scalar::OperandPlan::prepare(query, prepared, node, control, account)? {
-                        Some(number) => number,
-                        None => scalar::prepare_graph_number(
-                            query, prepared, node, false, control, account,
-                        )?
+                let number = match scalar::OperandPlan::prepare(query, prepared, node, account) {
+                    Some(number) => number,
+                    None => scalar::prepare_graph_number(query, prepared, node, false, account)
                         .ok_or_else(unsupported)?,
-                    };
+                };
                 let mut plan = Self::computed_clock(node, root, map_grid);
                 map_grid
                     .end_ms
@@ -675,7 +630,6 @@ impl Plan {
                     query.options.delayed_name_removal,
                     query,
                     prepared,
-                    control,
                     root_ast,
                     account,
                     graph::GraphInput::Number(number),
@@ -707,7 +661,6 @@ impl Plan {
                     input,
                     root_ast,
                     grid_override,
-                    control,
                     account,
                 )?
             {
@@ -816,7 +769,7 @@ impl Plan {
             };
             if let Some(smooth) = smooth {
                 return Ok(Fragment::Ready(graph::Graph::smoothed(
-                    plan, smooth, graph_maps, map_grid, query, prepared, control, root_ast, account,
+                    plan, smooth, graph_maps, map_grid, query, prepared, root_ast, account,
                 )?));
             }
             return Ok(Fragment::Ready(graph::Graph::raw(
@@ -826,7 +779,6 @@ impl Plan {
                 query.options.delayed_name_removal,
                 query,
                 prepared,
-                control,
                 root_ast,
                 account,
                 graph::GraphInput::Storage,
@@ -843,17 +795,15 @@ impl Plan {
             }
             let ast = node;
             let previous_maps = maps.len();
-            if let Some(child) =
-                maps::map_child(query, prepared, node, &mut maps, control, account)?
-            {
-                node = arena.unparenthesized(child, control, account)?;
+            if let Some(child) = maps::map_child(query, prepared, node, &mut maps, account)? {
+                node = arena.unparenthesized(child, account);
                 if maps.len() != previous_maps {
                     let Some((Some(operator), parsed_child)) =
-                        graph::MapOperator::parse(ast, query, prepared, control, account)?
+                        graph::MapOperator::parse(ast, query, prepared, account)?
                     else {
                         return Err(unsupported().into());
                     };
-                    if arena.unparenthesized(parsed_child, control, account)? != node {
+                    if arena.unparenthesized(parsed_child, account) != node {
                         return Err(unsupported().into());
                     }
                     window_maps.push((ast, operator));
@@ -868,7 +818,7 @@ impl Plan {
                 return Err(unsupported().into());
             };
             if let Some((Some(operator), child)) =
-                graph::MapOperator::parse(node, query, prepared, control, account)?
+                graph::MapOperator::parse(node, query, prepared, account)?
                 && operator.requires_vector_input()
             {
                 window_maps.push((node, operator));
@@ -876,13 +826,10 @@ impl Plan {
                 continue;
             }
             if function.name == "absent_over_time" {
-                let argument = prepared.preprocessing.child(
-                    &query.expression,
-                    node,
-                    arguments[0],
-                    control,
-                    account,
-                )?;
+                let argument =
+                    prepared
+                        .preprocessing
+                        .child(&query.expression, node, arguments[0], account);
                 if node == root && matches!(series_root, SeriesRoot::Values) {
                     series_root = SeriesRoot::AbsentOverTime(argument);
                 } else {
@@ -907,12 +854,12 @@ impl Plan {
             let mut values = [0.; 2];
             let mut nodes = [None; 2];
             for (index, (slot, &parameter)) in values.iter_mut().zip(parameters).enumerate() {
-                let id = arena.unparenthesized(parameter, control, account)?;
-                if let Some(value) = scalar::parameter(query, prepared, id, control, account)? {
+                let id = arena.unparenthesized(parameter, account);
+                if let Some(value) = scalar::parameter(query, prepared, id, account)? {
                     *slot = value;
                     continue;
                 }
-                if scalar::graph_operand(query, prepared, id, control, account)?.is_none() {
+                if scalar::graph_operand(query, prepared, id, account).is_none() {
                     return Err(unsupported().into());
                 }
                 nodes[index] = Some(id);
@@ -921,17 +868,12 @@ impl Plan {
                 function,
                 values,
                 nodes,
-                arena.unparenthesized(*matrix, control, account)?,
+                arena.unparenthesized(*matrix, account),
             );
         };
-        let (_, prepared_argument) = crate::plan::rules::matrix_argument(
-            &query.expression,
-            prepared,
-            node,
-            control,
-            account,
-        )?
-        .expect("range function matrix argument");
+        let (_, prepared_argument) =
+            crate::plan::rules::matrix_argument(&query.expression, prepared, node, account)
+                .expect("range function matrix argument");
         let generic = matches!(arena[prepared_argument].expression, Expr::Paren(_));
         if let Expr::Subquery { expression, .. } = arena[argument].expression {
             if reversed {
@@ -947,7 +889,6 @@ impl Plan {
                 function,
                 parameters,
                 parameter_nodes,
-                control,
                 account,
             )?;
             if generic {
@@ -992,14 +933,8 @@ impl Plan {
         } else if generic {
             MatrixCall::Generic(function)
         } else if (s.anchored || s.smoothed)
-            && crate::plan::rules::matrix_modifier_error(
-                &query.expression,
-                prepared,
-                node,
-                control,
-                account,
-            )?
-            .is_some()
+            && crate::plan::rules::matrix_modifier_error(&query.expression, prepared, node, account)
+                .is_some()
         {
             MatrixCall::RejectedModifier
         } else {
@@ -1026,7 +961,6 @@ impl Plan {
                 query.options.delayed_name_removal,
                 query,
                 prepared,
-                control,
                 root_ast,
                 account,
                 graph::GraphInput::Storage,
@@ -1256,7 +1190,6 @@ impl Plan {
                 query.options.delayed_name_removal,
                 query,
                 prepared,
-                control,
                 root_ast,
                 account,
                 graph::GraphInput::Storage,
@@ -1295,7 +1228,6 @@ impl Plan {
                 query.options.delayed_name_removal,
                 query,
                 prepared,
-                control,
                 root_ast,
                 account,
                 graph::GraphInput::Storage,
@@ -1320,7 +1252,6 @@ impl Plan {
                 query.options.delayed_name_removal,
                 query,
                 prepared,
-                control,
                 root_ast,
                 account,
                 graph::GraphInput::Storage,
@@ -1334,19 +1265,18 @@ impl Plan {
         &self,
         query: &CompiledQuery,
         prepared: &Prepared<'_>,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<RangeOperands, ExecutionError> {
+    ) -> RangeOperands {
         let mut operands = Vec::new();
         for (slot, node) in self.parameter_nodes.iter().enumerate() {
             let Some(node) = *node else {
                 continue;
             };
-            let plan = scalar::graph_operand(query, prepared, node, control, account)?
+            let plan = scalar::graph_operand(query, prepared, node, account)
                 .expect("admitted range scalar operand");
             operands.push((slot, plan));
         }
-        Ok(operands)
+        operands
     }
 
     fn source_ticks(&self) -> TimeBounds {
@@ -1448,13 +1378,12 @@ fn graph_input(
     query: &CompiledQuery,
     mut node: NodeId,
     prepared: &Prepared<'_>,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<(NodeId, Option<NodeId>), ExecutionError> {
     let arena = &query.expression.arena;
     let mut group_input = node;
     loop {
-        node = arena.unparenthesized(node, control, account)?;
+        node = arena.unparenthesized(node, account);
         if vector_vector_binary(query, node) || number_leaf(query, node) {
             return Ok((group_input, Some(node)));
         }
@@ -1464,12 +1393,11 @@ fn graph_input(
                 expression: Some(child),
                 ..
             } if graph_aggregate(&arena[node].expression) => {
-                node = arena.unparenthesized(*child, control, account)?;
+                node = arena.unparenthesized(*child, account);
                 group_input = node;
             }
             Expr::Call { .. } | Expr::Binary { .. } | Expr::Unary { .. } => {
-                let Some((_, child)) =
-                    graph::MapOperator::parse(node, query, prepared, control, account)?
+                let Some((_, child)) = graph::MapOperator::parse(node, query, prepared, account)?
                 else {
                     return Ok((group_input, None));
                 };
@@ -1483,13 +1411,12 @@ fn graph_input(
 fn has_graph_input(
     query: &CompiledQuery,
     input: NodeId,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<bool, ExecutionError> {
     let arena = &query.expression.arena;
     let mut node = input;
     loop {
-        node = arena.unparenthesized(node, control, account)?;
+        node = arena.unparenthesized(node, account);
         if vector_vector_binary(query, node) || number_leaf(query, node) {
             return Ok(true);
         }
@@ -1504,8 +1431,8 @@ fn has_graph_input(
                 matching: None,
                 ..
             } => {
-                let left = arena.unparenthesized(*left, control, account)?;
-                let right = arena.unparenthesized(*right, control, account)?;
+                let left = arena.unparenthesized(*left, account);
+                let right = arena.unparenthesized(*right, account);
                 node = match (arena[left].value_type, arena[right].value_type) {
                     (ValueType::Scalar, ValueType::Vector) => right,
                     (ValueType::Vector, ValueType::Scalar) => left,
@@ -1591,14 +1518,12 @@ impl LabelProjection {
 fn projected_hash(
     series: &impl Series,
     projection: LabelProjection,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<u64, EvaluationError> {
     crate::model::label_hash::full_views(
         (0..series.label_count())
             .map(|index| series.label(index))
             .filter(|label| projection.keeps(label.name)),
-        control,
         account,
     )
 }
@@ -1608,17 +1533,15 @@ fn projected_keys_collide<Q: QueryProvider>(
     catalog: &Catalog<'_, Q>,
     selector: NodeId,
     projection: LabelProjection,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<bool, ExecutionError> {
-    label_keys_collide(catalog.roster_view(selector), control, account, |series| {
-        projected_hash(series, projection, control, account)
+    label_keys_collide(catalog.roster_view(selector), account, |series| {
+        projected_hash(series, projection, account)
     })
 }
 
 fn label_keys_collide<T>(
     members: &[T],
-    control: &Control,
     account: &QueryAccounting,
     hash: impl Fn(&T) -> Result<u64, EvaluationError>,
 ) -> Result<bool, ExecutionError> {
@@ -1627,29 +1550,26 @@ fn label_keys_collide<T>(
     }
     let mut keys = Vec::new();
     for member in members {
-        control.check()?;
         account.work(1);
         keys.push(hash(member)?);
     }
-    Ok(!MergeGuard::new(keys, control, account)?.is_empty())
+    Ok(!MergeGuard::new(keys, account).is_empty())
 }
 
 fn projected_labels<'a>(
     series: &'a impl Series,
     projection: LabelProjection,
-    control: &Control,
-) -> Result<(&'a [u8], Vec<crate::storage::LabelRef<'a>>), ExecutionError> {
+) -> (&'a [u8], Vec<crate::storage::LabelRef<'a>>) {
     let mut labels = Vec::new();
-    let name = collect_projected_labels(series, projection, &mut labels, control)?;
-    Ok((name, labels))
+    let name = collect_projected_labels(series, projection, &mut labels);
+    (name, labels)
 }
 
 fn collect_projected_labels<'a>(
     series: &'a impl Series,
     projection: LabelProjection,
     labels: &mut Vec<crate::storage::LabelRef<'a>>,
-    control: &Control,
-) -> Result<&'a [u8], ExecutionError> {
+) -> &'a [u8] {
     labels.clear();
     let mut name = &[][..];
     let mut project = |label: crate::storage::LabelRef<'a>| {
@@ -1661,18 +1581,13 @@ fn collect_projected_labels<'a>(
         }
     };
     if let Some(view) = series.borrowed_labels() {
-        control.check()?;
-        let mut stride = crate::storage::ControlStride::new(control);
         for &label in view {
-            stride.tick()?;
             project(label);
         }
-        control.check()?;
     } else {
         for i in 0..series.label_count() {
-            control.check()?;
             project(series.label(i));
         }
     }
-    Ok(name)
+    name
 }

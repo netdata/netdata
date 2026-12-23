@@ -31,6 +31,7 @@ unsafe fn sort(
             // The caller grants exclusive access, including absence of access from comparator aliases.
             unsafe { std::slice::from_raw_parts_mut(indices, count as usize) }
         };
+        let stride = crate::storage::ControlStride::new(control.control);
         go_std::sort::try_sort_by_with(
             data,
             |left, right| {
@@ -50,12 +51,11 @@ unsafe fn sort(
                 Ok(ordering.cmp(&0))
             },
             || {
-                control.control.check()?;
+                stride.step()?;
                 control.account.work(1);
                 Ok::<_, ExecutionError>(())
             },
         )?;
-        control.control.check()?;
         Ok(())
     })();
     let status = execution_status(&value);

@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Fixtures-only observations of generated and opaque annotation owners.
 use super::{AnnotationBuilder, AnnotationKind, Monotonicity, Severity};
-use crate::{
-    base::accounting::EngineAccounting,
-    frontend::Span,
-    storage::{Control, ProviderDiagnosticRef},
-};
+use crate::{base::accounting::EngineAccounting, frontend::Span, storage::ProviderDiagnosticRef};
 use serde_json::{Value, json};
 
 fn bytes(value: &Value, key: &str) -> Result<Vec<u8>, String> {
@@ -48,15 +44,12 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, String> {
     let query = bytes(&request, "query")?;
     let engine = EngineAccounting::default();
     let account = engine.query();
-    let control = Control::default();
     let mut parent = AnnotationBuilder::new();
     let mut child = AnnotationBuilder::new();
     for event in events {
         let operation = event.get("op").and_then(Value::as_str);
         if operation == Some("merge") {
-            parent
-                .merge(child, &query, None, &account)
-                .map_err(|e| format!("{e:?}"))?;
+            parent.merge(child, &query, &account);
             child = AnnotationBuilder::new();
             continue;
         }
@@ -71,37 +64,23 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, String> {
         };
         let metric = bytes(event, "metric")?;
         match event.get("kind").and_then(Value::as_str) {
-            Some("monotonic") => builder
-                .add_monotonicity(
-                    &metric,
-                    span,
-                    Monotonicity::new(
-                        integer(event, "time_ms"),
-                        float(event, "min")?,
-                        float(event, "max")?,
-                        float(event, "diff")?,
-                    ),
-                    &query,
-                    &control,
-                    &account,
-                )
-                .map_err(|e| format!("{e:?}"))?,
+            Some("monotonic") => builder.add_monotonicity(
+                &metric,
+                span,
+                Monotonicity::new(
+                    integer(event, "time_ms"),
+                    float(event, "min")?,
+                    float(event, "max")?,
+                    float(event, "diff")?,
+                ),
+                &query,
+                &account,
+            ),
             Some("invalid_quantile") => {
-                builder
-                    .add_invalid_quantile(float(event, "q")?, span, &query, &control, &account)
-                    .map_err(|e| format!("{e:?}"))?;
+                builder.add_invalid_quantile(float(event, "q")?, span, &query, &account);
             }
             Some("bad_bucket") => {
-                builder
-                    .add_bad_bucket(
-                        &metric,
-                        &bytes(event, "label")?,
-                        span,
-                        &query,
-                        &control,
-                        &account,
-                    )
-                    .map_err(|e| format!("{e:?}"))?;
+                builder.add_bad_bucket(&metric, &bytes(event, "label")?, span, &query, &account);
             }
             Some("opaque") => {
                 let raw = bytes(event, "raw")?;
@@ -110,20 +89,16 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, String> {
                     Some("warning") => Severity::Warning,
                     _ => return Err("invalid opaque severity".into()),
                 };
-                builder
-                    .add_provider(
-                        ProviderDiagnosticRef {
-                            severity,
-                            message: &raw,
-                            position: (event.get("no_position").and_then(Value::as_bool)
-                                != Some(true))
+                builder.add_provider(
+                    ProviderDiagnosticRef {
+                        severity,
+                        message: &raw,
+                        position: (event.get("no_position").and_then(Value::as_bool) != Some(true))
                             .then_some(span),
-                        },
-                        &query,
-                        Some(&control),
-                        &account,
-                    )
-                    .map_err(|e| format!("{e:?}"))?;
+                    },
+                    &query,
+                    &account,
+                );
             }
             other => {
                 let kind = match other {
@@ -133,9 +108,7 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, String> {
                     Some("fraction_nans") => AnnotationKind::NativeHistogramFractionNaNs,
                     _ => return Err("unknown annotation kind".into()),
                 };
-                builder
-                    .add(kind, &metric, span, &query, &control, &account)
-                    .map_err(|e| format!("{e:?}"))?;
+                builder.add(kind, &metric, span, &query, &account);
             }
         }
     }

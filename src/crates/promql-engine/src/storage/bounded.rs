@@ -9,6 +9,7 @@ pub(crate) fn select<'a, Q: QueryProvider>(
     request: SelectionRequest<'_>,
     control: &Control,
 ) -> Result<BoundedSelection<Q::Selection<'a>>, StorageError> {
+    control.check()?;
     let range = request.bounds;
     let value = query.select(request, control)?;
     Ok(BoundedSelection { value, range })
@@ -36,6 +37,7 @@ pub(crate) struct BoundedCursor<V> {
 impl<S: SeriesSelection> SeriesSelection for BoundedSelection<S> {
     type Series = BoundedSeries<S::Series>;
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError> {
+        control.check()?;
         let Some(value) = self.value.next(control)? else {
             return Ok(None);
         };
@@ -75,26 +77,15 @@ impl<S: Series> Series for BoundedSeries<S> {
     fn accept_labels<'a>(
         &'a self,
         account: &QueryAccounting,
-        control: &Control,
     ) -> Result<Vec<LabelRef<'a>>, StorageError> {
-        let labels = self.label_views_checked(account, control)?;
-        validate_labels_checked(&labels, account, control)?;
-        let mut stride = ControlStride::new(control);
-        let mut position = 0;
-        while labels
-            .get(position)
-            .is_some_and(|label| !label.value.is_empty())
-        {
-            stride.tick()?;
-            position += 1;
-        }
-        if position == labels.len() {
+        let labels = self.label_views_checked(account);
+        validate_labels_checked(&labels, account)?;
+        if labels.iter().all(|label| !label.value.is_empty()) {
             return Ok(labels);
         }
         let mut kept = Vec::new();
         let mut views = Vec::new();
         for (position, &label) in labels.iter().enumerate() {
-            stride.tick()?;
             if !label.value.is_empty() {
                 kept.push(position);
                 views.push(label);
@@ -130,6 +121,7 @@ impl<S: Series> Series for BoundedSeries<S> {
         bounds: TimeBounds,
         control: &Control,
     ) -> Result<Self::Vector<'_>, StorageError> {
+        control.check()?;
         let bounds = TimeBounds {
             start_ms: bounds.start_ms.max(self.range.start_ms),
             end_ms: bounds.end_ms.min(self.range.end_ms),

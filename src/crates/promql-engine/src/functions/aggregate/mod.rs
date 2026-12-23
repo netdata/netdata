@@ -7,10 +7,7 @@ pub(crate) mod quantile_aggregate;
 pub(crate) mod topk;
 pub(crate) mod vector_sort;
 
-use crate::{
-    base::accounting::QueryAccounting,
-    storage::{Control, Interrupted},
-};
+use crate::base::accounting::QueryAccounting;
 
 /// What one step of a ranking or a quantile keeps for each group that has a sample. A query can know
 /// many more groups than have a sample at one step, so the step does not visit the others.
@@ -50,15 +47,12 @@ impl<T> StepGroups<T> {
     pub(crate) fn finish(
         mut self,
         follow_presence: bool,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Vec<(usize, T)>, Interrupted> {
+    ) -> Vec<(usize, T)> {
         if !follow_presence && !self.reached.is_sorted_by_key(|(group, _)| *group) {
-            crate::support::heap_sort::sort(&mut self.reached, control, account, |a, b| {
-                a.0.cmp(&b.0)
-            })?;
+            crate::support::heap_sort::sort(&mut self.reached, account, |a, b| a.0.cmp(&b.0));
         }
-        Ok(self.reached)
+        self.reached
     }
 }
 

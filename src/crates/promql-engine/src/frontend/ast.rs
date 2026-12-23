@@ -59,41 +59,26 @@ pub struct Matcher {
 }
 
 impl Matcher {
-    pub(crate) fn matches_with(
-        &self,
-        value: &[u8],
-        accounting: Option<&QueryAccounting>,
-        control: Option<&crate::storage::Control>,
-    ) -> Result<bool, crate::storage::Interrupted> {
-        let work = super::work::Work {
-            account: accounting,
-            control,
-        };
+    pub(crate) fn matches_with(&self, value: &[u8], accounting: Option<&QueryAccounting>) -> bool {
+        let work = super::work::Work::new(accounting);
         match self.kind {
             MatchType::Equal => work.equal(&self.value, value),
-            MatchType::NotEqual => Ok(!work.equal(&self.value, value)?),
+            MatchType::NotEqual => !work.equal(&self.value, value),
             MatchType::Regex | MatchType::NotRegex => {
-                work.step(value.len())?;
+                work.step(value.len());
                 let compiled = self.compiled.as_ref().expect("validated regexp matcher");
-                Ok(compiled.matches(value) == (self.kind == MatchType::Regex))
+                compiled.matches(value) == (self.kind == MatchType::Regex)
             }
         }
     }
-    pub(crate) fn copy_for(
-        &self,
-        account: Option<&QueryAccounting>,
-        control: &crate::storage::Control,
-    ) -> Result<Self, crate::storage::Interrupted> {
-        let work = super::work::Work {
-            account,
-            control: Some(control),
-        };
-        Ok(Self {
+    pub(crate) fn copy_for(&self, account: Option<&QueryAccounting>) -> Self {
+        let work = super::work::Work::new(account);
+        Self {
             kind: self.kind,
-            name: work.copy(&self.name)?,
-            value: work.copy(&self.value)?,
+            name: work.copy(&self.name),
+            value: work.copy(&self.value),
             compiled: self.compiled.clone(),
-        })
+        }
     }
 }
 
@@ -252,20 +237,12 @@ pub struct Arena {
 
 impl Arena {
     /// Evaluation uses the inner argument without mutating captured source nodes.
-    pub(crate) fn unparenthesized(
-        &self,
-        mut id: NodeId,
-        control: &crate::storage::Control,
-        account: &QueryAccounting,
-    ) -> Result<NodeId, crate::storage::Interrupted> {
-        control.check()?;
+    pub(crate) fn unparenthesized(&self, mut id: NodeId, account: &QueryAccounting) -> NodeId {
         while let Expr::Paren(child) = &self[id].expression {
-            control.check()?;
             account.work(1);
             id = *child;
         }
-        control.check()?;
-        Ok(id)
+        id
     }
 
     pub fn push(&mut self, expression: Expr, span: Span) -> NodeId {

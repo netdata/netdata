@@ -254,13 +254,9 @@ impl FloatStep {
     pub(crate) fn receive(
         &mut self,
         sample: SampleRef<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), StorageError> {
-        self.receive_with(
-            sample,
-            crate::histogram::work::HistogramWork::new(control, account),
-        )
+        self.receive_with(sample, crate::histogram::work::HistogramWork::new(account))
     }
 
     pub(crate) fn receive_with(
@@ -268,7 +264,6 @@ impl FloatStep {
         sample: SampleRef<'_>,
         work: crate::histogram::work::HistogramWork<'_>,
     ) -> Result<(), StorageError> {
-        work.check_cancelled()?;
         if sample.value.is_stale() {
             return Ok(());
         }
@@ -380,16 +375,11 @@ mod tests {
         fn receive(
             &mut self,
             sample: SampleRef<'_>,
-            control: &Control,
             account: &QueryAccounting,
         ) -> Result<(), StorageError> {
-            FloatStep::receive(self, sample, control, account)
+            FloatStep::receive(self, sample, account)
         }
-        fn finish_pass(
-            &mut self,
-            _: &Control,
-            _: &QueryAccounting,
-        ) -> Result<Option<RateResult>, StorageError> {
+        fn finish_pass(&mut self, _: &QueryAccounting) -> Result<Option<RateResult>, StorageError> {
             Ok(FloatStep::finish_pass(self))
         }
     }
@@ -431,14 +421,13 @@ mod tests {
     fn streamed_rate_membership_preserves_u32_rollover() {
         let prefix = u64::from(u32::MAX);
         let account = EngineAccounting::default().query();
-        let control = Control::default();
         let mut step = FloatStep::new(window((prefix + 1) as i64).into(), RateKind::Delta);
         let sample = SampleRef {
             time_ms: 1,
             start_time_ms: 0,
             value: SampleValueRef::Float(1.0),
         };
-        step.receive(sample, &control, &account).unwrap();
+        step.receive(sample, &account).unwrap();
         // A constant prefix needs only its first, last and occurrence count.
         step.count = prefix;
         step.last = Some(Point {
@@ -451,7 +440,6 @@ mod tests {
                 time_ms: (prefix + 1) as i64,
                 ..sample
             },
-            &control,
             &account,
         )
         .unwrap();

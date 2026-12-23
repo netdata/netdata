@@ -88,10 +88,58 @@ fn aggregate_parameter_and_extended_windows_stop_on_later_ticks_when_cancelled()
     }
 }
 
-// Cancellation must be observed inside a window replay, an aggregated window or a member loop,
-// not only at the next step. One page per series, so the test provider's own page-load poll
-// never falls inside these stretches.
-const CANCELLATION_OVERSHOOT_BOUND: u64 = 1024;
+// The engine looks at the control in few places (`CONTROL_POLLING.md`). What bounds the time a cancelled
+// query goes on is the work between two of them: some units for each of 1,024 points of a window, or some
+// hundred for each series in one pass over all of them. The test storage's own checks do not count.
+const WORK_PER_STRIDE: u64 = 8 * 1024;
+const WORK_PER_SERIES: u64 = 400;
+const SHAPES: &[&str] = &[
+    r#"counter_total"#,
+    r#"sum(counter_total)"#,
+    r#"sum by (instance) (counter_total)"#,
+    r#"count_values("v", counter_total)"#,
+    r#"count_values by (instance) ("v", counter_total)"#,
+    r#"topk(5, counter_total)"#,
+    r#"topk by (instance) (5, counter_total)"#,
+    r#"quantile(0.5, counter_total)"#,
+    r#"quantile by (instance) (0.5, counter_total)"#,
+    r#"sort(counter_total)"#,
+    r#"sort_desc(counter_total)"#,
+    r#"sort_by_label(counter_total, "instance")"#,
+    r#"label_replace(counter_total, "x", "$1", "instance", "(.*)")"#,
+    r#"label_join(counter_total, "x", ",", "instance", "job")"#,
+    r#"counter_total * on(instance) counter_total"#,
+    r#"counter_total * ignoring(foo) group_left counter_total"#,
+    r#"counter_total and counter_total"#,
+    r#"counter_total or counter_total"#,
+    r#"counter_total unless counter_total"#,
+    r#"counter_total * 2"#,
+    r#"-counter_total"#,
+    r#"abs(counter_total)"#,
+    r#"absent(counter_total)"#,
+    r#"scalar(counter_total)"#,
+    r#"vector(1)"#,
+    r#"timestamp(counter_total)"#,
+    r#"rate(counter_total[5s])"#,
+    r#"sum(rate(counter_total[5s]))"#,
+    r#"quantile_over_time(0.5, counter_total[20s])"#,
+    r#"mad_over_time(counter_total[20s])"#,
+    r#"max_over_time(counter_total[5s])"#,
+    r#"avg_over_time(counter_total[39s])"#,
+    r#"max_over_time((counter_total * 2)[5s:1s])"#,
+    r#"sum_over_time(sum(counter_total)[5s:1s])"#,
+    r#"limitk(5, counter_total)"#,
+    r#"limit_ratio(0.5, counter_total)"#,
+    r#"stddev(counter_total)"#,
+    r#"predict_linear(counter_total[5s], 1)"#,
+    r#"double_exponential_smoothing(counter_total[5s], 0.5, 0.5)"#,
+    r#"sum(counter_total) by (instance) / sum(counter_total) by (instance)"#,
+    r#"histogram_quantile(0.5, counter_total)"#,
+    r#"info(counter_total)"#,
+    r#"changes(counter_total[5s])"#,
+    r#"resets(counter_total[39s])"#,
+    r#"absent_over_time(counter_total[5s])"#,
+];
 
 fn dense_point(index: usize) -> Sample {
     Sample {
@@ -182,7 +230,7 @@ fn computed_window_replay_observes_cancellation_inside_the_window() {
             .unwrap();
         let worst =
             cancellation_overshoot(&engine, &query, &provider, range(8_000, 9_000, 1000), 16);
-        assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
+        assert!(worst <= WORK_PER_STRIDE, "{source}: {worst}");
     }
 }
 
@@ -202,7 +250,7 @@ fn aggregated_window_routes_observe_cancellation_inside_a_member_window() {
             .unwrap();
         let worst =
             cancellation_overshoot(&engine, &query, &provider, range(40_000, 42_000, 1000), 64);
-        assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
+        assert!(worst <= WORK_PER_STRIDE, "{source}: {worst}");
     }
 }
 
@@ -220,7 +268,7 @@ fn changing_stored_window_observes_cancellation_inside_a_member_window() {
         )
         .unwrap();
     let worst = cancellation_overshoot(&engine, &query, &provider, range(40_000, 44_000, 1000), 64);
-    assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
+    assert!(worst <= WORK_PER_STRIDE, "{source}: {worst}");
 }
 
 #[test]
@@ -241,7 +289,7 @@ fn range_steps_over_many_members_observe_cancellation_inside_a_step() {
             )
             .unwrap();
         let worst = cancellation_overshoot(&engine, &query, &provider, range(1000, 8000, 1000), 64);
-        assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
+        assert!(worst <= 4000 * WORK_PER_SERIES, "{source}: {worst}");
     }
 }
 
@@ -266,7 +314,7 @@ fn half_interval_range_steps_observe_cancellation_inside_a_step_without_points()
             let mut sink = Transaction::default();
             query.execute_reported_in(&provider, request, control, &mut sink, account)
         });
-        assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
+        assert!(worst <= 4000 * WORK_PER_SERIES, "{source}: {worst}");
     }
 }
 
@@ -300,6 +348,41 @@ fn window_quantile_sort_observes_cancellation_inside_the_sort() {
             QueryRequest::Instant { time_ms: 19_999 },
             32,
         );
-        assert!(worst <= CANCELLATION_OVERSHOOT_BOUND, "{source}: {worst}");
+        assert!(worst <= WORK_PER_STRIDE, "{source}: {worst}");
+    }
+}
+
+#[test]
+fn no_operator_works_long_without_a_check() {
+    let engine = Engine::default();
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    options.parser.extended_range_selectors = true;
+    for (provider, request, bound) in [
+        (
+            FixtureProvider::new(8, 8, 1000),
+            range(1000, 8000, 1000),
+            1000 * WORK_PER_SERIES,
+        ),
+        (
+            dense_provider(40_000, 2),
+            range(38_000, 40_000, 1000),
+            WORK_PER_STRIDE,
+        ),
+    ] {
+        for source in SHAPES {
+            let query = engine
+                .compile(source.as_bytes(), options, &Control::default())
+                .unwrap();
+            let account = engine.accounting.query();
+            let control = Control::default();
+            let (report, longest) = crate::testing::test_storage::longest_stretch(|| {
+                query.collect_reported_in(&provider, request, &control, &account)
+            });
+            assert!(report.result.is_ok(), "{source}: {:?}", report.result.err());
+            assert!(longest <= bound, "{source}: {longest}");
+            drop(report);
+            provider.assert_closed();
+        }
     }
 }

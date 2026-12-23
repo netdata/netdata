@@ -1,19 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Go's `sort.Sort` and `container/heap`: the same comparisons and swaps, so items that compare equal end in the same
 //! order. A [`Program`] is a sort that its caller drives one step at a time.
-use std::cmp::Ordering;
+use std::{cmp::Ordering, convert::Infallible};
 
 mod program;
 
 pub use program::{Operation, Program, physical_index};
 
 /// Sorts with a comparison that cannot fail; see [`try_sort_by_with`].
-pub fn sort_by_with<T, E>(
+pub fn sort_by_with<T>(
     data: &mut [T],
     compare: impl Fn(&T, &T) -> Ordering,
-    poll: impl FnMut() -> Result<(), E>,
-) -> Result<(), E> {
-    try_sort_by_with(data, |left, right| Ok(compare(left, right)), poll)
+    mut step: impl FnMut(),
+) {
+    let Ok(()) = try_sort_by_with(
+        data,
+        |left, right| Ok::<_, Infallible>(compare(left, right)),
+        || {
+            step();
+            Ok(())
+        },
+    );
 }
 
 /// Sorts `data` and calls `poll` before each step. An error of `poll` or `compare` ends the sort and leaves every item in
@@ -102,7 +109,7 @@ mod tests {
     fn an_error_of_the_first_poll_comes_before_comparison_or_mutation() {
         let mut data = [2, 1];
         assert_eq!(
-            sort_by_with(&mut data, |_, _| unreachable!(), || Err("stop")),
+            try_sort_by_with(&mut data, |_, _| unreachable!(), || Err("stop")),
             Err("stop"),
         );
         assert_eq!(data, [2, 1]);
@@ -114,15 +121,7 @@ mod tests {
             .map(|ordinal| (((ordinal as u64 * 65537) % 100_003) as usize, ordinal))
             .collect();
         let mut polls = 0;
-        sort_by_with(
-            &mut data,
-            |a, b| a.0.cmp(&b.0),
-            || {
-                polls += 1;
-                Ok::<_, std::convert::Infallible>(())
-            },
-        )
-        .unwrap();
+        sort_by_with(&mut data, |a, b| a.0.cmp(&b.0), || polls += 1);
         assert!(polls >= data.len());
         assert!(data.windows(2).all(|items| items[0].0 < items[1].0));
         for &(bound, ordinal) in &data {

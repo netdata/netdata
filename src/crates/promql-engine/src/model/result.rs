@@ -51,30 +51,20 @@ pub(crate) fn label_position(
     labels: &(impl LabelSet + ?Sized),
     name: &[u8],
     account: &QueryAccounting,
-    control: &Control,
-) -> Result<Result<usize, usize>, Interrupted> {
-    control.check()?;
+) -> Result<usize, usize> {
     let (mut left, mut right) = (0, labels.label_count());
     while left < right {
-        control.check()?;
         let middle = left + (right - left) / 2;
         account.work(1);
-        match crate::model::label_sets::compare(
-            labels.label_at(middle).name,
-            name,
-            control,
-            account,
-        )? {
+        match crate::model::label_sets::compare(labels.label_at(middle).name, name, account) {
             std::cmp::Ordering::Less => left = middle + 1,
             std::cmp::Ordering::Greater => right = middle,
             std::cmp::Ordering::Equal => {
-                control.check()?;
-                return Ok(Ok(middle));
+                return Ok(middle);
             }
         }
     }
-    control.check()?;
-    Ok(Err(left))
+    Err(left)
 }
 
 /// Labels in the order of their unique names. No label has an empty value, so the code that reads a set does not look
@@ -82,24 +72,16 @@ pub(crate) fn label_position(
 /// that it would leave without a value. Only `signature` in `functions/info` pushes one, into a key.
 #[derive(Debug)]
 pub struct OwnedLabels(pub Vec<OwnedLabel>);
-pub(crate) fn append_bytes_checked(
-    target: &mut Vec<u8>,
-    bytes: &[u8],
-    account: &QueryAccounting,
-    control: &Control,
-) -> Result<(), Interrupted> {
-    HistogramWork::new(control, account).extend(target, bytes)
+pub(crate) fn append_bytes_checked(target: &mut Vec<u8>, bytes: &[u8], account: &QueryAccounting) {
+    HistogramWork::new(account).extend(target, bytes)
 }
-fn copy_label_with(
-    label: LabelRef<'_>,
-    work: HistogramWork<'_>,
-) -> Result<OwnedLabel, Interrupted> {
+fn copy_label_with(label: LabelRef<'_>, work: HistogramWork<'_>) -> OwnedLabel {
     debug_assert!(!label.value.is_empty(), "a label without a value");
     let mut name = Vec::with_capacity(label.name.len());
     let mut value = Vec::with_capacity(label.value.len());
-    work.extend(&mut name, label.name)?;
-    work.extend(&mut value, label.value)?;
-    Ok(OwnedLabel { name, value })
+    work.extend(&mut name, label.name);
+    work.extend(&mut value, label.value);
+    OwnedLabel { name, value }
 }
 impl OwnedLabels {
     pub fn new() -> Self {
@@ -108,102 +90,73 @@ impl OwnedLabels {
     #[cfg(test)]
     pub fn copy_from(labels: LabelsRef<'_>) -> Self {
         Self::copy_labels_with(labels.iter().copied(), HistogramWork::default())
-            .expect("inert label copy")
     }
-    pub(crate) fn copy_from_checked(
-        labels: LabelsRef<'_>,
-        account: &QueryAccounting,
-        control: &crate::storage::Control,
-    ) -> Result<Self, Interrupted> {
-        Self::copy_labels_with(labels.iter().copied(), HistogramWork::new(control, account))
+    pub(crate) fn copy_from_checked(labels: LabelsRef<'_>, account: &QueryAccounting) -> Self {
+        Self::copy_labels_with(labels.iter().copied(), HistogramWork::new(account))
     }
     fn copy_labels_with<'a>(
         labels: impl ExactSizeIterator<Item = LabelRef<'a>>,
         work: HistogramWork<'_>,
-    ) -> Result<Self, Interrupted> {
+    ) -> Self {
         let mut result = Self::new();
         for label in labels {
-            work.step(1)?;
-            result.0.push(copy_label_with(label, work)?);
+            work.step(1);
+            result.0.push(copy_label_with(label, work));
         }
-        work.step(1)?;
-        Ok(result)
+        work.step(1);
+        result
     }
     pub(crate) fn copy_filtered_checked(
         &self,
         account: &QueryAccounting,
-        control: &Control,
-        mut keep: impl FnMut(&OwnedLabel) -> Result<bool, Interrupted>,
-    ) -> Result<Self, Interrupted> {
-        let work = HistogramWork::new(control, account);
+        mut keep: impl FnMut(&OwnedLabel) -> bool,
+    ) -> Self {
+        let work = HistogramWork::new(account);
         let mut result = Self::new();
         for label in &*self.0 {
-            work.step(1)?;
-            if keep(label)? {
+            work.step(1);
+            if keep(label) {
                 result.0.push(copy_label_with(
                     LabelRef {
                         name: &label.name,
                         value: &label.value,
                     },
                     work,
-                )?);
+                ));
             }
         }
-        work.step(1)?;
-        Ok(result)
+        work.step(1);
+        result
     }
     #[cfg(test)]
     pub fn push(&mut self, name: &[u8], value: &[u8]) {
         let label = copy_label_with(LabelRef { name, value }, HistogramWork::default());
-        self.0.push(label.expect("inert label copy"));
+        self.0.push(label);
     }
-    pub(crate) fn copy_checked(
-        &self,
-        account: &QueryAccounting,
-        control: &Control,
-    ) -> Result<Self, Interrupted> {
+    pub(crate) fn copy_checked(&self, account: &QueryAccounting) -> Self {
         Self::copy_labels_with(
             self.0.iter().map(|label| LabelRef {
                 name: &label.name,
                 value: &label.value,
             }),
-            HistogramWork::new(control, account),
+            HistogramWork::new(account),
         )
     }
-    pub(crate) fn position(
-        &self,
-        name: &[u8],
-        account: &QueryAccounting,
-        control: &Control,
-    ) -> Result<Result<usize, usize>, Interrupted> {
-        label_position(self, name, account, control)
+    pub(crate) fn position(&self, name: &[u8], account: &QueryAccounting) -> Result<usize, usize> {
+        label_position(self, name, account)
     }
-    pub(crate) fn get_checked(
-        &self,
-        name: &[u8],
-        account: &QueryAccounting,
-        control: &Control,
-    ) -> Result<&[u8], Interrupted> {
-        Ok(self
-            .position(name, account, control)?
-            .map_or(&b""[..], |position| &self.0[position].value))
+    pub(crate) fn get_checked(&self, name: &[u8], account: &QueryAccounting) -> &[u8] {
+        self.position(name, account)
+            .map_or(&b""[..], |position| &self.0[position].value)
     }
-    pub(crate) fn set(
-        &mut self,
-        name: &[u8],
-        value: &[u8],
-        account: &QueryAccounting,
-        control: &Control,
-    ) -> Result<(), Interrupted> {
-        let position = self.position(name, account, control)?;
+    pub(crate) fn set(&mut self, name: &[u8], value: &[u8], account: &QueryAccounting) {
+        let position = self.position(name, account);
         if value.is_empty() {
             if let Ok(position) = position {
                 for next in position..self.0.len() - 1 {
-                    control.check()?;
                     account.work(1);
                     self.0.swap(next, next + 1);
                 }
-                control.check()?;
                 account.work(1);
                 drop(self.0.pop());
             }
@@ -211,43 +164,35 @@ impl OwnedLabels {
             match position {
                 Ok(position) => {
                     self.0[position].value.clear();
-                    append_bytes_checked(&mut self.0[position].value, value, account, control)?;
+                    append_bytes_checked(&mut self.0[position].value, value, account);
                 }
                 Err(position) => {
                     let mut owned_name = Vec::new();
                     let mut owned_value = Vec::new();
-                    append_bytes_checked(&mut owned_name, name, account, control)?;
-                    append_bytes_checked(&mut owned_value, value, account, control)?;
+                    append_bytes_checked(&mut owned_name, name, account);
+                    append_bytes_checked(&mut owned_value, value, account);
                     self.0.push(OwnedLabel {
                         name: owned_name,
                         value: owned_value,
                     });
                     for next in (position + 1..self.0.len()).rev() {
-                        control.check()?;
                         account.work(1);
                         self.0.swap(next - 1, next);
                     }
                 }
             }
         }
-        control.check()
     }
-    pub(crate) fn views_checked<'a>(
-        &'a self,
-        account: &QueryAccounting,
-        control: &Control,
-    ) -> Result<Vec<LabelRef<'a>>, Interrupted> {
+    pub(crate) fn views_checked<'a>(&'a self, account: &QueryAccounting) -> Vec<LabelRef<'a>> {
         let mut result = Vec::new();
         for label in &*self.0 {
-            control.check()?;
             account.work(1);
             result.push(LabelRef {
                 name: &label.name,
                 value: &label.value,
             });
         }
-        control.check()?;
-        Ok(result)
+        result
     }
     pub fn same(&self, other: &Self) -> bool {
         self.0.len() == other.0.len()
@@ -273,52 +218,34 @@ impl OwnedLabels {
         &self,
         other: &Self,
         account: &QueryAccounting,
-        control: &Control,
-    ) -> Result<std::cmp::Ordering, Interrupted> {
+    ) -> std::cmp::Ordering {
         for (left, right) in self.0.iter().zip(other.0.iter()) {
             for (left, right) in [(&left.name, &right.name), (&left.value, &right.value)] {
-                let order = crate::model::label_sets::compare(left, right, control, account)?;
+                let order = crate::model::label_sets::compare(left, right, account);
                 if !order.is_eq() {
-                    return Ok(order);
+                    return order;
                 }
             }
         }
-        control.check()?;
-        Ok(self.0.len().cmp(&other.0.len()))
+        self.0.len().cmp(&other.0.len())
     }
-    pub(crate) fn retain_labels_checked<E: From<Interrupted>>(
+    pub(crate) fn retain_labels_checked(
         &mut self,
         account: &QueryAccounting,
-        control: &Control,
-        keep: impl FnMut(&OwnedLabel) -> Result<bool, E>,
-    ) -> Result<(), E> {
-        self.retain_labels_steps(keep, || {
-            control.check().map_err(E::from)?;
-            account.work(1);
-            Ok(())
-        })
-    }
-    fn retain_labels_steps<E>(
-        &mut self,
-        mut keep: impl FnMut(&OwnedLabel) -> Result<bool, E>,
-        mut step: impl FnMut() -> Result<(), E>,
-    ) -> Result<(), E> {
-        step()?;
+        mut keep: impl FnMut(&OwnedLabel) -> bool,
+    ) {
+        account.work(1);
         let mut index = 0;
         for next in 0..self.0.len() {
-            step()?;
-            if keep(&self.0[next])? {
-                step()?;
+            account.work(1);
+            if keep(&self.0[next]) {
+                account.work(1);
                 self.0.swap(index, next);
                 index += 1;
             }
         }
-        // Normal suffix release is observable; interruption leaves infallible owner cleanup.
-        while self.0.len() > index {
-            step()?;
-            drop(self.0.pop());
-        }
-        step()
+        account.work((self.0.len() - index) as u64 + 1);
+        self.0.truncate(index);
     }
 }
 
@@ -378,7 +305,7 @@ impl OwnedHistogram {
         &mut self,
         source: SampleValueRef<'_>,
         work: HistogramWork<'_>,
-    ) -> Result<(), Interrupted> {
+    ) {
         let mut mutation = self.mutation();
         let payload = &mut *mutation;
         match source {
@@ -394,7 +321,7 @@ impl OwnedHistogram {
         &mut self,
         source: SampleValueRef<'_>,
         work: HistogramWork<'_>,
-    ) -> Result<(), Interrupted> {
+    ) {
         let mut mutation = self.mutation();
         let payload = &mut *mutation;
         match source {
@@ -411,13 +338,11 @@ impl OwnedHistogram {
     pub(crate) fn copy_to_schema_checked(
         &self,
         schema: i32,
-        control: &crate::storage::Control,
         account: &QueryAccounting,
     ) -> Result<Self, crate::histogram::work::HistogramEvaluationError> {
-        let value = self.as_ref().copy_to_schema_with(
-            schema,
-            crate::histogram::work::HistogramWork::new(control, account),
-        )?;
+        let value = self
+            .as_ref()
+            .copy_to_schema_with(schema, crate::histogram::work::HistogramWork::new(account))?;
         Ok(Self::new(value, account))
     }
     pub(crate) fn arithmetic_with(
@@ -437,26 +362,18 @@ impl OwnedHistogram {
     #[cfg(test)]
     pub(crate) fn copy(&self) -> Self {
         let account = crate::base::accounting::EngineAccounting::default().query();
-        self.copy_with(HistogramWork::new(&Control::default(), &account))
-            .expect("inert histogram work")
+        self.copy_with(HistogramWork::new(&account))
     }
     #[cfg(test)]
-    pub(crate) fn copy_checked(
-        &self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Self, Interrupted> {
-        self.copy_with(HistogramWork::new(control, account))
+    pub(crate) fn copy_checked(&self, account: &QueryAccounting) -> Self {
+        self.copy_with(HistogramWork::new(account))
     }
-    pub(crate) fn has_overflow_with(&self, work: HistogramWork<'_>) -> Result<bool, Interrupted> {
+    pub(crate) fn has_overflow_with(&self, work: HistogramWork<'_>) -> bool {
         self.as_ref().has_overflow_with(work)
     }
 
-    pub(crate) fn copy_with(&self, work: HistogramWork<'_>) -> Result<Self, Interrupted> {
-        Ok(Self::new(
-            self.payload.value.copy_with(work)?,
-            work.account(),
-        ))
+    pub(crate) fn copy_with(&self, work: HistogramWork<'_>) -> Self {
+        Self::new(self.payload.value.copy_with(work), work.account())
     }
     pub(crate) fn normalize_copy_fields(&mut self) {
         self.mutation().value.normalize_copy_fields();
@@ -465,39 +382,23 @@ impl OwnedHistogram {
     pub(crate) fn div(&mut self, divisor: f64) {
         self.payload.value.div(divisor);
     }
-    pub(crate) fn mul_with_work(
-        &mut self,
-        factor: f64,
-        work: HistogramWork<'_>,
-    ) -> Result<(), Interrupted> {
+    pub(crate) fn mul_with_work(&mut self, factor: f64, work: HistogramWork<'_>) {
         self.payload.value.mul_with(factor, || {
-            work.step(1)?;
-            Ok(())
+            work.step(1);
         })
     }
 
-    pub(crate) fn div_with_work(
-        &mut self,
-        divisor: f64,
-        work: HistogramWork<'_>,
-    ) -> Result<(), Interrupted> {
+    pub(crate) fn div_with_work(&mut self, divisor: f64, work: HistogramWork<'_>) {
         self.payload.value.div_with(divisor, || {
-            work.step(1)?;
-            Ok(())
+            work.step(1);
         })
     }
 
-    pub(crate) fn compact_checked(
-        &mut self,
-        control: &crate::storage::Control,
-        account: &QueryAccounting,
-    ) -> Result<(), crate::storage::Interrupted> {
+    pub(crate) fn compact_checked(&mut self, account: &QueryAccounting) {
         let mut mutation = self.mutation();
         let payload = &mut *mutation;
         payload.value.compact_with(0, |work| {
-            control.check()?;
             account.work(work as u64);
-            Ok(())
         })
     }
     pub(crate) fn set_reset_hint(&mut self, hint: u8) {
@@ -507,7 +408,6 @@ impl OwnedHistogram {
         &mut self,
         threshold: f64,
         upper: bool,
-        control: &crate::storage::Control,
         account: &QueryAccounting,
     ) -> Result<(), crate::storage::StorageError> {
         let mut mutation = self.mutation();
@@ -515,18 +415,9 @@ impl OwnedHistogram {
         payload.value.trim_buckets_with(
             threshold,
             upper,
-            crate::histogram::work::HistogramWork::new(control, account),
+            crate::histogram::work::HistogramWork::new(account),
         )?;
         Ok(())
-    }
-    #[cfg(test)]
-    pub(crate) fn has_overflow_checked(
-        &self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, Interrupted> {
-        self.as_ref()
-            .has_overflow_with(HistogramWork::new(control, account))
     }
     #[cfg(test)]
     pub(crate) fn kahan_add(
@@ -535,22 +426,8 @@ impl OwnedHistogram {
         correction: &mut Option<Self>,
     ) -> Result<crate::histogram::HistogramArithmetic, crate::histogram::HistogramError> {
         let account = crate::base::accounting::EngineAccounting::default().query();
-        let control = Control::default();
-        self.kahan_add_with(other, correction, HistogramWork::new(&control, &account))
+        self.kahan_add_with(other, correction, HistogramWork::new(&account))
             .map_err(crate::histogram::work::HistogramEvaluationError::arithmetic)
-    }
-    #[cfg(test)]
-    pub(crate) fn kahan_add_checked(
-        &mut self,
-        other: crate::histogram::FloatHistogramRef<'_>,
-        correction: &mut Option<Self>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<
-        crate::histogram::HistogramArithmetic,
-        crate::histogram::work::HistogramEvaluationError,
-    > {
-        self.kahan_add_with(other, correction, HistogramWork::new(control, account))
     }
     pub(crate) fn kahan_add_with(
         &mut self,
@@ -603,48 +480,37 @@ impl OwnedValue {
     }
     #[cfg(test)]
     pub fn copy_from(value: SampleValueRef<'_>, account: &QueryAccounting) -> Self {
-        Self::copy_from_checked(value, &crate::storage::Control::default(), account)
-            .expect("open control")
+        Self::copy_from_checked(value, account)
     }
     #[cfg(test)]
-    pub(crate) fn copy_from_checked(
-        value: SampleValueRef<'_>,
-        control: &crate::storage::Control,
-        account: &QueryAccounting,
-    ) -> Result<Self, crate::storage::Interrupted> {
-        Self::copy_from_with(
-            value,
-            crate::histogram::work::HistogramWork::new(control, account),
-        )
+    pub(crate) fn copy_from_checked(value: SampleValueRef<'_>, account: &QueryAccounting) -> Self {
+        Self::copy_from_with(value, crate::histogram::work::HistogramWork::new(account))
     }
     pub(crate) fn copy_from_with(
         value: SampleValueRef<'_>,
         work: crate::histogram::work::HistogramWork<'_>,
-    ) -> Result<Self, crate::storage::Interrupted> {
+    ) -> Self {
         if let SampleValueRef::Float(value) = value {
             // A constant-time copy leaves deadline cadence to the enclosing loop.
-            work.step_cancellable(1)?;
-            return Ok(Self::Float(value));
+            work.step(1);
+            return Self::Float(value);
         }
-        work.step(1)?;
+        work.step(1);
         let value = match value {
             SampleValueRef::Float(_) => unreachable!(),
-            SampleValueRef::IntegerHistogram(value) => value.to_float_with(work)?,
-            SampleValueRef::FloatHistogram(value) => value.to_owned_with(work)?,
+            SampleValueRef::IntegerHistogram(value) => value.to_float_with(work),
+            SampleValueRef::FloatHistogram(value) => value.to_owned_with(work),
         };
-        Ok(Self::Histogram(OwnedHistogram::new(value, work.account())))
+        Self::Histogram(OwnedHistogram::new(value, work.account()))
     }
-    pub(crate) fn from_sample_with(
-        value: SampleValueRef<'_>,
-        work: HistogramWork<'_>,
-    ) -> Result<Self, Interrupted> {
+    pub(crate) fn from_sample_with(value: SampleValueRef<'_>, work: HistogramWork<'_>) -> Self {
         let SampleValueRef::FloatHistogram(histogram) = value else {
             return Self::copy_from_with(value, work);
         };
-        Ok(Self::Histogram(OwnedHistogram::new(
-            histogram.to_owned_fields_with(work)?,
+        Self::Histogram(OwnedHistogram::new(
+            histogram.to_owned_fields_with(work),
             work.account(),
-        )))
+        ))
     }
     pub fn as_ref(&self) -> SampleValueRef<'_> {
         match self {
@@ -708,10 +574,9 @@ pub trait OutputSink {
     fn begin_checked(
         &mut self,
         header: OutputHeader,
-        control: &Control,
+        _control: &Control,
         _account: &QueryAccounting,
     ) -> Result<(), OutputError> {
-        control.check()?;
         self.begin(header).map_err(OutputError::Failure)
     }
     fn chunk_checked(
@@ -805,14 +670,9 @@ impl Collector {
             float_samples: OwnedSamples::new(&self.account, 0),
         });
     }
-    fn chunk_with(
-        &mut self,
-        chunk: OutputChunk<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
-        let work = HistogramWork::new(control, account);
-        work.step(1)?;
+    fn chunk_with(&mut self, chunk: OutputChunk<'_>, account: &QueryAccounting) {
+        let work = HistogramWork::new(account);
+        work.step(1);
         let result = self.result.as_mut().expect("output begins before chunks");
         match chunk {
             OutputChunk::Annotations(annotations) => result.annotations = annotations.clone(),
@@ -824,7 +684,7 @@ impl Collector {
             }
             OutputChunk::String { time_ms, value } => {
                 let mut bytes = Vec::with_capacity(value.len());
-                work.extend(&mut bytes, value)?;
+                work.extend(&mut bytes, value);
                 result.string = Some((time_ms, bytes));
             }
             OutputChunk::Series {
@@ -833,13 +693,13 @@ impl Collector {
                 points,
             } => {
                 let found = if self.positional_ids {
-                    work.step(1)?;
+                    work.step(1);
                     // Positional identities prove both direct hits and missing new IDs.
                     (series_id < result.series.len()).then_some(series_id)
                 } else {
                     let mut found = None;
                     for (index, series) in result.series.iter().enumerate() {
-                        work.step(1)?;
+                        work.step(1);
                         if series.series_id == series_id {
                             found = Some(index);
                             break;
@@ -853,17 +713,17 @@ impl Collector {
                     let index = result.series.len();
                     result.series.push(ResultSeries {
                         series_id,
-                        labels: OwnedLabels::copy_labels_with(labels.iter().copied(), work)?,
+                        labels: OwnedLabels::copy_labels_with(labels.iter().copied(), work),
                         points: Vec::new(),
                     });
                     self.positional_ids &= series_id == index;
                     index
                 };
                 for point in points {
-                    work.step(1)?;
+                    work.step(1);
                     result.series[index].points.push(OutputPoint {
                         time_ms: point.time_ms,
-                        value: OwnedValue::from_sample_with(point.value, work)?,
+                        value: OwnedValue::from_sample_with(point.value, work),
                     });
                     if matches!(point.value, SampleValueRef::Float(_)) {
                         result.float_samples.add(1);
@@ -871,22 +731,20 @@ impl Collector {
                 }
             }
         }
-        control.check()?;
-        Ok(())
     }
     fn commit_with(
         &mut self,
         control: Option<&Control>,
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
+        if let Some(control) = control {
+            control.check()?;
+        }
         if self.merged
             && let Some(result) = self.result.as_mut()
         {
             let mut retained = 0;
             for position in 0..result.series.len() {
-                if let Some(control) = control {
-                    control.check()?;
-                }
                 let row = &mut result.series[position];
                 if row.points.is_empty() {
                     continue;
@@ -912,23 +770,23 @@ impl Collector {
             // A failed sort can already have moved rows away from their ID positions.
             self.positional_ids = false;
             // Source sort.Sort determines observable provenance among equal projected labels.
+            let stride = control.map(crate::storage::ControlStride::new);
             go_std::sort::try_sort_by_with(
                 &mut result.series,
-                |left, right| match control {
-                    Some(control) => left.labels.compare_checked(&right.labels, account, control),
-                    None => Ok(left.labels.compare(&right.labels)),
+                |left, right| {
+                    Ok(if control.is_some() {
+                        left.labels.compare_checked(&right.labels, account)
+                    } else {
+                        left.labels.compare(&right.labels)
+                    })
                 },
                 || {
-                    if let Some(control) = control {
-                        control.check()?;
-                    }
                     account.work(1);
-                    Ok(())
+                    stride
+                        .as_ref()
+                        .map_or(Ok(()), crate::storage::ControlStride::step)
                 },
             )?;
-        }
-        if let Some(control) = control {
-            control.check()?;
         }
         self.committed = true;
         Ok(())
@@ -939,20 +797,17 @@ impl Collector {
 fn merge_result_points(
     target: &mut Vec<OutputPoint>,
     source: &mut Vec<OutputPoint>,
-    control: &Control,
 ) -> Result<(), OutputError> {
     let mut left = target.len();
     let mut end = left + source.len();
     target.reserve(source.len());
     for _ in 0..source.len() {
-        control.check()?;
         target.push(OutputPoint {
             time_ms: 0,
             value: OwnedValue::Float(0.0),
         });
     }
     while let Some(right) = source.last() {
-        control.check()?;
         end -= 1;
         if left > 0 {
             let key = |p: &OutputPoint| (p.time_ms, p.value.as_ref().kind_bit());
@@ -980,17 +835,15 @@ impl OutputSink for Collector {
         source: usize,
         canonical: usize,
         labels: LabelsRef<'_>,
-        control: &Control,
+        _control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), OutputError> {
-        control.check()?;
         let result = self.result.as_mut().expect("finalize before commit");
         let find = |id| -> Result<usize, OutputError> {
             if self.positional_ids && id < result.series.len() {
                 return Ok(id);
             }
             for (index, row) in result.series.iter().enumerate() {
-                control.check()?;
                 if row.series_id == id {
                     return Ok(index);
                 }
@@ -999,15 +852,13 @@ impl OutputSink for Collector {
         };
         let src = find(source)?;
         if source == canonical {
-            result.series[src].labels = OwnedLabels::copy_labels_with(
-                labels.iter().copied(),
-                HistogramWork::new(control, account),
-            )?;
+            result.series[src].labels =
+                OwnedLabels::copy_labels_with(labels.iter().copied(), HistogramWork::new(account));
         } else {
             let dst = find(canonical)?;
             let mut points = std::mem::take(&mut result.series[src].points);
             let target = &mut result.series[dst].points;
-            merge_result_points(target, &mut points, control)?;
+            merge_result_points(target, &mut points)?;
             self.merged = true;
         }
         Ok(())
@@ -1020,8 +871,7 @@ impl OutputSink for Collector {
     fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
         // Output that no query produces counts into an account of its own.
         let account = crate::base::accounting::EngineAccounting::default().query();
-        self.chunk_with(chunk, &Control::default(), &account)
-            .expect("output copy without a control");
+        self.chunk_with(chunk, &account);
         Ok(())
     }
     fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
@@ -1033,10 +883,9 @@ impl OutputSink for Collector {
     fn begin_checked(
         &mut self,
         header: OutputHeader,
-        control: &Control,
+        _control: &Control,
         _account: &QueryAccounting,
     ) -> Result<(), OutputError> {
-        control.check()?;
         self.begin_output(header);
         Ok(())
     }
@@ -1046,8 +895,9 @@ impl OutputSink for Collector {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), OutputError> {
-        self.chunk_with(chunk, control, account)
-            .map_err(OutputError::from)
+        control.check()?;
+        self.chunk_with(chunk, account);
+        Ok(())
     }
     fn commit_checked(
         &mut self,
@@ -1132,8 +982,8 @@ mod tests {
         }
 
         #[test]
-        fn final_identity_interruption_or_overlap_leaves_no_committed_result() {
-            for cancel in [false, true] {
+        fn final_identity_overlap_leaves_no_committed_result() {
+            {
                 let engine = EngineAccounting::default();
                 let account = engine.query();
                 let control = Control::default();
@@ -1153,18 +1003,8 @@ mod tests {
                 collector
                     .final_identity(5, 5, &[], &control, &account)
                     .unwrap();
-                if cancel {
-                    control.cancellation.cancel();
-                }
                 let result = collector.final_identity(9, 5, &[], &control, &account);
-                if cancel {
-                    assert!(matches!(
-                        result,
-                        Err(OutputError::Interrupted(Interrupted::Cancelled))
-                    ));
-                } else {
-                    assert!(matches!(result, Err(OutputError::DuplicateSeries)));
-                }
+                assert!(matches!(result, Err(OutputError::DuplicateSeries)));
                 collector.abort();
                 assert!(collector.take().is_none());
             }
@@ -1368,12 +1208,6 @@ mod tests {
                 )
                 .unwrap();
                 finish(&mut collector, checked, &account, &control).unwrap();
-                let cancelled = Control::default();
-                cancelled.cancellation.cancel();
-                assert!(matches!(
-                    collector.begin_checked(header(ValueType::Vector), &cancelled, &account),
-                    Err(OutputError::Interrupted(Interrupted::Cancelled))
-                ));
                 let old = collector.take().unwrap();
                 assert_eq!(
                     old.series
@@ -1448,83 +1282,7 @@ mod tests {
         }
 
         #[test]
-        fn interrupted_matrix_sort_retains_correct_ids_after_partial_swaps() {
-            let mut interrupted_reordered = 0;
-            for remaining in [1, 2, 4, 8, 16, 32, 64, 128] {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
-                let control = Control::default();
-                let mut collector = Collector::new(&account);
-                collector.begin(header(ValueType::Matrix)).unwrap();
-                for series_id in 0..8 {
-                    put(
-                        &mut collector,
-                        true,
-                        (&account, &control),
-                        series_id,
-                        &[b'h' - series_id as u8],
-                        (0, series_id as f64),
-                    )
-                    .unwrap();
-                }
-                let outcome = crate::testing::test_storage::interrupt_after_work(
-                    &account,
-                    &control,
-                    remaining,
-                    || collector.commit_checked(&account.snapshot(), &control, &account),
-                );
-                if matches!(
-                    outcome,
-                    Err(OutputError::Interrupted(Interrupted::Cancelled))
-                ) {
-                    if collector
-                        .result
-                        .as_ref()
-                        .unwrap()
-                        .series
-                        .iter()
-                        .enumerate()
-                        .any(|(index, row)| row.series_id != index)
-                    {
-                        interrupted_reordered += 1;
-                    }
-                } else {
-                    outcome.unwrap();
-                }
-                let retry = Control::default();
-                for series_id in 0..8 {
-                    put(
-                        &mut collector,
-                        true,
-                        (&account, &retry),
-                        series_id,
-                        b"ignored",
-                        (1000, 100.0 + series_id as f64),
-                    )
-                    .unwrap();
-                }
-                finish(&mut collector, true, &account, &retry).unwrap();
-                let output = collector.take().unwrap();
-                for (index, row) in output.series.iter().enumerate() {
-                    assert_eq!(row.series_id, 7 - index);
-                    assert_eq!(row.points.len(), 2);
-                    assert_eq!(float_bits(&row.points[0]), (row.series_id as f64).to_bits());
-                    assert_eq!(
-                        float_bits(&row.points[1]),
-                        (100.0 + row.series_id as f64).to_bits()
-                    );
-                }
-                drop((output, collector));
-                assert_eq!(account.current_samples(), 0);
-            }
-            assert!(
-                interrupted_reordered > 0,
-                "must reach cancellation after an actual sort swap"
-            );
-        }
-
-        #[test]
-        fn direct_hit_and_absence_retain_cancelled_and_deadline_entry_checks() {
+        fn a_stopped_chunk_changes_nothing() {
             for series_id in [0, 1] {
                 for deadline in [false, true] {
                     let engine = EngineAccounting::default();
@@ -1551,10 +1309,6 @@ mod tests {
                         Interrupted::Cancelled
                     };
                     assert!(
-                        matches!(collector.begin_checked(header(ValueType::Matrix), &interrupted, &account),
-                        Err(OutputError::Interrupted(error)) if error == expected)
-                    );
-                    assert!(
                         matches!(put(&mut collector, true, (&account, &interrupted), series_id, b"ignored", (1000, 2.0)),
                         Err(OutputError::Interrupted(error)) if error == expected)
                     );
@@ -1575,7 +1329,6 @@ mod tests {
     #[test]
     fn native_value_units_follow_copy_compaction_and_mutation_unwind() {
         let account = crate::base::accounting::EngineAccounting::default().query();
-        let control = Control::default();
         let input = FloatHistogram {
             positive_spans: Some(vec![crate::histogram::Span {
                 offset: 0,
@@ -1588,15 +1341,14 @@ mod tests {
         };
         let OwnedValue::Histogram(mut value) = OwnedValue::from_sample_with(
             SampleValueRef::FloatHistogram(input.as_ref()),
-            HistogramWork::new(&control, &account),
-        )
-        .unwrap() else {
+            HistogramWork::new(&account),
+        ) else {
             unreachable!()
         };
         assert_eq!(account.current_samples(), 13);
-        let copy = value.copy_checked(&control, &account).unwrap();
+        let copy = value.copy_checked(&account);
         assert_eq!(account.current_samples(), 26);
-        value.compact_checked(&control, &account).unwrap();
+        value.compact_checked(&account);
         assert_eq!(account.current_samples(), 25);
         drop(copy);
         assert_eq!(account.current_samples(), 12);
@@ -1633,7 +1385,6 @@ mod tests {
             for count in [0, 1, 2, 3, 4, 8, 9, 16, 17, 32] {
                 let engine = EngineAccounting::default();
                 let account = engine.query();
-                let control = Control::default();
                 let mut source = label_fields(count);
                 let expected = source.clone();
                 let labels: Vec<_> = source
@@ -1641,7 +1392,7 @@ mod tests {
                     .map(|(name, value)| LabelRef { name, value })
                     .collect();
                 let copied = if checked {
-                    OwnedLabels::copy_from_checked(&labels, &account, &control).unwrap()
+                    OwnedLabels::copy_from_checked(&labels, &account)
                 } else {
                     OwnedLabels::copy_from(&labels)
                 };
@@ -1666,26 +1417,23 @@ mod tests {
     }
 
     #[test]
-    fn bounded_filtered_label_copies_keep_single_predicate_visits_and_failure_priority() {
+    fn filtered_label_copies_visit_each_label_once() {
         for count in [0, 1, 3, 9, 17, 32] {
             for mode in 0..3 {
                 let engine = EngineAccounting::default();
                 let account = engine.query();
-                let control = Control::default();
                 let fields = label_fields(count);
                 let mut source = OwnedLabels::new();
                 for (name, value) in &fields {
                     source.push(name, value);
                 }
                 let mut visits = 0;
-                let copied = source
-                    .copy_filtered_checked(&account, &control, |label| {
-                        let index = visits;
-                        visits += 1;
-                        assert_eq!(&*label.name, &fields[index].0);
-                        Ok(mode == 2 || mode == 1 && index % 2 == 0)
-                    })
-                    .unwrap();
+                let copied = source.copy_filtered_checked(&account, |label| {
+                    let index = visits;
+                    visits += 1;
+                    assert_eq!(&*label.name, &fields[index].0);
+                    mode == 2 || mode == 1 && index % 2 == 0
+                });
                 let expected: Vec<_> = fields
                     .iter()
                     .enumerate()
@@ -1702,60 +1450,6 @@ mod tests {
                 assert_eq!(observation.work, (count + expected.len() * 7 + 1) as u64);
             }
         }
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let fields = label_fields(17);
-        let labels: Vec<_> = fields
-            .iter()
-            .map(|(name, value)| LabelRef { name, value })
-            .collect();
-        let source = OwnedLabels::copy_from(&labels);
-        let mut visits = 0;
-        let failure = source.copy_filtered_checked(&account, &control, |_| {
-            visits += 1;
-            if visits == 9 {
-                control.cancellation.cancel();
-                Err(Interrupted::Deadline)
-            } else {
-                Ok(true)
-            }
-        });
-        assert!(matches!(failure, Err(Interrupted::Deadline)));
-        assert_eq!(visits, 9);
-    }
-
-    #[test]
-    fn label_copy_is_interruptible_before_and_after_growth() {
-        for threshold in [1, 64, 65, 68, 1092, 2116, 2118] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let mut fields = label_fields(9);
-            fields[8].1 = vec![255; 2050];
-            let labels: Vec<_> = fields
-                .iter()
-                .map(|(name, value)| LabelRef { name, value })
-                .collect();
-            let outcome = crate::testing::test_storage::interrupt_after_work(
-                &account,
-                &control,
-                threshold,
-                || OwnedLabels::copy_from_checked(&labels, &account, &control),
-            );
-            assert!(
-                matches!(outcome, Err(Interrupted::Cancelled)),
-                "{threshold}"
-            );
-        }
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        control.cancellation.cancel();
-        assert!(matches!(
-            OwnedLabels::copy_from_checked(&[], &account, &control),
-            Err(Interrupted::Cancelled)
-        ));
     }
 
     #[test]
@@ -1834,7 +1528,6 @@ mod tests {
             for set in [false, true] {
                 let engine = EngineAccounting::default();
                 let account = engine.query();
-                let control = Control::default();
                 let fields = label_fields(count);
                 let labels: Vec<_> = fields
                     .iter()
@@ -1844,9 +1537,7 @@ mod tests {
                 for index in 0..count + 6 {
                     let name = format!("z{index:02}");
                     if set {
-                        copied
-                            .set(name.as_bytes(), b"x", &account, &control)
-                            .unwrap();
+                        copied.set(name.as_bytes(), b"x", &account);
                     } else {
                         copied.push(name.as_bytes(), b"x");
                     }
@@ -1890,75 +1581,8 @@ mod tests {
     }
 
     #[test]
-    fn compact_label_insertion_keeps_the_existing_post_value_cancellation_phase() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let control = Control::default();
-        let fields = label_fields(9);
-        let labels: Vec<_> = fields
-            .iter()
-            .map(|(name, value)| LabelRef { name, value })
-            .collect();
-        let mut copied = OwnedLabels::copy_from(&labels);
-        let work = account.snapshot().work;
-        assert_eq!(copied.position(b"a", &account, &control).unwrap(), Err(0));
-        let lookup_work = account.snapshot().work - work;
-        let value = vec![255; 2050];
-        let outcome = crate::testing::test_storage::interrupt_after_work(
-            &account,
-            &control,
-            lookup_work + 1 + value.len() as u64,
-            || copied.set(b"a", &value, &account, &control),
-        );
-        assert_eq!(outcome, Err(Interrupted::Cancelled));
-        assert_eq!(copied.0.len(), 10);
-        assert_eq!(&*copied.0[9].name, b"a");
-        assert_eq!(&*copied.0[9].value, &value);
-        for (actual, (name, value)) in copied.0.iter().zip(&fields) {
-            assert_eq!(&*actual.name, name);
-            assert_eq!(&*actual.value, value);
-        }
-        assert_eq!(copied.0.capacity(), 16);
-    }
-
-    #[test]
-    fn checked_label_lookup_observes_long_names_and_empty_interruptions() {
-        for length in [8192, 16_384] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let name = vec![b'a'; length];
-            let mut labels = OwnedLabels::new();
-            labels.push(&name, b"value");
-            let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
-                labels.position(&name, &account, &control)
-            });
-            assert_eq!(result, Err(Interrupted::Cancelled));
-        }
-        let account = EngineAccounting::default().query();
-        let labels = OwnedLabels::new();
-        for deadline in [false, true] {
-            let mut control = Control::default();
-            if deadline {
-                control.deadline = Some(std::time::Instant::now());
-            } else {
-                control.cancellation.cancel();
-            }
-            assert_eq!(
-                labels.position(b"a", &account, &control),
-                Err(if deadline {
-                    Interrupted::Deadline
-                } else {
-                    Interrupted::Cancelled
-                })
-            );
-        }
-    }
-
-    #[test]
     fn checked_label_set_preserves_order_and_replacement_and_removal() {
         let account = EngineAccounting::default().query();
-        let control = Control::default();
         let mut labels = OwnedLabels::new();
         for name in [b"d", b"f"] {
             labels.push(name, b"old");
@@ -1971,7 +1595,7 @@ mod tests {
             (b"f", b""),
             (b"z", b""),
         ] {
-            labels.set(name, value, &account, &control).unwrap();
+            labels.set(name, value, &account);
         }
         assert_eq!(
             labels
@@ -1989,71 +1613,15 @@ mod tests {
     }
 
     #[test]
-    fn checked_label_set_interrupts_insertion_and_removal_moves() {
-        for insert in [false, true] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let mut labels = OwnedLabels::new();
-            for index in 0..10_000 {
-                labels.push(format!("label_{index:05}").as_bytes(), b"value");
-            }
-            let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
-                if insert {
-                    labels.set(b"a", b"value", &account, &control)
-                } else {
-                    labels.set(b"label_00000", b"", &account, &control)
-                }
-            });
-            assert_eq!(result, Err(Interrupted::Cancelled));
-            assert_eq!(labels.0.len(), if insert { 10_001 } else { 10_000 });
-            assert!(account.snapshot().work >= 8192);
-        }
-    }
-
-    #[test]
-    fn checked_retention_interrupts_selection_and_swaps() {
-        for (count, keep, phase) in [
-            (10_000, false, "selection"),
-            (10_000, true, "swaps"),
-            (6_000, false, "release"),
-        ] {
-            let engine = crate::base::accounting::EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let mut labels = OwnedLabels::new();
-            for index in 0..count {
-                labels.push(format!("label_{index:05}").as_bytes(), b"value");
-            }
-            let mut visited = 0;
-            let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
-                labels.retain_labels_checked(&account, &control, |_| {
-                    visited += 1;
-                    Ok::<_, Interrupted>(keep)
-                })
-            });
-            assert_eq!(result, Err(Interrupted::Cancelled), "{phase}");
-            if phase == "release" {
-                assert_eq!(visited, count);
-                assert!(!labels.0.is_empty() && labels.0.len() < count);
-            } else {
-                assert!(visited > 0 && visited < count);
-            }
-        }
-    }
-
-    #[test]
-    fn checked_retention_preserves_order_and_checks_empty_entry_and_deadlines() {
+    fn checked_retention_preserves_order() {
         let account = crate::base::accounting::EngineAccounting::default().query();
         let mut labels = OwnedLabels::new();
         for name in [b"a", b"b", b"c", b"d", b"e"] {
             labels.push(name, b"value");
         }
-        labels
-            .retain_labels_checked(&account, &Control::default(), |label| {
-                Ok::<_, Interrupted>(label.name[0] == b'b' || label.name[0] == b'e')
-            })
-            .unwrap();
+        labels.retain_labels_checked(&account, |label| {
+            label.name[0] == b'b' || label.name[0] == b'e'
+        });
         assert_eq!(
             labels
                 .0
@@ -2064,25 +1632,9 @@ mod tests {
         );
         drop(labels);
         let mut empty = OwnedLabels::new();
-        for deadline in [false, true] {
-            let mut control = Control::default();
-            if deadline {
-                control.deadline = Some(std::time::Instant::now());
-            } else {
-                control.cancellation.cancel();
-            }
-            let result = empty.retain_labels_checked(&account, &control, |_| {
-                panic!("empty labels do not invoke the predicate")
-            });
-            assert_eq!(
-                result,
-                Err(if deadline {
-                    Interrupted::Deadline
-                } else {
-                    Interrupted::Cancelled
-                })
-            );
-        }
+        empty.retain_labels_checked(&account, |_| {
+            panic!("empty labels do not invoke the predicate")
+        });
     }
     #[test]
     fn collected_equal_label_rows_keep_source_sort_provenance_in_both_entry_points() {
@@ -2153,192 +1705,6 @@ mod tests {
             unreachable!()
         };
         owned
-    }
-
-    #[test]
-    fn checked_native_copy_and_overflow_scan_are_interruptible() {
-        for copy in [true, false] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let source = histogram(0, &vec![1.0; 16_384], None);
-            let value = own(&source);
-            let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
-                if copy {
-                    value.copy_checked(&control, &account).map(drop)
-                } else {
-                    value.has_overflow_checked(&control, &account).map(|_| ())
-                }
-            });
-            assert_eq!(result, Err(Interrupted::Cancelled));
-        }
-    }
-
-    #[test]
-    fn checked_kahan_restores_the_compensation_box_after_interrupted_reduction_or_merge() {
-        for (schema, length, other_schema, other_length) in
-            [(0, 16_384, 0, 16_384), (2, 16_384, 0, 1), (0, 1, 2, 16_384)]
-        {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let source = histogram(schema, &vec![1.0; length], None);
-            let operand = histogram(other_schema, &vec![1.0; other_length], None);
-            let mut sum = own(&source);
-            let mut correction = None;
-            sum.kahan_add(source.as_ref(), &mut correction).unwrap();
-            let pointer = &*correction.as_ref().unwrap().payload as *const HistogramPayload;
-            let result = crate::testing::test_storage::interrupt_during(&account, &control, || {
-                sum.kahan_add_checked(operand.as_ref(), &mut correction, &control, &account)
-            });
-            assert!(matches!(
-                result,
-                Err(
-                    crate::histogram::work::HistogramEvaluationError::Interrupted(
-                        Interrupted::Cancelled
-                    )
-                )
-            ));
-            assert_eq!(
-                &*correction.as_ref().unwrap().payload as *const HistogramPayload,
-                pointer
-            );
-        }
-    }
-
-    #[test]
-    fn checked_collector_interrupts_copy_lookup_and_final_comparison_work() {
-        use crate::testing::test_storage::interrupt_during;
-        for operation in [
-            "string",
-            "name",
-            "value",
-            "points",
-            "buckets",
-            "bounds",
-            "lookup",
-            "comparison",
-        ] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let mut collector = Collector::new(&account);
-            collector
-                .begin(OutputHeader {
-                    value_type: if operation == "comparison" {
-                        ValueType::Matrix
-                    } else {
-                        ValueType::Vector
-                    },
-                    start_ms: 0,
-                    end_ms: 0,
-                    step_ms: 0,
-                })
-                .unwrap();
-            let bytes = vec![b'a'; 32_768];
-            let buckets = vec![1.0; 16_384];
-            let points = vec![
-                SampleRef {
-                    time_ms: 0,
-                    start_time_ms: 0,
-                    value: SampleValueRef::Float(1.0)
-                };
-                9000
-            ];
-            let histogram = FloatHistogram {
-                schema: if operation == "bounds" {
-                    CUSTOM_BUCKETS_SCHEMA
-                } else {
-                    0
-                },
-                positive_buckets: (operation == "buckets").then(|| buckets.clone()),
-                custom_values: (operation == "bounds").then(|| buckets.clone().into()),
-                ..FloatHistogram::default()
-            };
-            if operation == "lookup" {
-                // A nonpositional chunk keeps this fixture on its long lookup path.
-                collector
-                    .chunk(OutputChunk::Series {
-                        series_id: usize::MAX,
-                        labels: &[],
-                        points: &[],
-                    })
-                    .unwrap();
-                let result = collector.result.as_mut().unwrap();
-                for series_id in 0..9000 {
-                    result.series.push(ResultSeries {
-                        series_id,
-                        labels: OwnedLabels::new(),
-                        points: Vec::new(),
-                    });
-                }
-            } else if operation == "comparison" {
-                for (series_id, value) in [b"a".as_slice(), b"b"].into_iter().enumerate() {
-                    collector
-                        .chunk(OutputChunk::Series {
-                            series_id,
-                            labels: &[LabelRef {
-                                name: &bytes,
-                                value,
-                            }],
-                            points: &[],
-                        })
-                        .unwrap();
-                }
-            }
-            let labels = [LabelRef {
-                name: if operation == "name" {
-                    &bytes
-                } else {
-                    b"label"
-                },
-                value: if operation == "value" {
-                    &bytes
-                } else {
-                    b"value"
-                },
-            }];
-            let histogram_point = [SampleRef {
-                time_ms: 0,
-                start_time_ms: 0,
-                value: SampleValueRef::FloatHistogram(histogram.as_ref()),
-            }];
-            let outcome = interrupt_during(&account, &control, || {
-                if operation == "comparison" {
-                    collector.commit_checked(&account.snapshot(), &control, &account)
-                } else {
-                    let chunk = if operation == "string" {
-                        OutputChunk::String {
-                            time_ms: 0,
-                            value: &bytes,
-                        }
-                    } else {
-                        OutputChunk::Series {
-                            series_id: if operation == "lookup" { 9000 } else { 0 },
-                            labels: &labels,
-                            points: if operation == "points" {
-                                &points
-                            } else if operation == "buckets" || operation == "bounds" {
-                                &histogram_point
-                            } else {
-                                &[]
-                            },
-                        }
-                    };
-                    collector.chunk_checked(chunk, &control, &account)
-                }
-            });
-            assert!(
-                matches!(
-                    outcome,
-                    Err(OutputError::Interrupted(Interrupted::Cancelled))
-                ),
-                "{operation}: {outcome:?}"
-            );
-            assert!(collector.take().is_none());
-            assert!(account.snapshot().work >= 8192, "{operation}");
-            collector.abort();
-        }
     }
 
     #[test]
@@ -2461,35 +1827,6 @@ mod tests {
     }
 
     #[test]
-    fn native_maps_are_interruptible() {
-        use crate::storage::{Control, Interrupted};
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        for operation in 0..3 {
-            let control = Control::default();
-            let mut value = own(&histogram(0, &[0.0, 1.0, 0.0, 2.0, 0.0], None));
-            let mut polls = 0;
-            let mut poll = |work| {
-                polls += 1;
-                account.work(work as u64);
-                if polls == 4 {
-                    control.cancellation.cancel();
-                }
-                control.check()
-            };
-            let payload = &mut *value.payload;
-            let outcome = match operation {
-                0 => payload.value.mul_with(2.0, || poll(1)),
-                1 => payload.value.div_with(2.0, || poll(1)),
-                _ => payload.value.compact_with(0, poll),
-            };
-            assert_eq!(outcome, Err(Interrupted::Cancelled));
-            assert_eq!(polls, 4);
-        }
-        assert!(account.snapshot().work >= 12);
-    }
-
-    #[test]
     fn float_output_slots_remain_compact() {
         assert_eq!(size_of::<OwnedHistogram>(), size_of::<usize>());
         assert!(size_of::<OwnedValue>() <= 16);
@@ -2575,11 +1912,7 @@ mod tests {
         let operand = histogram(CUSTOM_BUCKETS_SCHEMA, &[1.0, 2.0, 3.0], Some(&[2.0, 3.0]));
         let mut sum = own(&source);
         let flags = sum
-            .arithmetic_with(
-                operand.as_ref(),
-                false,
-                HistogramWork::new(&Control::default(), &account),
-            )
+            .arithmetic_with(operand.as_ref(), false, HistogramWork::new(&account))
             .unwrap();
         assert!(flags.nhcb_bounds_reconciled);
         assert_eq!(sum.as_ref().custom_values, Some(&[2.0][..]));

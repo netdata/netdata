@@ -14,7 +14,7 @@ unsafe fn visit(
     let callback = callback.ok_or(Invalid("missing histogram bucket callback"))?;
     let control = unsafe { checked::callback(raw_control) }?;
     let histogram = unsafe { provider::float_histogram(raw_histogram) }?;
-    let work = HistogramWork::new(control.control, control.account);
+    let work = HistogramWork::new(control.account);
     let value = (|| {
         let mut iterator = AllFloatBucketIterator::new_with(histogram, false, work)
             .map_err(|error| ExecutionError::from(EvaluationError::from(error)))?;
@@ -34,7 +34,6 @@ unsafe fn visit(
             let status = unsafe { callback(context, &value, raw_control, &mut error) };
             unsafe { output::callback_status(status, error, control.account) }?;
         }
-        control.control.check()?;
         Ok(())
     })();
     let status = execution_status(&value);
@@ -213,64 +212,6 @@ mod tests {
             assert_eq!(status, types::INVALID_ARGUMENT);
             assert!(report.is_null());
         }
-    }
-    #[test]
-    fn construction_and_traversal_poll_the_enclosing_control() {
-        for many_spans in [false, true] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let histogram = FloatHistogram {
-                schema: 0,
-                negative_spans: Some(vec![
-                    Span {
-                        offset: 0,
-                        length: 1
-                    };
-                    if many_spans { 100_000 } else { 1 }
-                ]),
-                positive_spans: Some(vec![Span {
-                    offset: 0,
-                    length: 100_000,
-                }]),
-                positive_buckets: Some(vec![1.0; 100_000]),
-                ..FloatHistogram::default()
-            };
-            let control = CoreControl::default();
-            let mut receiver = Receiver::default();
-            let (status, report) =
-                crate::testing::test_storage::interrupt_during(&account, &control, || {
-                    call(
-                        &output::float_histogram(histogram.as_ref()),
-                        &control,
-                        &account,
-                        &mut receiver,
-                    )
-                });
-            assert_eq!(status, types::CANCELLED);
-            if many_spans {
-                assert!(receiver.buckets.is_empty());
-            } else {
-                assert!(!receiver.buckets.is_empty());
-            }
-            assert_eq!(unsafe { netdata_promql_report_release(report) }, types::OK);
-        }
-        let engine = EngineAccounting::default();
-        let account = engine.query();
-        let histogram = simple_histogram();
-        let control = CoreControl {
-            deadline: Some(std::time::Instant::now()),
-            ..CoreControl::default()
-        };
-        let mut receiver = Receiver::default();
-        let (status, report) = call(
-            &output::float_histogram(histogram.as_ref()),
-            &control,
-            &account,
-            &mut receiver,
-        );
-        assert_eq!(status, types::DEADLINE);
-        assert!(receiver.buckets.is_empty());
-        assert_eq!(unsafe { netdata_promql_report_release(report) }, types::OK);
     }
 
     #[cfg(feature = "fixtures")]

@@ -29,7 +29,6 @@ impl Spec {
         root: NodeId,
         query: &CompiledQuery,
         prepared: &Prepared<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         if self.dynamic() && self.count.is_none() {
@@ -37,7 +36,6 @@ impl Spec {
                 &query.expression,
                 root,
                 prepared,
-                control,
                 account,
             )?);
         }
@@ -57,7 +55,6 @@ impl Spec {
         root: NodeId,
         query: &CompiledQuery,
         prepared: &Prepared<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<Self>, ExecutionError> {
         let Expr::Aggregate {
@@ -84,15 +81,14 @@ impl Spec {
             }
             _ => return Ok(None),
         };
-        let parameter =
-            prepared
-                .preprocessing
-                .child(&query.expression, root, *parameter, control, account)?;
-        let literal = scalar::parameter(query, prepared, parameter, control, account)?;
+        let parameter = prepared
+            .preprocessing
+            .child(&query.expression, root, *parameter, account);
+        let literal = scalar::parameter(query, prepared, parameter, account)?;
         let operand = if literal.is_some() {
             None
         } else {
-            scalar::graph_operand(query, prepared, parameter, control, account)?
+            scalar::graph_operand(query, prepared, parameter, account)
         };
         if literal.is_none() && operand.is_none() {
             return Err(EvaluationError::Unsupported(
@@ -163,11 +159,10 @@ impl State {
         fixed: bool,
         clock: NodeClock,
         first: super::graph::FirstMembers,
-        control: &Control,
         account: &QueryAccounting,
         expression: &ParsedExpression,
         node: NodeId,
-    ) -> Result<Self, ExecutionError> {
+    ) -> Self {
         let mut positions = Vec::with_capacity(rows.len());
         for _ in 0..rows.len() {
             positions.push(usize::MAX);
@@ -176,12 +171,12 @@ impl State {
         let kind = match spec.operator {
             Operator::Selection(operator) => {
                 let mut plan = crate::functions::aggregate::topk::Plan::new(operator);
-                plan.prepare_current_rows(rows, expression, node, control, account)?;
+                plan.prepare_current_rows(rows, expression, node, account);
                 Kind::Selection(plan)
             }
             Operator::Quantile => {
                 let mut plan = crate::functions::aggregate::quantile_aggregate::Plan::new();
-                let descriptors = plan.prepare_rows(rows, expression, node, control, account)?;
+                let descriptors = plan.prepare_rows(rows, expression, node, account);
                 Kind::Quantile { plan, descriptors }
             }
             Operator::CountValues => {
@@ -203,7 +198,7 @@ impl State {
         if let Some(value) = spec.literal {
             summary.push(value, account);
         }
-        Ok(Self {
+        Self {
             kind,
             operator: spec.operator,
             parameter_node: spec.parameter,
@@ -216,25 +211,24 @@ impl State {
             clock,
             first,
             fixed_complete: false,
-        })
+        }
     }
 
     pub(super) fn rebind(
         &mut self,
         rows: Vec<crate::plan::descriptors::Descriptor>,
-        control: &Control,
         account: &QueryAccounting,
         expression: &ParsedExpression,
         node: NodeId,
-    ) -> Result<(), ExecutionError> {
+    ) -> () {
         self.positions
             .resize(self.positions.len() + rows.len(), usize::MAX);
         match &mut self.kind {
             Kind::Selection(plan) => {
-                plan.append_current_rows(rows, expression, node, control, account)?;
+                plan.append_current_rows(rows, expression, node, account);
             }
             Kind::Quantile { plan, descriptors } => {
-                plan.append_current_rows(rows, expression, node, descriptors, control, account)?;
+                plan.append_current_rows(rows, expression, node, descriptors, account);
             }
             Kind::CountValues { inputs, .. } => {
                 for row in rows {
@@ -243,15 +237,9 @@ impl State {
             }
         }
         self.fixed_complete = false;
-        Ok(())
     }
 
-    pub(super) fn set_parameter(
-        &mut self,
-        value: f64,
-        _control: &Control,
-        account: &QueryAccounting,
-    ) {
+    pub(super) fn set_parameter(&mut self, value: f64, account: &QueryAccounting) {
         self.parameter = Some(value);
         if !self.summarized_literal {
             self.summary.push(value, account);
@@ -273,9 +261,8 @@ impl State {
     pub(super) fn labels(
         &mut self,
         ordinal: usize,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Vec<LabelRef<'_>>, ExecutionError> {
+    ) -> Vec<LabelRef<'_>> {
         let labels = match &mut self.kind {
             Kind::Selection(plan) => plan.input_labels(ordinal),
             Kind::Quantile { descriptors, .. } => descriptors.get(ordinal).map(|row| &row.labels),
@@ -284,11 +271,11 @@ impl State {
                     .get_mut()
                     .binding_labels(ordinal)
                     .expect("emitted count_values binding");
-                return labels.views_checked(account, control).map_err(Into::into);
+                return labels.views_checked(account);
             }
         }
         .expect("rule label ordinal");
-        labels.views_checked(account, control).map_err(Into::into)
+        labels.views_checked(account)
     }
 
     fn feed<'a>(
@@ -297,7 +284,6 @@ impl State {
         ordinal: &usize,
         labels: impl Fn(usize) -> Result<&'a OwnedLabels, ExecutionError>,
         mut receive: impl FnMut(crate::plan::rules::EvaluatedSample<'a>) -> Result<(), ExecutionError>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let feed_one = |position: usize,
@@ -306,10 +292,8 @@ impl State {
         ) -> Result<(), ExecutionError>|
          -> Result<(), ExecutionError> {
             let sample = &input.samples[position];
-            let value = OwnedValue::from_sample_with(
-                sample.value.as_ref(),
-                HistogramWork::new(control, account),
-            )?;
+            let value =
+                OwnedValue::from_sample_with(sample.value.as_ref(), HistogramWork::new(account));
             receive(crate::plan::rules::EvaluatedSample {
                 ordinal: sample.ordinal,
                 labels: crate::model::sample_labels::SampleLabels::Borrowed(labels(
@@ -342,7 +326,6 @@ impl State {
             output.set_computed_time(time);
             return Ok(output);
         }
-        let control = run.control;
         let account = run.account;
         if let Operator::Selection(operator) = self.operator
             && !crate::functions::aggregate::topk::Parameters::productive_tick(
@@ -352,7 +335,7 @@ impl State {
         {
             // Go validates the whole parameter series after the vector argument.
             if self.fixed || run.plan.first == run.plan.last {
-                self.summary.validate(operator, control, account)?;
+                self.summary.validate(operator, account)?;
             }
             let output = self.output.as_mut().expect("rule output");
             output.samples.clear();
@@ -371,7 +354,7 @@ impl State {
                 }
             }
         }
-        self.first.settle(&key, control)?;
+        self.first.settle(&key);
         let options = self.clock.options(run, time);
         let parameter = self.parameter.unwrap_or(0.0);
         let present = input.map_or(&[][..], |input| &input.samples);
@@ -387,7 +370,7 @@ impl State {
                     step.follow_presence();
                 }
                 loop {
-                    let action = step.advance_in_order(present.len(), ordinal, control, account)?;
+                    let action = step.advance_in_order(present.len(), ordinal, account)?;
                     match action {
                         crate::functions::aggregate::topk::Action::Continue => {}
                         crate::functions::aggregate::topk::Action::Child { ordinal } => {
@@ -403,10 +386,9 @@ impl State {
                                         })
                                     },
                                     |sample| {
-                                        step.receive(sample, control, account)?;
+                                        step.receive(sample, account);
                                         Ok(())
                                     },
-                                    control,
                                     account,
                                 )?;
                             }
@@ -421,9 +403,8 @@ impl State {
                                     b"",
                                     run.compiled.expression.arena[node].span,
                                     &run.compiled.expression.source,
-                                    control,
                                     account,
-                                )?;
+                                );
                             }
                             break;
                         }
@@ -442,7 +423,7 @@ impl State {
                     step.follow_presence();
                 }
                 loop {
-                    let action = step.advance_in_order(present.len(), ordinal, control, account)?;
+                    let action = step.advance_in_order(present.len(), ordinal, account)?;
                     match action {
                         crate::functions::aggregate::quantile_aggregate::Action::Continue => {}
                         crate::functions::aggregate::quantile_aggregate::Action::Child {
@@ -460,10 +441,9 @@ impl State {
                                         })
                                     },
                                     |sample| {
-                                        step.receive(sample, control, account)?;
+                                        step.receive(sample, account);
                                         Ok(())
                                     },
-                                    control,
                                     account,
                                 )?;
                             }
@@ -475,7 +455,7 @@ impl State {
                             annotation,
                         ) => {
                             if let Some(kind) = annotation {
-                                run.group_annotation(node, kind, b"")?;
+                                run.group_annotation(node, kind, b"");
                             }
                             break;
                         }
@@ -488,12 +468,14 @@ impl State {
                 inputs,
             } => {
                 let mut step = crate::functions::aggregate::count_values::Step::new(plan);
+                let stride = crate::storage::ControlStride::new(run.control);
                 if let Some(input) = input {
                     for sample in &input.samples {
+                        stride.step()?;
                         let value = OwnedValue::from_sample_with(
                             sample.value.as_ref(),
-                            HistogramWork::new(control, account),
-                        )?;
+                            HistogramWork::new(account),
+                        );
                         step.receive(
                             crate::plan::rules::EvaluatedSample {
                                 ordinal: sample.ordinal,
@@ -509,7 +491,6 @@ impl State {
                                 source_start_time_ms: sample.value.start_ms(),
                                 drop_name: sample.drop_name,
                             },
-                            control,
                             account,
                         )?;
                     }
@@ -517,9 +498,9 @@ impl State {
                 step.finish_in_order(
                     options,
                     crate::functions::aggregate::count_values::Preparation { cache },
-                    control,
                     account,
                 )?;
+                run.control.check()?;
                 while let Some(sample) = step.next(time, account) {
                     output.samples.push(TickSample::computed(sample));
                 }
@@ -534,24 +515,22 @@ impl State {
         let span = run.compiled.expression.arena[self.parameter_node].span;
         match self.operator {
             Operator::Selection(operator) => {
-                let productive = self.summary.validate(operator, run.control, run.account)?;
+                let productive = self.summary.validate(operator, run.account)?;
                 self.summary.add_selection_annotations(
                     operator,
                     productive,
                     run.notes,
                     span,
                     &run.compiled.expression.source,
-                    run.control,
                     run.account,
-                )?;
+                );
             }
             Operator::Quantile => self.summary.add_quantile_annotations(
                 run.notes,
                 span,
                 &run.compiled.expression.source,
-                run.control,
                 run.account,
-            )?,
+            ),
             Operator::CountValues => {}
         }
         Ok(())

@@ -30,14 +30,11 @@ fn expanded_operand_roster_survives_expansion_of_another_selector() {
             &compiled.preprocessing,
             header,
             compiled.options.no_step_subquery_interval_ms,
-            &control,
             &account,
         )
         .unwrap();
         let options = compiled.evaluation_options(prepared.evaluator_header(), 1000, &prepared);
-        let bounds =
-            crate::plan::bounds::find(&compiled.expression, options, &prepared, &control, &account)
-                .unwrap();
+        let bounds = crate::plan::bounds::find(&compiled.expression, options, &prepared, &account);
         let query = provider.open(bounds, &control).unwrap();
         let catalog = Catalog::new(
             &query,

@@ -4,7 +4,7 @@ use crate::{
     base::accounting::QueryAccounting,
     model::result::{OwnedLabel, OwnedLabels},
     plan::rules::EvaluationError,
-    storage::{Control, Interrupted, LabelRef},
+    storage::LabelRef,
 };
 
 const P1: u64 = 11_400_714_785_074_694_791;
@@ -102,41 +102,27 @@ impl Digest {
         }
         avalanche(h)
     }
-    fn field(
-        &mut self,
-        bytes: &[u8],
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    fn field(&mut self, bytes: &[u8], account: &QueryAccounting) {
         for chunk in bytes.chunks(32 * 1024) {
-            control.check()?;
             account.work(chunk.len() as u64);
             self.write(chunk);
         }
-        Ok(())
     }
-    fn grouping_label(
-        &mut self,
-        label: LabelRef<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
-        self.field(label.name, control, account)?;
+    fn grouping_label(&mut self, label: LabelRef<'_>, account: &QueryAccounting) {
+        self.field(label.name, account);
         self.write(&[255]);
-        self.field(label.value, control, account)?;
+        self.field(label.value, account);
         self.write(&[255]);
-        Ok(())
     }
     fn sized_field(
         &mut self,
         bytes: &[u8],
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
-        crate::model::label_encoding::field(bytes, control, account)?;
+        crate::model::label_encoding::field(bytes, account)?;
         let (prefix, length) = crate::model::label_encoding::prefix(bytes.len());
         self.write(&prefix[..length]);
-        self.field(bytes, control, account)?;
+        self.field(bytes, account);
         Ok(())
     }
 }
@@ -147,20 +133,12 @@ pub(crate) fn avalanche(mut hash: u64) -> u64 {
     hash = hash.wrapping_mul(P3);
     hash ^ (hash >> 32)
 }
-pub(crate) fn bytes(
-    bytes: &[u8],
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<u64, Interrupted> {
+pub(crate) fn bytes(bytes: &[u8], account: &QueryAccounting) -> u64 {
     let mut digest = Digest::new();
-    digest.field(bytes, control, account)?;
-    Ok(digest.finish())
+    digest.field(bytes, account);
+    digest.finish()
 }
-pub(crate) fn grouping(
-    labels: &OwnedLabels,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<u64, Interrupted> {
+pub(crate) fn grouping(labels: &OwnedLabels, account: &QueryAccounting) -> u64 {
     let mut digest = Digest::new();
     for label in labels.0.iter() {
         digest.grouping_label(
@@ -168,65 +146,55 @@ pub(crate) fn grouping(
                 name: &label.name,
                 value: &label.value,
             },
-            control,
             account,
-        )?;
+        );
     }
-    Ok(digest.finish())
+    digest.finish()
 }
 pub(crate) fn grouping_filtered<'a>(
     labels: impl Iterator<Item = LabelRef<'a>>,
-    control: &Control,
     account: &QueryAccounting,
-    mut keep: impl FnMut(LabelRef<'a>) -> Result<bool, Interrupted>,
-) -> Result<u64, Interrupted> {
+    mut keep: impl FnMut(LabelRef<'a>) -> bool,
+) -> u64 {
     let mut digest = Digest::new();
     for label in labels {
-        control.check()?;
         account.work(1);
-        if keep(label)? {
-            digest.grouping_label(label, control, account)?;
+        if keep(label) {
+            digest.grouping_label(label, account);
         }
     }
-    control.check()?;
-    Ok(digest.finish())
+    digest.finish()
 }
 pub(crate) fn full(
     labels: &OwnedLabels,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<u64, EvaluationError> {
-    full_iter(labels.0.iter(), control, account)
+    full_iter(labels.0.iter(), account)
 }
 pub(crate) fn full_pair(
     left: &OwnedLabels,
     right: &OwnedLabels,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<u64, EvaluationError> {
-    full_iter(left.0.iter().chain(right.0.iter()), control, account)
+    full_iter(left.0.iter().chain(right.0.iter()), account)
 }
 pub(crate) fn full_filtered(
     labels: &OwnedLabels,
-    control: &Control,
     account: &QueryAccounting,
-    mut keep: impl FnMut(&OwnedLabel) -> Result<bool, Interrupted>,
+    mut keep: impl FnMut(&OwnedLabel) -> bool,
 ) -> Result<u64, EvaluationError> {
     let mut digest = Digest::new();
     for label in &*labels.0 {
-        control.check()?;
         account.work(1);
-        if keep(label)? {
-            digest.sized_field(&label.name, control, account)?;
-            digest.sized_field(&label.value, control, account)?;
+        if keep(label) {
+            digest.sized_field(&label.name, account)?;
+            digest.sized_field(&label.value, account)?;
         }
     }
-    control.check()?;
     Ok(digest.finish())
 }
 fn full_iter<'a>(
     labels: impl Iterator<Item = &'a OwnedLabel>,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<u64, EvaluationError> {
     full_views(
@@ -234,19 +202,17 @@ fn full_iter<'a>(
             name: &label.name,
             value: &label.value,
         }),
-        control,
         account,
     )
 }
 pub(crate) fn full_views<'a>(
     labels: impl Iterator<Item = LabelRef<'a>>,
-    control: &Control,
     account: &QueryAccounting,
 ) -> Result<u64, EvaluationError> {
     let mut digest = Digest::new();
     for label in labels {
-        digest.sized_field(label.name, control, account)?;
-        digest.sized_field(label.value, control, account)?;
+        digest.sized_field(label.name, account)?;
+        digest.sized_field(label.value, account)?;
     }
     Ok(digest.finish())
 }

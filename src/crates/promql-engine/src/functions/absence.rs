@@ -4,15 +4,13 @@ use crate::{
     base::accounting::QueryAccounting,
     frontend::ast::{Expr, MatchType, NodeId, ParsedExpression},
     model::result::OwnedLabels,
-    storage::{Control, Interrupted},
 };
 
 pub(crate) fn labels(
     expression: &ParsedExpression,
     argument: NodeId,
     account: &QueryAccounting,
-    control: &Control,
-) -> Result<OwnedLabels, Interrupted> {
+) -> OwnedLabels {
     let mut labels = OwnedLabels::new();
     let selector = match &expression.arena[argument].expression {
         Expr::Selector(selector) => selector,
@@ -22,18 +20,16 @@ pub(crate) fn labels(
             };
             selector
         }
-        _ => return Ok(labels),
+        _ => return labels,
     };
     let mut equalities = Vec::<&[u8]>::new();
     for matcher in selector.matchers.iter().flatten() {
-        control.check()?;
         account.work(1);
         if matcher.name == b"__name__" {
             continue;
         }
         let mut seen = false;
         for name in &*equalities {
-            control.check()?;
             account.work(1);
             if *name == &*matcher.name {
                 seen = true;
@@ -41,12 +37,12 @@ pub(crate) fn labels(
             }
         }
         if matcher.kind == MatchType::Equal && !seen {
-            labels.set(&matcher.name, &matcher.value, account, control)?;
+            labels.set(&matcher.name, &matcher.value, account);
             // Empty equality also prevents a later equality from restoring this label.
             equalities.push(&matcher.name);
         } else {
-            labels.set(&matcher.name, b"", account, control)?;
+            labels.set(&matcher.name, b"", account);
         }
     }
-    Ok(labels)
+    labels
 }

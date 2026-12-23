@@ -10,7 +10,7 @@ use crate::{
     model::annotations::{AnnotationKind, HistogramOperation},
     model::result::{OwnedHistogram, OwnedValue},
     model::value::{SampleRef, SampleValueRef},
-    storage::{Control, Interrupted, StorageError},
+    storage::StorageError,
 };
 use go_std::math::{source_add, source_div, source_mul, source_sub};
 
@@ -18,7 +18,6 @@ type Visit<'a> = dyn for<'s> FnMut(u64, SampleRef<'s>) -> Result<(), StorageErro
 
 struct Operands<'a, V> {
     input: RateInput,
-    control: &'a Control,
     account: &'a QueryAccounting,
     row: Option<&'a crate::eval::series::Row<'a>>,
     visit: V,
@@ -26,14 +25,14 @@ struct Operands<'a, V> {
 
 impl<'a, E, V> Operands<'a, V>
 where
-    E: From<StorageError> + From<Interrupted>,
+    E: From<StorageError>,
     V: FnMut(&mut Visit<'_>) -> Result<(), E>,
 {
     fn work(&self) -> HistogramWork<'a> {
         if let Some(row) = self.row {
             return HistogramWork::streaming(row);
         }
-        HistogramWork::new(self.control, self.account)
+        HistogramWork::new(self.account)
     }
 
     fn point(&mut self, index: u64) -> Result<Point, E> {
@@ -42,7 +41,7 @@ where
         let account = self.account;
         (self.visit)(&mut |position, sample| {
             if position == index {
-                let owned = OwnedValue::from_sample_with(sample.value, work)?;
+                let owned = OwnedValue::from_sample_with(sample.value, work);
                 let value = crate::base::statistics::ValueParts::new(owned, account);
                 point = Some(Point {
                     time: sample.time_ms,
@@ -524,7 +523,7 @@ impl NativeOperands {
         let mut current = retain_histogram_with(sample.value, work)?;
         let Some((previous_time, mut previous)) = self.pending.take() else {
             if time > input.range_start_ms {
-                self.left = Some(current.copy_with(work)?);
+                self.left = Some(current.copy_with(work));
             }
             self.pending = Some((time, current));
             return Ok(());
@@ -621,8 +620,8 @@ impl NativeOperands {
         if !counter && (left.as_ref().reset_hint != GAUGE || right.as_ref().reset_hint != GAUGE) {
             output.note(AnnotationKind::NativeHistogramNotGauge);
         }
-        let work = HistogramWork::new(row.control, row.account);
-        let mut result = right.copy_with(work)?;
+        let work = HistogramWork::new(row.account);
+        let mut result = right.copy_with(work);
         if !arithmetic_with_work(&mut result, left.as_ref(), true, output, work)? {
             return Ok(());
         }
@@ -648,11 +647,11 @@ impl NativeOperands {
         if rate.kind == RateKind::Rate {
             result.div_with_work(
                 crate::frontend::number::seconds(rate.input.window.range_ns),
-                HistogramWork::new(row.control, row.account),
-            )?;
+                HistogramWork::new(row.account),
+            );
         }
         result.set_reset_hint(GAUGE);
-        result.compact_checked(row.control, row.account)?;
+        result.compact_checked(row.account);
         output.value = Some(OwnedValue::Histogram(result));
         Ok(())
     }
@@ -678,7 +677,7 @@ fn interpolate_histogram(
     if !reset && !arithmetic_with_work(&mut second, first, true, output, work)? {
         return Ok((None, reset));
     }
-    second.mul_with_work(fraction, work)?;
+    second.mul_with_work(fraction, work);
     if !reset && !arithmetic_with_work(&mut second, first, false, output, work)? {
         return Ok((None, reset));
     }
@@ -765,7 +764,7 @@ fn retain_histogram_with(
     value: SampleValueRef<'_>,
     work: HistogramWork<'_>,
 ) -> Result<OwnedHistogram, StorageError> {
-    let OwnedValue::Histogram(value) = OwnedValue::from_sample_with(value, work)? else {
+    let OwnedValue::Histogram(value) = OwnedValue::from_sample_with(value, work) else {
         return Err(changed_kind());
     };
     Ok(value)
@@ -789,7 +788,6 @@ fn arithmetic_with_work(
             }
             Ok(true)
         }
-        Err(HistogramEvaluationError::Interrupted(error)) => Err(error.into()),
         Err(HistogramEvaluationError::Source(error)) => Err(error),
         Err(HistogramEvaluationError::Arithmetic(error)) => {
             if error == HistogramError::IncompatibleSchema {
@@ -810,7 +808,7 @@ fn add_correction_with(
         return arithmetic_with_work(correction, prior, false, output, work);
     }
     let OwnedValue::Histogram(value) =
-        OwnedValue::copy_from_with(SampleValueRef::FloatHistogram(prior), work)?
+        OwnedValue::copy_from_with(SampleValueRef::FloatHistogram(prior), work)
     else {
         unreachable!();
     };
@@ -896,7 +894,6 @@ impl MatrixOutput {
         &self,
         smoothed: bool,
         prepared: &crate::plan::preparation::Prepared<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<&MatrixPoints>, crate::plan::rules::EvaluationError> {
         use crate::plan::rules::EvaluationError;
@@ -907,9 +904,8 @@ impl MatrixOutput {
                 return Err(EvaluationError::Runtime(
                     crate::model::label_sets::formatted(
                         format_args!("{modifier} modifier is not supported with histograms"),
-                        control,
                         account,
-                    )?,
+                    ),
                 ));
             }
             Self::Floats(points) => points,
@@ -920,16 +916,15 @@ impl MatrixOutput {
             .wrapping_sub(first as i64)
             .max(0)
             .wrapping_add(2);
-        prepared.slice_capacity(capacity, control, account)?;
+        prepared.slice_capacity(capacity, account)?;
         if first > end {
             return Err(EvaluationError::WrappedRuntime(
                 crate::model::label_sets::formatted(
                     format_args!(
                         "unexpected error: runtime error: slice bounds out of range [{first}:{end}]"
                     ),
-                    control,
                     account,
-                )?,
+                ),
             ));
         }
         Ok(Some(points))
@@ -1078,11 +1073,10 @@ impl ForwardSmooth {
         visit: impl FnMut(&mut Visit<'_>) -> Result<(), E>,
     ) -> Result<RateOutput, E>
     where
-        E: From<StorageError> + From<Interrupted>,
+        E: From<StorageError>,
     {
         Operands {
             input: self.input,
-            control: row.control,
             account: row.account,
             row: Some(row),
             visit,
@@ -1097,7 +1091,6 @@ impl ForwardSmooth {
     ) -> Result<RateOutput, crate::eval::execution::ExecutionError> {
         Operands {
             input: self.input,
-            control: row.control,
             account: row.account,
             row: Some(row),
             visit: |_: &mut Visit<'_>| -> Result<(), crate::eval::execution::ExecutionError> {
@@ -1114,7 +1107,7 @@ impl ForwardSmooth {
 
 impl<E, V> Operands<'_, V>
 where
-    E: From<StorageError> + From<Interrupted>,
+    E: From<StorageError>,
     V: FnMut(&mut Visit<'_>) -> Result<(), E>,
 {
     fn smooth_point(

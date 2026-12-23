@@ -5,7 +5,7 @@ use crate::{
     frontend::ast::{Expr, MatchType, NodeId, ParsedExpression},
     plan::preparation::{Prepared, SelectorReference},
     plan::rules::EvaluationOptions,
-    storage::{Control, Interrupted, SelectionHints, TimeBounds},
+    storage::{SelectionHints, TimeBounds},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -83,25 +83,23 @@ pub(crate) fn tier_resolution(
     sites: &[SelectionSite<'_>],
     options: EvaluationOptions,
     native_lookback: bool,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<Option<TierResolution>, Interrupted> {
+) -> Option<TierResolution> {
     let mut ceiling = options.step_ms;
     if ceiling < 1000 || sites.is_empty() {
-        return Ok(None);
+        return None;
     }
     for node in &expression.arena.nodes {
-        control.check()?;
         account.work(1);
         match &node.expression {
             Expr::Subquery { .. }
             | Expr::Matrix {
                 range_expression: Some(_),
                 ..
-            } => return Ok(None),
+            } => return None,
             Expr::Call {
                 function: Some(f), ..
-            } if f.name == "info" => return Ok(None),
+            } if f.name == "info" => return None,
             _ => (),
         }
     }
@@ -109,10 +107,9 @@ pub(crate) fn tier_resolution(
     let mut average = false;
     let mut instant = false;
     for site in sites {
-        control.check()?;
         account.work(1);
         let Expr::Selector(s) = &expression.arena[site.node].expression else {
-            return Ok(None);
+            return None;
         };
         if s.anchored
             || s.smoothed
@@ -121,11 +118,10 @@ pub(crate) fn tier_resolution(
             || s.modifiers.timestamp.is_some()
             || s.modifiers.start_or_end.is_some()
         {
-            return Ok(None);
+            return None;
         }
         let mut named = false;
         for matcher in s.matchers.iter().flatten() {
-            control.check()?;
             account.work(1);
             if matcher.kind == MatchType::Equal
                 && &*matcher.name == b"__name__"
@@ -136,7 +132,7 @@ pub(crate) fn tier_resolution(
             }
         }
         if !named {
-            return Ok(None);
+            return None;
         }
         let width = site.hints.range_ms;
         if width == 0 {
@@ -145,7 +141,7 @@ pub(crate) fn tier_resolution(
             match site.hints.function {
                 "rate" | "increase" => counter = true,
                 "avg_over_time" => average = true,
-                _ => return Ok(None),
+                _ => return None,
             }
             ceiling = ceiling.min(width / 5);
         }
@@ -160,15 +156,15 @@ pub(crate) fn tier_resolution(
             .filter(|span| *span >= 0)
         {
             let last = options.end_ms - span % options.step_ms;
-            return Ok(Some(TierResolution {
+            return Some(TierResolution {
                 ceiling_ms: ceiling,
                 last_ms: last,
                 counter,
                 average,
-            }));
+            });
         }
     }
-    Ok(None)
+    None
 }
 
 /// Syntax traversal precedes evaluation; identical selectors remain distinct sites.
@@ -177,9 +173,8 @@ pub(crate) fn selection_sites<'a>(
     options: EvaluationOptions,
     prepared: &Prepared,
     no_step_interval_ms: i64,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<Vec<SelectionSite<'a>>, Interrupted> {
+) -> Vec<SelectionSite<'a>> {
     #[derive(Clone, Copy, Default)]
     struct Hints<'a> {
         step_ns: i64,
@@ -195,7 +190,6 @@ pub(crate) fn selection_sites<'a>(
     let mut sites = Vec::new();
     let mut tasks = vec![(expression.root, Scope::default(), Hints::default())];
     while let Some((node, mut scope, mut hints)) = tasks.pop() {
-        control.check()?;
         account.work(1);
         if prepared.flags().boundaries[node.0] {
             hints.by = false;
@@ -275,27 +269,25 @@ pub(crate) fn selection_sites<'a>(
             _ => (),
         }
         for child in value.children().rev() {
-            control.check()?;
             account.work(1);
             tasks.push((
                 prepared
                     .preprocessing
-                    .child(expression, node, child, control, account)?,
+                    .child(expression, node, child, account),
                 scope,
                 hints,
             ));
         }
     }
-    Ok(sites)
+    sites
 }
 
 pub(crate) fn find(
     expression: &ParsedExpression,
     options: EvaluationOptions,
     prepared: &Prepared,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<TimeBounds, Interrupted> {
+) -> TimeBounds {
     let options = EvaluationOptions {
         start_ms: prepared.context.start_ms,
         end_ms: prepared.context.end_ms,
@@ -304,7 +296,6 @@ pub(crate) fn find(
     let mut tasks = vec![(expression.root, Scope::default())];
     let mut bounds = None::<TimeBounds>;
     while let Some((node, mut scope)) = tasks.pop() {
-        control.check()?;
         account.work(1);
         match &expression.arena[node].expression {
             Expr::Selector(selector) => {
@@ -350,8 +341,7 @@ pub(crate) fn find(
                 function: Some(function),
                 arguments,
             } if function.name == "info" => {
-                let reference =
-                    prepared.info_reference(expression, arguments[0], control, account)?;
+                let reference = prepared.info_reference(expression, arguments[0], account);
                 let mut info_scope = scope;
                 info_scope.eval_range_ns = 0;
                 include(
@@ -366,26 +356,24 @@ pub(crate) fn find(
                     ),
                 );
                 for child in arguments.iter().rev() {
-                    control.check()?;
                     account.work(1);
                     tasks.push((*child, scope));
                 }
             }
             value => {
                 for child in value.children().rev() {
-                    control.check()?;
                     account.work(1);
                     tasks.push((child, scope));
                 }
             }
         }
     }
-    Ok(bounds
+    bounds
         .filter(|bounds| bounds.end_ms != i64::MIN)
         .unwrap_or(TimeBounds {
             start_ms: 0,
             end_ms: 0,
-        }))
+        })
 }
 
 #[cfg(test)]
@@ -440,9 +428,7 @@ mod tests {
                 root: parsed.root.unwrap(),
             };
             let account = EngineAccounting::default().query();
-            let control = Control::default();
-            let prep =
-                crate::plan::preprocess::preprocess(&expression, &control, &account).unwrap();
+            let prep = crate::plan::preprocess::preprocess(&expression, &account);
             let prepared = Prepared::new(
                 &expression,
                 &prep,
@@ -453,23 +439,13 @@ mod tests {
                     step_ms: options.step_ms,
                 },
                 60_000,
-                &control,
                 &account,
             )
             .unwrap();
-            let sites =
-                selection_sites(&expression, options, &prepared, 60_000, &control, &account)
-                    .unwrap();
+            let sites = selection_sites(&expression, options, &prepared, 60_000, &account);
             for tier_lookback in [false, true] {
-                let observed = tier_resolution(
-                    &expression,
-                    &sites,
-                    options,
-                    tier_lookback,
-                    &control,
-                    &account,
-                )
-                .unwrap();
+                let observed =
+                    tier_resolution(&expression, &sites, options, tier_lookback, &account);
                 let expected_plan = expected.map(|(ceiling_ms, counter, average)| TierResolution {
                     ceiling_ms: if tier_lookback && !counter && !average {
                         options.step_ms
@@ -514,10 +490,7 @@ mod tests {
                 root: parsed.root.unwrap(),
             };
             let account = EngineAccounting::default().query();
-            let control = Control::default();
-            let preprocessing =
-                crate::plan::preprocess::preprocess(&expression, &Control::default(), &account)
-                    .unwrap();
+            let preprocessing = crate::plan::preprocess::preprocess(&expression, &account);
             let prepared = Prepared::new(
                 &expression,
                 &preprocessing,
@@ -528,7 +501,6 @@ mod tests {
                     step_ms: 1000,
                 },
                 60_000,
-                &control,
                 &account,
             )
             .unwrap();
@@ -543,10 +515,8 @@ mod tests {
                     delayed_name_removal: false,
                 },
                 &prepared,
-                &control,
                 &account,
-            )
-            .unwrap();
+            );
             assert_eq!((bounds.start_ms, bounds.end_ms), expected, "{query}");
         }
     }
@@ -590,9 +560,7 @@ mod tests {
                 root: parsed.root.unwrap(),
             };
             let account = EngineAccounting::default().query();
-            let preprocessing =
-                crate::plan::preprocess::preprocess(&expression, &Control::default(), &account)
-                    .unwrap();
+            let preprocessing = crate::plan::preprocess::preprocess(&expression, &account);
             let prepared = Prepared::new(
                 &expression,
                 &preprocessing,
@@ -603,18 +571,10 @@ mod tests {
                     step_ms: options.step_ms,
                 },
                 60_000,
-                &Control::default(),
                 &account,
             )
             .unwrap();
-            let actual = find(
-                &expression,
-                options,
-                &prepared,
-                &Control::default(),
-                &account,
-            )
-            .unwrap();
+            let actual = find(&expression, options, &prepared, &account);
             assert_eq!(
                 (actual.start_ms, actual.end_ms),
                 (start_ms, end_ms),

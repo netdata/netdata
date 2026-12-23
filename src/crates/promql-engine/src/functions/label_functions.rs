@@ -6,7 +6,6 @@ use crate::{
     model::result::{OwnedLabels, append_bytes_checked},
     plan::preparation::Prepared,
     plan::rules::EvaluationError,
-    storage::Control,
 };
 use go_regex::GoRegex;
 
@@ -29,39 +28,24 @@ pub(crate) enum LabelOperation<'a> {
     },
 }
 
-fn runtime_error(
-    prefix: &[u8],
-    value: &[u8],
-    account: &QueryAccounting,
-    control: &Control,
-) -> Result<EvaluationError, EvaluationError> {
+fn runtime_error(prefix: &[u8], value: &[u8], account: &QueryAccounting) -> EvaluationError {
     let mut message = Vec::new();
-    append_bytes_checked(&mut message, prefix, account, control)?;
-    append_bytes_checked(&mut message, value, account, control)?;
-    Ok(EvaluationError::Runtime(message))
+    append_bytes_checked(&mut message, prefix, account);
+    append_bytes_checked(&mut message, value, account);
+    EvaluationError::Runtime(message)
 }
 
-pub(crate) fn string_literal_error(
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<EvaluationError, EvaluationError> {
-    Ok(EvaluationError::WrappedRuntime(
-        crate::model::label_sets::formatted(
-            format_args!(
-                "unexpected error: interface conversion: parser.Expr is *parser.ParenExpr, not *parser.StringLiteral"
-            ),
-            control,
-            account,
-        )?,
+pub(crate) fn string_literal_error(account: &QueryAccounting) -> EvaluationError {
+    EvaluationError::WrappedRuntime(crate::model::label_sets::formatted(
+        format_args!(
+            "unexpected error: interface conversion: parser.Expr is *parser.ParenExpr, not *parser.StringLiteral"
+        ),
+        account,
     ))
 }
 
-pub(crate) fn valid_name(
-    name: &[u8],
-    account: &QueryAccounting,
-    control: &Control,
-) -> Result<bool, EvaluationError> {
-    Ok(!name.is_empty() && crate::frontend::quote::valid_utf8(name, account, control)?)
+pub(crate) fn valid_name(name: &[u8], account: &QueryAccounting) -> bool {
+    !name.is_empty() && crate::frontend::quote::valid_utf8(name, account)
 }
 
 impl<'a> LabelOperation<'a> {
@@ -87,7 +71,6 @@ impl<'a> LabelOperation<'a> {
         node: NodeId,
         prepared: &Prepared,
         account: &QueryAccounting,
-        control: &Control,
     ) -> Result<Box<Self>, EvaluationError> {
         let Expr::Call {
             function: Some(function),
@@ -97,13 +80,10 @@ impl<'a> LabelOperation<'a> {
             unreachable!("label call")
         };
         let string = |index| {
-            let argument = prepared.preprocessing.child(
-                expression,
-                node,
-                arguments[index],
-                control,
-                account,
-            )?;
+            let argument =
+                prepared
+                    .preprocessing
+                    .child(expression, node, arguments[index], account);
             if let Expr::String(value) = &expression.arena[argument].expression {
                 Ok(&value[..])
             } else {
@@ -112,7 +92,7 @@ impl<'a> LabelOperation<'a> {
                     expression.arena[argument].expression,
                     Expr::Paren(_)
                 ));
-                Err(string_literal_error(control, account)?)
+                Err(string_literal_error(account))
             }
         };
         let operation = if function.name == "label_replace" {
@@ -120,24 +100,20 @@ impl<'a> LabelOperation<'a> {
             let replacement = string(2)?;
             let source = string(3)?;
             let pattern = string(4)?;
-            control.check()?;
             account.work(pattern.len() as u64);
             let Ok(regex) = GoRegex::compile_label_replace(pattern) else {
                 return Err(runtime_error(
                     b"invalid regular expression in label_replace(): ",
                     pattern,
                     account,
-                    control,
-                )?);
+                ));
             };
-            control.check()?;
-            if !valid_name(destination, account, control)? {
+            if !valid_name(destination, account) {
                 return Err(runtime_error(
                     b"invalid destination label name in label_replace(): ",
                     destination,
                     account,
-                    control,
-                )?);
+                ));
             }
             Self::Replace {
                 destination,
@@ -150,26 +126,23 @@ impl<'a> LabelOperation<'a> {
             let separator = string(2)?;
             let mut sources = Vec::new();
             for index in 3..arguments.len() {
-                control.check()?;
                 account.work(1);
                 let source = string(index)?;
-                if !valid_name(source, account, control)? {
+                if !valid_name(source, account) {
                     return Err(runtime_error(
                         b"invalid source label name in label_join(): ",
                         source,
                         account,
-                        control,
-                    )?);
+                    ));
                 }
                 sources.push(source);
             }
-            if !valid_name(destination, account, control)? {
+            if !valid_name(destination, account) {
                 return Err(runtime_error(
                     b"invalid destination label name in label_join(): ",
                     destination,
                     account,
-                    control,
-                )?);
+                ));
             }
             Self::Join {
                 destination,
@@ -185,9 +158,7 @@ impl<'a> LabelOperation<'a> {
         &self,
         labels: &mut OwnedLabels,
         account: &QueryAccounting,
-        control: &Control,
     ) -> Result<bool, EvaluationError> {
-        control.check()?;
         account.work(1);
         let (destination, value) = match self {
             Self::Replace {
@@ -196,22 +167,20 @@ impl<'a> LabelOperation<'a> {
                 source,
                 regex,
             } => {
-                let original = labels.get_checked(source, account, control)?;
+                let original = labels.get_checked(source, account);
                 // Go's `Labels.Get("")` returns "" without looking (labels_stringlabels.go 192-195),
                 // also when an empty name was written by `histogram_quantiles`.
                 let original = if source.is_empty() { &[][..] } else { original };
                 account.work(original.len() as u64);
                 let captures = regex.captures(original);
-                control.check()?;
                 let Some(captures) = captures else {
                     return Ok(false);
                 };
                 account.work(replacement.len() as u64);
                 let maximum = crate::model::label_encoding::FIELD_BOUNDARY - 1;
                 let Some(value) = regex.expand(replacement, original, &captures, maximum) else {
-                    return Err(crate::model::label_encoding::too_long(control, account)?);
+                    return Err(crate::model::label_encoding::too_long(account));
                 };
-                control.check()?;
                 (*destination, value)
             }
             Self::Join {
@@ -224,29 +193,26 @@ impl<'a> LabelOperation<'a> {
                     .saturating_sub(1)
                     .saturating_mul(separator.len());
                 for source in sources.iter() {
-                    control.check()?;
-                    length =
-                        length.saturating_add(labels.get_checked(source, account, control)?.len());
+                    length = length.saturating_add(labels.get_checked(source, account).len());
                 }
-                crate::model::label_encoding::field_length(length, control, account)?;
+                crate::model::label_encoding::field_length(length, account)?;
                 let mut value = Vec::with_capacity(length);
                 for (index, source) in sources.iter().enumerate() {
-                    control.check()?;
                     account.work(1);
                     if index != 0 {
-                        append_bytes_checked(&mut value, separator, account, control)?;
+                        append_bytes_checked(&mut value, separator, account);
                     }
-                    let original = labels.get_checked(source, account, control)?;
-                    append_bytes_checked(&mut value, original, account, control)?;
+                    let original = labels.get_checked(source, account);
+                    append_bytes_checked(&mut value, original, account);
                 }
                 (*destination, value)
             }
         };
         if !value.is_empty() {
-            crate::model::label_encoding::field_length(destination.len(), control, account)?;
+            crate::model::label_encoding::field_length(destination.len(), account)?;
         }
-        labels.set(destination, &value, account, control)?;
-        crate::model::label_encoding::finalized(labels, control, account)?;
+        labels.set(destination, &value, account);
+        crate::model::label_encoding::finalized(labels, account)?;
         Ok(self.targets_metric_name())
     }
 }
@@ -254,6 +220,7 @@ impl<'a> LabelOperation<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::Control;
     use crate::{
         eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
         testing::test_storage::FixtureProvider,

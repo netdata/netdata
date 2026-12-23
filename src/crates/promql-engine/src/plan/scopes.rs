@@ -5,7 +5,6 @@ use crate::{
     frontend::ast::{Expr, NodeId, ParsedExpression, SelectorModifiers},
     model::result::OutputHeader,
     plan::preparation::Prepared,
-    storage::{Control, Interrupted},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,13 +224,11 @@ impl Scopes {
         expression: &ParsedExpression,
         prepared: &Prepared,
         no_step_interval_ms: i64,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Self, Interrupted> {
+    ) -> Self {
         let root = Grid::from(prepared.evaluator_header());
         let mut scopes = Vec::new();
         for _ in &expression.arena.nodes {
-            control.check()?;
             account.work(1);
             scopes.push(Scope {
                 source: root,
@@ -243,7 +240,6 @@ impl Scopes {
         }
         let mut tasks = vec![(expression.root, root, Binding::new(root.start_ms), None)];
         while let Some((node, mut grid, binding, tracking)) = tasks.pop() {
-            control.check()?;
             account.work(1);
             let source = grid;
             let boundary = prepared.flags().boundaries[node.0];
@@ -300,12 +296,11 @@ impl Scopes {
             }
             let child_tracking = if boundary { None } else { tracking };
             for child in value.children().rev() {
-                control.check()?;
                 account.work(1);
                 tasks.push((child, grid, binding, child_tracking));
             }
         }
-        Ok(Self(scopes))
+        Self(scopes)
     }
 
     pub(crate) fn value(&self, node: NodeId) -> Grid {
@@ -324,6 +319,7 @@ impl Scopes {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]
@@ -396,14 +392,12 @@ mod tests {
         };
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
-        let preprocessing = preprocess(&expression, &control, &account).unwrap();
+        let preprocessing = preprocess(&expression, &account);
         let prepared = Prepared::new(
             &expression,
             &preprocessing,
             header,
             no_step_interval_ms,
-            &control,
             &account,
         )
         .unwrap();
@@ -450,10 +444,8 @@ mod tests {
                         expression,
                         prepared,
                         expression.root,
-                        &Control::default(),
                         account,
                     )
-                    .unwrap()
                     .unwrap();
                     assert_eq!(actual, position);
                     assert_eq!(

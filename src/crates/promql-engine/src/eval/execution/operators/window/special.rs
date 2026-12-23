@@ -276,7 +276,6 @@ impl Overlap {
         {
             reader.release_inclusive_row(self.native.release(prime).min(prime), row)?;
         }
-        row.control.check()?;
         if let Some(error) = failure {
             return Err(error);
         }

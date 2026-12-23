@@ -3,7 +3,6 @@
 use crate::{
     base::accounting::QueryAccounting,
     frontend::ast::{Expr, NodeId, ParsedExpression},
-    storage::{Control, Interrupted},
 };
 
 pub(crate) fn at_modifier_unsafe(name: &str) -> bool {
@@ -37,14 +36,12 @@ impl Preprocessing {
         expression: &ParsedExpression,
         parent: NodeId,
         child: NodeId,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<NodeId, Interrupted> {
-        control.check()?;
+    ) -> NodeId {
         if self.visited[parent.0] {
-            preprocessed_child(expression, parent, child, control, account)
+            preprocessed_child(expression, parent, child, account)
         } else {
-            Ok(child)
+            child
         }
     }
 }
@@ -53,59 +50,52 @@ fn preprocessed_child(
     expression: &ParsedExpression,
     parent: NodeId,
     child: NodeId,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<NodeId, Interrupted> {
+) -> NodeId {
     if matches!(
         expression.arena[parent].expression,
         Expr::Aggregate { .. } | Expr::Call { .. }
     ) {
-        expression.arena.unparenthesized(child, control, account)
+        expression.arena.unparenthesized(child, account)
     } else {
-        control.check()?;
-        Ok(child)
+        child
     }
 }
 
 /// Retain source helper visits and virtual edges without mutating the typed AST.
 pub(crate) fn preprocess(
     expression: &ParsedExpression,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<Preprocessing, Interrupted> {
+) -> Preprocessing {
     let mut visited = Vec::new();
     for _ in &expression.arena.nodes {
-        control.check()?;
         account.work(1);
         visited.push(false);
     }
-    let flags = evaluation_flags(expression, control, account, Some(&mut visited), |_| {
+    let flags = evaluation_flags(expression, account, Some(&mut visited), |_| {
         // Request preparation resolves INFO's contextual selector references.
-        Ok(true)
-    })?;
-    Ok(Preprocessing { visited, flags })
+        true
+    });
+    Preprocessing { visited, flags }
 }
 
 pub(crate) fn evaluation_flags(
     expression: &ParsedExpression,
-    control: &Control,
     account: &QueryAccounting,
     mut visited: Option<&mut [bool]>,
-    mut info_uniform: impl FnMut(NodeId) -> Result<bool, Interrupted>,
-) -> Result<EvaluationFlags, Interrupted> {
+    mut info_uniform: impl FnMut(NodeId) -> bool,
+) -> EvaluationFlags {
     let mut result = EvaluationFlags {
         invariants: Vec::new(),
         boundaries: Vec::new(),
     };
     for _ in &expression.arena.nodes {
-        control.check()?;
         account.work(1);
         result.invariants.push(false);
         result.boundaries.push(false);
     }
     let mut tasks = vec![(expression.root, false)];
     while let Some((node, finish)) = tasks.pop() {
-        control.check()?;
         account.work(1);
         let value = &expression.arena[node].expression;
         if !finish {
@@ -119,23 +109,16 @@ pub(crate) fn evaluation_flags(
             } = value
             {
                 // The source strips Param's outer parentheses but does not visit its subtree.
-                tasks.push((
-                    expression.arena.unparenthesized(*child, control, account)?,
-                    false,
-                ));
+                tasks.push((expression.arena.unparenthesized(*child, account), false));
             } else {
                 for child in value.children().rev() {
-                    control.check()?;
                     account.work(1);
-                    tasks.push((
-                        preprocessed_child(expression, node, child, control, account)?,
-                        false,
-                    ));
+                    tasks.push((preprocessed_child(expression, node, child, account), false));
                 }
             }
             continue;
         }
-        let child = |child| preprocessed_child(expression, node, child, control, account);
+        let child = |child| preprocessed_child(expression, node, child, account);
         result.invariants[node.0] = match value {
             Expr::Number { .. } | Expr::String(_) | Expr::Duration { .. } => true,
             Expr::Selector(selector) => {
@@ -147,7 +130,7 @@ pub(crate) fn evaluation_flags(
             Expr::Aggregate {
                 expression: Some(inner),
                 ..
-            } => result.invariants[child(*inner)?.0],
+            } => result.invariants[child(*inner).0],
             Expr::Matrix {
                 selector: inner, ..
             }
@@ -165,9 +148,8 @@ pub(crate) fn evaluation_flags(
                 let mut invariant = !at_modifier_unsafe(function.name);
                 let mut fixed_timestamp = function.name == "timestamp";
                 for (index, arg) in arguments.iter().enumerate() {
-                    control.check()?;
                     account.work(1);
-                    let arg = child(*arg)?;
+                    let arg = child(*arg);
                     if function.name == "info" && index == 1 {
                         continue;
                     }
@@ -176,7 +158,7 @@ pub(crate) fn evaluation_flags(
                         && matches!(expression.arena[arg].expression, Expr::Selector(_));
                 }
                 if function.name == "info" {
-                    invariant &= info_uniform(child(arguments[0])?)?;
+                    invariant &= info_uniform(child(arguments[0]));
                 }
                 invariant || fixed_timestamp
             }
@@ -184,8 +166,8 @@ pub(crate) fn evaluation_flags(
         };
         match value {
             Expr::Binary { left, right, .. } if !result.invariants[node.0] => {
-                let left_wrap = should_wrap(expression, &result, *left, control, account)?;
-                let right_wrap = should_wrap(expression, &result, *right, control, account)?;
+                let left_wrap = should_wrap(expression, &result, *left, account);
+                let right_wrap = should_wrap(expression, &result, *right, account);
                 result.boundaries[left.0] |= left_wrap;
                 result.boundaries[right.0] |= right_wrap;
             }
@@ -194,13 +176,12 @@ pub(crate) fn evaluation_flags(
                 arguments,
             } if !result.invariants[node.0] => {
                 for (index, arg) in arguments.iter().enumerate() {
-                    control.check()?;
                     account.work(1);
                     if function.name == "info" && index == 1 {
                         continue;
                     }
-                    let arg = child(*arg)?;
-                    let wrap = should_wrap(expression, &result, arg, control, account)?;
+                    let arg = child(*arg);
+                    let wrap = should_wrap(expression, &result, arg, account);
                     result.boundaries[arg.0] |= wrap;
                 }
             }
@@ -213,22 +194,20 @@ pub(crate) fn evaluation_flags(
         }
     }
     result.boundaries[expression.root.0] |=
-        should_wrap(expression, &result, expression.root, control, account)?;
-    Ok(result)
+        should_wrap(expression, &result, expression.root, account);
+    result
 }
 
 fn should_wrap(
     expression: &ParsedExpression,
     flags: &EvaluationFlags,
     mut node: NodeId,
-    control: &Control,
     account: &QueryAccounting,
-) -> Result<bool, Interrupted> {
+) -> bool {
     if !flags.invariants[node.0] {
-        return Ok(false);
+        return false;
     }
     loop {
-        control.check()?;
         account.work(1);
         match &expression.arena[node].expression {
             Expr::Paren(inner)
@@ -239,18 +218,18 @@ fn should_wrap(
                 expression: Some(inner),
                 ..
             } => {
-                node = preprocessed_child(expression, node, *inner, control, account)?;
+                node = preprocessed_child(expression, node, *inner, account);
             }
             Expr::Matrix { .. } | Expr::Subquery { .. } | Expr::Number { .. } | Expr::String(_) => {
-                return Ok(false);
+                return false;
             }
             Expr::Call {
                 function: Some(function),
                 ..
             } if matches!(function.name, "start" | "end" | "range" | "step") => {
-                return Ok(false);
+                return false;
             }
-            _ => return Ok(true),
+            _ => return true,
         }
     }
 }

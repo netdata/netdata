@@ -131,16 +131,14 @@ enum FirstValue {
 }
 
 impl FirstValue {
-    fn capture(sample: SampleRef<'_>, row: &Row) -> Result<Self, ExecutionError> {
-        Ok(
-            match OwnedValue::copy_from_with(sample.value, HistogramWork::streaming(row))? {
-                OwnedValue::Float(value) => Self::Float(value),
-                OwnedValue::Histogram(value) => Self::Histogram(Arc::new(Some(value))),
-            },
-        )
+    fn capture(sample: SampleRef<'_>, row: &Row) -> FirstValue {
+        match OwnedValue::copy_from_with(sample.value, HistogramWork::streaming(row)) {
+            OwnedValue::Float(value) => Self::Float(value),
+            OwnedValue::Histogram(value) => Self::Histogram(Arc::new(Some(value))),
+        }
     }
 
-    fn finish(self, row: &Row) -> Result<ValueParts, ExecutionError> {
+    fn finish(self, row: &Row) -> ValueParts {
         let value = match self {
             Self::Float(value) => OwnedValue::Float(value),
             Self::Histogram(mut value) => {
@@ -151,11 +149,11 @@ impl FirstValue {
                     OwnedValue::copy_from_with(
                         SampleValueRef::FloatHistogram(histogram),
                         HistogramWork::streaming(row),
-                    )?
+                    )
                 }
             }
         };
-        Ok(ValueParts::new(value, row.account))
+        ValueParts::new(value, row.account)
     }
 }
 
@@ -198,7 +196,7 @@ impl Endpoint for First {
         if !head && self.slots.at_mut(live - 1).first.is_some() {
             return Ok(());
         }
-        let first = FirstValue::capture(sample, row)?;
+        let first = FirstValue::capture(sample, row);
         let mut count = u64::from(head);
         for index in (1..live).rev() {
             let slot = self.slots.at_mut(index);
@@ -229,10 +227,7 @@ impl Endpoint for First {
         if matches!(slot.first, Some(FirstValue::Float(_))) {
             self.floats.resize(self.floats.units() - 1);
         }
-        Ok((
-            slot.first.map(|value| value.finish(row)).transpose()?,
-            units,
-        ))
+        Ok((slot.first.map(|value| value.finish(row)), units))
     }
 }
 
@@ -258,7 +253,7 @@ impl Endpoint for Last {
         row: &Row,
     ) -> Result<(), ExecutionError> {
         self.last
-            .update_with(FoldKind::Last, sample, HistogramWork::streaming(row))?;
+            .update_with(FoldKind::Last, sample, HistogramWork::streaming(row));
         self.units.receive(units, skip..live, row.account);
         Ok(())
     }
@@ -277,7 +272,7 @@ impl Endpoint for Last {
             let value = OwnedValue::copy_from_with(
                 self.last.value().expect("selected last value"),
                 HistogramWork::streaming(row),
-            )?;
+            );
             Some(ValueParts::new(value, row.account))
         } else {
             self.last.take_value()
@@ -425,7 +420,6 @@ fn advance<S: SeriesSource, T: Endpoint>(
     });
     row.absorb(&arithmetic);
     result?;
-    row.control.check()?;
     if let Some(error) = failure {
         return Err(error);
     }

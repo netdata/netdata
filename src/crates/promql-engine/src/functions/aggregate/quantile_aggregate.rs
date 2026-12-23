@@ -9,7 +9,6 @@ use crate::{
     model::sample_labels::SampleLabels,
     plan::descriptors::{Descriptor, GroupDescriptor, PreparedGroupKey},
     plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions},
-    storage::{Control, Interrupted},
     support::position_index::PositionIndex,
 };
 use go_std::math::{floor, source_add, source_mul};
@@ -48,9 +47,8 @@ impl Plan {
         expression: &ParsedExpression,
         node: NodeId,
         groups: &mut Vec<GroupDescriptor>,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
+    ) -> () {
         let Expr::Aggregate {
             grouping, without, ..
         } = &expression.arena[node].expression
@@ -58,7 +56,6 @@ impl Plan {
             unreachable!("typed quantile aggregate")
         };
         for row in rows {
-            control.check()?;
             account.work(1);
             if !row.available() {
                 self.inputs.push(row);
@@ -67,43 +64,29 @@ impl Plan {
             }
             // The empty index cannot contain a hit, so its first key must be retained.
             let key = if groups.is_empty() {
-                PreparedGroupKey::copied(
-                    &row.labels,
-                    grouping.as_deref(),
-                    *without,
-                    control,
-                    account,
-                )
+                PreparedGroupKey::copied(&row.labels, grouping.as_deref(), *without, account)
             } else {
-                PreparedGroupKey::new(&row.labels, grouping.as_deref(), *without, control, account)
-            }?;
+                PreparedGroupKey::new(&row.labels, grouping.as_deref(), *without, account)
+            };
             let hash = key.hash();
-            let position = if let Some(position) = self.index.find(
-                hash,
-                |position| Ok(groups[position].hash == hash),
-                control,
-                account,
-            )? {
+            let position = if let Some(position) =
+                self.index
+                    .find(hash, |position| groups[position].hash == hash, account)
+            {
                 position
             } else {
                 let position = groups.len();
                 groups.push(GroupDescriptor {
                     hash,
-                    labels: key.into_owned(control, account)?,
+                    labels: key.into_owned(account),
                 });
-                self.index.insert_new(
-                    hash,
-                    position,
-                    |prior| Ok(groups[prior].hash),
-                    control,
-                    account,
-                )?;
+                self.index
+                    .insert_new(hash, position, |prior| groups[prior].hash, account);
                 position
             };
             self.inputs.push(row);
             self.bindings.push(position);
         }
-        Ok(())
     }
 
     fn clear_prepared(&mut self) {
@@ -117,17 +100,12 @@ impl Plan {
         rows: Vec<Descriptor>,
         expression: &ParsedExpression,
         node: NodeId,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Vec<GroupDescriptor>, EvaluationError> {
+    ) -> Vec<GroupDescriptor> {
         self.clear_prepared();
         let mut groups = Vec::<GroupDescriptor>::new();
-        let result = self.append_rows(rows, expression, node, &mut groups, control, account);
-        if result.is_err() {
-            self.clear_prepared();
-        }
-        result?;
-        Ok(groups)
+        self.append_rows(rows, expression, node, &mut groups, account);
+        groups
     }
 
     pub(crate) fn append_current_rows(
@@ -136,10 +114,9 @@ impl Plan {
         expression: &ParsedExpression,
         node: NodeId,
         groups: &mut Vec<GroupDescriptor>,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        self.append_rows(rows, expression, node, groups, control, account)
+    ) {
+        self.append_rows(rows, expression, node, groups, account)
     }
 }
 
@@ -249,13 +226,7 @@ impl<'a> Step<'a> {
             ordinal: &self.plan.inputs[input].ordinal,
         }
     }
-    pub(crate) fn receive(
-        &mut self,
-        sample: EvaluatedSample<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        control.check()?;
+    pub(crate) fn receive(&mut self, sample: EvaluatedSample<'_>, account: &QueryAccounting) -> () {
         account.work(1);
         let input = self.expected.expect("requested quantile input");
         self.plan.inputs[input].debug_assert_own_sample(&sample);
@@ -267,7 +238,6 @@ impl<'a> Step<'a> {
             };
             self.pending_samples = sample.float_samples;
         }
-        Ok(())
     }
     fn float(&mut self) -> Result<f64, EvaluationError> {
         match std::mem::replace(&mut self.pending, Pending::Empty) {
@@ -277,13 +247,9 @@ impl<'a> Step<'a> {
             )),
         }
     }
-    fn publish(&mut self, control: &Control, account: &QueryAccounting) -> Result<(), Interrupted> {
-        control.check()?;
-        let groups = std::mem::replace(&mut self.groups, StepGroups::new()).finish(
-            self.follow_presence,
-            control,
-            account,
-        )?;
+    fn publish(&mut self, account: &QueryAccounting) {
+        let groups = std::mem::replace(&mut self.groups, StepGroups::new())
+            .finish(self.follow_presence, account);
         let snapshot = Arc::new(Snapshot {
             groups,
             ignored: self.ignored,
@@ -291,7 +257,6 @@ impl<'a> Step<'a> {
         self.snapshot = Some(snapshot);
         self.group = 0;
         self.stage = Stage::Emit;
-        Ok(())
     }
     fn emit(&mut self, value: f64, account: &QueryAccounting) -> Action<'a> {
         let snapshot = self.snapshot.as_ref().expect("quantile snapshot");
@@ -310,13 +275,9 @@ impl<'a> Step<'a> {
         })
     }
     #[cfg(test)]
-    fn advance(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Action<'a>, EvaluationError> {
+    fn advance(&mut self, account: &QueryAccounting) -> Result<Action<'a>, EvaluationError> {
         let count = self.plan.inputs.len();
-        self.advance_in_order(count, |position| position, control, account)
+        self.advance_in_order(count, |position| position, account)
     }
 
     /// Scan `count` inputs in the order `ordinal` gives them (an input vector's order).
@@ -324,10 +285,8 @@ impl<'a> Step<'a> {
         &mut self,
         count: usize,
         ordinal: impl Fn(usize) -> usize,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Action<'a>, EvaluationError> {
-        control.check()?;
         account.work(1);
         match self.stage {
             Stage::Scan => {
@@ -374,7 +333,7 @@ impl<'a> Step<'a> {
                     || !(0.0..=1.0).contains(&self.parameter)
                     || self.group == self.groups.len()
                 {
-                    self.publish(control, account)?;
+                    self.publish(account);
                 } else if self.groups[self.group].indices.len() > 1 {
                     self.program =
                         Some(Program::sort(self.groups[self.group].indices.len() as u64));
@@ -505,6 +464,8 @@ impl<'a> Step<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::Control;
+
     use crate::testing::test_storage::group_preparation as fixture;
     use crate::{
         base::accounting::EngineAccounting, model::label_hash, model::result::OwnedLabels,
@@ -520,30 +481,19 @@ mod tests {
                         for width in [16, 4096] {
                             let engine = EngineAccounting::default();
                             let account = engine.query();
-                            let control = Control::default();
                             let expression = fixture::expression(
                                 &fixture::query("quantile", fields, without),
                                 &account,
-                                &control,
                             );
-                            let rows = fixture::population(
-                                count, width, fields, unique, &account, &control,
-                            );
+                            let rows = fixture::population(count, width, fields, unique, &account);
                             let expected = fixture::identities(&rows);
                             let expected_labels: Vec<_> = rows
                                 .iter()
                                 .map(|row| vec![(b"job".to_vec(), row.labels.0[2].value.to_vec())])
                                 .collect();
                             let mut plan = Plan::new();
-                            let groups = plan
-                                .prepare_rows(
-                                    rows,
-                                    &expression,
-                                    expression.root,
-                                    &control,
-                                    &account,
-                                )
-                                .unwrap();
+                            let groups =
+                                plan.prepare_rows(rows, &expression, expression.root, &account);
                             assert_eq!(fixture::identities(&plan.inputs), expected);
                             assert_eq!(groups.len(), if unique { count } else { 1 });
                             assert_eq!(
@@ -556,8 +506,7 @@ mod tests {
                                 assert_eq!(fixture::raw(&group.labels), expected_labels[position]);
                                 assert_eq!(
                                     group.hash,
-                                    label_hash::grouping(&group.labels, &control, &account)
-                                        .unwrap()
+                                    label_hash::grouping(&group.labels, &account)
                                 );
                             }
                         }
@@ -573,16 +522,13 @@ mod tests {
             for reverse in [false, true] {
                 let engine = EngineAccounting::default();
                 let account = engine.query();
-                let control = Control::default();
                 let (rows, expected_groups, bindings, grouping) =
-                    fixture::raw_case(case, reverse, &account, &control);
+                    fixture::raw_case(case, reverse, &account);
                 let expected = fixture::identities(&rows);
                 let expression =
-                    fixture::expression(&format!("quantile {grouping}(0.5,m)"), &account, &control);
+                    fixture::expression(&format!("quantile {grouping}(0.5,m)"), &account);
                 let mut plan = Plan::new();
-                let groups = plan
-                    .prepare_rows(rows, &expression, expression.root, &control, &account)
-                    .unwrap();
+                let groups = plan.prepare_rows(rows, &expression, expression.root, &account);
                 assert_eq!(fixture::identities(&plan.inputs), expected);
                 assert_eq!(&*plan.bindings, bindings);
                 assert_eq!(groups.len(), expected_groups.len());
@@ -595,105 +541,12 @@ mod tests {
     }
 
     #[test]
-    fn preparation_is_interruptible_in_every_phase() {
-        for fields in [4, 65] {
-            for boundary in 0..4 {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
-                let control = Control::default();
-                let expression = fixture::expression(
-                    &fixture::query("quantile", fields, false),
-                    &account,
-                    &control,
-                );
-                let mut plan = Plan::new();
-                let mut raw: Vec<_> = {
-                    let rows = fixture::population(2, 65_536, fields, true, &account, &control);
-                    rows.iter().map(|row| fixture::raw(&row.labels)).collect()
-                };
-                raw[0]
-                    .iter_mut()
-                    .find(|(name, _)| name == b"job")
-                    .unwrap()
-                    .1 = b"first".to_vec();
-                let prefix_rows = fixture::rows(vec![raw[0].clone()], &account, &control);
-                let mut prefix = Plan::new();
-                let start = account.snapshot();
-                let prefix_groups = prefix
-                    .prepare_rows(
-                        prefix_rows,
-                        &expression,
-                        expression.root,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                let prefix_work = account.snapshot().work - start.work;
-                drop((prefix_groups, prefix));
-                let rows = fixture::rows(raw, &account, &control);
-                let Expr::Aggregate {
-                    grouping, without, ..
-                } = &expression.arena[expression.root].expression
-                else {
-                    unreachable!()
-                };
-                let start = account.snapshot().work;
-                crate::plan::descriptors::group_hash(
-                    &rows[1].labels,
-                    grouping.as_deref(),
-                    *without,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let hash_work = account.snapshot().work - start;
-                let copy_work = if fields > 64 {
-                    let start = account.snapshot().work;
-                    let copied = crate::plan::descriptors::copy_group_key(
-                        &rows[1].labels,
-                        grouping.as_deref(),
-                        *without,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let work = account.snapshot().work - start;
-                    drop(copied);
-                    work
-                } else {
-                    0
-                };
-                let budget = match boundary {
-                    0 => 1,
-                    1 => prefix_work + 1 + 8192,
-                    2 if fields <= 64 => prefix_work + 1 + hash_work,
-                    2 => prefix_work + 1 + copy_work,
-                    _ if fields <= 64 => prefix_work + 1 + hash_work + 1 + 8192,
-                    _ => prefix_work + 1 + 16384,
-                };
-                let result = crate::testing::test_storage::interrupt_after_work(
-                    &account,
-                    &control,
-                    budget,
-                    || plan.prepare_rows(rows, &expression, expression.root, &control, &account),
-                );
-                assert!(matches!(
-                    result,
-                    Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                ));
-                assert!(plan.inputs.is_empty() && plan.bindings.is_empty());
-            }
-        }
-    }
-
-    #[test]
     fn preparation_preserves_empty_and_only_bit63_keys_across_fallback() {
         for count in [0, 1, 2] {
             for fields in [0, 1, 63, 64, 65, 128] {
                 let engine = EngineAccounting::default();
                 let account = engine.query();
-                let control = Control::default();
-                let expression = fixture::expression("quantile by(job)(NaN,m)", &account, &control);
+                let expression = fixture::expression("quantile by(job)(NaN,m)", &account);
                 let raw: fixture::RawLabels = (0..fields)
                     .map(|position| {
                         if position == 63 {
@@ -707,12 +560,10 @@ mod tests {
                 if count == 2 && fields >= 64 {
                     raw[0][63].1 = b"first".to_vec();
                 }
-                let rows = fixture::rows(raw, &account, &control);
+                let rows = fixture::rows(raw, &account);
                 let expected = fixture::identities(&rows);
                 let mut plan = Plan::new();
-                let groups = plan
-                    .prepare_rows(rows, &expression, expression.root, &control, &account)
-                    .unwrap();
+                let groups = plan.prepare_rows(rows, &expression, expression.root, &account);
                 assert_eq!(fixture::identities(&plan.inputs), expected);
                 assert_eq!(plan.bindings.len(), count);
                 let distinct = count == 2 && fields >= 64;
@@ -748,22 +599,17 @@ mod tests {
                     }
                 }
                 for group in &*groups {
-                    assert_eq!(
-                        group.hash,
-                        label_hash::grouping(&group.labels, &control, &account).unwrap()
-                    );
+                    assert_eq!(group.hash, label_hash::grouping(&group.labels, &account));
                 }
             }
         }
         let engine = EngineAccounting::default();
         let account = engine.query();
         let control = Control::default();
-        let expression = fixture::expression("quantile by()(NaN,m)", &account, &control);
+        let expression = fixture::expression("quantile by()(NaN,m)", &account);
         let mut plan = Plan::new();
         control.cancellation.cancel();
-        let groups = plan
-            .prepare_rows(Vec::new(), &expression, expression.root, &control, &account)
-            .unwrap();
+        let groups = plan.prepare_rows(Vec::new(), &expression, expression.root, &account);
         assert!(groups.is_empty() && plan.inputs.is_empty() && plan.bindings.is_empty());
     }
 
@@ -789,7 +635,7 @@ mod tests {
         );
         let indices = vec![0];
         step.groups.reach(0, || Group { indices, drop_name });
-        step.publish(&Control::default(), account).unwrap();
+        step.publish(account);
         step
     }
 
@@ -798,7 +644,6 @@ mod tests {
         for named in [false, true] {
             for drop_name in [false, true] {
                 let account = EngineAccounting::default().query();
-                let control = Control::default();
                 let bytes = vec![0xff; 65_536];
                 let mut refs = vec![
                     LabelRef {
@@ -819,7 +664,7 @@ mod tests {
                 }];
                 let plan = Plan::new();
                 let mut step = published(&plan, &descriptors, drop_name, &account);
-                let Action::Sample(sample) = step.advance(&control, &account).unwrap() else {
+                let Action::Sample(sample) = step.advance(&account).unwrap() else {
                     panic!("published quantile group must emit");
                 };
                 assert_eq!(sample.ordinal, 0);
@@ -835,22 +680,5 @@ mod tests {
                 drop((sample.labels, sample.float_samples, step));
             }
         }
-    }
-
-    #[test]
-    fn quantile_emission_observes_a_cancelled_query() {
-        let account = EngineAccounting::default().query();
-        let descriptors = [GroupDescriptor {
-            hash: 0,
-            labels: OwnedLabels::new(),
-        }];
-        let plan = Plan::new();
-        let mut step = published(&plan, &descriptors, false, &account);
-        let control = Control::default();
-        control.cancellation.cancel();
-        assert!(matches!(
-            step.advance(&control, &account),
-            Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-        ));
     }
 }

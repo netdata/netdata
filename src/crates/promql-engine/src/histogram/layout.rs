@@ -3,7 +3,6 @@
 use crate::histogram::Span;
 use crate::histogram::polled_copy::PolledCopy;
 use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
-use crate::storage::Interrupted;
 use crate::support::numerical::compensated_add;
 use go_std::math::source_add;
 use std::fmt;
@@ -52,8 +51,7 @@ trait ReductionBuffer<T: Copy> {
         Ok(self.source(index))
     }
     fn target(&self, index: usize) -> T;
-    fn write(&mut self, index: usize, value: T, work: HistogramWork<'_>)
-    -> Result<(), Interrupted>;
+    fn write(&mut self, index: usize, value: T, work: HistogramWork<'_>);
 }
 
 struct Reused<'a, T>(&'a mut [T]);
@@ -68,9 +66,8 @@ impl<T: Copy> ReductionBuffer<T> for Reused<'_, T> {
     fn target(&self, index: usize) -> T {
         self.0[index]
     }
-    fn write(&mut self, index: usize, value: T, _: HistogramWork<'_>) -> Result<(), Interrupted> {
+    fn write(&mut self, index: usize, value: T, _: HistogramWork<'_>) {
         self.0[index] = value;
-        Ok(())
     }
 }
 
@@ -89,19 +86,13 @@ impl<T: Copy> ReductionBuffer<T> for Copied<'_, T> {
     fn target(&self, index: usize) -> T {
         self.target.as_ref().unwrap()[index]
     }
-    fn write(
-        &mut self,
-        index: usize,
-        value: T,
-        work: HistogramWork<'_>,
-    ) -> Result<(), Interrupted> {
+    fn write(&mut self, index: usize, value: T, work: HistogramWork<'_>) {
         let target = self.target.get_or_insert_default();
         if index == target.len() {
-            target.push_copy_with(value, |units| work.step(units))?;
+            target.push_copy_with(value, |units| work.step(units));
         } else {
             target[index] = value;
         }
-        Ok(())
     }
 }
 
@@ -135,7 +126,7 @@ fn reduce_float_layout(
     let (mut index, mut last_target): (i32, i32) = (0, 0);
     let mut read_bucket = 0;
     for n in 0..spans.source_len() {
-        work.step(1)?;
+        work.step(1);
         // Save the source span before its prefix can be overwritten in-place.
         let span = spans.source(n);
         if n > 0 && span.offset < 0 {
@@ -147,7 +138,7 @@ fn reduce_float_layout(
         }
         index = index.wrapping_add(span.offset);
         for _ in 0..span.length {
-            work.step(1)?;
+            work.step(1);
             if read_bucket >= buckets.source_len() {
                 return Err(HistogramError::TooFewBuckets {
                     have: buckets.source_len(),
@@ -164,21 +155,21 @@ fn reduce_float_layout(
                         length: 1,
                     },
                     work,
-                )?;
-                buckets.write(0, value, work)?;
+                );
+                buckets.write(0, value, work);
                 written_spans = 1;
                 written_buckets = 1;
                 last_target = target_index;
             } else if last_target == target_index {
                 let last = written_buckets - 1;
-                buckets.write(last, source_add(buckets.target(last), value), work)?;
+                buckets.write(last, source_add(buckets.target(last), value), work);
             } else if last_target.wrapping_add(1) == target_index {
                 let last = written_spans - 1;
                 let mut span = spans.target(last);
                 span.length = span.length.wrapping_add(1);
-                spans.write(last, span, work)?;
+                spans.write(last, span, work);
                 last_target = last_target.wrapping_add(1);
-                buckets.write(written_buckets, value, work)?;
+                buckets.write(written_buckets, value, work);
                 written_buckets += 1;
             } else if last_target.wrapping_add(1) < target_index {
                 spans.write(
@@ -188,10 +179,10 @@ fn reduce_float_layout(
                         length: 1,
                     },
                     work,
-                )?;
+                );
                 written_spans += 1;
                 last_target = target_index;
-                buckets.write(written_buckets, value, work)?;
+                buckets.write(written_buckets, value, work);
                 written_buckets += 1;
             }
             index = index.wrapping_add(1);
@@ -262,14 +253,14 @@ pub(crate) fn reduce_float_copy_with(
     Ok((spans.target, buckets.target))
 }
 
-pub(crate) fn compact_float_pair_with<E>(
+pub(crate) fn compact_float_pair_with(
     buckets: &mut Option<Vec<f64>>,
     spans: &mut Option<Vec<Span>>,
     correction: Option<&mut Option<Vec<f64>>>,
     max_empty: i64,
-    mut poll: impl FnMut(usize) -> Result<(), E>,
-) -> Result<(), E> {
-    poll(1)?;
+    mut poll: impl FnMut(usize),
+) {
+    poll(1);
     let (mut absent_buckets, mut absent_spans) = (Vec::new(), Vec::new());
     let buckets = buckets.as_mut().unwrap_or(&mut absent_buckets);
     let spans = spans.as_mut().unwrap_or(&mut absent_spans);
@@ -283,7 +274,7 @@ pub(crate) fn compact_float_pair_with<E>(
     }
     let mut has_zero = false;
     for &bucket in buckets.iter() {
-        poll(1)?;
+        poll(1);
         if bucket == 0.0 {
             has_zero = true;
             break;
@@ -292,20 +283,20 @@ pub(crate) fn compact_float_pair_with<E>(
     if !has_zero {
         let mut unchanged = true;
         for span in spans.iter() {
-            poll(1)?;
+            poll(1);
             if i64::from(span.offset) <= max_empty || span.length == 0 {
                 unchanged = false;
                 break;
             }
         }
         if unchanged {
-            return Ok(());
+            return;
         }
     }
     let (mut bucket, mut span_index, mut position) = (0, 0, 0u32);
     if spans.len() > 1 {
         for n in 1..spans.len() {
-            poll(1)?;
+            poll(1);
             let span = spans[n];
             if span.offset == 0 {
                 spans[span_index].length = spans[span_index].length.wrapping_add(span.length);
@@ -318,7 +309,7 @@ pub(crate) fn compact_float_pair_with<E>(
         span_index = 0;
     }
     for n in 0..spans.len() {
-        poll(1)?;
+        poll(1);
         let span = spans[n];
         if span.length == 0 {
             if n + 1 < spans.len() {
@@ -336,10 +327,10 @@ pub(crate) fn compact_float_pair_with<E>(
         if let Some(values) = correction {
             values.clear();
         }
-        return Ok(());
+        return;
     }
     while bucket < buckets.len() && span_index < spans.len() {
-        poll(1)?;
+        poll(1);
         let mut empty = 0usize;
         let mut value = buckets[bucket];
         let mut compensation = correction.as_ref().map_or(0.0, |values| values[bucket]);
@@ -347,7 +338,7 @@ pub(crate) fn compact_float_pair_with<E>(
             && value == 0.0
             && compensation == 0.0
         {
-            poll(1)?;
+            poll(1);
             empty += 1;
             if empty + bucket >= buckets.len() {
                 break;
@@ -366,14 +357,14 @@ pub(crate) fn compact_float_pair_with<E>(
                 position += empty as u32;
                 continue;
             }
-            buckets.remove_copy_range_with(bucket, empty, &mut poll)?;
+            buckets.remove_copy_range_with(bucket, empty, &mut poll);
             if let Some(values) = correction.as_mut() {
-                values.remove_copy_range_with(bucket, empty, &mut poll)?;
+                values.remove_copy_range_with(bucket, empty, &mut poll);
             }
             if position == 0 {
                 if empty == spans[span_index].length as usize {
                     let offset = spans[span_index].offset;
-                    spans.remove_copy_range_with(span_index, 1, &mut poll)?;
+                    spans.remove_copy_range_with(span_index, 1, &mut poll);
                     if span_index < spans.len() {
                         spans[span_index].offset = spans[span_index]
                             .offset
@@ -398,7 +389,7 @@ pub(crate) fn compact_float_pair_with<E>(
                     spans[span_index].offset = spans[span_index].offset.wrapping_add(empty as i32);
                 }
             } else {
-                spans.insert_copy_with(span_index, next, &mut poll)?;
+                spans.insert_copy_with(span_index, next, &mut poll);
             }
             continue;
         }
@@ -410,12 +401,12 @@ pub(crate) fn compact_float_pair_with<E>(
         }
     }
     if max_empty == 0 || buckets.is_empty() {
-        return Ok(());
+        return;
     }
     bucket = spans[0].length as usize;
     span_index = 1;
     while span_index < spans.len() {
-        poll(1)?;
+        poll(1);
         let span = spans[span_index];
         if i64::from(span.offset) > max_empty {
             bucket += span.length as usize;
@@ -427,27 +418,26 @@ pub(crate) fn compact_float_pair_with<E>(
             .length
             .wrapping_add(offset as u32)
             .wrapping_add(span.length);
-        spans.remove_copy_range_with(span_index, 1, &mut poll)?;
+        spans.remove_copy_range_with(span_index, 1, &mut poll);
         let old_len = buckets.len();
         // Reuse this payload instead of holding an additional complete bucket array.
-        buckets.resize_copy_with(old_len + offset, 0.0, &mut poll)?;
-        buckets.copy_within_with(bucket..old_len, bucket + offset, &mut poll)?;
+        buckets.resize_copy_with(old_len + offset, 0.0, &mut poll);
+        buckets.copy_within_with(bucket..old_len, bucket + offset, &mut poll);
         for chunk in buckets[bucket..bucket + offset].chunks_mut(1024) {
-            poll(chunk.len())?;
+            poll(chunk.len());
             chunk.fill(0.0);
         }
         if let Some(values) = correction.as_mut() {
             let old_len = values.len();
-            values.resize_copy_with(old_len + offset, 0.0, &mut poll)?;
-            values.copy_within_with(bucket..old_len, bucket + offset, &mut poll)?;
+            values.resize_copy_with(old_len + offset, 0.0, &mut poll);
+            values.copy_within_with(bucket..old_len, bucket + offset, &mut poll);
             for chunk in values[bucket..bucket + offset].chunks_mut(1024) {
-                poll(chunk.len())?;
+                poll(chunk.len());
                 chunk.fill(0.0);
             }
         }
         bucket += offset + span.length as usize;
     }
-    Ok(())
 }
 
 fn reduce_kahan_layout(
@@ -458,16 +448,16 @@ fn reduce_kahan_layout(
     target: i32,
     work: HistogramWork<'_>,
 ) -> Result<(usize, usize), HistogramEvaluationError> {
-    work.step(1)?;
+    work.step(1);
     let (mut written_spans, mut written_buckets) = (0, 0);
     let (mut index, mut last_target): (i32, i32) = (0, 0);
     let mut read_bucket = 0;
     for n in 0..spans.source_len() {
-        work.step(1)?;
+        work.step(1);
         let span = spans.source(n);
         index = index.wrapping_add(span.offset);
         for _ in 0..span.length {
-            work.step(1)?;
+            work.step(1);
             let target = target_index_with(index, origin, target, work)?;
             if written_spans == 0 {
                 spans.write(
@@ -477,10 +467,10 @@ fn reduce_kahan_layout(
                         length: 1,
                     },
                     work,
-                )?;
-                buckets.write(0, buckets.source_checked(read_bucket, work)?, work)?;
+                );
+                buckets.write(0, buckets.source_checked(read_bucket, work)?, work);
                 last_target = target;
-                correction.write(0, correction.source_checked(read_bucket, work)?, work)?;
+                correction.write(0, correction.source_checked(read_bucket, work)?, work);
                 written_spans = 1;
                 written_buckets = 1;
             } else if last_target == target {
@@ -490,31 +480,31 @@ fn reduce_kahan_layout(
                     buckets.target(last),
                     correction.target(last),
                 );
-                buckets.write(last, sum, work)?;
-                correction.write(last, comp, work)?;
+                buckets.write(last, sum, work);
+                correction.write(last, comp, work);
                 let (sum, comp) = compensated_add(
                     correction.source_checked(read_bucket, work)?,
                     buckets.target(last),
                     correction.target(last),
                 );
-                buckets.write(last, sum, work)?;
-                correction.write(last, comp, work)?;
+                buckets.write(last, sum, work);
+                correction.write(last, comp, work);
             } else if last_target.wrapping_add(1) == target {
                 let last = written_spans - 1;
                 let mut span = spans.target(last);
                 span.length = span.length.wrapping_add(1);
-                spans.write(last, span, work)?;
+                spans.write(last, span, work);
                 last_target = last_target.wrapping_add(1);
                 buckets.write(
                     written_buckets,
                     buckets.source_checked(read_bucket, work)?,
                     work,
-                )?;
+                );
                 correction.write(
                     written_buckets,
                     correction.source_checked(read_bucket, work)?,
                     work,
-                )?;
+                );
                 written_buckets += 1;
             } else if last_target.wrapping_add(1) < target {
                 spans.write(
@@ -524,26 +514,26 @@ fn reduce_kahan_layout(
                         length: 1,
                     },
                     work,
-                )?;
+                );
                 written_spans += 1;
                 last_target = target;
                 buckets.write(
                     written_buckets,
                     buckets.source_checked(read_bucket, work)?,
                     work,
-                )?;
+                );
                 correction.write(
                     written_buckets,
                     correction.source_checked(read_bucket, work)?,
                     work,
-                )?;
+                );
                 written_buckets += 1;
             }
             index = index.wrapping_add(1);
             read_bucket += 1;
         }
     }
-    work.step(1)?;
+    work.step(1);
     Ok((written_spans, written_buckets))
 }
 
@@ -572,7 +562,7 @@ pub(crate) fn reduce_kahan_in_place_with(
     if let Some(values) = correction {
         values.truncate(bucket_count);
     }
-    Ok(work.step(1)?)
+    Ok(work.step(1))
 }
 
 struct ZeroCopied {
@@ -591,19 +581,13 @@ impl ReductionBuffer<f64> for ZeroCopied {
     fn target(&self, index: usize) -> f64 {
         self.target.as_ref().unwrap()[index]
     }
-    fn write(
-        &mut self,
-        index: usize,
-        value: f64,
-        work: HistogramWork<'_>,
-    ) -> Result<(), Interrupted> {
+    fn write(&mut self, index: usize, value: f64, work: HistogramWork<'_>) {
         let target = self.target.get_or_insert_default();
         if index == target.len() {
-            target.push_copy_with(value, |units| work.step(units))?;
+            target.push_copy_with(value, |units| work.step(units));
         } else {
             target[index] = value;
         }
-        Ok(())
     }
 }
 

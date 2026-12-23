@@ -13,7 +13,6 @@ use crate::{
     model::result::OwnedValue,
     plan::descriptors::{Descriptor, group_hash},
     plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions},
-    storage::{Control, Interrupted},
     support::position_index::PositionIndex,
 };
 use go_std::math;
@@ -118,25 +117,22 @@ impl Parameters {
         annotations: &mut AnnotationBuilder,
         span: Span,
         source: &[u8],
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    ) {
         if self.nan {
             annotations.add_invalid_quantile(
                 f64::from_bits(0x7ff8_0000_0000_0001),
                 span,
                 source,
-                control,
                 account,
-            )?;
+            );
         }
         if self.maximum > 1.0 && self.present {
-            annotations.add_invalid_quantile(self.maximum, span, source, control, account)?;
+            annotations.add_invalid_quantile(self.maximum, span, source, account);
         }
         if self.minimum < 0.0 && self.present {
-            annotations.add_invalid_quantile(self.minimum, span, source, control, account)?;
+            annotations.add_invalid_quantile(self.minimum, span, source, account);
         }
-        Ok(())
     }
     pub(crate) fn add_selection_annotations(
         &self,
@@ -145,19 +141,17 @@ impl Parameters {
         annotations: &mut AnnotationBuilder,
         span: Span,
         source: &[u8],
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
+    ) {
         if operator != TokenKind::LIMIT_RATIO || !productive {
-            return Ok(());
+            return;
         }
         if self.maximum > 1.0 {
-            annotations.add_invalid_ratio(self.maximum, 1.0, span, source, control, account)?;
+            annotations.add_invalid_ratio(self.maximum, 1.0, span, source, account);
         }
         if self.minimum < -1.0 {
-            annotations.add_invalid_ratio(self.minimum, -1.0, span, source, control, account)?;
+            annotations.add_invalid_ratio(self.minimum, -1.0, span, source, account);
         }
-        Ok(())
     }
 
     pub(crate) fn productive_tick(operator: TokenKind, value: f64) -> bool {
@@ -170,7 +164,6 @@ impl Parameters {
     pub(crate) fn validate(
         &self,
         operator: TokenKind,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<bool, EvaluationError> {
         let minimum = if self.present { self.minimum } else { 0.0 };
@@ -179,27 +172,25 @@ impl Parameters {
             SelectionParameter::Empty => return Ok(false),
             SelectionParameter::Productive => return Ok(true),
             SelectionParameter::Nan => {
-                label_sets::formatted(format_args!("Parameter value is NaN"), control, account)?
+                label_sets::formatted(format_args!("Parameter value is NaN"), account)
             }
             SelectionParameter::RatioNan => {
-                label_sets::formatted(format_args!("Ratio value is NaN"), control, account)?
+                label_sets::formatted(format_args!("Ratio value is NaN"), account)
             }
             SelectionParameter::Underflow(value) => label_sets::formatted(
                 format_args!(
                     "Scalar value {} underflows int64",
                     float_text(value, FloatTextStyle::Shortest)
                 ),
-                control,
                 account,
-            )?,
+            ),
             SelectionParameter::Overflow(value) => label_sets::formatted(
                 format_args!(
                     "Scalar value {} overflows int64",
                     float_text(value, FloatTextStyle::Shortest)
                 ),
-                control,
                 account,
-            )?,
+            ),
         };
         Err(EvaluationError::Runtime(message))
     }
@@ -241,15 +232,10 @@ impl Plan {
         rows: Vec<Descriptor>,
         expression: &ParsedExpression,
         node: NodeId,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
+    ) {
         self.clear_prepared();
-        let result = self.append_rows(rows, expression, node, control, account);
-        if result.is_err() {
-            self.clear_prepared();
-        }
-        result
+        self.append_rows(rows, expression, node, account);
     }
 
     fn append_rows(
@@ -257,9 +243,8 @@ impl Plan {
         rows: Vec<Descriptor>,
         expression: &ParsedExpression,
         node: NodeId,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
+    ) -> () {
         let Expr::Aggregate {
             grouping, without, ..
         } = &expression.arena[node].expression
@@ -267,37 +252,28 @@ impl Plan {
             unreachable!("typed selection aggregate")
         };
         for row in rows {
-            control.check()?;
             account.work(1);
             if !row.available() {
                 self.inputs.push(row);
                 self.bindings.push(Binding { group: usize::MAX });
                 continue;
             }
-            let hash = group_hash(&row.labels, grouping.as_deref(), *without, control, account)?;
-            let group = if let Some(group) = self.index.find(
-                hash,
-                |position| Ok(self.hashes[position] == hash),
-                control,
-                account,
-            )? {
+            let hash = group_hash(&row.labels, grouping.as_deref(), *without, account);
+            let group = if let Some(group) =
+                self.index
+                    .find(hash, |position| self.hashes[position] == hash, account)
+            {
                 group
             } else {
                 let position = self.hashes.len();
                 self.hashes.push(hash);
-                self.index.insert_new(
-                    hash,
-                    position,
-                    |prior| Ok(self.hashes[prior]),
-                    control,
-                    account,
-                )?;
+                self.index
+                    .insert_new(hash, position, |prior| self.hashes[prior], account);
                 position
             };
             self.inputs.push(row);
             self.bindings.push(Binding { group });
         }
-        Ok(())
     }
 
     fn clear_prepared(&mut self) {
@@ -312,10 +288,9 @@ impl Plan {
         rows: Vec<Descriptor>,
         expression: &ParsedExpression,
         node: NodeId,
-        control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        self.append_rows(rows, expression, node, control, account)
+    ) {
+        self.append_rows(rows, expression, node, account)
     }
 }
 
@@ -454,13 +429,7 @@ impl<'a> Step<'a> {
             ordinal: &self.plan.inputs[input].ordinal,
         }
     }
-    pub(crate) fn receive(
-        &mut self,
-        sample: EvaluatedSample<'a>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        control.check()?;
+    pub(crate) fn receive(&mut self, sample: EvaluatedSample<'a>, account: &QueryAccounting) -> () {
         account.work(1);
         let input = self.expected.expect("requested selection input");
         self.plan.inputs[input].debug_assert_own_sample(&sample);
@@ -475,7 +444,6 @@ impl<'a> Step<'a> {
             };
             self.pending_samples = sample.float_samples;
         }
-        Ok(())
     }
     fn float(&mut self) -> Result<f64, EvaluationError> {
         match std::mem::replace(&mut self.pending, Pending::Empty) {
@@ -500,35 +468,25 @@ impl<'a> Step<'a> {
         self.resume = resume;
         self.stage = Stage::Program;
     }
-    fn publish(&mut self, control: &Control, account: &QueryAccounting) -> Result<(), Interrupted> {
-        control.check()?;
-        let heaps = std::mem::replace(&mut self.heaps, StepGroups::new()).finish(
-            self.follow_presence,
-            control,
-            account,
-        )?;
+    fn publish(&mut self, account: &QueryAccounting) {
+        let heaps = std::mem::replace(&mut self.heaps, StepGroups::new())
+            .finish(self.follow_presence, account);
         let snapshot = Arc::new(Snapshot {
             heaps,
             ignored: self.ignored,
         });
         self.snapshot = Some(snapshot);
         self.stage = Stage::Emit;
-        Ok(())
     }
-    fn next_winner(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<usize>, Interrupted> {
+    fn next_winner(&mut self, account: &QueryAccounting) -> Option<usize> {
         let snapshot = self
             .snapshot
             .as_ref()
             .expect("completed selection snapshot");
         loop {
-            control.check()?;
             account.work(1);
             let Some((_, heap)) = snapshot.heaps.get(self.emit_group) else {
-                return Ok(None);
+                return None;
             };
             let Some(&input) = heap.indices.get(self.emit_position) else {
                 self.emit_group += 1;
@@ -536,32 +494,26 @@ impl<'a> Step<'a> {
                 continue;
             };
             self.emit_position += 1;
-            return Ok(Some(input));
+            return Some(input);
         }
     }
     #[cfg(test)]
-    fn advance(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Action<'a>, EvaluationError> {
+    fn advance(&mut self, account: &QueryAccounting) -> Result<Action<'a>, EvaluationError> {
         let count = self.plan.inputs.len();
-        self.advance_in_order(count, |position| position, control, account)
+        self.advance_in_order(count, |position| position, account)
     }
 
     pub(crate) fn advance_in_order(
         &mut self,
         count: usize,
         ordinal: impl Fn(usize) -> usize,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Action<'a>, EvaluationError> {
-        control.check()?;
         account.work(1);
         match self.stage {
             Stage::Scan => {
                 if self.k == 0 {
-                    self.publish(control, account)?;
+                    self.publish(account);
                     return Ok(Action::Continue);
                 }
                 if self.input == count {
@@ -725,7 +677,7 @@ impl<'a> Step<'a> {
             }
             Stage::Sort => {
                 if self.native() || self.group == self.heaps.len() {
-                    self.publish(control, account)?;
+                    self.publish(account);
                 } else if self.heaps[self.group].indices.len() > 1 {
                     self.start_program(
                         Program::sort(self.heaps[self.group].indices.len() as u64),
@@ -753,7 +705,7 @@ impl<'a> Step<'a> {
                     sample.source_start_time_ms = 0;
                     return Ok(Action::Sample(sample));
                 }
-                let Some(input) = self.next_winner(control, account)? else {
+                let Some(input) = self.next_winner(account) else {
                     self.stage = Stage::Done;
                     return Ok(Action::Continue);
                 };
@@ -776,6 +728,7 @@ impl<'a> Step<'a> {
 #[cfg(test)]
 mod emission_tests {
     use super::*;
+
     use crate::{
         base::accounting::EngineAccounting, base::statistics::OwnedSamples,
         histogram::FloatHistogram, model::sample_labels::SampleLabels,
@@ -805,9 +758,7 @@ mod emission_tests {
                 TokenKind::LIMIT_RATIO => ("limit_ratio", 1.0),
                 _ => unreachable!(),
             };
-            let control = Control::default();
-            let expression =
-                fixture::expression(&format!("{name}({parameter},m)"), account, &control);
+            let expression = fixture::expression(&format!("{name}({parameter},m)"), account);
             let raw = width.map_or_else(
                 || vec![vec![], vec![]],
                 |width| {
@@ -829,15 +780,14 @@ mod emission_tests {
                     }
                 },
             );
-            let rows = fixture::rows(raw, account, &control);
+            let rows = fixture::rows(raw, account);
             assert_eq!(rows[0].hash, rows[1].hash);
             if width == Some(13) {
                 assert_ne!(fixture::raw(&rows[0].labels), fixture::raw(&rows[1].labels));
                 assert_eq!(rows[0].hash, 0x9c71_0b2e_3747_e3bd);
             }
             let mut plan = Plan::new(operator);
-            plan.prepare_current_rows(rows, &expression, expression.root, &control, account)
-                .unwrap();
+            plan.prepare_current_rows(rows, &expression, expression.root, account);
             Self { plan, parameter }
         }
     }
@@ -892,14 +842,12 @@ mod emission_tests {
         k: usize,
         account: &QueryAccounting,
     ) -> Plan {
-        let control = Control::default();
         let name = if operator == TokenKind::TOPK {
             "topk"
         } else {
             "bottomk"
         };
-        let expression =
-            fixture::expression(&format!("{name} by(region)({k},m)"), account, &control);
+        let expression = fixture::expression(&format!("{name} by(region)({k},m)"), account);
         let labels = |input: usize| {
             vec![
                 (b"__name__".to_vec(), b"m".to_vec()),
@@ -911,14 +859,13 @@ mod emission_tests {
             ]
         };
         let count = members * groups;
-        let mut rows = fixture::rows((0..count).map(labels).collect(), account, &control);
+        let mut rows = fixture::rows((0..count).map(labels).collect(), account);
         for (input, row) in rows.iter_mut().enumerate() {
             row.ordinal = 1 + 3 * input;
             row.kinds = 1;
         }
         let mut plan = Plan::new(operator);
-        plan.prepare_current_rows(rows, &expression, expression.root, &control, account)
-            .unwrap();
+        plan.prepare_current_rows(rows, &expression, expression.root, account);
         plan
     }
 
@@ -937,11 +884,10 @@ mod emission_tests {
     }
 
     fn grouped_delivery(step: &mut Step<'_>, offset: f64, account: &QueryAccounting) -> Delivery {
-        let control = Control::default();
         let mut output = Vec::new();
         let mut requests = Vec::new();
         for _ in 0..100_000 {
-            match step.advance(&control, account).unwrap() {
+            match step.advance(account).unwrap() {
                 Action::Continue => (),
                 Action::Child { ordinal } => {
                     let input = step
@@ -956,7 +902,7 @@ mod emission_tests {
                     sample.value = OwnedValue::Float(
                         grouped_value(step.plan, input) + if fresh { offset } else { 0.0 },
                     );
-                    step.receive(sample, &control, account).unwrap();
+                    step.receive(sample, account);
                 }
                 Action::Sample(sample) => {
                     let input = sample.ordinal;
@@ -1066,7 +1012,6 @@ mod emission_tests {
         flip: bool,
         account: &QueryAccounting,
     ) -> Collected<'a> {
-        let control = Control::default();
         let plan = &fixture.plan;
         let mut step = Step::new_current(plan, options(clock), fixture.parameter, account);
         let mut collected = Collected {
@@ -1076,7 +1021,7 @@ mod emission_tests {
         };
         loop {
             let input = step.expected;
-            match step.advance(&control, account).unwrap() {
+            match step.advance(account).unwrap() {
                 Action::Continue => (),
                 Action::Child { ordinal } => {
                     let index = plan
@@ -1085,12 +1030,7 @@ mod emission_tests {
                         .position(|row| &row.ordinal == ordinal)
                         .unwrap();
                     collected.requests += 1;
-                    step.receive(
-                        source(plan, index, histogram, flip, account),
-                        &control,
-                        account,
-                    )
-                    .unwrap();
+                    step.receive(source(plan, index, histogram, flip, account), account);
                 }
                 Action::Sample(sample) => {
                     let index = input.expect("fresh selected input");
@@ -1180,10 +1120,9 @@ mod emission_tests {
 
     fn ready_emit<'a>(fixture: &'a Fixture, account: &QueryAccounting) -> Step<'a> {
         let plan = &fixture.plan;
-        let control = Control::default();
         let mut step = Step::new_current(plan, options(0), fixture.parameter, account);
         loop {
-            match step.advance(&control, account).unwrap() {
+            match step.advance(account).unwrap() {
                 Action::Continue => (),
                 Action::Child { ordinal } => {
                     let index = plan
@@ -1191,12 +1130,7 @@ mod emission_tests {
                         .iter()
                         .position(|row| &row.ordinal == ordinal)
                         .unwrap();
-                    step.receive(
-                        source(plan, index, false, false, account),
-                        &control,
-                        account,
-                    )
-                    .unwrap();
+                    step.receive(source(plan, index, false, false, account), account);
                     if matches!(step.stage, Stage::Emit) {
                         return step;
                     }
@@ -1219,15 +1153,10 @@ mod emission_tests {
                     source(&fixture.plan, 1, true, false, &account).value;
                 step.emitted.as_mut().unwrap().float_samples = None;
             }
-            let control = Control::default();
             let before = account.snapshot();
-            let result =
-                crate::testing::test_storage::interrupt_after_work(&account, &control, 1, || {
-                    step.advance(&control, &account)
-                });
+            let result = step.advance(&account);
             assert_eq!(account.snapshot().work - before.work, 1);
             match (scenario, result) {
-                // The received winner is published after the entry poll; the next call polls.
                 (0, Ok(Action::Sample(_))) => (),
                 (
                     1 | 2,
@@ -1241,6 +1170,7 @@ mod emission_tests {
 
 #[cfg(test)]
 mod preparation_tests {
+
     use super::*;
     use crate::{
         base::accounting::EngineAccounting, testing::test_storage::group_preparation as fixture,
@@ -1261,25 +1191,20 @@ mod preparation_tests {
                             for width in [16, 4096] {
                                 let engine = EngineAccounting::default();
                                 let account = engine.query();
-                                let control = Control::default();
                                 let expression = fixture::expression(
                                     &fixture::query(name, fields, without),
                                     &account,
-                                    &control,
                                 );
-                                let rows = fixture::population(
-                                    count, width, fields, unique, &account, &control,
-                                );
+                                let rows =
+                                    fixture::population(count, width, fields, unique, &account);
                                 let expected = fixture::identities(&rows);
                                 let mut plan = Plan::new(operator);
                                 plan.prepare_current_rows(
                                     rows,
                                     &expression,
                                     expression.root,
-                                    &control,
                                     &account,
-                                )
-                                .unwrap();
+                                );
                                 assert_eq!(fixture::identities(&plan.inputs), expected);
                                 assert_eq!(plan.hashes.len(), if unique { count } else { 1 });
                                 assert_eq!(
@@ -1305,15 +1230,11 @@ mod preparation_tests {
             for reverse in [false, true] {
                 let engine = EngineAccounting::default();
                 let account = engine.query();
-                let control = Control::default();
-                let (rows, groups, bindings, grouping) =
-                    fixture::raw_case(case, reverse, &account, &control);
+                let (rows, groups, bindings, grouping) = fixture::raw_case(case, reverse, &account);
                 let expected = fixture::identities(&rows);
-                let expression =
-                    fixture::expression(&format!("topk {grouping}(2,m)"), &account, &control);
+                let expression = fixture::expression(&format!("topk {grouping}(2,m)"), &account);
                 let mut plan = Plan::new(TokenKind::TOPK);
-                plan.prepare_current_rows(rows, &expression, expression.root, &control, &account)
-                    .unwrap();
+                plan.prepare_current_rows(rows, &expression, expression.root, &account);
                 assert_eq!(fixture::identities(&plan.inputs), expected);
                 assert_eq!(plan.hashes.len(), groups.len());
                 assert_eq!(
@@ -1327,92 +1248,46 @@ mod preparation_tests {
         }
     }
     #[test]
-    fn preparation_checks_hash_before_parameter_errors() {
+    fn preparation_groups_rows_before_the_parameter_is_validated() {
         for parameter in [0.0, f64::NAN, f64::INFINITY] {
-            for boundary in 0..4 {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
-                let control = Control::default();
-                let expression = fixture::expression("topk by(job)(2,m)", &account, &control);
-                let mut parameters = Parameters::new(true);
-                parameters.push(parameter, &account);
-                let mut plan = Plan::new(TokenKind::TOPK);
-                let rows = fixture::population(8, 65_536, 4, false, &account, &control);
-                let Expr::Aggregate {
-                    grouping, without, ..
-                } = &expression.arena[expression.root].expression
-                else {
-                    unreachable!()
+            let engine = EngineAccounting::default();
+            let account = engine.query();
+            let expression = fixture::expression("topk by(job)(2,m)", &account);
+            let mut parameters = Parameters::new(true);
+            parameters.push(parameter, &account);
+            let mut plan = Plan::new(TokenKind::TOPK);
+            let rows = fixture::population(8, 65_536, 4, false, &account);
+            let Expr::Aggregate {
+                grouping, without, ..
+            } = &expression.arena[expression.root].expression
+            else {
+                unreachable!()
+            };
+            let start = account.snapshot().work;
+            group_hash(&rows[0].labels, grouping.as_deref(), *without, &account);
+            let hash_work = account.snapshot().work - start;
+            let before = account.snapshot();
+            plan.prepare_current_rows(rows, &expression, expression.root, &account);
+            // The rule node validates the parameter summary after the body, as Go does.
+            assert_eq!(plan.inputs.len(), 8);
+            assert_eq!(plan.bindings.len(), 8);
+            assert_eq!(plan.hashes.len(), 1);
+            assert!(account.snapshot().work - before.work >= 8 * hash_work);
+            let validated = parameters.validate(TokenKind::TOPK, &account);
+            if parameter == 0.0 {
+                assert_eq!(validated, Ok(false));
+            } else {
+                let Err(EvaluationError::Runtime(message)) = &validated else {
+                    panic!("parameter error after grouping: {validated:?}")
                 };
-                let start = account.snapshot().work;
-                group_hash(
-                    &rows[0].labels,
-                    grouping.as_deref(),
-                    *without,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let hash_work = account.snapshot().work - start;
-                let before = account.snapshot();
-                let operation = || {
-                    plan.prepare_current_rows(
-                        rows,
-                        &expression,
-                        expression.root,
-                        &control,
-                        &account,
-                    )
-                };
-                let result = match boundary {
-                    0 => operation(),
-                    1 => crate::testing::test_storage::interrupt_after_work(
-                        &account, &control, 1, operation,
-                    ),
-                    2 => crate::testing::test_storage::interrupt_after_work(
-                        &account, &control, 8192, operation,
-                    ),
-                    _ => crate::testing::test_storage::interrupt_after_work(
-                        &account,
-                        &control,
-                        1 + hash_work,
-                        operation,
-                    ),
-                };
-                if boundary != 0 {
-                    assert_eq!(
-                        result,
-                        Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                    );
-                    assert!(
-                        plan.inputs.is_empty()
-                            && plan.bindings.is_empty()
-                            && plan.hashes.is_empty()
-                    );
-                } else {
-                    // The rule node validates the parameter summary after the body, as Go does.
-                    result.unwrap();
-                    assert_eq!(plan.inputs.len(), 8);
-                    assert_eq!(plan.bindings.len(), 8);
-                    assert_eq!(plan.hashes.len(), 1);
-                    assert!(account.snapshot().work - before.work >= 8 * hash_work);
-                    let validated = parameters.validate(TokenKind::TOPK, &control, &account);
-                    if parameter == 0.0 {
-                        assert_eq!(validated, Ok(false));
+                assert_eq!(
+                    &**message,
+                    if parameter.is_nan() {
+                        b"Parameter value is NaN".as_slice()
                     } else {
-                        let Err(EvaluationError::Runtime(message)) = &validated else {
-                            panic!("parameter error after grouping: {validated:?}")
-                        };
-                        assert_eq!(
-                            &**message,
-                            if parameter.is_nan() {
-                                b"Parameter value is NaN".as_slice()
-                            } else {
-                                b"Scalar value +Inf overflows int64".as_slice()
-                            }
-                        );
+                        b"Scalar value +Inf overflows int64".as_slice()
                     }
-                }
+                );
             }
         }
     }
@@ -1420,36 +1295,15 @@ mod preparation_tests {
     #[test]
     fn preparation_distinguishes_empty_rows_from_empty_labelsets() {
         for count in [0, 1] {
-            for cancelled in [false, true] {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
-                let control = Control::default();
-                let expression = fixture::expression("topk by(missing)(2,m)", &account, &control);
-                let rows = fixture::rows(vec![vec![]; count], &account, &control);
-                let mut plan = Plan::new(TokenKind::TOPK);
-                if cancelled {
-                    control.cancellation.cancel();
-                }
-                let result = plan.prepare_current_rows(
-                    rows,
-                    &expression,
-                    expression.root,
-                    &control,
-                    &account,
-                );
-                if cancelled && count != 0 {
-                    assert_eq!(
-                        result,
-                        Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                    );
-                    assert!(plan.inputs.is_empty() && plan.bindings.is_empty());
-                } else {
-                    result.unwrap();
-                    assert_eq!(plan.hashes.len(), count);
-                    assert_eq!(plan.inputs.len(), count);
-                    assert_eq!(plan.bindings.len(), count);
-                }
-            }
+            let engine = EngineAccounting::default();
+            let account = engine.query();
+            let expression = fixture::expression("topk by(missing)(2,m)", &account);
+            let rows = fixture::rows(vec![vec![]; count], &account);
+            let mut plan = Plan::new(TokenKind::TOPK);
+            plan.prepare_current_rows(rows, &expression, expression.root, &account);
+            assert_eq!(plan.hashes.len(), count);
+            assert_eq!(plan.inputs.len(), count);
+            assert_eq!(plan.bindings.len(), count);
         }
     }
 }

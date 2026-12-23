@@ -71,12 +71,12 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
     catalog: &'r Catalog<'q, Q>,
     scope: EvaluationOptions,
     data_bounds: TimeBounds,
-    control: &Control,
+    control: &crate::storage::Control,
     account: &'r QueryAccounting,
 ) -> Result<Range<<SelectedSeries<'q, Q> as Series>::Vector<'r>>, ExecutionError> {
-    let (mut plan, name_matchers) = Plan::setup(Vec::new(), call, control, account)?;
+    let (mut plan, name_matchers) = Plan::setup(Vec::new(), call, account)?;
     let mut matchers = Vec::new();
-    plan.append_matchers(&name_matchers, &mut matchers, control, account)?;
+    plan.append_matchers(&name_matchers, &mut matchers, account);
     let request = selection_request(plan.reference, scope, &matchers);
     let (roster, notes, selection_error) = match catalog
         .range_info(call.0, request, control, account)
@@ -95,15 +95,14 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
     // stable-catalog subsequence contract preserves the provider's series order.
     for pattern in 1..=3 {
         for series in roster.iter() {
-            control.check()?;
-            let views = series.label_views_checked(account, control)?;
+            let views = series.label_views_checked(account);
             let has = |name: &[u8]| views.iter().any(|label| label.name == name);
             let presence = u8::from(has(IDS[1])) | (u8::from(has(IDS[0])) << 1);
             if pattern != presence {
                 continue;
             }
-            let labels = OwnedLabels::copy_from_checked(&views, account, control)?;
-            let hash = label_hash::full(&labels, control, account)?;
+            let labels = OwnedLabels::copy_from_checked(&views, account);
+            let hash = label_hash::full(&labels, account)?;
             hashes.push(hash);
             let i = plan.info.len();
             plan.info.push(InfoRow {
@@ -111,7 +110,7 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
                 hash,
                 signature: 0,
             });
-            plan.bind_signature(i, i, control, account)?;
+            plan.bind_signature(i, i, account)?;
             let mut candidate = Candidate {
                 reader: None,
                 seed: None,
@@ -132,9 +131,9 @@ pub(crate) fn open<'r, 'q: 'r, Q: QueryProvider + 'q>(
             members.push(candidate);
         }
     }
-    let aliases = crate::plan::descriptors::MergeGuard::new(hashes, control, account)?;
+    let aliases = crate::plan::descriptors::MergeGuard::new(hashes, account);
     for (row, member) in plan.info.iter().zip(&mut members) {
-        member.alias = aliases.checks(row.hash, control, account)?;
+        member.alias = aliases.checks(row.hash, account);
     }
     Ok(Range {
         plan,
@@ -155,14 +154,13 @@ impl<C: VectorCursor> Range<C> {
         &mut self,
         ordinal: usize,
         labels: impl FnOnce() -> Result<OwnedLabels, ExecutionError>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let Err(slot) = self.bases.binary_search_by_key(&ordinal, |&(id, _)| id) else {
             return Ok(());
         };
         let labels = labels()?;
-        let hash = label_hash::full(&labels, control, account)?;
+        let hash = label_hash::full(&labels, account)?;
         let position = self.plan.rows.len();
         self.plan.rows.push(Descriptor {
             labels,
@@ -173,13 +171,13 @@ impl<C: VectorCursor> Range<C> {
         // The rows come as they appear. Go's map keeps the last series of the matrix.
         let replaces = |owner: &Descriptor| owner.ordinal < ordinal;
         self.plan
-            .bind_base(position, &self.name_matchers, replaces, control, account)?;
+            .bind_base(position, &self.name_matchers, replaces, account);
         self.bases.insert(slot, (ordinal, position));
         Ok(())
     }
 
     pub(crate) fn advance(&mut self, time: i64, row: &mut Row<'_>) -> Result<(), ExecutionError> {
-        let (control, account) = (row.control, row.account);
+        let account = row.account;
         let mut window = info_window(
             EvaluationOptions {
                 time_ms: time,
@@ -194,7 +192,6 @@ impl<C: VectorCursor> Range<C> {
         let mut kind =
             Plain(|value: SampleValueRef<'_>| Ok(!matches!(value, SampleValueRef::Float(_))));
         for i in 0..self.members.len() {
-            control.check()?;
             let member = &mut self.members[i];
             if member.failure.is_some() {
                 continue;
@@ -221,15 +218,13 @@ impl<C: VectorCursor> Range<C> {
                         // Go's hash-only signature owner is the last productive catalog ordinal.
                         let mut owner = i;
                         for (j, other) in self.plan.info.iter().enumerate().skip(i + 1) {
-                            control.check()?;
                             if other.hash == hash && self.members[j].units > 0 {
                                 owner = j;
                             }
                         }
                         for j in 0..self.plan.info.len() {
-                            control.check()?;
                             if self.plan.info[j].hash == hash {
-                                self.plan.bind_signature(j, owner, control, account)?;
+                                self.plan.bind_signature(j, owner, account)?;
                             }
                         }
                     }
@@ -244,7 +239,6 @@ impl<C: VectorCursor> Range<C> {
         &mut self,
         time: i64,
         ordinals: impl ExactSizeIterator<Item = usize>,
-        control: &Control,
         account: &QueryAccounting,
         mut emit: impl FnMut(Option<(OwnedLabels, u64)>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
@@ -253,7 +247,6 @@ impl<C: VectorCursor> Range<C> {
         }
         let mut step = Step::new(&self.plan);
         for (i, member) in self.members.iter_mut().enumerate() {
-            control.check()?;
             account.work(1);
             if let Some(timestamp) = member.timestamp()
                 && let Some((existing, timestamp)) = step.choose(i, timestamp)
@@ -267,13 +260,12 @@ impl<C: VectorCursor> Range<C> {
             }
         }
         for ordinal in ordinals {
-            control.check()?;
             let slot = self
                 .bases
                 .binary_search_by_key(&ordinal, |&(id, _)| id)
                 .expect("productive info base");
             let index = self.bases[slot].1;
-            match step.output_labels(index, control, account) {
+            match step.output_labels(index, account) {
                 Ok(labels) => emit(labels)?,
                 Err(error @ EvaluationError::Runtime(_)) => {
                     self.join_error.get_or_insert((time, error));
@@ -300,25 +292,24 @@ impl<C: VectorCursor> Range<C> {
         units: &mut u64,
         row: &Row<'_>,
     ) -> Result<bool, ExecutionError> {
-        let (control, account) = (row.control, row.account);
+        let account = row.account;
         let mut earliest: Option<(i64, usize, Tie)> = None;
         let mut any_reached = false;
         // A computed identifying regexp can itself fail (for example on invalid UTF-8).
         // Go builds every group's sorted pattern before it evaluates any info samples.
         for pattern in 1..=3 {
-            let Some(matchers) = self.plan.identifying_matchers(pattern, control, account)? else {
+            let Some(matchers) = self.plan.identifying_matchers(pattern, account)? else {
                 continue;
             };
             any_reached = true;
             for (info, candidate) in self.plan.info.iter().zip(&mut self.members) {
-                control.check()?;
                 if candidate.presence != pattern {
                     continue;
                 }
                 let mut selected = true;
                 for matcher in matchers.iter().flatten() {
-                    let value = info.labels.get_checked(&matcher.name, account, control)?;
-                    selected &= matcher.matches_with(value, Some(account), Some(control))?;
+                    let value = info.labels.get_checked(&matcher.name, account);
+                    selected &= matcher.matches_with(value, Some(account));
                 }
                 candidate.eligible = selected;
             }
@@ -327,7 +318,6 @@ impl<C: VectorCursor> Range<C> {
             return Err((*error).into());
         }
         for (i, member) in self.members.iter_mut().enumerate() {
-            control.check()?;
             if let Some(mut reader) = member.reader.take()
                 && let Err(error) = reader.close(row)
                 && member.failure.is_none()
@@ -341,9 +331,7 @@ impl<C: VectorCursor> Range<C> {
             row.samples_read(member.units - u64::from(member.unused));
             match member.failure.take() {
                 Some(Failure::Histogram) => {
-                    return Err(
-                        info_type_error(&self.plan.info[i].labels, control, account)?.into(),
-                    );
+                    return Err(info_type_error(&self.plan.info[i].labels, account).into());
                 }
                 Some(Failure::Source(error)) => return Err(*error),
                 None => {}
@@ -362,7 +350,7 @@ impl<C: VectorCursor> Range<C> {
         {
             return Err(self
                 .plan
-                .tie_error(tie.existing, new, tie.timestamp, control, account)?
+                .tie_error(tie.existing, new, tie.timestamp, account)
                 .into());
         }
         if let Some((_, error)) = self.join_error.take() {

@@ -12,7 +12,7 @@ use crate::{
     model::annotations::{AnnotationKind, HistogramOperation},
     model::result::{OwnedHistogram, OwnedValue},
     model::value::{SampleRef, SampleValueRef},
-    storage::{Control, Interrupted, StorageError},
+    storage::{Interrupted, StorageError},
     support::numerical::compensated_add,
 };
 use go_std::math::{source_add, source_div, source_mul, source_sub, sqrt};
@@ -147,10 +147,9 @@ impl NativeFold {
     fn add(
         &mut self,
         value: FloatHistogramRef<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), HistogramEvaluationError> {
-        self.add_with(value, HistogramWork::new(control, account))
+        self.add_with(value, HistogramWork::new(account))
     }
 
     fn add_with(
@@ -164,14 +163,10 @@ impl NativeFold {
             .map(|_| ())
     }
 
-    fn finish(
-        self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<FoldResult, HistogramEvaluationError> {
-        let result =
-            self.accumulator
-                .finish(self.count as f64, Finalization::Range, control, account)?;
+    fn finish(self, account: &QueryAccounting) -> Result<FoldResult, HistogramEvaluationError> {
+        let result = self
+            .accumulator
+            .finish(self.count as f64, Finalization::Range, account)?;
         Ok(FoldResult {
             float_samples: None,
             value: Some(OwnedValue::Histogram(result.value)),
@@ -209,14 +204,14 @@ impl HistogramFold {
             return Ok(());
         }
         let Some(native) = &mut self.fold else {
-            self.fold = Some(NativeFold::new(kind, retain_histogram_with(value, work)?));
+            self.fold = Some(NativeFold::new(kind, retain_histogram_with(value, work)));
             return Ok(());
         };
         let converted;
         let value = match value {
             SampleValueRef::FloatHistogram(value) => value,
             SampleValueRef::IntegerHistogram(_) => {
-                converted = retain_histogram_with(value, work)?;
+                converted = retain_histogram_with(value, work);
                 converted.as_ref()
             }
             SampleValueRef::Float(_) => unreachable!("classified histogram window"),
@@ -227,23 +222,18 @@ impl HistogramFold {
                 self.error = Some(error);
                 Ok(())
             }
-            Err(HistogramEvaluationError::Interrupted(error)) => Err(error.into()),
             Err(HistogramEvaluationError::Source(error)) => Err(FoldError::Storage(error)),
         }
     }
 
-    fn finish(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<FoldResult, FoldError> {
+    fn finish(&mut self, account: &QueryAccounting) -> Result<FoldResult, FoldError> {
         let result = match self.error.take() {
             Some(error) => Err(HistogramEvaluationError::Arithmetic(error)),
             None => self
                 .fold
                 .take()
                 .expect("nonempty histogram window")
-                .finish(control, account),
+                .finish(account),
         };
         Ok(match result {
             Ok(result) => result,
@@ -256,11 +246,10 @@ impl HistogramFold {
                 }
             }
             Err(HistogramEvaluationError::Arithmetic(error)) => {
-                return Err(HistogramWork::new(control, account)
+                return Err(HistogramWork::new(account)
                     .source(format_args!("{error}"), false)
                     .into());
             }
-            Err(HistogramEvaluationError::Interrupted(error)) => return Err(error.into()),
             Err(HistogramEvaluationError::Source(error)) => {
                 return Err(FoldError::Storage(error));
             }
@@ -286,35 +275,24 @@ impl HistogramCandidate {
         }
     }
 
-    pub(crate) fn finish(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<FoldResult, FoldError> {
+    pub(crate) fn finish(&mut self, account: &QueryAccounting) -> Result<FoldResult, FoldError> {
         if let Some(error) = self.fault.take() {
             return Err(error);
         }
-        self.fold.finish(control, account)
+        self.fold.finish(account)
     }
 }
 
 #[cfg(test)]
-fn retain_histogram(
-    value: SampleValueRef<'_>,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<OwnedHistogram, Interrupted> {
-    retain_histogram_with(value, HistogramWork::new(control, account))
+fn retain_histogram(value: SampleValueRef<'_>, account: &QueryAccounting) -> OwnedHistogram {
+    retain_histogram_with(value, HistogramWork::new(account))
 }
 
-fn retain_histogram_with(
-    value: SampleValueRef<'_>,
-    work: HistogramWork<'_>,
-) -> Result<OwnedHistogram, Interrupted> {
-    let OwnedValue::Histogram(value) = OwnedValue::copy_from_with(value, work)? else {
+fn retain_histogram_with(value: SampleValueRef<'_>, work: HistogramWork<'_>) -> OwnedHistogram {
+    let OwnedValue::Histogram(value) = OwnedValue::copy_from_with(value, work) else {
         unreachable!("classified histogram window")
     };
-    Ok(value)
+    value
 }
 
 #[derive(Default)]
@@ -482,31 +460,14 @@ impl Previous {
         self.time_ms
     }
 
-    #[cfg(test)]
-    fn copy(
-        sample: SampleRef<'_>,
-        use_start: bool,
-        control: &Control,
-        account: &QueryAccounting,
-        previous: Option<&mut Self>,
-    ) -> Result<Self, Interrupted> {
-        Self::copy_with(
-            sample,
-            use_start,
-            HistogramWork::new(control, account),
-            previous,
-        )
-    }
-
     pub(crate) fn replace_with(
         slot: &mut Option<Self>,
         sample: SampleRef<'_>,
         use_start: bool,
         work: HistogramWork<'_>,
-    ) -> Result<(), Interrupted> {
-        let current = Self::copy_with(sample, use_start, work, slot.as_mut())?;
+    ) {
+        let current = Self::copy_with(sample, use_start, work, slot.as_mut());
         Self::install(slot, current);
-        Ok(())
     }
 
     pub(crate) fn advance_with(
@@ -521,7 +482,7 @@ impl Previous {
             kind == FoldKind::Resets && start_timestamps,
             work,
             slot.as_mut(),
-        )?;
+        );
         let changed = if let Some(previous) = slot.as_ref() {
             match (current.value.as_ref(), previous.value.as_ref()) {
                 (SampleValueRef::Float(value), SampleValueRef::Float(old)) => kind
@@ -539,7 +500,7 @@ impl Previous {
                     ),
                 (SampleValueRef::FloatHistogram(value), SampleValueRef::FloatHistogram(old)) => {
                     if kind == FoldKind::Changes {
-                        !value.equals_with(old, work)?
+                        !value.equals_with(old, work)
                     } else {
                         start_timestamp_reset(
                             previous.start_time_ms,
@@ -570,9 +531,9 @@ impl Previous {
         use_start: bool,
         work: HistogramWork<'_>,
         previous: Option<&mut Self>,
-    ) -> Result<Self, Interrupted> {
+    ) -> Self {
         let account = work.account();
-        let value = OwnedValue::from_sample_with(sample.value, work)?;
+        let value = OwnedValue::from_sample_with(sample.value, work);
         let reused_samples = previous
             .filter(|previous| {
                 matches!(value, OwnedValue::Float(_))
@@ -592,12 +553,12 @@ impl Previous {
         } else {
             crate::base::statistics::ValueParts::new(value, account)
         };
-        Ok(Self {
+        Self {
             float_samples: value.float_samples,
             value: value.value,
             time_ms: sample.time_ms,
             start_time_ms: if use_start { sample.start_time_ms } else { 0 },
-        })
+        }
     }
 }
 
@@ -615,7 +576,6 @@ impl From<Interrupted> for FoldError {
 impl From<HistogramEvaluationError> for FoldError {
     fn from(error: HistogramEvaluationError) -> Self {
         match error {
-            HistogramEvaluationError::Interrupted(error) => error.into(),
             error => Self::Storage(error.into()),
         }
     }
@@ -670,7 +630,7 @@ impl SelectedEndpoint {
         kind: FoldKind,
         sample: SampleRef<'_>,
         work: HistogramWork<'_>,
-    ) -> Result<(), Interrupted> {
+    ) {
         let account = work.account();
         let is_float = matches!(sample.value, SampleValueRef::Float(_));
         let was_float = matches!(self.value, Some(OwnedValue::Float(_)));
@@ -681,7 +641,7 @@ impl SelectedEndpoint {
             _ => unreachable!("first or last endpoint"),
         };
         if replace {
-            let value = OwnedValue::copy_from_with(sample.value, work)?;
+            let value = OwnedValue::copy_from_with(sample.value, work);
             if let Some(samples) = self.samples.as_mut().filter(|_| is_float && was_float) {
                 samples.resize(2);
                 self.value = Some(value);
@@ -693,7 +653,6 @@ impl SelectedEndpoint {
             }
             self.time = Some(sample.time_ms);
         }
-        Ok(())
     }
 }
 
@@ -744,7 +703,7 @@ impl FoldStep {
         &mut self,
         sample: SampleRef<'_>,
         work: HistogramWork<'_>,
-    ) -> Result<(), Interrupted> {
+    ) {
         debug_assert!(self.kind.previous() && self.count == 0);
         self.previous = None;
         Previous::replace_with(
@@ -784,7 +743,6 @@ impl FoldStep {
         work: HistogramWork<'_>,
     ) -> Result<(), FoldError> {
         use FoldKind::*;
-        work.check_cancelled()?;
         if sample.value.is_stale() {
             return Ok(());
         }
@@ -823,7 +781,7 @@ impl FoldStep {
             }
         }
         if matches!(kind, First | Last) {
-            self.selected.update_with(kind, sample, work)?;
+            self.selected.update_with(kind, sample, work);
         }
         if kind.previous()
             && Previous::advance_with(
@@ -843,10 +801,9 @@ impl FoldStep {
     pub(crate) fn receive(
         &mut self,
         sample: SampleRef<'_>,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), FoldError> {
-        self.receive_with(sample, HistogramWork::new(control, account))
+        self.receive_with(sample, HistogramWork::new(account))
     }
 
     fn receive_native_with(
@@ -859,14 +816,13 @@ impl FoldStep {
 
     pub(crate) fn finish_pass(
         &mut self,
-        control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<FoldResult>, FoldError> {
         use FoldKind::*;
         let kind = self.kind;
         let mixed = self.float_last.is_some() && self.histogram_last.is_some();
         if self.native_pass {
-            return self.native.finish(control, account).map(Some);
+            return self.native.finish(account).map(Some);
         }
         if matches!(kind, Sum | Avg) && self.histogram_last.is_some() {
             if mixed {
@@ -878,7 +834,7 @@ impl FoldStep {
                 }));
             }
             if self.forward_native {
-                return self.native.finish(control, account).map(Some);
+                return self.native.finish(account).map(Some);
             }
             // Complete membership precedes native arithmetic and its diagnostics.
             self.native_pass = true;
@@ -936,6 +892,7 @@ impl FoldStep {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::Control;
 
     fn selected_float_bits(value: Option<&OwnedValue>) -> Option<u64> {
         value.map(|value| {
@@ -961,12 +918,10 @@ mod tests {
                             start_ms: 1,
                             end_ms,
                         };
-                        let (result, owners) = crate::testing::test_storage::observe_sample_owners(
-                            &account,
-                            &control,
-                            false,
-                            || fold(&source, bounds, kind, start_timestamps, &control, &account),
-                        );
+                        let (result, owners) =
+                            crate::testing::test_storage::observe_sample_owners(&account, || {
+                                fold(&source, bounds, kind, start_timestamps, &control, &account)
+                            });
                         let output = result.unwrap();
                         let expected = (count != 0).then(|| {
                             let value = if kind == FoldKind::Changes {
@@ -1007,93 +962,27 @@ mod tests {
     }
 
     #[test]
-    fn previous_copy_keeps_its_control_phases() {
-        for kind in [FoldKind::Changes, FoldKind::Resets] {
-            for budget in [1, 8192] {
-                let account = EngineAccounting::default().query();
-                let control = Control::default();
-                let mut step = FoldStep::new(kind, false);
-                step.receive(average_pair(0).as_ref(), &control, &account)
-                    .unwrap();
-                let native = large_native_sample(1);
-                let (result, owners) = crate::testing::test_storage::observe_sample_owners(
-                    &account,
-                    &control,
-                    false,
-                    || {
-                        crate::testing::test_storage::interrupt_after_work(
-                            &account,
-                            &control,
-                            budget,
-                            || step.receive(native.as_ref(), &control, &account),
-                        )
-                    },
-                );
-                assert_eq!(result, Err(FoldError::Interrupted(Interrupted::Cancelled)));
-                let previous = step.previous.as_ref().unwrap();
-                assert_eq!(
-                    selected_float_bits(Some(&previous.value)),
-                    Some(1.0f64.to_bits())
-                );
-                assert_eq!((previous.time_ms, previous.start_time_ms), (1000, 0));
-                assert_eq!(account.current_samples(), 1);
-                assert_eq!(account.snapshot().statistics.samples.peak_samples, 1);
-                assert_eq!((owners.created, owners.released), (0, 0));
-                drop(step);
-                assert_eq!(account.current_samples(), 0);
-            }
-
-            let account = EngineAccounting::default().query();
-            let control = Control::default();
-            let mut step = FoldStep::new(kind, false);
-            step.receive(average_pair(0).as_ref(), &control, &account)
-                .unwrap();
-            let result =
-                crate::testing::test_storage::interrupt_after_work(&account, &control, 1, || {
-                    step.receive(average_pair(1).as_ref(), &control, &account)
-                });
-            assert_eq!(result, Ok(()));
-            assert_eq!(control.check(), Err(Interrupted::Cancelled));
-            let previous = step.previous.as_ref().unwrap();
-            assert_eq!(
-                selected_float_bits(Some(&previous.value)),
-                Some(2.0f64.to_bits())
-            );
-            assert_eq!((previous.time_ms, previous.start_time_ms), (2000, 0));
-            assert_eq!(step.changes, i64::from(kind == FoldKind::Changes));
-            assert_eq!(account.current_samples(), 1);
-            assert_eq!(account.snapshot().statistics.samples.peak_samples, 2);
-            drop(step);
-            assert_eq!(account.current_samples(), 0);
-        }
-    }
-
-    #[test]
     fn previous_float_owners_are_reused_and_keep_output() {
         for (kind, changes) in [(FoldKind::Changes, 4), (FoldKind::Resets, 0)] {
             let account = EngineAccounting::default().query();
-            let control = Control::default();
             let mut step = FoldStep::new(kind, false);
             for index in 0..5 {
-                let (result, owners) = crate::testing::test_storage::observe_sample_owners(
-                    &account,
-                    &control,
-                    false,
-                    || step.receive(average_pair(index).as_ref(), &control, &account),
-                );
+                let (result, owners) =
+                    crate::testing::test_storage::observe_sample_owners(&account, || {
+                        step.receive(average_pair(index).as_ref(), &account)
+                    });
                 result.unwrap();
                 assert_eq!(owners.created, u64::from(index == 0), "{kind:?}/{index}");
                 assert_eq!(account.current_samples(), 1);
             }
             assert_eq!(step.previous.as_ref().unwrap().time_ms, 5000);
             let expected = Some((changes as f64).to_bits());
-            let output = step.finish_pass(&control, &account).unwrap().unwrap();
+            let output = step.finish_pass(&account).unwrap().unwrap();
             assert_eq!(selected_float_bits(output.value.as_ref()), expected);
             assert!(output.annotations.iter().all(Option::is_none));
             assert!(output.nonempty);
             assert_eq!(account.current_samples(), 2);
-            step.receive(average_pair(5).as_ref(), &control, &account)
-                .unwrap();
+            step.receive(average_pair(5).as_ref(), &account).unwrap();
             assert_eq!(step.previous.as_ref().unwrap().time_ms, 6000);
             assert_eq!(step.changes, if kind == FoldKind::Changes { 5 } else { 0 });
             assert_eq!(account.current_samples(), 2);
@@ -1121,7 +1010,6 @@ mod tests {
                     (f64::NEG_INFINITY, f64::INFINITY, true, false),
                 ] {
                     let account = EngineAccounting::default().query();
-                    let control = Control::default();
                     let mut step = FoldStep::new(kind, start_timestamps);
                     for (time_ms, start_time_ms, value) in [
                         (1000, 100, first),
@@ -1138,7 +1026,6 @@ mod tests {
                                 start_time_ms,
                                 value: SampleValueRef::Float(value),
                             },
-                            &control,
                             &account,
                         )
                         .unwrap();
@@ -1163,7 +1050,7 @@ mod tests {
                     } else {
                         reset || start_timestamps
                     };
-                    let output = step.finish_pass(&control, &account).unwrap().unwrap();
+                    let output = step.finish_pass(&account).unwrap().unwrap();
                     assert_eq!(
                         selected_float_bits(output.value.as_ref()),
                         Some(f64::from(u8::from(expected)).to_bits())
@@ -1180,15 +1067,12 @@ mod tests {
             }
 
             let account = EngineAccounting::default().query();
-            let control = Control::default();
             let held = crate::base::statistics::OwnedSamples::new(&account, u64::MAX - 1);
             let mut step = FoldStep::new(kind, false);
-            step.receive(average_pair(0).as_ref(), &control, &account)
-                .unwrap();
+            step.receive(average_pair(0).as_ref(), &account).unwrap();
             assert_eq!(account.current_samples(), u64::MAX);
             assert!(!account.snapshot().counter_overflowed);
-            step.receive(average_pair(1).as_ref(), &control, &account)
-                .unwrap();
+            step.receive(average_pair(1).as_ref(), &account).unwrap();
             assert_eq!(account.current_samples(), u64::MAX - 1);
             assert_eq!(account.snapshot().statistics.samples.peak_samples, u64::MAX);
             assert!(account.snapshot().counter_overflowed);
@@ -1216,12 +1100,10 @@ mod tests {
                             start_ms: 1,
                             end_ms,
                         };
-                        let (result, owners) = crate::testing::test_storage::observe_sample_owners(
-                            &account,
-                            &control,
-                            false,
-                            || fold(&source, bounds, kind, start_timestamps, &control, &account),
-                        );
+                        let (result, owners) =
+                            crate::testing::test_storage::observe_sample_owners(&account, || {
+                                fold(&source, bounds, kind, start_timestamps, &control, &account)
+                            });
                         let output = result.unwrap();
                         let expected = (count != 0).then(|| {
                             if kind == FoldKind::First {
@@ -1263,82 +1145,20 @@ mod tests {
     }
 
     #[test]
-    fn selected_float_replacement_preserves_checked_copy_control_phases() {
-        for budget in [1, 8192] {
-            let account = EngineAccounting::default().query();
-            let control = Control::default();
-            let mut step = FoldStep::new(FoldKind::Last, false);
-            step.receive(average_pair(0).as_ref(), &control, &account)
-                .unwrap();
-            let native = large_native_sample(1);
-            let (result, owners) = crate::testing::test_storage::observe_sample_owners(
-                &account,
-                &control,
-                false,
-                || {
-                    crate::testing::test_storage::interrupt_after_work(
-                        &account,
-                        &control,
-                        budget,
-                        || step.receive(native.as_ref(), &control, &account),
-                    )
-                },
-            );
-            assert_eq!(result, Err(FoldError::Interrupted(Interrupted::Cancelled)));
-            assert_eq!(
-                selected_float_bits(step.selected.value.as_ref()),
-                Some(1.0f64.to_bits())
-            );
-            assert_eq!(step.selected.time, Some(1000));
-            assert_eq!(step.selected.samples.as_ref().unwrap().units(), 1);
-            assert_eq!(account.current_samples(), 1);
-            assert_eq!(account.snapshot().statistics.samples.peak_samples, 1);
-            assert_eq!(owners.created, 0);
-            assert_eq!(owners.released, 0);
-            drop(step);
-            assert_eq!(account.current_samples(), 0);
-        }
-
-        let account = EngineAccounting::default().query();
-        let control = Control::default();
-        let mut step = FoldStep::new(FoldKind::Last, false);
-        step.receive(average_pair(0).as_ref(), &control, &account)
-            .unwrap();
-        let result =
-            crate::testing::test_storage::interrupt_after_work(&account, &control, 1, || {
-                step.receive(average_pair(1).as_ref(), &control, &account)
-            });
-        assert_eq!(result, Ok(()));
-        assert_eq!(control.check(), Err(Interrupted::Cancelled));
-        assert_eq!(
-            selected_float_bits(step.selected.value.as_ref()),
-            Some(2.0f64.to_bits())
-        );
-        assert_eq!(step.selected.time, Some(2000));
-        assert_eq!(account.current_samples(), 1);
-        assert_eq!(account.snapshot().statistics.samples.peak_samples, 2);
-        drop(step);
-        assert_eq!(account.current_samples(), 0);
-    }
-
-    #[test]
     fn last_float_owners_are_reused_and_become_the_output() {
         let account = EngineAccounting::default().query();
-        let control = Control::default();
         let mut step = FoldStep::new(FoldKind::Last, false);
         for index in 0..5 {
-            let (result, owners) = crate::testing::test_storage::observe_sample_owners(
-                &account,
-                &control,
-                false,
-                || step.receive(average_pair(index).as_ref(), &control, &account),
-            );
+            let (result, owners) =
+                crate::testing::test_storage::observe_sample_owners(&account, || {
+                    step.receive(average_pair(index).as_ref(), &account)
+                });
             result.unwrap();
             assert_eq!(owners.created, u64::from(index == 0), "{index}");
             assert_eq!(account.current_samples(), 1);
         }
         assert_eq!(step.selected.time, Some(5000));
-        let output = step.finish_pass(&control, &account).unwrap().unwrap();
+        let output = step.finish_pass(&account).unwrap().unwrap();
         assert_eq!(
             selected_float_bits(output.value.as_ref()),
             Some(5.0f64.to_bits())
@@ -1362,7 +1182,6 @@ mod tests {
                 (-0.0, nan),
             ] {
                 let account = EngineAccounting::default().query();
-                let control = Control::default();
                 let mut step = FoldStep::new(kind, false);
                 for (time_ms, value) in [
                     (1000, first),
@@ -1375,7 +1194,6 @@ mod tests {
                             start_time_ms: 0,
                             value: SampleValueRef::Float(value),
                         },
-                        &control,
                         &account,
                     )
                     .unwrap();
@@ -1387,7 +1205,7 @@ mod tests {
                 };
                 assert_eq!(step.selected.time, Some(time));
                 assert_eq!(step.count, 2);
-                let output = step.finish_pass(&control, &account).unwrap().unwrap();
+                let output = step.finish_pass(&account).unwrap().unwrap();
                 assert_eq!(
                     selected_float_bits(output.value.as_ref()),
                     Some(expected.to_bits())
@@ -1406,15 +1224,12 @@ mod tests {
         }
 
         let account = EngineAccounting::default().query();
-        let control = Control::default();
         let held = crate::base::statistics::OwnedSamples::new(&account, u64::MAX - 1);
         let mut step = FoldStep::new(FoldKind::Last, false);
-        step.receive(average_pair(0).as_ref(), &control, &account)
-            .unwrap();
+        step.receive(average_pair(0).as_ref(), &account).unwrap();
         assert_eq!(account.current_samples(), u64::MAX);
         assert!(!account.snapshot().counter_overflowed);
-        step.receive(average_pair(1).as_ref(), &control, &account)
-            .unwrap();
+        step.receive(average_pair(1).as_ref(), &account).unwrap();
         assert_eq!(account.current_samples(), u64::MAX - 1);
         assert_eq!(account.snapshot().statistics.samples.peak_samples, u64::MAX);
         assert!(account.snapshot().counter_overflowed);
@@ -1448,7 +1263,6 @@ mod tests {
             ),
         ] {
             let account = crate::base::accounting::EngineAccounting::default().query();
-            let control = Control::default();
             let mut step = FoldStep::new(FoldKind::Last, false);
             for (time, value) in [(1000, first), (2000, last)] {
                 step.receive(
@@ -1457,46 +1271,25 @@ mod tests {
                         start_time_ms: 0,
                         value,
                     },
-                    &control,
                     &account,
                 )
                 .unwrap();
             }
             assert_eq!(account.snapshot().statistics.samples.peak_samples, expected);
-            let output = step.finish_pass(&control, &account).unwrap().unwrap();
+            let output = step.finish_pass(&account).unwrap().unwrap();
             drop((output, step));
             assert_eq!(account.current_samples(), 0);
         }
     }
 
-    #[test]
-    fn failed_float_predecessor_construction_does_not_raise_sample_peak() {
-        let account = crate::base::accounting::EngineAccounting::default().query();
-        let control = Control::default();
-        control.cancellation.cancel();
-        let outcome = Previous::copy(
-            SampleRef {
-                time_ms: 1000,
-                start_time_ms: 0,
-                value: SampleValueRef::Float(1.0),
-            },
-            false,
-            &control,
-            &account,
-            None,
-        );
-        assert!(matches!(outcome, Err(Interrupted::Cancelled)));
-        assert_eq!(account.snapshot().statistics.samples.peak_samples, 0);
-        assert_eq!(account.current_samples(), 0);
-    }
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
         base::accounting::EngineAccounting,
-        histogram::{FloatHistogram, Span},
+        histogram::FloatHistogram,
         storage::{Series, TimeBounds},
         testing::{
             live_window,
-            test_storage::{GeneratedSeries, ScriptedSeries, VectorOperation, interrupt_during},
+            test_storage::{GeneratedSeries, ScriptedSeries, VectorOperation},
         },
     };
     use std::sync::atomic::Ordering;
@@ -1506,17 +1299,15 @@ mod tests {
         fn receive(
             &mut self,
             sample: SampleRef<'_>,
-            control: &Control,
             account: &QueryAccounting,
         ) -> Result<(), StorageError> {
-            FoldStep::receive(self, sample, control, account).map_err(FoldError::storage)
+            FoldStep::receive(self, sample, account).map_err(FoldError::storage)
         }
         fn finish_pass(
             &mut self,
-            control: &Control,
             account: &QueryAccounting,
         ) -> Result<Option<FoldResult>, StorageError> {
-            FoldStep::finish_pass(self, control, account).map_err(FoldError::storage)
+            FoldStep::finish_pass(self, account).map_err(FoldError::storage)
         }
     }
 
@@ -1679,48 +1470,8 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_discards_partial_native_copies_and_late_failures() {
-        fn float_then_large(index: usize) -> Sample {
-            if index == 0 {
-                average_pair(index)
-            } else {
-                large_native_sample(index)
-            }
-        }
+    fn endpoint_reports_a_late_failure() {
         for kind in [FoldKind::First, FoldKind::Last] {
-            let account = EngineAccounting::default().query();
-            let control = Control::default();
-            let sample = if kind == FoldKind::First {
-                large_native_sample as fn(usize) -> Sample
-            } else {
-                float_then_large
-            };
-            let source = GeneratedSeries::new(2, 1, sample);
-            let result = interrupt_during(&account, &control, || {
-                fold(
-                    &source,
-                    TimeBounds {
-                        start_ms: 1,
-                        end_ms: 2000,
-                    },
-                    kind,
-                    false,
-                    &control,
-                    &account,
-                )
-            });
-            assert!(matches!(
-                result,
-                Err(StorageError::Interrupted(Interrupted::Cancelled))
-            ));
-            // Page bookkeeping is small; the reserved bucket destination proves copy progress.
-            assert_eq!(
-                account.snapshot().statistics.samples.peak_samples,
-                u64::from(kind == FoldKind::Last)
-            );
-            drop(result);
-            assert_average_closed(&source, &account);
-
             let account = EngineAccounting::default().query();
             let control = Control::default();
             let source = ScriptedSeries {
@@ -1774,48 +1525,7 @@ mod tests {
     }
 
     #[test]
-    fn changes_discards_partial_previous_copies_and_late_failures() {
-        fn float_then_large(index: usize) -> Sample {
-            if index == 0 {
-                average_pair(index)
-            } else {
-                large_native_sample(index)
-            }
-        }
-        for first_float in [false, true] {
-            let sample = if first_float {
-                float_then_large as fn(usize) -> Sample
-            } else {
-                large_native_sample
-            };
-            let account = EngineAccounting::default().query();
-            let control = Control::default();
-            let source = GeneratedSeries::new(2, 1, sample);
-            let result = interrupt_during(&account, &control, || {
-                fold(
-                    &source,
-                    TimeBounds {
-                        start_ms: 1,
-                        end_ms: 2000,
-                    },
-                    FoldKind::Changes,
-                    false,
-                    &control,
-                    &account,
-                )
-            });
-            assert!(matches!(
-                result,
-                Err(StorageError::Interrupted(Interrupted::Cancelled))
-            ));
-            // A reserved bucket destination proves cancellation reached the owned copy.
-            assert_eq!(
-                account.snapshot().statistics.samples.peak_samples,
-                u64::from(first_float)
-            );
-            drop(result);
-            assert_average_closed(&source, &account);
-        }
+    fn changes_reports_a_late_failure() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
         let source = ScriptedSeries {
@@ -2580,7 +2290,6 @@ mod tests {
     #[test]
     fn streamed_membership_and_average_counts_preserve_u32_rollover() {
         let account = EngineAccounting::default().query();
-        let control = Control::default();
         let prefix = u64::from(u32::MAX);
         let sample = SampleRef {
             time_ms: (prefix + 1) as i64,
@@ -2589,8 +2298,8 @@ mod tests {
         };
         let mut count = FoldStep::new(FoldKind::Count, false);
         count.count = prefix;
-        count.receive(sample, &control, &account).unwrap();
-        let result = count.finish_pass(&control, &account).unwrap().unwrap();
+        count.receive(sample, &account).unwrap();
+        let result = count.finish_pass(&account).unwrap().unwrap();
         assert!(result.nonempty);
         let Some(OwnedValue::Float(value)) = result.value else {
             panic!("count result");
@@ -2614,12 +2323,7 @@ mod tests {
         };
         let mut average = NativeFold::new(
             FoldKind::Avg,
-            retain_histogram(
-                SampleValueRef::FloatHistogram(histogram.as_ref()),
-                &control,
-                &account,
-            )
-            .unwrap(),
+            retain_histogram(SampleValueRef::FloatHistogram(histogram.as_ref()), &account),
         );
         average.count = prefix;
         let next = FloatHistogram {
@@ -2628,8 +2332,8 @@ mod tests {
             zero_count: 1.0,
             ..FloatHistogram::default()
         };
-        average.add(next.as_ref(), &control, &account).unwrap();
-        let result = average.finish(&control, &account).unwrap();
+        average.add(next.as_ref(), &account).unwrap();
+        let result = average.finish(&account).unwrap();
         let Some(OwnedValue::Histogram(value)) = result.value else {
             panic!("native average");
         };
@@ -2642,7 +2346,6 @@ mod tests {
     fn owned_fold_ties_preserve_finite_consumers_and_reject_only_nonadvancing_merges() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let histogram = FloatHistogram {
             count: 7.0,
             ..FloatHistogram::default()
@@ -2667,8 +2370,8 @@ mod tests {
             FoldKind::Resets,
         ] {
             let mut step = FoldStep::new(kind, true);
-            step.receive(points[0], &control, &account).unwrap();
-            let received = step.receive(points[1], &control, &account);
+            step.receive(points[0], &account).unwrap();
+            let received = step.receive(points[1], &account);
             if matches!(kind, FoldKind::Changes | FoldKind::Resets) {
                 assert_eq!(
                     received,
@@ -2679,7 +2382,7 @@ mod tests {
                 );
             } else {
                 received.unwrap();
-                let result = step.finish_pass(&control, &account).unwrap().unwrap();
+                let result = step.finish_pass(&account).unwrap().unwrap();
                 match (kind, result.value.unwrap()) {
                     (FoldKind::First | FoldKind::Last, OwnedValue::Histogram(value)) => {
                         assert_eq!(value.as_ref().count, 7.0)
@@ -2691,9 +2394,9 @@ mod tests {
         }
         for kind in [FoldKind::Changes, FoldKind::Resets] {
             let mut step = FoldStep::new(kind, false);
-            step.receive(points[0], &control, &account).unwrap();
-            step.receive(points[0], &control, &account).unwrap();
-            let result = step.finish_pass(&control, &account).unwrap().unwrap();
+            step.receive(points[0], &account).unwrap();
+            step.receive(points[0], &account).unwrap();
+            let result = step.finish_pass(&account).unwrap().unwrap();
             assert!(matches!(result.value, Some(OwnedValue::Float(0.0))));
         }
     }
@@ -2702,7 +2405,6 @@ mod tests {
     fn owned_native_fold_waits_for_complete_membership_before_requesting_arithmetic() {
         let engine = EngineAccounting::default();
         let account = engine.query();
-        let control = Control::default();
         let histogram = FloatHistogram {
             count: 2.0,
             sum: 3.0,
@@ -2716,19 +2418,18 @@ mod tests {
         for kind in [FoldKind::Sum, FoldKind::Avg] {
             {
                 let mut step = FoldStep::new(kind, false);
-                step.receive(sample, &control, &account).unwrap();
+                step.receive(sample, &account).unwrap();
                 step.receive(
                     SampleRef {
                         time_ms: 2000,
                         value: SampleValueRef::Float(1.0),
                         ..sample
                     },
-                    &control,
                     &account,
                 )
                 .unwrap();
                 assert!(step.native.fold.fold.is_none());
-                let result = step.finish_pass(&control, &account).unwrap().unwrap();
+                let result = step.finish_pass(&account).unwrap().unwrap();
                 assert!(result.value.is_none());
                 assert_eq!(
                     result.annotations,
@@ -2737,22 +2438,21 @@ mod tests {
             }
             {
                 let mut step = FoldStep::new(kind, false);
-                step.receive(sample, &control, &account).unwrap();
+                step.receive(sample, &account).unwrap();
                 step.receive(
                     SampleRef {
                         time_ms: 2000,
                         ..sample
                     },
-                    &control,
                     &account,
                 )
                 .unwrap();
-                assert!(step.finish_pass(&control, &account).unwrap().is_none());
+                assert!(step.finish_pass(&account).unwrap().is_none());
                 for time_ms in [1000, 2000] {
-                    step.receive(SampleRef { time_ms, ..sample }, &control, &account)
+                    step.receive(SampleRef { time_ms, ..sample }, &account)
                         .unwrap();
                 }
-                let result = step.finish_pass(&control, &account).unwrap().unwrap();
+                let result = step.finish_pass(&account).unwrap().unwrap();
                 let Some(OwnedValue::Histogram(value)) = result.value else {
                     panic!("native fold result")
                 };
@@ -2760,61 +2460,6 @@ mod tests {
                 assert_eq!(value.as_ref().count, 2.0 * factor);
                 assert_eq!(value.as_ref().sum, 3.0 * factor);
             }
-        }
-    }
-
-    fn large_native_sample(index: usize) -> Sample {
-        Sample {
-            time_ms: 1000 + index as i64 * 1000,
-            start_time_ms: 0,
-            value: SampleValue::FloatHistogram(FloatHistogram {
-                count: 16_384.0,
-                sum: 16_384.0,
-                positive_spans: Some(vec![Span {
-                    offset: 0,
-                    length: 16_384,
-                }]),
-                positive_buckets: Some(vec![1.0; 16_384]),
-                ..FloatHistogram::default()
-            }),
-        }
-    }
-
-    #[test]
-    fn native_range_retention_interrupts_and_closes_its_page_cursor() {
-        for kind in [
-            FoldKind::First,
-            FoldKind::Last,
-            FoldKind::Sum,
-            FoldKind::Avg,
-            FoldKind::Changes,
-            FoldKind::Resets,
-        ] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let series = GeneratedSeries::new(2, 1, large_native_sample);
-            let result = interrupt_during(&account, &control, || {
-                fold(
-                    &series,
-                    TimeBounds {
-                        start_ms: 1000,
-                        end_ms: 2000,
-                    },
-                    kind,
-                    true,
-                    &control,
-                    &account,
-                )
-            });
-            assert!(matches!(
-                result,
-                Err(StorageError::Interrupted(Interrupted::Cancelled))
-            ));
-            assert_eq!(
-                series.counters.opened.load(Ordering::Relaxed),
-                series.counters.closed.load(Ordering::Relaxed)
-            );
         }
     }
 }

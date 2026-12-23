@@ -242,30 +242,20 @@ impl NumericStep {
     }
 
     #[cfg(test)]
-    pub(crate) fn receive(
-        &mut self,
-        sample: SampleRef<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), StorageError> {
-        self.receive_with(sample, HistogramWork::new(control, account))
+    pub(crate) fn receive(&mut self, sample: SampleRef<'_>, account: &QueryAccounting) {
+        self.receive_with(sample, HistogramWork::new(account))
     }
 
-    pub(crate) fn receive_with(
-        &mut self,
-        sample: SampleRef<'_>,
-        work: HistogramWork<'_>,
-    ) -> Result<(), StorageError> {
-        work.check_cancelled()?;
+    pub(crate) fn receive_with(&mut self, sample: SampleRef<'_>, work: HistogramWork<'_>) -> () {
         if sample.value.is_stale() {
-            return Ok(());
+            return;
         }
         self.present = true;
         if self.invalid_factor.is_some() {
-            return Ok(());
+            return;
         }
         if let SampleValueRef::Float(value) = sample.value {
-            work.charge(1);
+            work.step(1);
             match &mut self.accumulator {
                 Accumulator::Smoothing(smoothing) => {
                     smoothing.add(value, self.parameters[0], self.parameters[1])
@@ -288,7 +278,6 @@ impl NumericStep {
         } else {
             self.histograms = true;
         }
-        Ok(())
     }
 
     pub(crate) fn finish(
@@ -351,16 +340,15 @@ mod tests {
         fn receive(
             &mut self,
             sample: SampleRef<'_>,
-            control: &Control,
             account: &QueryAccounting,
         ) -> Result<(), StorageError> {
             self.as_mut()
                 .expect("unfinished numeric step")
-                .receive(sample, control, account)
+                .receive(sample, account);
+            Ok(())
         }
         fn finish_pass(
             &mut self,
-            _: &Control,
             account: &QueryAccounting,
         ) -> Result<Option<Self::Output>, StorageError> {
             Ok(self.take().map(|step| step.finish(account)))

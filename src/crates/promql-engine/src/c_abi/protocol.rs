@@ -21,11 +21,7 @@ unsafe fn parse<T: Copy + Default>(
     raw_control: *const types::Control,
     out: *mut T,
     out_report: *mut *mut types::Report,
-    operation: impl FnOnce(
-        &[u8],
-        &QueryAccounting,
-        &CoreControl,
-    ) -> Result<Result<T, Vec<u8>>, Interrupted>,
+    operation: impl FnOnce(&[u8], &QueryAccounting) -> Result<T, Vec<u8>>,
 ) -> Result<u32, Invalid> {
     let (out, out_report) = checked::distinct_outputs(out, out_report)?;
     unsafe {
@@ -37,8 +33,7 @@ unsafe fn parse<T: Copy + Default>(
     let control = unsafe { control(raw_control) }?;
     let account = engine.core.accounting.query();
     let timing = account.compilation();
-    control.begin_scope();
-    let value = match operation(source, &account, &control) {
+    let value = match control.check().map(|()| operation(source, &account)) {
         Ok(Ok(value)) => {
             unsafe { out.write(value) };
             Ok(())
@@ -77,8 +72,8 @@ export! {
         Ok(types::OK)
     }
     fn netdata_promql_api_parse_time(engine: *const types::Engine, source: types::Bytes, raw_control: *const types::Control, out: *mut types::Timestamp, out_report: *mut *mut types::Report) {
-        unsafe { parse(engine, source, raw_control, out, out_report, |source, account, control| {
-            Ok(http::parse_time(source, account, control)?.map(|Timestamp { unix_seconds, nanoseconds }| types::Timestamp { unix_seconds, nanoseconds, reserved: 0 }))
+        unsafe { parse(engine, source, raw_control, out, out_report, |source, account| {
+            http::parse_time(source, account).map(|Timestamp { unix_seconds, nanoseconds }| types::Timestamp { unix_seconds, nanoseconds, reserved: 0 })
         }) }
     }
     fn netdata_promql_api_parse_duration(engine: *const types::Engine, source: types::Bytes, raw_control: *const types::Control, out: *mut i64, out_report: *mut *mut types::Report) {
