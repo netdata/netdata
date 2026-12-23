@@ -348,7 +348,7 @@ func (q sessionQuery) checkSeries(raw map[string]any, committed map[string]bool)
 		return funcapi.UnavailableResponse("Could not verify the histogram size. Retry the query.")
 	}
 	options := facets[0].(map[string]any)["options"].([]any)
-	if len(options) <= sessionChartLimit {
+	if len(options) < sessionChartLimit {
 		return nil
 	}
 	// A facet count excludes its own filter, so intersect it with the
@@ -362,15 +362,28 @@ func (q sessionQuery) checkSeries(raw map[string]any, committed map[string]bool)
 		}
 	}
 	count := 0
+	var represented uint64
 	for _, entry := range options {
-		id := entry.(map[string]any)["id"].(string)
+		option := entry.(map[string]any)
+		id := option["id"].(string)
 		if len(selected) > 0 && !selected[id] || q.histogram == sessionhistory.FieldSampleID && !committed[id] {
 			continue
 		}
+		rows := option["count"].(uint64)
+		if rows == 0 {
+			continue
+		}
+		represented += rows
 		count++
 		if count > sessionChartLimit {
 			return chartLimitError()
 		}
+	}
+	// Each row contributes one value. The SDK charts unset values as "-"
+	// but omits them from the facet, so account for any remaining rows.
+	items := raw["items_delta"].(map[string]any)
+	if count == sessionChartLimit && items["matched"].(uint64) > represented {
+		return chartLimitError()
 	}
 	return nil
 }

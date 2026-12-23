@@ -419,6 +419,29 @@ func TestSessionHistory_ChartLimit(t *testing.T) {
 		require.NotNil(t, resp.RawResponse, resp.Message)
 		assert.Equal(t, 200, resp.RawResponse["status"])
 	}
+
+	// A failure has no sample ID. The SDK charts it as "-" but does not
+	// list it in the facet. Reject it before allocating the chart.
+	require.NoError(t, rec.AddFailure(t.Context(), sessionhistory.Failure{
+		Time: start.Add(time.Minute), Reason: "timeout",
+	}))
+	require.NoError(t, rec.Flush(t.Context()))
+	before := start.Add(9991 * time.Second)
+	window, err := rec.Window(t.Context(), start, before)
+	require.NoError(t, err)
+	q, err := parseSessionQuery([]byte(`{"histogram":"MSSQL_SAMPLE_ID"}`))
+	require.NoError(t, err)
+	q.selectCommitted(start.UnixMicro(), before.UnixMicro(), window.Committed)
+	counts := eventjournal.ReadWithLiveMetadata(t.Context(), funcapi.RawMethodRequest{
+		Method:  sessionHistoryMethodID,
+		Payload: q.chartPayload(sessionhistory.FieldEvent, q.histogram),
+	}, sessionHistoryLogs(&rec.Stream).HandleRawWithFiles)
+	require.Equal(t, 200, counts.Response.RawResponse["status"])
+	failure := q.checkSeries(counts.Response.RawResponse, window.Committed)
+	require.NotNil(t, failure)
+	assert.Equal(t, 400, failure.Status)
+	resp := call(fmt.Sprintf(`"histogram":"MSSQL_SAMPLE_ID","before":%d`, before.Unix()))
+	assert.Equal(t, 400, resp.Status)
 }
 
 func TestSessionHistory_CheckpointFailure(t *testing.T) {
