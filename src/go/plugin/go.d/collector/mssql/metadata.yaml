@@ -2056,6 +2056,9 @@ modules:
             To see who waited for a blocker that you found in [Blocking History](#blocking-history), select the same server and
             timeframe, and filter by its application, host, login or session under `Root Blocker`.
 
+            The histogram groups rows by role by default. A custom histogram can show up to 1,000 distinct
+            values. If the selection exceeds that limit, shorten the timeframe or filter the rows first.
+
             | Event | Row |
             |:---|:---|
             | `session` | One row per request in a live sample, plus blockers with no active request. A report groups requests by session. |

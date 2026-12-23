@@ -4,6 +4,7 @@ package eventjournal
 
 import (
 	"context"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
@@ -120,6 +121,26 @@ func TestScan(t *testing.T) {
 		require.True(t, rotated)
 		require.ErrorContains(t, scanErr, "journal file changed during scan")
 	})
+}
+
+func TestScan_TruncatedTail(t *testing.T) {
+	dir, active := abandonedStream(t, retentionModes["owner"])
+	data, err := os.ReadFile(active)
+	require.NoError(t, err)
+	const tailEntryOffset = 264
+	last := binary.LittleEndian.Uint64(data[tailEntryOffset:])
+	require.Positive(t, last)
+	require.NoError(t, os.WriteFile(active, data[:last], 0600))
+	for _, newest := range []bool{false, true} {
+		var scanErr error
+		for _, err := range Scan(t.Context(), ScanConfig{Dir: dir, NewestFirst: newest}) {
+			if err != nil {
+				scanErr = err
+				break
+			}
+		}
+		assert.ErrorContains(t, scanErr, "incomplete journal tail", "a prefix cannot prove the last committed sample")
+	}
 }
 
 func TestScan_Errors(t *testing.T) {

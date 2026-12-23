@@ -501,27 +501,31 @@ func (r *sessionRecorder) gapBefore(sample sessionhistory.Sample) *sessionhistor
 		ServerTo: sample.ServerTime,
 		Result:   sessionhistory.GapOpen,
 	}
-	if r.last != nil && r.last.Threshold == sample.Threshold {
-		gap.Threshold = sample.Threshold
-	}
-	if r.last == nil {
+	var previous sessionhistory.Server
+	switch {
+	case r.last != nil:
+		if sample.Time.Sub(r.last.Time) <= maxSampleDistance {
+			return nil
+		}
+		if r.last.Threshold == sample.Threshold {
+			gap.Threshold = sample.Threshold
+		}
+		previous = r.last.Server
+		gap.From, gap.ServerFrom = r.last.Time, r.last.ServerTime
+	case len(r.gaps) > 0:
+		// An interrupted first write can leave just the open gap. Both
+		// clocks and the server identity belong to that recovery boundary,
+		// even when retention or the target changed before the restart.
+		pending := r.gaps[len(r.gaps)-1]
+		previous = pending.Server
+		gap.From, gap.ServerFrom = pending.From, pending.ServerFrom
+	default:
 		// The event files of the server can go back to before the history was turned on.
 		gap.From, gap.ServerFrom = sample.Time.Add(-r.maxAge), sample.ServerTime.Add(-r.maxAge)
-		// An interrupted first write can leave just the open gap. Its start
-		// fixes the recovery boundary even if retention increased on restart.
-		// Preserve any earlier, separate gaps that survived a lost sample.
-		if len(r.gaps) > 0 {
-			gap.From = r.gaps[len(r.gaps)-1].From
-			gap.ServerFrom = sample.ServerTime.Add(gap.From.Sub(sample.Time))
-		}
 		return gap
 	}
-	if sample.Time.Sub(r.last.Time) <= maxSampleDistance {
-		return nil
-	}
-	gap.From, gap.ServerFrom = r.last.Time, r.last.ServerTime
 	switch {
-	case r.last.Server.Name != sample.Server.Name:
+	case previous.Name != sample.Server.Name:
 		gap.Result, gap.Reason = sessionhistory.GapNotFilled, "the job reached another server before"
 	case !gap.ServerTo.After(gap.ServerFrom):
 		gap.Result, gap.Reason = sessionhistory.GapNotFilled, "a clock was changed"

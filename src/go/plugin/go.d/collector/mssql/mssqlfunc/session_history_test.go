@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -193,6 +194,32 @@ func TestSessionHistory(t *testing.T) {
 		assert.Equal(t, messages(call(t, window(0, 200, ""))), all)
 	})
 
+	t.Run("sample histogram covers the window regardless of the page", func(t *testing.T) {
+		payload := strings.Replace(window(0, 200, ""), `"last":100`, `"last":2,"histogram":"MSSQL_SAMPLE_ID"`, 1)
+		body := call(t, payload)
+		require.Len(t, body["data"], 2)
+		require.Equal(t, sessionhistory.FieldSampleID, body["_request"].(map[string]any)["histogram"])
+		histogram := body["histogram"].(map[string]any)
+		require.Equal(t, sessionhistory.FieldSampleID, histogram["id"])
+		chart := histogram["chart"].(map[string]any)
+		result := chart["result"].(map[string]any)
+		labels := result["labels"].([]any)
+		assert.Contains(t, labels, "1")
+		assert.Contains(t, labels, "3")
+		assert.Contains(t, labels, gap.SampleIDPrefix()+"2")
+		// An anchor outside the incident can hide all rows but never
+		// change the counts of a full analysis.
+		anchored := call(t, `{"anchor":1,`+payload[1:])
+		assert.Empty(t, anchored["data"])
+		assert.Equal(t, body["histogram"], anchored["histogram"])
+		delta := call(t, `{"data_only":true,"delta":true,`+payload[1:])
+		require.Equal(t, sessionhistory.FieldSampleID, delta["histogram_delta"].(map[string]any)["id"])
+		available := delta["available_histograms"].([]any)
+		assert.True(t, slices.ContainsFunc(available, func(entry any) bool {
+			return entry.(map[string]any)["id"] == sessionhistory.FieldSampleID
+		}))
+	})
+
 	t.Run("filter", func(t *testing.T) {
 		assert.Equal(
 			t,
@@ -310,6 +337,17 @@ func TestSessionHistory_InterruptedSample(t *testing.T) {
 		})
 	}
 	assert.Equal(t, 503, call(`"anchor":1`).Status)
+	t.Run("no matching samples", func(t *testing.T) {
+		for _, filter := range []string{`"MSSQL_ROLE":["blocked"]`, `"MSSQL_SAMPLE_ID":["orphan"]`} {
+			resp := call(`"histogram":"MSSQL_SAMPLE_ID","selections":{` + filter + `}`)
+			require.NotNil(t, resp.RawResponse, resp.Message)
+			require.Empty(t, resp.RawResponse["data"])
+			chart, err := json.Marshal(resp.RawResponse["histogram"])
+			require.NoError(t, err)
+			assert.False(t, bytes.Contains(chart, []byte("saved")), "a hidden selection must not create chart series")
+			assert.False(t, bytes.Contains(chart, []byte("!missing")), "the empty filter is internal")
+		}
+	})
 	t.Run("discovery by payload", func(t *testing.T) {
 		resp := call(`"info":true`)
 		require.NotNil(t, resp.RawResponse, resp.Message)
@@ -342,6 +380,45 @@ func TestSessionHistory_InterruptedSample(t *testing.T) {
 	}
 	appendRows("malformed")
 	assert.Equal(t, 503, call(`"selections":{}`).Status, "a coverage error must not return apparently complete data")
+}
+
+func TestSessionHistory_ChartLimit(t *testing.T) {
+	store := sessionhistorytest.Run(t)
+	rec, err := store.Record(t.Context(), "prod", sessionhistory.DefaultPolicy())
+	require.NoError(t, err)
+	defer rec.Release()
+	start := time.Now().Add(-4 * time.Hour).Truncate(time.Second)
+	for i := range 1001 {
+		require.NoError(t, rec.AddSample(t.Context(), sessionhistory.Sample{
+			ID:       fmt.Sprintf("sample%d", i),
+			Time:     start.Add(time.Duration(i) * 10 * time.Second),
+			Source:   sessionhistory.SourceAgent,
+			Interval: 10 * time.Second,
+		}, nil))
+	}
+	handler := NewHistoryHandler(store).(funcapi.RawMethodHandler)
+	call := func(fields string) *funcapi.FunctionResponse {
+		return handler.HandleRaw(t.Context(), funcapi.RawMethodRequest{
+			Method:  sessionHistoryMethodID,
+			Payload: []byte(fmt.Sprintf(`{"after":%d,"last":2,%s}`, start.Unix(), fields)),
+		})
+	}
+	for _, mode := range []string{`"data_only":false`, `"data_only":true,"delta":true,"tail":true,"if_modified_since":1`} {
+		resp := call(mode + `,"histogram":"MSSQL_SAMPLE_ID"`)
+		require.Equal(t, 400, resp.Status)
+		assert.Contains(t, resp.Message, "1,000")
+		assert.Contains(t, resp.Message, "filter")
+	}
+	for _, fields := range []string{
+		`"histogram":"MSSQL_ROLE"`,
+		`"histogram":"MSSQL_SAMPLE_ID","selections":{"MSSQL_SAMPLE_ID":["sample1"]}`,
+		`"histogram":"MSSQL_SAMPLE_ID","selections":{"MSSQL_ROLE":["blocked"]}`,
+		fmt.Sprintf(`"histogram":"MSSQL_SAMPLE_ID","before":%d`, start.Unix()+9991),
+	} {
+		resp := call(fields)
+		require.NotNil(t, resp.RawResponse, resp.Message)
+		assert.Equal(t, 200, resp.RawResponse["status"])
+	}
 }
 
 func TestSessionHistory_CheckpointFailure(t *testing.T) {

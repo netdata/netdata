@@ -140,6 +140,11 @@ func scanFile(ctx context.Context, cfg ScanConfig, path string, tail chainPositi
 	}
 	defer func() { _ = reader.Close() }()
 
+	// The SDK can recover an intact prefix without returning an error.
+	// The missing suffix may contain the marker this scan is looking for.
+	if reader.RecoveryStatus().Incomplete() {
+		return false, fmt.Errorf("incomplete journal tail")
+	}
 	header := reader.Header()
 	if header.SeqnumID() != tail.id || header.HeadEntryRealtime() != tail.headRealtime ||
 		header.TailEntrySeqnum() < tail.seqnum {
@@ -175,6 +180,9 @@ func scanFile(ctx context.Context, cfg ScanConfig, path string, tail chainPositi
 		ok, err := next()
 		if err != nil {
 			return false, err
+		}
+		if reader.RecoveryStatus().Incomplete() {
+			return false, fmt.Errorf("incomplete journal tail")
 		}
 		if !ok {
 			return true, nil
