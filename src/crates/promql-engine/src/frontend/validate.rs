@@ -31,6 +31,10 @@ impl fmt::Display for Context {
     }
 }
 
+/// Go reports a label in both clauses once for each pair. The pairs grow with the square of the query's
+/// length and could take all memory, so they stop when the list has this many errors.
+const MAX_PAIR_ERRORS: usize = 1000;
+
 enum Frame {
     Enter(NodeId),
     Expect(NodeId, ValueType, Context),
@@ -416,7 +420,8 @@ fn binary(
         }
         for label in matching_value.labels.as_deref().unwrap_or_default() {
             work.step(1);
-            for _ in 0..included.get(&**label).copied().unwrap_or_default() {
+            let pairs = included.get(&**label).copied().unwrap_or_default();
+            for _ in 0..pairs.min(MAX_PAIR_ERRORS.saturating_sub(errors.len())) {
                 error_fmt(
                     errors,
                     operator_span(),

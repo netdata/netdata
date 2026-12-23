@@ -142,6 +142,9 @@ of the repository.
   (`frontend/validate.rs`).
   - Reason: the parser alternatives inspected needed a fork for byte escapes, diagnostics, spans, profiles and
     newer grammar. With an explicit stack, nesting depth does not depend on the call stack.
+  - A label in both `on` and `group_left` or `group_right` is an error for each pair of its places, as in Go. The
+    pairs grow with the square of the query's length, so the list stops at 1,000 errors (`MAX_PAIR_ERRORS`). The first
+    error, which is the answer, stays the same. Pinned by `a_label_in_both_clauses_gives_an_error_for_each_pair`.
   - Strings and labels keep their raw bytes; nothing converts them to UTF-8. Pinned by
     `byte_escapes_preserve_non_utf8_and_nul`; the harness compares bytes (`test_byte_strings_are_exact`).
   - After a syntax error it recovers as the parser that goyacc generates for pinned Go: the same rule takes the

@@ -2191,6 +2191,13 @@ mod tests {
         });
         assert_eq!(labels, expected);
         expression("up * on(a, b) group_left(c, c) up");
+
+        // 250,000 pairs in each operation.
+        let labels = vec!["a"; 500].join(", ");
+        let query = format!("up * on({labels}) group_left({labels}) up");
+        let query = format!("{query} * on({labels}) group_left({labels}) up");
+        let output = parse(query.as_bytes(), ParserOptions::default());
+        assert_eq!(output.errors.len(), 1000);
     }
 
     #[test]
