@@ -309,8 +309,8 @@ fn receive<T: Endpoint>(
 #[cfg(test)]
 #[test]
 fn computed_first_defers_both_lanes_without_wrapping_the_next_tick() {
-    use crate::{base::accounting::EngineAccounting, histogram::FloatHistogram};
-    let account = EngineAccounting::default().query();
+    use crate::{base::accounting::QueryAccounting, histogram::FloatHistogram};
+    let account = QueryAccounting::default();
     {
         let control = Control::default();
         let row = Row::new(&control, &account);

@@ -212,7 +212,7 @@ mod tests {
     use crate::storage::Control;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::EngineAccounting,
+        base::accounting::QueryAccounting,
         histogram::FloatHistogram,
         model::value::STALE_NAN_BITS,
         storage::{Series, TimeBounds},
@@ -314,8 +314,7 @@ mod tests {
         ];
         for page in [1, 17, 1024] {
             for (case, (sample, expected)) in cases.iter().enumerate() {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
+                let account = QueryAccounting::default();
                 let count = bits(case).len();
                 let source = GeneratedSeries::new(count, page, *sample);
                 let (result, passes) =
@@ -376,8 +375,7 @@ mod tests {
                     Some(AnnotationKind::HistogramIgnoredInMixedRange),
                 ),
             ] {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
+                let account = QueryAccounting::default();
                 let source = GeneratedSeries::new(count, page, sample);
                 let result =
                     evaluate(&source, window(count), &Control::default(), &account).unwrap();
@@ -424,8 +422,7 @@ mod tests {
                 for ((count, scans), expected) in
                     [2048, 100_000].into_iter().zip(scans).zip(expected)
                 {
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
+                    let account = QueryAccounting::default();
                     let source = GeneratedSeries::new(count, page, sample);
                     let (result, passes) =
                         evaluate_passes(&source, window(count), &Control::default(), &account)
@@ -456,13 +453,12 @@ mod tests {
                 || GeneratedSeries::new(35, page, crate::testing::test_storage::mad_prefix_ladder);
             let control = Control::default();
             let normal = ScriptedSeries::new(ladder(), &control, b"injected median replay failure");
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             drop(evaluate(&normal, window(35), &control, &account).unwrap());
             let operations = normal.operations.into_inner();
             for pass in [1, 2, 16, 17, 32] {
                 {
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
+                    let account = QueryAccounting::default();
                     let control = Control::default();
                     // The fault lands at the first read of the chosen pass.
                     let operation = pass_first_read(&operations, pass);
@@ -497,8 +493,7 @@ mod tests {
                 (crate::testing::test_storage::subnormal_counter, 5, 0.0, 4),
                 (crate::testing::test_storage::mad_prefix_ladder, 35, 0.0, 32),
             ] {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
+                let account = QueryAccounting::default();
                 let source = GeneratedSeries::new(count, page, sample);
                 let bounds = TimeBounds {
                     start_ms: 2000,
@@ -533,8 +528,7 @@ mod tests {
         }
 
         for page in [1, 17, 1024] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let mut source = GeneratedSeries::new(page + 1, page, sample);
             source.fail_page = Some(1);
             let error =

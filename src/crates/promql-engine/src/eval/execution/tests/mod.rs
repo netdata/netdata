@@ -163,13 +163,10 @@ struct RecordingSink {
     begun: bool,
     chunks: usize,
     committed: bool,
-    aborted: bool,
     fail_after: Option<usize>,
     cancel: Option<crate::storage::Cancellation>,
     panic_after: Option<usize>,
-    fail_begin: bool,
     fail_commit: bool,
-    panic_abort: bool,
 }
 
 impl RecordingSink {
@@ -177,16 +174,12 @@ impl RecordingSink {
 }
 
 impl OutputSink for RecordingSink {
-    fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
+    fn begin(&mut self, _: OutputHeader) {
         self.assert_reference_live();
         self.begun = true;
-        if self.fail_begin {
-            return Err(b"sink begin failure".to_vec());
-        }
-        Ok(())
     }
 
-    fn chunk(&mut self, _: OutputChunk<'_>) -> Result<(), Vec<u8>> {
+    fn chunk(&mut self, _: OutputChunk<'_>) -> Result<(), ExecutionError> {
         self.assert_reference_live();
         self.chunks += 1;
         assert_ne!(self.panic_after, Some(self.chunks), "injected output panic");
@@ -196,25 +189,27 @@ impl OutputSink for RecordingSink {
             cancel.cancel();
         }
         if self.fail_after == Some(self.chunks) {
-            return Err(b"sink failure".to_vec());
+            return Err(ExecutionError::Sink(b"sink failure".to_vec()));
         }
         Ok(())
     }
 
-    fn commit(&mut self, _observations: &QueryObservations) -> Result<(), Vec<u8>> {
+    fn commit(&mut self, _observations: &QueryObservations) -> Result<(), ExecutionError> {
         self.assert_reference_live();
         if self.fail_commit {
-            return Err(b"sink commit failure".to_vec());
+            return Err(ExecutionError::Sink(b"sink commit failure".to_vec()));
         }
         self.committed = true;
         Ok(())
     }
 
-    fn abort(&mut self) {
-        self.assert_reference_live();
-        self.committed = false;
-        self.aborted = true;
-        assert!(!self.panic_abort, "synthetic sink abort panic");
+    fn final_identity(
+        &mut self,
+        _: usize,
+        _: usize,
+        _: crate::storage::LabelsRef<'_>,
+    ) -> Result<(), ExecutionError> {
+        unreachable!("no delayed name")
     }
 }
 

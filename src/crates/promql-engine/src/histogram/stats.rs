@@ -288,7 +288,7 @@ mod tests {
     use super::*;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::EngineAccounting, histogram::FloatHistogram, model::value::STALE_NAN_BITS,
+        base::accounting::QueryAccounting, histogram::FloatHistogram, model::value::STALE_NAN_BITS,
     };
 
     fn histogram(time_ms: i64, count: f64, hint: u8) -> Sample {
@@ -329,8 +329,7 @@ mod tests {
         }
 
         // The reader decodes every sample it reads in source order; only 4000 is a member.
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut decoder = StatisticsDecoder::default();
         let mut hints = Vec::new();
         for index in 0..4 {

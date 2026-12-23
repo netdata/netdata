@@ -113,8 +113,8 @@ are not historical metadata snapshots. Unavailable initial host metadata is an e
 
 Metadata limits accept signed 64-bit decimal integers and follow the rules in the parameter table, which differ from
 the series/query limits. Names and descriptions use deterministic byte order where Prometheus leaves order unspecified;
-limited responses select that ordered subset without truncation warnings. The query account covers the distinct
-descriptions and the RAM response. Cancellation, caller deadlines and normal response compression remain available.
+limited responses select that ordered subset without truncation warnings. Cancellation, caller deadlines and normal
+response compression remain available.
 
 ## Results and errors
 
@@ -125,7 +125,7 @@ is an array. Sample timestamps are numeric Unix seconds, and float values are JS
 Errors use `status: error`, `errorType` and `error`. Typical HTTP statuses are:
 
 - `400`: invalid parameters or expression syntax.
-- `422`: expression evaluation failure.
+- `422`: expression evaluation failure, or a failure to select the series of a query.
 - `499`: canceled query or shutdown admission refusal when a response can still be returned.
 - `503`: expired deadline.
 - `500`: metadata, storage or internal failure.
@@ -178,6 +178,10 @@ The `[promql]` section in `netdata.conf` has these settings:
 | `start timestamps` | no |
 | `delayed metric name removal` | no |
 
+Write `lookback delta` and `default subquery step` in the same way as the other durations in `netdata.conf`, for example
+`90s`, `5m` or `1h`. A number without a unit is in seconds. The precision is one second. If a value is zero or not
+valid, the Agent writes an error to its log and uses the default.
+
 Duration expressions are enabled. The optional language switches follow the pinned engine's upstream feature
 contracts. The Agent counts samples and storage work for each query. Implicit sample, memory, work
 and concurrency limits are disabled. A query without a `timeout` and without a caller deadline stops after 2 minutes.
@@ -192,8 +196,9 @@ to prove a boundary without delivering a sample. With the setting enabled, retai
 until the lower cursor passes them. Both modes use the same samples and windows.
 
 PromQL keeps provisional output and the finished response in RAM. Range results retain timestamps
-and exact float bits until identity checks and sorting finish. The sink releases each series as it writes the
-response. HTTP and ACLK receive only the completed body. Large responses and concurrent requests need more RAM.
+and exact float bits until identity checks and sorting finish. The Agent releases each series as it writes the
+response. It compresses a gzip response while it writes it, and does not keep the uncompressed text. HTTP and ACLK
+receive only the completed body. Large responses and concurrent requests need more RAM.
 Counter reconstruction keeps no list of page positions. Each cursor keeps the reconstructed counter value with its
 read position, and keeps a copy at the start of its window, so that a replay starts from there. This keeps the
 query's starting basis and the exact accumulated bits. A longer counter history needs no more memory for the counter and
@@ -204,8 +209,8 @@ no temporary files. DBengine page formats are unchanged.
 PromQL is enabled by default with DBengine. Source builds need Rust 1.91 or newer and the locked Cargo dependencies.
 The complete engine source and conformance suite are included under `src/crates/promql-engine`; no separate PromQL
 repository is required. Custom builds can opt out with
-`--disable-promql` in `netdata-installer.sh` or `-DENABLE_PROMQL=Off` in CMake. The engine uses an unwind profile
-so ordinary Rust panics can return an error through its C interface.
+`--disable-promql` in `netdata-installer.sh` or `-DENABLE_PROMQL=Off` in CMake. An ordinary Rust panic in the
+engine gives an error response and does not stop the Agent.
 
 The [Agent integration design](DESIGN.md) explains storage and ownership.
 The [library design](../../../crates/promql-engine/tests/promql-conformance/DESIGN.md) records expression

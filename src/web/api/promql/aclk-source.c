@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "aclk-source.h"
-#include "json.h"
 
 typedef struct {
     struct mqtt_payload_source source;
@@ -21,64 +20,86 @@ static bool source_read(void *context, uint64_t offset, void *bytes, size_t leng
     ACLK_SOURCE *source = context;
     if(offset > source->source.length || length > source->source.length - offset || (length && !bytes)) return false;
     uint64_t prefix = promql_body_length(source->prefix);
-    int error = 0;
     if(offset < prefix) {
         size_t count = (size_t)MIN((uint64_t)length, prefix - offset);
-        if(!promql_body_read(source->prefix, offset, bytes, count, NULL, &error)) return false;
+        if(!promql_body_read(source->prefix, offset, bytes, count)) return false;
         offset += count; bytes = (uint8_t *)bytes + count; length -= count;
     }
-    return !length || promql_body_read(source->body, offset - prefix, bytes, length, NULL, &error);
+    return !length || promql_body_read(source->body, offset - prefix, bytes, length);
 }
 
-static bool unsigned_bits(PROMQL_BODY *body, usec_t value, PROMQL_READ_FRAME *frame, int *error) {
+static bool append_text(PROMQL_BODY *body, const char *text) {
+    return promql_body_append(body, text, strlen(text));
+}
+
+static bool append_signed(PROMQL_BODY *body, int64_t number) {
+    char text[21];
+    snprintfz(text, sizeof(text), "%" PRId64, number);
+    return append_text(body, text);
+}
+
+static bool append_unsigned_bits(PROMQL_BODY *body, usec_t value) {
     // Existing json-c int64 fields preserve the signed interpretation of these bits.
     int64_t signed_value;
     static_assert(sizeof(value) == sizeof(signed_value), "ACLK timestamp width");
     memcpy(&signed_value, &value, sizeof(value));
-    return promql_json_signed(body, signed_value, frame, error);
+    return append_signed(body, signed_value);
 }
 
-struct mqtt_payload_source *promql_aclk_source(PROMQL_BODY *body, const PROMQL_ACLK_ENVELOPE *envelope, int *error) {
-    *error = 0;
-    if(!promql_body_is_sealed(body) || !envelope || !envelope->message_id) { *error = EINVAL; return NULL; }
-    ACLK_SOURCE *source = calloc(1, sizeof(*source));
-    if(!source) { *error = ENOMEM; return NULL; }
-    source->prefix = promql_body_create(error);
-    if(!source->prefix || !promql_body_acquire(body)) {
-        if(!*error) *error = EOVERFLOW;
-        source_release(source); return NULL;
+// Escapes like json-c, which writes the other envelopes.
+static bool append_string(PROMQL_BODY *body, const char *text) {
+    static const char escaped[] = "\"\\/\n\r\t\b\f", letters[] = "\"\\/nrtbf";
+    if(!append_text(body, "\"")) return false;
+    for(;;) {
+        size_t plain = 0;
+        while((uint8_t)text[plain] >= 0x20 && !strchr("\"\\/", text[plain])) plain++;
+        if(!promql_body_append(body, text, plain)) return false;
+        text += plain;
+        if(!*text) return append_text(body, "\"");
+        char escape[7];
+        const char *known = strchr(escaped, *text);
+        if(known) snprintfz(escape, sizeof(escape), "\\%c", letters[known - escaped]);
+        else snprintfz(escape, sizeof(escape), "\\u%04x", (unsigned)(uint8_t)*text);
+        if(!append_text(body, escape)) return false;
+        text++;
     }
+}
+
+struct mqtt_payload_source *promql_aclk_source(PROMQL_BODY *body, const PROMQL_ACLK_ENVELOPE *envelope) {
+    if(!promql_body_is_sealed(body) || !envelope || !envelope->message_id) return NULL;
+    ACLK_SOURCE *source = calloc(1, sizeof(*source));
+    if(!source) return NULL;
+    PROMQL_BODY *prefix = source->prefix = promql_body_create();
+    if(!prefix || !promql_body_acquire(body)) { source_release(source); return NULL; }
     source->body = body;
-    PROMQL_READ_FRAME frame = {0};
-    PROMQL_BODY *prefix = source->prefix;
+    uint64_t length = promql_body_length(body);
+    size_t headers_length = envelope->headers ? envelope->headers_length : 0;
     bool valid =
-        promql_json_text(prefix, "{\"type\":\"http\",\"msg-id\":", &frame, error) &&
-        promql_json_string(prefix, promql_bytes(envelope->message_id), PROMQL_JSON_NATIVE, &frame, error) &&
-        promql_json_text(prefix, ",\"timestamp\":", &frame, error) &&
-        unsigned_bits(prefix, envelope->timestamp / USEC_PER_SEC, &frame, error) &&
-        promql_json_text(prefix, ",\"timestamp-offset-usec\":", &frame, error) &&
-        unsigned_bits(prefix, envelope->timestamp % USEC_PER_SEC, &frame, error) &&
-        promql_json_text(prefix, ",\"connect\":", &frame, error) &&
-        unsigned_bits(prefix, envelope->session / USEC_PER_SEC, &frame, error) &&
-        promql_json_text(prefix, ",\"connect-offset-usec\":", &frame, error) &&
-        unsigned_bits(prefix, envelope->session % USEC_PER_SEC, &frame, error) &&
-        promql_json_text(prefix, ",\"version\":", &frame, error) &&
-        promql_json_signed(prefix, envelope->version, &frame, error) &&
-        promql_json_text(prefix, ",\"t-exec\":", &frame, error) &&
-        unsigned_bits(prefix, envelope->execution_time, &frame, error) &&
-        promql_json_text(prefix, ",\"t-rx\":", &frame, error) &&
-        unsigned_bits(prefix, envelope->received_time, &frame, error) &&
-        promql_json_text(prefix, ",\"http-code\":", &frame, error) &&
-        promql_json_signed(prefix, envelope->code, &frame, error) &&
-        promql_json_text(prefix, "}", &frame, error) &&
-        (!(promql_body_length(source->body) || (envelope->headers && envelope->headers_length)) ||
-         promql_json_text(prefix, "\r\n\r\n", &frame, error)) &&
-        promql_body_append(prefix, envelope->headers, envelope->headers ? envelope->headers_length : 0,
-                             &frame, error) && promql_body_seal(prefix, &frame, error);
-    uint64_t prefix_length = promql_body_length(prefix), length = promql_body_length(source->body);
-    if(valid && length > UINT64_MAX - prefix_length) { valid = false; *error = EOVERFLOW; }
+        append_text(prefix, "{\"type\":\"http\",\"msg-id\":") &&
+        append_string(prefix, envelope->message_id) &&
+        append_text(prefix, ",\"timestamp\":") &&
+        append_unsigned_bits(prefix, envelope->timestamp / USEC_PER_SEC) &&
+        append_text(prefix, ",\"timestamp-offset-usec\":") &&
+        append_unsigned_bits(prefix, envelope->timestamp % USEC_PER_SEC) &&
+        append_text(prefix, ",\"connect\":") &&
+        append_unsigned_bits(prefix, envelope->session / USEC_PER_SEC) &&
+        append_text(prefix, ",\"connect-offset-usec\":") &&
+        append_unsigned_bits(prefix, envelope->session % USEC_PER_SEC) &&
+        append_text(prefix, ",\"version\":") &&
+        append_signed(prefix, envelope->version) &&
+        append_text(prefix, ",\"t-exec\":") &&
+        append_unsigned_bits(prefix, envelope->execution_time) &&
+        append_text(prefix, ",\"t-rx\":") &&
+        append_unsigned_bits(prefix, envelope->received_time) &&
+        append_text(prefix, ",\"http-code\":") &&
+        append_signed(prefix, envelope->code) &&
+        append_text(prefix, "}") &&
+        ((!length && !headers_length) || append_text(prefix, "\r\n\r\n")) &&
+        promql_body_append(prefix, envelope->headers, headers_length) &&
+        promql_body_seal(prefix) &&
+        length <= UINT64_MAX - promql_body_length(prefix);
     if(!valid) { source_release(source); return NULL; }
-    source->source = (struct mqtt_payload_source){.context = source, .length = prefix_length + length,
+    source->source = (struct mqtt_payload_source){.context = source, .length = promql_body_length(prefix) + length,
         .window = source->window, .window_size = sizeof(source->window), .read = source_read,
         .release = source_release};
     return &source->source;

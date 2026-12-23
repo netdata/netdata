@@ -3,7 +3,7 @@ use crate::testing::samples::{Sample, SampleValue};
 use crate::{
     base::accounting::QueryAccounting,
     frontend::ast::Matcher,
-    model::point::Point,
+    model::point::{Point, Row},
     storage::{
         Control, CursorNext, LabelRef, Series, StorageError, TimeBounds, VectorCursor,
         matches_checked,
@@ -896,62 +896,24 @@ impl GeneratedVector<'_> {
 }
 
 impl VectorCursor for GeneratedVector<'_> {
-    fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError> {
-        self.next_impl(until_ms, control, &mut |_| {})
+    fn next(&mut self, until_ms: i64, row: &mut Row) -> Result<CursorNext<'_>, StorageError> {
+        self.next_impl(until_ms, row.control, &mut |amount| row.work(amount))
     }
 
-    fn next_with(
-        &mut self,
-        until_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<CursorNext<'_>, StorageError> {
-        let control = row.control;
-        let mut charge = |amount: u64| row.work(amount);
-        let next = self.next_impl(until_ms, control, &mut charge)?;
-        if matches!(next, CursorNext::Point(_)) {
-            row.account.samples_fetched(1);
-        }
-        Ok(next)
+    fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), StorageError> {
+        self.release_impl(from_ms, row.control, &mut |amount| row.work(amount))
     }
 
-    fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
-        self.release_impl(from_ms, control, &mut |_| {})
-    }
-
-    fn release_with(
-        &mut self,
-        from_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<(), StorageError> {
-        let control = row.control;
-        let mut charge = |amount: u64| row.work(amount);
-        self.release_impl(from_ms, control, &mut charge)
-    }
-
-    fn window(&mut self, first_ms: i64, _: &Control) -> Result<(), StorageError> {
+    fn window(&mut self, first_ms: i64, _: &mut Row) -> Result<(), StorageError> {
         self.window_impl(first_ms)
     }
 
     fn window_next(
         &mut self,
         until_ms: i64,
-        control: &Control,
+        row: &mut Row,
     ) -> Result<CursorNext<'_>, StorageError> {
-        self.window_next_impl(until_ms, control, &mut |_| {})
-    }
-
-    fn window_next_with(
-        &mut self,
-        until_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<CursorNext<'_>, StorageError> {
-        let control = row.control;
-        let mut charge = |amount: u64| row.work(amount);
-        let next = self.window_next_impl(until_ms, control, &mut charge)?;
-        if matches!(next, CursorNext::Point(_)) {
-            row.account.samples_fetched(1);
-        }
-        Ok(next)
+        self.window_next_impl(until_ms, row.control, &mut |amount| row.work(amount))
     }
 }
 
@@ -1092,86 +1054,35 @@ pub(crate) struct ScriptedVector<'a> {
 }
 
 #[cfg(test)]
-impl ScriptedVector<'_> {
-    fn next_operation(&mut self) -> VectorOperation {
-        self.next_calls += 1;
-        VectorOperation::Next(self.ordinal, self.next_calls - 1)
-    }
-
-    fn window_next_operation(&mut self) -> VectorOperation {
-        self.window_next_calls += 1;
-        VectorOperation::WindowNext(self.ordinal, self.window_next_calls - 1)
-    }
-}
-
-#[cfg(test)]
 impl VectorCursor for ScriptedVector<'_> {
-    fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError> {
-        let operation = self.next_operation();
+    fn next(&mut self, until_ms: i64, row: &mut Row) -> Result<CursorNext<'_>, StorageError> {
+        let operation = VectorOperation::Next(self.ordinal, self.next_calls);
+        self.next_calls += 1;
         self.owner.observe(operation)?;
-        self.inner.next(until_ms, control)
+        self.inner.next(until_ms, row)
     }
 
-    fn next_with(
-        &mut self,
-        until_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<CursorNext<'_>, StorageError> {
-        let operation = self.next_operation();
-        self.owner.observe(operation)?;
-        self.inner.next_with(until_ms, row)
-    }
-
-    fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
+    fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), StorageError> {
         self.owner
             .observe(VectorOperation::Release(self.ordinal, from_ms))?;
-        self.inner.release(from_ms, control)
+        self.inner.release(from_ms, row)
     }
 
-    fn release_with(
-        &mut self,
-        from_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<(), StorageError> {
-        self.owner
-            .observe(VectorOperation::Release(self.ordinal, from_ms))?;
-        self.inner.release_with(from_ms, row)
-    }
-
-    fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
+    fn window(&mut self, first_ms: i64, row: &mut Row) -> Result<(), StorageError> {
         self.owner
             .observe(VectorOperation::Window(self.ordinal, first_ms))?;
-        self.inner.window(first_ms, control)
-    }
-
-    fn window_with(
-        &mut self,
-        first_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<(), StorageError> {
-        self.owner
-            .observe(VectorOperation::Window(self.ordinal, first_ms))?;
-        self.inner.window_with(first_ms, row)
+        self.inner.window(first_ms, row)
     }
 
     fn window_next(
         &mut self,
         until_ms: i64,
-        control: &Control,
+        row: &mut Row,
     ) -> Result<CursorNext<'_>, StorageError> {
-        let operation = self.window_next_operation();
+        let operation = VectorOperation::WindowNext(self.ordinal, self.window_next_calls);
+        self.window_next_calls += 1;
         self.owner.observe(operation)?;
-        self.inner.window_next(until_ms, control)
-    }
-
-    fn window_next_with(
-        &mut self,
-        until_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<CursorNext<'_>, StorageError> {
-        let operation = self.window_next_operation();
-        self.owner.observe(operation)?;
-        self.inner.window_next_with(until_ms, row)
+        self.inner.window_next(until_ms, row)
     }
 }
 
@@ -1355,7 +1266,7 @@ impl crate::storage::QueryProvider for FixtureQuery<'_> {
         control: &Control,
     ) -> Result<Self::Selection<'_>, StorageError> {
         provider_check(control)?;
-        let account = crate::base::accounting::EngineAccounting::default().query();
+        let account = crate::base::accounting::QueryAccounting::default();
         let matchers = if self.provider.filter_selectors {
             let mut copies = Vec::new();
             for matcher in request.matchers {
@@ -1521,6 +1432,7 @@ impl FixtureProvider {
 #[cfg(test)]
 mod generated_vector_release_tests {
     use super::*;
+    use crate::base::accounting::QueryAccounting;
 
     /// release(from) leaves the forward decoder at the first point at or after from,
     /// including when the requested bound equals the current permanent bound.
@@ -1528,6 +1440,8 @@ mod generated_vector_release_tests {
     fn identical_release_still_advances_a_lagging_forward_decoder() {
         let source = GeneratedSeries::new(8, 2, counter);
         let control = Control::default();
+        let account = QueryAccounting::default();
+        let mut row = Row::new(&control, &account);
         let mut vector = source
             .vector_cursor(
                 TimeBounds {
@@ -1538,13 +1452,13 @@ mod generated_vector_release_tests {
             )
             .unwrap();
         assert!(matches!(
-            vector.next(8000, &control).unwrap(),
+            vector.next(8000, &mut row).unwrap(),
             CursorNext::Point(_)
         ));
-        vector.release(3000, &control).unwrap();
-        vector.release(3000, &control).unwrap();
+        vector.release(3000, &mut row).unwrap();
+        vector.release(3000, &mut row).unwrap();
         let mut seen = Vec::new();
-        while let CursorNext::Point(point) = vector.next(8000, &control).unwrap() {
+        while let CursorNext::Point(point) = vector.next(8000, &mut row).unwrap() {
             seen.push(point.sample.time_ms);
         }
         assert!(seen.iter().all(|time| *time >= 3000), "{seen:?}");
@@ -1556,13 +1470,12 @@ mod generated_vector_release_tests {
 #[cfg(test)]
 mod work_injection_tests {
     use super::*;
-    use crate::{base::accounting::EngineAccounting, storage::Interrupted};
+    use crate::{base::accounting::QueryAccounting, storage::Interrupted};
 
     #[test]
     fn injection_is_query_specific_nested_and_unwind_scoped() {
-        let engine = EngineAccounting::default();
-        let outer = engine.query();
-        let inner = engine.query();
+        let outer = QueryAccounting::default();
+        let inner = QueryAccounting::default();
         let first = Control::default();
         let second = Control::default();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

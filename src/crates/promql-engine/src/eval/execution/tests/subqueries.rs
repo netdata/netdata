@@ -21,19 +21,17 @@ fn subquery_count_keeps_fixed_float_and_native_children_in_one_slot() {
         for histogram in [false, true] {
             let mut peaks = vec![];
             for count in [1024, 100_000] {
-                let engine = Engine::default();
                 let mut provider = FixtureProvider::new(1, page_size, 1);
                 if histogram {
                     provider.series[0].source.sample = native;
                 }
                 let control = Control::default();
-                let query = engine
-                    .compile(
-                        format!("count_over_time((counter_total @1)[{count}s:1s])").as_bytes(),
-                        EngineOptions::default(),
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    format!("count_over_time((counter_total @1)[{count}s:1s])").as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let (result, observed) = query
                     .collect(
                         &provider,
@@ -71,19 +69,17 @@ fn subquery_keeps_one_computed_ring_and_bounded_raw_history() {
     for body in ["counter_total", "(counter_total*1)"] {
         let mut peaks = vec![];
         for count in [1024, 100_000] {
-            let engine = Engine::default();
             let provider = FixtureProvider::new(count, 1, 1);
             let control = Control::default();
-            let query = engine
-                .compile(
-                    format!("count_over_time({body}[{count}s:1s])").as_bytes(),
-                    EngineOptions {
-                        lookback_ms: 1,
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                format!("count_over_time({body}[{count}s:1s])").as_bytes(),
+                EngineOptions {
+                    lookback_ms: 1,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
             let (result, observed) = query
                 .collect(
                     &provider,
@@ -134,19 +130,17 @@ fn subquery_first_productive_tick_limits_remaining_ring_slots() {
         sample
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     let mut provider = FixtureProvider::new(1, 1, 1);
     provider.series[0].source.sample = last;
     let mut peaks = Vec::new();
     for width in [1, 1024] {
-        let query = engine
-            .compile(
-                format!("count_over_time(counter_total[{width}s:1s])").as_bytes(),
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            format!("count_over_time(counter_total[{width}s:1s])").as_bytes(),
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let (answer, observed) = query
             .collect(
                 &provider,
@@ -168,16 +162,14 @@ fn direct_subquery_streams_growing_history_without_retaining_output() {
     for body in ["vector(1)", "counter_total", "(counter_total*1)"] {
         let mut peaks = vec![];
         for count in [1024, 100_000] {
-            let engine = Engine::default();
             let provider = FixtureProvider::new(if body == "vector(1)" { 1 } else { count }, 1, 1);
             let control = Control::default();
-            let query = engine
-                .compile(
-                    format!("{body}[{count}s:1s]").as_bytes(),
-                    EngineOptions::default(),
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                format!("{body}[{count}s:1s]").as_bytes(),
+                EngineOptions::default(),
+                &control,
+            )
+            .unwrap();
             let mut sink = RecordingSink::default();
             let report = query.execute_reported(
                 &provider,
@@ -189,7 +181,7 @@ fn direct_subquery_streams_growing_history_without_retaining_output() {
             );
             report.result.as_ref().unwrap();
             assert_eq!(sink.chunks, count);
-            assert!(sink.begun && sink.committed && !sink.aborted);
+            assert!(sink.begun && sink.committed);
             assert_eq!(report.observations.output_samples, count as u64);
             assert!(report.observations.samples_fetched <= 4 * count as u64 + 16);
             assert!(report.observations.work <= 5000 * count as u64);
@@ -205,7 +197,6 @@ fn direct_subquery_keeps_one_raw_page_as_series_cardinality_grows() {
     for body in ["counter_total", "(counter_total*1)"] {
         for page_size in [1, 17, 1024] {
             for metrics in [2, 257] {
-                let engine = Engine::default();
                 let mut provider = FixtureProvider::new(64, page_size, metrics);
                 let counters =
                     std::sync::Arc::new(crate::testing::test_storage::CursorCounts::default());
@@ -213,13 +204,12 @@ fn direct_subquery_keeps_one_raw_page_as_series_cardinality_grows() {
                     series.source.counters = counters.clone();
                 }
                 let control = Control::default();
-                let query = engine
-                    .compile(
-                        format!("{body}[64s:1s]").as_bytes(),
-                        EngineOptions::default(),
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    format!("{body}[64s:1s]").as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let mut sink = RecordingSink::default();
                 let report = query.execute_reported(
                     &provider,
@@ -246,16 +236,14 @@ fn direct_subquery_keeps_one_raw_page_as_series_cardinality_grows() {
 fn direct_subquery_aborts_provisional_output_on_failure_cancellation_and_panic() {
     for body in ["vector(1)", "counter_total", "(counter_total*1)"] {
         for phase in 0..3 {
-            let engine = Engine::default();
             let provider = FixtureProvider::new(if body == "vector(1)" { 1 } else { 100 }, 1, 1);
             let control = Control::default();
-            let query = engine
-                .compile(
-                    format!("{body}[100s:1s]").as_bytes(),
-                    EngineOptions::default(),
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                format!("{body}[100s:1s]").as_bytes(),
+                EngineOptions::default(),
+                &control,
+            )
+            .unwrap();
             let mut sink = RecordingSink {
                 fail_after: (phase == 0).then_some(2),
                 cancel: (phase == 1).then(|| control.cancellation.clone()),
@@ -280,7 +268,7 @@ fn direct_subquery_aborts_provisional_output_on_failure_cancellation_and_panic()
                 _ => panic!("derived output failure phase: {:?}", report.result),
             }
             assert_eq!(sink.chunks, 2);
-            assert!(sink.begun && sink.aborted && !sink.committed);
+            assert!(sink.begun && !sink.committed);
             assert_eq!(
                 report.observations.output_samples,
                 if phase == 1 { 2 } else { 1 }

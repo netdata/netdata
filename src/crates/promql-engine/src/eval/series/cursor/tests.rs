@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::testing::samples::{Sample, SampleValue};
-use crate::{base::accounting::EngineAccounting, plan::rules::EvaluationError};
+use crate::{base::accounting::QueryAccounting, plan::rules::EvaluationError};
 use std::cell::Cell;
 
 #[cfg(target_pointer_width = "64")]
-type CReader<'a> = SeriesReader<
-    CursorSource<crate::storage::bounded::BoundedCursor<crate::c_abi::provider::Cursor<'a>>>,
+type AgentReader<'a> = SeriesReader<
+    CursorSource<crate::storage::bounded::BoundedCursor<crate::agent::reader::Cursor<'a>>>,
 >;
 
 #[test]
 #[cfg(target_pointer_width = "64")]
-fn c_reader_layout_is_152_bytes() {
-    assert_eq!(std::mem::size_of::<CReader<'static>>(), 152);
+fn a_reader_of_the_agent_has_104_bytes() {
+    assert_eq!(std::mem::size_of::<AgentReader<'static>>(), 104);
 }
 
 struct StrictCursor {
@@ -85,7 +85,7 @@ impl StrictCursor {
 }
 
 impl VectorCursor for StrictCursor {
-    fn next(&mut self, until_ms: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
+    fn next(&mut self, until_ms: i64, _: &mut Row) -> Result<CursorNext<'_>, StorageError> {
         if self.forward == self.samples.len() {
             if self.terminal_error {
                 return Err(StorageError::Provider(b"terminal fault".to_vec()));
@@ -105,7 +105,7 @@ impl VectorCursor for StrictCursor {
         Ok(self.point(index))
     }
 
-    fn release(&mut self, from_ms: i64, _: &Control) -> Result<(), StorageError> {
+    fn release(&mut self, from_ms: i64, _: &mut Row) -> Result<(), StorageError> {
         if from_ms <= self.samples[self.from].time_ms {
             return Ok(());
         }
@@ -129,7 +129,7 @@ impl VectorCursor for StrictCursor {
         Ok(())
     }
 
-    fn window(&mut self, first_ms: i64, _: &Control) -> Result<(), StorageError> {
+    fn window(&mut self, first_ms: i64, _: &mut Row) -> Result<(), StorageError> {
         if first_ms < self.samples[self.from].time_ms {
             return Err(StorageError::Invalid("replay before retained lower bound"));
         }
@@ -139,7 +139,7 @@ impl VectorCursor for StrictCursor {
         Ok(())
     }
 
-    fn window_next(&mut self, until_ms: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
+    fn window_next(&mut self, until_ms: i64, _: &mut Row) -> Result<CursorNext<'_>, StorageError> {
         let Some(to) = self.to else {
             return Ok(CursorNext::End);
         };
@@ -165,7 +165,7 @@ impl VectorCursor for StrictCursor {
 #[test]
 fn matrix_arithmetic_replays_stop_at_an_exact_stale_endpoint() {
     let control = Control::default();
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let mut cursor = StrictCursor::new(&[1, 2, 3], 3);
     cursor.samples[2].value =
         SampleValue::Float(f64::from_bits(crate::model::value::STALE_NAN_BITS));
@@ -198,7 +198,7 @@ fn matrix_arithmetic_replays_stop_at_an_exact_stale_endpoint() {
 
 #[test]
 fn forward_visit_rejects_repeated_times_and_preserves_visitor_error_order() {
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let control = Control::default();
     for (second, fail, expected, released) in [
         (1, false, "sample outside cursor bounds", None),
@@ -240,7 +240,7 @@ fn forward_visit_rejects_repeated_times_and_preserves_visitor_error_order() {
 
 #[test]
 fn forward_visit_releases_only_the_consumed_prefix_and_stops_at_the_endpoint() {
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let control = Control::default();
     let mut cursor = StrictCursor::new(&[1, 3, 5, 7], 7);
     cursor.terminal_error = true;
@@ -289,7 +289,7 @@ fn forward_visit_releases_only_the_consumed_prefix_and_stops_at_the_endpoint() {
 
 #[test]
 fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let control = Control::default();
     let mut cursor = StrictCursor::new(&[1, 3, 7, 9, 11, 13, 16], 17);
     cursor.terminal_error = true;
@@ -361,7 +361,7 @@ fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
 
 #[test]
 fn replay_never_moves_or_decodes_the_forward_position() {
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let control = Control::default();
     let cursor = StrictCursor::new(&[1, 3, 7, 9], 11);
     let mut reader = SeriesReader::new(
@@ -415,7 +415,7 @@ fn replay_never_moves_or_decodes_the_forward_position() {
 
 #[test]
 fn a_terminal_cursor_can_still_certify_later_empty_intervals() {
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let control = Control::default();
     let mut reader = SeriesReader::new(
         CursorSource::new(StrictCursor::new(&[0], 10)),
@@ -459,37 +459,33 @@ fn matrix_reset_errors_precede_replay_start_errors_and_release_the_cursor() {
     }
 
     impl VectorCursor for MatrixCursor<'_> {
-        fn next(
-            &mut self,
-            until_ms: i64,
-            control: &Control,
-        ) -> Result<CursorNext<'_>, StorageError> {
+        fn next(&mut self, until_ms: i64, row: &mut Row) -> Result<CursorNext<'_>, StorageError> {
             if self.reset_fails {
                 return Err(StorageError::Provider(b"reset fault".to_vec()));
             }
-            self.cursor.next(until_ms, control)
+            self.cursor.next(until_ms, row)
         }
 
-        fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
-            self.cursor.release(from_ms, control)
+        fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), StorageError> {
+            self.cursor.release(from_ms, row)
         }
 
-        fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
+        fn window(&mut self, first_ms: i64, row: &mut Row) -> Result<(), StorageError> {
             assert_eq!(first_ms, 1);
             // Replay may be re-armed by the consumer; the first start must not move forward state.
             self.window_called.set(true);
             if self.window_fails {
                 return Err(StorageError::Provider(b"seek fault".to_vec()));
             }
-            self.cursor.window(first_ms, control)
+            self.cursor.window(first_ms, row)
         }
 
         fn window_next(
             &mut self,
             until_ms: i64,
-            control: &Control,
+            row: &mut Row,
         ) -> Result<CursorNext<'_>, StorageError> {
-            self.cursor.window_next(until_ms, control)
+            self.cursor.window_next(until_ms, row)
         }
     }
 
@@ -505,7 +501,7 @@ fn matrix_reset_errors_precede_replay_start_errors_and_release_the_cursor() {
         (true, true, 0, false, None, false),
         (false, false, 2, true, Some(b"sink fault".as_slice()), true),
     ] {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let window_called = Cell::new(false);
         let closed = Cell::new(false);
         let cursor = MatrixCursor {

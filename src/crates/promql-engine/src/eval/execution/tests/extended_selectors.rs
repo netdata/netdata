@@ -10,12 +10,11 @@ fn anchored_transition_history_keeps_constant_workspace_and_linear_raw_work() {
     ] {
         let mut prior = None;
         for count in [1024, 100_000] {
-            let engine = Engine::default();
             let control = Control::default();
             let mut provider = FixtureProvider::new(count, 1, 1);
             let mut settings = EngineOptions::default();
             settings.parser.extended_range_selectors = true;
-            let query = engine.compile(source, settings, &control).unwrap();
+            let query = CompiledQuery::compile(source, settings, &control).unwrap();
             let request = QueryRequest::Instant {
                 time_ms: count as i64 * 1000,
             };
@@ -46,7 +45,7 @@ fn anchored_transition_history_keeps_constant_workspace_and_linear_raw_work() {
             provider.assert_closed();
             drop(report);
             if count == 100_000 {
-                let account = query.execution_accounting();
+                let account = QueryAccounting::default();
                 // The history spans multiple pages. Cancel while acquiring its second page.
                 provider.series[0].source.cancel_position = Some(1);
                 let report = query.collect_reported_in(&provider, request, &control, &account);
@@ -82,7 +81,6 @@ fn anchored_transition_folds_select_one_anchor_across_widened_pages() {
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for count in [3, 5] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(count, page, 1);
                 provider.series[0].source.sample = sample;
@@ -94,7 +92,7 @@ fn anchored_transition_folds_select_one_anchor_across_widened_pages() {
                     (b"changes(m[1s] anchored)".as_slice(), [1.0, 1.0, 1.0]),
                     (b"resets(m[1s] anchored)".as_slice(), [1.0, 1.0, 0.0]),
                 ] {
-                    let query = engine.compile(source, settings, &control).unwrap();
+                    let query = CompiledQuery::compile(source, settings, &control).unwrap();
                     for request in [
                         QueryRequest::Instant { time_ms: 0 },
                         QueryRequest::Range {
@@ -186,13 +184,11 @@ fn extended_rates_preserve_boundary_interpolation_and_reset_correction() {
                             (_, false) => [2.0, 2.0, 1.0],
                             (_, true) => [2.0, 1.5, 1.0],
                         };
-                        let engine = Engine::default();
                         let control = Control::default();
                         let mut provider = FixtureProvider::new(5, page_size, 1);
                         provider.series[0].source.sample = if histograms { native } else { sample };
-                        let query = engine
-                            .compile(source.as_bytes(), settings, &control)
-                            .unwrap();
+                        let query =
+                            CompiledQuery::compile(source.as_bytes(), settings, &control).unwrap();
                         let (output, _) = query
                             .collect(
                                 &provider,
@@ -279,7 +275,6 @@ fn bare_smoothed_selectors_preserve_interpolation_and_direct_clock_delegation() 
 
     for page_size in [1, 17, 1024] {
         for mode in 0..3 {
-            let engine = Engine::default();
             let control = Control::default();
             let mut provider = FixtureProvider::new(4, page_size, 1);
             provider.series[0].source.sample = match mode {
@@ -309,7 +304,7 @@ fn bare_smoothed_selectors_preserve_interpolation_and_direct_clock_delegation() 
                 if mode != 0 && source == b"timestamp(abs(counter_total smoothed))" {
                     continue;
                 }
-                let query = engine.compile(source, settings, &control).unwrap();
+                let query = CompiledQuery::compile(source, settings, &control).unwrap();
                 let (output, _) = query
                     .collect(
                         &provider,
@@ -351,7 +346,7 @@ fn bare_smoothed_selectors_preserve_interpolation_and_direct_clock_delegation() 
                 b"(counter_total @ 0 smoothed)[1s:500ms]".as_slice(),
                 b"counter_total @ 0 smoothed[1s:500ms]",
             ] {
-                let query = engine.compile(source, settings, &control).unwrap();
+                let query = CompiledQuery::compile(source, settings, &control).unwrap();
                 let (output, _) = query
                     .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                     .unwrap();
@@ -396,7 +391,6 @@ fn bare_smoothed_history_keeps_constant_workspace_and_releases_cancelled_queries
         for histograms in [false, true] {
             let mut prior = None;
             for count in [1024, 100_000] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(count, page_size, 1);
                 if histograms {
@@ -405,9 +399,8 @@ fn bare_smoothed_history_keeps_constant_workspace_and_releases_cancelled_queries
                 let mut settings = EngineOptions::default();
                 settings.parser.extended_range_selectors = true;
                 settings.lookback_ms = 200_000_000;
-                let query = engine
-                    .compile(b"counter_total smoothed", settings, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(b"counter_total smoothed", settings, &control).unwrap();
                 let request = QueryRequest::Instant {
                     time_ms: (count as i64 + 1) * 1000,
                 };
@@ -449,7 +442,7 @@ fn bare_smoothed_history_keeps_constant_workspace_and_releases_cancelled_queries
                 provider.assert_closed();
                 drop(report);
                 if count == 100_000 {
-                    let account = query.execution_accounting();
+                    let account = QueryAccounting::default();
                     // The history spans multiple pages. Cancel while acquiring its second page.
                     provider.series[0].source.cancel_position = Some(1);
                     let report = query.collect_reported_in(&provider, request, &control, &account);
@@ -491,7 +484,6 @@ fn bare_smoothed_mixed_warnings_survive_empty_rows_and_derived_parents() {
 
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
-            let engine = Engine::default();
             let control = Control::default();
             let mut provider = FixtureProvider::new(4, page, 1);
             provider.series[0].source.sample = sample;
@@ -505,7 +497,7 @@ fn bare_smoothed_mixed_warnings_survive_empty_rows_and_derived_parents() {
                 b"(counter_total smoothed)[1s:500ms]",
                 b"sum_over_time(counter_total smoothed[1s:500ms])",
             ] {
-                let query = engine.compile(source, settings, &control).unwrap();
+                let query = CompiledQuery::compile(source, settings, &control).unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Instant { time_ms: 0 },
@@ -541,13 +533,12 @@ fn extended_matrices_stream_history_with_constant_workspace_and_abort_partial_ou
         ] {
             let mut prior = None;
             for count in [1024, 100_000] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let provider = FixtureProvider::new(count, page, 1);
                 let mut settings = EngineOptions::default();
                 settings.parser.extended_range_selectors = true;
                 settings.lookback_ms = 1000;
-                let query = engine.compile(source, settings, &control).unwrap();
+                let query = CompiledQuery::compile(source, settings, &control).unwrap();
                 let request = QueryRequest::Instant {
                     time_ms: (count as i64 + 1) * 1000,
                 };
@@ -555,7 +546,7 @@ fn extended_matrices_stream_history_with_constant_workspace_and_abort_partial_ou
                 let report = query.execute_reported(&provider, request, &control, &mut sink);
                 assert!(report.result.is_ok(), "{source:?}");
                 assert!(report.annotations.is_empty());
-                assert!(sink.begun && sink.committed && !sink.aborted);
+                assert!(sink.begun && sink.committed);
                 assert_eq!(sink.chunks, count + 2);
                 assert_eq!(report.observations.output_samples, (count + 2) as u64);
                 let peaks = report.observations.statistics.samples.peak_samples;
@@ -600,7 +591,7 @@ fn extended_matrices_stream_history_with_constant_workspace_and_abort_partial_ou
                             ));
                         }
                         assert_eq!(sink.chunks, 2);
-                        assert!(sink.begun && sink.aborted && !sink.committed);
+                        assert!(sink.begun && !sink.committed);
                         provider.assert_closed();
                     }
                 }
@@ -655,7 +646,6 @@ fn extended_matrices_preserve_scalar_boundaries_and_histogram_error_phases() {
         (b"counter_total[0.0005] smoothed", &[(0, 3.5), (0, 3.5)]),
     ];
     for page in [1, 17, 1024] {
-        let engine = Engine::default();
         let control = Control::default();
         let mut provider = FixtureProvider::new(4, page, 1);
         provider.series[0].source.sample = sample;
@@ -663,7 +653,7 @@ fn extended_matrices_preserve_scalar_boundaries_and_histogram_error_phases() {
         settings.parser.extended_range_selectors = true;
         settings.lookback_ms = 1500;
         for (source, expected) in cases {
-            let query = engine.compile(source, settings, &control).unwrap();
+            let query = CompiledQuery::compile(source, settings, &control).unwrap();
             let (output, _) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 0 }, &control)
                 .unwrap();
@@ -692,7 +682,7 @@ fn extended_matrices_preserve_scalar_boundaries_and_histogram_error_phases() {
                     b"smoothed modifier is not supported with histograms".as_slice(),
                 ),
             ] {
-                let query = engine.compile(source, settings, &control).unwrap();
+                let query = CompiledQuery::compile(source, settings, &control).unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Instant { time_ms: 0 },
@@ -713,9 +703,8 @@ fn extended_matrices_preserve_scalar_boundaries_and_histogram_error_phases() {
         provider.series[1].source.fail_page = Some(0);
         provider.series[1].source.counters =
             std::sync::Arc::new(crate::testing::test_storage::CursorCounts::default());
-        let query = engine
-            .compile(b"counter_total[1s] smoothed", settings, &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(b"counter_total[1s] smoothed", settings, &control).unwrap();
         let report =
             query.collect_reported(&provider, QueryRequest::Instant { time_ms: 0 }, &control);
         assert!(matches!(&report.result,
@@ -772,7 +761,6 @@ fn extended_rates_keep_constant_history_workspace_and_release_cancelled_queries(
                 };
                 let mut prior = None;
                 for count in [1024, 100_000] {
-                    let engine = Engine::default();
                     let control = Control::default();
                     let mut provider = FixtureProvider::new(count, page_size, 1);
                     if histograms {
@@ -780,7 +768,7 @@ fn extended_rates_keep_constant_history_workspace_and_release_cancelled_queries(
                     }
                     let mut settings = EngineOptions::default();
                     settings.parser.extended_range_selectors = true;
-                    let query = engine.compile(source, settings, &control).unwrap();
+                    let query = CompiledQuery::compile(source, settings, &control).unwrap();
                     let request = QueryRequest::Instant {
                         time_ms: count as i64 * 1000,
                     };
@@ -821,7 +809,7 @@ fn extended_rates_keep_constant_history_workspace_and_release_cancelled_queries(
                     provider.assert_closed();
                     drop(report);
                     if count == 100_000 {
-                        let account = query.execution_accounting();
+                        let account = QueryAccounting::default();
                         // The history spans multiple pages. Cancel while acquiring its second page.
                         provider.series[0].source.cancel_position = Some(1);
                         let report =
@@ -867,7 +855,6 @@ fn extended_modifier_rejection_follows_parameters_before_raw_acquisition() {
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for count in [0, 1] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(count, page, 1);
                 provider.series[0].labels = vec![(b"__name__".to_vec(), b"m".to_vec())];
@@ -875,7 +862,7 @@ fn extended_modifier_rejection_follows_parameters_before_raw_acquisition() {
                 let mut settings = options(delayed);
                 settings.parser.extended_range_selectors = true;
                 for (source, expected) in cases {
-                    let query = engine.compile(source, settings, &control).unwrap();
+                    let query = CompiledQuery::compile(source, settings, &control).unwrap();
                     let report = query.collect_reported(
                         &provider,
                         QueryRequest::Instant { time_ms: 0 },
@@ -898,7 +885,7 @@ fn extended_modifier_rejection_follows_parameters_before_raw_acquisition() {
                     );
                     provider.assert_closed();
                 }
-                let query = engine.compile(
+                let query = CompiledQuery::compile(
                     b"predict_linear(m[5s] anchored,scalar(label_replace(vector(1),\"x\",\"y\",\"x\",\"(\")))",
                     settings,
                     &control,
@@ -935,17 +922,13 @@ fn extended_modifier_rejection_follows_parameters_before_raw_acquisition() {
 fn bare_anchored_selectors_preserve_ordinary_owned_results() {
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
-            let engine = Engine::default();
             let control = Control::default();
             let provider = FixtureProvider::new(3, page, 1);
             let mut settings = options(delayed);
             settings.parser.extended_range_selectors = true;
-            let ordinary = engine
-                .compile(b"counter_total", settings, &control)
-                .unwrap();
-            let anchored = engine
-                .compile(b"counter_total anchored", settings, &control)
-                .unwrap();
+            let ordinary = CompiledQuery::compile(b"counter_total", settings, &control).unwrap();
+            let anchored =
+                CompiledQuery::compile(b"counter_total anchored", settings, &control).unwrap();
             for request in [
                 QueryRequest::Instant { time_ms: 2000 },
                 QueryRequest::Range {

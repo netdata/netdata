@@ -43,26 +43,12 @@ if(ENABLE_PROMQL)
         src/web/api/promql/body.c
         src/web/api/promql/aclk-source.h
         src/web/api/promql/aclk-source.c
-        src/web/api/promql/aclk-source-test.c
-        src/web/api/promql/json.h
-        src/web/api/promql/json.c
-        src/web/api/promql/keys.h
-        src/web/api/promql/keys.c
-        src/web/api/promql/notes.h
-        src/web/api/promql/notes.c
-        src/web/api/promql/request.h
-        src/web/api/promql/request.c
-        src/web/api/promql/request-test.c
+        src/web/api/promql/body-test.c
         src/web/api/promql/api.h
-        src/web/api/promql/api-internal.h
         src/web/api/promql/api.c
         src/web/api/promql/api-test.c
         src/web/api/promql/live-test.c
         src/web/api/promql/host-test.c
-        src/web/api/promql/discovery.c
-        src/web/api/promql/output.h
-        src/web/api/promql/output.c
-        src/web/api/promql/output-test.c
         src/web/api/promql/operations.h
         src/web/api/promql/operations.c
         src/web/api/promql/operations-test.c
@@ -73,6 +59,7 @@ if(ENABLE_PROMQL)
         src/web/api/promql/metadata.c
         src/web/api/promql/metadata-test.c
         src/web/api/promql/provider.c
+        src/web/api/promql/provider-test.h
         src/web/api/promql/provider-test.c
     )
 endif()
@@ -259,7 +246,18 @@ target_link_libraries(netdata PRIVATE
 netdata_add_protobuf(netdata)
 
 if(ENABLE_PROMQL)
-    target_include_directories(netdata PRIVATE "${CMAKE_SOURCE_DIR}/src/crates/promql-engine/include")
+    # The crate writes its header while Cargo builds it. This copy tells the build that the C files need the header, and
+    # keeps its time when the content is the same, so that only a changed interface compiles them again.
+    set(_nd_promql_include "${CMAKE_BINARY_DIR}/promql-engine/include")
+    add_custom_command(OUTPUT "${_nd_promql_include}/netdata-promql.h"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${NETDATA_PROMQL_HEADER_DIR}/netdata-promql.h" "${_nd_promql_include}/netdata-promql.h"
+            DEPENDS netdata_promql_engine-static
+                    "${CMAKE_SOURCE_DIR}/src/crates/promql-engine/src/agent/interface.rs"
+                    "${CMAKE_SOURCE_DIR}/src/crates/promql-engine/build.rs"
+            VERBATIM)
+    target_sources(netdata PRIVATE "${_nd_promql_include}/netdata-promql.h")
+    target_include_directories(netdata PRIVATE "${_nd_promql_include}")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_INTERPROCEDURAL_OPTIMIZATION
        AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
         # LLVMgold before 15 tries to parse newer Rust bitcode even in native ELF objects.

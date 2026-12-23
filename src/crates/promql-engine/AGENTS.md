@@ -6,12 +6,20 @@ workspace state is private and does not define another source authority.
 
 ## Scope
 
-This crate owns the Rust frontend, evaluator, C header and generic source-bound
-conformance suite. Netdata supplies contexts metadata, paged retained samples and API/output
-consumers. Keep that library boundary intact when changing its physical repository layout.
+This crate owns the PromQL frontend and evaluator, the Prometheus HTTP API over them, the interface with the Agent's C
+code, and the conformance suite. The Agent supplies contexts metadata, paged retained samples and the delivery of the
+answer.
 
-Before changing frontend/evaluator/C ABI/statistics behavior or claiming compatibility, read
-[the conformance workflow](../../../.agents/skills/tests-promql-conformance/SKILL.md) and the affected contracts.
+The [boundary with the Agent](tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent) is one call. Keep it one:
+the crate exports `netdata_promql_respond` and nothing else.
+
+- You MUST define every type and function that C and Rust share in `src/agent/interface.rs` only. The build makes the C
+  header from it: never write or edit a header.
+- You MUST keep C handles, callbacks and calls of C inside `src/agent`, and the HTTP API (form, status codes, JSON)
+  inside `src/http`. `frontend/http.rs` only parses the text of a time, a duration or a limit.
+
+Before changing the frontend, the evaluator, the HTTP API, the interface or the statistics, or claiming compatibility,
+read [the conformance workflow](../../../.agents/skills/tests-promql-conformance/SKILL.md) and the affected contracts.
 Use the Netdata root's review and approval rules; source moves do not requalify historical binaries.
 
 ## Source layout
@@ -23,7 +31,7 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
   annotations.
 - `plan/`: query time, bounds, catalog, preparation and scopes; evaluation rules, preprocessing, series and group
   descriptors.
-- `eval/`: `execution/` (the `Engine`, the planner and operator graph under `operators/`, scalar operators),
+- `eval/`: `execution/` (`CompiledQuery`, the planner and operator graph under `operators/`, scalar operators),
   `series/` (series readers and cursors), instant selection and its histogram statistics, matrix reading.
 - `functions/`: kernels by kind: `aggregate/`, `binary/`, `range/`, `info/`, `temporal_quantile/`.
 - `histogram/`: native and classic histogram values and kernels.
@@ -32,12 +40,15 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
   index.
 - What reproduces Go rather than PromQL is in [go-compat](../go-compat), in crates that must not depend on the engine:
   `go-regex` (regexes and the label matcher built on them) and `go-std` (math, number text, sorting, dates).
-- `c_abi/`: the C boundary. `testing/`: test storage, owned samples, fixtures and the helper programs' JSON codec.
+- `http/`: the Prometheus HTTP API, from the bytes of a request to its JSON. `agent/`: the boundary with the Agent:
+  `interface.rs` (what C sees), `reader.rs` (the Agent's data as the engine's storage), `mod.rs` (the call and the panic
+  containment). `../build.rs` makes the C header.
+- `testing/`: test storage, owned samples, fixtures and the helper programs' JSON codec.
   `bin/`: the harness helper programs.
 - A test file sits beside the module whose private items it uses; crate-level tests are in `testing/`.
 - Visibility: modules are private; `fixtures` (the helper programs) makes them public; `testing` is public in
-  tests. A dev-profile build of the plain library fails on code that no C function reaches, on unused imports or
-  macros and on an unfulfilled `expect` (a release build only warns). Remove such code, or:
+  tests. A dev-profile build of the plain library fails on code that the Agent's call does not reach, on unused imports
+  or macros and on an unfulfilled `expect` (a release build only warns). Remove such code, or:
   - only unit tests use it: `#[cfg(test)]`. A whole function or type only tests and helpers use:
     `#[cfg(any(test, feature = "fixtures"))]` (never `expect` a function: the code it calls goes unchecked).
   - product code writes or matches a field or variant that only tests or helpers read or build:
@@ -48,8 +59,6 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
   - The guard cannot see an impl of a trait that product code uses generically (the impl counts as used even if
     no product type reaches it), nor the code only such an impl calls. Gate a new impl that only tests or
     helpers instantiate like a function. To find such code, remove one impl at a time and run the plain check.
-  - The one exemption: `abi_layout` in `lib.rs` exports `c_abi::types` to the C programs' layout probe,
-    which compares it with the header in the plain library. Export nothing else there.
 
 ## Runtime contracts
 
@@ -69,8 +78,8 @@ its path:
 - Go AMD64 arithmetic with FMA, bytes, labels and regexes:
   [Go AMD64 arithmetic](tests/promql-conformance/DESIGN.md#go-amd64-arithmetic-on-every-target),
   [An own parser and regex frontend](tests/promql-conformance/DESIGN.md#an-own-parser-and-regex-frontend);
-- the C interface version (`NETDATA_PROMQL_ABI_VERSION`): the "Interface version" comment of
-  `include/netdata-promql.h` ([The C interface](tests/promql-conformance/DESIGN.md#the-c-interface)).
+- who owns what at the boundary, stop and deadline, and how to add a field or a function:
+  [The boundary with the Agent](tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent).
 
 Other runtime rules:
 
@@ -101,9 +110,6 @@ Run these from this directory:
   the files it makes) and says whether it is equal to the stored file; `--write` replaces the stored files of the
   mode, all or none, and a file in the test data also needs `--testdata` and the `testdata.sha256` line it prints.
   No test runs it.
-- C programs: the conformance command compiles and runs them against the dev-profile static library
-  (`tests/promql-conformance/test_c_programs.py`). To check a library built another way, give it to
-  `tests/promql-conformance/c_embedding.py --library <.a> --link-libraries '<native libs>'`; it builds none itself.
 - Everything else about the conformance harness (inputs, reading a failure, adding a case, the known
   differences): [the guide](tests/promql-conformance/README.md). It needs pytest 9.0 or later.
 

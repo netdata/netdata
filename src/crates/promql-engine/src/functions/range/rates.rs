@@ -1200,7 +1200,7 @@ mod tests {
     use crate::storage::Control;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::EngineAccounting,
+        base::accounting::QueryAccounting,
         histogram::{NOT_RESET, Span},
         storage::Series,
         testing::{
@@ -1246,7 +1246,7 @@ mod tests {
     fn native_second_owner_retirement_preserves_endpoint_results() {
         for count in [2, 3, 4] {
             for kind in [RateKind::Rate, RateKind::Increase, RateKind::Delta] {
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let samples: Vec<_> = (0..count)
                     .map(|index| {
                         let mut sample = native(index);
@@ -1309,7 +1309,7 @@ mod tests {
     #[test]
     fn native_second_owner_keeps_its_custom_zero() {
         {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let mut step = NativeStep::new(window(3).into(), RateKind::Increase);
             let samples: Vec<_> = (0..3)
                 .map(|index| {
@@ -1385,7 +1385,7 @@ mod tests {
                         b"rate acquisition failed",
                     )
                 };
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let output = evaluate(
                     &normal,
                     window(3),
@@ -1410,7 +1410,7 @@ mod tests {
                                 b"rate acquisition failed",
                             )
                         };
-                        let account = EngineAccounting::default().query();
+                        let account = QueryAccounting::default();
                         let result = evaluate(
                             &source,
                             window(3),
@@ -1431,7 +1431,7 @@ mod tests {
             }
         }
         for kind in [RateKind::Rate, RateKind::Increase, RateKind::Delta] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let mut step = NativeStep::new(window(3).into(), kind);
             for index in 0..3 {
                 step.receive(native(index).as_ref(), &account).unwrap();
@@ -1456,7 +1456,7 @@ mod tests {
     fn instant_native_final_owner_preserves_normalization_and_allocation_identity() {
         for shape in ["ordinary", "custom", "empty", "extra-custom"] {
             for (counter, reset) in [(false, false), (true, false), (true, true)] {
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let mut step = InstantStep {
                     counter,
                     start_timestamps: true,
@@ -1523,7 +1523,7 @@ mod tests {
     #[test]
     fn instant_native_final_owner_reports_partial_errors_and_schema_warnings() {
         for mode in ["error", "custom-first", "custom-last"] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let mut step = InstantStep {
                 counter: false,
                 start_timestamps: false,
@@ -1581,8 +1581,8 @@ mod tests {
     #[test]
     fn instant_native_expired_owners_preserve_values() {
         for (counter, varying) in [(false, false), (true, false), (false, true), (true, true)] {
-            let account = EngineAccounting::default().query();
-            let reference_account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
+            let reference_account = QueryAccounting::default();
             let create = || InstantStep {
                 counter,
                 start_timestamps: false,
@@ -1625,8 +1625,8 @@ mod tests {
 
     #[test]
     fn instant_native_expired_owners_reuse_integer_origin_with_cloned_query() {
-        let account = EngineAccounting::default().query();
-        let reference_account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
+        let reference_account = QueryAccounting::default();
         let create = || InstantStep {
             counter: false,
             start_timestamps: false,
@@ -1669,8 +1669,8 @@ mod tests {
     #[test]
     fn instant_native_expired_owners_reuse_varying_layouts() {
         for shape in ["width", "custom", "empty"] {
-            let account = EngineAccounting::default().query();
-            let reference_account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
+            let reference_account = QueryAccounting::default();
             let create = || InstantStep {
                 counter: false,
                 start_timestamps: false,
@@ -1767,7 +1767,7 @@ mod tests {
                 for (sample, single) in
                     [(one as fn(usize) -> Sample, true), (reset_sensitive, false)]
                 {
-                    let account = EngineAccounting::default().query();
+                    let account = QueryAccounting::default();
                     let source = GeneratedSeries::new(4, page, sample);
                     let output = evaluate(
                         &source,
@@ -1852,7 +1852,7 @@ mod tests {
                             b"rate acquisition failed",
                         )
                     };
-                    let account = EngineAccounting::default().query();
+                    let account = QueryAccounting::default();
                     let output =
                         evaluate(&normal, window(2), function, &control, &account).unwrap();
                     assert_eq!(
@@ -1882,7 +1882,7 @@ mod tests {
                                 b"rate acquisition failed",
                             )
                         };
-                        let account = EngineAccounting::default().query();
+                        let account = QueryAccounting::default();
                         let result = evaluate(&source, window(2), function, &control, &account);
                         assert!(
                             matches!(&result, Err(StorageError::Provider(message))
@@ -1912,7 +1912,7 @@ mod tests {
                     if wider_start {
                         input.window.start_ms = -1;
                     }
-                    let account = EngineAccounting::default().query();
+                    let account = QueryAccounting::default();
                     let output = evaluate(
                         &source,
                         input,
@@ -1953,7 +1953,7 @@ mod tests {
                 for count in [2048, 100000] {
                     let source =
                         GeneratedSeries::new(count, page, crate::testing::test_storage::counter);
-                    let account = EngineAccounting::default().query();
+                    let account = QueryAccounting::default();
                     let input = window(count);
                     let output =
                         evaluate(&source, input, function, &Control::default(), &account).unwrap();
@@ -2028,7 +2028,7 @@ mod tests {
             for counter in [false, true] {
                 for start_timestamps in [false, true] {
                     for count in [0, 1, 2, 4, 4096] {
-                        let account = EngineAccounting::default().query();
+                        let account = QueryAccounting::default();
                         let control = Control::default();
                         let source = GeneratedSeries::new(
                             count,
@@ -2089,7 +2089,7 @@ mod tests {
     #[test]
     fn streaming_instant_floats_charge_occupied_slots_until_expiry() {
         for counter in [false, true] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let control = Control::default();
             let row = crate::eval::series::Row::new(&control, &account);
             let mut step = InstantStep::new(counter, false);
@@ -2123,7 +2123,7 @@ mod tests {
         for (counter, starts, expected) in
             [(true, true, 5.0), (true, false, 1.0), (false, true, 2.0)]
         {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let row = crate::eval::series::Row::new(&control, &account);
             let mut step = InstantStep::new(counter, starts);
             for sample in [
@@ -2152,7 +2152,7 @@ mod tests {
     fn instant_float_rate_counts_the_output_and_both_held_endpoints() {
         for page in [1, 17, 1024] {
             for counter in [false, true] {
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let source = GeneratedSeries::new(3, page, crate::testing::test_storage::counter);
                 let output = evaluate(
                     &source,
@@ -2174,7 +2174,7 @@ mod tests {
 
     #[test]
     fn streamed_native_endpoints_and_replay_ordinals_preserve_u32_rollover() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let prefix = u64::from(u32::MAX);
         let window = RateWindow {
             start_ms: 0,
@@ -2218,8 +2218,7 @@ mod tests {
     #[test]
     fn instant_typed_tails_preserve_source_equal_time_insertion() {
         for counter in [false, true] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let mut step = Step::new(window(2).into(), RateFunction::Instant { counter });
             for (time_ms, value) in [(0, 0.0), (10, 10.0)] {
                 step.receive(
@@ -2249,8 +2248,7 @@ mod tests {
 
     #[test]
     fn instant_equal_selected_times_finish_before_histogram_warnings() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut step = Step::new(window(2).into(), RateFunction::Instant { counter: true });
         for value in [0.0, 10.0] {
             step.receive(
@@ -2284,8 +2282,7 @@ mod tests {
                 let mut previous_peak = None;
                 for count in [2048, 100_000] {
                     let source = GeneratedSeries::new(count, page, native);
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
+                    let account = QueryAccounting::default();
                     let result = evaluate(
                         &source,
                         window(count),
@@ -2361,7 +2358,7 @@ mod tests {
 
         for page in [1, 17, 1024] {
             let source = GeneratedSeries::new(1, page, sample);
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let mut window = window(10);
             let function = RateFunction::Extrapolated(RateKind::Rate);
             assert!(
@@ -2395,7 +2392,7 @@ mod tests {
         ] {
             let mut source = GeneratedSeries::new(100, 2, native);
             source.fail_page = Some(1);
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             assert!(matches!(
                 evaluate(
                     &source,

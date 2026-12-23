@@ -266,14 +266,14 @@ pub(crate) fn scalar_binary(
 #[cfg(test)]
 mod filter_tests {
     use super::*;
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
     use crate::storage::Control;
 
     #[test]
     fn native_variance_keeps_bucket_errors_after_group_done() {
         use crate::testing::samples::{Sample, SampleValue};
         use crate::{
-            eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
+            eval::execution::{CompiledQuery, EngineOptions, ExecutionError, QueryRequest},
             histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span},
             testing::test_storage::FixtureProvider,
         };
@@ -313,19 +313,17 @@ mod filter_tests {
                             point::<false>
                         };
                     }
-                    // Full Engine preparation evaluates the map and must retain the original failure.
-                    let engine = Engine::default();
+                    // The full preparation evaluates the map and must retain the original failure.
                     let control = Control::default();
-                    let query = engine
-                        .compile(
-                            source.as_bytes(),
-                            EngineOptions {
-                                delayed_name_removal: delayed,
-                                ..EngineOptions::default()
-                            },
-                            &control,
-                        )
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        source.as_bytes(),
+                        EngineOptions {
+                            delayed_name_removal: delayed,
+                            ..EngineOptions::default()
+                        },
+                        &control,
+                    )
+                    .unwrap();
                     let report = query.collect_reported(
                         &provider,
                         QueryRequest::Range {
@@ -359,7 +357,7 @@ mod filter_tests {
                 b"operator \"</\" not allowed for Scalar operations".as_slice(),
             ),
         ] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let error = scalar_binary(operator, 1.0, 2.0, &account)
                 .expect_err("typed scalar trim is a source execution error");
             let EvaluationError::Runtime(message) = &error else {

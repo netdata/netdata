@@ -120,7 +120,6 @@ fn mapped_subqueries_match_go_reference_and_open_each_source_once() {
                 "clamp(sum by(instance)(counter_total),4,20)",
                 "100-sum by(instance)(rate(counter_total[3s]))",
             ] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(25, page, 16);
                 for (index, series) in provider.series.iter_mut().enumerate() {
@@ -128,9 +127,12 @@ fn mapped_subqueries_match_go_reference_and_open_each_source_once() {
                     series.labels[2].1 = (index % 2).to_string().into_bytes();
                 }
                 let expression = format!("max_over_time((({body}))[4s:{inner}s])");
-                let query = engine
-                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let request = QueryRequest::Range {
                     start_ms: 4000,
                     end_ms: 20000,
@@ -201,7 +203,6 @@ fn scalar_operand_subquery_windows_match_go_reference_with_special_values() {
                     } else {
                         format!("{reducer}((({body}))[4s:1s])")
                     };
-                    let engine = Engine::default();
                     let control = Control::default();
                     let mut provider = FixtureProvider::new(29, page, 8);
                     for (index, series) in provider.series.iter_mut().enumerate() {
@@ -209,16 +210,15 @@ fn scalar_operand_subquery_windows_match_go_reference_with_special_values() {
                         series.labels[2].1 = (index % 2).to_string().into_bytes();
                         series.source.sample = sparse;
                     }
-                    let query = engine
-                        .compile(
-                            expression.as_bytes(),
-                            EngineOptions {
-                                delayed_name_removal: delayed,
-                                ..Default::default()
-                            },
-                            &control,
-                        )
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        expression.as_bytes(),
+                        EngineOptions {
+                            delayed_name_removal: delayed,
+                            ..Default::default()
+                        },
+                        &control,
+                    )
+                    .unwrap();
                     let request = QueryRequest::Range {
                         start_ms: 4000,
                         end_ms: 28000,
@@ -252,7 +252,6 @@ fn fixed_scalar_windows_preserve_name_projection_and_native_fallback() {
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for mode in 0..3 {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(10, page, 4);
                 for (index, series) in provider.series.iter_mut().enumerate() {
@@ -265,8 +264,7 @@ fn fixed_scalar_windows_preserve_name_projection_and_native_fallback() {
                         series.source.sample = mixed;
                     }
                 }
-                let query = engine
-                    .compile(
+                let query = CompiledQuery::compile(
                         br#"avg_over_time((100-sum by(__name__,instance)({__name__=~"counter_.*"}))[3s:1s])"#,
                         EngineOptions {
                             delayed_name_removal: delayed,
@@ -291,20 +289,18 @@ fn fixed_scalar_windows_preserve_name_projection_and_native_fallback() {
 #[test]
 fn grouped_subqueries_return_exact_averages_for_many_sources() {
     for sources in [32, 128, 512] {
-        let engine = Engine::default();
         let control = Control::default();
         let mut provider = FixtureProvider::new(21, 1024, sources);
         for (index, series) in provider.series.iter_mut().enumerate() {
             series.labels[1].1 = (index / 2).to_string().into_bytes();
             series.labels[2].1 = (index % 2).to_string().into_bytes();
         }
-        let query = engine
-            .compile(
-                b"avg_over_time((sum by(instance)(counter_total))[4s:1s])",
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"avg_over_time((sum by(instance)(counter_total))[4s:1s])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let (result, _) = query
             .collect(
                 &provider,
@@ -337,16 +333,14 @@ fn grouped_subqueries_return_exact_averages_for_many_sources() {
 #[test]
 fn drained_aggregate_source_failure_prevents_publication() {
     for page in [1, 17, 1024] {
-        let engine = Engine::default();
         let control = Control::default();
         let mut provider = FixtureProvider::new(21, page, 4);
-        let query = engine
-            .compile(
-                b"avg_over_time((sum by(instance)(counter_total))[4s:1s])",
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"avg_over_time((sum by(instance)(counter_total))[4s:1s])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         provider.series[0].source.fail_position = Some(0);
         let report = query.collect_reported(
             &provider,
@@ -377,13 +371,12 @@ fn mapped_aggregate_source_failure_prevents_publication() {
             "abs(sum by(instance)(counter_total))",
             "-abs(sum by(instance)(counter_total))",
         ] {
-            let engine = Engine::default();
             let control = Control::default();
             let mut provider = FixtureProvider::new(21, page, 4);
             let expression = format!("max_over_time((({body}))[4s:1s])");
-            let query = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             provider.series[0].source.fail_position = Some(0);
             let report = query.collect_reported(
                 &provider,
@@ -438,7 +431,6 @@ fn computed_selector_points_preserve_mixed_values_source_clocks_and_logical_stat
                 "max_over_time((max by(instance)(timestamp(counter_total)))[4s:1s])",
                 "sum by(instance)(counter_total)>bool 0",
             ] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(64, page, 8);
                 for (index, series) in provider.series.iter_mut().enumerate() {
@@ -453,9 +445,8 @@ fn computed_selector_points_preserve_mixed_values_source_clocks_and_logical_stat
                     ..EngineOptions::default()
                 };
                 options.parser.experimental_functions = true;
-                let query = engine
-                    .compile(expression.as_bytes(), options, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
                 let request = QueryRequest::Range {
                     start_ms: 4000,
                     end_ms: 62000,
@@ -487,22 +478,20 @@ fn completed_windows_materialize_exact_nan_and_zero_bits_for_temporal_sort() {
 
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
-            let engine = Engine::default();
             let control = Control::default();
             let mut provider = FixtureProvider::new(22, page, 2);
             for series in &mut provider.series {
                 series.source.sample = point;
             }
-            let query = engine
-                .compile(
-                    b"quantile_over_time(.5,(min by(instance)(counter_total))[16s:1s])",
-                    EngineOptions {
-                        delayed_name_removal: delayed,
-                        ..Default::default()
-                    },
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                b"quantile_over_time(.5,(min by(instance)(counter_total))[16s:1s])",
+                EngineOptions {
+                    delayed_name_removal: delayed,
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
             let request = QueryRequest::Range {
                 start_ms: 16000,
                 end_ms: 20000,
@@ -540,24 +529,22 @@ fn computed_groups_match_go_reference_across_pages_and_name_modes() {
                 "sum by(instance)(counter_total)/on() group_left sum(counter_total)",
                 "quantile_over_time(.95,(((sum by(instance)(counter_total))))[4s:1s])",
             ] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(34, page, 32);
                 for (index, series) in provider.series.iter_mut().enumerate() {
                     series.labels[1].1 = (index / 2).to_string().into_bytes();
                     series.labels[2].1 = (index % 2).to_string().into_bytes();
                 }
-                let query = engine
-                    .compile(
-                        expression.as_bytes(),
-                        EngineOptions {
-                            delayed_name_removal: delayed,
-                            start_timestamps: delayed,
-                            ..EngineOptions::default()
-                        },
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions {
+                        delayed_name_removal: delayed,
+                        start_timestamps: delayed,
+                        ..EngineOptions::default()
+                    },
+                    &control,
+                )
+                .unwrap();
                 let request = QueryRequest::Range {
                     start_ms: 4000,
                     end_ms: 32000,
@@ -591,22 +578,20 @@ fn dry_progress_preserves_sparse_stale_windows_and_annotations() {
                 "avg_over_time((sum by(instance)(counter_total))[2s:1s])",
                 "quantile_over_time(2,(sum by(instance)(counter_total))[4s:1s])",
             ] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(37, page, 4);
                 for series in &mut provider.series {
                     series.source.sample = sparse;
                 }
-                let query = engine
-                    .compile(
-                        expression.as_bytes(),
-                        EngineOptions {
-                            delayed_name_removal: delayed,
-                            ..Default::default()
-                        },
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions {
+                        delayed_name_removal: delayed,
+                        ..Default::default()
+                    },
+                    &control,
+                )
+                .unwrap();
                 let request = QueryRequest::Range {
                     start_ms: 4000,
                     end_ms: 36000,
@@ -623,23 +608,21 @@ fn dry_progress_preserves_sparse_stale_windows_and_annotations() {
 #[test]
 fn root_timestamp_group_returns_each_step_time_for_every_group() {
     for delayed in [false, true] {
-        let engine = Engine::default();
         let control = Control::default();
         let mut provider = FixtureProvider::new(33, 17, 32);
         for (index, series) in provider.series.iter_mut().enumerate() {
             series.labels[1].1 = (index / 2).to_string().into_bytes();
             series.labels[2].1 = (index % 2).to_string().into_bytes();
         }
-        let query = engine
-            .compile(
-                b"max by(instance)(timestamp(counter_total))",
-                EngineOptions {
-                    delayed_name_removal: delayed,
-                    ..Default::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"max by(instance)(timestamp(counter_total))",
+            EngineOptions {
+                delayed_name_removal: delayed,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         let request = QueryRequest::Range {
             start_ms: 4000,
             end_ms: 32000,

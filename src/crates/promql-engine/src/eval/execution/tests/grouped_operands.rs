@@ -25,7 +25,6 @@ fn composed_float_map_join_avoids_repeated_all_row_reads() {
     ] {
         for page in [1, 17, 1024] {
             for count in [8, 32] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut input = FixtureProvider::new(3, page, count * 2);
                 input.filter_selectors = true;
@@ -48,9 +47,12 @@ fn composed_float_map_join_avoids_repeated_all_row_reads() {
                     };
                 }
                 input.series.reverse();
-                let query = engine
-                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let report = query.collect_reported(
                     &input,
                     QueryRequest::Range {
@@ -134,7 +136,6 @@ fn grouped_float_joins_keep_results_without_repeated_all_row_reads() {
     ] {
         for page in [1, 17, 1024] {
             for count in [2, 8, 32] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(3, page, count + 1);
                 provider.filter_selectors = true;
@@ -152,9 +153,12 @@ fn grouped_float_joins_keep_results_without_repeated_all_row_reads() {
                     };
                 }
                 provider.series.reverse();
-                let query = engine
-                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Range {
@@ -244,11 +248,9 @@ fn local_grouped_operands_check_complete_results_before_bounded_work() {
     ] {
         for page in [17, 1024] {
             for groups in [2_usize, 4, 8, 16] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let provider = local_grouped_operand_provider(page, groups);
-                let query = engine
-                    .compile(expression.as_bytes(), options(false), &control)
+                let query = CompiledQuery::compile(expression.as_bytes(), options(false), &control)
                     .unwrap();
                 let report = query.collect_reported(
                     &provider,
@@ -378,14 +380,13 @@ fn selection_grouped_inputs_check_complete_results_before_bounded_work() {
                         ),
                     ] {
                         for groups in [2_usize, 4, 8, 16] {
-                            let engine = Engine::default();
                             let control = Control::default();
                             let provider = local_grouped_operand_provider(page, groups);
                             let mut settings = options(delayed);
                             settings.parser.experimental_functions = operator.starts_with("limit");
-                            let query = engine
-                                .compile(expression.as_bytes(), settings, &control)
-                                .unwrap();
+                            let query =
+                                CompiledQuery::compile(expression.as_bytes(), settings, &control)
+                                    .unwrap();
                             let report = query.collect_reported(&provider, request, &control);
                             let result = report.result.as_ref().unwrap();
                             assert!(report.annotations.is_empty());
@@ -479,12 +480,14 @@ fn quantile_grouped_inputs_check_complete_results_before_bounded_work() {
                     ),
                 ] {
                     for groups in [2_usize, 4, 8, 16] {
-                        let engine = Engine::default();
                         let control = Control::default();
                         let provider = local_grouped_operand_provider(page, groups);
-                        let query = engine
-                            .compile(expression.as_bytes(), options(delayed), &control)
-                            .unwrap();
+                        let query = CompiledQuery::compile(
+                            expression.as_bytes(),
+                            options(delayed),
+                            &control,
+                        )
+                        .unwrap();
                         let report = query.collect_reported(&provider, request, &control);
                         let result = report.result.as_ref().unwrap();
                         assert!(report.annotations.is_empty());
@@ -542,12 +545,11 @@ fn quantile_grouped_inputs_check_complete_results_before_bounded_work() {
 fn grouped_input_failure_checks(expression: &str) {
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
-            let engine = Engine::default();
             let mut settings = options(delayed);
             settings.parser.experimental_functions = expression.starts_with("limit");
-            let query = engine
-                .compile(expression.as_bytes(), settings, &Control::default())
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), settings, &Control::default())
+                    .unwrap();
             for cancel in [false, true] {
                 let provider = local_grouped_operand_provider(page, 4);
                 let control = Control::default();
@@ -577,7 +579,7 @@ fn grouped_input_failure_checks(expression: &str) {
                     assert!(matches!(&report.result, Err(ExecutionError::Sink(bytes))
                         if &**bytes == b"sink failure"));
                 }
-                assert!(sink.begun && sink.aborted && !sink.committed);
+                assert!(sink.begun && !sink.committed);
                 provider.assert_closed();
             }
             drop(query);
@@ -672,12 +674,14 @@ fn check_completed_single_group_ratio_results(scalar: bool, literal_left: Option
                                 step_ms: 1000,
                             },
                         ] {
-                            let engine = Engine::default();
                             let control = Control::default();
                             let provider = FixtureProvider::new(4, page, groups);
-                            let query = engine
-                                .compile(expression.as_bytes(), options(delayed), &control)
-                                .unwrap();
+                            let query = CompiledQuery::compile(
+                                expression.as_bytes(),
+                                options(delayed),
+                                &control,
+                            )
+                            .unwrap();
                             let report = query.collect_reported(&provider, request, &control);
                             let result = report.result.as_ref().unwrap();
                             let times =
@@ -786,15 +790,13 @@ fn derived_float_kind_preserves_post_preparation_read_failures() {
     };
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
-            let engine = Engine::default();
             let control = Control::default();
-            let compiled = engine
-                .compile(
-                    b"sum_over_time((counter_total or counter_total)[2s:1s])",
-                    options(delayed),
-                    &control,
-                )
-                .unwrap();
+            let compiled = CompiledQuery::compile(
+                b"sum_over_time((counter_total or counter_total)[2s:1s])",
+                options(delayed),
+                &control,
+            )
+            .unwrap();
             let input = FixtureProvider::new(3, page, 1);
             let report = compiled.collect_reported(&input, request, &control);
             let output = report.result.as_ref().unwrap();
@@ -850,7 +852,7 @@ fn derived_float_kind_preserves_post_preparation_read_failures() {
                 assert!(matches!(&report.result, Err(ExecutionError::Evaluation(
                     EvaluationError::Storage(StorageError::Provider(bytes))))
                     if &**bytes == b"injected page failure"));
-                assert!(sink.begun && sink.aborted && !sink.committed);
+                assert!(sink.begun && !sink.committed);
                 assert_eq!(acquisitions(&input), last);
                 // Each injection fires on its cursor's first page, before OR can emit.
                 assert_eq!(sink.chunks, 0);
@@ -881,7 +883,6 @@ fn completed_scalar_arithmetic_values_preserve_actual_read_phases() {
 fn check_completed_single_group_read_phases(scalar: bool, literal_left: Option<bool>) {
     for page in [1, 17, 1024] {
         for reverse in [false, true] {
-            let engine = Engine::default();
             let scalar_expression = match literal_left {
                 Some(true) => "(1+scalar(sum(b)))",
                 Some(false) => "(scalar(sum(b))+1)",
@@ -896,9 +897,9 @@ fn check_completed_single_group_read_phases(scalar: bool, literal_left: Option<b
             } else {
                 "a/on()group_left() sum(b)".into()
             };
-            let compiled = engine
-                .compile(expression.as_bytes(), options(false), &Control::default())
-                .unwrap();
+            let compiled =
+                CompiledQuery::compile(expression.as_bytes(), options(false), &Control::default())
+                    .unwrap();
             let control = Control::default();
             let mut provider = float_map_join_provider(page);
             for (position, series) in provider.series.iter_mut().enumerate() {
@@ -987,7 +988,6 @@ fn empty_group_owners_keep_productive_singleton_joins_and_later_rows() {
                 for later in [false, true] {
                     let mut growth = Vec::new();
                     for groups in [2_usize, 4, 8, 16] {
-                        let engine = Engine::default();
                         let control = Control::default();
                         let mut provider = local_grouped_operand_provider(page, groups);
                         if later {
@@ -995,9 +995,9 @@ fn empty_group_owners_keep_productive_singleton_joins_and_later_rows() {
                                 row.source.sample = late;
                             }
                         }
-                        let query = engine
-                            .compile(expression.as_bytes(), options(false), &control)
-                            .unwrap();
+                        let query =
+                            CompiledQuery::compile(expression.as_bytes(), options(false), &control)
+                                .unwrap();
                         let request = QueryRequest::Range {
                             start_ms: 2000,
                             end_ms: 4000,
@@ -1090,13 +1090,12 @@ fn empty_group_owners_keep_opposite_input_and_parameter_failures() {
                 "topk(scalar(sum(n_total)),sum by(job,id)(m_total{missing=\"yes\"}))",
                 "topk(NaN,sum by(job,id)(m_total{missing=\"yes\"}) / on(job) group_left sum by(job)(n_total))",
             ] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = local_grouped_operand_provider(page, 4);
                 provider.series[8].source.fail_acquisition = Some(1);
-                let query = engine
-                    .compile(expression.as_bytes(), options(delayed), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), options(delayed), &control)
+                        .unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Range {
@@ -1148,12 +1147,11 @@ fn quantile_grouped_inputs_keep_parameter_errors_and_invalid_q_body_reads() {
                 } else {
                     provider.series[7].source.fail_acquisition = Some(1);
                 }
-                let engine = Engine::default();
                 let control = Control::default();
                 let expression = format!("quantile({parameter},sum by(job,id)(m_total))");
-                let query = engine
-                    .compile(expression.as_bytes(), options(delayed), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), options(delayed), &control)
+                        .unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Instant { time_ms: 2000 },
@@ -1215,14 +1213,12 @@ fn selection_grouped_inputs_keep_parameter_and_late_body_error_priority() {
                     } else {
                         provider.series[7].source.fail_acquisition = Some(1);
                     }
-                    let engine = Engine::default();
                     let control = Control::default();
                     let mut settings = options(delayed);
                     settings.parser.experimental_functions = operator.starts_with("limit");
                     let expression = format!("{operator}({parameter},sum by(job,id)(m_total))");
-                    let query = engine
-                        .compile(expression.as_bytes(), settings, &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(expression.as_bytes(), settings, &control).unwrap();
                     let report = query.collect_reported(
                         &provider,
                         QueryRequest::Instant { time_ms: 2000 },
@@ -1286,7 +1282,6 @@ fn selection_grouped_inputs_keep_nested_parameter_clock_and_error_order() {
                     ),
                 ] {
                     for fault in [false, true] {
-                        let engine = Engine::default();
                         let control = Control::default();
                         let mut provider = local_grouped_operand_provider(page, 4);
                         if fault {
@@ -1300,9 +1295,9 @@ fn selection_grouped_inputs_keep_nested_parameter_clock_and_error_order() {
                         );
                         let mut settings = options(delayed);
                         settings.parser.experimental_functions = operator.starts_with("limit");
-                        let query = engine
-                            .compile(expression.as_bytes(), settings, &control)
-                            .unwrap();
+                        let query =
+                            CompiledQuery::compile(expression.as_bytes(), settings, &control)
+                                .unwrap();
                         let report = query.collect_reported(&provider, request, &control);
                         if fault {
                             assert!(matches!(&report.result, Err(ExecutionError::Evaluation(

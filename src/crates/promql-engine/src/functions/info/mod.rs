@@ -16,7 +16,7 @@ use crate::{
     plan::descriptors::Descriptor,
     plan::preparation::{Prepared, SelectorReference},
     plan::rules::{EvaluationError, EvaluationOptions},
-    storage::{QueryProvider, SelectionHints, SelectionRequest, Series, StorageError, TimeBounds},
+    storage::{QueryProvider, SelectionRequest, Series, StorageError, TimeBounds},
     support::position_index::PositionIndex,
 };
 use go_regex::Selector;
@@ -562,15 +562,7 @@ fn selection_request<'a>(
             .unwrap_or(scope.end_ms)
             .wrapping_sub(offset_ms),
     };
-    SelectionRequest {
-        matchers,
-        bounds,
-        hints: SelectionHints {
-            step_ms: scope.step_ms.max(1),
-            function: "info",
-            ..SelectionHints::default()
-        },
-    }
+    SelectionRequest { matchers, bounds }
 }
 
 fn info_window(

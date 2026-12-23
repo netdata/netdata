@@ -350,15 +350,14 @@ mod tests {
     use super::*;
 
     use crate::{
-        base::accounting::EngineAccounting,
+        base::accounting::QueryAccounting,
         histogram::{FloatHistogram, Span},
         model::value::SampleValueRef,
     };
 
     #[test]
     fn sequential_schema_failure_and_mixed_kind_precedence_match_source() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let labels = OwnedLabels::new();
         let exponential = FloatHistogram {
             count: 1.0,

@@ -82,7 +82,7 @@ mod tests {
     use super::*;
 
     use crate::{
-        base::accounting::EngineAccounting,
+        base::accounting::QueryAccounting,
         histogram::{FloatHistogram, Span},
     };
 
@@ -93,8 +93,7 @@ mod tests {
             (1, vec![1.0, 5.0]),
             (u32::MAX, vec![1.0]),
         ] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let histogram = FloatHistogram {
                 count: 1.0,
                 sum: 1.0,
@@ -110,9 +109,8 @@ mod tests {
 
     #[test]
     fn omitted_negative_buckets_are_skipped() {
-        let engine = EngineAccounting::default();
         for length in [1024, 100_000] {
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let histogram = FloatHistogram {
                 count: 1.0,
                 sum: 1.0,

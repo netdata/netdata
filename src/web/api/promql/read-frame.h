@@ -11,31 +11,31 @@ static inline netdata_promql_bytes_t promql_bytes(const char *text) {
     return (netdata_promql_bytes_t){.data = (const uint8_t *)text, .len = text ? strlen(text) : 0};
 }
 
+// What a read of one request polls. The first interruption stays.
 typedef struct {
-    const netdata_promql_callback_control_t *control;
-    const netdata_promql_control_t *call_control;
+    const bool *stop;
+    // On the monotonic clock, 0 for none.
+    usec_t deadline;
+    netdata_promql_status_t interrupted;
+    // The cursor that reads now. Its neighbours follow it in the read-ahead.
     const struct promql_cursor *cursor;
-    uint32_t interrupted;
 } PROMQL_READ_FRAME;
 
-// A frame without a control cannot be interrupted.
-static inline uint32_t promql_read_status(PROMQL_READ_FRAME *frame) {
-    if(frame->interrupted != NETDATA_PROMQL_OK || (!frame->control && !frame->call_control)) return frame->interrupted;
-    netdata_promql_control_state_t state;
-    uint32_t status = frame->control ? netdata_promql_callback_control_state(frame->control, &state) :
-        netdata_promql_control_state(frame->call_control, &state);
-    if(status == NETDATA_PROMQL_OK) status = state.status;
-    if(status != NETDATA_PROMQL_OK) frame->interrupted = status;
-    return status;
+static inline netdata_promql_status_t promql_read_status(PROMQL_READ_FRAME *frame) {
+    if(frame->interrupted == NETDATA_PROMQL_OK) {
+        if(__atomic_load_n(frame->stop, __ATOMIC_RELAXED))
+            frame->interrupted = NETDATA_PROMQL_CANCELLED;
+        else if(frame->deadline && now_monotonic_high_precision_usec() >= frame->deadline)
+            frame->interrupted = NETDATA_PROMQL_DEADLINE;
+    }
+    return frame->interrupted;
 }
 
 static inline bool promql_read_poll(void *context) {
     return promql_read_status(context) == NETDATA_PROMQL_OK;
 }
 
-static inline RRDENG_READ_OPERATION promql_read_operation(PROMQL_READ_FRAME *frame,
-                                                         const netdata_promql_callback_control_t *control) {
-    *frame = (PROMQL_READ_FRAME){.control = control};
+static inline RRDENG_READ_OPERATION promql_read_operation(PROMQL_READ_FRAME *frame) {
     return (RRDENG_READ_OPERATION){.context = frame, .poll = promql_read_poll};
 }
 

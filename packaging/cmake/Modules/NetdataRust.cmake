@@ -95,7 +95,10 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
         # This crate contains panics before returning through the C interface. The flag overrides the
         # workspace's release-min profile, which aborts on panic.
         corrosion_add_target_rustflags(netdata_promql_engine "-C" "panic=unwind")
-        corrosion_set_features(netdata_promql_engine FEATURES netdata-provider)
+        # The crate's build script writes the C header here. `ninja clean` removes it together with Cargo's record of
+        # the run, so the next build writes it again.
+        set(NETDATA_PROMQL_HEADER_DIR "${CMAKE_BINARY_DIR}/cargo/promql-header")
+        corrosion_set_env_vars(netdata_promql_engine "NETDATA_PROMQL_HEADER_DIR=${NETDATA_PROMQL_HEADER_DIR}")
         if(STATIC_BUILD)
             corrosion_add_target_rustflags(netdata_promql_engine "-C" "target-feature=+crt-static")
         endif()

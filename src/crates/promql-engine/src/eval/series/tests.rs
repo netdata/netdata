@@ -2,7 +2,7 @@
 use super::*;
 use crate::testing::samples::{IntegerHistogram, Sample, SampleValue};
 use crate::{
-    base::accounting::EngineAccounting,
+    base::accounting::QueryAccounting,
     model::value::{STALE_NAN_BITS, SampleValueRef},
     plan::rules::EvaluationError,
 };
@@ -256,7 +256,7 @@ fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
         Rc::from([(3, nan), (8, last)]),
     ];
     for keep in [true, false] {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let work = Work::default();
         let mut reader =
@@ -341,7 +341,7 @@ fn vector_next_and_window_preserve_one_point_streaming_and_permanent_release() {
         Rc::from([(0, Datum::Float(1)), (2, Datum::Float(2))]),
         Rc::from([(3, Datum::Float(3)), (8, Datum::Float(4))]),
     ];
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let control = Control::default();
     let work = Work::default();
     let mut reader =
@@ -384,13 +384,13 @@ fn abi_vector_next_uses_the_held_page_without_a_suffix_copy() {
             start_time_ms: 0,
             value: SampleValue::Float(i as f64 + 0.5),
         });
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let mut reader = open_cursor(&input, bounds(0, 7), &control, &account).unwrap();
         let mut row = Row::new(&control, &account);
         let mut actual = Vec::new();
         for expected in 0..8 {
-            let point = reader.next(&mut row).unwrap().expect("ABI point");
+            let point = reader.next(&mut row).unwrap().expect("a point");
             assert_eq!(point.sample.time_ms, expected as i64);
             actual.push(record(point.sample));
         }
@@ -413,7 +413,7 @@ fn abi_vector_next_uses_the_held_page_without_a_suffix_copy() {
 
 #[test]
 fn computed_ring_rotates_without_growth_and_rejects_overflow() {
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let control = Control::default();
     let mut produced = 0;
     let mut reader = computed_floats(bounds(0, 3), 2, &account, move |_, _, emit| {
@@ -460,7 +460,7 @@ fn both_ends_of_the_timestamp_domain_can_be_scanned_replayed_and_released() {
         (i64::MIN, Datum::Float(1)),
         (i64::MAX, Datum::Float(2)),
     ])];
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let work = Work::default();
     let control = Control::default();
     let mut reader = SeriesReader::new(
@@ -508,7 +508,7 @@ fn a_failed_replay_closes_only_its_reader_and_reports_the_error() {
     let first = Work::default();
     let second = Work::default();
     let control = Control::default();
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let mut a =
         SeriesReader::new(Pages::new(&disk, true, &first, bounds(0, 8)), bounds(0, 8)).unwrap();
     let mut b =
@@ -542,7 +542,7 @@ fn series_cursor_keeps_one_open_handle_across_page_sizes_and_replay() {
             start_time_ms: 0,
             value: SampleValue::Float(i as f64 + 0.5),
         });
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let mut reader = open_cursor(&input, bounds(0, 7), &control, &account).unwrap();
         let mut output = Vec::new();
@@ -579,7 +579,7 @@ fn error_after_last_sample_is_observed_before_the_stream_advances() {
     let mut input = GeneratedSeries::new(2, 2, counter);
     input.fail_terminal = true;
     let control = Control::default();
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let mut reader = open_cursor(
         &input,
         bounds(counter(0).time_ms, counter(1).time_ms),
@@ -614,7 +614,7 @@ fn computed_replay_uses_its_own_live_outputs_and_reuses_released_slots() {
         value: SampleValue::Float(-(i as f64)),
     });
     let control = Control::default();
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let mut stored = open_cursor(&input, bounds(0, 8), &control, &account).unwrap();
     let produced = Cell::new(0);
     let mut mapped = computed_floats(bounds(0, 8), 16, &account, |span, control, emit| {
@@ -666,7 +666,7 @@ fn computed_replay_uses_its_own_live_outputs_and_reuses_released_slots() {
 #[test]
 fn downstream_error_stops_upstream_production() {
     let control = Control::default();
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let produced = Cell::new(0);
     let mut reader = computed_floats(bounds(0, 9), 16, &account, |span, _, emit| {
         for time in span.start_ms..=span.end_ms {
@@ -702,7 +702,7 @@ fn downstream_error_stops_upstream_production() {
 #[test]
 fn ignoring_a_rejected_publication_cannot_commit_a_partial_interval() {
     let control = Control::default();
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let mut reader = computed_floats(bounds(0, 3), 4, &account, |span, _, emit| {
         for time in span.start_ms..=span.end_ms {
             let _ = emit(time, 0, 1.0);
@@ -740,7 +740,7 @@ fn counter_reset_replay_and_computed_rate_use_independent_anchors() {
             start_time_ms: 0,
             value: SampleValue::Float([60., 120., 30., 90., 150.][i]),
         });
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let window = RateWindow {
             start_ms: 0,

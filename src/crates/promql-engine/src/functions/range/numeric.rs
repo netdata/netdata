@@ -334,7 +334,7 @@ mod tests {
     use super::*;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::EngineAccounting,
+        base::accounting::QueryAccounting,
         histogram::FloatHistogram,
         storage::{Interrupted, Series, TimeBounds},
         testing::{live_window, test_storage::GeneratedSeries},
@@ -495,7 +495,7 @@ mod tests {
                     (3, acquisition_one_float, true, true, false),
                     (3, acquisition_stale, false, false, false),
                 ] {
-                    let account = EngineAccounting::default().query();
+                    let account = QueryAccounting::default();
                     let source = GeneratedSeries::new(count, page, sample);
                     let result = evaluate(
                         &source,
@@ -538,7 +538,7 @@ mod tests {
             NumericRangeFunction::PredictLinear,
         ] {
             for mode in 0..2 {
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let mut source = GeneratedSeries::new(3, 1, acquisition_linear);
                 source.fail_page = Some(if mode == 0 { 0 } else { 2 });
                 let result = evaluate(
@@ -576,7 +576,7 @@ mod tests {
             NumericRangeFunction::PredictLinear,
         ] {
             for page in [1, 17, 1024] {
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let source = GeneratedSeries::new(2048, page, acquisition_linear);
                 let completed = evaluate(
                     &source,
@@ -595,7 +595,7 @@ mod tests {
                 let completed_work = account.snapshot().work;
                 drop(completed);
                 assert_acquisition_closed(&source, &account);
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let control = Control::default();
                 let source = GeneratedSeries::new(2048, page, acquisition_linear);
                 // The streaming reader charges its row work as units observed while the
@@ -653,8 +653,7 @@ mod tests {
 
         // Original registered Go functions retain the sample NaN through prediction.
         for page in [1, 17, 1024] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let source = GeneratedSeries::new(4, page, middle);
             for function in [
                 NumericRangeFunction::Deriv,
@@ -699,8 +698,7 @@ mod tests {
                         linear
                     };
                     let source = GeneratedSeries::new(count, page, sample);
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
+                    let account = QueryAccounting::default();
                     let parameters = if function == NumericRangeFunction::Smoothing {
                         [0.5, 0.5]
                     } else {
@@ -782,7 +780,7 @@ mod tests {
         }
 
         for page in [1, 17, 1024] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let source = GeneratedSeries::new(4, page, changing);
             let result = evaluate(
                 &source,
@@ -857,8 +855,7 @@ mod tests {
         }
 
         for page in [1, 17, 1024] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let control = Control::default();
             for count in [0, 1] {
                 let source = GeneratedSeries::new(count, page, stale);

@@ -64,7 +64,7 @@ impl<'a> Work<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     fn check_utf8(work: Work<'_>, bytes: &[u8]) {
         let expected = std::str::from_utf8(bytes);
@@ -84,8 +84,7 @@ mod tests {
 
     #[test]
     fn utf8_validation_matches_byte_and_scalar_boundaries() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let work = Work::new(Some(&account));
         for byte in 0..=255 {
             check_utf8(work, &[byte]);
@@ -116,8 +115,7 @@ mod tests {
 
     #[test]
     fn utf8_validation_charges_only_through_the_first_malformed_byte() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let work = Work::new(Some(&account));
         for malformed in [
             b"\x80".as_slice(),

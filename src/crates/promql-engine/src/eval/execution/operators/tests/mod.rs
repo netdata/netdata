@@ -41,7 +41,7 @@ fn collect(
     request: QueryRequest,
 ) -> (CollectedResult, QueryObservations) {
     let control = Control::default();
-    let output = EngineAccounting::default().query();
+    let output = QueryAccounting::default();
     let mut sink = Collector::new(&output);
     let report = q.execute_reported(p, request, &control, &mut sink);
     report.result.unwrap();
@@ -105,8 +105,8 @@ fn assert_overlapping_window_rows(
         )))
     ));
     assert_eq!(
-        (sink.begins, sink.points, sink.commits, sink.aborts),
-        (1, provisional, 0, 1)
+        (sink.begins, sink.points, sink.commits),
+        (1, provisional, 0)
     );
     assert!(report.annotations.is_empty());
     provider.assert_closed();
@@ -117,24 +117,19 @@ struct Transaction {
     begins: usize,
     points: usize,
     commits: usize,
-    aborts: usize,
-    retain_labels: bool,
     label_events: Option<Vec<(usize, usize)>>,
     require_closed: Option<std::sync::Arc<crate::testing::test_storage::CursorCounts>>,
     cancel_on_chunk: Option<crate::storage::Cancellation>,
+    fail_on_chunk: bool,
+    fail_on_commit: bool,
 }
 
 impl OutputSink for Transaction {
-    fn retains_series_labels(&self) -> bool {
-        self.retain_labels
-    }
-
-    fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
+    fn begin(&mut self, _: OutputHeader) {
         self.begins += 1;
-        Ok(())
     }
 
-    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
+    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), ExecutionError> {
         if let OutputChunk::Series {
             series_id,
             labels,
@@ -154,17 +149,28 @@ impl OutputSink for Transaction {
             if let Some(token) = self.cancel_on_chunk.take() {
                 token.cancel();
             }
+            if self.fail_on_chunk {
+                return Err(ExecutionError::Sink(b"chunk".to_vec()));
+            }
         }
         Ok(())
     }
 
-    fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
+    fn commit(&mut self, _: &QueryObservations) -> Result<(), ExecutionError> {
         self.commits += 1;
+        if self.fail_on_commit {
+            return Err(ExecutionError::Sink(b"commit".to_vec()));
+        }
         Ok(())
     }
 
-    fn abort(&mut self) {
-        self.aborts += 1;
+    fn final_identity(
+        &mut self,
+        _: usize,
+        _: usize,
+        _: crate::storage::LabelsRef<'_>,
+    ) -> Result<(), ExecutionError> {
+        unreachable!("no delayed name")
     }
 }
 

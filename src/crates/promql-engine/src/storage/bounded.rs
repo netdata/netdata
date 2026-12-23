@@ -151,86 +151,50 @@ impl<S: Series> Series for BoundedSeries<S> {
 }
 
 impl<V: VectorCursor> VectorCursor for BoundedCursor<V> {
-    fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError> {
+    fn next(&mut self, until_ms: i64, row: &mut Row) -> Result<CursorNext<'_>, StorageError> {
         match self.forward(until_ms) {
-            Ok((value, until_ms)) => value.next(until_ms, control),
+            Ok((value, until_ms)) => value.next(until_ms, row),
             Err(outside) => Ok(outside),
         }
     }
 
-    fn next_with(
-        &mut self,
-        until_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<CursorNext<'_>, StorageError> {
-        match self.forward(until_ms) {
-            Ok((value, until_ms)) => value.next_with(until_ms, row),
-            Err(outside) => Ok(outside),
-        }
-    }
-
-    fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
-        let from_ms = self.release_from(from_ms);
+    fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), StorageError> {
+        // What lies after the range holds no sample.
+        let from_ms = from_ms.min(self.range.end_ms.saturating_add(1));
         self.value
             .as_mut()
-            .map_or(Ok(()), |value| value.release(from_ms, control))
+            .map_or(Ok(()), |value| value.release(from_ms, row))
     }
 
-    fn release_with(
-        &mut self,
-        from_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<(), StorageError> {
-        let from_ms = self.release_from(from_ms);
+    fn window(&mut self, first_ms: i64, row: &mut Row) -> Result<(), StorageError> {
+        self.replays_nothing = first_ms > self.range.end_ms;
+        if self.replays_nothing {
+            return Ok(());
+        }
+        let first_ms = first_ms.max(self.range.start_ms);
         self.value
             .as_mut()
-            .map_or(Ok(()), |value| value.release_with(from_ms, row))
-    }
-
-    fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
-        match self.replay_from(first_ms) {
-            Some((value, first_ms)) => value.window(first_ms, control),
-            None => Ok(()),
-        }
-    }
-
-    fn window_with(
-        &mut self,
-        first_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<(), StorageError> {
-        match self.replay_from(first_ms) {
-            Some((value, first_ms)) => value.window_with(first_ms, row),
-            None => Ok(()),
-        }
+            .map_or(Ok(()), |value| value.window(first_ms, row))
     }
 
     fn window_next(
         &mut self,
         until_ms: i64,
-        control: &Control,
+        row: &mut Row,
     ) -> Result<CursorNext<'_>, StorageError> {
-        match self.replay(until_ms) {
-            Some((value, until_ms)) => value.window_next(until_ms, control),
-            None => Ok(CursorNext::End),
+        if self.replays_nothing || until_ms < self.range.start_ms {
+            return Ok(CursorNext::End);
         }
-    }
-
-    fn window_next_with(
-        &mut self,
-        until_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<CursorNext<'_>, StorageError> {
-        match self.replay(until_ms) {
-            Some((value, until_ms)) => value.window_next_with(until_ms, row),
-            None => Ok(CursorNext::End),
-        }
+        let until_ms = until_ms.min(self.range.end_ms);
+        self.value.as_mut().map_or(Ok(CursorNext::End), |value| {
+            value.window_next(until_ms, row)
+        })
     }
 }
 
-/// A reader's bounds can be wider than the selector's range. These turn its times into times of the provider's cursor;
-/// what lies outside the range holds no sample.
 impl<V: VectorCursor> BoundedCursor<V> {
+    /// The provider's cursor and the time up to which it reads. A reader's bounds can be wider than the selector's range,
+    /// and what lies outside the range holds no sample.
     #[inline(always)]
     fn forward(&mut self, until_ms: i64) -> Result<(&mut V, i64), CursorNext<'static>> {
         let range = self.range;
@@ -242,38 +206,12 @@ impl<V: VectorCursor> BoundedCursor<V> {
         }
         Ok((value, until_ms.min(range.end_ms)))
     }
-
-    #[inline(always)]
-    fn release_from(&self, from_ms: i64) -> i64 {
-        from_ms.min(self.range.end_ms.saturating_add(1))
-    }
-
-    fn replay_from(&mut self, first_ms: i64) -> Option<(&mut V, i64)> {
-        let range = self.range;
-        self.replays_nothing = first_ms > range.end_ms;
-        if self.replays_nothing {
-            return None;
-        }
-        self.value
-            .as_mut()
-            .map(|value| (value, first_ms.max(range.start_ms)))
-    }
-
-    #[inline(always)]
-    fn replay(&mut self, until_ms: i64) -> Option<(&mut V, i64)> {
-        let range = self.range;
-        if self.replays_nothing || until_ms < range.start_ms {
-            return None;
-        }
-        self.value
-            .as_mut()
-            .map(|value| (value, until_ms.min(range.end_ms)))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base::accounting::QueryAccounting;
     use crate::model::value::{SampleRef, SampleValueRef};
     use crate::storage::Provider;
 
@@ -318,7 +256,7 @@ mod tests {
     }
 
     impl VectorCursor for Wide {
-        fn next(&mut self, _: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
+        fn next(&mut self, _: i64, _: &mut Row) -> Result<CursorNext<'_>, StorageError> {
             Ok(CursorNext::Point(crate::model::point::Point {
                 sample: SampleRef {
                     time_ms: 0,
@@ -329,15 +267,15 @@ mod tests {
             }))
         }
 
-        fn release(&mut self, _: i64, _: &Control) -> Result<(), StorageError> {
+        fn release(&mut self, _: i64, _: &mut Row) -> Result<(), StorageError> {
             Ok(())
         }
 
-        fn window(&mut self, _: i64, _: &Control) -> Result<(), StorageError> {
+        fn window(&mut self, _: i64, _: &mut Row) -> Result<(), StorageError> {
             Ok(())
         }
 
-        fn window_next(&mut self, _: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
+        fn window_next(&mut self, _: i64, _: &mut Row) -> Result<CursorNext<'_>, StorageError> {
             Ok(CursorNext::End)
         }
     }
@@ -349,7 +287,6 @@ mod tests {
     ) -> BoundedSelection<Q::Selection<'a>> {
         let request = SelectionRequest {
             matchers: &[],
-            hints: Default::default(),
             bounds,
         };
         select(query, request, control).unwrap()
@@ -371,6 +308,8 @@ mod tests {
         // The provider has a sample at each second and refuses a time outside the bounds of its cursor.
         let provider = crate::testing::test_storage::FixtureProvider::new(10, 1, 1);
         let control = Control::default();
+        let account = QueryAccounting::default();
+        let mut row = Row::new(&control, &account);
         let wide = TimeBounds {
             start_ms: 1000,
             end_ms: 9000,
@@ -387,15 +326,15 @@ mod tests {
         let series = selection.next(&control).unwrap().unwrap();
         let mut cursor = series.vector_cursor(wide, &control).unwrap();
         assert!(matches!(
-            cursor.next(2999, &control).unwrap(),
+            cursor.next(2999, &mut row).unwrap(),
             CursorNext::BeforeNext
         ));
         assert_eq!(
-            times(|| time(cursor.next(9000, &control).unwrap())),
+            times(|| time(cursor.next(9000, &mut row).unwrap())),
             [3000, 4000, 5000, 6000]
         );
         assert!(matches!(
-            cursor.next(9000, &control).unwrap(),
+            cursor.next(9000, &mut row).unwrap(),
             CursorNext::End
         ));
         for (first, until, expected) in [
@@ -406,21 +345,21 @@ mod tests {
             // A replay after the range leaves nothing behind for the next one.
             (4000, 4999, &[4000]),
         ] {
-            cursor.window(first, &control).unwrap();
+            cursor.window(first, &mut row).unwrap();
             assert_eq!(
-                times(|| time(cursor.window_next(until, &control).unwrap())),
+                times(|| time(cursor.window_next(until, &mut row).unwrap())),
                 expected,
                 "{first}..{until}"
             );
         }
-        cursor.release(8000, &control).unwrap();
-        cursor.window(8000, &control).unwrap();
+        cursor.release(8000, &mut row).unwrap();
+        cursor.window(8000, &mut row).unwrap();
         assert!(matches!(
-            cursor.window_next(9000, &control).unwrap(),
+            cursor.window_next(9000, &mut row).unwrap(),
             CursorNext::End
         ));
         assert!(matches!(
-            cursor.next(9000, &control).unwrap(),
+            cursor.next(9000, &mut row).unwrap(),
             CursorNext::End
         ));
         drop(cursor);
@@ -440,13 +379,13 @@ mod tests {
         };
         let mut cursor = series.vector_cursor(late, &control).unwrap();
         assert!(matches!(
-            cursor.next(9000, &control).unwrap(),
+            cursor.next(9000, &mut row).unwrap(),
             CursorNext::End
         ));
-        cursor.release(7000, &control).unwrap();
-        cursor.window(7000, &control).unwrap();
+        cursor.release(7000, &mut row).unwrap();
+        cursor.window(7000, &mut row).unwrap();
         assert!(matches!(
-            cursor.window_next(9000, &control).unwrap(),
+            cursor.window_next(9000, &mut row).unwrap(),
             CursorNext::End
         ));
         assert_eq!(opened(), 1);
@@ -460,6 +399,8 @@ mod tests {
     #[test]
     fn a_record_wider_than_the_lookback_is_served_before_the_range() {
         let control = Control::default();
+        let account = QueryAccounting::default();
+        let mut row = Row::new(&control, &account);
         for (span, served) in [
             (SelectorSpan::default(), false),
             (
@@ -480,7 +421,7 @@ mod tests {
             let mut cursor = series.vector_cursor(bounds(0), &control).unwrap();
             // The only record is at 0.
             assert_eq!(
-                matches!(cursor.next(0, &control).unwrap(), CursorNext::Point(_)),
+                matches!(cursor.next(0, &mut row).unwrap(), CursorNext::Point(_)),
                 served
             );
         }

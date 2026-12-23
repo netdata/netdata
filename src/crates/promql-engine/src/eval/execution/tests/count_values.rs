@@ -21,20 +21,18 @@ fn count_values_preserves_distinct_text_and_changing_output_identities() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(3, page, 2);
         provider.series[0].source.sample = first;
         provider.series[1].source.sample = second;
         for delayed in [false, true] {
-            let query = engine
-                .compile(
-                    b"count_values((\"v\"), counter_total)",
-                    options(delayed),
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                b"count_values((\"v\"), counter_total)",
+                options(delayed),
+                &control,
+            )
+            .unwrap();
             let (result, _) = query
                 .collect(
                     &provider,
@@ -87,7 +85,6 @@ fn count_values_preserves_distinct_text_and_changing_output_identities() {
 
 #[test]
 fn count_values_invalid_name_precedes_child_expansion_and_retains_quoted_bytes() {
-    let engine = Engine::default();
     let control = Control::default();
     let provider = FixtureProvider::new(1, 1, 1);
     for (source, expected) in [
@@ -101,9 +98,7 @@ fn count_values_invalid_name_precedes_child_expansion_and_retains_quoted_bytes()
         ),
     ] {
         let selected = provider.counts.selections_opened.load(Ordering::SeqCst);
-        let query = engine
-            .compile(source, EngineOptions::default(), &control)
-            .unwrap();
+        let query = CompiledQuery::compile(source, EngineOptions::default(), &control).unwrap();
         let report =
             query.collect_reported(&provider, QueryRequest::Instant { time_ms: 0 }, &control);
         let Err(ExecutionError::Evaluation(EvaluationError::Runtime(message))) = &report.result
@@ -171,7 +166,6 @@ fn count_values_preserves_raw_custom_histogram_fields_until_string_evaluation() 
         result
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     for page in [1, 17, 1024] {
         for settings in [options(false), options(true)] {
@@ -188,9 +182,12 @@ fn count_values_preserves_raw_custom_histogram_fields_until_string_evaluation() 
             ] {
                 let mut provider = FixtureProvider::new(1, page, 1);
                 provider.series[0].source.sample = sample;
-                let query = engine
-                    .compile(b"count_values(\"v\",counter_total)", settings, &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    b"count_values(\"v\",counter_total)",
+                    settings,
+                    &control,
+                )
+                .unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Instant { time_ms: 0 },
@@ -234,7 +231,6 @@ fn count_values_plural_results_precede_lookup_work_bound() {
                         "count_values by(id)(\"outer\",count_values by(id)(\"value\",m))",
                     ),
                 ] {
-                    let engine = Engine::default();
                     let control = Control::default();
                     let mut provider = FixtureProvider::new(3, 17, count);
                     for (index, series) in provider.series.iter_mut().enumerate() {
@@ -244,17 +240,16 @@ fn count_values_plural_results_precede_lookup_work_bound() {
                         ];
                         series.source.sample = sample;
                     }
-                    let query = engine
-                        .compile(
-                            expression.as_bytes(),
-                            EngineOptions {
-                                lookback_ms: 1,
-                                delayed_name_removal: delayed,
-                                ..EngineOptions::default()
-                            },
-                            &control,
-                        )
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        expression.as_bytes(),
+                        EngineOptions {
+                            lookback_ms: 1,
+                            delayed_name_removal: delayed,
+                            ..EngineOptions::default()
+                        },
+                        &control,
+                    )
+                    .unwrap();
                     let request = if range {
                         QueryRequest::Range {
                             start_ms: 0,
@@ -382,7 +377,6 @@ fn count_values_plural_results_precede_lookup_work_bound() {
 
 #[test]
 fn nested_count_values_reads_each_child_once_per_activation() {
-    let engine = Engine::default();
     let control = Control::default();
     for metrics in [32, 64] {
         for depth in [1, 2, 4, 8] {
@@ -391,9 +385,9 @@ fn nested_count_values_reads_each_child_once_per_activation() {
             for level in 0..depth {
                 source = format!("count_values(\"v{level}\",{source})");
             }
-            let query = engine
-                .compile(source.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let (result, observations) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                 .unwrap();

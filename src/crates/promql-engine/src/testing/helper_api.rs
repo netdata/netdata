@@ -4,15 +4,15 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::{
-    base::accounting::EngineAccounting,
+    base::accounting::QueryAccounting,
     eval::execution::{
-        CompileError, CompiledQuery, Engine, EngineOptions, ExecutionReport, PreciseQueryRequest,
+        CompileError, CompiledQuery, EngineOptions, ExecutionReport, PreciseQueryRequest,
         QueryRequest,
     },
     frontend::{
         Span,
         ast::ParserOptions,
-        parser::{ParseOutput, parse_in},
+        parser::{ParseOutput, parse_in, parse_metric_selector_in},
         token::TokenKind,
     },
     histogram::{
@@ -24,6 +24,7 @@ use crate::{
         layout::{compact_float_pair_with, reduce_float_in_place_with},
         work::{HistogramEvaluationError, HistogramWork},
     },
+    http::json,
     model::{annotations::AnnotationBuilder, result::CollectedResult},
     storage::{Control, Provider},
 };
@@ -146,8 +147,7 @@ pub fn native_histogram_annotation(
     query: &[u8],
     start: isize,
 ) -> (Vec<u8>, Vec<u8>) {
-    let engine = EngineAccounting::default();
-    let account = engine.query();
+    let account = QueryAccounting::default();
     let mut builder = AnnotationBuilder::new();
     // The builder reads the position as `span.start as isize`; a negative start wraps and back.
     let span = Span {
@@ -430,29 +430,26 @@ pub fn histogram_stddev(h: FloatHistogramRef<'_>) -> f64 {
 
 // Query entry points of the query helper.
 
-impl Engine {
+impl CompiledQuery {
     pub fn compile(
-        &self,
         source: &[u8],
         options: EngineOptions,
         control: &Control,
     ) -> Result<CompiledQuery, CompileError> {
         catch_unwind(AssertUnwindSafe(|| {
-            let account = self.accounting.query();
-            self.compile_accounted(source, options, control, &account)
+            let account = QueryAccounting::default();
+            Self::compile_accounted(source, options, control, &account)
         }))
         .unwrap_or(Err(CompileError::Internal))
     }
-}
 
-impl CompiledQuery {
     pub fn collect_reported<P: Provider>(
         &self,
         provider: &P,
         request: QueryRequest,
         control: &Control,
     ) -> ExecutionReport<CollectedResult> {
-        let account = self.execution_accounting();
+        let account = QueryAccounting::default();
         self.collect_reported_in(provider, request, control, &account)
     }
 
@@ -462,7 +459,7 @@ impl CompiledQuery {
         request: PreciseQueryRequest,
         control: &Control,
     ) -> ExecutionReport<CollectedResult> {
-        let account = self.execution_accounting();
+        let account = QueryAccounting::default();
         self.collect_precise_reported_in(provider, request, control, &account)
     }
 }
@@ -471,6 +468,35 @@ impl CompiledQuery {
 
 pub fn parse(input: &[u8], options: ParserOptions) -> ParseOutput {
     parse_in(input, options, None)
+}
+
+/// As the parameter `match[]`.
+pub fn parse_selector(input: &[u8]) -> ParseOutput {
+    parse_metric_selector_in(input, ParserOptions::default(), None)
+}
+
+// JSON of the HTTP API.
+
+fn json_text(write: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+    let mut text = Vec::new();
+    write(&mut text);
+    text
+}
+
+pub fn value_text(value: f64) -> Vec<u8> {
+    json_text(|text| json::quoted_float(text, value))
+}
+
+pub fn scalar_value_text(value: f64) -> Vec<u8> {
+    json_text(|text| json::scalar(text, value))
+}
+
+pub fn sample_time_text(time_ms: i64) -> Vec<u8> {
+    json_text(|text| json::time(text, time_ms))
+}
+
+pub fn scalar_time_text(time_ms: i64) -> Vec<u8> {
+    json_text(|text| json::scalar_time(text, time_ms))
 }
 
 // Numeric entry points of the kernel helper.

@@ -1400,13 +1400,13 @@ impl ComputedWindowState {
 mod tests {
     use super::*;
     use crate::{
-        base::accounting::EngineAccounting, eval::series::Row, histogram::FloatHistogram,
+        base::accounting::QueryAccounting, eval::series::Row, histogram::FloatHistogram,
         model::annotations::AnnotationKind, model::value::SampleValueRef,
     };
 
     #[test]
     fn computed_tallies_expire_both_lanes_at_the_same_left_edge() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let row = Row::new(&control, &account);
         let histogram = FloatHistogram {
@@ -1499,7 +1499,7 @@ mod tests {
 
     #[test]
     fn computed_instant_tail_defers_the_exact_upper_histogram() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let row = Row::new(&control, &account);
         let histogram = FloatHistogram {

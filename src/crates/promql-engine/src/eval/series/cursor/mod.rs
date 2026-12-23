@@ -707,9 +707,11 @@ impl<C: VectorCursor> CursorSource<C> {
 
     #[inline(always)]
     fn pull(&mut self, bounds: TimeBounds, row: &mut Row) -> Result<CursorNext<'_>, StorageError> {
-        let next = self.cursor.next_with(bounds.end_ms, row);
-        if matches!(next, Ok(CursorNext::End)) {
-            self.exhausted = true;
+        let next = self.cursor.next(bounds.end_ms, row);
+        match next {
+            Ok(CursorNext::Point(_)) => row.sample_fetched(),
+            Ok(CursorNext::End) => self.exhausted = true,
+            _ => (),
         }
         next
     }
@@ -745,13 +747,13 @@ impl<C: VectorCursor> SeriesSource for CursorSource<C> {
     fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
         row.provider_call();
         self.cursor
-            .release_with(from_ms, row)
+            .release(from_ms, row)
             .map_err(|error| error.into())
     }
 
     fn window(&mut self, first_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
         row.account.provider_call();
-        self.cursor.window_with(first_ms, row)?;
+        self.cursor.window(first_ms, row)?;
         Ok(())
     }
 
@@ -761,7 +763,10 @@ impl<C: VectorCursor> SeriesSource for CursorSource<C> {
         row: &mut Row,
     ) -> Result<CursorNext<'_>, ExecutionError> {
         row.provider_call();
-        let next = self.cursor.window_next_with(until_ms, row)?;
+        let next = self.cursor.window_next(until_ms, row)?;
+        if matches!(next, CursorNext::Point(_)) {
+            row.sample_fetched();
+        }
         Ok(next)
     }
 }

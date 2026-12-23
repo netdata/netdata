@@ -74,7 +74,7 @@ pub(crate) fn quantile_ram(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{base::accounting::EngineAccounting, storage::Control};
+    use crate::{base::accounting::QueryAccounting, storage::Control};
 
     #[test]
     fn current_window_ram_keeps_nan_and_zero_sort_semantics() {
@@ -94,8 +94,7 @@ mod tests {
             0x4000_0000_0000_0000,
         ];
         let plan = Plan::new(0.5, bits.len() as u64);
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let row = crate::eval::series::Row::new(&control, &account);
         let mut scratch = Vec::new();

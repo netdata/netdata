@@ -277,8 +277,7 @@ short aclk_http_msg_v2_body(mqtt_wss_client client, const char *topic, const cha
     PROMQL_ACLK_ENVELOPE envelope = {.message_id = msg_id, .headers = http_headers,
         .headers_length = http_headers_len, .timestamp = now_realtime_usec(), .session = aclk_session_load(),
         .execution_time = t_exec, .received_time = created, .version = ACLK_HEADER_VERSION, .code = http_code};
-    int error = 0;
-    struct mqtt_payload_source *source = promql_aclk_source(body, &envelope, &error);
+    struct mqtt_payload_source *source = promql_aclk_source(body, &envelope);
     uint16_t packet_id = 0;
     int rc = source ? mqtt_wss_publish_source(client, topic, source, MQTT_WSS_PUB_QOS1, &packet_id) : 1;
     if(rc == MQTT_WSS_ERR_MSG_TOO_BIG) {

@@ -275,7 +275,6 @@ fn emit_point(
             value: converted.as_ref().map_or(value, OwnedValue::as_ref),
         },
         control,
-        account,
     )?;
     account.output(1);
     Ok(())
@@ -298,9 +297,7 @@ mod tests {
     }
 
     fn compile(source: &[u8]) -> CompiledQuery {
-        Engine::default()
-            .compile(source, EngineOptions::default(), &Control::default())
-            .unwrap()
+        CompiledQuery::compile(source, EngineOptions::default(), &Control::default()).unwrap()
     }
 
     #[test]
@@ -314,19 +311,17 @@ mod tests {
             }
         }
 
-        let engine = Engine::default();
         let control = Control::default();
         let mut settings = EngineOptions::default();
         settings.parser.extended_range_selectors = true;
         settings.lookback_ms = 1500;
         for (modifier, left, right) in [("anchored", 10.0, 5.0), ("smoothed", 7.5, 3.5)] {
-            let query = engine
-                .compile(
-                    format!("counter_total[1s] {modifier}").as_bytes(),
-                    settings,
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                format!("counter_total[1s] {modifier}").as_bytes(),
+                settings,
+                &control,
+            )
+            .unwrap();
             let mut provider = FixtureProvider::new(4, 1, 1);
             provider.series[0].source.sample = sample;
             let report = query.collect_reported(&provider, instant(0), &control);
@@ -500,7 +495,7 @@ mod tests {
                 let mut provider = FixtureProvider::new(2, page, 1);
                 provider.series[0].source.sample = sample;
                 provider.series[0].source.fail_position = Some(2usize.div_ceil(page));
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let mut sink = Collector::new(&account);
                 let report = query.execute_reported(
                     &provider,

@@ -25,7 +25,6 @@ fn literal_filters_on_rates_keep_matches_and_read_each_point_once() {
                     for scalar in [0.0, value / 2.0, value, value + 1.0] {
                         for operator in ["==", "!=", ">", "<", ">=", "<="] {
                             for left in [false, true] {
-                                let engine = Engine::default();
                                 let control = Control::default();
                                 let mut provider = FixtureProvider::new(4, page, 4);
                                 for index in [0, 2] {
@@ -57,16 +56,15 @@ fn literal_filters_on_rates_keep_matches_and_read_each_point_once() {
                                         keep.then_some((ordinal, value))
                                     })
                                     .collect();
-                                let query = engine
-                                    .compile(
-                                        expression.as_bytes(),
-                                        EngineOptions {
-                                            start_timestamps,
-                                            ..options(delayed)
-                                        },
-                                        &control,
-                                    )
-                                    .unwrap();
+                                let query = CompiledQuery::compile(
+                                    expression.as_bytes(),
+                                    EngineOptions {
+                                        start_timestamps,
+                                        ..options(delayed)
+                                    },
+                                    &control,
+                                )
+                                .unwrap();
                                 let report = query.collect_reported(
                                     &provider,
                                     QueryRequest::Instant { time_ms: 4000 },
@@ -118,16 +116,18 @@ fn literal_filter_checks_labels_and_actual_acquisitions() {
         for delayed in [false, true] {
             for function in ["rate", "increase"] {
                 for left in [false, true] {
-                    let engine = Engine::default();
                     let child = format!("{function}(counter_total[4s])");
                     let expression = if left {
                         format!("0 < {child}")
                     } else {
                         format!("{child} > 0")
                     };
-                    let query = engine
-                        .compile(expression.as_bytes(), options(delayed), &Control::default())
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        expression.as_bytes(),
+                        options(delayed),
+                        &Control::default(),
+                    )
+                    .unwrap();
                     let control = Control::default();
                     let provider = FixtureProvider::new(4, page, 1);
                     let (report, labels) =
@@ -224,7 +224,6 @@ fn literal_rate_arithmetic_preserves_values_and_read_statistics() {
                         }
                         for operator in ["+", "-", "*", "/", "^", "%", "atan2"] {
                             for left in [false, true] {
-                                let engine = Engine::default();
                                 let control = Control::default();
                                 let mut provider = FixtureProvider::new(4, page, 4);
                                 if function == "resets" {
@@ -243,16 +242,15 @@ fn literal_rate_arithmetic_preserves_values_and_read_statistics() {
                                 } else {
                                     format!("{child} {operator} 2")
                                 };
-                                let query = engine
-                                    .compile(
-                                        expression.as_bytes(),
-                                        EngineOptions {
-                                            start_timestamps,
-                                            ..options(delayed)
-                                        },
-                                        &control,
-                                    )
-                                    .unwrap();
+                                let query = CompiledQuery::compile(
+                                    expression.as_bytes(),
+                                    EngineOptions {
+                                        start_timestamps,
+                                        ..options(delayed)
+                                    },
+                                    &control,
+                                )
+                                .unwrap();
                                 let report = query.collect_reported(
                                     &provider,
                                     QueryRequest::Instant { time_ms: 4000 },
@@ -350,7 +348,6 @@ fn boolean_rate_preparation_preserves_values_and_read_statistics() {
                 for scalar in [0.0, value, value + 1.0] {
                     for operator in ["==", "!=", ">", "<", ">=", "<="] {
                         for left in [false, true] {
-                            let engine = Engine::default();
                             let control = Control::default();
                             let provider = FixtureProvider::new(4, page, 4);
                             let child = format!("{function}(counter_total[4s])");
@@ -359,9 +356,12 @@ fn boolean_rate_preparation_preserves_values_and_read_statistics() {
                             } else {
                                 format!("{child} {operator} bool {scalar}")
                             };
-                            let query = engine
-                                .compile(expression.as_bytes(), options(delayed), &control)
-                                .unwrap();
+                            let query = CompiledQuery::compile(
+                                expression.as_bytes(),
+                                options(delayed),
+                                &control,
+                            )
+                            .unwrap();
                             let report = query.collect_reported(
                                 &provider,
                                 QueryRequest::Instant { time_ms: 4000 },
@@ -438,7 +438,6 @@ fn literal_rate_preparation_keeps_sparse_ordinals_and_actual_read_failures() {
                     ("resets", 0.0),
                     ("deriv", 1.0),
                 ] {
-                    let engine = Engine::default();
                     let control = Control::default();
                     let suffix = if boolean {
                         "> bool 0".to_owned()
@@ -448,9 +447,9 @@ fn literal_rate_preparation_keeps_sparse_ordinals_and_actual_read_failures() {
                         format!("/ {value}")
                     };
                     let expression = format!("{function}(counter_total[4s]) {suffix}");
-                    let query = engine
-                        .compile(expression.as_bytes(), options(delayed), &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(expression.as_bytes(), options(delayed), &control)
+                            .unwrap();
                     let mut provider = FixtureProvider::new(4, page, 4);
                     for series in &mut provider.series {
                         series.source.counters = Default::default();
@@ -554,7 +553,6 @@ fn literal_rate_preparation_keeps_empty_warnings_and_native_fallback() {
                             continue;
                         }
                         for ordinary in [false, true] {
-                            let engine = Engine::default();
                             let control = Control::default();
                             let mut provider =
                                 FixtureProvider::new(4, page, 1 + usize::from(ordinary));
@@ -580,13 +578,12 @@ fn literal_rate_preparation_keeps_empty_warnings_and_native_fallback() {
                                     _ => unreachable!(),
                                 }
                             };
-                            let query = engine
-                                .compile(
-                                    format!("{function}(counter_total[4s]) {suffix}").as_bytes(),
-                                    options(delayed),
-                                    &control,
-                                )
-                                .unwrap();
+                            let query = CompiledQuery::compile(
+                                format!("{function}(counter_total[4s]) {suffix}").as_bytes(),
+                                options(delayed),
+                                &control,
+                            )
+                            .unwrap();
                             let report = query.collect_reported(
                                 &provider,
                                 QueryRequest::Instant { time_ms: 4000 },
@@ -728,7 +725,6 @@ fn literal_rate_preparation_keeps_late_input_errors_before_duplicates() {
             }
             for delayed in [false, true] {
                 for failed in [false, true] {
-                    let engine = Engine::default();
                     let control = Control::default();
                     let mut provider = FixtureProvider::new(4, 1, 3);
                     for (index, series) in provider.series.iter_mut().enumerate() {
@@ -738,13 +734,12 @@ fn literal_rate_preparation_keeps_late_input_errors_before_duplicates() {
                         }
                     }
                     provider.series[2].source.fail_page = failed.then_some(1);
-                    let query = engine
-                        .compile(
-                            format!("{function}({{job=\"worker\"}}[4s]) {suffix}").as_bytes(),
-                            options(delayed),
-                            &control,
-                        )
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        format!("{function}({{job=\"worker\"}}[4s]) {suffix}").as_bytes(),
+                        options(delayed),
+                        &control,
+                    )
+                    .unwrap();
                     let mut sink = RecordingSink::default();
                     let report = query.execute_reported(
                         &provider,
@@ -763,7 +758,7 @@ fn literal_rate_preparation_keeps_late_input_errors_before_duplicates() {
                     } else {
                         assert!(is_duplicate(error));
                     }
-                    assert!(sink.aborted && !sink.committed);
+                    assert!(!sink.committed);
                     // Delayed cleanup has published the first equal-key member and the independent third member.
                     assert_eq!(sink.chunks, 2 * usize::from(delayed && !failed));
                     provider.assert_closed();
@@ -795,19 +790,17 @@ fn literal_rate_preparation_keeps_late_input_errors_before_duplicates() {
         for delayed in [false, true] {
             for suffix in ["+ 2", "> bool 0"] {
                 for failed in [None, Some(1), Some(2)] {
-                    let engine = Engine::default();
                     let control = Control::default();
                     let mut provider = FixtureProvider::new(3, page, 1);
                     provider.series[0].source.sample = reset_error_sample;
                     provider.series[0].source.fail_position = (failed == Some(1)).then_some(0);
                     provider.series[0].source.fail_terminal = failed == Some(2);
-                    let query = engine
-                        .compile(
-                            format!("resets(counter_total[4s]) {suffix}").as_bytes(),
-                            options(delayed),
-                            &control,
-                        )
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        format!("resets(counter_total[4s]) {suffix}").as_bytes(),
+                        options(delayed),
+                        &control,
+                    )
+                    .unwrap();
                     let mut sink = RecordingSink::default();
                     let report = query.execute_reported(
                         &provider,
@@ -839,7 +832,7 @@ fn literal_rate_preparation_keeps_late_input_errors_before_duplicates() {
                         // The initial scan and any retained replay share one cursor.
                         1
                     );
-                    assert!(sink.aborted && !sink.committed && sink.chunks == 0);
+                    assert!(!sink.committed && sink.chunks == 0);
                     provider.assert_closed();
                 }
             }
@@ -859,7 +852,6 @@ fn derived_float_completion_avoids_nested_restarts_after_complete_results() {
     for delayed in [false, true] {
         for count in [16_usize, 64] {
             for depth in [1, 2] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(count, 17, 1);
                 provider.series[0].source.sample = one;
@@ -870,16 +862,15 @@ fn derived_float_completion_avoids_nested_restarts_after_complete_results() {
                         "sum_over_time((sum_over_time((counter_total or counter_total)[2s:1s]))[{count}s:1s])"
                     )
                 };
-                let query = engine
-                    .compile(
-                        source.as_bytes(),
-                        EngineOptions {
-                            lookback_ms: 1,
-                            ..options(delayed)
-                        },
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    source.as_bytes(),
+                    EngineOptions {
+                        lookback_ms: 1,
+                        ..options(delayed)
+                    },
+                    &control,
+                )
+                .unwrap();
                 let time_ms = count as i64 * 1000;
                 let report =
                     query.collect_reported(&provider, QueryRequest::Instant { time_ms }, &control);
@@ -932,20 +923,18 @@ fn plain_selector_later_clocks_keep_results_before_work_growth() {
     let mut measured = Vec::new();
     for delayed in [false, true] {
         for count in [64, 256] {
-            let engine = Engine::default();
             let control = Control::default();
             let provider = FixtureProvider::new(count, 17, 1);
             let source = format!("sum_over_time((counter_total or counter_total)[{count}s:1s])");
-            let query = engine
-                .compile(
-                    source.as_bytes(),
-                    EngineOptions {
-                        lookback_ms: 1,
-                        ..options(delayed)
-                    },
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                source.as_bytes(),
+                EngineOptions {
+                    lookback_ms: 1,
+                    ..options(delayed)
+                },
+                &control,
+            )
+            .unwrap();
             let time_ms = count as i64 * 1000;
             let report =
                 query.collect_reported(&provider, QueryRequest::Instant { time_ms }, &control);
@@ -989,19 +978,17 @@ fn mapped_identity_growth_checks_complete_results_before_work_bound() {
     let mut measured = Vec::new();
     for count in [64, 256, 1024, 4096] {
         for delayed in [false, true] {
-            let engine = Engine::default();
             let control = Control::default();
             let mut provider = FixtureProvider::new(3, 17, count);
             for (index, series) in provider.series.iter_mut().enumerate() {
                 series.labels[1].1 = format!("i{index:05}").into_bytes();
             }
-            let query = engine
-                .compile(
-                    b"abs(sum by(instance,job)(counter_total))",
-                    options(delayed),
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                b"abs(sum by(instance,job)(counter_total))",
+                options(delayed),
+                &control,
+            )
+            .unwrap();
             let report = query.collect_reported(
                 &provider,
                 QueryRequest::Range {

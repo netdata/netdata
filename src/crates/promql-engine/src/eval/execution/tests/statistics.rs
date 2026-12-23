@@ -5,14 +5,13 @@ use super::*;
 #[test]
 fn failed_parent_retains_completed_selector_sample_totals() {
     for page in [1, 17, 1024] {
-        let engine = Engine::default();
         let control = Control::default();
         let mut provider = FixtureProvider::new(3, page, 2);
         provider.series[1].labels[0].1 = b"other_total".to_vec();
         provider.series[1].labels[1].1 = b"0".to_vec();
-        let query = engine
-            .compile(b"abs({job=\"worker\"})", EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(b"abs({job=\"worker\"})", EngineOptions::default(), &control)
+                .unwrap();
         let report =
             query.collect_reported(&provider, QueryRequest::Instant { time_ms: 3000 }, &control);
         assert!(matches!(
@@ -38,7 +37,6 @@ fn failed_parent_retains_completed_selector_sample_totals() {
 fn publication_failed_invariant_label_call_has_no_copy_credits() {
     // engine.go:2622-2646 transfers child stats only after the invariant call returns.
     // Each ordinary call reads two rows in the parent before its labels collide.
-    let engine = Engine::default();
     let control = Control::default();
     for page in [1, 17, 1024] {
         let provider = FixtureProvider::new(6, page, 2);
@@ -49,9 +47,12 @@ fn publication_failed_invariant_label_call_has_no_copy_credits() {
                 ),
                 format!(r#"label_join(counter_total{modifier}, "instance", "", "job")"#),
             ] {
-                let query = engine
-                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Instant { time_ms: 3000 },
@@ -81,14 +82,12 @@ fn publication_delayed_window_duplicate_keeps_completed_rate_infos() {
     for (series, name) in provider.series.iter_mut().zip([b"a", b"b"]) {
         series.labels = vec![(b"__name__".to_vec(), name.to_vec())];
     }
-    let engine = Engine::default();
     let control = Control::default();
     for function in ["rate", "increase"] {
         for delayed in [false, true] {
             let expression = format!(r#"{function}({{__name__=~"a|b"}}[4s])"#);
-            let query = engine
-                .compile(expression.as_bytes(), options(delayed), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), options(delayed), &control).unwrap();
             let request = QueryRequest::Range {
                 start_ms: 3000,
                 end_ms: 4000,
@@ -148,14 +147,13 @@ fn failed_statistics_keep_primary_siblings_and_private_scopes_separate() {
     ];
     for page in [1, 17, 1024] {
         for (source, request, expected) in cases {
-            let engine = Engine::default();
             let control = Control::default();
             let mut provider = FixtureProvider::new(6, page, 2);
             provider.series[1].labels[0].1 = b"other_total".to_vec();
             provider.series[1].labels[1].1 = b"0".to_vec();
-            let query = engine
-                .compile(source.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let report = query.collect_reported(&provider, request, &control);
             assert!(
                 is_duplicate(report.result.as_ref().unwrap_err()),
@@ -194,13 +192,12 @@ fn failed_statistics_preserve_completed_source_windows_and_matrix_series() {
     ];
     for page in [1, 17, 1024] {
         for (source, request, expected) in cases {
-            let engine = Engine::default();
             let control = Control::default();
             let mut provider = FixtureProvider::new(6, page, 2);
             provider.series[1].source.fail_page = Some(0);
-            let query = engine
-                .compile(source.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let report = query.collect_reported(&provider, request, &control);
             assert!(matches!(
                 &report.result,
@@ -226,7 +223,6 @@ fn failed_statistics_preserve_completed_source_windows_and_matrix_series() {
 fn earlier_projected_member_terminal_error_precedes_later_open_or_read() {
     for page in [1, 17, 1024] {
         for fail_open in [false, true] {
-            let engine = Engine::default();
             let control = Control::default();
             let mut provider = FixtureProvider::new(6, page, 2);
             // A satisfies the exact 3s lookup; its required 4s EOF fails.
@@ -236,9 +232,9 @@ fn earlier_projected_member_terminal_error_precedes_later_open_or_read() {
             provider.series[1].source.fail_open = fail_open;
             provider.series[1].source.fail_position = Some(0);
             provider.series[1].source.failure_message = Some(b"B first");
-            let query = engine
-                .compile(b"counter_total", EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(b"counter_total", EngineOptions::default(), &control)
+                    .unwrap();
             let report = query.collect_reported(
                 &provider,
                 QueryRequest::Range {
@@ -273,7 +269,6 @@ fn failed_statistics_preserve_info_float_admission_before_histogram_error() {
     }
 
     for page in [1, 17, 1024] {
-        let engine = Engine::default();
         let control = Control::default();
         let mut provider = FixtureProvider::new(6, page, 3);
         for (index, series) in provider.series.iter_mut().enumerate().skip(1) {
@@ -286,9 +281,7 @@ fn failed_statistics_preserve_info_float_admission_before_histogram_error() {
         provider.series[2].source.sample = histogram;
         let mut settings = EngineOptions::default();
         settings.parser.experimental_functions = true;
-        let query = engine
-            .compile(b"info(counter_total)", settings, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(b"info(counter_total)", settings, &control).unwrap();
         let report =
             query.collect_reported(&provider, QueryRequest::Instant { time_ms: 3000 }, &control);
         assert!(matches!(
@@ -329,16 +322,15 @@ fn cancelled_statistics_preserve_completed_source_contributions() {
     ];
     for page in [1, 17, 1024] {
         for (source, request, expected) in cases {
-            let engine = Engine::default();
             let control = Control::default();
             let mut provider = FixtureProvider::new(6, page, 2);
             for member in &mut provider.series {
                 member.source.counters = Default::default();
             }
             provider.series[1].source.cancel_position = Some(0);
-            let query = engine
-                .compile(source.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let report = query.collect_reported(&provider, request, &control);
             assert!(matches!(
                 &report.result,
@@ -385,13 +377,12 @@ fn cancelled_statistics_preserve_completed_source_contributions() {
 #[test]
 fn cancelled_statistics_preserve_reached_invariant_copies() {
     for page in [1, 17, 1024] {
-        let engine = Engine::default();
         let control = Control::default();
         let provider = FixtureProvider::new(6, page, 2);
-        let query = engine
-            .compile(b"counter_total @ 3", EngineOptions::default(), &control)
-            .unwrap();
-        let account = engine.accounting.query();
+        let query =
+            CompiledQuery::compile(b"counter_total @ 3", EngineOptions::default(), &control)
+                .unwrap();
+        let account = QueryAccounting::default();
         let mut sink = RecordingSink::default();
         let report = crate::testing::test_storage::interrupt_during(&account, &control, || {
             query.execute_reported_in(
@@ -418,7 +409,7 @@ fn cancelled_statistics_preserve_reached_invariant_copies() {
         assert_eq!(samples.samples_read, 2);
         assert!(samples.total_queryable_samples > 0 && samples.total_queryable_samples < 200002);
         assert_eq!(samples.total_queryable_samples % 2, 0);
-        assert!(sink.aborted && !sink.committed);
+        assert!(!sink.committed);
         provider.assert_closed();
     }
 }
@@ -428,16 +419,14 @@ fn raw_matrix_output_statistics_charge_only_the_current_owned_point() {
     for page in [1, 17, 1024] {
         for count in [8, 8192] {
             for failure in 0..3 {
-                let engine = Engine::default();
                 let control = Control::default();
                 let provider = FixtureProvider::new(count, page, 1);
-                let query = engine
-                    .compile(
-                        b"counter_total[100000s]",
-                        EngineOptions::default(),
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    b"counter_total[100000s]",
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let mut sink = RecordingSink {
                     fail_after: (failure == 1).then_some(1),
                     panic_after: (failure == 2).then_some(1),
@@ -511,12 +500,11 @@ fn matrix_copy_phase_keeps_exact_native_irate_operands_and_overlap() {
             ),
             (buffered, 0),
         ] {
-            let engine = Engine::default();
             let control = Control::default();
             let mut provider = FixtureProvider::new(2, page, 1);
             provider.series[0].labels = vec![(b"__name__".to_vec(), b"h".to_vec())];
             provider.series[0].source.sample = sample;
-            let query = engine.compile(b"h[2s]", options(true), &control).unwrap();
+            let query = CompiledQuery::compile(b"h[2s]", options(true), &control).unwrap();
             let report = query.collect_reported(
                 &provider,
                 QueryRequest::Instant { time_ms: 2000 },
@@ -542,9 +530,7 @@ fn matrix_copy_phase_keeps_exact_native_irate_operands_and_overlap() {
             }
             provider.assert_closed();
             drop((report, query));
-            let query = engine
-                .compile(b"irate(h[2s])", options(true), &control)
-                .unwrap();
+            let query = CompiledQuery::compile(b"irate(h[2s])", options(true), &control).unwrap();
             let report = query.collect_reported(
                 &provider,
                 QueryRequest::Instant { time_ms: 2000 },
@@ -561,9 +547,7 @@ fn matrix_copy_phase_keeps_exact_native_irate_operands_and_overlap() {
             assert_eq!(histogram.zero_threshold, 0.0);
             provider.assert_closed();
             drop((report, query));
-            let query = engine
-                .compile(b"changes(h[3s])", options(true), &control)
-                .unwrap();
+            let query = CompiledQuery::compile(b"changes(h[3s])", options(true), &control).unwrap();
             let report = query.collect_reported(
                 &provider,
                 QueryRequest::Range {
@@ -626,7 +610,6 @@ fn unvisited_native_statistics_preserve_reached_bounds_errors_and_query_reuse() 
             "histogram_count(sum_over_time((h[2s])))",
             "histogram_sum(sum_over_time((h[2s])))",
         ] {
-            let engine = Engine::default();
             let control = Control::default();
             let mut provider = FixtureProvider::new(2, page, 2);
             provider.series[0].labels = vec![(b"__name__".to_vec(), b"h".to_vec())];
@@ -635,9 +618,9 @@ fn unvisited_native_statistics_preserve_reached_bounds_errors_and_query_reuse() 
             provider.series[1].source.count = 3;
             provider.series[1].source.sample = body;
             let expression = format!("quantile(scalar({child}),n @ 2)");
-            let query = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let report = query.collect_reported(
                 &provider,
                 QueryRequest::Instant { time_ms: 2000 },
@@ -687,12 +670,11 @@ fn delayed_cleanup_failure_keeps_owned_infos_while_ordinary_evaluation_failure_d
         ];
         series.source.sample = diagnostic_sample;
     }
-    let engine = Engine::default();
     let control = Control::default();
     for delayed in [false, true] {
-        let query = engine
-            .compile(b"rate({__name__=~\"a|b\"}[2s])", options(delayed), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(b"rate({__name__=~\"a|b\"}[2s])", options(delayed), &control)
+                .unwrap();
         let report =
             query.collect_reported(&provider, QueryRequest::Instant { time_ms: 2000 }, &control);
         assert!(is_duplicate(report.result.as_ref().unwrap_err()));
@@ -706,12 +688,10 @@ fn delayed_cleanup_failure_keeps_owned_infos_while_ordinary_evaluation_failure_d
 
 #[test]
 fn failed_execution_keeps_counters_and_returns_no_output() {
-    let engine = Engine::default();
     let provider = FixtureProvider::new(10, 1, 1);
     let control = Control::default();
-    let query = engine
-        .compile(b"counter_total", EngineOptions::default(), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"counter_total", EngineOptions::default(), &control).unwrap();
     let mut sink = RecordingSink {
         fail_after: Some(2),
         ..RecordingSink::default()
@@ -729,7 +709,7 @@ fn failed_execution_keeps_counters_and_returns_no_output() {
     assert!(matches!(report.result, Err(ExecutionError::Sink(_))));
     assert_eq!(report.observations.output_samples, 1);
     assert!(report.observations.provider_calls > 0 && report.observations.samples_fetched > 0);
-    assert!(sink.aborted);
+    assert!(!sink.committed);
     provider.assert_closed();
     drop(report);
     let cancelled = Control::default();
@@ -740,22 +720,18 @@ fn failed_execution_keeps_counters_and_returns_no_output() {
         &cancelled,
     );
     assert!(report.result.is_err());
-    assert_eq!(engine.accounting.snapshot().active_executions, 0);
 }
 
 /// Runs `(query, start, end, step, total queryable samples, samples read)` over twelve samples a
 /// series, one a second. The figures are those of the pinned Prometheus oracle on the same series.
 fn assert_sample_figures(lookback_ms: i64, cases: &[(&str, i64, i64, i64, u64, u64)]) {
-    let engine = Engine::default();
     let control = Control::default();
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
     options.parser.experimental_functions = true;
     options.lookback_ms = lookback_ms;
     for &(source, start_ms, end_ms, step_ms, total, read) in cases {
-        let query = engine
-            .compile(source.as_bytes(), options, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
         let request = if step_ms == 0 {
             QueryRequest::Instant { time_ms: start_ms }
         } else {
@@ -1061,13 +1037,11 @@ fn the_work_of_a_query_does_not_grow_with_the_square_of_the_series() {
         let expression = format!("count({expression})");
         for delayed in [false, true] {
             let work = providers.each_ref().map(|provider| {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut settings = options(delayed);
                 settings.parser.experimental_functions = true;
-                let query = engine
-                    .compile(expression.as_bytes(), settings, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), settings, &control).unwrap();
                 let request = QueryRequest::Range {
                     start_ms: 4_000,
                     end_ms: 8_000,
@@ -1106,13 +1080,11 @@ fn the_cost_of_a_query_does_not_grow_with_the_square_of_the_steps() {
         let expression = format!("count({expression})");
         for delayed in [false, true] {
             let cost = [100, 800].map(|steps| {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut settings = options(delayed);
                 settings.parser.experimental_functions = true;
-                let query = engine
-                    .compile(expression.as_bytes(), settings, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), settings, &control).unwrap();
                 let request = QueryRequest::Range {
                     start_ms: 1_000,
                     end_ms: steps * 1_000,

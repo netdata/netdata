@@ -35,12 +35,14 @@ fn unvisited_parenthesized_matrix_calls_preserve_generic_function_outcomes() {
                             step_ms: 1000,
                         },
                     ] {
-                        let engine = Engine::default();
                         let control = Control::default();
                         let provider = FixtureProvider::new(3, page, series);
-                        let query = engine
-                            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                            .unwrap();
+                        let query = CompiledQuery::compile(
+                            expression.as_bytes(),
+                            EngineOptions::default(),
+                            &control,
+                        )
+                        .unwrap();
                         let result = query.collect(&provider, request, &control);
                         let raw_range = !subquery && matches!(request, QueryRequest::Range { .. });
                         if raw_range {
@@ -96,12 +98,9 @@ fn generic_matrix_argument_discards_long_history_and_preserves_late_errors() {
     let expression = b"quantile(scalar(absent_over_time((counter_total[1000000s]))),vector(2))";
     let mut peaks = Vec::new();
     for count in [1024, 100_000] {
-        let engine = Engine::default();
         let control = Control::default();
         let provider = FixtureProvider::new(count, 1024, 1);
-        let query = engine
-            .compile(expression, EngineOptions::default(), &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression, EngineOptions::default(), &control).unwrap();
         let (result, observations) = query
             .collect(
                 &provider,
@@ -134,13 +133,10 @@ fn generic_matrix_argument_discards_long_history_and_preserves_late_errors() {
     }
     assert_eq!(peaks[0], peaks[1]);
     for page in [1, 17, 1024] {
-        let engine = Engine::default();
         let control = Control::default();
         let mut provider = FixtureProvider::new(page * 3, page, 1);
         provider.series[0].source.fail_page = Some(1);
-        let query = engine
-            .compile(expression, EngineOptions::default(), &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression, EngineOptions::default(), &control).unwrap();
         let failure = query
             .collect(
                 &provider,
@@ -222,7 +218,6 @@ fn parenthesized_extended_matrices_in_parameters_reject_histograms_in_the_widene
             Some((true, rate_error)),
         ),
     ];
-    let engine = Engine::default();
     let control = Control::default();
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(3, page, 2);
@@ -234,9 +229,7 @@ fn parenthesized_extended_matrices_in_parameters_reject_histograms_in_the_widene
         provider.series[0].source.sample = native;
         provider.series[1].labels = vec![(b"__name__".to_vec(), b"n".to_vec())];
         for (source, time_ms, expected) in cases {
-            let query = engine
-                .compile(source.as_bytes(), settings, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(source.as_bytes(), settings, &control).unwrap();
             let report =
                 query.collect_reported(&provider, QueryRequest::Instant { time_ms }, &control);
             match (expected, &report.result) {
@@ -316,7 +309,6 @@ fn parenthesized_extended_matrices_in_parameters_count_the_extended_window() {
             3,
         ),
     ];
-    let engine = Engine::default();
     let control = Control::default();
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(6, page, 2);
@@ -327,9 +319,7 @@ fn parenthesized_extended_matrices_in_parameters_count_the_extended_window() {
         ];
         provider.series[1].labels = vec![(b"__name__".to_vec(), b"n".to_vec())];
         for (source, request, total) in cases {
-            let query = engine
-                .compile(source.as_bytes(), settings, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(source.as_bytes(), settings, &control).unwrap();
             let report = query.collect_reported(&provider, request, &control);
             assert!(
                 report.result.is_ok(),
@@ -354,7 +344,6 @@ fn parenthesized_extended_matrices_in_parameters_count_the_extended_window() {
 fn parenthesized_cleanup_checks_the_retained_root_matrix() {
     // Pinned engine.go cleans the complete matrix after transparent parentheses.
     for page_size in [1, 17, 1024] {
-        let engine = Engine::default();
         let control = Control::default();
         let mut provider = FixtureProvider::new(2, page_size, 2);
         for (series, name) in provider.series.iter_mut().zip([b"a", b"b"]) {
@@ -378,9 +367,8 @@ fn parenthesized_cleanup_checks_the_retained_root_matrix() {
                     expression,
                     ")".repeat(wrappers)
                 );
-                let query = engine
-                    .compile(source.as_bytes(), options(true), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(source.as_bytes(), options(true), &control).unwrap();
                 for request in [
                     QueryRequest::Instant { time_ms: 1000 },
                     QueryRequest::Range {
@@ -437,7 +425,6 @@ fn parenthesized_range_arguments_keep_values_and_source_positions() {
         let mut provider = FixtureProvider::new(3, page_size, 1);
         provider.series[0].labels = vec![(b"__name__".to_vec(), b"m".to_vec())];
         provider.series[0].source.sample = ordinary;
-        let engine = Engine::default();
         let control = Control::default();
         for delayed in [false, true] {
             let mut options = options(delayed);
@@ -445,9 +432,8 @@ fn parenthesized_range_arguments_keep_values_and_source_positions() {
             for (name, expected) in cases {
                 for depth in 0..=2 {
                     let source = format!("{name}({}m[4s]{})", "(".repeat(depth), ")".repeat(depth));
-                    let query = engine
-                        .compile(source.as_bytes(), options, &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
                     let (result, _) = query
                         .collect(&provider, QueryRequest::Instant { time_ms: 3000 }, &control)
                         .unwrap();

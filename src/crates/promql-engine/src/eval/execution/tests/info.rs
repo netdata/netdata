@@ -15,18 +15,16 @@ fn info_replay_keeps_history_independent_raw_workspace_and_one_cursor() {
                     (b"instance".to_vec(), b"0".to_vec()),
                     (b"job".to_vec(), b"worker".to_vec()),
                 ];
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut settings = options(delayed);
                 settings.parser.experimental_functions = true;
                 settings.lookback_ms = 1_000_000_000;
-                let query = engine
-                    .compile(
-                        b"info(sum_over_time(counter_total[1000000s]))",
-                        settings,
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    b"info(sum_over_time(counter_total[1000000s]))",
+                    settings,
+                    &control,
+                )
+                .unwrap();
                 let (result, observed) = query
                     .collect(
                         &provider,
@@ -114,13 +112,10 @@ fn info_checks_native_samples_without_a_simultaneous_base_but_skips_empty_step_j
         if native {
             provider.series[2].source.sample = native_then_float;
         }
-        let engine = Engine::default();
         let control = Control::default();
         let mut settings = EngineOptions::default();
         settings.parser.experimental_functions = true;
-        let query = engine
-            .compile(b"info(counter_total)", settings, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(b"info(counter_total)", settings, &control).unwrap();
         let report = query.collect_reported(
             &provider,
             QueryRequest::Range {
@@ -183,12 +178,10 @@ fn a_histogram_function_meets_no_row_of_a_step_whose_info_join_failed() {
         (b"instance".to_vec(), b"0".to_vec()),
         (b"job".to_vec(), b"worker".to_vec()),
     ];
-    let engine = Engine::default();
     let control = Control::default();
     let mut settings = options(false);
     settings.parser.experimental_functions = true;
-    let query = engine
-        .compile(
+    let query = CompiledQuery::compile(
             br#"histogram_quantile(0.5, info(sum_over_time({__name__=~"counter_total|target_info"}[1s])))"#,
             settings,
             &control,
@@ -217,27 +210,25 @@ fn a_histogram_function_meets_no_row_of_a_step_whose_info_join_failed() {
 
 #[test]
 fn info_duration_errors_precede_request_flags_and_provider_open() {
-    let engine = Engine::default();
     let provider = FixtureProvider::new(10, 1, 1);
     let control = Control::default();
     for source in [
         b"info(m offset (1s/(1-1)))".as_slice(),
         b"info(m, {foo=\"bar\"} offset (1s/(1-1)))",
     ] {
-        let query = engine
-            .compile(
-                source,
-                EngineOptions {
-                    parser: ParserOptions {
-                        experimental_functions: true,
-                        duration_expressions: true,
-                        ..ParserOptions::default()
-                    },
-                    ..EngineOptions::default()
+        let query = CompiledQuery::compile(
+            source,
+            EngineOptions {
+                parser: ParserOptions {
+                    experimental_functions: true,
+                    duration_expressions: true,
+                    ..ParserOptions::default()
                 },
-                &control,
-            )
-            .unwrap();
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
         let mut sink = RecordingSink::default();
         let error = query
             .execute(
@@ -251,7 +242,7 @@ fn info_duration_errors_precede_request_flags_and_provider_open() {
             error,
             ExecutionError::Evaluation(EvaluationError::Preparation(_))
         ));
-        assert!(!sink.begun && sink.aborted && !sink.committed);
+        assert!(!sink.begun && !sink.committed);
         assert_eq!(provider.counts.scopes_opened.load(Ordering::Relaxed), 0);
     }
     provider.assert_closed();

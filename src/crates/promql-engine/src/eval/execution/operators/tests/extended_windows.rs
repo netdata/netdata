@@ -12,7 +12,6 @@ fn fractional_anchored_and_smoothed_calls_share_physical_membership_and_arithmet
         }
     }
 
-    let engine = Engine::default();
     let mut provider = FixtureProvider::new(8, 1, 1);
     provider.series[0].source.sample = dense;
     let mut options = EngineOptions::default();
@@ -30,8 +29,7 @@ fn fractional_anchored_and_smoothed_calls_share_physical_membership_and_arithmet
             let at = if fixed { " @ 1" } else { "" };
             let expression =
                 format!("{function}(counter_total[0.0025] {modifier} offset 0.0005{at})");
-            let query = engine
-                .compile(expression.as_bytes(), options, &Control::default())
+            let query = CompiledQuery::compile(expression.as_bytes(), options, &Control::default())
                 .unwrap();
             let (answer, _) = collect(&query, &provider, range(1000, 1002, 1));
             let expected = if fixed { [expected[0]; 3] } else { expected };
@@ -62,7 +60,6 @@ fn extended_selectors_preserve_the_value_and_source_clocks() {
         }
     }
 
-    let engine = Engine::default();
     let mut options = EngineOptions {
         lookback_ms: 1000,
         start_timestamps: true,
@@ -76,9 +73,8 @@ fn extended_selectors_preserve_the_value_and_source_clocks() {
         ("start_timestamp(counter_total smoothed)", 2.0, 3.0),
         ("timestamp(abs(counter_total anchored))", 5.0, 6.0),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), options, &Control::default())
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), options, &Control::default()).unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = sample;
         let (result, observed) = collect(&query, &provider, range(5000, 6000, 1000));
@@ -103,16 +99,15 @@ fn extended_selectors_preserve_the_value_and_source_clocks() {
 #[test]
 fn sorting_a_smoothed_selector_keeps_its_child_notes_on_empty_rows() {
     let control = Control::default();
-    let engine = Engine::default();
     let mut options = EngineOptions {
         lookback_ms: 3_000,
         ..Default::default()
     };
     options.parser.extended_range_selectors = true;
     for (selector, range_warning) in [("m smoothed", true), ("m @ 1 smoothed", false)] {
-        let query = engine
-            .compile(format!("sort({selector})").as_bytes(), options, &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(format!("sort({selector})").as_bytes(), options, &control)
+                .unwrap();
         let mut provider = binary_provider(2, 1, &[b"m"]);
         provider.series[0].source.sample = |i| {
             if i == 0 {
@@ -168,13 +163,12 @@ fn moving_smoothed_selectors_share_float_brackets_and_publish_on_the_request_clo
         ..EngineOptions::default()
     };
     options.parser.extended_range_selectors = true;
-    let query = Engine::default()
-        .compile(
-            b"counter_total smoothed offset -1s",
-            options,
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"counter_total smoothed offset -1s",
+        options,
+        &Control::default(),
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(7, 1, 1);
     provider.series[0].source.sample = sample;
     let (result, observed) = collect(&query, &provider, range(4000, 6000, 500));
@@ -214,7 +208,6 @@ fn smoothed_selector_interpolates_once_on_its_source_clock() {
         }
     }
 
-    let engine = Engine::default();
     let mut options = EngineOptions {
         lookback_ms: 1000,
         ..EngineOptions::default()
@@ -240,9 +233,8 @@ fn smoothed_selector_interpolates_once_on_its_source_clock() {
             5.0,
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), options, &Control::default())
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), options, &Control::default()).unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = sample;
         let (result, observed) = collect(&query, &provider, request);
@@ -268,7 +260,6 @@ fn smoothed_selector_interpolates_once_on_its_source_clock() {
 #[test]
 fn smoothed_native_selector_reads_the_widened_population_once() {
     let control = Control::default();
-    let engine = Engine::default();
     let mut options = EngineOptions {
         lookback_ms: 1000,
         ..Default::default()
@@ -291,9 +282,7 @@ fn smoothed_native_selector_reads_the_widened_population_once() {
         ("counter_total smoothed", false),
         ("histogram_count(counter_total smoothed)", true),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), options, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
         let (result, observed) =
             collect(&query, &provider, QueryRequest::Instant { time_ms: 5000 });
         let count = match (&result.series[0].points[0].value, header) {
@@ -312,7 +301,6 @@ fn smoothed_native_selector_reads_the_widened_population_once() {
 #[test]
 fn disjoint_native_extensions_release_each_member_without_replay() {
     let control = Control::default();
-    let engine = Engine::default();
     let mut options = EngineOptions {
         lookback_ms: 2000,
         ..Default::default()
@@ -345,9 +333,7 @@ fn disjoint_native_extensions_release_each_member_without_replay() {
         ("counter_total smoothed", 4, [10.0, 14.0]),
     ] {
         for expression in [expr.to_string(), format!("histogram_count({expr})")] {
-            let query = engine
-                .compile(expression.as_bytes(), options, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
             let step = width * 1000;
             for (request, ticks) in [
                 (QueryRequest::Instant { time_ms: 10000 }, 1),
@@ -415,10 +401,8 @@ fn smoothed_native_validation_stops_at_the_selected_right_neighbor_on_error() {
         ..Default::default()
     };
     options.parser.extended_range_selectors = true;
-    let engine = Engine::default();
-    let query = engine
-        .compile(b"delta(counter_total[8s] smoothed)", options, &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"delta(counter_total[8s] smoothed)", options, &control).unwrap();
     // At 10s the custom buckets at 2s and 11s must be reconciled. The negative
     // index at 11s fails before the exponential histogram at 12s can intervene.
     let report = query.collect_reported(
@@ -474,9 +458,8 @@ fn stored_extended_rates_keep_boundary_resets_in_reference_order() {
                 (" @ 8 offset -2s", range(18000, 21000, 1000), 4_u64),
             ] {
                 let expression = format!("{function}(counter_total[3s] {modifier}{fixed})");
-                let compiled = Engine::default()
-                    .compile(expression.as_bytes(), options, &control)
-                    .unwrap();
+                let compiled =
+                    CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
                 let mut data = FixtureProvider::new(6, 1, 1);
                 data.series[0].source.sample = sample;
                 let (result, observed) = collect(&compiled, &data, request);
@@ -534,9 +517,8 @@ fn moving_smoothed_rates_complete_on_the_widened_clock_and_share_a_bracket() {
         ..EngineOptions::default()
     };
     options.parser.extended_range_selectors = true;
-    let compiled = Engine::default()
-        .compile(b"increase(counter_total[2s] smoothed)", options, &control)
-        .unwrap();
+    let compiled =
+        CompiledQuery::compile(b"increase(counter_total[2s] smoothed)", options, &control).unwrap();
     let mut provider = FixtureProvider::new(10, 1, 1);
     provider.series[0].source.sample = sample;
     let (answer, work) = collect(&compiled, &provider, range(8000, 10500, 2500));
@@ -565,12 +547,10 @@ fn moving_smoothed_rates_complete_on_the_widened_clock_and_share_a_bracket() {
 #[test]
 fn anchored_windows_do_not_publish_before_the_first_sample() {
     let control = Control::default();
-    let engine = Engine::default();
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
-    let query = engine
-        .compile(b"increase(counter_total[2s] anchored)", options, &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"increase(counter_total[2s] anchored)", options, &control).unwrap();
     let provider = FixtureProvider::new(3, 17, 1);
     let request = range(0, 5000, 1000);
     let (answer, observations) = collect(&query, &provider, request);
@@ -593,7 +573,6 @@ fn moving_anchored_transitions_expire_a_shared_predecessor_at_each_ticks_left_ed
         }
     }
 
-    let engine = Engine::default();
     for (width, lookback, last, expected, units) in [
         (
             "3s",
@@ -610,13 +589,12 @@ fn moving_anchored_transitions_expire_a_shared_predecessor_at_each_ticks_left_ed
         };
         options.parser.extended_range_selectors = true;
         for name in ["changes", "resets"] {
-            let query = engine
-                .compile(
-                    format!("{name}(counter_total[{width}] anchored)").as_bytes(),
-                    options,
-                    &Control::default(),
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                format!("{name}(counter_total[{width}] anchored)").as_bytes(),
+                options,
+                &Control::default(),
+            )
+            .unwrap();
             let mut provider = FixtureProvider::new(3, 1, 1);
             provider.series[0].source.sample = sample;
             let (answer, cost) = collect(&query, &provider, range(4000, last, 1000));
@@ -663,7 +641,6 @@ fn anchored_transitions_count_the_widened_matrix_and_compare_only_its_last_basel
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     let mut options = EngineOptions {
         lookback_ms: 5000,
@@ -675,13 +652,12 @@ fn anchored_transitions_count_the_widened_matrix_and_compare_only_its_last_basel
             ("", QueryRequest::Instant { time_ms: 10000 }, 1),
             (" @ 12 offset 2s", range(1000, 4000, 1000), 4),
         ] {
-            let query = engine
-                .compile(
-                    format!("{name}(counter_total[3s] anchored{modifier})").as_bytes(),
-                    options,
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                format!("{name}(counter_total[3s] anchored{modifier})").as_bytes(),
+                options,
+                &control,
+            )
+            .unwrap();
             for (count, members, productive) in [(7, 6, true), (4, 3, false)] {
                 let mut data = FixtureProvider::new(count, 1, 1);
                 data.series[0].source.sample = sample;

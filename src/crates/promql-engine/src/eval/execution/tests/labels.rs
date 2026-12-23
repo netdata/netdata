@@ -29,13 +29,10 @@ fn label_operations_replay_nested_source_free_and_grouped_children() {
         ),
     ];
     for delayed in [false, true] {
-        let engine = Engine::default();
         let provider = FixtureProvider::new(0, 1, 0);
         let control = Control::default();
         for (expression, expected_labels, value) in cases {
-            let query = engine
-                .compile(expression, options(delayed), &control)
-                .unwrap();
+            let query = CompiledQuery::compile(expression, options(delayed), &control).unwrap();
             let (result, _) = query
                 .collect(
                     &provider,
@@ -98,11 +95,10 @@ fn nested_label_replay_retains_disjoint_merged_rows_and_payload_bits() {
             let mut provider = FixtureProvider::new(2, page, 2);
             provider.series[0].source.sample = first;
             provider.series[1].source.sample = second;
-            let engine = Engine::default();
             let control = Control::default();
             let mut settings = options(delayed);
             settings.lookback_ms = 1500;
-            let query = engine.compile(expression, settings, &control).unwrap();
+            let query = CompiledQuery::compile(expression, settings, &control).unwrap();
             let (result, _) = query
                 .collect(
                     &provider,
@@ -153,10 +149,9 @@ fn label_replay_keeps_raw_workspace_independent_of_history_length() {
     for page in [1, 17, 1024] {
         let mut peaks = Vec::new();
         for count in [2048, 16384] {
-            let engine = Engine::default();
             let provider = FixtureProvider::new(count, page, 2);
             let control = Control::default();
-            let query = engine.compile(
+            let query = CompiledQuery::compile(
                 b"count(label_join(label_replace(counter_total,\"x\",\"$1\",\"job\",\"(.*)\"),\"y\",\"/\",\"x\",\"instance\"))",
                 EngineOptions { lookback_ms: 1_000_000_000, ..EngineOptions::default() },
                 &control,
@@ -172,7 +167,7 @@ fn label_replay_keeps_raw_workspace_independent_of_history_length() {
                     &mut sink,
                 )
                 .unwrap();
-            assert!(sink.committed && !sink.aborted);
+            assert!(sink.committed);
             assert_eq!(observed.output_samples, 1);
             // Both members feed one selector below the label calls.
             assert_eq!(

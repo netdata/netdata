@@ -222,7 +222,7 @@ mod tests {
     use super::*;
     use crate::storage::Control;
     use crate::{
-        eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
+        eval::execution::{CompiledQuery, EngineOptions, ExecutionError, QueryRequest},
         testing::test_storage::FixtureProvider,
     };
     use std::sync::atomic::Ordering;
@@ -256,12 +256,14 @@ mod tests {
                                 step_ms: 1000,
                             },
                         ] {
-                            let engine = Engine::default();
                             let provider = FixtureProvider::new(3, 1, series);
                             let control = Control::default();
-                            let query = engine
-                                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                                .unwrap();
+                            let query = CompiledQuery::compile(
+                                expression.as_bytes(),
+                                EngineOptions::default(),
+                                &control,
+                            )
+                            .unwrap();
                             let failure = query.collect(&provider, request, &control).unwrap_err();
                             assert!(
                                 matches!(

@@ -63,16 +63,16 @@ struct RankingSubsetSink<'a> {
 }
 
 impl OutputSink for RankingSubsetSink<'_> {
-    fn begin(&mut self, header: OutputHeader) -> Result<(), Vec<u8>> {
+    fn begin(&mut self, header: OutputHeader) {
         assert_eq!(header.value_type, ValueType::Matrix);
         assert_eq!(
             (header.start_ms, header.end_ms, header.step_ms),
             (1000, 3000, 1000)
         );
-        self.output.begin(header)
+        self.output.begin(header);
     }
 
-    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
+    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), ExecutionError> {
         let OutputChunk::Series {
             series_id,
             labels,
@@ -136,14 +136,19 @@ impl OutputSink for RankingSubsetSink<'_> {
         Ok(())
     }
 
-    fn commit(&mut self, observations: &QueryObservations) -> Result<(), Vec<u8>> {
+    fn commit(&mut self, observations: &QueryObservations) -> Result<(), ExecutionError> {
         assert_eq!(observations.output_samples, 6);
         assert_eq!(observations.statistics.samples.total_queryable_samples, 18);
         self.output.commit(observations)
     }
 
-    fn abort(&mut self) {
-        self.output.abort();
+    fn final_identity(
+        &mut self,
+        _: usize,
+        _: usize,
+        _: crate::storage::LabelsRef<'_>,
+    ) -> Result<(), ExecutionError> {
+        unreachable!("no delayed name")
     }
 }
 
@@ -157,16 +162,14 @@ fn ranking_winner_subset_keeps_empty_cold_delivery_and_actual_failure_phases() {
     for bottom in [false, true] {
         for delayed in [false, true] {
             for page in [1, 17, 1024] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let operator = if bottom { "bottomk" } else { "topk" };
-                let compiled = engine
-                    .compile(
-                        format!("abs({operator}(2,counter_total))").as_bytes(),
-                        options(delayed),
-                        &control,
-                    )
-                    .unwrap();
+                let compiled = CompiledQuery::compile(
+                    format!("abs({operator}(2,counter_total))").as_bytes(),
+                    options(delayed),
+                    &control,
+                )
+                .unwrap();
                 let healthy = ranking_winner_subset_provider(bottom, page);
                 let mut sink = RankingSubsetSink {
                     output: RecordingSink::default(),
@@ -180,7 +183,7 @@ fn ranking_winner_subset_keeps_empty_cold_delivery_and_actual_failure_phases() {
                 let report = compiled.execute_reported(&healthy, request, &control, &mut sink);
                 report.result.as_ref().unwrap();
                 assert!(report.annotations.is_empty());
-                assert!(sink.output.committed && !sink.output.aborted);
+                assert!(sink.output.committed);
                 assert_eq!(sink.marks.len(), 6);
                 let position = |identity: u8| {
                     healthy
@@ -215,7 +218,7 @@ fn ranking_winner_subset_keeps_empty_cold_delivery_and_actual_failure_phases() {
                         input.series[target].source.fail_position = Some(0);
                     }
                     let control = Control::default();
-                    let account = compiled.execution_accounting();
+                    let account = QueryAccounting::default();
                     let mut sink = RankingSubsetSink {
                         output: RecordingSink {
                             fail_after: (phase == "output").then_some(1),
@@ -246,7 +249,7 @@ fn ranking_winner_subset_keeps_empty_cold_delivery_and_actual_failure_phases() {
                         ) if &**bytes == b"injected page failure" => (),
                         _ => panic!("unexpected subset failure {phase}: {:?}", report.result),
                     }
-                    assert!(sink.output.begun && sink.output.aborted && !sink.output.committed);
+                    assert!(sink.output.begun && !sink.output.committed);
                     assert_eq!(sink.output.chunks, outputs, "{phase}");
                     assert_eq!(
                         report.observations.output_samples,
@@ -284,7 +287,6 @@ fn mapped_ranking_range_avoids_repeated_completed_winner_reads() {
             for page in [1, 17, 1024] {
                 let mut reads = Vec::new();
                 for count in [2, 4, 8, 16] {
-                    let engine = Engine::default();
                     let control = Control::default();
                     let mut input = FixtureProvider::new(3, page, count);
                     for series in &mut input.series {
@@ -296,9 +298,12 @@ fn mapped_ranking_range_avoids_repeated_completed_winner_reads() {
                         };
                     }
                     input.series.reverse();
-                    let query = engine
-                        .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        expression.as_bytes(),
+                        EngineOptions::default(),
+                        &control,
+                    )
+                    .unwrap();
                     let report = query.collect_reported(
                         &input,
                         QueryRequest::Range {
@@ -388,11 +393,11 @@ fn completed_ranking_machine_preserves_provider_failures_at_actual_delivery_phas
     }
 
     impl OutputSink for Sink<'_> {
-        fn begin(&mut self, header: OutputHeader) -> Result<(), Vec<u8>> {
-            self.output.begin(header)
+        fn begin(&mut self, header: OutputHeader) {
+            self.output.begin(header);
         }
 
-        fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
+        fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), ExecutionError> {
             assert!(matches!(chunk, OutputChunk::Series { .. }));
             self.output.chunk(chunk)?;
             self.marks.push(
@@ -408,12 +413,17 @@ fn completed_ranking_machine_preserves_provider_failures_at_actual_delivery_phas
             Ok(())
         }
 
-        fn commit(&mut self, observations: &QueryObservations) -> Result<(), Vec<u8>> {
+        fn commit(&mut self, observations: &QueryObservations) -> Result<(), ExecutionError> {
             self.output.commit(observations)
         }
 
-        fn abort(&mut self) {
-            self.output.abort();
+        fn final_identity(
+            &mut self,
+            _: usize,
+            _: usize,
+            _: crate::storage::LabelsRef<'_>,
+        ) -> Result<(), ExecutionError> {
+            unreachable!("no delayed name")
         }
     }
 
@@ -433,15 +443,13 @@ fn completed_ranking_machine_preserves_provider_failures_at_actual_delivery_phas
     for operator in ["topk", "bottomk"] {
         for delayed in [false, true] {
             for page in [1, 17, 1024] {
-                let engine = Engine::default();
                 let control = Control::default();
-                let compiled = engine
-                    .compile(
-                        format!("abs({operator} by(instance)(1,counter_total))").as_bytes(),
-                        options(delayed),
-                        &control,
-                    )
-                    .unwrap();
+                let compiled = CompiledQuery::compile(
+                    format!("abs({operator} by(instance)(1,counter_total))").as_bytes(),
+                    options(delayed),
+                    &control,
+                )
+                .unwrap();
                 let calibration = provider(page);
                 let mut sink = Sink {
                     output: RecordingSink::default(),
@@ -452,7 +460,7 @@ fn completed_ranking_machine_preserves_provider_failures_at_actual_delivery_phas
                 };
                 let report = compiled.execute_reported(&calibration, request, &control, &mut sink);
                 report.result.as_ref().unwrap();
-                assert!(sink.output.committed && !sink.output.aborted);
+                assert!(sink.output.committed);
                 assert_eq!(sink.marks.len(), 6);
                 calibration.assert_closed();
                 drop((report, sink));
@@ -472,7 +480,7 @@ fn completed_ranking_machine_preserves_provider_failures_at_actual_delivery_phas
                         input.series[target].source.fail_position = Some(0);
                     }
                     let control = Control::default();
-                    let account = compiled.execution_accounting();
+                    let account = QueryAccounting::default();
                     let mut sink = Sink {
                         output: RecordingSink {
                             fail_after: (phase == "output").then_some(1),
@@ -501,7 +509,7 @@ fn completed_ranking_machine_preserves_provider_failures_at_actual_delivery_phas
                         ) if &**bytes == b"injected page failure" => (),
                         _ => panic!("unexpected failure phase {phase}: {:?}", report.result),
                     }
-                    assert!(sink.output.begun && sink.output.aborted && !sink.output.committed);
+                    assert!(sink.output.begun && !sink.output.committed);
                     assert_eq!(sink.output.chunks, outputs, "{phase}, page={page}");
                     assert_eq!(
                         report.observations.output_samples,
@@ -549,12 +557,11 @@ fn aggregate_quantile_keeps_singleton_ieee_operations() {
         let mut provider = FixtureProvider::new(1, 1, 1);
         provider.series[0].source.sample = sample;
         for parameter in ["0", "0.5", "1"] {
-            let engine = Engine::default();
             let control = Control::default();
             let source = format!("quantile({parameter},counter_total)");
-            let query = engine
-                .compile(source.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let (result, _) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                 .unwrap();
@@ -590,12 +597,10 @@ fn aggregate_quantile_scans_histogram_only_bodies_before_invalid_parameter_resul
     {
         let mut provider = FixtureProvider::new(1, 1, 1);
         provider.series[0].source.sample = histogram;
-        let engine = Engine::default();
         let control = Control::default();
         let source = format!("(quantile(({parameter}),(counter_total)))");
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
         let report =
             query.collect_reported(&provider, QueryRequest::Instant { time_ms: 1000 }, &control);
         assert!(report.result.as_ref().unwrap().series.is_empty());
@@ -629,19 +634,17 @@ fn aggregate_quantile_over_sums_keeps_workspace_bounded_across_growing_history()
         let mut peaks = Vec::new();
         for count in [2048, 100_000] {
             let provider = FixtureProvider::new(count, page_size, 3);
-            let engine = Engine::default();
             let control = Control::default();
             let settings = EngineOptions {
                 lookback_ms: 1_000_000_000,
                 ..EngineOptions::default()
             };
-            let query = engine
-                .compile(
-                    b"quantile(0.5,sum_over_time(counter_total[1000000s]))",
-                    settings,
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                b"quantile(0.5,sum_over_time(counter_total[1000000s]))",
+                settings,
+                &control,
+            )
+            .unwrap();
             let (result, observed) = query
                 .collect(
                     &provider,
@@ -677,13 +680,11 @@ fn aggregate_quantile_over_sums_keeps_workspace_bounded_across_growing_history()
 #[test]
 fn ratio_warnings_use_the_visited_parameter_span_after_parenthesis_preprocessing() {
     let provider = FixtureProvider::new(1, 1, 1);
-    let engine = Engine::default();
     let control = Control::default();
     let mut settings = EngineOptions::default();
     settings.parser.experimental_functions = true;
-    let query = engine
-        .compile(b"(limit_ratio((2),counter_total))", settings, &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"(limit_ratio((2),counter_total))", settings, &control).unwrap();
     let report =
         query.collect_reported(&provider, QueryRequest::Instant { time_ms: 1000 }, &control);
     assert!(report.result.is_ok());
@@ -707,15 +708,12 @@ fn selection_preserves_forward_sum_conservation_with_bounded_workspace() {
             let mut peaks = Vec::new();
             for count in [2048, 100_000] {
                 let provider = FixtureProvider::new(count, page_size, 3);
-                let engine = Engine::default();
                 let control = Control::default();
                 let source =
                     format!("{operator}({parameter},sum_over_time(counter_total[1000000s]))");
                 let mut settings = EngineOptions::default();
                 settings.parser.experimental_functions = true;
-                let query = engine
-                    .compile(source.as_bytes(), settings, &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(source.as_bytes(), settings, &control).unwrap();
                 let (result, observed) = query
                     .collect(
                         &provider,
@@ -768,7 +766,6 @@ fn nested_selection_reads_grow_below_the_known_cardinality_factor() {
             for series in &mut provider.series {
                 series.source.sample = one;
             }
-            let engine = Engine::default();
             let control = Control::default();
             let parameter = if operator == "limit_ratio" { "-1" } else { "5" };
             let mut source = format!("{operator}({parameter},counter_total)");
@@ -781,9 +778,7 @@ fn nested_selection_reads_grow_below_the_known_cardinality_factor() {
             }
             let mut settings = EngineOptions::default();
             settings.parser.experimental_functions = true;
-            let query = engine
-                .compile(source.as_bytes(), settings, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(source.as_bytes(), settings, &control).unwrap();
             let (result, observed) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                 .unwrap();
@@ -832,13 +827,11 @@ fn the_work_of_a_ranking_step_does_not_depend_on_the_labels() {
                         (name, b"a value of some length".to_vec())
                     }));
                 }
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut settings = options(false);
                 settings.parser.experimental_functions = true;
-                let query = engine
-                    .compile(expression.as_bytes(), settings, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), settings, &control).unwrap();
                 let request = QueryRequest::Range {
                     start_ms: 1_000,
                     end_ms: steps * 1_000,

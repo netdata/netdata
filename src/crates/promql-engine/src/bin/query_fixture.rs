@@ -9,12 +9,12 @@ use netdata_promql_engine::testing::samples::{Sample, SampleValue};
 use netdata_promql_engine::{
     base::accounting::QueryObservations,
     eval::execution::{
-        CompileError, Engine, EngineOptions, ExecutionError, PreciseQueryRequest, QueryRequest,
-        Timestamp,
+        CompileError, CompiledQuery, EngineOptions, ExecutionError, PreciseQueryRequest,
+        QueryRequest, Timestamp,
     },
     frontend::ast::{MatchType, ParseError, ParserOptions, ValueType},
     model::annotations::{Annotations, Severity},
-    model::point::Point,
+    model::point::{Point, Row},
     model::result::{CollectedResult, OwnedValue},
     plan::rules::EvaluationError,
     storage::{
@@ -441,7 +441,7 @@ impl Series for FixtureHandle<'_> {
 }
 
 impl VectorCursor for FixtureVector<'_> {
-    fn next(&mut self, until_ms: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
+    fn next(&mut self, until_ms: i64, _: &mut Row) -> Result<CursorNext<'_>, StorageError> {
         if let Some(message) = &self.failed {
             return Err(StorageError::Provider(message.to_vec()));
         }
@@ -473,7 +473,7 @@ impl VectorCursor for FixtureVector<'_> {
         Ok(self.point(index))
     }
 
-    fn release(&mut self, from_ms: i64, _: &Control) -> Result<(), StorageError> {
+    fn release(&mut self, from_ms: i64, _: &mut Row) -> Result<(), StorageError> {
         self.operation_fault(from_ms)?;
         if from_ms < self.from_ms {
             return Ok(());
@@ -501,7 +501,7 @@ impl VectorCursor for FixtureVector<'_> {
         Ok(())
     }
 
-    fn window(&mut self, first_ms: i64, _: &Control) -> Result<(), StorageError> {
+    fn window(&mut self, first_ms: i64, _: &mut Row) -> Result<(), StorageError> {
         self.operation_fault(first_ms)?;
         if first_ms < self.from_ms {
             return Err(StorageError::Invalid("replay before retained lower bound"));
@@ -511,7 +511,7 @@ impl VectorCursor for FixtureVector<'_> {
         Ok(())
     }
 
-    fn window_next(&mut self, until_ms: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
+    fn window_next(&mut self, until_ms: i64, _: &mut Row) -> Result<CursorNext<'_>, StorageError> {
         if let Some(message) = &self.failed {
             return Err(StorageError::Provider(message.to_vec()));
         }
@@ -687,10 +687,9 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
         },
         _ => return Err("unknown fixture query mode".into()),
     };
-    let engine = Engine::default();
     let control = Control::default();
     let mut result = json!({"id": id, "kind": "error", "rows": [], "warnings": [], "infos": []});
-    let query = match engine.compile(&source, options, &control) {
+    let query = match CompiledQuery::compile(&source, options, &control) {
         Ok(query) => query,
         Err(CompileError::Parse(errors)) => {
             result["error"] = parse_failure(&source, &errors);
@@ -789,9 +788,6 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
     }
     drop(query);
     drop(report.annotations);
-    if engine.accounting.snapshot().active_executions != 0 {
-        return Err("fixture query left an execution active".into());
-    }
     Ok(match unsupported {
         Some(reason) => json!({"id": id, "unsupported": reason, "observations": observed}),
         None => json!({"id": id, "result": result, "observations": observed}),
@@ -824,6 +820,7 @@ fn main() -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use netdata_promql_engine::base::accounting::QueryAccounting;
 
     #[test]
     fn vector_release_preserves_logical_bounds_across_sparse_gaps() {
@@ -840,6 +837,8 @@ mod tests {
             },
         ];
         let control = Control::default();
+        let account = QueryAccounting::default();
+        let mut row = Row::new(&control, &account);
         let mut cursor = FixtureVector {
             points: &points,
             page_size: 17,
@@ -855,18 +854,18 @@ mod tests {
             pins: BTreeSet::new(),
             loaded: None,
         };
-        cursor.release(2_700_001, &control).unwrap();
+        cursor.release(2_700_001, &mut row).unwrap();
         assert_eq!((cursor.from_ms, cursor.from), (2_700_001, 1));
-        cursor.release(2_940_001, &control).unwrap();
+        cursor.release(2_940_001, &mut row).unwrap();
         assert_eq!((cursor.from_ms, cursor.from), (2_940_001, 1));
-        cursor.release(2_800_001, &control).unwrap();
+        cursor.release(2_800_001, &mut row).unwrap();
         assert_eq!((cursor.from_ms, cursor.from), (2_940_001, 1));
         assert!(matches!(
-            cursor.window(2_800_001, &control),
+            cursor.window(2_800_001, &mut row),
             Err(StorageError::Invalid("replay before retained lower bound"))
         ));
-        cursor.window(2_940_001, &control).unwrap();
-        let CursorNext::Point(point) = cursor.next(3_000_000, &control).unwrap() else {
+        cursor.window(2_940_001, &mut row).unwrap();
+        let CursorNext::Point(point) = cursor.next(3_000_000, &mut row).unwrap() else {
             panic!("retained successor was not delivered");
         };
         assert_eq!(point.sample.time_ms, 3_000_000);

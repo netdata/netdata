@@ -480,8 +480,7 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
         "fraction" => Operation::Fraction(f(&op["lower"]), f(&op["upper"])),
         _ => panic!("unknown replay operation"),
     };
-    let engine = crate::base::accounting::EngineAccounting::default();
-    let account = engine.query();
+    let account = QueryAccounting::default();
     let mut reads = 0usize;
     let mut steps = 0usize;
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -523,7 +522,7 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     fn result_bits(result: &BucketQuantileResult) -> (u64, bool, bool, u64, u64, u64) {
         (
@@ -565,8 +564,7 @@ mod tests {
         let mut measurements = Vec::new();
         for (length, values) in [3usize, 30, 128].into_iter().zip(expected_values) {
             for (q, value) in [0.0, 0.05, 0.5, 0.95, 1.0].into_iter().zip(values) {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
+                let account = QueryAccounting::default();
                 let buckets: Vec<_> = (1..=length)
                     .rev()
                     .map(|index| ClassicBucket {
@@ -657,8 +655,7 @@ mod tests {
                 (1.625f64.to_bits(), true, false, inf, inf, 1f64.to_bits()),
             ),
         ] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let mut bounds: Vec<_> = upper
                 .iter()
                 .enumerate()
@@ -686,8 +683,7 @@ mod tests {
     #[test]
     fn invalid_quantiles_leave_metadata_untouched_and_never_request_counts() {
         for (q, expected) in [(NAN, NAN), (-1.0, f64::NEG_INFINITY), (2.0, f64::INFINITY)] {
-            let engine = EngineAccounting::default();
-            let query = engine.query();
+            let query = QueryAccounting::default();
             let mut bounds = [
                 Bound {
                     upper_bound: 2.0,
@@ -717,8 +713,7 @@ mod tests {
 
     #[test]
     fn completed_results_overlap_endpoints_and_transfer_without_an_extra_copy() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let bounds = [
             Bound {
                 upper_bound: 1.0,
@@ -756,8 +751,7 @@ mod tests {
 
     #[test]
     fn large_metadata_replay_uses_bounded_reads_without_count_arrays() {
-        let engine = EngineAccounting::default();
-        let query = engine.query();
+        let query = QueryAccounting::default();
         let mut bounds = Vec::new();
         for ordinal in (1..=100_000).rev() {
             bounds.push(Bound {

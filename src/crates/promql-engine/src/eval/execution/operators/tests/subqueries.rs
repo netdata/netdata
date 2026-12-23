@@ -5,7 +5,6 @@ use super::*;
 #[test]
 fn nested_subqueries_use_each_producers_aligned_grid() {
     let control = Control::default();
-    let engine = Engine::default();
     for (expression, expected) in [
         (
             "sum_over_time(sum_over_time(counter_total[2s:1s])[2s:1s])",
@@ -24,9 +23,9 @@ fn nested_subqueries_use_each_producers_aligned_grid() {
             6.,
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(4, 1, 1);
         let (answer, cost) = collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
         // The outer window counts two sums, regardless of how many binary operands produced them.
@@ -45,7 +44,6 @@ fn nested_subqueries_use_each_producers_aligned_grid() {
 
 #[test]
 fn mapped_computed_windows_expose_the_name_until_delayed_cleanup() {
-    let engine = Engine::default();
     let control = Control::default();
     for delayed in [true, false] {
         let options = EngineOptions {
@@ -59,7 +57,7 @@ fn mapped_computed_windows_expose_the_name_until_delayed_cleanup() {
                 delayed,
             ),
         ] {
-            let query = engine.compile(expr.as_bytes(), options, &control).unwrap();
+            let query = CompiledQuery::compile(expr.as_bytes(), options, &control).unwrap();
             let (answer, _) = collect(
                 &query,
                 &FixtureProvider::new(3, 1, 1),
@@ -92,14 +90,12 @@ fn mapped_computed_windows_expose_the_name_until_delayed_cleanup() {
 
 #[test]
 fn direct_timestamp_inside_a_fixed_subquery_uses_the_selector_reference() {
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"sum_over_time(timestamp(timestamp(counter_total @ 999))[10s:1s] @ 10)",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum_over_time(timestamp(timestamp(counter_total @ 999))[10s:1s] @ 10)",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(1, 1, 1);
     provider.series[0].source.sample = |_| Sample {
         time_ms: 999_000,
@@ -116,7 +112,6 @@ fn direct_timestamp_inside_a_fixed_subquery_uses_the_selector_reference() {
 #[test]
 fn computed_ranges_consume_stored_window_values_and_empty_windows() {
     let control = Control::default();
-    let engine = Engine::default();
     for (expression, value, units) in [
         (
             "present_over_time(last_over_time(counter_total[1s])[2s:1s])",
@@ -131,9 +126,9 @@ fn computed_ranges_consume_stored_window_values_and_empty_windows() {
         ("absent_over_time(rate(missing[2s])[2s:1s])", Some(1.), 0),
         ("present_over_time(rate(missing[2s])[2s:1s])", None, 0),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.filter_selectors = true;
         let (answer, cost) = collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
@@ -158,15 +153,14 @@ fn computed_ranges_consume_stored_window_values_and_empty_windows() {
 #[test]
 fn an_empty_aligned_subquery_opens_its_input_without_reading_a_point() {
     let control = Control::default();
-    let engine = Engine::default();
     // At 12m the open interval (11m,12m] contains no multiple of five minutes.
     for expression in [
         "min_over_time((topk(1, counter_total))[1m:5m])",
         "counter_total[1m:5m]",
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(1, 1, 1);
         provider.series[0].source.fail_page = Some(0);
         let (answer, cost) = collect(
@@ -188,7 +182,6 @@ fn a_subquery_without_a_step_evaluates_and_refuses_nothing_below_it() {
     // cannot be opened, would warn, fail or be refused shows nothing. Expected answers:
     // Prometheus v0.315.0 through the conformance oracle.
     let control = Control::default();
-    let engine = Engine::default();
     let options = EngineOptions {
         parser: crate::frontend::ast::ParserOptions {
             experimental_functions: true,
@@ -232,7 +225,7 @@ fn a_subquery_without_a_step_evaluates_and_refuses_nothing_below_it() {
                 ),
                 (format!("absent_over_time({input}[1s:5s])"), true),
             ] {
-                let query = engine.compile(call.as_bytes(), options, &control).unwrap();
+                let query = CompiledQuery::compile(call.as_bytes(), options, &control).unwrap();
                 for (request, points) in [
                     (QueryRequest::Instant { time_ms: 3000 }, &[(3000, one)][..]),
                     (range(3000, 4000, 1000), &[(3000, one), (4000, one)]),
@@ -262,7 +255,6 @@ fn a_fixed_subquery_reads_nothing_from_windows_beyond_the_data_of_the_query() {
     // The clock of `[1s:5s] @ 4` over 6s..18s starts at 5s, but the query reads no data after
     // 4s (engine.go:1982). Expected answers: Prometheus v0.315.0 through the conformance oracle.
     let control = Control::default();
-    let engine = Engine::default();
     let one = 1f64.to_bits();
     let absent = [(6000, one), (12000, one), (18000, one)];
     for page in [1, 17, 1024] {
@@ -284,9 +276,9 @@ fn a_fixed_subquery_reads_nothing_from_windows_beyond_the_data_of_the_query() {
                     Some(absent.to_vec()),
                 ),
             ] {
-                let query = engine
-                    .compile(call.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(call.as_bytes(), EngineOptions::default(), &control)
+                        .unwrap();
                 let provider = FixtureProvider::new(20, page, 2);
                 let (answer, cost) = collect(&query, &provider, range(6000, 18000, 6000));
                 let rows: Vec<_> = answer.series.iter().map(floats).collect();
@@ -326,7 +318,6 @@ fn a_fixed_subquery_passes_the_samples_before_the_end_that_no_step_reads() {
         ..Default::default()
     };
     let control = Control::default();
-    let engine = Engine::default();
     let one = 1f64.to_bits();
     let constant: Vec<_> = (6..=12).map(|second| (second * 1000, one)).collect();
     for page in [1, 17, 1024] {
@@ -343,9 +334,7 @@ fn a_fixed_subquery_passes_the_samples_before_the_end_that_no_step_reads() {
                 Some(&constant),
             ),
         ] {
-            let query = engine
-                .compile(expression.as_bytes(), options, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
             let (answer, _) = collect(&query, &provider, range(6000, 12000, 1000));
             let rows: Vec<_> = answer.series.iter().map(floats).collect();
             assert_eq!(
@@ -466,20 +455,18 @@ fn a_range_function_reads_the_rows_of_a_subquery_in_the_order_of_its_matrix() {
         ),
     ];
     let control = Control::default();
-    let engine = Engine::default();
     for page in [1, 17, 1024] {
         for delayed_name_removal in [false, true] {
             for &(expression, request, expected) in cases {
-                let query = engine
-                    .compile(
-                        expression.as_bytes(),
-                        EngineOptions {
-                            delayed_name_removal,
-                            ..options
-                        },
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions {
+                        delayed_name_removal,
+                        ..options
+                    },
+                    &control,
+                )
+                .unwrap();
                 let members = provider(page);
                 let (answer, _) = collect(&query, &members, request);
                 let rows: Vec<_> = answer
@@ -514,7 +501,6 @@ fn a_joined_row_stands_at_the_first_of_its_members_for_the_whole_query() {
     // joined row (class N11). It is right at the end.
     let later: [fn(usize) -> Sample; 4] = [after::<6>, after::<3>, after::<1>, after::<2>];
     let control = Control::default();
-    let engine = Engine::default();
     for (operand, order) in [
         ("-last_over_time(m[1s])", ["0", "1", "2"]),
         (
@@ -557,9 +543,8 @@ fn a_joined_row_stands_at_the_first_of_its_members_for_the_whole_query() {
                     delayed_name_removal: false,
                     ..Default::default()
                 };
-                let query = engine
-                    .compile(expression.as_bytes(), options, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
                 let request = QueryRequest::Instant { time_ms: 10_000 };
                 let (answer, _) = collect(&query, &provider, request);
                 let found: Vec<_> = answer
@@ -579,7 +564,6 @@ fn a_joined_row_stands_at_the_first_of_its_members_for_the_whole_query() {
 #[test]
 fn computed_windows_keep_fixed_and_offset_membership_on_the_prepared_grid() {
     let control = Control::default();
-    let engine = Engine::default();
     for (expression, values, units) in [
         (
             "sum_over_time(counter_total[2s:1s] @ 3 offset 1s)",
@@ -603,9 +587,9 @@ fn computed_windows_keep_fixed_and_offset_membership_on_the_prepared_grid() {
             12,
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         provider.filter_selectors = true;
         provider.series[1].labels[0].1 = b"q".to_vec();
@@ -633,14 +617,12 @@ fn computed_windows_keep_fixed_and_offset_membership_on_the_prepared_grid() {
 #[test]
 fn subquery_quantile_warnings_use_the_inner_request_clock() {
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"avg_over_time((sum(histogram_quantile(time(), last_over_time(missing[2s]))))[4s:1s])",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"avg_over_time((sum(histogram_quantile(time(), last_over_time(missing[2s]))))[4s:1s])",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let request = range(10_000, 14_000, 2_000);
     let (actual, observed) = collect(&query, &FixtureProvider::new(0, 1, 0), request);
     assert_eq!(actual.annotations.len(), 8);
@@ -649,7 +631,6 @@ fn subquery_quantile_warnings_use_the_inner_request_clock() {
 
 #[test]
 fn computed_quantile_evaluates_vector_sourced_scalar_arithmetic_on_the_parent_tick() {
-    let engine = Engine::default();
     let control = Control::default();
     for (expr, units) in [
         (
@@ -666,9 +647,8 @@ fn computed_quantile_evaluates_vector_sourced_scalar_arithmetic_on_the_parent_ti
         ),
         ("quantile_over_time(scalar(q) + 1, missing[3s:1s] @ 3)", 3),
     ] {
-        let query = engine
-            .compile(expr.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expr.as_bytes(), EngineOptions::default(), &control).unwrap();
         let mut provider = binary_provider(3, 1, &[b"counter_total", b"q"]);
         provider.filter_selectors = true;
         provider.series[1].source.sample = |i| Sample {
@@ -707,7 +687,6 @@ fn vector_sourced_scalar_uses_one_value_per_tick_for_maps_rules_and_windows() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     for (expression, values, units) in [
         ("counter_total * scalar(arg)", [0., 1., 3.], 6),
@@ -719,9 +698,9 @@ fn vector_sourced_scalar_uses_one_value_per_tick_for_maps_rules_and_windows() {
             12,
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(3, 1, 2);
         provider.filter_selectors = true;
         provider.series[1].labels[0].1 = b"arg".to_vec();
@@ -765,9 +744,9 @@ fn scalar_argument_faults_follow_the_written_operand_order() {
             member.source.fail_acquisition = Some(1);
             member.source.failure_message = Some(if index == 0 { b"body" } else { b"parameter" });
         }
-        let query = Engine::default()
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut sink = Transaction::default();
         let report = query.execute_reported(
             &provider,
@@ -790,7 +769,7 @@ fn scalar_argument_faults_follow_the_written_operand_order() {
             0,
             "{expression}"
         );
-        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        assert_eq!(sink.commits, 0);
         provider.assert_closed();
     }
 }
@@ -798,13 +777,12 @@ fn scalar_argument_faults_follow_the_written_operand_order() {
 #[test]
 fn count_values_subquery_allocates_fixed_rings_on_first_appearance() {
     let control = Control::default();
-    let engine = Engine::default();
     for modifier in ["", " @ 4"] {
         let expression =
             format!("avg_over_time((count_values(\"value\",counter_total{modifier}))[4s:1s])");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(8, 17, 1);
         let request = range(4000, 8000, 1000);
         let (answer, observations) = collect(&query, &provider, request);
@@ -813,13 +791,12 @@ fn count_values_subquery_allocates_fixed_rings_on_first_appearance() {
         provider.assert_closed();
     }
 
-    let query = engine
-        .compile(
-            br#"avg_over_time((count_values by(__name__,value)("value",{job="worker"}))[4s:1s])"#,
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        br#"avg_over_time((count_values by(__name__,value)("value",{job="worker"}))[4s:1s])"#,
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(1, 1, 2);
     provider.series[1]
         .labels
@@ -840,7 +817,7 @@ fn count_values_subquery_allocates_fixed_rings_on_first_appearance() {
             "vector cannot contain metrics with the same labelset"
         )))
     ));
-    assert_eq!((sink.commits, sink.aborts), (0, 1));
+    assert_eq!(sink.commits, 0);
     provider.assert_closed();
 }
 
@@ -889,7 +866,6 @@ fn grouped_clock_fixture(page_size: usize) -> FixtureProvider {
 #[test]
 fn computed_range_checks_its_own_output_hash_after_grouping() {
     let control = Control::default();
-    let engine = Engine::default();
     let request = range(2_000, 4_000, 1_000);
     for (expression, outer) in [
         ("sum by (a) (rate(counter_total[2s]))", false),
@@ -898,9 +874,9 @@ fn computed_range_checks_its_own_output_hash_after_grouping() {
             true,
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         for (i, row) in provider.series.iter_mut().enumerate() {
             row.labels = vec![
@@ -951,14 +927,12 @@ fn computed_range_checks_its_own_output_hash_after_grouping() {
 #[test]
 fn computed_window_ring_releases_only_produced_inner_ticks() {
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"sum_over_time(counter_total[50s:5s])",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum_over_time(counter_total[50s:5s])",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(2, 1, 1);
     provider.series[0].source.sample = |i| Sample {
         time_ms: i as i64 * 10_000,
@@ -976,14 +950,12 @@ fn computed_window_ring_releases_only_produced_inner_ticks() {
 #[test]
 fn computed_count_releases_inner_points_in_overlapping_and_disjoint_windows() {
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"count_over_time(counter_total[4s:1s])",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"count_over_time(counter_total[4s:1s])",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     // At 4s and 6s, the four-point windows share 3s and 4s. At 4s and 8s they
     // are disjoint. Both report eight logical memberships from one delivery per input.
     for (last, step) in [(6_000_i64, 2_000), (8_000, 4_000)] {
@@ -1001,7 +973,6 @@ fn computed_count_releases_inner_points_in_overlapping_and_disjoint_windows() {
 #[test]
 fn computed_endpoints_and_transitions_feed_overlapping_windows() {
     let control = Control::default();
-    let engine = Engine::default();
     let provider = FixtureProvider::new(6, 1, 1);
     // y=t has three rising transitions and no resets in each four-point window.
     for (function, first, second) in [
@@ -1011,9 +982,9 @@ fn computed_endpoints_and_transitions_feed_overlapping_windows() {
         ("resets", 0.0, 0.0),
     ] {
         let expression = format!("{function}(counter_total[4s:1s])");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let (answer, work) = collect(&query, &provider, range(4_000, 6_000, 2_000));
         assert_eq!(
             floats(&answer.series[0]),
@@ -1028,15 +999,14 @@ fn computed_endpoints_and_transitions_feed_overlapping_windows() {
 #[test]
 fn computed_rates_fold_the_same_float_inputs_once() {
     let control = Control::default();
-    let engine = Engine::default();
     let provider = FixtureProvider::new(6, 1, 1);
     // Each four-second window sees y=t across three elapsed seconds. The
     // extrapolation adds the missing leading second, including the zero at t=0.
     for (function, value) in [("rate", 1.0_f64), ("increase", 4.0), ("delta", 4.0)] {
         let expression = format!("{function}(counter_total[4s:1s])");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let (answer, work) = collect(&query, &provider, range(4_000, 6_000, 2_000));
         assert_eq!(
             floats(&answer.series[0]),
@@ -1051,7 +1021,6 @@ fn computed_rates_fold_the_same_float_inputs_once() {
 #[test]
 fn header_instant_tails_fetch_every_physical_input_once() {
     let control = Control::default();
-    let engine = Engine::default();
     let mut provider = FixtureProvider::new(6, 1, 1);
     provider.series[0].source.sample = |index| {
         let count = index as f64 + 1.0;
@@ -1066,13 +1035,12 @@ fn header_instant_tails_fetch_every_physical_input_once() {
     };
     for (selector, fetched) in [("counter_total[4s]", 6), ("counter_total[4s] @ 4", 4)] {
         for function in ["irate", "idelta"] {
-            let query = engine
-                .compile(
-                    format!("histogram_count({function}({selector}))").as_bytes(),
-                    EngineOptions::default(),
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                format!("histogram_count({function}({selector}))").as_bytes(),
+                EngineOptions::default(),
+                &control,
+            )
+            .unwrap();
             let (answer, work) = collect(&query, &provider, range(4_000, 6_000, 2_000));
             let bits = 1.0_f64.to_bits(); // The newest two counts increase by one over one second.
             assert_eq!(floats(&answer.series[0]), [(4_000, bits), (6_000, bits)]);
@@ -1085,7 +1053,6 @@ fn header_instant_tails_fetch_every_physical_input_once() {
 #[test]
 fn forward_native_rate_applies_resets_to_the_difference_in_order() {
     let control = Control::default();
-    let engine = Engine::default();
     // In the first window (0 - 1e16) + 1e16 + 1 = 1. Adding the resets
     // together first would round away the 1. In the second window the first
     // pair replaces its predecessor with zero, then the reset adds 1 to 2.
@@ -1103,9 +1070,9 @@ fn forward_native_rate_applies_resets_to_the_difference_in_order() {
             }
         };
         let expression = format!("increase({source})");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let (answer, work) = collect(&query, &provider, range(4_000, 5_000, 1_000));
         let points = &answer.series[0].points;
         assert_eq!(points.len(), 2);
@@ -1127,7 +1094,6 @@ fn forward_native_rate_applies_resets_to_the_difference_in_order() {
 #[test]
 fn computed_native_sum_and_average_keep_chronological_window_membership() {
     let control = Control::default();
-    let engine = Engine::default();
     let mut provider = FixtureProvider::new(6, 1, 1);
     provider.series[0].source.sample = |index| {
         let count = index as f64 + 1.0;
@@ -1145,9 +1111,9 @@ fn computed_native_sum_and_average_keep_chronological_window_membership() {
         ("avg_over_time", 2.5, 4.5),
     ] {
         let expression = format!("histogram_count({function}(counter_total[4s:1s]))");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let (answer, work) = collect(&query, &provider, range(4_000, 6_000, 2_000));
         // The two native populations have counts 1..=4 and 3..=6.
         assert_eq!(
@@ -1164,12 +1130,11 @@ fn computed_native_sum_and_average_keep_chronological_window_membership() {
 #[test]
 fn computed_count_sample_peak_is_independent_of_inner_history() {
     let control = Control::default();
-    let engine = Engine::default();
     let peaks = [8, 128].map(|width| {
         let expression = format!("count_over_time(counter_total[{width}s:1s])");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(width, 1, 1);
         let tick = width as i64 * 1_000;
         let (answer, work) = collect(&query, &provider, QueryRequest::Instant { time_ms: tick });
@@ -1192,14 +1157,12 @@ fn computed_count_sample_peak_is_independent_of_inner_history() {
 #[test]
 fn invariant_computed_count_uses_one_inner_window_for_all_request_ticks() {
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"count_over_time(counter_total[4s:1s] @ 4)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"count_over_time(counter_total[4s:1s] @ 4)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(4, 1, 1);
     let (answer, work) = collect(&query, &provider, range(6_000, 10_000, 2_000));
     // The fixed source members at 1s through 4s contribute to each of three outputs.
@@ -1218,14 +1181,12 @@ fn invariant_computed_count_uses_one_inner_window_for_all_request_ticks() {
 #[test]
 fn computed_predict_keeps_request_origin_while_releasing_offset_inner_points() {
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"predict_linear(counter_total[4s:1s] offset 1s, 2)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"predict_linear(counter_total[4s:1s] offset 1s, 2)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(6, 1, 1);
     let (answer, work) = collect(&query, &provider, range(5_000, 7_000, 2_000));
     // The source windows end at 4s and 6s. The source values are y=t in seconds,
@@ -1242,7 +1203,7 @@ fn computed_predict_keeps_request_origin_while_releasing_offset_inner_points() {
 fn computed_ring_replays_both_typed_lanes_from_one_fixed_slot() {
     use crate::eval::series::{TickLanes, Vector};
     use crate::model::result::OwnedHistogram;
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let control = Control::default();
     let mut row = crate::eval::series::Row::new(&control, &account);
     let bounds = TimeBounds {
@@ -1328,7 +1289,7 @@ fn disjoint_subquery_ring_rejects_a_sixth_unreleased_point() {
     };
     let (schedule, _) = window_schedule(grid, 5_000_000_000, 0).unwrap();
     let capacity = computed_ring_capacity(schedule.width, 1_000).unwrap();
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let control = Control::default();
     let mut row = crate::eval::series::Row::new(&control, &account);
     let bounds = TimeBounds {
@@ -1367,14 +1328,12 @@ fn disjoint_subquery_ring_rejects_a_sixth_unreleased_point() {
 #[test]
 fn subquery_ring_covers_a_fractional_window_across_the_epoch() {
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"sum_over_time(counter_total[2500ms:1s])",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum_over_time(counter_total[2500ms:1s])",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(8, 1, 1);
     provider.series[0].source.sample = |index| Sample {
         time_ms: (index as i64 - 6) * 1_000,
@@ -1398,14 +1357,12 @@ fn subquery_ring_covers_a_fractional_window_across_the_epoch() {
 #[test]
 fn disjoint_subquery_releases_gap_ticks_before_each_five_second_window() {
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"sum_over_time(m[5s:1s])",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum_over_time(m[5s:1s])",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = binary_provider(2, 1, &[b"m"]);
     provider.series[0].source.sample = |index| Sample {
         time_ms: index as i64 * 10_000,
@@ -1448,17 +1405,15 @@ fn computed_window_histogram_hints_describe_the_sampled_subquery() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     let mut provider = FixtureProvider::new(4, 1, 1);
     provider.series[0].source.sample = counter_histogram;
-    let query = engine
-        .compile(
-            b"increase(counter_total[10s:3s])",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"increase(counter_total[10s:3s])",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 10_000 });
     // The subquery selects 109, 6, 15 and misses the raw reset at 5s. The corrected increase is 15 * (10/6).
     let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
@@ -1490,8 +1445,7 @@ fn computed_window_histogram_hints_describe_the_sampled_subquery() {
             ("counter_total[1s:1s]", bare),
             ("last_over_time(counter_total[1s:1s])", consumed),
         ] {
-            let query = engine
-                .compile(expr.as_bytes(), EngineOptions::default(), &control)
+            let query = CompiledQuery::compile(expr.as_bytes(), EngineOptions::default(), &control)
                 .unwrap();
             let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
             let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
@@ -1504,13 +1458,12 @@ fn computed_window_histogram_hints_describe_the_sampled_subquery() {
 
 #[test]
 fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
-    let q = Engine::default()
-        .compile(
-            b"avg_over_time((sum by (job) (rate(counter_total[2s])))[4s:2s])",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let q = CompiledQuery::compile(
+        b"avg_over_time((sum by (job) (rate(counter_total[2s])))[4s:2s])",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     // Only the child has a tick at six seconds, and neither input has a productive rate there.
     let points = [
         (5000, 4.0f64.to_bits()),
@@ -1538,19 +1491,18 @@ fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
     };
     let report = q.execute_reported(&p, range(5000, 12000, 3000), &control, &mut sink);
     assert!(report.result.is_err());
-    assert_eq!((sink.commits, sink.aborts, sink.points), (0, 1, 1));
+    assert_eq!((sink.commits, sink.points), (0, 1));
     p.assert_closed();
 }
 
 #[test]
 fn extending_the_subquery_clock_keeps_the_same_live_workspace() {
-    let q = Engine::default()
-        .compile(
-            b"avg_over_time((sum by (job) (rate(counter_total[60s])))[60s:10s])",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let q = CompiledQuery::compile(
+        b"avg_over_time((sum by (job) (rate(counter_total[60s])))[60s:10s])",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let mut peaks = Vec::new();
     for end in [900_000, 5_400_000] {
         let p = FixtureProvider::new(5_500, 17, 3);
@@ -1576,34 +1528,32 @@ fn extending_the_subquery_clock_keeps_the_same_live_workspace() {
 #[test]
 fn a_final_point_is_delivered_after_the_stored_cursor_closes() {
     let p = FixtureProvider::new(12, 1, 1);
-    let q = Engine::default()
-        .compile(
-            b"rate(counter_total[4s])",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let q = CompiledQuery::compile(
+        b"rate(counter_total[4s])",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let mut sink = Transaction {
         require_closed: Some(p.series[0].source.counters.clone()),
         ..Default::default()
     };
     let report = q.execute_reported(&p, range(8000, 8000, 1000), &Control::default(), &mut sink);
     report.result.unwrap();
-    assert_eq!((sink.points, sink.commits, sink.aborts), (1, 1, 0));
+    assert_eq!((sink.points, sink.commits), (1, 1));
     p.assert_closed();
 }
 
 #[test]
 fn subquery_producers_without_matched_rows_contribute_no_outer_memberships() {
-    let engine = Engine::default();
     let control = Control::default();
     for (expression, duplicate) in [
         ("sum_over_time((lhs + on(instance) rhs)[2s:1s])", false),
         ("count_over_time((lhs > on(job) rhs)[2s:1s])", true),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = binary_provider(2, 1, &[b"lhs", b"lhs", b"rhs"]);
         provider.filter_selectors = true;
         let mut sink = Transaction::default();
@@ -1632,10 +1582,7 @@ fn subquery_producers_without_matched_rows_contribute_no_outer_memberships() {
                 .total_queryable_samples,
             0
         );
-        assert_eq!(
-            (sink.points, sink.commits, sink.aborts),
-            (0, usize::from(!duplicate), usize::from(duplicate))
-        );
+        assert_eq!((sink.points, sink.commits), (0, usize::from(!duplicate)));
         provider.assert_closed();
     }
 }

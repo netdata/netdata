@@ -1883,9 +1883,6 @@ where
             && !self.nodes[self.root].fixed
             && self.can_publish_reserved(self.root)?;
         let mut provisional = late.then(Vec::<Option<bool>>::new);
-        if late && !sink.supports_final_identity() {
-            return Err(crate::model::result::OutputError::FinalIdentityUnavailable.into());
-        }
         let mut cleanup_duplicate = false;
         // Go's cleanup drops reserved labels after the whole evaluation, so its failure waits
         // for the last tick and keeps the annotations; a later evaluation error still wins.
@@ -1907,7 +1904,7 @@ where
             .map(|projection| (projection, Vec::new()));
         // A stored projection is fixed for the roster. Remember only a dense
         // prefix of delivered IDs. Holes cost a repeat projection, never a bitmap.
-        let reuse_labels = source_labels.is_some() && sink.retains_series_labels();
+        let reuse_labels = source_labels.is_some();
         // Other merges own their identities; this one serves roots that publish source ordinals.
         // One tick has no later step to join, and its duplicates already failed.
         let mut merge_classes = !delayed
@@ -1940,14 +1937,11 @@ where
                         if self.run.scope.prepared.evaluator_header().value_type
                             == ValueType::Scalar
                         {
-                            sink.chunk_checked(
-                                OutputChunk::Scalar {
-                                    time_ms: time,
-                                    value,
-                                },
-                                self.run.control,
-                                self.run.account,
-                            )?;
+                            self.run.control.check()?;
+                            sink.chunk(OutputChunk::Scalar {
+                                time_ms: time,
+                                value,
+                            })?;
                         } else {
                             emit_series_point(
                                 sink,
@@ -1959,7 +1953,6 @@ where
                                     value: SampleValueRef::Float(value),
                                 },
                                 self.run.control,
-                                self.run.account,
                             )?;
                         }
                         self.run.account.output(1);
@@ -2091,7 +2084,6 @@ where
                                 value: sample.value.as_ref(),
                             },
                             control,
-                            account,
                         )?;
                         if reuse_labels && series_id == delivered {
                             delivered += 1;
@@ -2153,7 +2145,6 @@ where
                                 value: sample.value.as_ref(),
                             },
                             control,
-                            account,
                         )?;
                         self.run.account.output(1);
                         time = time
@@ -2185,7 +2176,7 @@ where
             );
         }
         if let Some(marks) = provisional {
-            let (control, account) = (self.run.control, self.run.account);
+            let control = self.run.control;
             let mut final_keys = Publication::new();
             for (ordinal, mark) in marks.into_iter().enumerate() {
                 let Some(mark) = mark else {
@@ -2198,8 +2189,6 @@ where
                     ordinal,
                     final_keys.keys[id].ordinal,
                     &self.publication_views(runs, ordinal, mark)?,
-                    control,
-                    account,
                 )?;
             }
         }

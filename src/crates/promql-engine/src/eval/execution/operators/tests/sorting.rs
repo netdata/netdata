@@ -5,7 +5,6 @@ use super::*;
 #[test]
 fn label_sort_orders_the_current_vector_by_effective_labels_and_keeps_histograms() {
     let control = Control::default();
-    let engine = Engine::default();
     let mut options = EngineOptions::default();
     options.parser.experimental_functions = true;
     let mut provider = binary_provider(1, 1, &[b"m", b"m", b"m"]);
@@ -55,15 +54,14 @@ fn label_sort_orders_the_current_vector_by_effective_labels_and_keeps_histograms
                 b"abz",
             ),
         ] {
-            let query = engine.compile(expr.as_bytes(), options, &control).unwrap();
+            let query = CompiledQuery::compile(expr.as_bytes(), options, &control).unwrap();
             let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
             assert_eq!(&jobs(&answer), expected, "{expr}");
             assert!(answer.annotations.is_empty());
         }
     }
-    let query = engine
-        .compile(br#"sort_by_label(m, "instance")"#, options, &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(br#"sort_by_label(m, "instance")"#, options, &control).unwrap();
     let (answer, _) = collect(&query, &provider, range(1_000, 2_000, 1_000));
     // The range result is sorted by the full labels, starting with n10, on publication.
     assert_eq!(jobs(&answer), b"baz");
@@ -131,7 +129,6 @@ fn label_sort_reads_an_empty_label_name_as_empty() {
         ),
     ];
     let control = Control::default();
-    let engine = Engine::default();
     let mut options = EngineOptions::default();
     options.parser.experimental_functions = true;
     for page in [1, 17, 1024] {
@@ -154,9 +151,7 @@ fn label_sort_reads_an_empty_label_name_as_empty() {
             series.source.sample = sample;
         }
         for (source, expected) in &cases {
-            let query = engine
-                .compile(source.as_bytes(), options, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
             let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
             let rows: Vec<_> = answer
                 .series
@@ -189,7 +184,6 @@ fn label_sort_reads_an_empty_label_name_as_empty() {
 #[test]
 fn empty_range_sort_warns_at_each_call_site() {
     let control = Control::default();
-    let engine = Engine::default();
     let provider = FixtureProvider::new(0, 1, 0);
     let mut options = EngineOptions::default();
     options.parser.experimental_functions = true;
@@ -201,9 +195,7 @@ fn empty_range_sort_warns_at_each_call_site() {
         ("sort_by_label_desc(series)", 0),
         ("sum(sort(series))", 4),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), options, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
         let span = crate::frontend::Span {
             start: call_start,
             end: expression.find(')').unwrap() + 1,
@@ -233,7 +225,6 @@ fn empty_range_sort_warns_at_each_call_site() {
 
 #[test]
 fn vector_sort_warns_on_its_local_clock() {
-    let engine = Engine::default();
     let control = Control::default();
     let provider = FixtureProvider::new(2, 1, 1);
     for (expression, request, notes) in [
@@ -245,9 +236,9 @@ fn vector_sort_warns_on_its_local_clock() {
             1,
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let (answer, _) = collect(&query, &provider, request);
         assert_eq!(
             answer
@@ -263,13 +254,11 @@ fn vector_sort_warns_on_its_local_clock() {
 
 #[test]
 fn vector_sort_credits_histograms_held_for_the_next_lookup() {
-    let engine = Engine::default();
     let control = Control::default();
     let mut provider = FixtureProvider::new(1, 1, 1);
     provider.series[0].source.sample = native_counter;
-    let query = engine
-        .compile(b"sort(counter_total)", EngineOptions::default(), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"sort(counter_total)", EngineOptions::default(), &control).unwrap();
     let (answer, work) = collect(&query, &provider, range(1000, 2000, 1000));
     assert!(answer.series.is_empty());
     // Each lookup selects the same header-only 11-unit histogram before sort discards it.
@@ -280,7 +269,6 @@ fn vector_sort_credits_histograms_held_for_the_next_lookup() {
 #[test]
 fn graph_composes_sort_absence_and_scalar_over_storage() {
     let control = Control::default();
-    let engine = Engine::default();
     let p = FixtureProvider::new(12, 1, 1);
     // Seven request ticks. Every rate window has live points, and each selector
     // produces one positive float. An absent series emits one at each tick.
@@ -290,31 +278,25 @@ fn graph_composes_sort_absence_and_scalar_over_storage() {
         ("abs(absent_over_time(missing[4s]))", 7),
         ("scalar(counter_total) > bool 0", 7),
     ] {
-        let q = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+        let q = CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let mut sink = Transaction::default();
         q.execute_reported(&p, range(4000, 10_000, 1000), &control, &mut sink)
             .result
             .unwrap();
-        assert_eq!(
-            (sink.points, sink.commits, sink.aborts),
-            (count, 1, 0),
-            "{expression}"
-        );
+        assert_eq!((sink.points, sink.commits), (count, 1), "{expression}");
     }
 }
 
 #[test]
 fn projected_alias_error_waits_for_the_range_input() {
     let control = Control::default();
-    let query = Engine::default()
-        .compile(
-            br#"ceil({__name__=~"a|b"})"#,
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        br#"ceil({__name__=~"a|b"})"#,
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     for late_failure in [false, true] {
         let mut provider = binary_provider(6, 1, &[b"a", b"b"]);
         provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
@@ -335,7 +317,7 @@ fn projected_alias_error_waits_for_the_range_input() {
             ))) if !late_failure => {}
             other => panic!("late failure {late_failure}: {other:?}"),
         }
-        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        assert_eq!(sink.commits, 0);
         provider.assert_closed();
     }
 }
@@ -343,16 +325,14 @@ fn projected_alias_error_waits_for_the_range_input() {
 #[test]
 fn sparse_rate_aborts_late_failures_once() {
     let request = range(4000, 10_000, 1000);
-    let engine = Engine::default();
     let control = Control::default();
     let mut p = FixtureProvider::new(12, 1, 1);
-    let fold = engine
-        .compile(
-            b"rate(counter_total[4s])",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let fold = CompiledQuery::compile(
+        b"rate(counter_total[4s])",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let (answer, cost) = collect(&fold, &p, range(4000, 40_000, 10_000));
     let [row] = &answer.series[..] else {
         panic!("expected one sparse output row");
@@ -379,22 +359,18 @@ fn sparse_rate_aborts_late_failures_once() {
     drop(answer);
 
     p.series[0].source.fail_position = Some(6);
-    let q = engine
-        .compile(
-            b"abs(rate(counter_total[4s]))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let q = CompiledQuery::compile(
+        b"abs(rate(counter_total[4s]))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut sink = Transaction::default();
     let report = q.execute_reported(&p, request, &control, &mut sink);
     assert!(
         matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(message)))) if &message[..] == b"injected page failure")
     );
-    assert_eq!(
-        (sink.begins, sink.points, sink.commits, sink.aborts),
-        (1, 3, 0, 1)
-    );
+    assert_eq!((sink.begins, sink.points, sink.commits), (1, 3, 0));
     assert!(report.annotations.is_empty());
     assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 2);
     p.assert_closed();

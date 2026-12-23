@@ -1367,7 +1367,7 @@ fn compare_stored(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     type Labels<'a> = &'a [(&'a [u8], &'a [u8])];
     type Spec<'a> = (u8, Labels<'a>, Option<usize>, Option<usize>);
@@ -1395,8 +1395,7 @@ mod tests {
         for prefix in [0, 2] {
             for native_first in [false, true] {
                 for second_first in [false, true] {
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
+                    let account = QueryAccounting::default();
                     let mut encoded = Vec::new();
                     for value in [FIRST, SECOND] {
                         let mut labels = OwnedLabels::new();
@@ -1523,8 +1522,7 @@ mod tests {
             (1, &[(b"a", b"x"), (b"le", b"5")], Some(1), None),
             (0, &[(b"a", b"ignored")], None, None),
         ];
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut rows = Vec::new();
         for &(kind, labels, _, _) in cases {
             row(&mut rows, kind, labels);
@@ -1557,8 +1555,7 @@ mod tests {
             (Some(b"-0"), Some(-0.0)),
             (Some(b"1"), Some(1.0)),
         ];
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut rows = Vec::new();
         for &(bound, _) in cases {
             let mut labels = vec![(b"a".as_slice(), b"same".as_slice())];
@@ -1589,8 +1586,7 @@ mod tests {
     #[test]
     fn constructor_tiny_lookup_avoids_hashing_long_keys() {
         for count in 0usize..=2 {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let index = PositionIndex::new();
             let mut keys = Vec::new();
             for position in 0..count {
@@ -1667,8 +1663,7 @@ mod tests {
     fn active_distribution_grouping_work_avoids_all_pairs() {
         let mut measured = Vec::new();
         for count in [128, 512] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let plan = Plan::new(interrupt_rows(count, 0), &account).unwrap();
             let cache = current_cache();
             let mut step = distribution_step(&plan, &account);
@@ -1718,8 +1713,7 @@ mod tests {
 
     #[test]
     fn active_distribution_keeps_sparse_order_skipped_ranges_and_native_phases() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut rows = Vec::new();
         for group in 0..18 {
             let value = format!("{:08}", 18 - group);

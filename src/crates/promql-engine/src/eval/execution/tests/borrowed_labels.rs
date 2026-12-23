@@ -46,13 +46,15 @@ fn native_group_maps_check_complete_results_before_bounded_source_reads() {
                         } else {
                             native_mapped_group_provider(page, groups)
                         };
-                        let engine = Engine::default();
                         let control = Control::default();
                         let expression =
                             format!("{function}({operator} by(instance)(counter_total))");
-                        let query = engine
-                            .compile(expression.as_bytes(), options(delayed), &control)
-                            .unwrap();
+                        let query = CompiledQuery::compile(
+                            expression.as_bytes(),
+                            options(delayed),
+                            &control,
+                        )
+                        .unwrap();
                         let report = query.collect_reported(
                             &provider,
                             QueryRequest::Range {
@@ -145,13 +147,12 @@ fn aggregate_label_borrows_outlive_machines_and_materialize_at_descriptor_bounda
     ] {
         for delayed in [false, true] {
             for page in [1, 17, 1024] {
-                let (collected, _) = {
+                let collected = {
                     let input = mapped_group_provider(page, 2);
-                    let engine = Engine::default();
                     let control = Control::default();
-                    let query = engine
-                        .compile(expression.as_bytes(), options(delayed), &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(expression.as_bytes(), options(delayed), &control)
+                            .unwrap();
                     let request = QueryRequest::Range {
                         start_ms: 1000,
                         end_ms: 2000,
@@ -159,7 +160,7 @@ fn aggregate_label_borrows_outlive_machines_and_materialize_at_descriptor_bounda
                     };
                     let (result, _) = query.collect(&input, request, &control).unwrap();
                     input.assert_closed();
-                    (result, engine.accounting)
+                    result
                 };
                 assert_eq!(collected.series.len(), 2);
                 for (group, row) in collected.series.iter().enumerate() {
@@ -228,11 +229,13 @@ fn projected_groups_check_complete_results_before_bounded_source_reads() {
                         let mut reads = Vec::new();
                         for groups in [2, 4, 8, 16] {
                             let provider = mapped_group_provider(page, groups);
-                            let engine = Engine::default();
                             let control = Control::default();
-                            let query = engine
-                                .compile(expression.as_bytes(), options(delayed), &control)
-                                .unwrap();
+                            let query = CompiledQuery::compile(
+                                expression.as_bytes(),
+                                options(delayed),
+                                &control,
+                            )
+                            .unwrap();
                             let report = query.collect_reported(&provider, request, &control);
                             let result = report.result.as_ref().unwrap();
                             assert!(report.annotations.is_empty());
@@ -337,11 +340,10 @@ fn mapped_ranges_keep_nested_map_materialization_on_the_owned_path() {
                         ]);
                         row.labels.sort_by(|left, right| left.0.cmp(&right.0));
                     }
-                    let engine = Engine::default();
                     let control = Control::default();
-                    let query = engine
-                        .compile(expression.as_bytes(), options(delayed), &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(expression.as_bytes(), options(delayed), &control)
+                            .unwrap();
                     let report = query.collect_reported(
                         &provider,
                         QueryRequest::Range {
@@ -403,11 +405,10 @@ fn mapped_ranges_borrow_complete_labels_with_child_metadata_projection() {
                         ]);
                         row.labels.sort_by(|left, right| left.0.cmp(&right.0));
                     }
-                    let engine = Engine::default();
                     let control = Control::default();
-                    let query = engine
-                        .compile(expression.as_bytes(), options(delayed), &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(expression.as_bytes(), options(delayed), &control)
+                            .unwrap();
                     let report = query.collect_reported(
                         &provider,
                         QueryRequest::Range {
@@ -529,11 +530,13 @@ fn mapped_reducers_borrow_labels_with_independent_values_and_membership() {
                             ]);
                             row.labels.sort_by(|a, b| a.0.cmp(&b.0));
                         }
-                        let engine = Engine::default();
                         let control = Control::default();
-                        let query = engine
-                            .compile(expression.as_bytes(), options(delayed), &control)
-                            .unwrap();
+                        let query = CompiledQuery::compile(
+                            expression.as_bytes(),
+                            options(delayed),
+                            &control,
+                        )
+                        .unwrap();
                         let report = query.collect_reported(
                             &provider,
                             QueryRequest::Range {
@@ -669,12 +672,11 @@ fn mapped_reducers_preserve_mixed_diagnostics_and_native_counts() {
                             _ => sample::<0>,
                         };
                     }
-                    let engine = Engine::default();
                     let control = Control::default();
                     let source = format!("sum by(instance)(abs({function}(counter_total[3s])))");
-                    let query = engine
-                        .compile(source.as_bytes(), options(delayed), &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(source.as_bytes(), options(delayed), &control)
+                            .unwrap();
                     let report = query.collect_reported(
                         &provider,
                         QueryRequest::Range {
@@ -809,15 +811,13 @@ fn mapped_ranges_preserve_typed_endpoints_and_irregular_reset_values() {
                             _ => typed_rate_family_sample::<6>,
                         };
                     }
-                    let engine = Engine::default();
                     let control = Control::default();
-                    let query = engine
-                        .compile(
-                            format!("abs({function}(m[4500ms]))").as_bytes(),
-                            options(delayed),
-                            &control,
-                        )
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        format!("abs({function}(m[4500ms]))").as_bytes(),
+                        options(delayed),
+                        &control,
+                    )
+                    .unwrap();
                     let report = query.collect_reported(
                         &provider,
                         QueryRequest::Range {
@@ -906,15 +906,13 @@ fn mapped_ranges_preserve_window_diagnostics_and_absent_native_results() {
                     if state == 5 {
                         provider.series[0].source.fail_page = Some(0);
                     }
-                    let engine = Engine::default();
                     let control = Control::default();
-                    let query = engine
-                        .compile(
-                            format!("sum by(instance)(abs({function}(m[4s])))").as_bytes(),
-                            options(delayed),
-                            &control,
-                        )
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        format!("sum by(instance)(abs({function}(m[4s])))").as_bytes(),
+                        options(delayed),
+                        &control,
+                    )
+                    .unwrap();
                     let report = query.collect_reported(
                         &provider,
                         QueryRequest::Range {
@@ -993,11 +991,13 @@ fn comparison_maps_borrow_complete_labels_with_exact_membership_and_metadata() {
                                 ]);
                                 row.labels.sort_by(|left, right| left.0.cmp(&right.0));
                             }
-                            let engine = Engine::default();
                             let control = Control::default();
-                            let query = engine
-                                .compile(expression.as_bytes(), options(delayed), &control)
-                                .unwrap();
+                            let query = CompiledQuery::compile(
+                                expression.as_bytes(),
+                                options(delayed),
+                                &control,
+                            )
+                            .unwrap();
                             let report = query.collect_reported(
                                 &provider,
                                 QueryRequest::Range {
@@ -1131,15 +1131,13 @@ fn comparison_label_borrows_preserve_parameter_diagnostics_and_failures() {
                         }
                     }
                     provider.series.extend(parameters.series);
-                    let engine = Engine::default();
                     let control = Control::default();
-                    let query = engine
-                        .compile(
-                            format!("sum by(instance)({child})").as_bytes(),
-                            options(delayed),
-                            &control,
-                        )
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        format!("sum by(instance)({child})").as_bytes(),
+                        options(delayed),
+                        &control,
+                    )
+                    .unwrap();
                     let report = query.collect_reported(
                         &provider,
                         QueryRequest::Range {
@@ -1197,15 +1195,13 @@ fn scalar_arithmetic_maps_borrow_complete_labels_on_both_sides() {
     for child in children {
         for delayed in [false, true] {
             let provider = mapped_group_provider(17, 2);
-            let engine = Engine::default();
             let control = Control::default();
-            let query = engine
-                .compile(
-                    format!("sum by(instance)({child})").as_bytes(),
-                    options(delayed),
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                format!("sum by(instance)({child})").as_bytes(),
+                options(delayed),
+                &control,
+            )
+            .unwrap();
             let report = query.collect_reported(
                 &provider,
                 QueryRequest::Range {
@@ -1259,15 +1255,13 @@ fn scalar_arithmetic_label_borrows_preserve_parameter_diagnostics_and_failures()
                         }
                     }
                     provider.series.extend(parameters.series);
-                    let engine = Engine::default();
                     let control = Control::default();
-                    let query = engine
-                        .compile(
-                            format!("sum by(instance)({child})").as_bytes(),
-                            options(delayed),
-                            &control,
-                        )
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        format!("sum by(instance)({child})").as_bytes(),
+                        options(delayed),
+                        &control,
+                    )
+                    .unwrap();
                     let report = query.collect_reported(
                         &provider,
                         QueryRequest::Range {
@@ -1359,15 +1353,13 @@ fn float_maps_borrow_complete_labels_after_parameter_evaluation() {
     for child in functions {
         for delayed in [false, true] {
             let provider = mapped_group_provider(17, 2);
-            let engine = Engine::default();
             let control = Control::default();
-            let query = engine
-                .compile(
-                    format!("sum by(instance)({child})").as_bytes(),
-                    options(delayed),
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                format!("sum by(instance)({child})").as_bytes(),
+                options(delayed),
+                &control,
+            )
+            .unwrap();
             let report = query.collect_reported(
                 &provider,
                 QueryRequest::Range {
@@ -1453,15 +1445,13 @@ fn float_map_label_borrows_preserve_filtering_native_and_parameter_diagnostics()
                     }
                     provider.series.extend(parameters.series);
                 }
-                let engine = Engine::default();
                 let control = Control::default();
-                let query = engine
-                    .compile(
-                        format!("sum by(instance)({child})").as_bytes(),
-                        options(delayed),
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    format!("sum by(instance)({child})").as_bytes(),
+                    options(delayed),
+                    &control,
+                )
+                .unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Range {
@@ -1567,7 +1557,6 @@ fn selector_group_labels_borrow_only_direct_float_inputs() {
                                     ]);
                                 }
                             }
-                            let engine = Engine::default();
                             let control = Control::default();
                             let grouping = if multi {
                                 "instance,region,zone"
@@ -1575,9 +1564,12 @@ fn selector_group_labels_borrow_only_direct_float_inputs() {
                                 "instance"
                             };
                             let expression = format!("{operator} by({grouping})({child})");
-                            let query = engine
-                                .compile(expression.as_bytes(), options(delayed), &control)
-                                .unwrap();
+                            let query = CompiledQuery::compile(
+                                expression.as_bytes(),
+                                options(delayed),
+                                &control,
+                            )
+                            .unwrap();
                             let request = if instant {
                                 QueryRequest::Instant { time_ms: 3000 }
                             } else {
@@ -1689,15 +1681,13 @@ fn count_over_time_group_sums_native_and_mixed_inputs() {
                 if kind == 4 {
                     provider.series[0].source.fail_page = Some(0);
                 }
-                let engine = Engine::default();
                 let control = Control::default();
-                let query = engine
-                    .compile(
-                        b"sum by(instance)(count_over_time(counter_total[3s]))",
-                        options(delayed),
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    b"sum by(instance)(count_over_time(counter_total[3s]))",
+                    options(delayed),
+                    &control,
+                )
+                .unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Range {
@@ -1743,11 +1733,9 @@ fn selector_sums_keep_multi_key_without_and_nameless_group_labels() {
                 ("sum without(member)(counter_total)", false),
             ] {
                 let provider = mapped_group_provider(page, 2);
-                let engine = Engine::default();
                 let control = Control::default();
-                let query = engine
-                    .compile(source.as_bytes(), options(delayed), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(source.as_bytes(), options(delayed), &control).unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Instant { time_ms: 3000 },
@@ -1794,15 +1782,13 @@ fn selector_sums_keep_multi_key_without_and_nameless_group_labels() {
             let mut provider = FixtureProvider::new(3, page, 1);
             provider.series[0].labels = vec![(b"job".to_vec(), b"worker".to_vec())];
             provider.series[0].source.sample = second_value;
-            let engine = Engine::default();
             let control = Control::default();
-            let query = engine
-                .compile(
-                    br#"sum by(job)({job="worker"})"#,
-                    options(delayed),
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                br#"sum by(job)({job="worker"})"#,
+                options(delayed),
+                &control,
+            )
+            .unwrap();
             let report = query.collect_reported(
                 &provider,
                 QueryRequest::Instant { time_ms: 3000 },
@@ -1844,12 +1830,11 @@ fn selector_group_labels_keep_mixed_inputs_and_complete_annotations() {
                     let mut provider = FixtureProvider::new(3, page, 2);
                     provider.series[usize::from(!native_first)].source.sample = native_range_sample;
                     provider.series[usize::from(native_first)].source.sample = second_value;
-                    let engine = Engine::default();
                     let control = Control::default();
                     let source = format!("{operator} by(job)({child})");
-                    let query = engine
-                        .compile(source.as_bytes(), options(delayed), &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(source.as_bytes(), options(delayed), &control)
+                            .unwrap();
                     let report = query.collect_reported(
                         &provider,
                         QueryRequest::Instant { time_ms: 3000 },
@@ -1952,12 +1937,11 @@ fn selector_group_labels_preserve_typed_rate_endpoints_and_native_diagnostics() 
                         if state == 6 {
                             provider.series[0].source.fail_page = Some(0);
                         }
-                        let engine = Engine::default();
                         let control = Control::default();
                         let source = format!("{operator} by(instance)({function}(m[4500ms]))");
-                        let query = engine
-                            .compile(source.as_bytes(), options(delayed), &control)
-                            .unwrap();
+                        let query =
+                            CompiledQuery::compile(source.as_bytes(), options(delayed), &control)
+                                .unwrap();
                         let report = query.collect_reported(
                             &provider,
                             QueryRequest::Range {
@@ -2068,13 +2052,11 @@ fn selector_group_labels_keep_rate_operation_and_metadata_fallbacks() {
                 "sum by(__unit__)(count_over_time(counter_total[3s]))",
             ] {
                 let provider = mapped_group_provider(page, 1);
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut settings = options(delayed);
                 settings.parser.extended_range_selectors = true;
-                let query = engine
-                    .compile(expression.as_bytes(), settings, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), settings, &control).unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Instant { time_ms: 3000 },
@@ -2100,15 +2082,13 @@ fn mapped_groups_check_complete_results_before_linear_label_visits() {
         for page in [1, 17] {
             for groups in [1, 4, 16, 64] {
                 let provider = mapped_group_provider(page, groups);
-                let engine = Engine::default();
                 let control = Control::default();
-                let query = engine
-                    .compile(
-                        b"(sum by(instance)(rate(counter_total[3s]))) > 1",
-                        options(delayed),
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    b"(sum by(instance)(rate(counter_total[3s]))) > 1",
+                    options(delayed),
+                    &control,
+                )
+                .unwrap();
                 let (report, reads) =
                     crate::testing::test_storage::observe_label_reads(&control, None, || {
                         query.collect_reported(
@@ -2166,10 +2146,12 @@ fn mapped_groups_keep_cold_selected_next_clock_and_output_failures() {
                 "label_join(sum by(instance)(counter_total),\"row\",\"/\",\"instance\")",
                 "label_replace(sum by(instance)(counter_total),\"row\",\"$1\",\"instance\",\"(.*)\")",
             ] {
-                let engine = Engine::default();
-                let compiled = engine
-                    .compile(expression.as_bytes(), options(delayed), &Control::default())
-                    .unwrap();
+                let compiled = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    options(delayed),
+                    &Control::default(),
+                )
+                .unwrap();
                 let provider = || {
                     if expression.starts_with("histogram_std") {
                         native_variance_group_provider(page, 4)
@@ -2265,7 +2247,7 @@ fn mapped_groups_keep_cold_selected_next_clock_and_output_failures() {
                             matches!(&report.result, Err(ExecutionError::Sink(bytes)) if &**bytes == b"sink failure")
                         );
                     }
-                    assert!(sink.begun && sink.aborted && !sink.committed);
+                    assert!(sink.begun && !sink.committed);
                     input.assert_closed();
                 }
             }
@@ -2304,16 +2286,14 @@ fn histogram_group_contributors_keep_cold_and_selected_failures() {
     ] {
         for page in [1, 17, 1024] {
             for delayed in [false, true] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut settings = EngineOptions {
                     delayed_name_removal: delayed,
                     ..EngineOptions::default()
                 };
                 settings.parser.experimental_functions = true;
-                let compiled = engine
-                    .compile(expression.as_bytes(), settings, &control)
-                    .unwrap();
+                let compiled =
+                    CompiledQuery::compile(expression.as_bytes(), settings, &control).unwrap();
                 let healthy = provider(page);
                 let request = QueryRequest::Instant { time_ms: 1000 };
                 let (answer, _) = compiled.collect(&healthy, request, &control).unwrap();
@@ -2370,7 +2350,7 @@ fn histogram_group_contributors_keep_cold_and_selected_failures() {
                             matches!(&report.result, Err(ExecutionError::Sink(bytes)) if &**bytes == b"sink failure")
                         );
                     }
-                    assert!(sink.begun && sink.aborted && !sink.committed);
+                    assert!(sink.begun && !sink.committed);
                     input.assert_closed();
                 }
             }

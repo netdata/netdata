@@ -2,13 +2,10 @@
 //! Query-scoped, repeatable typed storage. Providers own their handles and pages.
 pub(crate) mod bounded;
 
-use crate::{base::accounting::QueryAccounting, frontend::ast::Matcher};
+use crate::{base::accounting::QueryAccounting, frontend::ast::Matcher, model::point::Row};
 use std::{
     cell::Cell,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -50,20 +47,55 @@ pub fn matches_checked(
     true
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Cancellation(Arc<AtomicBool>);
+/// Tells a query to stop.
+#[derive(Clone, Debug)]
+pub struct Cancellation(Flag);
+
+#[derive(Clone, Debug)]
+enum Flag {
+    /// The flag of a request, which the Agent owns.
+    Agent(&'static AtomicBool),
+    #[cfg(any(test, feature = "fixtures"))]
+    Own(std::sync::Arc<AtomicBool>),
+}
 
 impl Cancellation {
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+    /// # Safety
+    /// The flag must outlive this value and its clones. Until then it may only change atomically.
+    pub(crate) unsafe fn from_ptr(flag: *const bool) -> Self {
+        Self(Flag::Agent(unsafe {
+            AtomicBool::from_ptr(flag.cast_mut())
+        }))
     }
 
     pub fn cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        match &self.0 {
+            Flag::Agent(flag) => flag.load(Ordering::Acquire),
+            #[cfg(any(test, feature = "fixtures"))]
+            Flag::Own(flag) => flag.load(Ordering::Acquire),
+        }
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[cfg(any(test, feature = "fixtures"))]
+impl Default for Cancellation {
+    fn default() -> Self {
+        Self(Flag::Own(Default::default()))
+    }
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+impl Cancellation {
+    pub fn cancel(&self) {
+        match &self.0 {
+            Flag::Agent(_) => unreachable!("only the Agent stops its request"),
+            Flag::Own(flag) => flag.store(true, Ordering::Release),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(any(test, feature = "fixtures"), derive(Default))]
 pub struct Control {
     pub cancellation: Cancellation,
     pub deadline: Option<Instant>,
@@ -168,10 +200,22 @@ pub struct TimeBounds {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SelectionHints<'a> {
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(dead_code, reason = "read by helpers; the Agent has no use for it")
+    )]
     pub step_ms: i64,
     pub range_ms: i64,
     pub function: &'a str,
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(dead_code, reason = "read by helpers; the Agent has no use for it")
+    )]
     pub by: bool,
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(dead_code, reason = "read by helpers; the Agent has no use for it")
+    )]
     pub grouping: Option<&'a [Vec<u8>]>,
 }
 
@@ -179,8 +223,6 @@ pub struct SelectionHints<'a> {
 pub struct SelectionRequest<'a> {
     pub matchers: &'a [Option<Matcher>],
     pub bounds: TimeBounds,
-    /// Hints borrow the compiled plan for this callback; retained copies belong to the provider.
-    pub hints: SelectionHints<'a>,
 }
 
 /// Each successful scope, selection, series or cursor releases its resource on Drop.
@@ -193,6 +235,17 @@ pub trait Provider {
     fn open(&self, bounds: TimeBounds, control: &Control) -> Result<Self::Query<'_>, StorageError>;
 }
 
+/// How coarse the samples of a range query may be. The provider picks its storage tier from it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TierPlan {
+    pub coarsest_ms: i64,
+    pub last_evaluation_ms: i64,
+    /// The expression needs the last value of each interval, not its average.
+    pub counter: bool,
+    /// The expression needs the sum and count of each interval.
+    pub average: bool,
+}
+
 pub trait QueryProvider {
     #[doc(hidden)]
     fn requests_tier_plan(&self) -> bool {
@@ -200,24 +253,7 @@ pub trait QueryProvider {
     }
 
     #[doc(hidden)]
-    fn can_use_tier_lookback(&self) -> bool {
-        false
-    }
-
-    #[doc(hidden)]
-    fn set_tier_plan(&self, _ceiling_ms: i64, _last_ms: i64, _counter: bool, _average: bool) {}
-
-    #[doc(hidden)]
-    fn set_tier_plan_with_lookback(
-        &self,
-        ceiling_ms: i64,
-        last_ms: i64,
-        counter: bool,
-        average: bool,
-        _implicit_first_ms: i64,
-    ) {
-        self.set_tier_plan(ceiling_ms, last_ms, counter, average);
-    }
+    fn set_tier_plan(&self, _plan: TierPlan) {}
 
     /// Private native integration. Positive step selects a float-only forward range plan.
     /// The Netdata matrix sink orders the finished rows by their labels.
@@ -270,7 +306,6 @@ pub struct ProviderDiagnosticRef<'a> {
 /// Bounds for finding predecessors. A returned rollup page supplies the actual record interval.
 #[derive(Clone, Copy, Default)]
 #[doc(hidden)]
-#[repr(C)]
 pub struct SelectorSpan {
     pub first_ms: i64,
     pub widest_ms: i64,
@@ -351,61 +386,18 @@ pub enum CursorNext<'a> {
 /// Bounded-point cursor contract of the series readers (`eval::series`).
 #[doc(hidden)]
 pub trait VectorCursor {
-    fn next(&mut self, until_ms: i64, control: &Control) -> Result<CursorNext<'_>, StorageError>;
-
-    fn next_with(
-        &mut self,
-        until_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<CursorNext<'_>, StorageError> {
-        let next = self.next(until_ms, row.control)?;
-        if matches!(next, CursorNext::Point(_)) {
-            row.sample_fetched();
-        }
-        Ok(next)
-    }
+    fn next(&mut self, until_ms: i64, row: &mut Row) -> Result<CursorNext<'_>, StorageError>;
 
     /// Retain positions at or after from_ms; backward release is a no-op and never rewinds either decoder.
-    fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError>;
+    fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), StorageError>;
 
-    fn release_with(
-        &mut self,
-        from_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<(), StorageError> {
-        self.release(from_ms, row.control)
-    }
+    fn window(&mut self, first_ms: i64, row: &mut Row) -> Result<(), StorageError>;
 
-    fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError>;
-
-    fn window_with(
-        &mut self,
-        first_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<(), StorageError> {
-        self.window(first_ms, row.control)
-    }
-
-    fn window_next(
-        &mut self,
-        until_ms: i64,
-        control: &Control,
-    ) -> Result<CursorNext<'_>, StorageError>;
-
-    fn window_next_with(
-        &mut self,
-        until_ms: i64,
-        row: &mut crate::model::point::Row,
-    ) -> Result<CursorNext<'_>, StorageError> {
-        let next = self.window_next(until_ms, row.control)?;
-        if matches!(next, CursorNext::Point(_)) {
-            row.sample_fetched();
-        }
-        Ok(next)
-    }
+    fn window_next(&mut self, until_ms: i64, row: &mut Row)
+    -> Result<CursorNext<'_>, StorageError>;
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fixtures"))]
 pub fn validate_labels(labels: LabelsRef<'_>) -> Result<(), StorageError> {
     validate_labels_with(labels, None)
 }
@@ -530,7 +522,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     /// The control of a caller that went away and that of a caller whose time is over.
     fn stopped() -> [(Control, Interrupted); 2] {
@@ -562,7 +554,7 @@ mod tests {
     #[test]
     fn a_row_checks_when_it_begins_and_once_per_1024_points() {
         use crate::model::point::Row;
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         for (control, reason) in stopped() {
             assert!(matches!(
                 Row::new(&control, &account).begin(),
@@ -590,7 +582,7 @@ mod tests {
     #[test]
     fn a_stopped_query_opens_no_cursor() {
         use crate::testing::test_storage::{GeneratedSeries, counter};
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         for (control, reason) in stopped() {
             let source = GeneratedSeries::new(16, 16, counter);
             let bounds = TimeBounds {

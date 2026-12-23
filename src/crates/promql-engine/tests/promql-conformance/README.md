@@ -38,8 +38,7 @@ A passing run tells you this:
 | tolerance | The largest difference between two numbers that the comparison accepts: the relative epsilon `1e-6` of Prometheus's own tests (see [How answers are compared](#how-answers-are-compared)). |
 | strict bits | A test group or case list with `strict_bits=True` fails on a difference in the bits of a binary64 value, also when the two numbers are equal within the tolerance. |
 
-Cargo profiles (dev, release) are called "Cargo profiles" in this guide. The word "mode" is used only for the
-modes of two C programs ([C programs](#c-programs)); `request.mode` is the name of a case field.
+Cargo profiles (dev, release) are called "Cargo profiles" in this guide.
 
 ## Run it
 
@@ -57,7 +56,6 @@ python3 -m pytest tests/promql-conformance
 The run builds what it needs:
 
 - the helper programs, with `cargo build --locked --features fixtures --bins`;
-- the engine's static library for the C programs, with `cargo rustc --locked --lib`;
 - the oracle, with `build.py`, when its sources changed since the last build.
 
 All of these use the dev Cargo profile. A complete run takes several times longer without
@@ -78,9 +76,8 @@ When an input is present but cannot be prepared (for example, a build fails), it
 | `go` | the pinned Go release | a `go` command on `PATH` (any release): it is the pinned release, or it names the module cache that holds the pinned release |
 | `prometheus` | the pinned Prometheus module, and the oracle built from it | the Go module cache |
 | `testdata` | the PromQL test data | `NETDATA_PROMQL_TESTDATA_DIR`, else `src/go/testdata/promql` |
+| `cargo` | Cargo, for the check that the crate refuses `panic=abort` | `cargo` on `PATH` |
 | `rustfmt` | the Rust formatter, for the generated Rust files | `rustfmt` on `PATH` |
-| `library` | the engine's static library | built by Cargo, or `--promql-library` |
-| `cc` | a C compiler; some C program tests also need gcc, g++, clang, clang++ and `nm` | `CC`, else `cc`; the others on `PATH` |
 
 [Getting the reference](#getting-the-reference) tells you how to get `go`, `prometheus` and `testdata`.
 
@@ -121,8 +118,6 @@ python3 -m pytest tests/promql-conformance --collect-only -q
 |---|---|---|
 | `--promql-require INPUTS` | `NETDATA_PROMQL_REQUIRE` | A comma-separated list of inputs, or `all`. A missing input in the list fails its tests. |
 | `--promql-helpers DIR` | `NETDATA_PROMQL_HELPERS` | Use the helper programs in `DIR`. Cargo does not build them. |
-| `--promql-library FILE` | `NETDATA_PROMQL_LIBRARY` | Use this static library for the C programs. Give `--promql-link-libraries` too. |
-| `--promql-link-libraries LIBS` | `NETDATA_PROMQL_LINK_LIBRARIES` | The native libraries of that library, as `rustc --print native-static-libs` prints them. |
 | `--promql-pages SIZES` | none | The page sizes, comma-separated. The default is `1,17,1024`. |
 | `--promql-scratch DIR` | `NETDATA_PROMQL_SCRATCH` | Put all scratch data in `DIR`. |
 | `--promql-keep` | none | Keep the scratch data of this run. |
@@ -145,8 +140,8 @@ workers (`-n 4`). It uses the dev Cargo profile. It runs on each pull request, a
 changes this crate, the workspace's `Cargo.toml` or `Cargo.lock`, or the workflow.
 
 Before the run, the job installs the pinned Go release, downloads the Go modules (see [Prometheus](#prometheus))
-and fetches the test data at the pinned commit. It checks that the runner has cargo, rustc, rustfmt, cc, gcc, g++,
-clang, clang++, `nm` and a sanitizer runtime. It also runs the unit tests of the engine, `go-regex` and `go-std` with `--features fixtures`.
+and fetches the test data at the pinned commit. It checks that the runner has cargo, rustc, rustfmt and go. It also
+runs the unit tests of the engine, `go-regex` and `go-std` with `--features fixtures`.
 
 A skipped test fails the job: the job counts the skipped tests in the JUnit report of the run.
 
@@ -217,15 +212,14 @@ them.
 
 ## What runs
 
-The run has five kinds of test.
+The run has four kinds of test.
 
 | Test name | Defined in | What it does |
 |---|---|---|
 | `test_group[NAME]` | `GROUPS`, `test_conformance.py` | Runs one test group. |
 | `test_group_by_page_size[pageN-NAME]` | `GROUPS`, `test_conformance.py` | Runs one test group that replays queries, at page size N. |
 | `test_case_list[pageN-ROW]` | `ROWS`, `case_lists.py` | Replays one case list at page size N. |
-| tests in `test_c_programs.py` | `PROGRAMS`, `MODES`, `ROWS` there | Builds the C programs in `c/` and runs them. |
-| tests in the other `test_*.py` files | those files | Unit tests of the harness itself. |
+| tests in the other `test_*.py` files | those files | Unit tests of the harness itself. `test_build.py` also checks that the crate does not build with `panic=abort`. |
 
 ### Test groups
 
@@ -247,8 +241,8 @@ Notes on some groups:
   Prometheus module). `upstream_inventory` checks that these files are the pinned ones.
 - `numerical_bits`, `classic_mutation`, `classic_replay`, `portable_arithmetic`, `public_hour`,
   `netdata_composition` and `netdata_nesting` use strict bits.
-- `protocol_primitives` does not run the `time_param` and selector `batch` cases of its reference. These are
-  cases of the caller, not of the engine. The group does not test an HTTP router.
+- `protocol_primitives` does not run the `time_param` and selector `batch` cases of its reference. The unit tests of
+  `src/http` test the parameters and the answers of the HTTP API.
 - `netdata_nesting` compares with answers of a changed oracle. That oracle reads every Go map that builds a
   result in first-insertion order, which is the engine's rule (see
   [How answers are compared](#how-answers-are-compared)).
@@ -324,24 +318,6 @@ has them. It uses the earlier format, with all answers in one JSON document.
 The harness writes and reads these files one line at a time, so a long case list does not use much memory. A
 capture directory holds the input (`inputs.jsonl`), the request ids in the order of the list (`order.json`) and
 the answers (`original.jsonl`).
-
-### C programs
-
-`test_c_programs.py` compiles each program in `c/` with `cc` (C11, warnings are errors) against the engine's static
-library, and runs it.
-
-- A program must exit 0 and print its summary line. Some programs are measurements: the test checks only their
-  assertions, not the numbers they print.
-- `embedding_rows.c` is a table: each of its rows is one test.
-- `c_embedding.c` and `output_label_capacity.c` have modes. Each mode is one test, and `MODES` pins the number of
-  lines it prints.
-- `c_embedding.c` is also checked through `c_embedding.py`: the exported symbols, the Rust and C layouts of the header
-  types, one build per installed compiler (gcc, g++, clang, clang++) and a sanitizer build.
-- `test_panic_abort_does_not_compile` checks that the crate does not build with `panic=abort`.
-
-A fixture that replaces the values of the default C provider must replace them in every callback that returns a
-point: `cursor_next` and `cursor_window_next`. The header requires a replay to return the bits that `next` returned,
-and the engine reads points through both.
 
 ## How answers are compared
 
@@ -644,9 +620,8 @@ The harness writes all scratch data below `src/crates/target/promql-conformance`
   `-trimpath`, so the Go build cache does not keep a new copy of the same packages for each run.
 
 A failing test prints what failed, the counts and a command to run it again with `--promql-keep`. The command
-repeats the options of the run that change what runs (`--promql-helpers`, `--promql-library`,
-`--promql-link-libraries`, `--promql-scratch` and the page size). With `--promql-keep`, the message also names the
-evidence directory.
+repeats the options of the run that change what runs (`--promql-helpers`, `--promql-scratch` and the page size). With
+`--promql-keep`, the message also names the evidence directory.
 
 Example: a case list fails at page size 17.
 
@@ -716,14 +691,12 @@ The harness directory, by role:
 | `test_conformance.py` | The table of test groups, and the tests of the case lists. |
 | `case_lists.py` | The table of case lists, and their capture and replay. |
 | `known_differences.json` | The recorded differences of the case lists. |
-| `test_c_programs.py` | The table of C programs and their tests. |
-| `refresh.py`, `generated.py`, `build.py`, `c_embedding.py`, `sre_inventory.py` | The five tools with a command line (see below). |
+| `refresh.py`, `generated.py`, `build.py`, `sre_inventory.py` | The four tools with a command line (see below). |
 | `compare.py`, `query.py`, `verdict.py`, `reference_json.py`, `case_capture.py`, `upstream_capture.py` | Libraries: comparison, query replay, verdicts, stored references, the captures of case lists and of Prometheus's tests. |
 | `difference.py`, `shrink.py` | How a failing answer differs, in words; and the shrinker of generated cases. |
 | other modules in the harness directory | The checks, captures and reference readers of the test groups. The entry of a group in `GROUPS` names its modules (`module("...")`); most have the name of their group. |
 | other `test_*.py` | Unit tests of the harness. |
 | `cases/` | Case generators: most modules of the case lists, and their helpers. |
-| `c/` | The C programs. |
 | `data/` | Small stored references and input lists, read by path. |
 | `oracle/` | The Go module of the oracle. `oracle/wire/types.go` defines the case format (see [Case format](#case-format)). |
 | `capture/` | Go programs, test overlays and templates that the captures use. |
@@ -733,14 +706,13 @@ The harness directory, by role:
 | `DESIGN.md` | The design decisions and contracts of the engine. |
 | `CONTROL_POLLING.md` | The places where the engine checks for a cancellation or a deadline. |
 
-The five tools:
+The four tools:
 
 | Tool | Use |
 |---|---|
 | `refresh.py` | Makes a stored reference or a generated file again. See [Refresh a stored reference](#refresh-a-stored-reference). |
 | `generated.py` | Compares many generated queries, or shows one. See [Generated queries](#generated-queries). |
 | `build.py` | Builds the oracle. The test run calls it. |
-| `c_embedding.py` | Checks a static library that was built another way (for example, a release build) with real C and C++ callers. It builds no library. Run `python3 tests/promql-conformance/c_embedding.py --help`. |
 | `sre_inventory.py` | Makes a private list of expressions from private infrastructure sources. Its output stays private. Run `python3 tests/promql-conformance/sre_inventory.py --help`. |
 
 `../../IMPORT.json` records the original import of this crate into the Netdata repository. It is a record of

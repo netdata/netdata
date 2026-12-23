@@ -482,7 +482,7 @@ mod tests {
 
     use crate::testing::test_storage::group_preparation as fixture;
     use crate::{
-        base::accounting::EngineAccounting, model::label_hash, model::result::OwnedLabels,
+        base::accounting::QueryAccounting, model::label_hash, model::result::OwnedLabels,
         storage::LabelRef,
     };
 
@@ -493,8 +493,7 @@ mod tests {
                 for fields in [4, 63, 64, 65, 128] {
                     for without in [false, true] {
                         for width in [16, 4096] {
-                            let engine = EngineAccounting::default();
-                            let account = engine.query();
+                            let account = QueryAccounting::default();
                             let expression = fixture::expression(
                                 &fixture::query("quantile", fields, without),
                                 &account,
@@ -534,8 +533,7 @@ mod tests {
     fn preparation_preserves_first_raw_keys_and_position_bindings() {
         for case in 0..6 {
             for reverse in [false, true] {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
+                let account = QueryAccounting::default();
                 let (rows, expected_groups, bindings, grouping) =
                     fixture::raw_case(case, reverse, &account);
                 let expected = fixture::identities(&rows);
@@ -558,8 +556,7 @@ mod tests {
     fn preparation_preserves_empty_and_only_bit63_keys_across_fallback() {
         for count in [0, 1, 2] {
             for fields in [0, 1, 63, 64, 65, 128] {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
+                let account = QueryAccounting::default();
                 let expression = fixture::expression("quantile by(job)(NaN,m)", &account);
                 let raw: fixture::RawLabels = (0..fields)
                     .map(|position| {
@@ -617,8 +614,7 @@ mod tests {
                 }
             }
         }
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let expression = fixture::expression("quantile by()(NaN,m)", &account);
         let mut plan = Plan::new();
@@ -657,7 +653,7 @@ mod tests {
     fn quantile_emission_borrows_group_descriptor_labels() {
         for named in [false, true] {
             for drop_name in [false, true] {
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let bytes = vec![0xff; 65_536];
                 let mut refs = vec![
                     LabelRef {

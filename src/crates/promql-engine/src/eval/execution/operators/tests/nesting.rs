@@ -7,11 +7,8 @@ const DROP_DEPTH: usize = 100_000;
 
 fn prepare_and_drop(query: &[u8]) {
     let control = Control::default();
-    let engine = Engine::default();
-    let compiled = engine
-        .compile(query, EngineOptions::default(), &control)
-        .unwrap();
-    let account = compiled.execution_accounting();
+    let compiled = CompiledQuery::compile(query, EngineOptions::default(), &control).unwrap();
+    let account = QueryAccounting::default();
     let header = compiled
         .header(QueryRequest::Instant { time_ms: 1000 })
         .unwrap();
@@ -51,7 +48,6 @@ fn nested_sourced_arguments_evaluate_without_recursion() {
     // Enough levels for recursion to overflow a test thread's default 2 MiB stack.
     const DEPTH: usize = 10_000;
     let control = Control::default();
-    let engine = Engine::default();
     let provider = FixtureProvider::new(1, 1, 1);
     for prefix in ["clamp_max(counter_total, scalar(", "quantile(scalar("] {
         let suffix = if prefix.starts_with("quantile") {
@@ -62,9 +58,9 @@ fn nested_sourced_arguments_evaluate_without_recursion() {
         let mut expression = prefix.repeat(DEPTH);
         expression.push_str("counter_total");
         expression.push_str(&suffix.repeat(DEPTH));
-        let compiled = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let compiled =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let (answer, _) = compiled
             .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
             .unwrap();

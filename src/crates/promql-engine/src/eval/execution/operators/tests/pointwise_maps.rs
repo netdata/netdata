@@ -4,15 +4,13 @@ use super::*;
 
 #[test]
 fn expanded_operand_roster_survives_expansion_of_another_selector() {
-    let engine = Engine::default();
     let control = Control::default();
-    let compiled = engine
-        .compile(
-            b"counter_total + missing",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let compiled = CompiledQuery::compile(
+        b"counter_total + missing",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let Expr::Binary { left, right, .. } =
         compiled.expression.arena[compiled.expression.root].expression
     else {
@@ -20,7 +18,7 @@ fn expanded_operand_roster_survives_expansion_of_another_selector() {
     };
     let mut provider = FixtureProvider::new(1, 1, 2);
     provider.filter_selectors = true;
-    let account = compiled.execution_accounting();
+    let account = QueryAccounting::default();
     {
         let header = compiled
             .header(QueryRequest::Instant { time_ms: 1000 })
@@ -85,9 +83,8 @@ fn interleaved_label_calls_observe_each_window_and_selector_map_projection() {
             let around =
                 format!("label_replace(abs({value}), \"source\", \"$1\", \"__name__\", \"(.+)\")");
             for (expression, has_source) in [(format!("abs({capture})"), true), (around, delayed)] {
-                let query = Engine::default()
-                    .compile(expression.as_bytes(), options, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
                 let provider = FixtureProvider::new(3, 1, 1);
                 let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
                 let [row] = &answer.series[..] else {
@@ -126,16 +123,15 @@ fn label_maps_around_a_fixed_window_timestamp_keep_the_request_clock() {
     let control = Control::default();
     let expression = br#"label_join(timestamp(label_replace(last_over_time(counter_total[2s] @ 3),"source","$1","__name__","(.+)")),"row","/","source","instance")"#;
     for delayed in [false, true] {
-        let query = Engine::default()
-            .compile(
-                expression,
-                EngineOptions {
-                    delayed_name_removal: delayed,
-                    ..Default::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expression,
+            EngineOptions {
+                delayed_name_removal: delayed,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         let provider = FixtureProvider::new(4, 1, 1);
         let (answer, cost) = collect(&query, &provider, range(1500, 3500, 1000));
         let [row] = &answer.series[..] else {
@@ -177,11 +173,9 @@ fn moving_source_timestamps_publish_the_complete_rewritten_row_on_every_callback
     }
 
     impl OutputSink for Sink {
-        fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
-            Ok(())
-        }
+        fn begin(&mut self, _: OutputHeader) {}
 
-        fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
+        fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), ExecutionError> {
             if let OutputChunk::Series {
                 series_id,
                 labels,
@@ -207,29 +201,32 @@ fn moving_source_timestamps_publish_the_complete_rewritten_row_on_every_callback
             Ok(())
         }
 
-        fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
+        fn commit(&mut self, _: &QueryObservations) -> Result<(), ExecutionError> {
             Ok(())
         }
 
-        fn abort(&mut self) {
-            self.points.clear();
+        fn final_identity(
+            &mut self,
+            _: usize,
+            _: usize,
+            _: crate::storage::LabelsRef<'_>,
+        ) -> Result<(), ExecutionError> {
+            unreachable!("no delayed name")
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     let expression = br#"abs(label_replace(label_join(timestamp(counter_total),"source","/","job","instance"),"__name__","clock","job","worker"))"#;
     for delayed in [false, true] {
-        let query = engine
-            .compile(
-                expression,
-                EngineOptions {
-                    delayed_name_removal: delayed,
-                    ..Default::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expression,
+            EngineOptions {
+                delayed_name_removal: delayed,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         let provider = FixtureProvider::new(4, 1, 2);
         let mut sink = Sink::default();
         let report =
@@ -273,19 +270,17 @@ fn nested_histogram_notes_use_the_metric_name_at_each_label_call() {
     }
 
     let expression = br#"histogram_quantile(.5,label_replace(histogram_quantile(.5,label_replace(counter_total,"__name__","inside","job","worker")),"__name__","outside","job","worker"))"#;
-    let engine = Engine::default();
     let control = Control::default();
     for delayed in [false, true] {
-        let query = engine
-            .compile(
-                expression,
-                EngineOptions {
-                    delayed_name_removal: delayed,
-                    ..Default::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expression,
+            EngineOptions {
+                delayed_name_removal: delayed,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = nan_histogram;
         let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000));
@@ -332,16 +327,15 @@ fn unary_window_maps_preserve_zero_bits_and_negate_native_histograms() {
 
     let control = Control::default();
     for delayed in [false, true] {
-        let query = Engine::default()
-            .compile(
-                b"-(+last_over_time(counter_total[1s]))",
-                EngineOptions {
-                    delayed_name_removal: delayed,
-                    ..Default::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"-(+last_over_time(counter_total[1s]))",
+            EngineOptions {
+                delayed_name_removal: delayed,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(2, 1, 1);
         provider.series[0].source.sample = sample;
         let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
@@ -384,7 +378,6 @@ fn moving_scalar_left_trim_keeps_the_winning_input_kind_at_each_tick() {
         sample
     }
 
-    let engine = Engine::default();
     let options = EngineOptions {
         parser: ParserOptions {
             experimental_functions: true,
@@ -406,9 +399,8 @@ fn moving_scalar_left_trim_keeps_the_winning_input_kind_at_each_tick() {
             &[true][..],
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), options, &Control::default())
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), options, &Control::default()).unwrap();
         let mut provider = FixtureProvider::new(4, 1, members);
         for series in &mut provider.series {
             series.source.sample = alternating;
@@ -449,7 +441,6 @@ fn nested_scalar_maps_keep_the_diagnostic_from_each_productive_input_type() {
         }
     }
 
-    let engine = Engine::default();
     let options = EngineOptions {
         parser: ParserOptions {
             experimental_functions: true,
@@ -467,9 +458,8 @@ fn nested_scalar_maps_keep_the_diagnostic_from_each_productive_input_type() {
             range(4000, 8000, 1000),
         ),
     ] {
-        let q = engine
-            .compile(expression.as_bytes(), options, &Control::default())
-            .unwrap();
+        let q =
+            CompiledQuery::compile(expression.as_bytes(), options, &Control::default()).unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         provider.series[0].source.sample = histogram;
         let (answer, _) = collect(&q, &provider, request);
@@ -512,7 +502,6 @@ fn nested_scalar_maps_keep_the_diagnostic_from_each_productive_input_type() {
 #[test]
 fn scalar_parameters_match_literals_on_selector_and_window_clocks() {
     let control = Control::default();
-    let engine = Engine::default();
     for (expression, literal) in [
         (
             "round(quantile_over_time((1 + 1) / 4, counter_total[2s]), 4 / 2) * (1 < bool 2)",
@@ -529,9 +518,9 @@ fn scalar_parameters_match_literals_on_selector_and_window_clocks() {
             range(2000, 4000, 1000),
         ] {
             let run = |source: &str| {
-                let query = engine
-                    .compile(source.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control)
+                        .unwrap();
                 let provider = FixtureProvider::new(4, 1, 1);
                 let (answer, cost) = collect(&query, &provider, request);
                 assert!(answer.annotations.is_empty());
@@ -552,7 +541,6 @@ fn scalar_parameters_match_literals_on_selector_and_window_clocks() {
 #[test]
 fn source_free_scalar_operands_use_the_owning_request_tick() {
     let control = Control::default();
-    let engine = Engine::default();
     for expression in [
         "counter_total - time()",
         "counter_total @ 3 + time()",
@@ -564,9 +552,9 @@ fn source_free_scalar_operands_use_the_owning_request_tick() {
         "quantile_over_time(time() / 10, counter_total[2s])",
         "quantile_over_time(time() / 10, counter_total[2s] @ 3)",
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let request = range(2000, 4000, 1000);
         let (actual, observed) = collect(&query, &FixtureProvider::new(5, 1, 1), request);
         reference::check(&query, None, &actual, &observed);
@@ -576,7 +564,6 @@ fn source_free_scalar_operands_use_the_owning_request_tick() {
 #[test]
 fn parent_maps_consume_the_value_emitted_by_the_computed_range() {
     let control = Control::default();
-    let engine = Engine::default();
     for (expression, histogram, expected) in [
         (
             "-sum_over_time(counter_total[2s:1s])",
@@ -594,9 +581,9 @@ fn parent_maps_consume_the_value_emitted_by_the_computed_range() {
             [4., 4., 4.],
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         if histogram {
             provider.series[0].source.sample = zero_histogram;
@@ -622,13 +609,12 @@ fn parent_maps_consume_the_value_emitted_by_the_computed_range() {
 #[test]
 fn scalar_vector_time_adds_the_request_seconds() {
     let control = Control::default();
-    let query = Engine::default()
-        .compile(
-            b"counter_total + scalar(vector(time()))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"counter_total + scalar(vector(time()))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(4, 1, 1);
     let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000));
     // The counter equals elapsed seconds. time() contributes those seconds again.
@@ -651,9 +637,9 @@ fn scalar_trim_error_follows_its_argument_position() {
         ("(1 >/ time()) + counter_total", 1, false),
         ("counter_total + (1 >/ time())", 0, false),
     ] {
-        let query = Engine::default()
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(4, 1, members);
         if let Some(series) = provider.series.first_mut() {
             series.source.fail_acquisition = Some(1);
@@ -693,9 +679,9 @@ fn literal_map_parameters_apply_after_the_window_is_evaluated() {
         ),
         ("clamp(sum_over_time(counter_total[2s]), 4, 3)", &[][..]),
     ] {
-        let query = Engine::default()
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(5, 1, 1);
         let (answer, stats) = collect(&query, &provider, range(2000, 5000, 1000));
         let actual: Vec<_> = answer.series.iter().flat_map(floats).collect();
@@ -724,13 +710,12 @@ fn literal_map_parameters_apply_after_the_window_is_evaluated() {
 #[test]
 fn general_map_dynamic_scalar_children_and_native_parameters() {
     let control = Control::default();
-    let engine = Engine::default();
     for fixed in [false, true] {
         let modifier = if fixed { " @ 1" } else { "" };
         let expression = format!("sum by(job)(counter_total{modifier}) + time()");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(3, 17, 2);
         let request = if fixed {
             range(2000, 4000, 1000)
@@ -761,13 +746,12 @@ fn general_map_dynamic_scalar_children_and_native_parameters() {
         provider.assert_closed();
     }
 
-    let query = engine
-        .compile(
-            b"histogram_quantile(time() - 1.5, sum(counter_total))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"histogram_quantile(time() - 1.5, sum(counter_total))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(2, 1, 1);
     provider.series[0].source.sample = native_counter;
     let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
@@ -784,10 +768,8 @@ fn general_map_dynamic_scalar_children_and_native_parameters() {
 #[test]
 fn general_map_repeats_lookback_value_at_range_end() {
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(b"abs(counter_total)", EngineOptions::default(), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"abs(counter_total)", EngineOptions::default(), &control).unwrap();
     let provider = FixtureProvider::new(3, 17, 2);
     let (answer, _) = collect(&query, &provider, range(2000, 3500, 500));
     assert_eq!(answer.series.len(), 2);
@@ -808,15 +790,13 @@ fn general_map_repeats_lookback_value_at_range_end() {
 #[test]
 fn general_map_labels_sort_and_scalar_vector_conversions() {
     let control = Control::default();
-    let engine = Engine::default();
 
-    let query = engine
-        .compile(
-            br#"label_replace(sum by(job)(counter_total),"__name__","$1","job","(.*)")"#,
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        br#"label_replace(sum by(job)(counter_total),"__name__","$1","job","(.*)")"#,
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(1, 1, 2);
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
@@ -831,13 +811,12 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
     drop(query);
     provider.assert_closed();
 
-    let query = engine
-        .compile(
-            br#"label_replace(counter_total,"__name__","$1","job","(.*)")"#,
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        br#"label_replace(counter_total,"__name__","$1","job","(.*)")"#,
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(1, 1, 1);
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 1f64.to_bits())]);
@@ -852,16 +831,15 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
     drop(query);
     provider.assert_closed();
 
-    let query = engine
-        .compile(
-            br#"ceil({job="worker"})"#,
-            EngineOptions {
-                lookback_ms: 1000,
-                ..EngineOptions::default()
-            },
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        br#"ceil({job="worker"})"#,
+        EngineOptions {
+            lookback_ms: 1000,
+            ..EngineOptions::default()
+        },
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(1, 1, 2);
     provider.series[1].labels = provider.series[0].labels.clone();
     provider.series[0].source.sample = |_| Sample {
@@ -887,9 +865,9 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
 
     for (function, descending) in [("sort", false), ("sort_desc", true)] {
         let expression = format!("{function}(sum by(instance)(counter_total))");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(1, 1, 2);
         provider.series[1].source.sample = two_counter;
         let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
@@ -922,13 +900,12 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         provider.assert_closed();
     }
 
-    let query = engine
-        .compile(
-            b"sort(sum by(instance)(counter_total))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sort(sum by(instance)(counter_total))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(1, 1, 2);
     let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
     assert!(
@@ -952,9 +929,9 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
             f64::from_bits(0x7ff8_0000_0000_0001).to_bits(),
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(1, 1, 2);
         let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
         let Some((time, value)) = answer.scalar else {
@@ -967,13 +944,12 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         provider.assert_closed();
     }
 
-    let query = engine
-        .compile(
-            b"scalar(sum(counter_total))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"scalar(sum(counter_total))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(1, 1, 2);
     let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
     assert_eq!(
@@ -985,13 +961,12 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
     drop(query);
     provider.assert_closed();
 
-    let query = engine
-        .compile(
-            b"vector(scalar(sum(counter_total)))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"vector(scalar(sum(counter_total)))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(1, 1, 2);
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);

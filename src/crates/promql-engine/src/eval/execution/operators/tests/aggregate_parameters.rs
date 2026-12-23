@@ -14,7 +14,6 @@ fn aggregate_parameter_windows_keep_their_first_matrix_and_move_their_range() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     // Go never preprocesses a parameter: the matrix is read at the first tick, and the
     // extrapolated range ends at each tick minus the offset that @ fixed at the first tick.
     let body = r#"(counter_total{instance="0"} * 0 or counter_total{instance="1"} * 0 + 10)"#;
@@ -61,9 +60,8 @@ fn aggregate_parameter_windows_keep_their_first_matrix_and_move_their_range() {
         ),
     ] {
         let source = format!("quantile(scalar({parameter}) / 10, {body})");
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
         let mut provider = FixtureProvider::new(4, 1, 3);
         provider.series[2].labels[0].1 = b"p".to_vec();
         provider.series[2].source.sample = p_sample;
@@ -112,7 +110,6 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     // Go reads the subquery's matrix at the first tick and calls the function on every tick;
     // a rate measures its range from each tick over the same points.
     let body = r#"(counter_total{instance="0"} * 0 or counter_total{instance="1"} * 0 + 10)"#;
@@ -145,9 +142,8 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
         ),
     ] {
         let source = format!("quantile({parameter}, {body})");
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
         for page in [1, 17, 1024] {
             let mut provider = FixtureProvider::new(4, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
@@ -203,14 +199,12 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
         format!("quantile(scalar(sum_over_time(p[2s:500ms] @ 3)) / 100, {body})"),
     ] {
         for page in [1, 17, 1024] {
-            let engine = Engine::default();
-            let query = engine
-                .compile(
-                    source.as_bytes(),
-                    EngineOptions::default(),
-                    &Control::default(),
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                source.as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
             let mut provider = FixtureProvider::new(400, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
             provider.series[2].source.sample = p_long;
@@ -237,7 +231,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
             drop(complete);
             for remaining in [work / 2, work * 3 / 4] {
                 let control = Control::default();
-                let account = engine.accounting.query();
+                let account = QueryAccounting::default();
                 let report = crate::testing::test_storage::interrupt_after_work(
                     &account,
                     &control,
@@ -268,7 +262,7 @@ fn aggregate_parameter_subqueries_fixed_with_at_keep_their_matrix_on_every_tick(
             // A provider failure on a later tick, while the matrix is kept, releases it too.
             if page < 400 {
                 provider.series[0].source.fail_position = Some(400 / page / 2);
-                let account = engine.accounting.query();
+                let account = QueryAccounting::default();
                 let report = query.collect_reported_in(&provider, request, &control, &account);
                 assert!(
                     matches!(&report.result, Err(ExecutionError::Evaluation(
@@ -301,7 +295,6 @@ fn aggregated_anchored_and_smoothed_rates_use_their_extended_windows() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
     for (source, request, expected, statistics) in [
@@ -339,9 +332,7 @@ fn aggregated_anchored_and_smoothed_rates_use_their_extended_windows() {
             (8, 8),
         ),
     ] {
-        let query = engine
-            .compile(source.as_bytes(), options, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         for series in &mut provider.series {
             series.source.sample = uneven;
@@ -383,7 +374,6 @@ fn aggregated_extended_windows_fixed_with_at_keep_their_extension() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
     // Without the modifier the same windows give 4, 8 and 1.
@@ -404,9 +394,7 @@ fn aggregated_extended_windows_fixed_with_at_keep_their_extension() {
             [(18, 6), (6, 6)],
         ),
     ] {
-        let query = engine
-            .compile(source.as_bytes(), options, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
         for (request, expected, statistics) in [
             (
                 range(3000, 5000, 1000),
@@ -461,7 +449,6 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
     // Go wraps neither an aggregation parameter nor an @-unsafe call such as predict_linear: it
@@ -551,9 +538,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
             (6, 2),
         ),
     ] {
-        let query = engine
-            .compile(source.as_bytes(), options, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
         for page in [1, 17, 1024] {
             let mut provider = FixtureProvider::new(4, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
@@ -584,20 +569,19 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
     // first member is drained through the last tick before the error wins: its 2 samples on
     // each of the 3 ticks are the failure's units. They already count every tick, so they are
     // not multiplied by the tick count as the one value of a step-invariant window is.
-    let query = engine
-        .compile(
-            b"quantile(scalar(sum(rate(counter_total[2s] @ 3))) / 10, p)",
-            options,
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"quantile(scalar(sum(rate(counter_total[2s] @ 3))) / 10, p)",
+        options,
+        &control,
+    )
+    .unwrap();
     for page in [1, 17] {
         let mut provider = FixtureProvider::new(4, page, 3);
         provider.series[2].labels[0].1 = b"p".to_vec();
         provider.series[2].source.sample = p_sample;
         // The page that holds the window's sample at 3 s.
         provider.series[1].source.fail_position = Some(2 / page);
-        let account = engine.accounting.query();
+        let account = QueryAccounting::default();
         let report =
             query.collect_reported_in(&provider, range(3000, 5000, 1000), &control, &account);
         assert!(
@@ -635,10 +619,8 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
         "sum(predict_linear(p[50s] @ 100, 1))".to_string(),
     ] {
         for page in [1, 17, 1024] {
-            let engine = Engine::default();
-            let query = engine
-                .compile(source.as_bytes(), options, &Control::default())
-                .unwrap();
+            let query =
+                CompiledQuery::compile(source.as_bytes(), options, &Control::default()).unwrap();
             let mut provider = FixtureProvider::new(400, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
             provider.series[2].source.sample = p_long;
@@ -663,7 +645,7 @@ fn aggregations_of_windows_fixed_with_at_but_not_wrapped_call_their_function_on_
             drop(complete);
             for remaining in [work / 2, work * 3 / 4] {
                 let control = Control::default();
-                let account = engine.accounting.query();
+                let account = QueryAccounting::default();
                 let report = crate::testing::test_storage::interrupt_after_work(
                     &account,
                     &control,
@@ -707,7 +689,6 @@ fn step_invariant_aggregates_evaluate_parameter_windows_once() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     // Go evaluates a step-invariant aggregation, parameter included, only at its first tick, so
     // k stays 2 there; on later ticks this rate parameter would move its range and give k 1.25.
     let k = "scalar(rate(p[2s] @ 3)) + 1";
@@ -811,8 +792,7 @@ fn step_invariant_aggregates_evaluate_parameter_windows_once() {
             ][..]][..],
         ),
     ] {
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
+        let query = CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 3);
         provider.series[2].labels[0].1 = b"p".to_vec();
@@ -843,7 +823,6 @@ fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     // Go resolves start() and end() while it preprocesses, which never visits a parameter:
     // there the window moves with the request as if it had no @.
     let body = r#"(counter_total{instance="0"} * 0 or counter_total{instance="1"} * 0 + 10)"#;
@@ -880,9 +859,8 @@ fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
         ),
     ] {
         let source = format!("quantile({parameter}, {body})");
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
         for page in [1, 17, 1024] {
             let mut provider = FixtureProvider::new(4, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
@@ -944,9 +922,8 @@ fn aggregate_parameter_windows_ignore_an_unresolved_start_or_end() {
             &[(4000, 0x3ff0_0000_0000_0000)][..],
         ),
     ] {
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
         let mut provider = FixtureProvider::new(4, 1, 3);
         provider.series[2].labels[0].1 = b"p".to_vec();
         provider.series[2].source.sample = p_sample;
@@ -1020,12 +997,11 @@ fn timestamp_reads_the_step_time_unless_its_argument_is_a_selector() {
         ("timestamp((p))", instant, &[(2000, 1.5f64.to_bits())]),
     ];
     let control = Control::default();
-    let engine = Engine::default();
     for page in [1, 17, 1024] {
         for (source, request, expected) in cases {
-            let query = engine
-                .compile(source.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let mut provider = FixtureProvider::new(3, page, 4);
             let samples: [fn(usize) -> Sample; 4] = [m0, m1, m2, p];
             for (index, member) in provider.series.iter_mut().enumerate() {
@@ -1062,7 +1038,6 @@ fn step_invariant_aggregates_evaluate_their_parameter_once_at_the_first_tick() {
     const INF: u64 = 0x7ff0_0000_0000_0000;
     const FOUR: u64 = 0x4010_0000_0000_0000;
     let control = Control::default();
-    let engine = Engine::default();
     let mut options = EngineOptions::default();
     options.parser.experimental_functions = true;
     // p is 1, 3, 4 and 8 at 1s to 4s. `p < 4` has no sample from 3s on, so its scalar is NaN.
@@ -1144,9 +1119,7 @@ fn step_invariant_aggregates_evaluate_their_parameter_once_at_the_first_tick() {
             Expect::Error(false, "Parameter value is NaN"),
         ),
     ] {
-        let query = engine
-            .compile(source.as_bytes(), options, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
         for page in [1, 17, 1024] {
             let mut provider = FixtureProvider::new(4, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
@@ -1249,14 +1222,12 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
         ),
     ] {
         for page in [1, 17, 1024] {
-            let engine = Engine::default();
-            let query = engine
-                .compile(
-                    source.as_bytes(),
-                    EngineOptions::default(),
-                    &Control::default(),
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                source.as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
             let mut provider = FixtureProvider::new(400, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
             provider.series[2].source.sample = p_sample;
@@ -1279,7 +1250,7 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
             drop(complete);
             for remaining in [work / 4, work / 2, work * 3 / 4] {
                 let control = Control::default();
-                let account = engine.accounting.query();
+                let account = QueryAccounting::default();
                 let report = crate::testing::test_storage::interrupt_after_work(
                     &account,
                     &control,
@@ -1308,20 +1279,18 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
     let source = format!("topk({parameter} - 79000, vector(1))");
     let request = range(3000, 202_000, 1000);
     for page in [1, 17, 1024] {
-        let engine = Engine::default();
         let provider = || {
             let mut provider = FixtureProvider::new(400, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
             provider.series[2].source.sample = p_sample;
             provider
         };
-        let alone = engine
-            .compile(
-                parameter.as_bytes(),
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
+        let alone = CompiledQuery::compile(
+            parameter.as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
         let alone_work = alone
             .collect_reported(
                 &provider(),
@@ -1331,13 +1300,12 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
             .observations
             .work;
         drop(alone);
-        let query = engine
-            .compile(
-                source.as_bytes(),
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            source.as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
         let (answer, work) = collect(&query, &provider(), request);
         let samples = work.statistics.samples;
         assert_eq!(
@@ -1349,7 +1317,7 @@ fn step_invariant_aggregate_parameters_are_read_once_and_stop_when_cancelled() {
         for remaining in [alone_work / 2, alone_work * 3 / 4] {
             let provider = provider();
             let control = Control::default();
-            let account = engine.accounting.query();
+            let account = QueryAccounting::default();
             let report = crate::testing::test_storage::interrupt_after_work(
                 &account,
                 &control,
@@ -1388,7 +1356,6 @@ fn maps_above_a_recomputed_step_invariant_input_apply_at_every_tick() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     let at = |value: u64| [1000, 2000, 3000].map(|time| (time, value));
     let two = at(0x4000_0000_0000_0000);
     let four = at(0x4010_0000_0000_0000);
@@ -1441,9 +1408,8 @@ fn maps_above_a_recomputed_step_invariant_input_apply_at_every_tick() {
             &[&two[..], &four[..]][..],
         ),
     ] {
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
         for page in [1, 17, 1024] {
             let mut provider = FixtureProvider::new(4, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
@@ -1459,9 +1425,8 @@ fn maps_above_a_recomputed_step_invariant_input_apply_at_every_tick() {
     let source = "sum(vector(1)) * 2 + on() group_left sum(counter_total)";
     let request = range(3000, 202_000, 1000);
     for page in [1, 17, 1024] {
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
         let provider = FixtureProvider::new(400, page, 2);
         let complete = query.collect_reported(&provider, request, &Control::default());
         assert!(complete.result.is_ok(), "page {page}");
@@ -1469,7 +1434,7 @@ fn maps_above_a_recomputed_step_invariant_input_apply_at_every_tick() {
         drop(complete);
         for remaining in [work / 2, work * 3 / 4] {
             let control = Control::default();
-            let account = engine.accounting.query();
+            let account = QueryAccounting::default();
             let report = crate::testing::test_storage::interrupt_after_work(
                 &account,
                 &control,
@@ -1505,7 +1470,6 @@ fn maps_above_a_binary_operation_follow_whether_its_operands_repeat() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     let ticks = range(1000, 3000, 1000);
     let at = |value: u64| [1000, 2000, 3000].map(|time| (time, value));
     let one = at(0x3ff0_0000_0000_0000);
@@ -1582,9 +1546,8 @@ fn maps_above_a_binary_operation_follow_whether_its_operands_repeat() {
             &[&eighteen[..]][..],
         ),
     ] {
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
         for page in [1, 17, 1024] {
             let mut provider = FixtureProvider::new(4, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
@@ -1599,9 +1562,8 @@ fn maps_above_a_binary_operation_follow_whether_its_operands_repeat() {
     let source = "(sum(counter_total @ 3 * time()) + sum(counter_total @ 2)) * 2";
     let request = range(3000, 202_000, 1000);
     for page in [1, 17, 1024] {
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
         let provider = FixtureProvider::new(400, page, 2);
         let complete = query.collect_reported(&provider, request, &Control::default());
         assert!(complete.result.is_ok(), "page {page}");
@@ -1609,7 +1571,7 @@ fn maps_above_a_binary_operation_follow_whether_its_operands_repeat() {
         drop(complete);
         for remaining in [work / 2, work * 3 / 4] {
             let control = Control::default();
-            let account = engine.accounting.query();
+            let account = QueryAccounting::default();
             let report = crate::testing::test_storage::interrupt_after_work(
                 &account,
                 &control,
@@ -1645,7 +1607,6 @@ fn maps_above_a_step_invariant_absence_apply_at_every_tick() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     let ticks = range(1000, 3000, 1000);
     let at = |value: u64| [1000, 2000, 3000].map(|time| (time, value));
     let zero = at(0);
@@ -1691,9 +1652,8 @@ fn maps_above_a_step_invariant_absence_apply_at_every_tick() {
         ("absent(nonexistent) * 2", ticks, &[&two[..]][..]),
         ("absent(counter_total @ 3) * 2", ticks, &[][..]),
     ] {
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
         for page in [1, 17, 1024] {
             let mut provider = FixtureProvider::new(4, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
@@ -1725,7 +1685,6 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     let ticks = range(1000, 3000, 1000);
     let points = |values: [u64; 3]| {
         [1000, 2000, 3000]
@@ -1823,9 +1782,9 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
     ];
     for (rows, buckets) in [(&floats_rows[..], false), (&bucket_rows[..], true)] {
         for (source, expected) in rows {
-            let query = engine
-                .compile(source.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             for page in [1, 17, 1024] {
                 let mut provider = FixtureProvider::new(4, page, if buckets { 4 } else { 3 });
                 if buckets {
@@ -1863,9 +1822,8 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
     let source = r#"sort(last_over_time(counter_total{instance="0"}[2s] @ 3) * scalar(p))"#;
     let request = range(3000, 202_000, 1000);
     for page in [1, 17, 1024] {
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
         let mut provider = FixtureProvider::new(400, page, 2);
         provider.series[1].labels[0].1 = b"p".to_vec();
         let complete = query.collect_reported(&provider, request, &Control::default());
@@ -1874,7 +1832,7 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
         drop(complete);
         for remaining in [work / 2, work * 3 / 4] {
             let control = Control::default();
-            let account = engine.accounting.query();
+            let account = QueryAccounting::default();
             let report = crate::testing::test_storage::interrupt_after_work(
                 &account,
                 &control,

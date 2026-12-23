@@ -127,7 +127,7 @@ mod tests {
 
     use crate::testing::samples::IntegerHistogram;
     use crate::{
-        base::accounting::EngineAccounting,
+        base::accounting::QueryAccounting,
         histogram::{CUSTOM_BUCKETS_SCHEMA, Span},
         storage::StorageError,
     };
@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn clocks_and_parameterized_floats_keep_source_values_and_effects() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let histogram = IntegerHistogram::default();
         let native = sample(SampleValueRef::IntegerHistogram(histogram.as_ref()));
         let float = sample(SampleValueRef::Float(3.0));
@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn simple_histogram_statistics_use_only_the_borrowed_header() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let integer = IntegerHistogram {
             schema: CUSTOM_BUCKETS_SCHEMA,
             count: (1 << 53) + 1,
@@ -249,7 +249,7 @@ mod tests {
             SampleValueRef::IntegerHistogram(integer.as_ref()),
             SampleValueRef::FloatHistogram(float.as_ref()),
         ] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             for (function, expected) in [
                 (PointwiseFunction::HistogramStdVar, 2.0),
                 (PointwiseFunction::HistogramStdDev, std::f64::consts::SQRT_2),
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn variance_reports_bucket_errors() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let malformed_integer = IntegerHistogram {
             schema: CUSTOM_BUCKETS_SCHEMA,
             count: 1,

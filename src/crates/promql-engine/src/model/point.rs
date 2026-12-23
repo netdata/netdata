@@ -4,7 +4,6 @@
 use crate::storage::StorageError;
 use crate::{
     base::accounting::QueryAccounting,
-    c_abi::checked::Callback,
     eval::execution::ExecutionError,
     model::value::SampleRef,
     storage::{Control, ControlStride, Interrupted},
@@ -23,7 +22,7 @@ pub struct Point<'a> {
 pub struct Row<'a> {
     pub(crate) control: &'a Control,
     pub(crate) account: &'a QueryAccounting,
-    pub(crate) callback: Callback<'a>,
+    released: Cell<i64>,
     pub(crate) work: Cell<u64>,
     pub(crate) samples_read: Cell<u64>,
     provider_calls: Cell<u64>,
@@ -33,11 +32,11 @@ pub struct Row<'a> {
 }
 
 impl<'a> Row<'a> {
-    pub(crate) fn new(control: &'a Control, account: &'a QueryAccounting) -> Self {
+    pub fn new(control: &'a Control, account: &'a QueryAccounting) -> Self {
         Self {
             control,
             account,
-            callback: Callback::new(control, account),
+            released: Cell::new(Self::KEEP),
             work: Cell::new(0),
             samples_read: Cell::new(0),
             provider_calls: Cell::new(0),
@@ -45,6 +44,31 @@ impl<'a> Row<'a> {
             overflow: Cell::new(false),
             stride: ControlStride::new(control),
         }
+    }
+
+    /// `released` while a cursor must keep what it returns.
+    const KEEP: i64 = -1;
+
+    /// Runs `read`, in which nothing is read again, so a cursor may release each point as it returns it. Returns also the
+    /// time through which it did.
+    pub(crate) fn releasing<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> (T, Option<i64>) {
+        self.released.set(0);
+        let result = read(self);
+        let through = self.released.replace(Self::KEEP);
+        (result, (through > 0).then_some(through))
+    }
+
+    /// Where a cursor that releases what it returns puts the time, which is positive. Null when it must not.
+    pub(crate) fn release_slot(&self) -> *mut i64 {
+        if self.released.get() == Self::KEEP {
+            std::ptr::null_mut()
+        } else {
+            self.released.as_ptr()
+        }
+    }
+
+    pub(crate) fn released_through(&self, time_ms: i64) -> bool {
+        time_ms > 0 && self.released.get() == time_ms
     }
 
     pub(crate) fn begin(&self) -> Result<(), ExecutionError> {

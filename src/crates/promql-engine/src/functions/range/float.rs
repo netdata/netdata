@@ -372,7 +372,7 @@ mod tests {
 
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::EngineAccounting,
+        base::accounting::QueryAccounting,
         testing::test_storage::{GeneratedSeries, counter},
     };
     use crate::{storage::Series, testing::live_window};
@@ -430,7 +430,7 @@ mod tests {
     #[test]
     fn streamed_rate_membership_preserves_u32_rollover() {
         let prefix = u64::from(u32::MAX);
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let mut step = FloatStep::new(window((prefix + 1) as i64).into(), RateKind::Delta);
         let sample = SampleRef {
             time_ms: 1,
@@ -464,7 +464,7 @@ mod tests {
     fn long_counter_history_takes_one_reset_pass_and_releases_its_pages() {
         for page_size in [1, 17, 1024] {
             let source = GeneratedSeries::new(100_000, page_size, counter);
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let (result, passes) = rate_passes(
                 &source,
                 window(100_000_000),
@@ -495,7 +495,7 @@ mod tests {
 
         for page_size in [1, 2, 1024] {
             let source = GeneratedSeries::new(4, page_size, sample);
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let result = rate(
                 &source,
                 window(4000),
@@ -519,7 +519,7 @@ mod tests {
         }
 
         let source = GeneratedSeries::new(1, 1, sample);
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let mut window = window(10_000);
         assert_eq!(
             rate(
@@ -552,7 +552,7 @@ mod tests {
     fn provider_errors_and_cancellation_release_cursor_and_page() {
         let mut source = GeneratedSeries::new(100, 2, counter);
         source.fail_page = Some(2);
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         assert_eq!(
             rate(
                 &source,

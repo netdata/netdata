@@ -481,10 +481,10 @@ const _: () = {
 #[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
     use super::*;
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     fn monotone_windows<const STARTS: usize>(capacity: usize) {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let mut state = Box::new(RateSlots::<STARTS>::new(capacity).unwrap());
         let control = Control::default();
         let row = Row::new(&control, &account);

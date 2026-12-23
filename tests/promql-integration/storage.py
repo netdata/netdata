@@ -40,7 +40,7 @@ PROVIDER_CASES = {
     "legacy-start", "anchored-start", "alias-common-basis", "aliases-logical", "empty-grid", "reset",
     "positive-counter", "legacy-negative", "legacy-absolute", "gauge", "reserved-chart-labels", "backed-quantile",
     "average-overlap", "average-overlap-anchor", "average-forward", "rate-overlap", "gauge-off-grid",
-    "release-successor-retained", "release-successor-anchor",
+    "empty-units", "coarse-fine",
     "average-sparse", "average-sparse-overlap", "minimum-sparse-reset", "stale-selector",
     "before-stale", "after-stale", "timestamp-before-stale", "timestamp-after-stale",
     "timestamp-own-range", "ranges-common-basis",
@@ -80,13 +80,11 @@ CHECKPOINT_CALLBACK_CASES = {
     "release-to-adjacent-page",
     "immediate-release-retained",
     "immediate-release-anchors",
+    "release-while-reading-retained",
+    "release-while-reading-anchors",
 }
 DISCOVERY_CASES = {"negative", "reversed", "between-seconds", "zero", "positive-wide", "full-clock", "future-wide"}
-OUTPUT_CASES = {"scalar", "string-escaping", "vector", "rollback-during-assembly", "float-precision", "dense-20x360",
-                "plain-2049", "plain-100000", "gzip-2049", "gzip-100000",
-                "final-series-identity", "identity-long-label", "alternating-ids-2049", "alternating-ids-100000"}
-# Plain and alternating-ID outputs both exercise the plain socket writer.
-NATIVE_CASES = Counter({"plain-360": 1, "plain-2049": 2, "plain-100000": 2, "gzip-2049": 1, "gzip-100000": 1})
+PREFIX_COST_CASES = {"cost_native", "cost_legacy", "cost_gauge"}
 METADATA_REF_CASES = {
     "retiring-chart-stored-row",
     "destroyed-chart-outside-retention",
@@ -100,23 +98,11 @@ METADATA_REF_CASES = {
     "names-later-tier-witness",
     "names-retention-hole",
     "names-no-retention",
-    "empty-units",
-    "empty-units-matched-as-absent",
-    "empty-units-not-matched-as-present",
 }
-REQUEST_CASES = {"body-first", "escaped-separators", "embedded-nul", "empty-first", "invalid-field", "semicolon-order",
-                 "escaped-semicolon", "non-form-body", "mime-error-first", "mime-duplicate-same",
-                 "mime-duplicate-different", "body-error-before-url", "mime-unicode-i", "mime-unicode-k"}
 DESCRIPTION_CASES = {"archived-description-unloaded", "description-no-samples", "description-frozen-strings",
                      "description-updated-strings", "description-deleted-metric", "description-deleted-instance",
-                     "description-deleted-context", "description-no-dimensions", "description-cancel-after-row"}
-DESCRIPTION_KEY_CASES = {f"{kind}-{length}" for kind in ("field", "labels")
-                         for length in (0, 31, 8190, 8193, 24577)}
-DESCRIPTION_COST_CASES = {"in-memory-duplicates", "distinct-catalogue", "duplicate-catalogue",
-                          "duplicate-one", "duplicate-zero"}
-DESCRIPTION_COST_CASES |= {name + "-controlled" for name in DESCRIPTION_COST_CASES}
-DESCRIPTION_SORT_CASES = {"empty", "single", "sorted-long", "reverse-long", "cancel-initialization",
-                          "cancel-comparison", "cancel-emission", "read-failure", "zero-limit-long"}
+                     "description-deleted-context", "description-no-dimensions", "description-cancel-after-row",
+                     "description-both-types", "description-enough"}
 API_HANDLER_CASES = {
     "scalar",
     "live-gauge",
@@ -164,7 +150,6 @@ API_HANDLER_CASES = {
     "caller-keeps-uri-deadline",
     "cancel-on-registration",
     "pooled-release",
-    "interface-version",
     "stopping",
     "metadata-alias",
     "metadata-exact",
@@ -192,17 +177,10 @@ API_HANDLER_CASES = {
 }
 MQTT_SOURCE_CASES = {"short-8193", "short-1000000", "timeout-release", "reconnect-purge", "read-error-stops",
                      "compact-partial", "wire-limits"}
-ACLK_SOURCE_CASES = {"plain-8193", "plain-1000000", "gzip-1000000", "long-prefix"}
-OPERATION_CASES = {
-    "socket-close",
-    "retired-id-same-fd",
-    "caller-deadline-first",
-    "uri-deadline-first",
-    "default-timeout",
-    "cancel-before-activation",
-    "watcher-retirement",
-    "shutdown-admission",
-}
+ACLK_SOURCE_CASES = {"plain-0", "plain-8191", "plain-8192", "plain-8193", "plain-1000000",
+                     "gzip-0", "gzip-8193", "gzip-1000000", "long-prefix"}
+NATIVE_CASES = {"plain-close", "plain-keepalive", "gzip-close", "gzip-keepalive"}
+OPERATION_CASES = {"socket-close", "cancel-id", "retired-id-same-fd", "watcher-retirement", "shutdown-admission"}
 API_HANDLER_CASES |= {
     'names-bounds',
     'names-future',
@@ -219,7 +197,25 @@ API_HANDLER_CASES |= {
     'names-regex',
     'names-original',
 }
-API_ROUTE_CASES = API_HANDLER_CASES - {"pooled-release", "interface-version", "stopping"}
+API_ROUTE_CASES = API_HANDLER_CASES - {"pooled-release", "stopping"}
+# The rows of the read phase that only have a name: the key of the name, and the names.
+READ_CASES = {
+    "storage_fault": FAULT_CASES,
+    "provider_case": PROVIDER_CASES,
+    "checkpoint_callback": CHECKPOINT_CALLBACK_CASES,
+    "prefix_cost": PREFIX_COST_CASES,
+    "discovery_case": DISCOVERY_CASES,
+    "metadata_ref_case": METADATA_REF_CASES,
+    "metadata_description_case": DESCRIPTION_CASES,
+    "aclk_source_case": ACLK_SOURCE_CASES,
+    "native_case": NATIVE_CASES,
+    "mqtt_source_case": MQTT_SOURCE_CASES,
+    "operation_case": OPERATION_CASES,
+    "api_handler_case": API_HANDLER_CASES,
+    "api_route_case": API_ROUTE_CASES,
+    "same_page_readers": {"shared", "private"},
+    "storage_geometry": {"singleton-intervals"},
+}
 
 
 def sha256(path):
@@ -236,8 +232,7 @@ def source_binding():
     sources += sorted((REPO / "src/database/contexts").glob("*"))
     library = REPO / "src/crates/promql-engine"
     sources += sorted((library / "src").rglob("*.rs"))
-    sources += [library / "Cargo.toml", library.parent / "Cargo.toml", library.parent / "Cargo.lock",
-                library / "include/netdata-promql.h"]
+    sources += [library / "Cargo.toml", library.parent / "Cargo.toml", library.parent / "Cargo.lock"]
     sources += [
         REPO / name
         for name in [
@@ -406,14 +401,6 @@ def check_rows(rows, result, codec, phase, root):
         if phase == "read" else []
     if peers != expected_peers:
         raise RuntimeError(f"{codec}/{phase}: the shared extent read differs: {peers}")
-    geometry = [row for row in rows if "storage_geometry" in row]
-    prefix_rows = [row for row in rows if "prefix_cost" in row]
-    expected_prefix = {(name, repeat) for name in ("cost_native", "cost_legacy", "cost_gauge")
-                       for repeat in range(6)} if phase == "read" else set()
-    if ({(row["prefix_cost"], row["repeat"]) for row in prefix_rows} != expected_prefix
-            or len(prefix_rows) != len(expected_prefix)):
-        raise RuntimeError("moving counter window fixture roster differs")
-    expected_geometry = {"singleton-intervals"} if phase == "read" else set()
     singletons = [row for row in rows if "storage_singleton" in row]
     expected_singletons = {(kind + "-" + cache, tier) for kind in ["known", "default"]
                            for cache in ["cold", "warm"] for tier in range(5)} if phase == "read" else set()
@@ -432,44 +419,12 @@ def check_rows(rows, result, codec, phase, root):
     expected_overlap = [{"window_overlap": True, "errors": 0}] if phase == "read" else []
     if windows != expected_windows or overlaps != expected_overlap or anchor_windows != expected_anchors:
         raise RuntimeError("retained PGC window coverage differs")
-    faults = [row for row in rows if "storage_fault" in row]
     collections = [row for row in rows if "collection_case" in row]
-    providers = [row for row in rows if "provider_case" in row]
-    checkpoint_callbacks = [row for row in rows if "checkpoint_callback" in row]
-    discoveries = [row for row in rows if "discovery_case" in row]
-    outputs = [row for row in rows if "output_case" in row]
-    natives = [row for row in rows if "native_case" in row]
-    metadata_refs = [row for row in rows if "metadata_ref_case" in row]
-    descriptions = [row for row in rows if "metadata_description_case" in row]
-    description_sorts = [row for row in rows if "metadata_sort_case" in row]
-    description_costs = [row for row in rows if "metadata_cost_case" in row]
-    description_keys = [row for row in rows if "metadata_key_case" in row]
-    requests = [row for row in rows if "request_case" in row]
-    api_handlers = [row for row in rows if "api_handler_case" in row]
-    mqtt_sources = [row for row in rows if "mqtt_source_case" in row]
-    aclk_sources = [row for row in rows if "aclk_source_case" in row]
-    operations = [row for row in rows if "operation_case" in row]
-    api_routes = [row for row in rows if "api_route_case" in row]
-    expected_faults = FAULT_CASES if phase == "read" else set()
     expected_collections = COLLECTION_CASES if phase == "read" else set()
-    expected_providers = PROVIDER_CASES if phase == "read" else set()
-    expected_checkpoint_callbacks = CHECKPOINT_CALLBACK_CASES if phase == "read" else set()
-    expected_discoveries = DISCOVERY_CASES if phase == "read" else set()
-    expected_outputs = OUTPUT_CASES if phase == "read" else set()
-    expected_natives = NATIVE_CASES if phase == "read" else Counter()
-    expected_readers = {"shared", "private"} if phase == "read" else set()
-    shared_readers = [row for row in rows if "same_page_readers" in row]
-    expected_refs = METADATA_REF_CASES if phase == "read" else set()
-    expected_descriptions = DESCRIPTION_CASES if phase == "read" else set()
-    expected_description_sorts = DESCRIPTION_SORT_CASES if phase == "read" else set()
-    expected_description_costs = DESCRIPTION_COST_CASES if phase == "read" else set()
-    expected_description_keys = DESCRIPTION_KEY_CASES if phase == "read" else set()
-    expected_requests = REQUEST_CASES if phase == "read" else set()
-    expected_api = API_HANDLER_CASES if phase == "read" else set()
-    expected_mqtt = MQTT_SOURCE_CASES if phase == "read" else set()
-    expected_aclk = ACLK_SOURCE_CASES if phase == "read" else set()
-    expected_operations = OPERATION_CASES if phase == "read" else set()
-    expected_routes = API_ROUTE_CASES if phase == "read" else set()
+    for key, names in READ_CASES.items():
+        found = Counter(row[key] for row in rows if key in row)
+        if found != Counter(names if phase == "read" else ()):
+            raise RuntimeError(f"{codec}/{phase}: the {key} rows differ: {found}")
     if (
         result
         or len(rows)
@@ -478,54 +433,13 @@ def check_rows(rows, result, codec, phase, root):
         + len(expected_windows)
         + len(expected_anchors)
         + len(expected_overlap)
-        + len(expected_prefix)
-        + len(expected_geometry)
         + len(expected_singletons)
-        + len(expected_faults)
         + len(expected_collections)
-        + len(expected_providers)
-        + len(expected_checkpoint_callbacks)
-        + len(expected_discoveries)
-        + len(expected_outputs)
-        + sum(expected_natives.values())
-        + len(expected_readers)
-        + len(expected_refs)
-        + len(expected_descriptions)
-        + len(expected_description_sorts)
-        + len(expected_description_costs)
-        + len(expected_description_keys)
-        + len(expected_requests)
-        + len(expected_api)
-        + len(expected_mqtt)
-        + len(expected_aclk)
-        + len(expected_operations)
-        + len(expected_routes)
-        or {row["storage_geometry"] for row in geometry} != expected_geometry
+        + (sum(map(len, READ_CASES.values())) if phase == "read" else 0)
         or any(row["errors"] for row in rows)
         or {(row["storage_singleton"], row["tier"]) for row in singletons} != expected_singletons
-        or {row["storage_fault"] for row in faults} != expected_faults
         or {(row["collection_case"], row["tier"]) for row in collections} != expected_collections
-        or {row["provider_case"] for row in providers} != expected_providers
-        or {row["checkpoint_callback"] for row in checkpoint_callbacks} != expected_checkpoint_callbacks
-        or {row["discovery_case"] for row in discoveries} != expected_discoveries
-        or {row["output_case"] for row in outputs} != expected_outputs
-        or Counter(row["native_case"] for row in natives) != expected_natives
-        or {row["same_page_readers"] for row in shared_readers} != expected_readers
-        or any(not row["short_write"] or row["bytes"] != row["received"] for row in natives)
-        or {row["metadata_ref_case"] for row in metadata_refs} != expected_refs
-        or {row["metadata_description_case"] for row in descriptions} != expected_descriptions
-        or {row["metadata_sort_case"] for row in description_sorts} != expected_description_sorts
-        or {row["metadata_cost_case"] for row in description_costs} != expected_description_costs
-        or {row["metadata_key_case"] for row in description_keys} != expected_description_keys
-        or any(row["rows"] and not row["pointer_checks"] for row in descriptions)
-        or {row["request_case"] for row in requests} != expected_requests
-        or {row["api_handler_case"] for row in api_handlers} != expected_api
-        or {row["mqtt_source_case"] for row in mqtt_sources} != expected_mqtt
-        or {row["aclk_source_case"] for row in aclk_sources} != expected_aclk
-        or {row["operation_case"] for row in operations} != expected_operations
-        or {row["api_route_case"] for row in api_routes} != expected_routes
-        or any(row["releases"] != 1 for row in mqtt_sources)
-        or any(row["rows"] and not row["pointer_checks"] for row in metadata_refs)
+        or any(row["releases"] != 1 for row in rows if "mqtt_source_case" in row)
     ):
         raise RuntimeError(f"{codec}/{phase} failed; retained logs in {root}")
 

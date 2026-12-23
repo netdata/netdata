@@ -236,12 +236,11 @@ fn group_hash_with<'a>(
 mod tests {
 
     use super::*;
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     #[test]
     fn copied_group_keys_keep_named_metadata_and_source_order() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut source = OwnedLabels::new();
         for (name, value) in [
             (b"__name__".as_slice(), b"m".as_slice()),
@@ -279,15 +278,14 @@ mod tests {
             );
             let mut transferred = source.copy_checked(&account);
             group_key(&mut transferred, grouping, without, &account);
-            assert_eq!(copied.compare(&transferred), std::cmp::Ordering::Equal);
+            assert!(copied.same(&transferred));
         }
         assert_eq!(source.0.len(), 5);
     }
 
     #[test]
     fn borrowed_group_hash_matches_copied_keys() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut source = OwnedLabels::new();
         for (name, value) in [
             (b"__name__".as_slice(), b"m".as_slice()),
@@ -347,8 +345,7 @@ mod tests {
 
     #[test]
     fn group_hash_preserves_zero_empty_and_delimiter_identity() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let names = [b"a".as_slice(), b"c", b"missing"].map(|name| name.to_vec());
         let mut first = OwnedLabels::new();
         first.push(b"a", b"b\xffc\xffd");
@@ -377,7 +374,7 @@ mod tests {
 
     #[test]
     fn cleanup_guard_counts_matrix_rows() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let hashes = vec![7, 3, 9, 3];
         let guard = MergeGuard::new(hashes, &account);
         assert!(guard.checks(3, &account));

@@ -1711,7 +1711,7 @@ mod tests {
 
     use super::*;
     use crate::testing::helper_api::parse;
-    use crate::{base::accounting::EngineAccounting, frontend::ast::ValueType};
+    use crate::{base::accounting::QueryAccounting, frontend::ast::ValueType};
 
     fn expression(query: &str) -> ParseOutput {
         let output = parse(query.as_bytes(), ParserOptions::default());
@@ -1736,8 +1736,7 @@ mod tests {
     fn deep_parse_counts_its_work() {
         let depth = 4096;
         let input = ["(".repeat(depth), "m".into(), ")".repeat(depth)].concat();
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let output = parse_in(input.as_bytes(), ParserOptions::default(), Some(&account));
         assert!(output.errors.is_empty());
         assert_eq!(output.arena.nodes.len(), depth + 1);
@@ -2137,8 +2136,7 @@ mod tests {
     fn large_invalid_expression_keeps_its_errors_in_order() {
         let count = 1024;
         let input = [b"1".as_slice(), &b" + \"x\"".repeat(count)].concat();
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let output = parse_in(&input, ParserOptions::default(), Some(&account));
         assert_eq!(output.errors.len(), count);
         for (index, error) in output.errors.iter().enumerate() {

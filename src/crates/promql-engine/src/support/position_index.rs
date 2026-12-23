@@ -388,12 +388,11 @@ impl SignatureIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     #[test]
     fn full_width_singletons_and_positions_survive_collisions_and_growth() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut index = PositionIndex::new();
         let positions = [usize::MAX - 1, usize::MAX / 2, 0, 7, 17, 32, 64];
         for (count, &position) in positions.iter().enumerate() {
@@ -418,8 +417,7 @@ mod tests {
     #[test]
     fn encoded_u32_boundary_grows_losslessly_and_preserves_rehash_order() {
         for positions in [[u32::MAX as usize - 1, 7], [7, u32::MAX as usize - 1]] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let mut index = PositionIndex::new();
             for position in positions {
                 index.insert_new(0, position, |_| 0, &account);
@@ -449,8 +447,7 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn width_only_promotion_preserves_bucket_offsets_without_rehashing() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut index = PositionIndex::new();
         for position in 0..3 {
             index.insert_new(0, position, |_| 0, &account);
@@ -485,8 +482,7 @@ mod tests {
 
     #[test]
     fn dense_promotion_retains_a_high_singleton_and_signature_offsets() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut index = SignatureIndex::new();
         let high = usize::MAX - 1;
         index.insert_new(2, high, 3, |_| 2, &account);
@@ -504,8 +500,7 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn dense_width_promotion_keeps_non_power_of_two_offsets() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut index = SignatureIndex::new();
         let signatures = [2, 0, 4];
         for (position, signature) in signatures.into_iter().enumerate() {
@@ -530,8 +525,7 @@ mod tests {
 
     #[test]
     fn collided_positions_keep_original_predicates_and_first_writer() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut index = PositionIndex::new();
         assert_eq!(index.find(0, |_| true, &account), None);
         for position in (0..128).rev() {
@@ -556,8 +550,7 @@ mod tests {
             (85, 85, 85),
             (86, 86, 86),
         ] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let mut index = SignatureIndex::new();
             for position in 0..unique {
                 assert_eq!(index.find(position, |prior| prior, &account), None);

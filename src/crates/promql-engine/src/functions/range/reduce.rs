@@ -924,7 +924,7 @@ mod tests {
             for kind in [FoldKind::Changes, FoldKind::Resets] {
                 for start_timestamps in [false, true] {
                     for count in [0, 1, 2, 64, 4096] {
-                        let account = EngineAccounting::default().query();
+                        let account = QueryAccounting::default();
                         let control = Control::default();
                         let source = GeneratedSeries::new(count, page, average_pair);
                         let end_ms = count.max(1) as i64 * 1000;
@@ -978,7 +978,7 @@ mod tests {
     #[test]
     fn previous_float_owners_are_reused_and_keep_output() {
         for (kind, changes) in [(FoldKind::Changes, 4), (FoldKind::Resets, 0)] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let mut step = FoldStep::new(kind, false);
             for index in 0..5 {
                 let (result, owners) =
@@ -1023,7 +1023,7 @@ mod tests {
                     (f64::INFINITY, f64::NEG_INFINITY, true, true),
                     (f64::NEG_INFINITY, f64::INFINITY, true, false),
                 ] {
-                    let account = EngineAccounting::default().query();
+                    let account = QueryAccounting::default();
                     let mut step = FoldStep::new(kind, start_timestamps);
                     for (time_ms, start_time_ms, value) in [
                         (1000, 100, first),
@@ -1080,7 +1080,7 @@ mod tests {
                 }
             }
 
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let held = crate::base::statistics::OwnedSamples::new(&account, u64::MAX - 1);
             let mut step = FoldStep::new(kind, false);
             step.receive(average_pair(0).as_ref(), &account).unwrap();
@@ -1106,7 +1106,7 @@ mod tests {
             for kind in [FoldKind::First, FoldKind::Last] {
                 for start_timestamps in [false, true] {
                     for count in [0, 1, 2, 64, 4096] {
-                        let account = EngineAccounting::default().query();
+                        let account = QueryAccounting::default();
                         let control = Control::default();
                         let source = GeneratedSeries::new(count, page, average_pair);
                         let end_ms = count.max(1) as i64 * 1000;
@@ -1160,7 +1160,7 @@ mod tests {
 
     #[test]
     fn last_float_owners_are_reused_and_become_the_output() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let mut step = FoldStep::new(FoldKind::Last, false);
         for index in 0..5 {
             let (result, owners) =
@@ -1195,7 +1195,7 @@ mod tests {
                 (f64::INFINITY, f64::NEG_INFINITY),
                 (-0.0, nan),
             ] {
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let mut step = FoldStep::new(kind, false);
                 for (time_ms, value) in [
                     (1000, first),
@@ -1237,7 +1237,7 @@ mod tests {
             }
         }
 
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let held = crate::base::statistics::OwnedSamples::new(&account, u64::MAX - 1);
         let mut step = FoldStep::new(FoldKind::Last, false);
         step.receive(average_pair(0).as_ref(), &account).unwrap();
@@ -1276,7 +1276,7 @@ mod tests {
                 22,
             ),
         ] {
-            let account = crate::base::accounting::EngineAccounting::default().query();
+            let account = crate::base::accounting::QueryAccounting::default();
             let mut step = FoldStep::new(FoldKind::Last, false);
             for (time, value) in [(1000, first), (2000, last)] {
                 step.receive(
@@ -1298,7 +1298,7 @@ mod tests {
 
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::EngineAccounting,
+        base::accounting::QueryAccounting,
         histogram::FloatHistogram,
         storage::{Series, TimeBounds},
         testing::{
@@ -1491,7 +1491,7 @@ mod tests {
     #[test]
     fn endpoint_reports_a_late_failure() {
         for kind in [FoldKind::First, FoldKind::Last] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let control = Control::default();
             let source = ScriptedSeries {
                 failure: Some(VectorOperation::Next(1, 1)),
@@ -1545,7 +1545,7 @@ mod tests {
 
     #[test]
     fn changes_reports_a_late_failure() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let source = ScriptedSeries {
             failure: Some(VectorOperation::Next(1, 1)),
@@ -1664,7 +1664,7 @@ mod tests {
         for page in [1, 17, 1024] {
             for (index, sample) in samples.into_iter().enumerate() {
                 let source = GeneratedSeries::new(2, page, sample);
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let output = fold(
                     &source,
                     TimeBounds {
@@ -1704,7 +1704,7 @@ mod tests {
                     b"average operation failed",
                 )
             };
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let output = fold(
                 &source,
                 TimeBounds {
@@ -1766,7 +1766,7 @@ mod tests {
 
         for page in [1, 17, 1024] {
             let source = GeneratedSeries::new(2, page, stale);
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let output = fold(
                 &source,
                 TimeBounds {
@@ -1813,7 +1813,7 @@ mod tests {
                     _ => average_pair,
                 };
                 let source = GeneratedSeries::new(2, page, sample);
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let output = fold(
                     &source,
                     TimeBounds {
@@ -1888,7 +1888,7 @@ mod tests {
                         end_ms: (count.max(1) as i64) * 1000,
                     };
                     let source = GeneratedSeries::new(count, page, average_pair);
-                    let account = EngineAccounting::default().query();
+                    let account = QueryAccounting::default();
                     let result = fold(
                         &source,
                         bounds,
@@ -1966,7 +1966,7 @@ mod tests {
                         b"average operation failed",
                     )
                 };
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let output = fold(
                     &normal,
                     TimeBounds {
@@ -2094,7 +2094,7 @@ mod tests {
                             b"average operation failed",
                         )
                     };
-                    let account = EngineAccounting::default().query();
+                    let account = QueryAccounting::default();
                     let output = fold(
                         &source,
                         TimeBounds {
@@ -2209,7 +2209,7 @@ mod tests {
                     expected
                 };
                 let source = GeneratedSeries::new(2, page, sample);
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let output = fold(
                     &source,
                     TimeBounds {
@@ -2262,7 +2262,7 @@ mod tests {
                     start_ms: 1,
                     end_ms: count as i64 * 1000,
                 };
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let output =
                     fold(&source, bounds, kind, false, &Control::default(), &account).unwrap();
                 let Some(OwnedValue::Float(value)) = &output.value else {
@@ -2293,7 +2293,7 @@ mod tests {
                 assert_eq!(*previous_peaks.get_or_insert(peak), peak);
             }
             let source = GeneratedSeries::new(100_000, page, crate::testing::test_storage::counter);
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let control = Control::default();
             let bounds = TimeBounds {
                 start_ms: 1,
@@ -2317,7 +2317,7 @@ mod tests {
 
     #[test]
     fn streamed_membership_and_average_counts_preserve_u32_rollover() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let prefix = u64::from(u32::MAX);
         let sample = SampleRef {
             time_ms: (prefix + 1) as i64,
@@ -2372,8 +2372,7 @@ mod tests {
 
     #[test]
     fn owned_fold_ties_preserve_finite_consumers_and_reject_only_nonadvancing_merges() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let histogram = FloatHistogram {
             count: 7.0,
             ..FloatHistogram::default()
@@ -2431,8 +2430,7 @@ mod tests {
 
     #[test]
     fn owned_native_fold_waits_for_complete_membership_before_requesting_arithmetic() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let histogram = FloatHistogram {
             count: 2.0,
             sum: 3.0,

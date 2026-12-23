@@ -80,8 +80,8 @@ Start with `collectors-authoring`.
 
 - `tests-query-corpus`: running, extending or reviewing `tests/query-corpus/`; fixtures, oracles, red/green cases for
   query-engine bugs, formatter byte-pins, validating a fix branch
-- `tests-promql-conformance`: qualifying the PromQL frontend, evaluator, C interface, statistics and same-input
-  compatibility under the contained Rust library; running, extending or refreshing its conformance harness
+- `tests-promql-conformance`: qualifying the PromQL frontend, evaluator, HTTP API, statistics and same-input
+  compatibility of the Rust crate; running, extending or refreshing its conformance harness
 
 ### Packaging
 

@@ -25,11 +25,11 @@ pub(crate) trait Vector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     #[test]
     fn row_end_publishes_once_and_drop_does_not_repeat_it() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let row = Row::new(&control, &account);
         row.begin().unwrap();
@@ -47,7 +47,7 @@ mod tests {
 
     #[test]
     fn unended_row_flushes_counters_on_drop() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let row = Row::new(&control, &account);
         row.work(4);

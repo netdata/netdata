@@ -12,13 +12,12 @@ fn nan_counter(_: usize) -> Sample {
 
 #[test]
 fn grouped_raw_selector_without_preserves_labels_and_sum() {
-    let query = Engine::default()
-        .compile(
-            b"sum without(instance)(counter_total)",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum without(instance)(counter_total)",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let provider = FixtureProvider::new(4, 1, 2);
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
     assert_eq!(answer.series.len(), 1);
@@ -41,13 +40,12 @@ fn grouped_raw_selector_without_preserves_labels_and_sum() {
 
 #[test]
 fn grouped_raw_selector_by_name_preserves_the_metric_label() {
-    let query = Engine::default()
-        .compile(
-            b"sum by(__name__)(counter_total)",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum by(__name__)(counter_total)",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let provider = FixtureProvider::new(4, 1, 2);
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
     assert_eq!(answer.series.len(), 1);
@@ -61,13 +59,12 @@ fn grouped_raw_selector_by_name_preserves_the_metric_label() {
 
 #[test]
 fn grouped_raw_selector_groups_on_explicit_metadata() {
-    let query = Engine::default()
-        .compile(
-            b"sum by(__type__,__unit__)(counter_total)",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum by(__type__,__unit__)(counter_total)",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(4, 1, 2);
     for series in &mut provider.series {
         series
@@ -94,13 +91,12 @@ fn grouped_raw_selector_groups_on_explicit_metadata() {
 
 #[test]
 fn grouped_raw_selector_admits_a_label_only_matcher() {
-    let query = Engine::default()
-        .compile(
-            br#"sum({job="worker"})"#,
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        br#"sum({job="worker"})"#,
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let provider = FixtureProvider::new(4, 1, 2);
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
     assert_eq!(answer.series.len(), 1);
@@ -110,22 +106,19 @@ fn grouped_raw_selector_admits_a_label_only_matcher() {
 
 #[test]
 fn grouped_raw_selector_mixed_input_publishes_the_go_warning() {
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"sum by(job)(counter_total)",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum by(job)(counter_total)",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(1, 1, 2);
     provider.series[1].source.sample = |_| Sample {
         time_ms: 1000,
         start_time_ms: 0,
         value: SampleValue::FloatHistogram(Default::default()),
     };
-    let output = EngineAccounting::default();
-    let output_query = output.query();
+    let output_query = QueryAccounting::default();
     let mut sink = Collector::new(&output_query);
     let report = query.execute_reported(
         &provider,
@@ -164,14 +157,12 @@ fn a_raw_sum_retains_one_groups_buckets_when_all_members_carry() {
     }
 
     fn peak<const N: usize>() -> u64 {
-        let engine = Engine::default();
-        let query = engine
-            .compile(
-                b"sum(counter_total)",
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"sum(counter_total)",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(1, 1, 64);
         for series in &mut provider.series {
             series.source.sample = histogram::<N>;
@@ -211,11 +202,9 @@ fn raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(b"sum(counter_total)", EngineOptions::default(), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"sum(counter_total)", EngineOptions::default(), &control).unwrap();
     for page in [1, 17] {
         let mut provider = FixtureProvider::new(2, page, 1);
         provider.series[0].source.sample = histogram;
@@ -230,7 +219,7 @@ fn raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms() {
             report.result,
             sink.points
         );
-        assert_eq!((sink.points, sink.commits, sink.aborts), (1, 0, 1));
+        assert_eq!((sink.points, sink.commits), (1, 0));
         assert!(report.annotations.is_empty());
         provider.assert_closed();
         drop(report);
@@ -261,13 +250,12 @@ fn raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms() {
 
 #[test]
 fn grouped_raw_selector_typed_sum_preserves_the_histogram() {
-    let query = Engine::default()
-        .compile(
-            b"sum by(job)(counter_total)",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum by(job)(counter_total)",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(2, page, 1);
         provider.series[0].source.sample = |index| Sample {
@@ -303,13 +291,12 @@ fn grouped_raw_selector_typed_sum_preserves_the_histogram() {
 #[test]
 fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
     let control = Control::default();
-    let engine = Engine::default();
     for (operator, value) in [("count", 2.0_f64), ("group", 1.0)] {
         for grouping in ["by(job)", "without(instance)", "by(__type__,__unit__)"] {
             let expression = format!("{operator} {grouping} (counter_total)");
-            let query = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let mut provider = FixtureProvider::new(4, 1, 2);
             for series in &mut provider.series {
                 series
@@ -333,9 +320,9 @@ fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
         }
 
         let expression = format!("{operator} by(job)(counter_total @ 2)");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(4, 17, 2);
         let (answer, observations) = collect(&query, &provider, range(3000, 5000, 1000));
         assert_eq!(answer.series.len(), 1);
@@ -367,12 +354,11 @@ fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
 #[test]
 fn raw_count_and_group_preserve_mixed_membership_and_failure_order() {
     let control = Control::default();
-    let engine = Engine::default();
     for operator in ["count", "group"] {
         let expression = format!("{operator} by(job)(counter_total)");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(1, 1, 2);
         provider.series[1].source.sample = |_| Sample {
             time_ms: 1000,
@@ -392,9 +378,12 @@ fn raw_count_and_group_preserve_mixed_membership_and_failure_order() {
                 } else {
                     format!("{operator} by(job)(counter_total)")
                 };
-                let query = engine
-                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let mut provider = FixtureProvider::new(2, 1, 2);
                 provider.series[failing].source.failure_message = if failing == 0 {
                     Some(b"count/group member a")
@@ -415,7 +404,7 @@ fn raw_count_and_group_preserve_mixed_membership_and_failure_order() {
                     Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(message))))
                         if &message[..] == expected
                 ));
-                assert_eq!((sink.commits, sink.aborts), (0, 1));
+                assert_eq!(sink.commits, 0);
                 provider.assert_closed();
             }
         }
@@ -425,14 +414,13 @@ fn raw_count_and_group_preserve_mixed_membership_and_failure_order() {
 #[test]
 fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
     let control = Control::default();
-    let engine = Engine::default();
     for (operator, moving_expected, fixed_expected) in
         [("min", 4.0_f64, 2.0_f64), ("max", 8.0_f64, 4.0_f64)]
     {
         let expression = format!("{operator} by(job)(counter_total)");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         provider.series[1].source.sample = doubled_counter;
         let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
@@ -459,9 +447,9 @@ fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
         }
 
         let expression = format!("{operator} by(job)(counter_total @ 2)");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(4, 17, 2);
         provider.series[1].source.sample = doubled_counter;
         let (answer, observations) = collect(&query, &provider, range(3000, 5000, 1000));
@@ -478,14 +466,13 @@ fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
 #[test]
 fn raw_stddev_and_stdvar_cover_moving_fixed_and_nonfinite_values() {
     let control = Control::default();
-    let engine = Engine::default();
     for (operator, moving_expected, fixed_expected) in
         [("stddev", 2.0_f64, 1.0_f64), ("stdvar", 4.0_f64, 1.0_f64)]
     {
         let expression = format!("{operator} by(job)(counter_total)");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         provider.series[1].source.sample = doubled_counter;
         let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
@@ -508,9 +495,9 @@ fn raw_stddev_and_stdvar_cover_moving_fixed_and_nonfinite_values() {
         provider.assert_closed();
 
         let expression = format!("{operator} by(job)(counter_total @ 2)");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(4, 17, 2);
         provider.series[1].source.sample = doubled_counter;
         let (answer, observations) = collect(&query, &provider, range(3000, 5000, 1000));
@@ -527,7 +514,6 @@ fn raw_stddev_and_stdvar_cover_moving_fixed_and_nonfinite_values() {
 #[test]
 fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
     let control = Control::default();
-    let engine = Engine::default();
     for (operator, token, float_result) in [
         ("min", TokenKind::MIN, 1.0_f64),
         ("max", TokenKind::MAX, 1.0_f64),
@@ -537,9 +523,9 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
         for fixed in [false, true] {
             let modifier = if fixed { " @ 1" } else { "" };
             let expression = format!("{operator} by(job)(counter_total{modifier})");
-            let query = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let request = if fixed {
                 range(1000, 2000, 1000)
             } else {
@@ -593,17 +579,15 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
 
 fn check_fixed_group_window(request: QueryRequest, times: &[i64]) {
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"sum by (__name__) (rate(counter_total[3s] @ 4))",
-            EngineOptions {
-                delayed_name_removal: true,
-                ..EngineOptions::default()
-            },
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum by (__name__) (rate(counter_total[3s] @ 4))",
+        EngineOptions {
+            delayed_name_removal: true,
+            ..EngineOptions::default()
+        },
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(4, 1, 1);
     let (answer, cost) = collect(&query, &provider, request);
     // At @4 the interval (1s, 4s] contains 2, 3, 4. The counter rises by one per second.
@@ -663,7 +647,6 @@ fn rates_with_distinct_units(samples: usize) -> FixtureProvider {
 #[test]
 fn grouped_rate_checks_the_inner_labels_before_delayed_cleanup() {
     let control = Control::default();
-    let engine = Engine::default();
     let request = range(4_000, 6_000, 1_000);
     for (expression, keeps_job) in [
         ("sum by(job)(rate(m_total[2s]))", true),
@@ -675,16 +658,15 @@ fn grouped_rate_checks_the_inner_labels_before_delayed_cleanup() {
     ] {
         for delayed in [false, true] {
             let provider = rates_with_distinct_units(6);
-            let query = engine
-                .compile(
-                    expression.as_bytes(),
-                    EngineOptions {
-                        delayed_name_removal: delayed,
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                expression.as_bytes(),
+                EngineOptions {
+                    delayed_name_removal: delayed,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
             if !delayed {
                 assert_overlapping_window_rows(&query, &provider, request, 0);
                 continue;
@@ -712,7 +694,6 @@ fn grouped_rate_checks_the_inner_labels_before_delayed_cleanup() {
 #[test]
 fn matcher_selected_rate_groups_apply_identity_at_the_child_and_root() {
     let control = Control::default();
-    let engine = Engine::default();
     let mut provider = binary_provider(4, 1, &[b"a_total", b"b_total"]);
     for member in &mut provider.series {
         member.labels.retain(|(name, _)| name != b"instance");
@@ -722,16 +703,15 @@ fn matcher_selected_rate_groups_apply_identity_at_the_child_and_root() {
     let request = range(3_000, 4_000, 1_000);
     for delayed in [false, true] {
         for key in ["job", "__name__"] {
-            let query = engine
-                .compile(
-                    format!(r#"sum by ({key})(rate({{job="worker"}}[3s]))"#).as_bytes(),
-                    EngineOptions {
-                        delayed_name_removal: delayed,
-                        ..Default::default()
-                    },
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                format!(r#"sum by ({key})(rate({{job="worker"}}[3s]))"#).as_bytes(),
+                EngineOptions {
+                    delayed_name_removal: delayed,
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
             if !delayed || key == "__name__" {
                 // Immediate rate fails in the child. Delayed cleanup discards one provisional
                 // representative at each of 3s and 4s when the two group names are removed.
@@ -763,22 +743,20 @@ fn matcher_selected_rate_groups_apply_identity_at_the_child_and_root() {
 
 #[test]
 fn grouped_rate_cleans_distinct_groups_only_after_aggregation() {
-    let engine = Engine::default();
     let control = Control::default();
     for expression in [
         "sum by(__unit__)(rate(m_total[2s]))",
         "sum without(job)(rate(m_total[2s]))",
     ] {
-        let query = engine
-            .compile(
-                expression.as_bytes(),
-                EngineOptions {
-                    delayed_name_removal: true,
-                    ..EngineOptions::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expression.as_bytes(),
+            EngineOptions {
+                delayed_name_removal: true,
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
         let request = range(2_000, 4_000, 1_000);
         let provider = rates_with_distinct_units(4);
         let mut sink = Transaction::default();
@@ -793,7 +771,7 @@ fn grouped_rate_cleans_distinct_groups_only_after_aggregation() {
             ),
             "{expression}"
         );
-        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        assert_eq!(sink.commits, 0);
         assert!(report.annotations.is_empty());
         provider.assert_closed();
 
@@ -813,13 +791,12 @@ fn grouped_rate_cleans_distinct_groups_only_after_aggregation() {
 
 #[test]
 fn grouped_raw_selector_resumes_sparse_future_pages() {
-    let query = Engine::default()
-        .compile(
-            b"sum by(job)(counter_total)",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum by(job)(counter_total)",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(2, page, 2);
         for series in &mut provider.series {
@@ -856,14 +833,12 @@ fn grouped_raw_selector_resumes_sparse_future_pages() {
 
 #[test]
 fn grouped_raw_selector_failure_drains_every_remaining_tick() {
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"sum by(job)(counter_total)",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum by(job)(counter_total)",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     for mode in ["open", "read"] {
         let mut provider = FixtureProvider::new(2, 1, 2);
         provider.series[0].source.sample = |index| Sample {
@@ -902,7 +877,7 @@ fn grouped_raw_selector_failure_drains_every_remaining_tick() {
             report.observations.statistics.samples.samples_read, 3,
             "{mode}"
         );
-        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        assert_eq!(sink.commits, 0);
         provider.assert_closed();
     }
 }
@@ -927,21 +902,19 @@ fn grouped_member_failures_keep_roster_order_and_forward_reads_are_counted() {
         }
     }
 
-    let engine = Engine::default();
     for expression in [
         "sum by (job)(changes(counter_total[3s]))",
         "sum by (job)(changes(counter_total[3s]) + 0)",
     ] {
-        let query = engine
-            .compile(
-                expression.as_bytes(),
-                EngineOptions {
-                    lookback_ms: 750,
-                    ..Default::default()
-                },
-                &Control::default(),
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expression.as_bytes(),
+            EngineOptions {
+                lookback_ms: 750,
+                ..Default::default()
+            },
+            &Control::default(),
+        )
+        .unwrap();
         for page in [1, 17, 1024] {
             for (mode, mask) in [("healthy", 0), ("a-only", 1), ("b-only", 2), ("both", 3)] {
                 let mut provider = FixtureProvider::new(5, page, 2);
@@ -969,7 +942,7 @@ fn grouped_member_failures_keep_roster_order_and_forward_reads_are_counted() {
                 let counts = &provider.series[0].source.counters;
                 if mask == 0 {
                     report.result.as_ref().unwrap();
-                    assert_eq!((sink.commits, sink.aborts), (1, 0));
+                    assert_eq!(sink.commits, 1);
                     assert_eq!(
                         report
                             .observations
@@ -1004,7 +977,7 @@ fn grouped_member_failures_keep_roster_order_and_forward_reads_are_counted() {
                         report.observations.statistics.samples.samples_read, 8,
                         "{expression} page={page} mode={mode}"
                     );
-                    assert_eq!((sink.commits, sink.aborts), (0, 1));
+                    assert_eq!(sink.commits, 0);
                 }
                 provider.assert_closed();
             }
@@ -1021,17 +994,15 @@ fn grouped_open_failure_arbitrates_an_earlier_required_read() {
     provider.series[1].source.fail_open = true;
     provider.series[1].source.failure_message =
         Some(b"member b: cursor_open failed before its first sample");
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"sum by (job)(changes(counter_total[3s]))",
-            EngineOptions {
-                lookback_ms: 750,
-                ..Default::default()
-            },
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum by (job)(changes(counter_total[3s]))",
+        EngineOptions {
+            lookback_ms: 750,
+            ..Default::default()
+        },
+        &Control::default(),
+    )
+    .unwrap();
     let mut sink = Transaction::default();
     let report = query.execute_reported(
         &provider,
@@ -1053,21 +1024,19 @@ fn grouped_open_failure_arbitrates_an_earlier_required_read() {
         11
     );
     assert_eq!(report.observations.statistics.samples.samples_read, 5);
-    assert_eq!((sink.commits, sink.aborts), (0, 1));
+    assert_eq!(sink.commits, 0);
     provider.assert_closed();
 }
 
 #[test]
 fn grouped_window_keeps_float_order_across_a_mixed_tick() {
-    let engine = Engine::default();
     for (op, first, last) in [("sum", 6f64, 18f64), ("avg", 2f64, 6f64)] {
-        let query = engine
-            .compile(
-                format!("{op} by (job) (last_over_time(counter_total[1s]))").as_bytes(),
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            format!("{op} by (job) (last_over_time(counter_total[1s]))").as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(3, 1, 3);
 
         fn point<const N: usize>(i: usize) -> Sample {
@@ -1102,13 +1071,12 @@ fn grouped_window_keeps_float_order_across_a_mixed_tick() {
 
 #[test]
 fn grouped_rate_uses_one_cursor_per_member_and_releases_a_short_member() {
-    let q = Engine::default()
-        .compile(
-            b"sum by(job)(rate(counter_total[5m]))",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let q = CompiledQuery::compile(
+        b"sum by(job)(rate(counter_total[5m]))",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let request = range(600_000, 1_200_000, 15_000);
     let mut fetched: Vec<u64> = Vec::new();
     for page in [1, 17, 1024] {
@@ -1135,13 +1103,12 @@ fn grouped_rate_uses_one_cursor_per_member_and_releases_a_short_member() {
 
 #[test]
 fn cancellation_after_provisional_group_output_closes_the_whole_roster() {
-    let q = Engine::default()
-        .compile(
-            b"avg by(job)(avg_over_time(counter_total[4s]))",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let q = CompiledQuery::compile(
+        b"avg by(job)(avg_over_time(counter_total[4s]))",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let s = FixtureProvider::new(24, 2, 3);
     let control = Control::default();
     let mut sink = Transaction {
@@ -1151,7 +1118,7 @@ fn cancellation_after_provisional_group_output_closes_the_whole_roster() {
     let request = range(4_000, 20_000, 1_000);
     let report = q.execute_reported(&s, request, &control, &mut sink);
     assert!(report.result.is_err());
-    assert_eq!((sink.points, sink.commits, sink.aborts), (1, 0, 1));
+    assert_eq!((sink.points, sink.commits), (1, 0));
     s.assert_closed();
     assert_eq!(collect(&q, &s, request).0.series[0].points.len(), 17);
 }

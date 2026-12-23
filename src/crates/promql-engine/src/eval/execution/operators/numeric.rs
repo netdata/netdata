@@ -629,7 +629,7 @@ mod tests {
             (NumericRangeFunction::Mad, 0.5, 3),
         ] {
             for page in [1, 17] {
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let window = NumericWindow {
                     kind,
                     parameters: [0.5, 0.],
@@ -683,7 +683,7 @@ mod tests {
         }
 
         for kind in [NumericRangeFunction::Deriv, NumericRangeFunction::Quantile] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let window = NumericWindow {
                 kind,
                 parameters: [0.5, 0.],
@@ -751,7 +751,7 @@ mod tests {
             (NumericRangeFunction::Smoothing, [0.5; 2], [13., 13.], false),
         ] {
             for page in [1, 17, 1024] {
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let window = NumericWindow { kind, parameters };
                 let source = GeneratedSeries::new(4, page, sample);
                 let mut work = WindowWork::default();
@@ -815,7 +815,7 @@ mod tests {
             (NumericRangeFunction::Mad, [Some(0.), Some(2.)]),
             (NumericRangeFunction::Deriv, [None, Some(2.)]),
         ] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let window = NumericWindow {
                 kind,
                 parameters: [0.; 2],
@@ -875,7 +875,7 @@ mod tests {
             (3000, 4000, third_is_stale, true),
             (3001, 4001, third_is_stale, false),
         ] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let mut source = GeneratedSeries::new(3, 1, source_sample);
             // The point contract faults at the first call that needs the failing point, so the
             // injected position names an existing point and never precedes parameter validation.
@@ -977,7 +977,7 @@ mod tests {
         }
 
         for cancelled in [false, true] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let control = Control::default();
             let replayed = Cell::new(0);
             let bounds = TimeBounds {
@@ -1030,7 +1030,7 @@ mod tests {
 
     #[test]
     fn an_exceptional_window_uses_active_window_ram_and_closes_its_only_cursor() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let bounds = TimeBounds {
             start_ms: 1,
@@ -1083,8 +1083,7 @@ mod tests {
 
     #[test]
     fn mad_sorts_an_ambiguous_median_in_window_ram() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let bounds = TimeBounds {
             start_ms: 1,
@@ -1137,7 +1136,7 @@ mod tests {
 
     #[test]
     fn exceptional_mad_with_infinite_values_returns_exact_nan() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let bounds = TimeBounds {
             start_ms: 1,

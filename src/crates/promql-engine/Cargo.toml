@@ -12,12 +12,14 @@ workspace = true
 
 [features]
 fixtures = ["dep:serde_json", "go-regex/fixtures", "go-std/fixtures"]
-netdata-provider = []
 
 [dependencies]
 go-regex = { workspace = true }
 go-std = { workspace = true }
 serde_json = { workspace = true, optional = true }
+
+[build-dependencies]
+cbindgen = { version = "0.28.0", default-features = false }
 
 [dev-dependencies]
 serde_json.workspace = true

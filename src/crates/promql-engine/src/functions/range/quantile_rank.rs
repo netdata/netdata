@@ -200,7 +200,7 @@ impl Selector {
 mod tests {
     use super::*;
 
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     #[test]
     fn completed_populations_preserve_early_and_full_depth_ranks() {
@@ -227,8 +227,7 @@ mod tests {
             (&ladder, 0.0, 16),
         ];
         for &(values, q, passes) in cases {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let plan = Plan::new(q, values.len() as u64);
             let mut sorted: Vec<_> = values.iter().copied().map(ordered_key).collect();
             sorted.sort_unstable();
@@ -268,8 +267,7 @@ mod tests {
                 let mut sorted = keys;
                 sorted.sort_unstable();
                 for q in [0.0, 0.5, 1.0] {
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
+                    let account = QueryAccounting::default();
                     let plan = Plan::new(q, 2);
                     let expected = plan.ordinals.map(|rank| sorted[rank as usize]);
                     let mut selector = Selector::new(plan);
@@ -292,8 +290,7 @@ mod tests {
     #[test]
     fn rank_completion_reports_a_missing_rank() {
         for count in [0, 1] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let mut selector = Selector::new(Plan::new(0.5, 2));
             for _ in 0..count {
                 selector.receive(f64::NAN, &account);
@@ -310,8 +307,7 @@ mod tests {
         for reverse in [false, true] {
             for count in 2..=35 {
                 for q in [0.0, 0.25, 0.5, 0.95, 1.0] {
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
+                    let account = QueryAccounting::default();
                     let plan = Plan::new(q, count);
                     let expected = plan
                         .ordinals
@@ -337,8 +333,7 @@ mod tests {
     #[test]
     fn rank_accounting_preserves_saturation_and_sticky_overflow() {
         for reserve in 0..=4u64 {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             account.work(u64::MAX - reserve);
             let before = account.snapshot();
             let mut selector = Selector::new(Plan::new(0.5, 2));
@@ -359,8 +354,7 @@ mod tests {
             );
         }
 
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         account.work(u64::MAX);
         account.work(1);
         let before = account.snapshot();

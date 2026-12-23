@@ -66,7 +66,7 @@ pub(super) fn unicode_rune(rune: i32) -> UnicodeRune {
     UnicodeRune(rune)
 }
 
-pub(super) struct Quoted<'a>(&'a [u8]);
+pub(crate) struct Quoted<'a>(&'a [u8]);
 
 impl fmt::Display for Quoted<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -74,7 +74,7 @@ impl fmt::Display for Quoted<'_> {
     }
 }
 
-pub(super) fn quoted(bytes: &[u8]) -> Quoted<'_> {
+pub(crate) fn quoted(bytes: &[u8]) -> Quoted<'_> {
     Quoted(bytes)
 }
 

@@ -54,25 +54,6 @@ pub struct QueryObservations {
     pub counter_overflowed: bool,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct EngineObservations {
-    pub active_executions: u64,
-    pub peak_executions: u64,
-    pub completed_executions: u64,
-    pub elapsed: Duration,
-    pub counter_overflowed: bool,
-}
-
-/// The figures of an engine that change too rarely to need atomics.
-#[derive(Debug, Default)]
-struct EngineCounters {
-    active_executions: u64,
-    peak_executions: u64,
-    completed_executions: u64,
-    elapsed: Duration,
-    counter_overflowed: bool,
-}
-
 /// The figures of a query that change too rarely to need atomics.
 #[derive(Debug, Default)]
 struct QueryCounters {
@@ -90,37 +71,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct EngineAccounting(Arc<Mutex<EngineCounters>>);
-
-impl EngineAccounting {
-    pub fn snapshot(&self) -> EngineObservations {
-        let counters = lock(&self.0);
-        EngineObservations {
-            active_executions: counters.active_executions,
-            peak_executions: counters.peak_executions,
-            completed_executions: counters.completed_executions,
-            elapsed: counters.elapsed,
-            counter_overflowed: counters.counter_overflowed,
-        }
-    }
-
-    pub fn query(&self) -> QueryAccounting {
-        QueryAccounting(Arc::new(QueryState {
-            engine: self.clone(),
-            counters: Mutex::default(),
-            current_samples: AtomicU64::new(0),
-            peak_samples: AtomicU64::new(0),
-            work: AtomicU64::new(0),
-            reads_unused: AtomicBool::new(false),
-            timers: Mutex::new([TimerState::default(); PHASES]),
-        }))
-    }
-}
-
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct QueryState {
-    engine: EngineAccounting,
     counters: Mutex<QueryCounters>,
     current_samples: AtomicU64,
     peak_samples: AtomicU64,
@@ -135,7 +87,7 @@ struct TimerState {
     active: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct QueryAccounting(Arc<QueryState>);
 
 impl QueryAccounting {
@@ -225,9 +177,6 @@ impl QueryAccounting {
     }
 
     pub fn execution(&self) -> ExecutionObservation {
-        let mut engine = lock(&self.0.engine.0);
-        engine.active_executions += 1;
-        engine.peak_executions = engine.peak_executions.max(engine.active_executions);
         ExecutionObservation {
             query: self.clone(),
             start: Instant::now(),
@@ -245,6 +194,7 @@ impl QueryAccounting {
         self.count(|s| &mut s.provider_calls, 1);
     }
 
+    #[cfg(test)]
     pub fn samples_fetched(&self, samples: usize) {
         self.count(|s| &mut s.samples_fetched, samples as u64);
     }
@@ -338,13 +288,7 @@ impl ExecutionObservation {
 impl Drop for ExecutionObservation {
     fn drop(&mut self) {
         let elapsed = self.start.elapsed();
-        let mut engine = lock(&self.query.0.engine.0);
         let mut query = lock(&self.query.0.counters);
-        engine.active_executions -= 1;
-        let mut overflowed = engine.counter_overflowed;
-        add(&mut engine.completed_executions, 1, &mut overflowed);
-        engine.counter_overflowed = overflowed;
-        engine.elapsed = engine.elapsed.saturating_add(elapsed);
         query.elapsed = query.elapsed.saturating_add(elapsed);
     }
 }
@@ -368,8 +312,7 @@ mod tests {
             (3, 7, true),
             (u64::MAX, 0, true),
         ] {
-            let engine = EngineAccounting::default();
-            let query = engine.query();
+            let query = QueryAccounting::default();
             query.work(start);
             if was_overflowed {
                 query.statistics_overflow();
@@ -386,8 +329,7 @@ mod tests {
 
     #[test]
     fn work_counter_concurrent_updates_preserve_snapshot_order() {
-        let engine = EngineAccounting::default();
-        let query = engine.query();
+        let query = QueryAccounting::default();
         std::thread::scope(|scope| {
             let mut handles = Vec::new();
             for _ in 0..4 {
@@ -427,9 +369,8 @@ mod tests {
 
     #[test]
     fn work_counter_overflow_snapshots_keep_the_flag_with_saturation() {
-        let engine = EngineAccounting::default();
         for _ in 0..16 {
-            let query = engine.query();
+            let query = QueryAccounting::default();
             query.work(u64::MAX - 3);
             let barrier = std::sync::Barrier::new(3);
             std::thread::scope(|scope| {
@@ -464,8 +405,7 @@ mod tests {
     #[test]
     fn work_counter_keeps_control_hooks_and_poison_recovery() {
         use crate::storage::{Control, Interrupted};
-        let engine = EngineAccounting::default();
-        let query = engine.query();
+        let query = QueryAccounting::default();
         let control = Control::default();
         crate::testing::test_storage::interrupt_after_work(&query, &control, 5, || {
             query.work(0);
@@ -510,8 +450,7 @@ mod tests {
             (maximum, false, 0, maximum, false),
             (0, false, usize::MAX, usize::MAX as u64, false),
         ] {
-            let engine = EngineAccounting::default();
-            let query = engine.query();
+            let query = QueryAccounting::default();
             {
                 let mut observed = lock(&query.0.counters);
                 observed.samples_fetched = fetched;

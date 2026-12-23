@@ -1,1251 +1,740 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "provider-internal.h"
-#include "database/rrd.h"
-#include "database/rrddim-collection.h"
+#include "provider-test.h"
 #include "aclk/mqtt_websockets/mqtt_ng.h"
 
-#define PROVIDER_BASE ((time_t)1700002800)
+#define STALE_BITS UINT64_C(0x7ff0000000000002)
+#define CHECKPOINT_PAGE_POINTS 4
+#define CHECKPOINT_POINTS (2049 * CHECKPOINT_PAGE_POINTS)
 
-int promql_output_fixture(netdata_promql_engine_t *engine);
-int promql_request_fixture(netdata_promql_engine_t *engine);
 int promql_api_fixture(void);
-#ifdef NETDATA_INTERNAL_CHECKS
-int promql_description_sort_fixture(netdata_promql_engine_t *engine);
-#endif
-int promql_aclk_source_fixture(void);
-int promql_operations_fixture(netdata_promql_engine_t *engine);
-int promql_metadata_reference_fixture(netdata_promql_engine_t *engine, RRDSET *chart, RRDDIM *dimension);
+int promql_body_fixture(void);
 
 typedef struct {
-    const char *name, *expression;
+    // Without a value, the result has no series.
+    const char *name, *expression, *value;
     unsigned when, lookback;
-    bool absolute;
-    double value;
-    uint64_t series;
-    uint32_t status;
+    bool absolute, anchor_pins;
+    // A step gives a range query with two evaluations, which have the same value.
+    unsigned step;
+    // Checked when there are points.
+    struct { uint64_t points, fetched, queryable, replayed; } reads;
 } PROVIDER_CASE;
 
-typedef struct {
-    netdata_promql_provider_t table;
-    uint64_t releases, windows, replay_points;
-    int64_t from_ms;
-    bool below_bound, checked_interior, probe_successor, replayed_successor, invalid_point;
-} PROVIDER_CURSOR_TRACE;
-
-static PROVIDER_CURSOR_TRACE *provider_cursor_trace;
-
-static bool projected_float(const netdata_promql_point_t *point) {
-    return point->sample.value.kind == NETDATA_PROMQL_VALUE_FLOAT &&
-           !point->sample.start_time_ms && !point->sample.value.reserved &&
-           !point->rollup_interval_s && !point->reserved;
+static bool answer_append(void *context, const uint8_t *data, size_t len) {
+    buffer_memcat(context, data, len);
+    return true;
 }
 
-static uint32_t provider_trace_next(void *context, void *handle, int64_t until_ms,
-                                    const netdata_promql_callback_control_t *control,
-                                    netdata_promql_point_t *point, netdata_promql_bytes_t *error) {
-    PROVIDER_CURSOR_TRACE *trace = provider_cursor_trace;
-    // The Rust adapter zero-initializes the record. Check the provider independently.
-    memset(point, 0x5a, sizeof(*point));
-    uint32_t status = trace->table.cursor_next(context, handle, until_ms, control, point, error);
-    if(status == NETDATA_PROMQL_OK && !projected_float(point)) trace->invalid_point = true;
-    // Seconds 1-5 share a page. At the exact first output tick the copied fourth float
-    // must already be outside the window, even if the caller never asks for a successor.
-    int64_t fourth = (int64_t)(PROVIDER_BASE + 4) * 1000;
-    if(status == NETDATA_PROMQL_OK && point->sample.time_ms == fourth && until_ms == fourth) {
-        netdata_promql_bytes_t discarded = {0};
-        trace->checked_interior = true;
-        if(trace->table.cursor_window(context, handle, fourth, control, &discarded) != NETDATA_PROMQL_PROVIDER_ERROR)
-            trace->below_bound = true;
-        if(trace->probe_successor) {
-            // At 4s + 1ms the window is empty. Asking for a replay must not consume the fifth slot.
-            netdata_promql_point_t empty;
-            if(trace->table.cursor_window(context, handle, fourth + 1, control, error) != NETDATA_PROMQL_OK ||
-               trace->table.cursor_window_next(context, handle, fourth + 1000, control, &empty, error) != NETDATA_PROMQL_END)
-                trace->below_bound = true;
-        }
-    }
-    // The fifth slot ends the page. It must still be readable from the
-    // checkpoint saved by the preceding in-callback release at 4s + 1ms.
-    if(trace->probe_successor && status == NETDATA_PROMQL_OK && point->sample.time_ms == fourth + 1000) {
-        netdata_promql_point_t replay;
-        memset(&replay, 0x5a, sizeof(replay));
-        trace->replayed_successor =
-            trace->checked_interior &&
-            trace->table.cursor_window(context, handle, fourth + 1, control, error) == NETDATA_PROMQL_OK &&
-            trace->table.cursor_window_next(context, handle, fourth + 1000, control, &replay, error) == NETDATA_PROMQL_OK &&
-            replay.sample.time_ms == fourth + 1000 && projected_float(&replay) &&
-            netdata_promql_double_from_bits(replay.sample.value.payload.float_bits) == 5;
-    }
-    return status;
+static bool answer_restart(void *context) {
+    buffer_flush(context);
+    return true;
 }
 
-static uint32_t provider_trace_release(void *context, void *handle, int64_t from_ms,
-                                       const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
-    PROVIDER_CURSOR_TRACE *trace = provider_cursor_trace;
-    uint32_t status = trace->table.cursor_release(context, handle, from_ms, control, error);
-    if(trace->checked_interior && from_ms == (int64_t)(PROVIDER_BASE + 4) * 1000 + 1)
-        trace->below_bound = true;
-    trace->releases++;
-    if(status == NETDATA_PROMQL_OK && from_ms > trace->from_ms) trace->from_ms = from_ms;
-    return status;
+static uint64_t answer_number(const char *answer, const char *key) {
+    const char *found = strstr(answer, key);
+    return found ? strtoull(found + strlen(key), NULL, 10) : UINT64_MAX;
 }
 
-static uint32_t provider_trace_window(void *context, void *handle, int64_t first_ms,
-                                      const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
-    PROVIDER_CURSOR_TRACE *trace = provider_cursor_trace;
-    uint32_t status = trace->table.cursor_window(context, handle, first_ms, control, error);
-    trace->windows++;
-    if(status == NETDATA_PROMQL_OK && first_ms < trace->from_ms) trace->below_bound = true;
-    return status;
-}
+// The whole way from the URL to the JSON, with the reader's own counts next to it.
+static int provider_case(const PROVIDER_CASE *test) {
+    char url[1024], expected[128];
+    int64_t when = FIXTURE_BASE + test->when, before = when - test->step;
+    char *query = url_encode(test->expression);
+    int length = snprintfz(url, sizeof(url), "/api/v1/query?query=%s&lookback_delta=%u&stats=all%s",
+                           query, test->lookback, test->absolute ? "&options=absolute" : "");
+    freez(query);
+    if(test->step)
+        snprintfz(url + length, sizeof(url) - length, "&start=%" PRId64 "&end=%" PRId64 "&step=%u", before, when, test->step);
+    else
+        snprintfz(url + length, sizeof(url) - length, "&time=%" PRId64, when);
+    if(!test->value)
+        snprintfz(expected, sizeof(expected), "\"result\":[]");
+    else if(test->step)
+        snprintfz(expected, sizeof(expected), ",\"values\":[[%" PRId64 ",\"%s\"],[%" PRId64 ",\"%s\"]]}]",
+                  before, test->value, when, test->value);
+    else
+        snprintfz(expected, sizeof(expected), ",\"value\":[%" PRId64 ",\"%s\"]}]", when, test->value);
 
-static uint32_t provider_trace_window_next(void *context, void *handle, int64_t until_ms,
-                                           const netdata_promql_callback_control_t *control,
-                                           netdata_promql_point_t *point, netdata_promql_bytes_t *error) {
-    PROVIDER_CURSOR_TRACE *trace = provider_cursor_trace;
-    uint32_t status = trace->table.cursor_window_next(context, handle, until_ms, control, point, error);
-    trace->replay_points += status == NETDATA_PROMQL_OK;
-    return status;
-}
-
-typedef struct { uint64_t rows; } DISCOVERY_RESULT;
-
-static uint32_t discovery_begin(void *context __maybe_unused, const netdata_promql_output_header_t *header,
-                                 const netdata_promql_callback_control_t *control __maybe_unused,
-                                 netdata_promql_bytes_t *error __maybe_unused) {
-    return header->value_type == NETDATA_PROMQL_TYPE_VECTOR ? NETDATA_PROMQL_OK : NETDATA_PROMQL_OUTPUT_ERROR;
-}
-
-static uint32_t discovery_chunk(void *context, const netdata_promql_chunk_t *chunk,
-                                 const netdata_promql_callback_control_t *control __maybe_unused,
-                                 netdata_promql_bytes_t *error __maybe_unused) {
-    if(chunk->kind == NETDATA_PROMQL_CHUNK_ANNOTATIONS) return NETDATA_PROMQL_OK;
-    if(chunk->kind != NETDATA_PROMQL_CHUNK_SERIES || chunk->payload.series.points.len) return NETDATA_PROMQL_OUTPUT_ERROR;
-    ((DISCOVERY_RESULT *)context)->rows++;
-    return NETDATA_PROMQL_OK;
-}
-
-static uint32_t discovery_commit(void *context __maybe_unused,
-                                  const netdata_promql_query_observations_t *observations __maybe_unused,
-                                  const netdata_promql_callback_control_t *control __maybe_unused,
-                                  netdata_promql_bytes_t *error __maybe_unused) {
-    return NETDATA_PROMQL_OK;
-}
-
-static void discovery_abort(void *context __maybe_unused) {}
-
-static int discovery_case(netdata_promql_engine_t *engine, netdata_promql_selector_t *selector,
-                            const char *name, netdata_promql_bounds_t bounds, uint64_t expected) {
-    PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid};
-    netdata_promql_provider_t provider = promql_provider(&context);
-    DISCOVERY_RESULT result = {0};
-    netdata_promql_output_t output = {.header = {NETDATA_PROMQL_ABI_VERSION, sizeof(output)}, .context = &result,
-        .begin = discovery_begin, .chunk = discovery_chunk, .commit = discovery_commit, .abort = discovery_abort};
-    netdata_promql_report_t *report = NULL;
-    const netdata_promql_selector_t *selectors[] = {selector};
-    uint32_t status = netdata_promql_discover(engine, &provider, bounds, selectors, 1, NULL, &output, &report);
-    netdata_promql_query_observations_t observations = {0};
-    if(report) netdata_promql_report_observations(report, &observations);
-    uint64_t reads = 0;
-    for(size_t i = 0; i < RRD_STORAGE_TIERS; i++) reads += context.storage_points[i] + context.storage_pages[i];
-    int errors = status != NETDATA_PROMQL_OK || result.rows != expected || reads ||
-        context.reconstruction_points || observations.samples_fetched;
-    if(errors) fprintf(stderr, "discovery mismatch: %s status%u rows%"PRIu64" expected%"PRIu64" reads%"PRIu64"\n",
-                        name, status, result.rows, expected, reads);
-    if(report) netdata_promql_report_release(report);
-    printf("{\"discovery_case\":\"%s\",\"status\":%u,\"rows\":%"PRIu64",\"errors\":%d}\n",
-           name, status, result.rows, errors);
-    return errors;
-}
-
-static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *test) {
-    bool anchor_probe = !strcmp(test->name, "release-successor-anchor");
-    bool probe_successor = anchor_probe || !strcmp(test->name, "release-successor-retained");
-    bool anchor_average = anchor_probe || !strcmp(test->name, "average-overlap-anchor");
-    bool sparse = !strcmp(test->name, "average-sparse");
-    bool sparse_overlap = !strcmp(test->name, "average-sparse-overlap");
-    bool sparse_counter = !strcmp(test->name, "minimum-sparse-reset");
-    bool check_interior = anchor_average || probe_successor || !strcmp(test->name, "average-overlap");
-    bool overlap = check_interior || !strcmp(test->name, "rate-overlap") || sparse_overlap || sparse_counter;
-    bool moving = sparse || overlap;
-    bool forward_window = moving || !strcmp(test->name, "average-forward");
-    PROMQL_SELECTION_STATS stats = {0};
-    PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-        .absolute = test->absolute,
-        .anchor_pins = anchor_average || sparse_overlap || !strcmp(test->name, "fine-coarse-anchor-window"),
-        .selection_stats = forward_window ? &stats : NULL};
-    netdata_promql_provider_t provider = promql_provider(&context);
-    PROVIDER_CURSOR_TRACE trace = {.from_ms = INT64_MIN, .probe_successor = probe_successor};
-    bool tracing = check_interior || !strcmp(test->name, "checkpoint-long");
-    if(tracing) {
-        trace.table = provider;
-        provider_cursor_trace = &trace;
-        if(check_interior) provider.cursor_next = provider_trace_next;
-        provider.cursor_release = provider_trace_release;
-        provider.cursor_window = provider_trace_window;
-        provider.cursor_window_next = provider_trace_window_next;
-    }
-    netdata_promql_query_t *query = NULL;
-    netdata_promql_report_t *report = NULL;
-    netdata_promql_result_t *result = NULL;
-    uint32_t status = netdata_promql_compile(engine, promql_bytes(test->expression), NULL, &query, &report);
-    if(report) { netdata_promql_report_release(report); report = NULL; }
-    netdata_promql_precise_request_t request = {
-        .header = {NETDATA_PROMQL_ABI_VERSION, sizeof(request)}, .kind = NETDATA_PROMQL_REQUEST_INSTANT,
-        .start = {.unix_seconds = PROVIDER_BASE + test->when}, .lookback_ns = (int64_t)test->lookback * INT64_C(1000000000),
+    const bool stop = false;
+    netdata_promql_request_t request = {
+        .endpoint = test->step ? NETDATA_PROMQL_QUERY_RANGE : NETDATA_PROMQL_QUERY, .method = NETDATA_PROMQL_GET,
+        .url = promql_bytes(url), .settings = {.lookback_ms = 1, .subquery_step_ms = 1},
+        .tiers = RRD_STORAGE_TIERS, .timeout_us = UINT64_MAX, .stop = &stop,
     };
-    unsigned step = sparse ? 4 : 1;
-    if(moving) {
-        request.kind = NETDATA_PROMQL_REQUEST_RANGE;
-        request.end = request.start;
-        request.start.unix_seconds -= step;
-        request.interval_ns = step * INT64_C(1000000000);
-    }
-    if(status == NETDATA_PROMQL_OK)
-        status = netdata_promql_collect_precise(query, &provider, &request, NULL, &result, &report);
-    provider_cursor_trace = NULL;
-    int errors = status != test->status;
-    if(tracing) errors += trace.below_bound || trace.invalid_point;
-    if(check_interior) errors += !trace.checked_interior;
-    if(probe_successor) errors += !trace.replayed_successor;
-    if(check_interior || sparse || sparse_overlap)
-        errors += context.reconstruction_points != 0;
-    netdata_promql_query_observations_t observations = {0};
-    if(report) netdata_promql_report_observations(report, &observations);
-    if(!strcmp(test->name, "gauge-off-grid")) {
-        // Reset delivers 10 once, then the instant matrix reborrows it before 15, 20, 25.
-        errors += observations.samples_fetched != 5 || context.storage_points[0] != 4 ||
-            observations.statistics.samples.total_queryable_samples != 4;
-    }
-    if(sparse || sparse_overlap || sparse_counter) {
-        // Gauge seconds 6-8 are empty. The disjoint ticks read 1-8, the overlapping ticks 5-9.
-        // Only the marker at the exact endpoint 8 crosses the cursor. Counter second 2 resets
-        // in a hole, so the two minima of [50, _, 2, 4] and [_, 2, 4, 6] must both be 2.
-        errors += context.storage_points[0] != (sparse ? 8 : 5) ||
-            observations.samples_fetched != (sparse ? 6 : sparse_overlap ? 3 : 4) ||
-            observations.statistics.samples.total_queryable_samples != (sparse ? 5 : sparse_overlap ? 2 : 6) ||
-            stats.replay_points != 0;
-    }
-    else if(forward_window) {
-        // The instant scan reborrows one primed point from (0s, 4s].
-        // Moving ticks 4 and 5 each admit four positions from seconds 1–5.
-        // Only the explicit successor probe replays a slot on the moving path.
-        uint64_t replay_positions = overlap ? (uint64_t)probe_successor : 1;
-        errors += context.storage_points[0] != (overlap ? 5 : 4) ||
-            observations.samples_fetched != 5 ||
-            observations.statistics.samples.total_queryable_samples != (overlap ? 8 : 4) ||
-            stats.replay_points != replay_positions;
-        if(stats.replay_points != replay_positions)
-            fprintf(stderr, "%s decoded %"PRIu64" replay positions, expected %"PRIu64"\n",
-                    test->name, stats.replay_points, replay_positions);
-    }
-    if(status == NETDATA_PROMQL_OK) {
-        netdata_promql_result_info_t info = {0};
-        errors += netdata_promql_result_info(result, &info) != NETDATA_PROMQL_OK;
-        errors += info.series_count != test->series;
-        if(test->series && info.series_count) {
-            if(forward_window) {
-                netdata_promql_series_info_t series = {0};
-                errors += netdata_promql_result_series_info(result, 0, &series) != NETDATA_PROMQL_OK ||
-                    series.point_count != (moving ? 2 : 1);
-            }
-            netdata_promql_point_info_t point = {0};
-            errors += netdata_promql_result_point(result, 0, moving ? 1 : 0, &point) != NETDATA_PROMQL_OK;
-            errors += point.value_kind != NETDATA_PROMQL_VALUE_FLOAT ||
-                netdata_promql_double_from_bits(point.value_bits) != test->value ||
-                point.time_ms != (int64_t)(PROVIDER_BASE + test->when) * 1000;
-            if(moving)
-                errors += netdata_promql_result_point(result, 0, 0, &point) != NETDATA_PROMQL_OK ||
-                    point.value_kind != NETDATA_PROMQL_VALUE_FLOAT ||
-                    netdata_promql_double_from_bits(point.value_bits) != test->value ||
-                    point.time_ms != (int64_t)(PROVIDER_BASE + test->when - step) * 1000;
-            if(errors) fprintf(stderr, "provider value: %s got %.17g expected %.17g\n", test->name,
-                                netdata_promql_double_from_bits(point.value_bits), test->value);
-        }
-    }
-    if(errors && report) {
-        netdata_promql_error_t failure;
-        if(netdata_promql_report_error(report, 0, &failure) == NETDATA_PROMQL_OK)
-            fprintf(stderr, "provider failure: %s status%u %.*s\n", test->name, status,
-                    (int)failure.message.len, (const char *)failure.message.data);
-    }
-    if(result) netdata_promql_result_release(result);
-    if(query) netdata_promql_query_release(query);
-    if(report) netdata_promql_report_release(report);
-    printf("{\"provider_case\":\"%s\",\"status\":%u,\"errors\":%d"
-           ",\"logical_samples\":%"PRIu64",\"cursor_points\":%"PRIu64",\"provider_folds\":%"PRIu64
-           ",\"cursor_releases\":%"PRIu64",\"cursor_windows\":%"PRIu64",\"cursor_replay_points\":%"PRIu64
-           ",\"released_from_ms\":%"PRIi64",\"below_bound\":%s}\n",
-           test->name, status, errors, observations.samples_fetched,
-           context.storage_points[0], context.reconstruction_points,
-           trace.releases, trace.windows, trace.replay_points, trace.from_ms, trace.below_bound ? "true" : "false");
+    PROMQL_PROVIDER provider = {.host = localhost->machine_guid, .anchor_pins = test->anchor_pins, .frame = {.stop = &stop}};
+    netdata_promql_reader_t reader = promql_provider(&provider);
+    BUFFER *body = buffer_create(1024, NULL);
+    netdata_promql_response_t response = {.context = body, .append = answer_append, .restart = answer_restart};
+    uint32_t code = netdata_promql_respond(&request, &reader, &response);
+    const char *answer = buffer_tostring(body);
+    const char *series = strstr(answer, "{\"metric\":");
+    int errors = code != HTTP_RESP_OK || !strstr(answer, expected) || (series && strstr(series + 1, "{\"metric\":"));
+    const netdata_promql_usage_t *usage = &provider.usage;
+    if(test->reads.points)
+        errors += usage->points[0] != test->reads.points || usage->selection.replay_points != test->reads.replayed ||
+            answer_number(answer, "\"samplesFetched\":") != test->reads.fetched ||
+            answer_number(answer, "\"totalQueryableSamples\":") != test->reads.queryable;
+    if(errors) fprintf(stderr, "provider case %s: code %u, expected %s, got %s\n", test->name, code, expected, answer);
+    buffer_free(body);
+    printf("{\"provider_case\":\"%s\",\"errors\":%d,\"cursor_points\":%" PRIu64 ",\"provider_folds\":%" PRIu64 "}\n",
+           test->name, errors, usage->points[0], usage->reconstruction_points);
     return errors;
+}
+
+typedef enum { RISING, FALLING, RESET_GAP, CONSTANT } SHAPE;
+
+// Every stored increment is 2. RESET_GAP restarts at 69 and in the empty slot 73.
+static uint64_t shape_bits(SHAPE shape, unsigned tick) {
+    if(shape == RESET_GAP && tick == 73) return STALE_BITS;
+    unsigned increments = shape == CONSTANT ? 1 : shape != RESET_GAP || tick < 69 ? tick : tick < 73 ? tick - 68 : tick - 73;
+    double value = (shape == FALLING ? -2.0 : 2.0) * increments;
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
 }
 
 typedef struct {
-    netdata_promql_control_t *control;
-    unsigned mode, points;
-    int errors;
-    bool alias_shared;
-    uint32_t next_error;
-    unsigned cold_first_samples, cold_target;
-    uint64_t storage_points, reconstruction_points, recent_prefix_points;
-} CHECKPOINT_SCENARIO;
+    const struct checkpoint_case *test;
+    FIXTURE_READER fixture;
+    const netdata_promql_reader_t *reader;
+    netdata_promql_series_t series;
+} CHECKPOINT;
 
-static bool checkpoint_series(netdata_promql_provider_t *provider, void *query, const char *dimension,
-                               bool alias, netdata_promql_bounds_t bounds,
-                               const netdata_promql_callback_control_t *control, netdata_promql_series_open_t *out) {
-    netdata_promql_matcher_t matchers[] = {
-        {.kind = NETDATA_PROMQL_MATCH_EQUAL, .name = promql_bytes("netdata_context"),
-         .value = promql_bytes("fixture.checkpoints")},
-        {.kind = NETDATA_PROMQL_MATCH_EQUAL, .name = promql_bytes("netdata_dimension_id"),
-         .value = promql_bytes(dimension)},
-    };
-    netdata_promql_selection_request_t request = {.bounds = bounds, .matchers = {matchers, 2}};
-    void *selection = NULL;
-    netdata_promql_bytes_t error = {0};
-    if(provider->selection_open(provider->context, query, &request, control, &selection, &error) != NETDATA_PROMQL_OK)
-        return false;
-    bool found = false;
+typedef struct checkpoint_case {
+    const char *name;
+    int (*run)(CHECKPOINT *);
+    const char *dimension;
+    SHAPE shape;
+    bool absolute, anchor_pins;
+    // The series starts with a native page, which stores its counter.
+    bool anchored;
+} CHECKPOINT_CASE;
+
+static netdata_promql_series_t open_series(FIXTURE_READER *fixture, const char *name, const char *dimension) {
+    const netdata_promql_matcher_t matcher = fixture_matcher("__name__", "fixture_checkpoints");
+    void *selection = fixture_select(fixture, &matcher, 1);
+    netdata_promql_series_t series;
     for(;;) {
-        netdata_promql_series_open_t series = {0};
-        netdata_promql_provider_diagnostics_t diagnostics;
-        uint32_t status = provider->selection_next(provider->context, selection, control, &series, &diagnostics, &error);
-        if(status != NETDATA_PROMQL_OK) break;
-        bool name_matches = false, dimension_matches = false;
-        for(uint64_t i = 0; i < series.labels.len; i++) {
-            netdata_promql_label_t label = series.labels.data[i];
-            if(!promql_label_compare(label.name, promql_bytes("__name__")))
-                name_matches = !promql_label_compare(label.value, promql_bytes(alias ? "fixture.checkpoints" : "fixture_checkpoints"));
-            if(!promql_label_compare(label.name, promql_bytes("netdata_dimension_id")))
-                dimension_matches = !promql_label_compare(label.value, promql_bytes(dimension));
-        }
-        if(name_matches && dimension_matches) { *out = series; found = true; break; }
-        provider->series_close(provider->context, series.handle);
+        if(fixture->reader.selection_next(selection, &series) != NETDATA_PROMQL_OK)
+            fatal("PromQL fixture: no series %s of %s", name, dimension);
+        if(fixture_label_is(&series, "__name__", name) && fixture_label_is(&series, "netdata_dimension_id", dimension)) break;
+        fixture->reader.series_close(series.handle);
     }
-    provider->selection_close(provider->context, selection);
-    return found;
+    fixture->reader.selection_close(selection);
+    return series;
 }
 
-#define CHECKPOINT_READ_MAX 1024
-
-// Read consecutive bounded points until the cursor proves interior-empty or terminal.
-static unsigned checkpoint_forward(netdata_promql_provider_t *provider, void *handle, int64_t until_ms,
-                                   const netdata_promql_callback_control_t *control,
-                                   netdata_promql_sample_t *samples, unsigned limit,
-                                   uint32_t *status, netdata_promql_bytes_t *error) {
-    unsigned count = 0;
-    *status = NETDATA_PROMQL_OK;
-    while(count < limit) {
-        netdata_promql_point_t point;
-        uint32_t result = provider->cursor_next(provider->context, handle, until_ms, control, &point, error);
-        if(result == NETDATA_PROMQL_BEFORE_NEXT || result == NETDATA_PROMQL_END) break;
-        if(result != NETDATA_PROMQL_OK) { *status = result; break; }
-        samples[count++] = point.sample;
-    }
-    return count;
+static void *open_cursor(const netdata_promql_reader_t *reader, netdata_promql_series_t series, int64_t start_ms, int64_t end_ms) {
+    void *cursor = NULL;
+    if(reader->cursor_open(series.handle, (netdata_promql_bounds_t){start_ms, end_ms}, &cursor) != NETDATA_PROMQL_OK)
+        fatal("PromQL fixture: cannot open a cursor");
+    return cursor;
 }
 
-static int checkpoint_read_all(netdata_promql_provider_t *provider, void *cursor, unsigned points,
-                               const netdata_promql_callback_control_t *control, int64_t until_ms) {
-    unsigned read = 0;
-    netdata_promql_bytes_t error = {0};
-    for(;;) {
-        netdata_promql_point_t point;
-        uint32_t status = provider->cursor_next(provider->context, cursor, until_ms, control, &point, &error);
-        if(status == NETDATA_PROMQL_END) return read != points;
-        if(status != NETDATA_PROMQL_OK) return 1;
-        read++;
-        if(point.sample.time_ms != (int64_t)(PROVIDER_BASE + read) * 1000 ||
-           point.sample.value.kind != NETDATA_PROMQL_VALUE_FLOAT ||
-           point.sample.value.payload.float_bits != netdata_promql_double_bits(2.0 * read)) return 1;
-    }
+static void *checkpoint_cursor(CHECKPOINT *c, unsigned first) {
+    return open_cursor(c->reader, c->series, fixture_ms(first), fixture_ms(CHECKPOINT_POINTS));
 }
 
-static int checkpoint_recent_points(const netdata_promql_sample_t *samples, unsigned count,
-                                    unsigned target, bool negative, bool reset_gap) {
-    int errors = 0;
-    for(unsigned index = 0; index < count; index++) {
-        unsigned tick = target + index;
-        double value = 2.0 * tick;
-        if(reset_gap && tick >= 73) value = 2.0 * (tick - 73);
-        else if(reset_gap && tick >= 69) value = 2.0 * (tick - 68);
-        if(negative) value = -value;
-        uint64_t bits = reset_gap && tick == 73 ? UINT64_C(0x7ff0000000000002) : netdata_promql_double_bits(value);
-        const netdata_promql_sample_t *point = &samples[index];
-        errors += point->time_ms != (int64_t)(PROVIDER_BASE + tick) * 1000 ||
-            point->value.kind != NETDATA_PROMQL_VALUE_FLOAT || point->value.payload.float_bits != bits;
-    }
-    return errors;
+static int expect_status(netdata_promql_status_t status, netdata_promql_status_t expected, const char *what) {
+    if(status != expected) fprintf(stderr, "%s: status %u, expected %u\n", what, status, expected);
+    return status != expected;
 }
 
-static int checkpoint_verify_points(netdata_promql_provider_t *provider, void *cursor, netdata_promql_next_callback_t next,
-                                    unsigned first, unsigned last, const netdata_promql_callback_control_t *control,
-                                    netdata_promql_bytes_t *error) {
-    int64_t until = (int64_t)(PROVIDER_BASE + last) * 1000;
+// Every slot from first to last, from the cursor or from its open window.
+static int expect_points(const netdata_promql_reader_t *reader, void *cursor, bool window, SHAPE shape, unsigned first, unsigned last) {
     for(unsigned tick = first; tick <= last; tick++) {
-        netdata_promql_point_t point;
-        if(next(provider->context, cursor, until, control, &point, error) != NETDATA_PROMQL_OK ||
-           checkpoint_recent_points(&point.sample, 1, tick, false, false))
-            return 1;
+        netdata_promql_sample_t sample = {0};
+        netdata_promql_status_t status = window ? reader->cursor_window_next(cursor, fixture_ms(last), &sample) :
+                                                  reader->cursor_next(cursor, fixture_ms(last), NULL, &sample);
+        if(status == NETDATA_PROMQL_OK && sample.time_ms == fixture_ms(tick) && sample.value_bits == shape_bits(shape, tick)) continue;
+        fprintf(stderr, "%s %u of %u-%u: status %u, time %" PRId64 ", bits %" PRIx64 "\n",
+                window ? "window" : "cursor", tick, first, last, status, sample.time_ms, sample.value_bits);
+        return 1;
     }
     return 0;
 }
 
-static int checkpoint_release_after_replay(netdata_promql_provider_t *provider, void *cursor, bool adjacent,
-                                           const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
-    const int64_t base = (int64_t)PROVIDER_BASE * 1000;
-    const unsigned from = adjacent ? 7 : 3;
-    const unsigned end = adjacent ? 12 : 6;
-    netdata_promql_point_t point;
-    // Each four-point page contributes increments of two. Tick k therefore has counter value 2*k.
-    if(checkpoint_verify_points(provider, cursor, provider->cursor_next, 1, 6, control, error) ||
-       provider->cursor_window(provider->context, cursor, base + 1000, control, error) != NETDATA_PROMQL_OK ||
-       checkpoint_verify_points(provider, cursor, provider->cursor_window_next, 1, 1, control, error))
-        return 1;
-    // Equal and earlier releases preserve the current replay position and the greatest lower bound.
-    if(provider->cursor_release(provider->context, cursor, base + 1000, control, error) != NETDATA_PROMQL_OK ||
-       provider->cursor_release(provider->context, cursor, base, control, error) != NETDATA_PROMQL_OK ||
-       checkpoint_verify_points(provider, cursor, provider->cursor_window_next, 2, 6, control, error) ||
-       provider->cursor_window_next(provider->context, cursor, base + 6000, control, &point, error) != NETDATA_PROMQL_END)
-        return 1;
-    if(provider->cursor_release(provider->context, cursor, base + 1000 * from, control, error) != NETDATA_PROMQL_OK)
-        return 1;
-    if(adjacent && checkpoint_verify_points(provider, cursor, provider->cursor_next, from, end, control, error))
-        return 1;
-    if(provider->cursor_window(provider->context, cursor, base + 1000 * from, control, error) != NETDATA_PROMQL_OK ||
-       checkpoint_verify_points(provider, cursor, provider->cursor_window_next, from, end, control, error) ||
-       provider->cursor_window_next(provider->context, cursor, base + 1000 * end, control, &point, error) != NETDATA_PROMQL_END)
-        return 1;
-    return checkpoint_verify_points(provider, cursor, provider->cursor_next, end + 1, end + 1, control, error);
+static int expect_next(const netdata_promql_reader_t *reader, void *cursor, int64_t until_ms, netdata_promql_status_t expected) {
+    netdata_promql_sample_t sample;
+    return expect_status(reader->cursor_next(cursor, until_ms, NULL, &sample), expected, "cursor_next");
+}
+
+static int expect_window_end(const netdata_promql_reader_t *reader, void *cursor, int64_t until_ms) {
+    netdata_promql_sample_t sample;
+    return expect_status(reader->cursor_window_next(cursor, until_ms, &sample), NETDATA_PROMQL_END, "cursor_window_next");
+}
+
+static int expect_release(const netdata_promql_reader_t *reader, void *cursor, int64_t from_ms) {
+    return expect_status(reader->cursor_release(cursor, from_ms), NETDATA_PROMQL_OK, "cursor_release");
+}
+
+static int expect_window(const netdata_promql_reader_t *reader, void *cursor, int64_t first_ms, netdata_promql_status_t expected) {
+    return expect_status(reader->cursor_window(cursor, first_ms), expected, "cursor_window");
+}
+
+static const PROMQL_PHYSICAL *physical_of(netdata_promql_series_t series) {
+    return ((const PROMQL_SERIES *)series.handle)->physical;
+}
+
+static int expect_basis(const CHECKPOINT *c) {
+    const PROMQL_PHYSICAL *physical = physical_of(c->series);
+    return !physical->basis_selected || physical->anchored != c->test->anchored;
+}
+
+static int fresh_positions(CHECKPOINT *c) {
+    void *cursor = checkpoint_cursor(c, 1);
+    int errors = expect_points(c->reader, cursor, false, RISING, 1, CHECKPOINT_POINTS);
+    errors += expect_next(c->reader, cursor, fixture_ms(CHECKPOINT_POINTS), NETDATA_PROMQL_END);
+    c->reader->cursor_close(cursor);
+    const unsigned targets[] = {1, CHECKPOINT_POINTS / 2 + 1, 33, CHECKPOINT_POINTS - 3, 17};
+    for(size_t i = 0; i < _countof(targets); i++) {
+        cursor = checkpoint_cursor(c, targets[i]);
+        errors += expect_points(c->reader, cursor, false, RISING, targets[i], targets[i]);
+        c->reader->cursor_close(cursor);
+    }
+    return errors;
+}
+
+static int second_series(CHECKPOINT *c, const char *name, const char *dimension, bool shared) {
+    void *cursor = checkpoint_cursor(c, 1);
+    int errors = expect_points(c->reader, cursor, false, RISING, 1, CHECKPOINT_POINTS);
+    netdata_promql_series_t other = open_series(&c->fixture, name, dimension);
+    errors += (physical_of(other) == physical_of(c->series)) != shared;
+    void *second = open_cursor(c->reader, other, fixture_ms(1), fixture_ms(CHECKPOINT_POINTS));
+    errors += expect_points(c->reader, second, false, RISING, 1, CHECKPOINT_POINTS);
+    c->reader->cursor_close(second);
+    c->reader->cursor_close(cursor);
+    c->reader->series_close(other.handle);
+    return errors;
+}
+
+static int alias_basis(CHECKPOINT *c) {
+    return second_series(c, "fixture.checkpoints", c->test->dimension, true);
+}
+
+static int two_metrics(CHECKPOINT *c) {
+    return second_series(c, "fixture_checkpoints", "legacy", false);
+}
+
+// The skipped part, with its reset and gap, still counts for the values after it.
+static int cold_seek(CHECKPOINT *c) {
+    const unsigned target = CHECKPOINT_POINTS / 2 + 1;
+    void *cursor = checkpoint_cursor(c, 1);
+    int errors = expect_points(c->reader, cursor, false, c->test->shape, 1, 1024);
+    errors += expect_release(c->reader, cursor, fixture_ms(target));
+    errors += expect_points(c->reader, cursor, false, c->test->shape, target, target + 1);
+    const netdata_promql_usage_t *usage = &c->fixture.provider.usage;
+    errors += usage->reconstruction_points < target || usage->points[0] < usage->reconstruction_points;
+    c->reader->cursor_close(cursor);
+    return errors;
+}
+
+// A later cursor keeps the origin of the query, also through the other name of the metric.
+static int late_open(CHECKPOINT *c) {
+    const unsigned target = CHECKPOINT_POINTS / 2 + 1;
+    const int64_t start_ms = fixture_ms(target) - 999, end_ms = fixture_ms(CHECKPOINT_POINTS);
+    void *cursor = open_cursor(c->reader, c->series, start_ms, end_ms);
+    int errors = expect_points(c->reader, cursor, false, c->test->shape, target, target) + expect_basis(c);
+    netdata_promql_series_t alias = open_series(&c->fixture, "fixture.checkpoints", c->test->dimension);
+    errors += physical_of(alias) != physical_of(c->series);
+    void *second = open_cursor(c->reader, alias, start_ms, end_ms);
+    errors += expect_points(c->reader, second, false, c->test->shape, target, target) + expect_basis(c);
+    c->reader->cursor_close(second);
+    c->reader->cursor_close(cursor);
+    c->reader->series_close(alias.handle);
+    return errors;
+}
+
+// Releases to each target, and reads from there to the end of its page.
+static int recent(CHECKPOINT *c) {
+    static const unsigned ordinary[] = {2, 3, 4, 1, 2, 4, 17, 18, 19, 16};
+    static const unsigned resets[] = {2, 3, 4, 70, 71, 72, 74, 75, 76, 73, 69, 70};
+    const bool reset_gap = c->test->shape == RESET_GAP;
+    const unsigned *targets = reset_gap ? resets : ordinary;
+    const size_t count = reset_gap ? _countof(resets) : _countof(ordinary);
+    int errors = 0;
+    for(size_t i = 0; i < count; i++) {
+        const unsigned target = targets[i];
+        const int64_t when = fixture_ms(target);
+        // The three cursors so far each reconstructed only the first page.
+        if(i == 3) errors += c->fixture.provider.usage.reconstruction_points != 3 * CHECKPOINT_PAGE_POINTS;
+        void *cursor = checkpoint_cursor(c, 1);
+        errors += expect_release(c->reader, cursor, when);
+        const bool page_start = target == (reset_gap ? 73 : 17);
+        if(page_start) {
+            // The release leaves the point at its bound unread, even on a page that the cursor holds.
+            errors += expect_window(c->reader, cursor, when, NETDATA_PROMQL_OK);
+            errors += expect_window_end(c->reader, cursor, when - 1) + expect_window_end(c->reader, cursor, when);
+        }
+        const unsigned page_end = (target + CHECKPOINT_PAGE_POINTS - 1) / CHECKPOINT_PAGE_POINTS * CHECKPOINT_PAGE_POINTS;
+        errors += expect_points(c->reader, cursor, false, c->test->shape, target, page_end);
+        if(page_start)
+            errors += expect_window(c->reader, cursor, when, NETDATA_PROMQL_OK) +
+                expect_points(c->reader, cursor, true, c->test->shape, target, target);
+        errors += expect_basis(c);
+        c->reader->cursor_close(cursor);
+    }
+    return errors;
+}
+
+static int interleaved(CHECKPOINT *c) {
+    void *cursor = checkpoint_cursor(c, 2);
+    int errors = expect_release(c->reader, cursor, fixture_ms(2)) + expect_points(c->reader, cursor, false, RISING, 2, 2);
+    c->reader->cursor_close(cursor);
+    cursor = checkpoint_cursor(c, 3);
+    errors += expect_release(c->reader, cursor, fixture_ms(3));
+    void *second = checkpoint_cursor(c, 3);
+    errors += expect_release(c->reader, second, fixture_ms(3));
+    errors += expect_points(c->reader, second, false, RISING, 3, 4) + expect_points(c->reader, cursor, false, RISING, 3, 4);
+    errors += c->fixture.provider.usage.reconstruction_points != 10;
+    c->reader->cursor_close(second);
+    c->reader->cursor_close(cursor);
+    return errors;
+}
+
+// The stop flag is polled when a page loads, so the rest of a loaded page stays readable.
+static int cancel_preserves_prefix(CHECKPOINT *c) {
+    void *cursor = checkpoint_cursor(c, 2);
+    int errors = expect_release(c->reader, cursor, fixture_ms(2)) + expect_points(c->reader, cursor, false, RISING, 2, 2);
+    __atomic_store_n(&c->fixture.stop, true, __ATOMIC_RELAXED);
+    for(unsigned tick = 3; tick <= 4; tick++)
+        errors += expect_release(c->reader, cursor, fixture_ms(tick - 1) + 1) +
+            expect_points(c->reader, cursor, false, RISING, tick, tick);
+    // This lets the page go and does not try to load the next one.
+    errors += expect_release(c->reader, cursor, fixture_ms(4) + 1);
+    for(unsigned i = 0; i < 2; i++)
+        errors += expect_next(c->reader, cursor, fixture_ms(CHECKPOINT_POINTS), NETDATA_PROMQL_CANCELLED);
+    c->reader->cursor_close(cursor);
+    return errors;
+}
+
+// Tier 1 has the slots 10, 20, 30, and a damaged one at 40.
+static int partial_failure(CHECKPOINT *c) {
+    void *cursor = open_cursor(c->reader, c->series, fixture_ms(20), fixture_ms(20));
+    int errors = expect_release(c->reader, cursor, fixture_ms(20)) + expect_release(c->reader, cursor, fixture_ms(19));
+    errors += expect_points(c->reader, cursor, false, RISING, 20, 20);
+    errors += expect_next(c->reader, cursor, fixture_ms(20), NETDATA_PROMQL_END);
+    void *second = checkpoint_cursor(c, 1);
+    errors += expect_release(c->reader, second, fixture_ms(30));
+    const uint64_t *folds = &c->fixture.provider.usage.reconstruction_points, before = *folds;
+    errors += expect_points(c->reader, second, false, RISING, 30, 30);
+    for(unsigned i = 0; i < 2; i++) {
+        errors += expect_next(c->reader, second, fixture_ms(CHECKPOINT_POINTS), NETDATA_PROMQL_FAILED);
+        errors += !c->reader->failure(c->reader->context).len;
+        // A native page starts from its stored counter, a legacy one needs the slot before. Slot 40 adds no fold.
+        errors += *folds - before != (c->test->anchored ? 1 : 2);
+    }
+    c->reader->cursor_close(second);
+    c->reader->cursor_close(cursor);
+    return errors;
+}
+
+static int release_after_replay(CHECKPOINT *c, unsigned from, unsigned end) {
+    void *cursor = checkpoint_cursor(c, 1);
+    int errors = expect_points(c->reader, cursor, false, RISING, 1, 6);
+    errors += expect_window(c->reader, cursor, fixture_ms(1), NETDATA_PROMQL_OK);
+    errors += expect_points(c->reader, cursor, true, RISING, 1, 1);
+    // Equal and earlier releases change neither the place of the replay nor the lower bound.
+    errors += expect_release(c->reader, cursor, fixture_ms(1)) + expect_release(c->reader, cursor, fixture_ms(0));
+    errors += expect_points(c->reader, cursor, true, RISING, 2, 6) + expect_window_end(c->reader, cursor, fixture_ms(6));
+    errors += expect_release(c->reader, cursor, fixture_ms(from));
+    if(end > 6) errors += expect_points(c->reader, cursor, false, RISING, from, end);
+    errors += expect_window(c->reader, cursor, fixture_ms(from), NETDATA_PROMQL_OK);
+    errors += expect_points(c->reader, cursor, true, RISING, from, end) + expect_window_end(c->reader, cursor, fixture_ms(end));
+    errors += expect_points(c->reader, cursor, false, RISING, end + 1, end + 1);
+    c->reader->cursor_close(cursor);
+    return errors;
+}
+
+static int release_inside_window(CHECKPOINT *c) {
+    return release_after_replay(c, 3, 6);
+}
+
+static int release_to_next_page(CHECKPOINT *c) {
+    return release_after_replay(c, 7, 12);
 }
 
 // The cache evicts a clean page only when nobody else holds it.
-static bool checkpoint_page_evicted(METRIC *metric, time_t first) {
+static bool page_evicted(METRIC *metric, time_t first) {
     PGC_PAGE *page = pgc_page_get_and_acquire(main_cache, mrg_metric_section(main_mrg, metric),
                                               mrg_metric_id(main_mrg, metric), first, PGC_SEARCH_EXACT);
     return page && pgc_page_to_clean_evict_or_release(main_cache, page);
 }
 
-static int checkpoint_immediate_release(netdata_promql_provider_t *provider, void *cursor, METRIC *metric,
-                                        const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
-    const int64_t base = (int64_t)PROVIDER_BASE * 1000;
-    const PROMQL_PROVIDER_CONTEXT *context = provider->context;
+static int immediate_release(CHECKPOINT *c) {
+    void *cursor = checkpoint_cursor(c, 1);
+    int errors = 0;
     for(unsigned tick = 1; tick <= 4; tick++) {
-        int64_t when = base + tick * 1000;
-        if(checkpoint_verify_points(provider, cursor, provider->cursor_next, tick, tick, control, error)) return 1;
-        if(tick == 3) {
-            // After releasing 2s + 1ms, only the third increment is replayable.
-            netdata_promql_bytes_t discarded = {0};
-            if(provider->cursor_window(provider->context, cursor, when - 1000, control, &discarded) != NETDATA_PROMQL_PROVIDER_ERROR ||
-               provider->cursor_window(provider->context, cursor, when - 999, control, error) != NETDATA_PROMQL_OK ||
-               checkpoint_verify_points(provider, cursor, provider->cursor_window_next, 3, 3, control, error))
-                return 1;
-        }
-        if(provider->cursor_release(provider->context, cursor, when + 1, control, error) != NETDATA_PROMQL_OK)
-            return 1;
-        // The first page contains four slots. The fourth release must let it go and must not open its successor.
-        if(context->storage_pages[0] != 1 || checkpoint_page_evicted(metric, PROVIDER_BASE + 1) != (tick == 4)) return 1;
+        errors += expect_points(c->reader, cursor, false, RISING, tick, tick);
+        if(tick == 3)
+            errors += expect_window(c->reader, cursor, fixture_ms(2), NETDATA_PROMQL_FAILED) +
+                expect_window(c->reader, cursor, fixture_ms(2) + 1, NETDATA_PROMQL_OK) +
+                expect_points(c->reader, cursor, true, RISING, 3, 3);
+        errors += expect_release(c->reader, cursor, fixture_ms(tick) + 1);
+        // The fourth release lets the first page go and does not open the next one.
+        errors += c->fixture.provider.usage.pages[0] != 1 ||
+            page_evicted(physical_of(c->series)->metrics[0], FIXTURE_BASE + 1) != (tick == 4);
     }
-    return checkpoint_verify_points(provider, cursor, provider->cursor_next, 5, 5, control, error);
+    errors += expect_points(c->reader, cursor, false, RISING, 5, 5);
+    c->reader->cursor_close(cursor);
+    return errors;
 }
 
-static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_header_t *header __maybe_unused,
-                                  const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
-    CHECKPOINT_SCENARIO *test = handle;
-    PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-                                      .absolute = test->mode == 17,
-                                      .anchor_pins = test->mode == 26};
-    netdata_promql_provider_t provider = promql_provider(&context);
-    netdata_promql_bounds_t bounds = {(int64_t)(PROVIDER_BASE + 1) * 1000,
-                                     (int64_t)(PROVIDER_BASE + test->points) * 1000};
-    void *query = NULL;
-    netdata_promql_series_open_t series = {0}, other = {0};
-    netdata_promql_cursor_open_t cursor = {0}, second = {0};
-    const char *dimension = test->mode == 1 || test->mode == 7 || test->mode == 10 || test->mode == 15 ? "legacy" :
-                            test->mode == 8 || test->mode == 11 || test->mode == 19 ? "reset_gap" :
-                            test->mode == 12 || test->mode == 18 ? "mixed" :
-                            test->mode == 16 || test->mode == 17 ? "legacy_negative" :
-                            test->mode == 21 ? "partial_native" : test->mode == 22 ? "partial_legacy" : "native";
-    netdata_promql_bounds_t cursor_bounds = bounds;
-    if(test->mode >= 9 && test->mode < 13) {
-        test->cold_target = test->points / 2 + 1;
-        cursor_bounds.start_ms = (int64_t)(PROVIDER_BASE + test->cold_target) * 1000 - 999;
+// One call reads and releases. A page has four slots, and slot 73, the first of its page, has a stale marker.
+static int release_while_reading(CHECKPOINT *c) {
+    void *cursor = checkpoint_cursor(c, 1);
+    int64_t released = 0;
+    int errors = 0;
+    for(unsigned tick = 1; tick <= 74; tick++) {
+        if(tick == 73) continue;
+        netdata_promql_sample_t sample = {0};
+        const int64_t when = fixture_ms(tick);
+        errors += expect_status(c->reader->cursor_next(cursor, when, &released, &sample), NETDATA_PROMQL_OK, "cursor_next") ||
+            sample.time_ms != when || sample.value_bits != shape_bits(RESET_GAP, tick) || released > when;
+        if(tick == 3)
+            // Slot 3 is gone, and an empty window does not take slot 4.
+            errors += released != when || expect_window(c->reader, cursor, when, NETDATA_PROMQL_FAILED) ||
+                expect_window(c->reader, cursor, when + 1, NETDATA_PROMQL_OK) ||
+                expect_window_end(c->reader, cursor, fixture_ms(4));
+        if(tick == 8)
+            // The last slot of a page stays, on the basis that the release of slot 7 saved.
+            errors += released != fixture_ms(7) || expect_window(c->reader, cursor, released + 1, NETDATA_PROMQL_OK) ||
+                expect_points(c->reader, cursor, true, RESET_GAP, 8, 8);
+        if(tick == 74) errors += released < fixture_ms(73);
+        if(released != when) errors += expect_release(c->reader, cursor, when + 1);
     }
-    if(test->mode == 21 || test->mode == 22) {
-        cursor_bounds.start_ms = (int64_t)(PROVIDER_BASE + 20) * 1000;
-        cursor_bounds.end_ms = (int64_t)(PROVIDER_BASE + 20) * 1000;
-    }
-    if(test->mode == 14 || test->mode == 20)
-        cursor_bounds.start_ms = (int64_t)(PROVIDER_BASE + 2) * 1000;
-    if(provider.query_open(provider.context, bounds, control, &query, error) != NETDATA_PROMQL_OK ||
-       !checkpoint_series(&provider, query, dimension, false, bounds, control, &series) ||
-       provider.cursor_open(provider.context, series.handle, cursor_bounds, control, &cursor, error) != NETDATA_PROMQL_OK) {
-        test->errors++; goto finished;
-    }
-    if(test->mode == 21 || test->mode == 22) {
-        netdata_promql_point_t point;
-        if(provider.cursor_release(provider.context, cursor.handle, (int64_t)(PROVIDER_BASE + 20) * 1000,
-                                   control, error) != NETDATA_PROMQL_OK ||
-           provider.cursor_release(provider.context, cursor.handle, (int64_t)(PROVIDER_BASE + 19) * 1000,
-                                   control, error) != NETDATA_PROMQL_OK ||
-           provider.cursor_next(provider.context, cursor.handle, cursor_bounds.end_ms, control, &point, error) != NETDATA_PROMQL_OK) {
-            test->errors++; goto finished;
-        }
-        test->errors += point.sample.time_ms != (int64_t)(PROVIDER_BASE + 20) * 1000 ||
-            point.sample.value.kind != NETDATA_PROMQL_VALUE_FLOAT ||
-            point.sample.value.payload.float_bits != netdata_promql_double_bits(40);
-        test->errors += provider.cursor_next(provider.context, cursor.handle, cursor_bounds.end_ms, control, &point, error) != NETDATA_PROMQL_END;
-        if(provider.cursor_open(provider.context, series.handle, bounds, control, &second, error) != NETDATA_PROMQL_OK ||
-           provider.cursor_release(provider.context, second.handle, (int64_t)(PROVIDER_BASE + 30) * 1000,
-                                   control, error) != NETDATA_PROMQL_OK) {
-            test->errors++; goto finished;
-        }
-        uint64_t before = context.reconstruction_points;
-        uint32_t status = provider.cursor_next(provider.context, second.handle, bounds.end_ms, control, &point, error);
-        test->errors += status != NETDATA_PROMQL_OK;
-        if(status != NETDATA_PROMQL_OK) goto finished;
-        test->errors += point.sample.time_ms != (int64_t)(PROVIDER_BASE + 30) * 1000 ||
-            point.sample.value.kind != NETDATA_PROMQL_VALUE_FLOAT ||
-            point.sample.value.payload.float_bits != netdata_promql_double_bits(60);
-        test->next_error = provider.cursor_next(provider.context, second.handle, bounds.end_ms, control, &point, error);
-        test->errors += test->next_error != NETDATA_PROMQL_PROVIDER_ERROR;
-        // Native uses its decoded counter anchor; legacy needs one predecessor. Tick 40 adds no fold.
-        uint64_t delta = context.reconstruction_points - before;
-        test->recent_prefix_points = delta;
-        test->errors += delta != (test->mode == 21 ? 1U : 2U);
-        test->errors += provider.cursor_next(provider.context, second.handle, bounds.end_ms, control, &point, error) != test->next_error;
-        goto finished;
-    }
-    if(test->mode == 14 || test->mode == 20) {
-        netdata_promql_point_t point;
-        if(provider.cursor_release(provider.context, cursor.handle, (int64_t)(PROVIDER_BASE + 2) * 1000,
-                                   control, error) != NETDATA_PROMQL_OK ||
-           provider.cursor_next(provider.context, cursor.handle, bounds.end_ms, control, &point, error) != NETDATA_PROMQL_OK) {
-            test->errors++; goto finished;
-        }
-        if(test->mode == 20) {
-            test->errors += netdata_promql_control_cancel(test->control) != NETDATA_PROMQL_OK;
-            // Each native page contains four slots. Cancellation is polled on loading the next page.
-            for(unsigned k = 3; k <= 4; k++) {
-                test->errors += provider.cursor_release(provider.context, cursor.handle,
-                                                       (int64_t)(PROVIDER_BASE + k - 1) * 1000 + 1,
-                                                       control, error) != NETDATA_PROMQL_OK;
-                uint32_t status = provider.cursor_next(provider.context, cursor.handle, bounds.end_ms, control, &point, error);
-                test->errors += status != NETDATA_PROMQL_OK || point.sample.time_ms != (int64_t)(PROVIDER_BASE + k) * 1000 ||
-                    point.sample.value.payload.float_bits != netdata_promql_double_bits(2.0 * k);
-            }
-            // The fourth slot ends the page. A release to the immediate successor
-            // drops that page without trying to load the next one.
-            test->errors += provider.cursor_release(provider.context, cursor.handle,
-                                                   (int64_t)(PROVIDER_BASE + 4) * 1000 + 1,
-                                                   control, error) != NETDATA_PROMQL_OK;
-            test->next_error = provider.cursor_next(provider.context, cursor.handle, bounds.end_ms, control, &point, error);
-            test->errors += test->next_error != NETDATA_PROMQL_CANCELLED;
-            test->errors += provider.cursor_next(provider.context, cursor.handle, bounds.end_ms, control, &point, error) != test->next_error;
-            goto finished;
-        }
-        provider.cursor_close(provider.context, cursor.handle);
-        cursor = (netdata_promql_cursor_open_t){0};
-        int64_t when = (int64_t)(PROVIDER_BASE + 3) * 1000;
-        netdata_promql_bounds_t restored_bounds = bounds;
-        restored_bounds.start_ms = when;
-        if(provider.cursor_open(provider.context, series.handle, restored_bounds, control, &cursor, error) != NETDATA_PROMQL_OK ||
-           provider.cursor_release(provider.context, cursor.handle, when, control, error) != NETDATA_PROMQL_OK ||
-           provider.cursor_open(provider.context, series.handle, restored_bounds, control, &second, error) != NETDATA_PROMQL_OK ||
-           provider.cursor_release(provider.context, second.handle, when, control, error) != NETDATA_PROMQL_OK) {
-            test->errors++; goto finished;
-        }
-        for(unsigned pass = 0; pass < 2; pass++) {
-            // The second cursor replaces shared state before the first resumes its restored prefix.
-            void *active = pass ? cursor.handle : second.handle;
-            netdata_promql_sample_t samples[2];
-            uint32_t status = NETDATA_PROMQL_OK;
-            unsigned count = checkpoint_forward(&provider, active, bounds.end_ms, control, samples, 2, &status, error);
-            if(status != NETDATA_PROMQL_OK) {
-                test->errors++; goto finished;
-            }
-            test->errors += count != 2;
-            for(unsigned index = 0; index < count; index++) {
-                const netdata_promql_sample_t *sample = &samples[index];
-                test->errors += sample->time_ms != when + (int64_t)index * 1000 ||
-                    sample->value.kind != NETDATA_PROMQL_VALUE_FLOAT ||
-                    sample->value.payload.float_bits != netdata_promql_double_bits(6.0 + 2.0 * index);
-            }
-        }
-        test->errors += context.reconstruction_points != 10;
-        goto finished;
-    }
-    if(test->mode == 23 || test->mode == 24) {
-        test->errors += checkpoint_release_after_replay(&provider, cursor.handle, test->mode == 24, control, error);
-        goto finished;
-    }
-    if(test->mode == 25 || test->mode == 26) {
-        METRIC *metric = ((PROMQL_SERIES *)series.handle)->physical->metrics[0];
-        test->errors += checkpoint_immediate_release(&provider, cursor.handle, metric, control, error);
-        goto finished;
-    }
-    if(test->mode >= 13 && test->mode <= 19) {
-        PROMQL_PHYSICAL *physical = ((PROMQL_SERIES *)series.handle)->physical;
-        for(unsigned target = 2; target <= 4; target++) {
-            if(target > 2) {
-                provider.cursor_close(provider.context, cursor.handle);
-                cursor = (netdata_promql_cursor_open_t){0};
-                if(provider.cursor_open(provider.context, series.handle, bounds, control, &cursor, error) != NETDATA_PROMQL_OK) {
-                    test->errors++; goto finished;
-                }
-            }
-            int64_t when = (int64_t)(PROVIDER_BASE + target) * 1000;
-            netdata_promql_sample_t samples[CHECKPOINT_READ_MAX];
-            uint32_t status = NETDATA_PROMQL_OK;
-            if(provider.cursor_release(provider.context, cursor.handle, when, control, error) != NETDATA_PROMQL_OK) {
-                test->errors++; goto finished;
-            }
-            unsigned expected_count = ((target - 1) / 4 + 1) * 4 - target + 1;
-            unsigned count = checkpoint_forward(&provider, cursor.handle, bounds.end_ms, control, samples,
-                                                expected_count, &status, error);
-            if(status != NETDATA_PROMQL_OK || !count) {
-                fprintf(stderr, "recent read mode%u status%u count%u\n", test->mode, status, count);
-                test->errors++; goto finished;
-            }
-            int count_errors = count != expected_count;
-            int value_errors = checkpoint_recent_points(samples, count, target, test->mode == 16, test->mode == 19);
-            if(count_errors || value_errors)
-                fprintf(stderr, "recent suffix mode%u target%u count%u expected%u value_errors%d\n",
-                        test->mode, target, count, expected_count, value_errors);
-            test->errors += count_errors + value_errors;
-        }
-        test->recent_prefix_points = context.reconstruction_points;
-        // Three independent cursors each reconstruct their containing four-point page.
-        test->errors += context.reconstruction_points != 12;
-        const unsigned ordinary[] = {1, 2, 4, 17, 18, 19, 16};
-        const unsigned resets[] = {70, 71, 72, 74, 75, 76, 73, 69, 70};
-        const unsigned *targets = test->mode == 19 ? resets : ordinary;
-        size_t targets_count = test->mode == 19 ? sizeof(resets) / sizeof(resets[0]) : sizeof(ordinary) / sizeof(ordinary[0]);
-        for(size_t i = 0; i < targets_count; i++) {
-            provider.cursor_close(provider.context, cursor.handle);
-            cursor = (netdata_promql_cursor_open_t){0};
-            netdata_promql_sample_t samples[CHECKPOINT_READ_MAX];
-            uint32_t status = NETDATA_PROMQL_OK;
-            uint32_t open_status = provider.cursor_open(provider.context, series.handle, bounds, control, &cursor, error);
-            if(open_status != NETDATA_PROMQL_OK) {
-                fprintf(stderr, "recent open mode%u target%u status%u\n", test->mode, targets[i], open_status);
-                test->errors++; goto finished;
-            }
-            int64_t when = (int64_t)(PROVIDER_BASE + targets[i]) * 1000;
-            uint32_t release_status = provider.cursor_release(provider.context, cursor.handle, when, control, error);
-            if(release_status != NETDATA_PROMQL_OK) {
-                fprintf(stderr, "recent release mode%u target%u status%u error %.*s\n", test->mode, targets[i],
-                        release_status, (int)error->len, (const char *)error->data);
-                test->errors++; goto finished;
-            }
-            bool check_boundary = (test->mode == 19 && targets[i] == 73) || (test->mode != 19 && targets[i] == 17);
-            if(check_boundary) {
-                netdata_promql_point_t replayed;
-                // A release past to leaves the boundary unread, even when it is on a retained page.
-                if(provider.cursor_window(provider.context, cursor.handle, when, control, error) != NETDATA_PROMQL_OK ||
-                   provider.cursor_window_next(provider.context, cursor.handle, when - 1, control, &replayed, error) != NETDATA_PROMQL_END ||
-                   provider.cursor_window_next(provider.context, cursor.handle, when, control, &replayed, error) != NETDATA_PROMQL_END) {
-                    test->errors++; goto finished;
-                }
-            }
-            unsigned expected_count = ((targets[i] - 1) / 4 + 1) * 4 - targets[i] + 1;
-            unsigned count = checkpoint_forward(&provider, cursor.handle, bounds.end_ms, control, samples,
-                                                expected_count, &status, error);
-            if(status != NETDATA_PROMQL_OK || !count) {
-                fprintf(stderr, "recent read mode%u status%u count%u\n", test->mode, status, count);
-                test->errors++; goto finished;
-            }
-            int count_errors = count != expected_count;
-            int value_errors = checkpoint_recent_points(samples, count, targets[i], test->mode == 16, test->mode == 19);
-            if(count_errors || value_errors)
-                fprintf(stderr, "recent target mode%u target%u count%u expected%u value_errors%d\n",
-                        test->mode, targets[i], count, expected_count, value_errors);
-            test->errors += count_errors + value_errors;
-            if(check_boundary) {
-                netdata_promql_point_t replayed;
-                if(provider.cursor_window(provider.context, cursor.handle, when, control, error) != NETDATA_PROMQL_OK ||
-                   provider.cursor_window_next(provider.context, cursor.handle, when, control, &replayed, error) != NETDATA_PROMQL_OK ||
-                   checkpoint_recent_points(&replayed.sample, 1, targets[i], test->mode == 16, test->mode == 19)) {
-                    test->errors++; goto finished;
-                }
-            }
-            int basis_errors = !physical->basis_selected || physical->anchored != (test->mode == 13 || test->mode == 19);
-            if(basis_errors)
-                fprintf(stderr, "recent basis mode%u target%u selected%d anchored%d\n",
-                        test->mode, targets[i], physical->basis_selected, physical->anchored);
-            test->errors += basis_errors;
-        }
-        goto finished;
-    }
-    if(test->mode >= 9) {
-        int64_t when = (int64_t)(PROVIDER_BASE + test->cold_target) * 1000;
-        double expected = 2.0 * (test->cold_target - (test->mode == 11 ? 73 : 0));
-        for(unsigned pass = 0; pass < 2; pass++) {
-            netdata_promql_point_t point;
-            void *handle = pass ? second.handle : cursor.handle;
-            uint32_t status = provider.cursor_next(provider.context, handle, cursor_bounds.end_ms, control, &point, error);
-            test->errors += status != NETDATA_PROMQL_OK;
-            if(status != NETDATA_PROMQL_OK) goto finished;
-            test->errors += point.sample.time_ms != when ||
-                point.sample.value.kind != NETDATA_PROMQL_VALUE_FLOAT ||
-                point.sample.value.payload.float_bits != netdata_promql_double_bits(expected);
-            PROMQL_PHYSICAL *physical = ((PROMQL_SERIES *)series.handle)->physical;
-            test->errors += !physical->basis_selected || physical->anchored != (test->mode == 9 || test->mode == 11);
-            if(pass) break;
-            test->cold_first_samples = 1;
-            // A later cursor retains the query's origin, including through its metadata alias.
-            if(!checkpoint_series(&provider, query, dimension, true, bounds, control, &other)) {
-                test->errors++; goto finished;
-            }
-            test->alias_shared = physical == ((PROMQL_SERIES *)other.handle)->physical;
-            test->errors += !test->alias_shared;
-            if(provider.cursor_open(provider.context, other.handle, cursor_bounds, control, &second, error) != NETDATA_PROMQL_OK) {
-                test->errors++; goto finished;
-            }
-        }
-        goto finished;
-    }
-    if(test->mode >= 6) {
-        netdata_promql_sample_t samples[CHECKPOINT_READ_MAX];
-        netdata_promql_point_t point;
-        uint32_t status = NETDATA_PROMQL_OK;
-        unsigned count = checkpoint_forward(&provider, cursor.handle, cursor_bounds.end_ms, control, samples,
-                                            CHECKPOINT_READ_MAX, &status, error);
-        if(status != NETDATA_PROMQL_OK || !count) {
-            test->errors++; goto finished;
-        }
-        test->errors += checkpoint_recent_points(samples, count, 1, false, test->mode == 8);
-        test->cold_first_samples = count;
-        test->cold_target = test->points / 2 + 1;
-        int64_t when = (int64_t)(PROVIDER_BASE + test->cold_target) * 1000;
-        if(samples[count - 1].time_ms >= when || test->cold_target <= 73) {
-            test->errors++; goto finished;
-        }
-        // The skipped reset/gap prefix must still contribute to the same query basis.
-        double expected = 2.0 * (test->cold_target - (test->mode == 8 ? 73 : 0));
-        status = provider.cursor_release(provider.context, cursor.handle, when, control, error);
-        for(unsigned i = 0; i < 2; i++) {
-            if(status == NETDATA_PROMQL_OK)
-                status = provider.cursor_next(provider.context, cursor.handle, cursor_bounds.end_ms, control, &point, error);
-            test->errors += status != NETDATA_PROMQL_OK;
-            if(status == NETDATA_PROMQL_OK)
-                test->errors += point.sample.time_ms != when + (int64_t)i * 1000 ||
-                    point.sample.value.kind != NETDATA_PROMQL_VALUE_FLOAT ||
-                    point.sample.value.payload.float_bits != netdata_promql_double_bits(expected + 2.0 * i);
-        }
-        test->errors += context.reconstruction_points < test->cold_target ||
-            context.storage_points[0] < context.reconstruction_points;
-        goto finished;
-    }
-    test->errors += checkpoint_read_all(&provider, cursor.handle, test->points, control, bounds.end_ms);
-    if(test->mode == 2 || test->mode == 5) {
-        test->errors += !checkpoint_series(&provider, query, test->mode == 5 ? "legacy" : "native",
-                                           test->mode == 2, bounds, control, &other);
-        if(!other.handle) goto finished;
-        test->alias_shared = ((PROMQL_SERIES *)series.handle)->physical == ((PROMQL_SERIES *)other.handle)->physical;
-        test->errors += test->alias_shared != (test->mode == 2);
-        test->errors += provider.cursor_open(provider.context, other.handle, bounds, control, &second, error) != NETDATA_PROMQL_OK;
-        if(second.handle) test->errors += checkpoint_read_all(&provider, second.handle, test->points, control, bounds.end_ms);
-    }
-    const unsigned targets[] = {1, test->points / 2 + 1, 33, test->points - 3, 17};
-    for(size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
-        provider.cursor_close(provider.context, cursor.handle);
-        cursor = (netdata_promql_cursor_open_t){0};
-        int64_t when = (int64_t)(PROVIDER_BASE + targets[i]) * 1000;
-        netdata_promql_bounds_t fresh_bounds = bounds;
-        fresh_bounds.start_ms = when;
-        netdata_promql_point_t page;
-        uint32_t status = provider.cursor_open(provider.context, series.handle, fresh_bounds, control, &cursor, error);
-        if(status == NETDATA_PROMQL_OK)
-            status = provider.cursor_next(provider.context, cursor.handle, bounds.end_ms, control, &page, error);
-        test->errors += status != NETDATA_PROMQL_OK;
-        if(status == NETDATA_PROMQL_OK)
-            test->errors += page.sample.time_ms != when ||
-                page.sample.value.kind != NETDATA_PROMQL_VALUE_FLOAT ||
-                page.sample.value.payload.float_bits != netdata_promql_double_bits(2.0 * targets[i]);
-    }
-finished:
-    test->storage_points = context.storage_points[0];
-    test->reconstruction_points = context.reconstruction_points;
-    if(second.handle) provider.cursor_close(provider.context, second.handle);
-    if(cursor.handle) provider.cursor_close(provider.context, cursor.handle);
-    if(other.handle) provider.series_close(provider.context, other.handle);
-    if(series.handle) provider.series_close(provider.context, series.handle);
-    if(query) provider.query_close(provider.context, query);
-    if(test->errors) { *error = promql_bytes("counter checkpoint fixture failed"); return NETDATA_PROMQL_OUTPUT_ERROR; }
-    return NETDATA_PROMQL_OK;
+    c->reader->cursor_close(cursor);
+    return errors;
 }
 
-static uint32_t checkpoint_chunk(void *context __maybe_unused, const netdata_promql_chunk_t *chunk __maybe_unused,
-                                  const netdata_promql_callback_control_t *control __maybe_unused,
-                                  netdata_promql_bytes_t *error __maybe_unused) {
-    return NETDATA_PROMQL_OK;
-}
-
-static int checkpoint_callbacks(netdata_promql_engine_t *engine, unsigned points) {
-    const char *names[] = {"native-fresh-positions", "legacy-fresh-positions", "alias-basis", NULL, NULL,
-                          "two-metrics-one-provider", "native-cold-seek",
-                          "legacy-cold-seek", "reset-gap-cold-seek", "native-late-open", "legacy-late-open",
-                          "reset-gap-late-open", "mixed-late-open", "adjacent-fresh-cursors", "interleaved-fresh-cursors",
-                          "recent-legacy", "recent-negative", "recent-absolute", "recent-mixed", "recent-reset-gap",
-                          "recent-cancel-preserves-prefix", "recent-partial-native-failure", "recent-partial-legacy-failure",
-                          "release-inside-replayed-window", "release-to-adjacent-page",
-                          "immediate-release-retained", "immediate-release-anchors",
+static int checkpoint_cases(void) {
+    static const CHECKPOINT_CASE tests[] = {
+        {"native-fresh-positions", .run = fresh_positions, "native"},
+        {"legacy-fresh-positions", .run = fresh_positions, "legacy"},
+        {"alias-basis", .run = alias_basis, "native"},
+        {"two-metrics-one-provider", .run = two_metrics, "native"},
+        {"native-cold-seek", .run = cold_seek, "native"},
+        {"legacy-cold-seek", .run = cold_seek, "legacy"},
+        {"reset-gap-cold-seek", .run = cold_seek, "reset_gap", RESET_GAP},
+        {"native-late-open", .run = late_open, "native", .anchored = true},
+        {"legacy-late-open", .run = late_open, "legacy"},
+        {"reset-gap-late-open", .run = late_open, "reset_gap", RESET_GAP, .anchored = true},
+        {"mixed-late-open", .run = late_open, "mixed"},
+        {"adjacent-fresh-cursors", .run = recent, "native", .anchored = true},
+        {"recent-legacy", .run = recent, "legacy"},
+        {"recent-negative", .run = recent, "legacy_negative", FALLING},
+        {"recent-absolute", .run = recent, "legacy_negative", .absolute = true},
+        {"recent-mixed", .run = recent, "mixed"},
+        {"recent-reset-gap", .run = recent, "reset_gap", RESET_GAP, .anchored = true},
+        {"interleaved-fresh-cursors", .run = interleaved, "native"},
+        {"recent-cancel-preserves-prefix", .run = cancel_preserves_prefix, "native"},
+        {"recent-partial-native-failure", .run = partial_failure, "partial_native", .anchored = true},
+        {"recent-partial-legacy-failure", .run = partial_failure, "partial_legacy"},
+        {"release-inside-replayed-window", .run = release_inside_window, "native"},
+        {"release-to-adjacent-page", .run = release_to_next_page, "native"},
+        {"immediate-release-retained", .run = immediate_release, "native"},
+        {"immediate-release-anchors", .run = immediate_release, "native", .anchor_pins = true},
+        {"release-while-reading-retained", .run = release_while_reading, "reset_gap"},
+        {"release-while-reading-anchors", .run = release_while_reading, "reset_gap", .anchor_pins = true},
     };
-    int errors = 0;
-    for(unsigned mode = 0; mode < sizeof(names) / sizeof(names[0]); mode++) {
-        if(!names[mode]) continue;
-        CHECKPOINT_SCENARIO test = {.mode = mode, .points = points};
-        if(mode == 20 && netdata_promql_control_create(engine, NULL, &test.control) != NETDATA_PROMQL_OK) {
-            errors++; continue;
-        }
-        PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid};
-        netdata_promql_provider_t provider = promql_provider(&context);
-        netdata_promql_query_t *query = NULL;
-        netdata_promql_report_t *report = NULL;
-        uint32_t status = netdata_promql_compile(engine, promql_bytes("vector(0)"), NULL, &query, &report);
-        if(report) { netdata_promql_report_release(report); report = NULL; }
-        netdata_promql_precise_request_t request = {
-            .header = {NETDATA_PROMQL_ABI_VERSION, sizeof(request)}, .kind = NETDATA_PROMQL_REQUEST_INSTANT,
-            .start = {.unix_seconds = PROVIDER_BASE + points}, .lookback_ns = INT64_C(1000000000),
-        };
-        netdata_promql_output_t output = {.header = {NETDATA_PROMQL_ABI_VERSION, sizeof(output)}, .context = &test,
-            .begin = checkpoint_begin, .chunk = checkpoint_chunk, .commit = discovery_commit, .abort = discovery_abort};
-        if(status == NETDATA_PROMQL_OK)
-            status = netdata_promql_execute_precise(query, &provider, &request, test.control, &output, &report);
-        if(report) netdata_promql_report_release(report);
-        if(query) netdata_promql_query_release(query);
-        if(test.control) test.errors += netdata_promql_control_release(test.control) != NETDATA_PROMQL_OK;
-        test.errors += status != (mode == 20 ? NETDATA_PROMQL_CANCELLED : NETDATA_PROMQL_OK);
-        printf("{\"checkpoint_callback\":\"%s\",\"errors\":%d,\"status\":%u,"
-               "\"next_error\":%u,\"alias_shared\":%s,\"cold_first_samples\":%u,\"cold_target\":%u"
-               ",\"storage_points\":%"PRIu64",\"provider_folds\":%"PRIu64",\"recent_prefix_points\":%"PRIu64"}\n", names[mode], test.errors, status,
-               test.next_error, test.alias_shared ? "true" : "false",
-               test.cold_first_samples,
-               test.cold_target, test.storage_points, test.reconstruction_points, test.recent_prefix_points);
-        errors += test.errors;
+    int total = 0;
+    for(size_t i = 0; i < _countof(tests); i++) {
+        CHECKPOINT c = {.test = &tests[i], .fixture.provider.anchor_pins = tests[i].anchor_pins};
+        c.reader = &c.fixture.reader;
+        fixture_open(&c.fixture, (netdata_promql_read_t){
+            .bounds = {fixture_ms(1), fixture_ms(CHECKPOINT_POINTS)}, .absolute = tests[i].absolute});
+        c.series = open_series(&c.fixture, "fixture_checkpoints", tests[i].dimension);
+        int errors = tests[i].run(&c);
+        c.reader->series_close(c.series.handle);
+        c.reader->close(c.reader->context);
+        const netdata_promql_usage_t *usage = &c.fixture.provider.usage;
+        printf("{\"checkpoint_callback\":\"%s\",\"errors\":%d,\"storage_points\":%" PRIu64 ",\"provider_folds\":%" PRIu64 "}\n",
+               tests[i].name, errors, usage->points[0], usage->reconstruction_points);
+        total += errors;
     }
-    return errors;
+    return total;
 }
 
-typedef struct {
-    const char *dimension;
-    uint64_t points, folds, elapsed_us, counter_prefix;
-    bool gauge;
-    int errors;
-} PREFIX_COST;
-
-static uint32_t prefix_cost_begin(void *handle, const netdata_promql_output_header_t *header __maybe_unused,
-                                  const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
-    PREFIX_COST *test = handle;
-    PROMQL_SELECTION_STATS stats = {0};
-    PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-                                      .selection_stats = &stats};
-    netdata_promql_provider_t provider = promql_provider(&context);
-    netdata_promql_bounds_t bounds = {(int64_t)(PROVIDER_BASE + 1) * 1000, (int64_t)(PROVIDER_BASE + 256) * 1000};
-    void *query = NULL;
-    netdata_promql_series_open_t series = {0};
-    netdata_promql_cursor_open_t cursor = {0};
-    if(provider.query_open(provider.context, bounds, control, &query, error) != NETDATA_PROMQL_OK ||
-       !checkpoint_series(&provider, query, test->dimension, false, bounds, control, &series)) {
-        test->errors++; goto finished;
-    }
-    usec_t started = now_monotonic_usec();
+static int prefix_cost_case(const char *dimension, bool gauge) {
+    const SHAPE shape = gauge ? CONSTANT : RISING;
+    FIXTURE_READER fixture = {0};
+    const netdata_promql_reader_t *reader = &fixture.reader;
+    const netdata_promql_usage_t *usage = &fixture.provider.usage;
+    fixture_open(&fixture, (netdata_promql_read_t){.bounds = {fixture_ms(1), fixture_ms(256)}, .count_selection = true});
+    netdata_promql_series_t series = open_series(&fixture, "fixture_checkpoints", dimension);
+    int errors = 0;
     for(unsigned target = 1; target < 256; target++) {
-        netdata_promql_bounds_t window = {(int64_t)(PROVIDER_BASE + target) * 1000,
-                                          (int64_t)(PROVIDER_BASE + target + 1) * 1000};
-        netdata_promql_sample_t samples[2];
-        netdata_promql_point_t terminal;
-        uint32_t status = NETDATA_PROMQL_OK;
-        if(provider.cursor_open(provider.context, series.handle, window, control, &cursor, error) != NETDATA_PROMQL_OK) {
-            test->errors++; break;
-        }
-        unsigned count = checkpoint_forward(&provider, cursor.handle, window.end_ms, control, samples, 2, &status, error);
-        if(status != NETDATA_PROMQL_OK) { test->errors++; break; }
-        test->errors += count != 2;
-        for(unsigned index = 0; index < count; index++) {
-            const netdata_promql_sample_t *point = &samples[index];
-            double value = test->gauge ? 2 : 2.0 * (target + index);
-            test->errors += point->time_ms != (int64_t)(PROVIDER_BASE + target + index) * 1000 ||
-                point->value.kind != NETDATA_PROMQL_VALUE_FLOAT ||
-                point->value.payload.float_bits != netdata_promql_double_bits(value);
-        }
-        test->errors += provider.cursor_next(provider.context, cursor.handle, window.end_ms, control, &terminal, error) != NETDATA_PROMQL_END;
-        provider.cursor_close(provider.context, cursor.handle);
-        cursor = (netdata_promql_cursor_open_t){0};
+        void *cursor = open_cursor(reader, series, fixture_ms(target), fixture_ms(target + 1));
+        errors += expect_points(reader, cursor, false, shape, target, target + 1);
+        errors += expect_next(reader, cursor, fixture_ms(target + 1), NETDATA_PROMQL_END);
+        reader->cursor_close(cursor);
     }
-    test->elapsed_us = now_monotonic_usec() - started;
-finished:
-    test->points = context.storage_points[0];
-    test->folds = context.reconstruction_points;
-    if(!test->errors && !test->gauge) {
-        // A single native or legacy page has 256 increments of two. Stop halfway
-        // between slots, then close at the exact end without requesting EOF.
-        if(provider.cursor_open(provider.context, series.handle, bounds, control, &cursor, error) != NETDATA_PROMQL_OK) {
-            test->errors++; goto close;
-        }
-        netdata_promql_point_t point;
-        int64_t stop = (int64_t)PROVIDER_BASE * 1000 + 127500;
-        test->errors += checkpoint_verify_points(&provider, cursor.handle, provider.cursor_next, 1, 127, control, error) ||
-            provider.cursor_next(provider.context, cursor.handle, stop, control, &point, error) != NETDATA_PROMQL_BEFORE_NEXT ||
-            context.storage_points[0] - test->points != 127 || context.reconstruction_points - test->folds != 127 ||
-            checkpoint_verify_points(&provider, cursor.handle, provider.cursor_next, 128, 256, control, error);
-        provider.cursor_close(provider.context, cursor.handle);
-        cursor = (netdata_promql_cursor_open_t){0};
-        test->errors += context.storage_points[0] - test->points != 256 || context.reconstruction_points - test->folds != 256;
+    // The 255 counter cursors share the origin of the query at second 1, so they fold 2 + 3 + ... + 256 positions.
+    const uint64_t points = usage->points[0], folds = usage->reconstruction_points;
+    errors += points != (gauge ? 510 : 256 * 257 / 2 - 1) || folds != (gauge ? 0 : points);
+    void *cursor = open_cursor(reader, series, fixture_ms(1), fixture_ms(256));
+    if(gauge) {
+        errors += expect_points(reader, cursor, false, shape, 1, 8);
+        // Slots 6 and 7 were visited, so the release to 7 must not read slots 1-6 again.
+        const uint64_t replayed = usage->selection.replay_points;
+        errors += expect_release(reader, cursor, fixture_ms(7)) || usage->selection.replay_points != replayed;
+        errors += expect_window(reader, cursor, fixture_ms(7), NETDATA_PROMQL_OK);
+        errors += expect_points(reader, cursor, true, shape, 7, 8);
+        reader->cursor_close(cursor);
     }
-    if(!test->errors && test->gauge) {
-        if(provider.cursor_open(provider.context, series.handle, bounds, control, &cursor, error) != NETDATA_PROMQL_OK) {
-            test->errors++; goto close;
-        }
-        const int64_t base = (int64_t)PROVIDER_BASE * 1000;
-        netdata_promql_point_t point;
-        for(unsigned i = 1; i <= 8; i++) {
-            if(provider.cursor_next(provider.context, cursor.handle, base + 8000, control, &point, error) != NETDATA_PROMQL_OK ||
-               point.sample.time_ms != base + i * 1000) { test->errors++; break; }
-        }
-        // Slots 6 and 7 have already been visited. Releasing to 7 must not fold slots 1–6 again.
-        uint64_t before = stats.replay_points;
-        test->errors += provider.cursor_release(provider.context, cursor.handle, base + 7000, control, error) != NETDATA_PROMQL_OK;
-        test->errors += stats.replay_points != before;
-        test->errors += provider.cursor_window(provider.context, cursor.handle, base + 7000, control, error) != NETDATA_PROMQL_OK;
-        for(unsigned i = 7; i <= 8; i++) {
-            if(provider.cursor_window_next(provider.context, cursor.handle, base + 8000, control, &point, error) != NETDATA_PROMQL_OK ||
-               point.sample.time_ms != base + i * 1000 || point.sample.value.kind != NETDATA_PROMQL_VALUE_FLOAT ||
-               point.sample.value.payload.float_bits != netdata_promql_double_bits(2.0)) { test->errors++; break; }
-        }
+    else {
+        // Stop between two slots, then close at the exact end without asking for more.
+        errors += expect_points(reader, cursor, false, shape, 1, 127);
+        errors += expect_next(reader, cursor, fixture_ms(127) + 500, NETDATA_PROMQL_BEFORE_NEXT);
+        errors += usage->points[0] - points != 127 || usage->reconstruction_points - folds != 127;
+        errors += expect_points(reader, cursor, false, shape, 128, 256);
+        reader->cursor_close(cursor);
+        errors += usage->points[0] - points != 256 || usage->reconstruction_points - folds != 256;
     }
-close:
-    if(cursor.handle) provider.cursor_close(provider.context, cursor.handle);
-    if(series.handle) provider.series_close(provider.context, series.handle);
-    if(query) provider.query_close(provider.context, query);
-    if(!test->errors && !strcmp(test->dimension, "cost_native")) {
-        // A fresh query starting at second 127 needs the first 126 increments
-        // once. Reading second 128 must continue from that decoder position.
-        bounds.start_ms = (int64_t)(PROVIDER_BASE + 127) * 1000;
-        bounds.end_ms = bounds.start_ms + 1000;
-        uint64_t before = stats.counter_prefix, read = context.storage_points[0];
-        query = NULL;
-        series = (netdata_promql_series_open_t){0};
-        cursor = (netdata_promql_cursor_open_t){0};
-        test->errors += provider.query_open(provider.context, bounds, control, &query, error) != NETDATA_PROMQL_OK ||
-            !checkpoint_series(&provider, query, test->dimension, false, bounds, control, &series) ||
-            provider.cursor_open(provider.context, series.handle, bounds, control, &cursor, error) != NETDATA_PROMQL_OK ||
-            checkpoint_verify_points(&provider, cursor.handle, provider.cursor_next, 127, 128, control, error);
-        if(cursor.handle) provider.cursor_close(provider.context, cursor.handle);
-        if(series.handle) provider.series_close(provider.context, series.handle);
-        if(query) provider.query_close(provider.context, query);
-        test->counter_prefix = stats.counter_prefix - before;
-        test->errors += test->counter_prefix != 126 || context.storage_points[0] - read != 2;
+    reader->series_close(series.handle);
+    reader->close(reader->context);
+    if(!strcmp(dimension, "cost_native")) {
+        // A query that starts at second 127 needs the 126 increments before it once.
+        fixture = (FIXTURE_READER){0};
+        fixture_open(&fixture, (netdata_promql_read_t){.bounds = {fixture_ms(127), fixture_ms(128)}, .count_selection = true});
+        series = open_series(&fixture, "fixture_checkpoints", dimension);
+        cursor = open_cursor(reader, series, fixture_ms(127), fixture_ms(128));
+        errors += expect_points(reader, cursor, false, shape, 127, 128);
+        reader->cursor_close(cursor);
+        errors += usage->selection.counter_prefix != 126 || usage->points[0] != 2;
+        reader->series_close(series.handle);
+        reader->close(reader->context);
     }
-    if(test->errors) { *error = promql_bytes("moving counter window fixture failed"); return NETDATA_PROMQL_OUTPUT_ERROR; }
-    return NETDATA_PROMQL_OK;
+    printf("{\"prefix_cost\":\"%s\",\"errors\":%d,\"storage_points\":%" PRIu64 ",\"provider_folds\":%" PRIu64 "}\n",
+           dimension, errors, points, folds);
+    return errors;
 }
 
-static int prefix_cost_fixture(netdata_promql_engine_t *engine, RRDSET *chart) {
+static int prefix_cost_fixture(RRDSET *chart) {
     const char *names[] = {"cost_native", "cost_legacy", "cost_gauge"};
-    for(unsigned kind = 0; kind < 3; kind++) {
-        RRDDIM *metric = rrddim_add(chart, names[kind], NULL, 1, 1,
-                                   kind == 2 ? RRD_ALGORITHM_ABSOLUTE : RRD_ALGORITHM_INCREMENTAL);
-        if(!metric) return 1;
-        for(unsigned i = 1; i <= 256; i++)
-            storage_engine_store_metric(metric->tiers[0].sch, (usec_t)(PROVIDER_BASE + i) * USEC_PER_SEC,
-                2, 2, 2, 1, 0, SN_FLAG_NOT_ANOMALOUS | (kind ? SP_FLAG_ORDINARY_SOURCE : SP_FLAG_COUNTER_SOURCE));
-        rrddim_finalize_collection_and_check_retention(metric);
-    }
     int errors = 0;
-    for(unsigned repeat = 0; repeat < 6; repeat++) for(unsigned kind = 0; kind < 3; kind++) {
-        PREFIX_COST test = {.dimension = names[kind], .gauge = kind == 2};
-        PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid};
-        netdata_promql_provider_t provider = promql_provider(&context);
-        netdata_promql_query_t *query = NULL;
-        netdata_promql_report_t *report = NULL;
-        uint32_t status = netdata_promql_compile(engine, promql_bytes("vector(0)"), NULL, &query, &report);
-        if(report) { netdata_promql_report_release(report); report = NULL; }
-        netdata_promql_precise_request_t request = {
-            .header = {NETDATA_PROMQL_ABI_VERSION, sizeof(request)}, .kind = NETDATA_PROMQL_REQUEST_INSTANT,
-            .start = {.unix_seconds = PROVIDER_BASE + 256}, .lookback_ns = INT64_C(1000000000),
-        };
-        netdata_promql_output_t output = {.header = {NETDATA_PROMQL_ABI_VERSION, sizeof(output)}, .context = &test,
-            .begin = prefix_cost_begin, .chunk = checkpoint_chunk, .commit = discovery_commit, .abort = discovery_abort};
-        if(status == NETDATA_PROMQL_OK)
-            status = netdata_promql_execute_precise(query, &provider, &request, NULL, &output, &report);
-        if(report) netdata_promql_report_release(report);
-        if(query) netdata_promql_query_release(query);
-        test.errors += status != NETDATA_PROMQL_OK;
-        // All 255 narrower cursors share the query origin at second 1, so
-        // counters fold 2 + 3 + ... + 256 positions from the common origin.
-        if(!test.gauge) test.errors += test.points != 256 * 257 / 2 - 1 || test.folds != test.points;
-        if(test.gauge) test.errors += test.points != 510 || test.folds != 0;
-        printf("{\"prefix_cost\":\"%s\",\"repeat\":%u,\"errors\":%d,\"storage_points\":%"PRIu64
-               ",\"provider_folds\":%"PRIu64",\"counter_prefix\":%"PRIu64",\"elapsed_us\":%"PRIu64"}\n",
-               names[kind], repeat, test.errors, test.points, test.folds, test.counter_prefix, test.elapsed_us);
-        errors += test.errors;
+    for(unsigned kind = 0; kind < 3; kind++) {
+        const bool gauge = kind == 2;
+        RRDDIM *metric = rrddim_add(chart, names[kind], NULL, 1, 1, gauge ? RRD_ALGORITHM_ABSOLUTE : RRD_ALGORITHM_INCREMENTAL);
+        for(unsigned i = 1; i <= 256; i++)
+            fixture_store(metric, 0, i, 2, 2, 1, kind ? SP_FLAG_ORDINARY_SOURCE : SP_FLAG_COUNTER_SOURCE);
+        rrddim_finalize_collection_and_check_retention(metric);
+        errors += prefix_cost_case(names[kind], gauge);
     }
     return errors;
 }
 
-static int gauge_cadence_fixture(netdata_promql_engine_t *engine) {
-    RRDSET *chart = rrdset_create(localhost, "promql_fixture", "cadence", NULL, "fixture", "fixture.cadence",
-                                 "Cadence fixture", "units", "fixture", "fixture", 1, 5, RRDSET_TYPE_LINE);
-    if(!chart) return 1;
+static int gauge_cadence_fixture(void) {
+    RRDSET *chart = fixture_chart("cadence", "fixture.cadence", "Cadence fixture", "", 5);
     RRDDIM *gauge = rrddim_add(chart, "value", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-    if(!gauge) { rrdset_free(chart); return 1; }
     for(unsigned t = 5; t <= 30; t += 5)
-        rrddim_store_metric(gauge, (PROVIDER_BASE + t) * USEC_PER_SEC, t, SN_FLAG_NOT_ANOMALOUS);
+        rrddim_store_metric(gauge, (FIXTURE_BASE + t) * USEC_PER_SEC, t, SN_FLAG_NOT_ANOMALOUS);
     rrddim_finalize_collection_and_check_retention(gauge);
     // (6,29] contains 10,15,20,25. The next slot at 30 must remain outside.
-    const PROVIDER_CASE test = {"gauge-off-grid", "sum_over_time(fixture_cadence[23s])", 29, 30, false, 70, 1, 0};
-    int errors = provider_case(engine, &test);
+    // The scan delivers 10, and then the range borrows it again before 15, 20 and 25.
+    const PROVIDER_CASE test = {"gauge-off-grid", "sum_over_time(fixture_cadence[23s])", .value = "70", 29, 30, .reads = {4, 5, 4, 1}};
+    // The reader gives a label without a value, which PromQL treats as absent.
+    const PROVIDER_CASE units = {"empty-units", "count(fixture_cadence{netdata_units=\"\"})", .value = "1", 29, 30};
+    int errors = provider_case(&test) + provider_case(&units);
     rrdset_free(chart);
     return errors;
 }
 
-static int checkpoint_pages_fixture(netdata_promql_engine_t *engine) {
+static int checkpoint_pages_fixture(void) {
     const unsigned pages[] = {16, 17, 33, 129, 513, 2049};
-    const unsigned points_per_page = 4;
-    RRDSET *chart = rrdset_create(localhost, "promql_fixture", "checkpoints", NULL, "fixture", "fixture.checkpoints",
-                                 "Checkpoint fixture", "events", "fixture", "fixture", 1, 1, RRDSET_TYPE_LINE);
-    if(!chart) return 1;
-    RRDDIM *native = rrddim_add(chart, "native", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    RRDDIM *legacy = rrddim_add(chart, "legacy", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    RRDDIM *reset_gap = rrddim_add(chart, "reset_gap", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    RRDDIM *legacy_negative = rrddim_add(chart, "legacy_negative", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    RRDDIM *mixed = rrddim_add(chart, "mixed", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    RRDDIM *partial_native = rrddim_add(chart, "partial_native", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    RRDDIM *partial_legacy = rrddim_add(chart, "partial_legacy", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    if(!native || !legacy || !reset_gap || !legacy_negative || !mixed || !partial_native || !partial_legacy) {
-        rrdset_free(chart); return 1;
-    }
-    RRDDIM *partial[] = {partial_native, partial_legacy};
-    for(size_t kind = 0; kind < sizeof(partial) / sizeof(partial[0]); kind++) {
-        storage_engine_store_change_collection_frequency(partial[kind]->tiers[1].sch, 10);
+    RRDSET *chart = fixture_chart("checkpoints", "fixture.checkpoints", "Checkpoint fixture", "events", 1);
+    const char *partial[] = {"partial_native", "partial_legacy"};
+    for(size_t kind = 0; kind < _countof(partial); kind++) {
+        RRDDIM *dimension = rrddim_add(chart, partial[kind], NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
+        storage_engine_store_change_collection_frequency(dimension->tiers[1].sch, 10);
         for(unsigned endpoint = 10; endpoint <= 40; endpoint += 10)
-            storage_engine_store_metric(partial[kind]->tiers[1].sch, (usec_t)(PROVIDER_BASE + endpoint) * USEC_PER_SEC,
-                20, 2, 2, endpoint == 40 ? 0 : 10, 0,
-                SN_FLAG_NOT_ANOMALOUS | (kind ? SP_FLAG_ORDINARY_SOURCE : SP_FLAG_COUNTER_SOURCE));
-        rrddim_finalize_collection_and_check_retention(partial[kind]);
+            fixture_store(dimension, 1, endpoint, 20, 2, endpoint == 40 ? 0 : 10,
+                          kind ? SP_FLAG_ORDINARY_SOURCE : SP_FLAG_COUNTER_SOURCE);
+        rrddim_finalize_collection_and_check_retention(dimension);
     }
-    for(unsigned i = 1; i <= pages[5] * points_per_page; i++) {
-        usec_t when = (usec_t)(PROVIDER_BASE + i) * USEC_PER_SEC;
-        storage_engine_store_metric(native->tiers[0].sch, when, 2, 2, 2, 1, 0,
-                                    SN_FLAG_NOT_ANOMALOUS | SP_FLAG_COUNTER_SOURCE);
-        storage_engine_store_metric(legacy->tiers[0].sch, when, 2, 2, 2, 1, 0,
-                                    SN_FLAG_NOT_ANOMALOUS | SP_FLAG_ORDINARY_SOURCE);
-        double gap_value = i == 73 ? NAN : 2;
-        storage_engine_store_metric(reset_gap->tiers[0].sch, when, gap_value, gap_value, gap_value,
-                                    i == 73 ? 0 : 1, 0, SN_FLAG_NOT_ANOMALOUS | SP_FLAG_COUNTER_SOURCE |
-                                    (i == 69 || i == 73 ? SN_FLAG_RESET : SN_FLAG_NONE));
-        storage_engine_store_metric(legacy_negative->tiers[0].sch, when, -2, -2, -2, 1, 0,
-                                    SN_FLAG_NOT_ANOMALOUS | SP_FLAG_ORDINARY_SOURCE);
-        storage_engine_store_metric(mixed->tiers[0].sch, when, 2, 2, 2, 1, 0,
-                                    SN_FLAG_NOT_ANOMALOUS | (i <= 16 ? SP_FLAG_ORDINARY_SOURCE : SP_FLAG_COUNTER_SOURCE));
-        if(i % points_per_page == 0) {
-            storage_engine_store_flush(native->tiers[0].sch);
-            storage_engine_store_flush(mixed->tiers[0].sch);
-            storage_engine_store_flush(legacy->tiers[0].sch);
-            storage_engine_store_flush(reset_gap->tiers[0].sch);
-            storage_engine_store_flush(legacy_negative->tiers[0].sch);
+    // The coarse slot 21-30 ends where the fine tier starts, and it owns that second.
+    RRDDIM *coarse_fine = rrddim_add(chart, "coarse_fine", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
+    storage_engine_store_change_collection_frequency(coarse_fine->tiers[1].sch, 10);
+    for(unsigned i = 10; i <= 30; i += 10) fixture_store(coarse_fine, 1, i, 10, 1, 10, SP_FLAG_COUNTER_SOURCE);
+    for(unsigned i = 30; i <= 40; i++) fixture_store(coarse_fine, 0, i, 2, 2, 1, SP_FLAG_COUNTER_SOURCE);
+    rrddim_finalize_collection_and_check_retention(coarse_fine);
+    const char *names[] = {"native", "legacy", "reset_gap", "legacy_negative", "mixed"};
+    for(size_t d = 0; d < _countof(names); d++) {
+        RRDDIM *dimension = rrddim_add(chart, names[d], NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
+        const bool reset_gap = d == 2, mixed = d == 4;
+        for(unsigned i = 1; i <= CHECKPOINT_POINTS; i++) {
+            const bool gap = reset_gap && i == 73, reset = gap || (reset_gap && i == 69);
+            const bool native = !d || reset_gap || (mixed && i > 16);
+            const double value = gap ? NAN : d == 3 ? -2 : 2;
+            fixture_store(dimension, 0, i, value, value, gap ? 0 : 1,
+                          (native ? SP_FLAG_COUNTER_SOURCE : SP_FLAG_ORDINARY_SOURCE) | (reset ? SN_FLAG_RESET : SN_FLAG_NONE));
+            if(i % CHECKPOINT_PAGE_POINTS == 0) storage_engine_store_flush(dimension->tiers[0].sch);
         }
+        rrddim_finalize_collection_and_check_retention(dimension);
     }
-    rrddim_finalize_collection_and_check_retention(native);
-    rrddim_finalize_collection_and_check_retention(mixed);
-    rrddim_finalize_collection_and_check_retention(legacy);
-    rrddim_finalize_collection_and_check_retention(reset_gap);
-    rrddim_finalize_collection_and_check_retention(legacy_negative);
     int errors = 0;
-    for(unsigned mode = 0; mode < 2; mode++) {
-        const char *dimension = mode ? "legacy" : "native";
-        for(size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
-            char name[96], expression[256];
-            unsigned points = pages[i] * points_per_page;
-            snprintfz(name, sizeof(name) - 1, "checkpoint-%s-%u", dimension, pages[i]);
-            snprintfz(expression, sizeof(expression) - 1,
-                      "sum_over_time(fixture_checkpoints{netdata_dimension_id=\"%s\"}[%us])", dimension, points);
-            PROVIDER_CASE test = {name, expression, points, points, false, (double)points * (points + 1), 1, 0};
-            errors += provider_case(engine, &test);
+    for(unsigned d = 0; d < 2; d++) {
+        for(size_t i = 0; i < _countof(pages); i++) {
+            char name[96], expression[256], value[32];
+            unsigned points = pages[i] * CHECKPOINT_PAGE_POINTS;
+            snprintfz(name, sizeof(name), "checkpoint-%s-%u", names[d], pages[i]);
+            snprintfz(expression, sizeof(expression),
+                      "sum_over_time(fixture_checkpoints{netdata_dimension_id=\"%s\"}[%us])", names[d], points);
+            snprintfz(value, sizeof(value), "%u", points * (points + 1));
+            errors += provider_case(&(PROVIDER_CASE){name, expression, .value = value, points, points});
         }
     }
-    errors += prefix_cost_fixture(engine, chart);
-    errors += checkpoint_callbacks(engine, pages[5] * points_per_page);
-    const PROVIDER_CASE instant_cases[] = {
-        {"checkpoint-short", "fixture_checkpoints{netdata_dimension_id=\"native\"}", 64, 64, false, 128, 1, 0},
-        {"checkpoint-long", "fixture_checkpoints{netdata_dimension_id=\"native\"}", 68, 68, false, 136, 1, 0},
+    errors += prefix_cost_fixture(chart);
+    errors += checkpoint_cases();
+    static const PROVIDER_CASE values[] = {
+        {"coarse-fine", "fixture_checkpoints{netdata_dimension_id=\"coarse_fine\"}", .value = "50", 40, 40},
+        {"checkpoint-short", "fixture_checkpoints{netdata_dimension_id=\"native\"}", .value = "128", 64, 64},
+        {"checkpoint-long", "fixture_checkpoints{netdata_dimension_id=\"native\"}", .value = "136", 68, 68},
+        // 68 increments of 2, 4 after the reset at 69, and 8123 after the one at 73: n(n+1) of each, added.
+        {"checkpoint-reset-gap", "sum_over_time(fixture_checkpoints{netdata_dimension_id=\"reset_gap\"}[8196s])", .value = "65995964",
+         CHECKPOINT_POINTS, CHECKPOINT_POINTS},
+        {"checkpoint-reset-gap-alias", "{__name__=\"fixture.checkpoints\",netdata_dimension_id=\"reset_gap\"}+"
+         "fixture_checkpoints{netdata_dimension_id=\"reset_gap\"}", .value = "32492", CHECKPOINT_POINTS, CHECKPOINT_POINTS},
+        {"checkpoint-negative", "sum_over_time(fixture_checkpoints{netdata_dimension_id=\"legacy_negative\"}[8196s])", .value = "-67182612",
+         CHECKPOINT_POINTS, CHECKPOINT_POINTS},
+        {"checkpoint-absolute", "sum_over_time(fixture_checkpoints{netdata_dimension_id=\"legacy_negative\"}[8196s])", .value = "67182612",
+         CHECKPOINT_POINTS, CHECKPOINT_POINTS, .absolute = true},
     };
-    for(size_t i = 0; i < sizeof(instant_cases) / sizeof(instant_cases[0]); i++)
-        errors += provider_case(engine, &instant_cases[i]);
-    double gap_sum = 0;
-    unsigned gap_counter = 0;
-    for(unsigned i = 1; i <= pages[5] * points_per_page; i++) {
-        if(i == 69 || i == 73) gap_counter = 0;
-        if(i != 73) { gap_counter += 2; gap_sum += gap_counter; }
-    }
-    unsigned points = pages[5] * points_per_page;
-    char gap_expression[256], alias_expression[256], negative_expression[256];
-    snprintfz(gap_expression, sizeof(gap_expression) - 1,
-              "sum_over_time(fixture_checkpoints{netdata_dimension_id=\"reset_gap\"}[%us])", points);
-    snprintfz(alias_expression, sizeof(alias_expression) - 1,
-              "{__name__=\"fixture.checkpoints\",netdata_dimension_id=\"reset_gap\"}+"
-              "fixture_checkpoints{netdata_dimension_id=\"reset_gap\"}");
-    snprintfz(negative_expression, sizeof(negative_expression) - 1,
-              "sum_over_time(fixture_checkpoints{netdata_dimension_id=\"legacy_negative\"}[%us])", points);
-    const PROVIDER_CASE counter_values[] = {
-        {"checkpoint-reset-gap", gap_expression, points, points, false, gap_sum, 1, 0},
-        {"checkpoint-reset-gap-alias", alias_expression, points, points, false, 2.0 * gap_counter, 1, 0},
-        {"checkpoint-negative", negative_expression, points, points, false, -(double)points * (points + 1), 1, 0},
-        {"checkpoint-absolute", negative_expression, points, points, true, (double)points * (points + 1), 1, 0},
-    };
-    for(size_t i = 0; i < sizeof(counter_values) / sizeof(counter_values[0]); i++)
-        errors += provider_case(engine, &counter_values[i]);
+    for(size_t i = 0; i < _countof(values); i++) errors += provider_case(&values[i]);
     rrdset_free(chart);
+    return errors;
+}
+
+static int discovery_case(const char *name, netdata_promql_bounds_t bounds, unsigned expected) {
+    FIXTURE_READER fixture = {0};
+    fixture_open(&fixture, (netdata_promql_read_t){.bounds = bounds});
+    const netdata_promql_matcher_t matcher = fixture_matcher("__name__", "fixture_provider");
+    void *selection = fixture_select(&fixture, &matcher, 1);
+    netdata_promql_series_t series;
+    netdata_promql_status_t status;
+    unsigned rows = 0;
+    while((status = fixture.reader.selection_next(selection, &series)) == NETDATA_PROMQL_OK) {
+        rows++;
+        fixture.reader.series_close(series.handle);
+    }
+    fixture.reader.selection_close(selection);
+    fixture.reader.close(fixture.reader.context);
+    int errors = expect_status(status, NETDATA_PROMQL_END, name) + (rows != expected) + fixture_samples_read(&fixture);
+    printf("{\"discovery_case\":\"%s\",\"errors\":%d,\"rows\":%u}\n", name, errors, rows);
     return errors;
 }
 
 int promql_live_provider_fixture(void) {
-    if(netdata_promql_abi_version() != NETDATA_PROMQL_ABI_VERSION) return 1;
-    RRDSET *chart = rrdset_create(localhost, "promql_fixture", "provider", NULL, "fixture", "fixture.provider",
-                                 "Provider fixture", "KiB", "fixture", "fixture", 1, 1, RRDSET_TYPE_LINE);
-    if(!chart) return 1;
+    RRDSET *chart = fixture_chart("provider", "fixture.provider", "Provider fixture", "KiB", 1);
     RRDDIM *mixed = rrddim_add(chart, "mixed", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
     RRDDIM *positive = rrddim_add(chart, "positive", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
     RRDDIM *negative = rrddim_add(chart, "negative", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
     RRDDIM *legacy = rrddim_add(chart, "legacy", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
     RRDDIM *gauge = rrddim_add(chart, "gauge", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
     RRDDIM *reset_gap = rrddim_add(chart, "reset_gap", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    RRDDIM *seam = rrddim_add(chart, "seam", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    RRDDIM *seam_negative = rrddim_add(chart, "seam_negative", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    RRDDIM *seam_native = rrddim_add(chart, "seam_native", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    if(!mixed || !positive || !negative || !legacy || !gauge || !reset_gap || !seam || !seam_negative ||
-       !seam_native) { rrdset_free(chart); return 1; }
     rrdlabels_add(chart->rrdlabels, "__name__", "chart-value", RRDLABEL_SRC_AUTO);
     rrdlabels_add(chart->rrdlabels, "netdata_units", "chart-units", RRDLABEL_SRC_AUTO);
     for(unsigned i = 1; i <= 4097; i++) {
-        usec_t when = (usec_t)(PROVIDER_BASE + i) * USEC_PER_SEC;
+        usec_t when = (usec_t)(FIXTURE_BASE + i) * USEC_PER_SEC;
         rrddim_set_algorithm(chart, mixed, i <= 4 ? RRD_ALGORITHM_ABSOLUTE : RRD_ALGORITHM_INCREMENTAL);
         rrddim_store_metric(mixed, when, i <= 4 ? 100 : i == 10 ? NAN : 1,
                             SN_FLAG_NOT_ANOMALOUS | (i == 12 ? SN_FLAG_RESET : SN_FLAG_NONE));
         rrddim_store_metric(positive, when, 2, SN_FLAG_NOT_ANOMALOUS | (i == 20 ? SN_FLAG_RESET : SN_FLAG_NONE));
         rrddim_store_metric(negative, when, -2, SN_FLAG_NOT_ANOMALOUS);
-        storage_engine_store_metric(legacy->tiers[0].sch, when, -2, -2, -2, 1, 0,
-                                    SN_FLAG_NOT_ANOMALOUS | SP_FLAG_ORDINARY_SOURCE);
+        fixture_store(legacy, 0, i, -2, -2, 1, SP_FLAG_ORDINARY_SOURCE);
         rrddim_store_metric(gauge, when, i >= 6 && i <= 8 ? NAN : 5, SN_FLAG_NOT_ANOMALOUS);
         if(i == 8) storage_engine_store_flush(gauge->tiers[0].sch);
         rrddim_store_metric(reset_gap, when, i == 1 ? 50 : i == 2 ? NAN : 2,
                             SN_FLAG_NOT_ANOMALOUS | (i == 2 ? SN_FLAG_RESET : SN_FLAG_NONE));
     }
+    RRDDIM *collected[] = {mixed, positive, negative, legacy, gauge, reset_gap};
+    for(size_t i = 0; i < _countof(collected); i++) rrddim_finalize_collection_and_check_retention(collected[i]);
     // Direct tier writers make the retained fine/coarse boundary independent of collection aggregation.
-    RRDDIM *seams[] = {seam, seam_negative, seam_native};
-    for(size_t d = 0; d < sizeof(seams) / sizeof(seams[0]); d++) {
-        storage_engine_store_change_collection_frequency(seams[d]->tiers[1].sch, 10);
-        for(unsigned i = 1; i <= 20; i++)
-            storage_engine_store_metric(seams[d]->tiers[0].sch, (usec_t)(PROVIDER_BASE + i) * USEC_PER_SEC,
-                2, 2, 2, 1, 0, SN_FLAG_NOT_ANOMALOUS | SP_FLAG_COUNTER_SOURCE);
-        for(unsigned i = 10; i <= 40; i += 10) {
-            double sum = d == 1 ? -10 : 10;
-            storage_engine_store_metric(seams[d]->tiers[1].sch, (usec_t)(PROVIDER_BASE + i) * USEC_PER_SEC,
-                sum, sum / 10, sum / 10, 10, 0,
-                SN_FLAG_NOT_ANOMALOUS | (d == 2 ? SP_FLAG_COUNTER_SOURCE : SP_FLAG_ORDINARY_SOURCE));
-        }
-        rrddim_finalize_collection_and_check_retention(seams[d]);
+    const char *seams[] = {"seam", "seam_negative", "seam_native"};
+    for(size_t d = 0; d < _countof(seams); d++) {
+        RRDDIM *seam = rrddim_add(chart, seams[d], NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
+        storage_engine_store_change_collection_frequency(seam->tiers[1].sch, 10);
+        for(unsigned i = 1; i <= 20; i++) fixture_store(seam, 0, i, 2, 2, 1, SP_FLAG_COUNTER_SOURCE);
+        for(unsigned i = 10; i <= 40; i += 10)
+            fixture_store(seam, 1, i, d == 1 ? -10 : 10, d == 1 ? -1 : 1, 10, d == 2 ? SP_FLAG_COUNTER_SOURCE : SP_FLAG_ORDINARY_SOURCE);
+        rrddim_finalize_collection_and_check_retention(seam);
     }
-    rrddim_finalize_collection_and_check_retention(mixed);
-    rrddim_finalize_collection_and_check_retention(positive);
-    rrddim_finalize_collection_and_check_retention(negative);
-    rrddim_finalize_collection_and_check_retention(legacy);
-    rrddim_finalize_collection_and_check_retention(gauge);
-    rrddim_finalize_collection_and_check_retention(reset_gap);
-    netdata_promql_engine_t *engine = NULL;
-    int errors = netdata_promql_engine_create(NULL, &engine) != NETDATA_PROMQL_OK;
-    const PROVIDER_CASE cases[] = {
-        {"legacy-start", "{__name__=\"fixture.provider\",netdata_dimension_id=\"mixed\"}", 7, 30, false, 403.00000000000006, 1, 0},
-        {"anchored-start", "fixture_provider{netdata_dimension_id=\"mixed\"}", 7, 1, false, 3, 1, 0},
-        {"gap-prefix", "fixture_provider{netdata_dimension_id=\"mixed\"}", 11, 1, false, 6, 1, 0},
-        {"reset-gap-prefix", "fixture_provider{netdata_dimension_id=\"reset_gap\"}", 3, 1, false, 2, 1, 0},
-        {"alias-common-basis", "{__name__=\"fixture.provider\",netdata_dimension_id=\"mixed\"}+fixture_provider{netdata_dimension_id=\"mixed\"}", 7, 30, false, 806.00000000000011, 1, 0},
-        {"aliases-logical", "sum({__name__=~\"fixture[._]provider\",netdata_dimension_id=\"positive\"})", 4, 30, false, 16, 1, 0},
-        {"empty-grid", "fixture_provider{netdata_dimension_id=\"mixed\"}", 10, 30, false, 0, 0, 0},
-        {"reset", "fixture_provider{netdata_dimension_id=\"mixed\"}", 12, 30, false, 1, 1, 0},
-        {"positive-counter", "fixture_provider{netdata_dimension_id=\"negative\"}", 4, 30, false, 8, 1, 0},
-        {"legacy-negative", "fixture_provider{netdata_dimension_id=\"legacy\"}", 4, 30, false, -8, 1, 0},
-        {"legacy-absolute", "fixture_provider{netdata_dimension_id=\"legacy\"}", 4, 30, true, 8, 1, 0},
-        {"average-overlap", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 5, 1, 0},
-        {"average-overlap-anchor", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 5, 1, 0},
-        {"release-successor-retained", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 5, 1, 0},
-        {"release-successor-anchor", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 5, 1, 0},
-        {"rate-overlap", "rate(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 0, 1, 0},
-        {"average-forward", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 4, 30, false, 5, 1, 0},
-        {"average-sparse", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 8, 30, false, 5, 1, 0},
-        {"average-sparse-overlap", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 9, 30, false, 5, 1, 0},
-        {"minimum-sparse-reset", "min_over_time(fixture_provider{netdata_dimension_id=\"reset_gap\"}[4s])", 5, 30, false, 2, 1, 0},
-        {"stale-selector", "fixture_provider{netdata_dimension_id=\"gauge\"}", 7, 30, false, 0, 0, 0},
+    static const PROVIDER_CASE cases[] = {
+        {"legacy-start", "{__name__=\"fixture.provider\",netdata_dimension_id=\"mixed\"}", .value = "403.00000000000006", 7, 30},
+        {"anchored-start", "fixture_provider{netdata_dimension_id=\"mixed\"}", .value = "3", 7, 1},
+        {"gap-prefix", "fixture_provider{netdata_dimension_id=\"mixed\"}", .value = "6", 11, 1},
+        {"reset-gap-prefix", "fixture_provider{netdata_dimension_id=\"reset_gap\"}", .value = "2", 3, 1},
+        {"alias-common-basis", "{__name__=\"fixture.provider\",netdata_dimension_id=\"mixed\"}+fixture_provider{netdata_dimension_id=\"mixed\"}", .value = "806.0000000000001", 7, 30},
+        {"aliases-logical", "sum({__name__=~\"fixture[._]provider\",netdata_dimension_id=\"positive\"})", .value = "16", 4, 30},
+        {"empty-grid", "fixture_provider{netdata_dimension_id=\"mixed\"}", .value = NULL, 10, 30},
+        {"reset", "fixture_provider{netdata_dimension_id=\"mixed\"}", .value = "1", 12, 30},
+        {"positive-counter", "fixture_provider{netdata_dimension_id=\"negative\"}", .value = "8", 4, 30},
+        {"legacy-negative", "fixture_provider{netdata_dimension_id=\"legacy\"}", .value = "-8", 4, 30},
+        {"legacy-absolute", "fixture_provider{netdata_dimension_id=\"legacy\"}", .value = "8", 4, 30, .absolute = true},
+        // Ticks 4 and 5 each admit four positions from seconds 1-5, and nothing is replayed.
+        {"average-overlap", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", .value = "5", 5, 30, .step = 1, .reads = {5, 5, 8, 0}},
+        {"average-overlap-anchor", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", .value = "5", 5, 30, .anchor_pins = true, .step = 1, .reads = {5, 5, 8, 0}},
+        {"rate-overlap", "rate(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", .value = "0", 5, 30, .step = 1, .reads = {5, 5, 8, 0}},
+        // The instant scan borrows its first point again from (0s, 4s].
+        {"average-forward", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", .value = "5", 4, 30, .reads = {4, 5, 4, 1}},
+        // Gauge seconds 6-8 are empty. The disjoint ticks read 1-8, the overlapping ticks 5-9.
+        // Only the marker at the exact endpoint 8 crosses the cursor. Counter second 2 resets
+        // in a hole, so the two minima of [50, _, 2, 4] and [_, 2, 4, 6] must both be 2.
+        {"average-sparse", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", .value = "5", 8, 30, .step = 4, .reads = {8, 6, 5, 0}},
+        {"average-sparse-overlap", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", .value = "5", 9, 30, .anchor_pins = true, .step = 1, .reads = {5, 3, 2, 0}},
+        {"minimum-sparse-reset", "min_over_time(fixture_provider{netdata_dimension_id=\"reset_gap\"}[4s])", .value = "2", 5, 30, .step = 1, .reads = {5, 4, 6, 0}},
+        {"stale-selector", "fixture_provider{netdata_dimension_id=\"gauge\"}", .value = NULL, 7, 30},
         // Look up 5.5s and 6.5s. The marker at 6s ends lookback before the latter lookup.
-        {"before-stale", "fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms", 6, 30, false, 5, 1, 0},
-        {"after-stale", "fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms", 7, 30, false, 0, 0, 0},
-        {"timestamp-before-stale", "timestamp(fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms)", 6, 30, false, PROVIDER_BASE + 5, 1, 0},
-        {"timestamp-after-stale", "timestamp(fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms)", 7, 30, false, 0, 0, 0},
+        {"before-stale", "fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms", .value = "5", 6, 30},
+        {"after-stale", "fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms", .value = NULL, 7, 30},
+        {"timestamp-before-stale", "timestamp(fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms)", .value = "1700002805", 6, 30},
+        {"timestamp-after-stale", "timestamp(fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms)", .value = NULL, 7, 30},
         // The lookup is at 5s and the range of the first selector is (2s, 4s], inside the bounds of the query.
-        {"timestamp-own-range", "timestamp(fixture_provider{netdata_dimension_id=\"gauge\"} @ 1700002805 offset 1s)+0*fixture_provider{netdata_dimension_id=\"gauge\"}", 5, 2, false, PROVIDER_BASE + 4, 1, 0},
+        {"timestamp-own-range", "timestamp(fixture_provider{netdata_dimension_id=\"gauge\"} @ 1700002805 offset 1s)+0*fixture_provider{netdata_dimension_id=\"gauge\"}", .value = "1700002804", 5, 2},
         // Two selectors of one legacy counter with ranges of their own, 10s apart, reconstruct from one basis.
-        {"ranges-common-basis", "fixture_provider{netdata_dimension_id=\"legacy\"}-fixture_provider{netdata_dimension_id=\"legacy\"} offset 10s", 20, 1, false, -20, 1, 0},
+        {"ranges-common-basis", "fixture_provider{netdata_dimension_id=\"legacy\"}-fixture_provider{netdata_dimension_id=\"legacy\"} offset 10s", .value = "-20", 20, 1},
         // (3s, 8s] still contains two live fives. Its last three seconds contain no live samples.
-        {"last-across-stale", "last_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s])", 8, 30, false, 5, 1, 0},
-        {"timestamp-of-last", "timestamp(last_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s]))", 8, 30, false, PROVIDER_BASE + 8, 1, 0},
-        {"present-across-stale", "present_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s])", 8, 30, false, 1, 1, 0},
-        {"count-across-stale", "count_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s])", 8, 30, false, 2, 1, 0},
-        {"present-only-stale", "present_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[3s])", 8, 30, false, 0, 0, 0},
-        {"count-only-stale", "count_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[3s])", 8, 30, false, 0, 0, 0},
+        {"last-across-stale", "last_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s])", .value = "5", 8, 30},
+        {"timestamp-of-last", "timestamp(last_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s]))", .value = "1700002808", 8, 30},
+        {"present-across-stale", "present_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s])", .value = "1", 8, 30},
+        {"count-across-stale", "count_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s])", .value = "2", 8, 30},
+        {"present-only-stale", "present_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[3s])", .value = NULL, 8, 30},
+        {"count-only-stale", "count_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[3s])", .value = NULL, 8, 30},
         // The live sequence 50, 2, 4 spans the hole at 2s. Only 50 to 2 is a reset.
-        {"changes-across-stale", "changes(fixture_provider{netdata_dimension_id=\"reset_gap\"}[4s])", 4, 30, false, 2, 1, 0},
-        {"resets-across-stale", "resets(fixture_provider{netdata_dimension_id=\"reset_gap\"}[4s])", 4, 30, false, 1, 1, 0},
-        {"gauge", "fixture_provider{netdata_dimension_id=\"gauge\"}", 4, 30, false, 5, 1, 0},
-        {"fine-coarse-fine", "fixture_provider{netdata_dimension_id=\"seam\"}", 20, 30, false, 40, 1, 0},
-        {"fine-coarse-first", "fixture_provider{netdata_dimension_id=\"seam\"}", 30, 40, false, 50, 1, 0},
-        {"fine-coarse-last", "fixture_provider{netdata_dimension_id=\"seam\"}", 40, 50, false, 60, 1, 0},
-        {"fine-coarse-negative", "fixture_provider{netdata_dimension_id=\"seam_negative\"}", 40, 50, false, 20, 1, 0},
-        {"fine-coarse-absolute", "fixture_provider{netdata_dimension_id=\"seam_negative\"}", 40, 50, true, 60, 1, 0},
-        {"fine-coarse-native", "fixture_provider{netdata_dimension_id=\"seam_native\"}", 40, 50, false, 60, 1, 0},
-        {"fine-coarse-alias", "{__name__=\"fixture.provider\",netdata_dimension_id=\"seam\"}+fixture_provider{netdata_dimension_id=\"seam\"}", 40, 50, false, 120, 1, 0},
-        {"fine-coarse-replay", "sum_over_time(fixture_provider{netdata_dimension_id=\"seam\"}[40s])", 40, 50, false, 530, 1, 0},
+        {"changes-across-stale", "changes(fixture_provider{netdata_dimension_id=\"reset_gap\"}[4s])", .value = "2", 4, 30},
+        {"resets-across-stale", "resets(fixture_provider{netdata_dimension_id=\"reset_gap\"}[4s])", .value = "1", 4, 30},
+        {"gauge", "fixture_provider{netdata_dimension_id=\"gauge\"}", .value = "5", 4, 30},
+        {"fine-coarse-fine", "fixture_provider{netdata_dimension_id=\"seam\"}", .value = "40", 20, 30},
+        {"fine-coarse-first", "fixture_provider{netdata_dimension_id=\"seam\"}", .value = "50", 30, 40},
+        {"fine-coarse-last", "fixture_provider{netdata_dimension_id=\"seam\"}", .value = "60", 40, 50},
+        {"fine-coarse-negative", "fixture_provider{netdata_dimension_id=\"seam_negative\"}", .value = "20", 40, 50},
+        {"fine-coarse-absolute", "fixture_provider{netdata_dimension_id=\"seam_negative\"}", .value = "60", 40, 50, .absolute = true},
+        {"fine-coarse-native", "fixture_provider{netdata_dimension_id=\"seam_native\"}", .value = "60", 40, 50},
+        {"fine-coarse-alias", "{__name__=\"fixture.provider\",netdata_dimension_id=\"seam\"}+fixture_provider{netdata_dimension_id=\"seam\"}", .value = "120", 40, 50},
+        {"fine-coarse-replay", "sum_over_time(fixture_provider{netdata_dimension_id=\"seam\"}[40s])", .value = "530", 40, 50},
         // The middle two of the 22 live counter values 2, 4, ..., 40, 50, 60 are 22 and 24.
-        {"fine-coarse-anchor-window", "quantile_over_time(.5,fixture_provider{netdata_dimension_id=\"seam\"}[40s])", 40, 50, false, 23, 1, 0},
-        {"reserved-chart-labels", "fixture_provider{netdata_dimension_id=\"gauge\",netdata_chart_label___name__=\"chart-value\",netdata_units=\"KiB\",netdata_chart_label_netdata_units=\"chart-units\"}", 4, 30, false, 5, 1, 0},
-        {"backed-quantile", "quantile_over_time(.5, fixture_provider{netdata_dimension_id=\"positive\"}[4096s])", 4097, 30, false, 4061, 1, 0},
+        {"fine-coarse-anchor-window", "quantile_over_time(.5,fixture_provider{netdata_dimension_id=\"seam\"}[40s])", .value = "23", 40, 50, .anchor_pins = true},
+        {"reserved-chart-labels", "fixture_provider{netdata_dimension_id=\"gauge\",netdata_chart_label___name__=\"chart-value\",netdata_units=\"KiB\",netdata_chart_label_netdata_units=\"chart-units\"}", .value = "5", 4, 30},
+        {"backed-quantile", "quantile_over_time(.5, fixture_provider{netdata_dimension_id=\"positive\"}[4096s])", .value = "4061", 4097, 30},
     };
-    if(engine) {
-        errors += promql_metadata_reference_fixture(engine, chart, gauge);
-        for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
-            errors += provider_case(engine, &cases[i]);
-        errors += gauge_cadence_fixture(engine);
-        errors += checkpoint_pages_fixture(engine);
-        errors += promql_output_fixture(engine);
-        errors += promql_request_fixture(engine);
-        errors += promql_api_fixture();
-        errors += mqtt_ng_source_unittest();
-        errors += promql_aclk_source_fixture();
-#ifdef NETDATA_INTERNAL_CHECKS
-        errors += promql_description_sort_fixture(engine);
-#endif
-        netdata_promql_selector_t *selector = NULL;
-        netdata_promql_report_t *report = NULL;
-        uint32_t status = netdata_promql_selector_compile(engine, promql_bytes("fixture_provider"), NULL, &selector, &report);
-        errors += status != NETDATA_PROMQL_OK;
-        if(report) netdata_promql_report_release(report);
-        if(selector) {
-            int64_t base = (int64_t)PROVIDER_BASE * 1000;
-            errors += discovery_case(engine, selector, "negative", (netdata_promql_bounds_t){-2000, -1000}, 0);
-            errors += discovery_case(engine, selector, "reversed", (netdata_promql_bounds_t){base + 2000, base + 1000}, 0);
-            errors += discovery_case(engine, selector, "between-seconds", (netdata_promql_bounds_t){base + 1001, base + 1999}, 0);
-            errors += discovery_case(engine, selector, "zero", (netdata_promql_bounds_t){0, 0}, 0);
-            errors += discovery_case(engine, selector, "positive-wide", (netdata_promql_bounds_t){1, INT64_MAX}, 9);
-            errors += discovery_case(engine, selector, "full-clock", (netdata_promql_bounds_t){INT64_MIN, INT64_MAX}, 9);
-            errors += discovery_case(engine, selector, "future-wide", (netdata_promql_bounds_t){INT64_MAX - 999, INT64_MAX}, 0);
-            netdata_promql_selector_release(selector);
-        }
-        errors += promql_operations_fixture(engine);
-        netdata_promql_engine_release(engine);
-    }
+    int errors = promql_metadata_reference_fixture(chart, gauge);
+    for(size_t i = 0; i < _countof(cases); i++) errors += provider_case(&cases[i]);
+    // Nine dimensions, each with the two names of the metric.
+    const int64_t base = fixture_ms(0);
+    errors += discovery_case("negative", (netdata_promql_bounds_t){-2000, -1000}, 0);
+    errors += discovery_case("reversed", (netdata_promql_bounds_t){base + 2000, base + 1000}, 0);
+    errors += discovery_case("between-seconds", (netdata_promql_bounds_t){base + 1001, base + 1999}, 0);
+    errors += discovery_case("zero", (netdata_promql_bounds_t){0, 0}, 0);
+    errors += discovery_case("positive-wide", (netdata_promql_bounds_t){1, INT64_MAX}, 18);
+    errors += discovery_case("full-clock", (netdata_promql_bounds_t){INT64_MIN, INT64_MAX}, 18);
+    errors += discovery_case("future-wide", (netdata_promql_bounds_t){INT64_MAX - 999, INT64_MAX}, 0);
+    errors += gauge_cadence_fixture();
+    errors += checkpoint_pages_fixture();
+    errors += promql_body_fixture();
+    errors += mqtt_ng_source_unittest();
+    // Last, because it ends with the shutdown of the operations.
+    errors += promql_api_fixture();
     rrdset_free(chart);
     return errors;
 }

@@ -44,7 +44,6 @@ fn averaged_nan_payload_preserves_composed_histogram_comparison() {
     ];
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
-            let engine = Engine::default();
             let control = Control::default();
             let mut provider = FixtureProvider::new(1, page, 3);
             for (index, series) in provider.series[..2].iter_mut().enumerate() {
@@ -71,7 +70,7 @@ fn averaged_nan_payload_preserves_composed_histogram_comparison() {
                 },
             ] {
                 for (source, expected) in cases {
-                    let query = engine.compile(source, options(delayed), &control).unwrap();
+                    let query = CompiledQuery::compile(source, options(delayed), &control).unwrap();
                     let (result, _) = query.collect(&provider, request, &control).unwrap();
                     assert_eq!(result.series.len(), 1, "{source:?}");
                     let series = &result.series[0];
@@ -127,7 +126,6 @@ fn ordinary_range_reducers_keep_typed_membership_extrema_metadata_and_negative_t
             (b"__unit__".to_vec(), b"seconds".to_vec()),
             (b"job".to_vec(), b"x".to_vec()),
         ];
-        let engine = Engine::default();
         let control = Control::default();
         for is_negative in [false, true] {
             provider.series[0].source.sample = if is_negative {
@@ -141,7 +139,7 @@ fn ordinary_range_reducers_keep_typed_membership_extrema_metadata_and_negative_t
                 options.parser.experimental_functions = delayed;
                 for (name, mixed_value, negative_value) in cases {
                     let source = format!("{name}(m[{}s])", if is_negative { 5 } else { 10 });
-                    let query = engine.compile(source.as_bytes(), options, &control);
+                    let query = CompiledQuery::compile(source.as_bytes(), options, &control);
                     if name.starts_with("ts_") && !delayed {
                         assert!(query.is_err());
                         continue;
@@ -202,13 +200,12 @@ fn ordinary_range_reducers_keep_typed_membership_extrema_metadata_and_negative_t
             ("first_over_time", 2.0f64, 0x3f1a36e2eb1c432du64),
             ("last_over_time", 1.0, 0x3ee4f8b588e368f1),
         ] {
-            let query = engine
-                .compile(
-                    format!("{name}(m[2s])").as_bytes(),
-                    EngineOptions::default(),
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                format!("{name}(m[2s])").as_bytes(),
+                EngineOptions::default(),
+                &control,
+            )
+            .unwrap();
             let (result, _) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 3000 }, &control)
                 .unwrap();
@@ -232,9 +229,8 @@ fn ordinary_range_reducers_keep_typed_membership_extrema_metadata_and_negative_t
             assert_eq!(result.series[0].labels.0.len(), 4);
             assert!(result.annotations.is_empty());
         }
-        let query = engine
-            .compile(b"rate(m[10s])", EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(b"rate(m[10s])", EngineOptions::default(), &control).unwrap();
         let (result, _) = query
             .collect(&provider, QueryRequest::Instant { time_ms: 9000 }, &control)
             .unwrap();
@@ -254,7 +250,6 @@ fn ordinary_range_reducers_keep_typed_membership_extrema_metadata_and_negative_t
 fn mad_range_dispatch_preserves_scalar_consumers_and_fixed_timestamps() {
     for page_size in [1, 17, 1024] {
         for delayed in [false, true] {
-            let engine = Engine::default();
             let mut provider = FixtureProvider::new(5, page_size, 1);
             provider.series[0].labels[0].1 = b"m".to_vec();
             let control = Control::default();
@@ -265,9 +260,7 @@ fn mad_range_dispatch_preserves_scalar_consumers_and_fixed_timestamps() {
                 ("mad_over_time(m[10s]) >= bool 1", [1.0, 1.0]),
                 ("timestamp(mad_over_time(m[10s] @ 5))", [5.0, 6.0]),
             ] {
-                let query = engine
-                    .compile(source.as_bytes(), settings, &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(source.as_bytes(), settings, &control).unwrap();
                 let (result, _) = query
                     .collect(
                         &provider,
@@ -373,7 +366,6 @@ fn numerical_range_folds_preserve_overflow_compensation_and_mixed_diagnostics() 
                 let mut provider = FixtureProvider::new(*count, page_size, 1);
                 provider.series[0].labels[0].1 = b"m".to_vec();
                 provider.series[0].source.sample = *sample;
-                let engine = Engine::default();
                 let control = Control::default();
                 for (index, name) in [
                     "sum_over_time",
@@ -384,13 +376,12 @@ fn numerical_range_folds_preserve_overflow_compensation_and_mixed_diagnostics() 
                 .iter()
                 .enumerate()
                 {
-                    let query = engine
-                        .compile(
-                            format!("{name}(m[5s])").as_bytes(),
-                            options(delayed),
-                            &control,
-                        )
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        format!("{name}(m[5s])").as_bytes(),
+                        options(delayed),
+                        &control,
+                    )
+                    .unwrap();
                     let (result, _) = query
                         .collect(
                             &provider,
@@ -445,7 +436,6 @@ fn derived_changes_and_resets_report_reached_ties_after_child_acquisition() {
     for page_size in [1, 17, 1024] {
         for function in ["changes", "resets"] {
             for failure in [false, true] {
-                let engine = Engine::default();
                 let mut provider = FixtureProvider::new(4, page_size, 2);
                 for (series, name) in provider.series.iter_mut().zip([b"a", b"b"]) {
                     series.labels = vec![(b"__name__".to_vec(), name.to_vec())];
@@ -455,13 +445,12 @@ fn derived_changes_and_resets_report_reached_ties_after_child_acquisition() {
                     provider.series[1].source.fail_page = Some(0);
                 }
                 let control = Control::default();
-                let query = engine
-                    .compile(
-                        format!("{function}((-{{__name__=~\"a|b\"}})[4s:1s])").as_bytes(),
-                        EngineOptions::default(),
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    format!("{function}((-{{__name__=~\"a|b\"}})[4s:1s])").as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Instant { time_ms: 4000 },
@@ -502,16 +491,14 @@ fn count_range_history_length_does_not_grow_retained_raw_memory() {
     for page_size in [1, 17, 1024] {
         let mut peaks = vec![];
         for count in [1024, 100_000] {
-            let engine = Engine::default();
             let provider = FixtureProvider::new(count, page_size, 1);
             let control = Control::default();
-            let query = engine
-                .compile(
-                    format!("count_over_time(counter_total[{count}s])").as_bytes(),
-                    EngineOptions::default(),
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                format!("count_over_time(counter_total[{count}s])").as_bytes(),
+                EngineOptions::default(),
+                &control,
+            )
+            .unwrap();
             let (result, observations) = query
                 .collect(
                     &provider,
@@ -564,16 +551,14 @@ fn rate_diagnostics_merge_logical_positions_and_windows_without_replay_counts() 
         let mut provider = FixtureProvider::new(2, page_size, 1);
         provider.series[0].labels = vec![(b"__name__".to_vec(), b"m".to_vec())];
         provider.series[0].source.sample = diagnostic_sample;
-        let engine = Engine::default();
         let control = Control::default();
         for delayed in [false, true] {
-            let query = engine
-                .compile(
-                    b"sum(rate(m[2s])) + scalar(sum(rate(m[2s])))",
-                    options(delayed),
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                b"sum(rate(m[2s])) + scalar(sum(rate(m[2s])))",
+                options(delayed),
+                &control,
+            )
+            .unwrap();
             let (result, _) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 2000 }, &control)
                 .unwrap();
@@ -588,9 +573,7 @@ fn rate_diagnostics_merge_logical_positions_and_windows_without_replay_counts() 
         provider.series[0].source.count = 4;
         for delayed in [false, true] {
             for expression in [&b"sum(rate(m[4s]))"[..], &b"delta(m[4s])"[..]] {
-                let query = engine
-                    .compile(expression, options(delayed), &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(expression, options(delayed), &control).unwrap();
                 let (result, _) = query
                     .collect(
                         &provider,

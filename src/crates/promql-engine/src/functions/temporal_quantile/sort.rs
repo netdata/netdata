@@ -140,7 +140,7 @@ pub(crate) fn all_nan_ordinal(
 mod tests {
     use super::*;
 
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     #[test]
     fn inverse_sort_retains_original_go_selected_origins() {
@@ -153,8 +153,7 @@ mod tests {
             (64, [60, 16, 27]),
             (100_000, [81_922, 1_565, 49_995]),
         ] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             for (position, origin) in [0, (count - 1) / 2, count - 1].into_iter().zip(expected) {
                 assert_eq!(
                     all_nan_ordinal(count, position, &account).unwrap(),

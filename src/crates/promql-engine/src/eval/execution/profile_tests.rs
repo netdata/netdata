@@ -147,7 +147,6 @@ fn check(cases: &[Case]) {
     for page in [1, 17, 1024] {
         for &(source, request, delayed_name_removal, expected, samples) in cases {
             let provider = provider(page);
-            let engine = Engine::default();
             let mut options = EngineOptions {
                 lookback_ms: 1000,
                 no_step_subquery_interval_ms: 1000,
@@ -158,9 +157,7 @@ fn check(cases: &[Case]) {
             options.parser.experimental_functions = true;
             options.parser.extended_range_selectors = true;
             let control = Control::default();
-            let query = engine
-                .compile(source.as_bytes(), options, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
             let report = query.collect_reported(&provider, request, &control);
             let sorted = matches!(request, QueryRequest::Range { .. });
             assert_eq!(answer(&report, sorted), expected, "{source} at page {page}");

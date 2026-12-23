@@ -383,7 +383,7 @@ mod tests {
     use super::*;
 
     use crate::{
-        base::accounting::EngineAccounting, histogram::work::HistogramWork,
+        base::accounting::QueryAccounting, histogram::work::HistogramWork,
         testing::test_storage::group_preparation,
     };
 
@@ -434,8 +434,7 @@ mod tests {
 
     #[test]
     fn count_values_lookup_keeps_group_collisions_and_transfers_exact_bindings() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let plan = plan();
         let cache = RefCell::new(Cache::new());
         let first = labels(&[(b"a", b"b\xffx\xffy")]);
@@ -490,8 +489,7 @@ mod tests {
     #[test]
     fn count_values_lookup_hits_preserve_late_validation_errors() {
         use crate::{histogram::FloatHistogram, model::value::SampleValueRef};
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let plan = plan();
         let mut step = Step::new(&plan);
         for index in 0..9 {
@@ -550,8 +548,7 @@ mod tests {
 
     #[test]
     fn count_values_keeps_the_grouping_label_and_drops_a_large_payload() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut plan = plan();
         plan.without = false;
         let padding = vec![b'p'; 16 * 1024];
@@ -628,8 +625,7 @@ mod tests {
             &[(b"a", b"first"), (b"id", b"x"), (b"zz", b"last")],
             &[(b"", b"raw"), (b"id", &[0, 255]), (b"v", b"old")],
         ];
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         for without in [false, true] {
             for destination in [b"0".as_slice(), b"v", b"zz", b"__name__"] {
                 for fields in inputs {
@@ -671,8 +667,7 @@ mod tests {
             }
         }
         // Group hashes deliberately merge these raw byte aliases,while bindings remain exact.
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let plan = plan();
         let first = labels(&[(b"a", b"b\xffx\xffy")]);
         let second = labels(&[(b"a", b"b"), (b"x", b"y")]);
@@ -692,8 +687,7 @@ mod tests {
     #[test]
     fn count_values_borrowed_preserves_full_validation_and_overwrite_errors() {
         use crate::{histogram::FloatHistogram, model::value::SampleValueRef};
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut plan = plan();
         plan.without = false;
         let mut step = Step::new(&plan);

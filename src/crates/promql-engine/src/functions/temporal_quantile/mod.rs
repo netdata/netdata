@@ -324,8 +324,8 @@ mod tests {
     use crate::storage::Control;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::EngineAccounting,
-        eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
+        base::accounting::QueryAccounting,
+        eval::execution::{CompiledQuery, EngineOptions, ExecutionError, QueryRequest},
         histogram::FloatHistogram,
         model::value::STALE_NAN_BITS,
         plan::rules::EvaluationError,
@@ -345,12 +345,11 @@ mod tests {
             &crate::eval::execution::ExecutionReport<crate::model::result::CollectedResult>,
         ),
     ) {
-        let engine = Engine::default();
         let control = Control::default();
         let expression = format!("quantile_over_time({q},counter_total[{count}s])");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(count, page, 1);
         provider.series[0].source.sample = sample;
         provider.series[0].source.fail_position = fail_position;
@@ -483,8 +482,7 @@ mod tests {
             (SampleValueRef::FloatHistogram(histogram.as_ref()), 1),
             (SampleValueRef::Float(f64::from_bits(STALE_NAN_BITS)), 0),
         ] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let mut step = ranked(&account);
             let before = account.snapshot();
             step.receive_rank(
@@ -507,28 +505,26 @@ mod tests {
     #[test]
     fn generated_ambiguous_history_uses_window_ram() {
         use crate::{
-            eval::execution::{Engine, QueryRequest},
+            eval::execution::{CompiledQuery, QueryRequest},
             testing::test_storage::FixtureProvider,
         };
         for computed in [false, true] {
             for page in [1, 17, 1024] {
                 for count in [2048, 100_000] {
-                    let engine = Engine::default();
                     let expression = if computed {
                         format!("quantile_over_time(0.5,(counter_total*1)[{count}s:1s])")
                     } else {
                         "quantile_over_time(0.5,counter_total[100000s])".to_owned()
                     };
-                    let query = engine
-                        .compile(
-                            expression.as_bytes(),
-                            crate::eval::execution::EngineOptions {
-                                lookback_ms: 1,
-                                ..crate::eval::execution::EngineOptions::default()
-                            },
-                            &Control::default(),
-                        )
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        expression.as_bytes(),
+                        crate::eval::execution::EngineOptions {
+                            lookback_ms: 1,
+                            ..crate::eval::execution::EngineOptions::default()
+                        },
+                        &Control::default(),
+                    )
+                    .unwrap();
                     let mut provider = FixtureProvider::new(count, page, 1);
                     provider.series[0].source.sample = mixed_zeros;
                     let report = query.collect_reported(

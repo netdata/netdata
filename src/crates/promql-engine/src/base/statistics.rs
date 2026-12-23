@@ -271,7 +271,7 @@ mod tests {
     use super::*;
     use crate::testing::samples::IntegerHistogram;
     use crate::{
-        base::accounting::EngineAccounting,
+        base::accounting::QueryAccounting,
         histogram::{FloatHistogram, Span},
     };
 
@@ -309,9 +309,8 @@ mod tests {
 
     #[test]
     fn held_samples_follow_their_owners_and_isolate_queries() {
-        let engine = EngineAccounting::default();
-        let first = engine.query();
-        let second = engine.query();
+        let first = QueryAccounting::default();
+        let second = QueryAccounting::default();
         let mut a = OwnedSamples::new(&first, 13);
         let b = OwnedSamples::new(&first, 1);
         assert_eq!(first.snapshot().statistics.samples.peak_samples, 14);
@@ -326,7 +325,7 @@ mod tests {
 
     #[test]
     fn transfers_preserve_peaks_and_unwind_releases_owned_values() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let mut buffer = OwnedSamples::new(&account, 2);
         let point = OwnedSamples::new(&account, 1);
         let peak = account.snapshot().statistics.samples.peak_samples;
@@ -351,7 +350,7 @@ mod tests {
             testing::test_storage::{GeneratedSeries, counter},
         };
         for page in [1, 17, 1024] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let control = Control::default();
             let source = GeneratedSeries::new(1024, page, counter);
             let bounds = TimeBounds {
@@ -384,35 +383,40 @@ mod tests {
     #[derive(Default)]
     struct Discard {
         committed: Option<Statistics>,
-        aborted: bool,
     }
 
     impl crate::model::result::OutputSink for Discard {
-        fn begin(&mut self, _: crate::model::result::OutputHeader) -> Result<(), Vec<u8>> {
-            Ok(())
-        }
+        fn begin(&mut self, _: crate::model::result::OutputHeader) {}
 
-        fn chunk(&mut self, _: crate::model::result::OutputChunk<'_>) -> Result<(), Vec<u8>> {
+        fn chunk(
+            &mut self,
+            _: crate::model::result::OutputChunk<'_>,
+        ) -> Result<(), crate::eval::execution::ExecutionError> {
             Ok(())
         }
 
         fn commit(
             &mut self,
             observations: &crate::base::accounting::QueryObservations,
-        ) -> Result<(), Vec<u8>> {
+        ) -> Result<(), crate::eval::execution::ExecutionError> {
             self.committed = Some(observations.statistics);
             Ok(())
         }
 
-        fn abort(&mut self) {
-            self.aborted = true;
+        fn final_identity(
+            &mut self,
+            _: usize,
+            _: usize,
+            _: crate::storage::LabelsRef<'_>,
+        ) -> Result<(), crate::eval::execution::ExecutionError> {
+            unreachable!("no delayed name")
         }
     }
 
     #[test]
     fn primary_logical_windows_exclude_output_replay_and_compose_subqueries() {
         use crate::{
-            eval::execution::{Engine, EngineOptions, QueryRequest},
+            eval::execution::{CompiledQuery, EngineOptions, QueryRequest},
             storage::Control,
             testing::test_storage::FixtureProvider,
         };
@@ -447,13 +451,12 @@ mod tests {
         ];
         for page in [1, 17, 1024] {
             for (source, request, expected) in cases {
-                let engine = Engine::default();
                 let control = Control::default();
                 let provider = FixtureProvider::new(20, page, 2);
-                let query = engine
-                    .compile(source.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
-                let account = engine.accounting.query();
+                let query =
+                    CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control)
+                        .unwrap();
+                let account = QueryAccounting::default();
                 let mut sink = Discard::default();
                 let report =
                     query.execute_reported_in(&provider, request, &control, &mut sink, &account);
@@ -473,7 +476,7 @@ mod tests {
                 assert!(stats.timings.eval_total_time >= stats.timings.inner_eval_time);
                 assert!(stats.timings.eval_total_time >= stats.timings.query_preparation_time);
                 assert_eq!(sink.committed, Some(stats));
-                assert!(!sink.aborted);
+                assert!(sink.committed.is_some());
                 assert_eq!(account.current_samples(), 0, "{source}");
                 provider.assert_closed();
             }
@@ -483,17 +486,15 @@ mod tests {
     #[test]
     fn collected_sample_ownership_survives_execution_and_releases_with_result() {
         use crate::{
-            eval::execution::{Engine, EngineOptions, QueryRequest},
+            eval::execution::{CompiledQuery, EngineOptions, QueryRequest},
             storage::Control,
             testing::test_storage::FixtureProvider,
         };
-        let engine = Engine::default();
         let control = Control::default();
         let provider = FixtureProvider::new(20, 17, 2);
-        let query = engine
-            .compile(b"counter_total", EngineOptions::default(), &control)
-            .unwrap();
-        let account = engine.accounting.query();
+        let query =
+            CompiledQuery::compile(b"counter_total", EngineOptions::default(), &control).unwrap();
+        let account = QueryAccounting::default();
         let report = query.collect_reported_in(
             &provider,
             QueryRequest::Range {

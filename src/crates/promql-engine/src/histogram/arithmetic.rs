@@ -909,7 +909,7 @@ fn map_custom(
 mod tests {
 
     use super::*;
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     #[test]
     fn large_logical_bucket_addresses_keep_source_errors() {
@@ -965,8 +965,7 @@ mod tests {
         for (source_spans, count, expected) in cases {
             for paired in [false, true] {
                 for negative in [false, true] {
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
+                    let account = QueryAccounting::default();
                     let mut spans = Some(source_spans.to_vec());
                     let mut buckets = Some(vec![1.0; count].to_vec());
                     let mut correction = Some(vec![0.0; count].to_vec());
@@ -1104,8 +1103,7 @@ mod tests {
                 for offset in [-3, 0, 3] {
                     for negative in [false, true] {
                         for paired in [false, true] {
-                            let engine = EngineAccounting::default();
-                            let account = engine.query();
+                            let account = QueryAccounting::default();
                             let span = Span {
                                 offset,
                                 length: count as u32,
@@ -1180,8 +1178,7 @@ mod tests {
     #[test]
     fn aligned_merge_preserves_general_layouts_and_source_errors() {
         for threshold in [1.0, f64::NAN] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let span = Span {
                 offset: 0,
                 length: 4,
@@ -1295,8 +1292,7 @@ mod tests {
             )
         );
         for short in 0..3 {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let span = Span {
                 offset: 0,
                 length: 2,

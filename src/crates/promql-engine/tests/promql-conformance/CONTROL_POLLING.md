@@ -17,8 +17,8 @@ that. Between two checks the code computes and knows no control. Paths are relat
 
 | Place | Code |
 | --- | --- |
-| The start of a C call outside a query: parse a time, a duration or a limit; compile a selector or match with it; list metadata | `c_abi/protocol.rs`, `c_abi/selection.rs`, `c_abi/discovery.rs` |
-| The start of the compilation | `Engine::compile`, `eval/execution/mod.rs` |
+| The start of a request, each selector of `match[]`, and the opening of the Agent's reader | `http/mod.rs`, `http/discovery.rs`, `agent/reader.rs` |
+| The start of the compilation | `CompiledQuery::compile_accounted`, `eval/execution/mod.rs` |
 | The start of an execution, before it opens the provider and after the selection | `eval/execution/mod.rs` |
 | Before each selection, each series taken from it and each cursor open | `storage/bounded.rs` |
 | Each evaluation step of a row (`Row::begin`), and every 1,024 points that the row delivers or replays, lookups that deliver no point and steps of the in-memory quantile sort (`Row::tick`) and open windows that a point is folded into (`Row::tick_windows`) | `model/point.rs` |
@@ -26,9 +26,10 @@ that. Between two checks the code computes and knows no control. Paths are relat
 | Each operator at each evaluation step | `reduce_node`, `eval/execution/operators/graph/graph_run/dispatch.rs` |
 | Each operator when its state is built, and each series in the loops that build the members of a group, match the labels of two vectors, rewrite labels before the evaluation or name the output | `operators/group.rs`, `operators/numeric.rs`, `operators/graph/mod.rs`, `graph_run/mod.rs`, `functions/binary/vector_matching.rs` |
 | Every 1,024 rows of vector matching and of `count_values`, and once when the groups of `count_values` are finished | `graph_run/binary.rs`, `operators/parameter_aggregates.rs` |
-| Every 1,024 steps of a sort whose comparisons are expensive or whose items are series: the C callback sort (also at its start), the sorts of the output, the order of a collected result | `c_abi/sort.rs`, `operators/graph/mod.rs`, `model/result.rs` |
+| Every 1,024 steps of a sort whose comparisons are expensive or whose items are series: the sorts of the operators and of a matrix answer | `operators/graph/mod.rs`, `http/output.rs` |
 | Each operand of a chain of operators, when the query finishes after its last step | `finish_operators`, `graph_run/mod.rs` |
-| Each output chunk and the commit | `c_abi/output.rs`, `model/result.rs` |
+| Each output chunk and the commit | `eval/execution/mod.rs` |
+| Every 8 KB of JSON, before the body gets it, and before the last part of a query or metadata answer | `Writer::step`, `http/json.rs`; `http/output.rs`, `http/discovery.rs` |
 
 A new operator needs no check of its own if it runs in the graph and reads its samples through a row. Add one only for
 a loop over all series that does expensive work for each of them outside a step.
@@ -36,27 +37,24 @@ a loop over all series that does expensive work for each of them outside a step.
 ## What a check does not cover
 
 - **One value.** Compiling a regex, matching it, hashing or copying one label, reading one number, the arithmetic of
-  one histogram and the visit of its buckets (`netdata_promql_callback_histogram_buckets`) run to the end. Their time
-  grows with the size of that one value.
+  one histogram and the JSON of its buckets run to the end. Their time grows with the size of that one value.
 - **The compilation.** It checks once, at its start. Its time grows with the length of the query: about a second for the
   worst shape found (400,000 operators) in a query of 1 MiB.
 - **The annotations.** They are merged after the last step. A million different ones take about a second.
-- **A provider call.** The engine cannot interrupt a callback. The provider asks for the state of the control itself
-  (`netdata_promql_callback_control_state`).
-- **A failure that has returned.** The error of a provider or of an output callback keeps precedence over a later
-  cancellation.
+- **A provider call.** The engine cannot interrupt it. The provider watches the flag and the time itself.
+- **A failure that has returned.** The error of a provider or of the output keeps precedence over a later cancellation.
 
 ## The Agent's side
 
 - `src/web/api/promql/operations.c` sets the flag when the client has gone (it looks once per second) and when the
-  Agent shuts down; a cancel message of Netdata Cloud sets it too. The deadline comes from the `timeout` parameter or
-  from the request; the earlier of the two applies. A query without either gets 2 minutes; discovery and metadata
-  requests without a deadline have none.
-- `netdata_promql_control_state` and `netdata_promql_callback_control_state` report the status and the time left from
-  one observation of the clock. The Agent calls them through `promql_read_status` and `promql_read_poll`
-  (`read-frame.h`): at the entry of its provider callbacks, in its metadata loops, in its output sink and encoders,
-  and, through dbengine's read operation, when a page is loaded (`rrdeng_read_operation_poll` in
-  `src/database/engine/demand.c`). A point of the page that a cursor already holds is read without asking.
+  Agent shuts down; a cancel message of Netdata Cloud sets it too. The Agent also gives the time that the client still
+  allows. For a query, the engine takes the earlier of that and the `timeout` parameter, or 2 minutes without either
+  (`deadline`, `http/mod.rs`); discovery and metadata requests have only the client's limit.
+- The C reader polls the same flag and a deadline on its own clock, which it sets when it opens (`promql_read_status` and
+  `promql_read_poll`, `read-frame.h`): when it opens anything, for each series, in its metadata loops, and, through
+  dbengine's read operation, when a page is loaded (`rrdeng_read_operation_poll` in `src/database/engine/demand.c`). A
+  point of the page that a cursor already holds is read without asking. The first interruption stays for the rest of the
+  request.
 
 ## Tests
 
@@ -69,11 +67,11 @@ a loop over all series that does expensive work for each of them outside a step.
 - The other tests of that file cancel while work is counted and bound the work that still follows.
 - `a_stride_checks_once_per_1024_steps`, `a_row_checks_when_it_begins_and_once_per_1024_points` and
   `a_stopped_query_opens_no_cursor` (`storage/mod.rs`) pin the check itself, for a cancellation and for a deadline.
-- `control_snapshot_samples_one_clock_and_preserves_cancellation_precedence` (`storage/mod.rs`) and
-  `owned_and_borrowed_control_snapshots_preserve_status_and_remaining_time` (`c_abi/tests.rs`) cover the two exports.
-- `c/control_poll.c` calls the owned export in a loop. Its arguments are the mode (0 no deadline, 1 active deadline,
-  2 expired deadline, 3 cancelled with a deadline) and the number of calls. `c/long_window_under_deadline.c` runs a long
-  window under a deadline that has passed and checks that the query closes every handle.
+- `control_snapshot_samples_one_clock_and_preserves_cancellation_precedence` (`storage/mod.rs`) covers the status and
+  the time left that the Agent's reader gets.
+- `the_flag_and_the_time_of_the_agent_stop_a_request` (`agent/tests.rs`) and
+  `an_answer_that_fails_late_is_replaced_by_the_error` (`http/tests.rs`) stop a request while it reads and while it
+  writes.
 
 Measured with 100,000 series of 8 points in the development build on a busy machine, 55 query shapes: the longest
 stretch between two checks was 0.6 seconds (the groups of one step of `count_values`), then 0.4 seconds (the states of

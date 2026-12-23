@@ -46,9 +46,9 @@ fn histogram_count_over_rate_preserves_bucket_resets_before_projection() {
             4,
         ),
     ] {
-        let query = Engine::default()
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(6, 1, 2);
         provider.series[0].source.sample = sample::<true>;
         provider.series[1].source.sample = sample::<false>;
@@ -101,7 +101,6 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     for (expression, expected) in [
         ("abs(histogram_quantile(0.5, counter_total))", 2.0_f64),
         (
@@ -119,9 +118,9 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
             1.0,
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = histogram;
         let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000));
@@ -148,7 +147,7 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
             delayed_name_removal: delayed,
             ..EngineOptions::default()
         };
-        let query = engine.compile(expression, options, &control).unwrap();
+        let query = CompiledQuery::compile(expression, options, &control).unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         provider.series[0].source.sample = histogram;
         let (answer, work) = collect(&query, &provider, ticks);
@@ -165,13 +164,12 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
         reference::check(&query, None, &answer, &work);
     }
 
-    let query = engine
-        .compile(
-            b"histogram_quantile(2, missing)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"histogram_quantile(2, missing)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(0, 1, 0);
     let (answer, work) = collect(&query, &provider, range(2000, 4000, 1000));
     assert!(answer.series.is_empty());
@@ -189,14 +187,12 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
 #[test]
 fn dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings() {
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"histogram_quantile(time(), missing @ 3)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"histogram_quantile(time(), missing @ 3)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let request = range(2000, 4000, 1000);
     let (actual, observed) = collect(&query, &FixtureProvider::new(0, 1, 0), request);
     assert!(actual.series.is_empty());
@@ -208,7 +204,6 @@ fn dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings() {
 #[test]
 fn raw_histogram_count_and_sum_use_composable_map_nodes() {
     let control = Control::default();
-    let engine = Engine::default();
     for (function, aggregate, values) in [
         ("histogram_count", "sum", [2.0_f64, 4.0, 6.0]),
         ("histogram_sum", "sum", [4.0_f64, 8.0, 12.0]),
@@ -218,9 +213,9 @@ fn raw_histogram_count_and_sum_use_composable_map_nodes() {
             let modifier = if fixed { " @ 1" } else { "" };
             let expression =
                 format!("{function}({aggregate} by(__name__,job)(counter_total{modifier}))");
-            let query = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let mut provider = FixtureProvider::new(3, 17, 2);
             for series in &mut provider.series {
                 series.source.sample = native_counter;
@@ -266,9 +261,9 @@ fn raw_histogram_count_and_sum_use_composable_map_nodes() {
     for fixed in [false, true] {
         let modifier = if fixed { " @ 1" } else { "" };
         let expression = format!("histogram_count(sum(counter_total{modifier}))");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(3, 17, 2);
         let request = if fixed {
             range(2000, 4000, 1000)
@@ -285,19 +280,17 @@ fn raw_histogram_count_and_sum_use_composable_map_nodes() {
 #[test]
 fn histogram_graph_root_projects_native_labels_and_joins_disjoint_ticks() {
     let control = Control::default();
-    let engine = Engine::default();
     for delayed in [true, false] {
-        let query = engine
-            .compile(
-                br#"histogram_fraction(-Inf,+Inf,{job="worker"})"#,
-                EngineOptions {
-                    delayed_name_removal: delayed,
-                    lookback_ms: 500,
-                    ..Default::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            br#"histogram_fraction(-Inf,+Inf,{job="worker"})"#,
+            EngineOptions {
+                delayed_name_removal: delayed,
+                lookback_ms: 500,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(1, 1, 2);
         for (i, series) in provider.series.iter_mut().enumerate() {
             series.labels = vec![
@@ -332,7 +325,7 @@ fn histogram_graph_root_projects_native_labels_and_joins_disjoint_ticks() {
                 "vector cannot contain metrics with the same labelset"
             )))
         ));
-        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        assert_eq!(sink.commits, 0);
         provider.assert_closed();
     }
 }
@@ -340,21 +333,19 @@ fn histogram_graph_root_projects_native_labels_and_joins_disjoint_ticks() {
 #[test]
 fn histogram_graph_root_plural_collision_yields_to_a_later_required_read() {
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            br#"histogram_quantiles(counter_total,"start",0.25,0.75)"#,
-            EngineOptions {
-                parser: ParserOptions {
-                    experimental_functions: true,
-                    ..Default::default()
-                },
-                delayed_name_removal: true,
+    let query = CompiledQuery::compile(
+        br#"histogram_quantiles(counter_total,"start",0.25,0.75)"#,
+        EngineOptions {
+            parser: ParserOptions {
+                experimental_functions: true,
                 ..Default::default()
             },
-            &control,
-        )
-        .unwrap();
+            delayed_name_removal: true,
+            ..Default::default()
+        },
+        &control,
+    )
+    .unwrap();
     for source_fails in [false, true] {
         let mut provider = FixtureProvider::new(3, 1, 2);
         for series in &mut provider.series {
@@ -389,7 +380,7 @@ fn histogram_graph_root_plural_collision_yields_to_a_later_required_read() {
                 report.result
             );
         }
-        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        assert_eq!(sink.commits, 0);
         provider.assert_closed();
     }
 }
@@ -415,7 +406,6 @@ fn histogram_graph_classic_monotonicity_counts_shared_callbacks() {
         series.source.sample = sample;
     }
     let control = Control::default();
-    let engine = Engine::default();
     for (expression, occurrences, position) in [
         ("histogram_quantile(.5, counter_total)", 10, "(1:24)"),
         ("abs(histogram_quantile(.5, counter_total))", 10, "(1:28)"),
@@ -425,9 +415,9 @@ fn histogram_graph_classic_monotonicity_counts_shared_callbacks() {
             "(1:50)",
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
         // Corrected buckets are 2n, 2n, 4n. Both calls select the first bound.
         assert_eq!(
@@ -506,7 +496,6 @@ fn general_map_classic_and_plural_histogram_calls() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     for (call, expected) in [
         ("histogram_quantile(0.5, {job=\"worker\"})", 1.5_f64),
         ("histogram_fraction(1, 3, {job=\"worker\"})", 0.5_f64),
@@ -517,9 +506,9 @@ fn general_map_classic_and_plural_histogram_calls() {
             } else {
                 call.to_owned()
             };
-            let query = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let provider = classic_histogram();
             let request = if fixed {
                 range(2000, 4000, 1000)
@@ -543,19 +532,18 @@ fn general_map_classic_and_plural_histogram_calls() {
         }
     }
 
-    let query = engine
-        .compile(
-            br#"histogram_quantiles({job="worker"},"quantile",0.25,0.75)"#,
-            EngineOptions {
-                parser: ParserOptions {
-                    experimental_functions: true,
-                    ..ParserOptions::default()
-                },
-                ..EngineOptions::default()
+    let query = CompiledQuery::compile(
+        br#"histogram_quantiles({job="worker"},"quantile",0.25,0.75)"#,
+        EngineOptions {
+            parser: ParserOptions {
+                experimental_functions: true,
+                ..ParserOptions::default()
             },
-            &control,
-        )
-        .unwrap();
+            ..EngineOptions::default()
+        },
+        &control,
+    )
+    .unwrap();
     let provider = classic_histogram();
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(answer.series.len(), 2);
@@ -582,13 +570,12 @@ fn general_map_classic_and_plural_histogram_calls() {
     drop(query);
     provider.assert_closed();
 
-    let query = engine
-        .compile(
-            br#"histogram_quantile(0.5, {job="worker"})"#,
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        br#"histogram_quantile(0.5, {job="worker"})"#,
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = classic_histogram();
     for series in &mut provider.series {
         series
@@ -696,14 +683,11 @@ fn delayed_cleanup_failure_keeps_the_annotations_of_the_whole_evaluation() {
         ),
     ];
     let control = Control::default();
-    let engine = Engine::default();
     for page in [1, 17, 1024] {
         for (expression, request, expected) in &cases {
-            let query = engine
-                .compile(expression.as_bytes(), options, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
             let members = provider(page);
-            let output = EngineAccounting::default().query();
+            let output = QueryAccounting::default();
             let mut sink = Collector::new(&output);
             let report = query.execute_request_reported_in(
                 &members,
@@ -763,7 +747,6 @@ fn histogram_maps_over_grouped_windows_use_the_compiled_bucket_projection() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     let mut provider = binary_provider(4, 1, &[b"m_total", b"m_total"]);
     for member in &mut provider.series {
@@ -777,9 +760,8 @@ fn histogram_maps_over_grouped_windows_use_the_compiled_bucket_projection() {
         ),
         ("histogram_quantile(.5,sum(rate(m_total[3s])))", [0.0, 0.0]),
     ] {
-        let query = engine
-            .compile(expr.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expr.as_bytes(), EngineOptions::default(), &control).unwrap();
         let (answer, _) = collect(&query, &provider, range(3_000, 4_000, 1_000));
         let [row] = &*answer.series else {
             panic!("expected one grouped native result for {expr}")
@@ -802,7 +784,6 @@ fn histogram_window_rate_groups_classic_buckets_at_every_clock() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     let mut provider = FixtureProvider::new(4, 1, 3);
     let bounds: [(&[u8], fn(usize) -> Sample); 3] = [
@@ -834,8 +815,7 @@ fn histogram_window_rate_groups_classic_buckets_at_every_clock() {
             ),
             (format!("histogram_fraction(1,3,{rate})"), 0.5_f64),
         ] {
-            let query = engine
-                .compile(expr.as_bytes(), EngineOptions::default(), &control)
+            let query = CompiledQuery::compile(expr.as_bytes(), EngineOptions::default(), &control)
                 .unwrap();
             let (answer, _) = collect(&query, &provider, request);
             assert!(answer.annotations.is_empty(), "{expr}");
@@ -882,7 +862,6 @@ fn histogram_group_statistics_decode_each_series_before_aggregation() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     let mut provider = FixtureProvider::new(4, 1, 2);
     provider.series[0].source.sample = histogram::<true>;
@@ -892,9 +871,8 @@ fn histogram_group_statistics_decode_each_series_before_aggregation() {
         ("histogram_count(sum(counter_total))", 3.0_f64, 5.0_f64),
         ("histogram_count(avg(counter_total))", 1.5, 2.5),
     ] {
-        let query = engine
-            .compile(expr.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expr.as_bytes(), EngineOptions::default(), &control).unwrap();
         for (time, value, notes) in [(300_000, last, 1), (30_000, first, 0)] {
             let (answer, work) =
                 collect(&query, &provider, QueryRequest::Instant { time_ms: time });
@@ -1009,7 +987,6 @@ fn statistics_windows_forget_the_previous_histogram_where_go_seeks() {
             (&[], &addition),
         ),
     ];
-    let engine = Engine::default();
     let control = Control::default();
     for (index, expr) in [
         "histogram_count(sum_over_time(counter_total[1s]))",
@@ -1018,8 +995,7 @@ fn statistics_windows_forget_the_previous_histogram_where_go_seeks() {
     .into_iter()
     .enumerate()
     {
-        let query = engine
-            .compile(expr.as_bytes(), EngineOptions::default(), &control)
+        let query = CompiledQuery::compile(expr.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         for (name, sample, count, sum, pair) in geometries {
             let (points, notes) = [sum, pair][index];
@@ -1040,7 +1016,6 @@ fn statistics_windows_forget_the_previous_histogram_where_go_seeks() {
 #[test]
 fn histogram_binary_operands_keep_their_own_decoding_mode() {
     use crate::histogram::{FloatHistogram, GAUGE, Span};
-    let engine = Engine::default();
     let control = Control::default();
     let mut provider = FixtureProvider::new(1, 1, 1);
     provider.series[0].source.sample = |_| Sample {
@@ -1071,9 +1046,8 @@ fn histogram_binary_operands_keep_their_own_decoding_mode() {
             26,
         ),
     ] {
-        let query = engine
-            .compile(expr.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expr.as_bytes(), EngineOptions::default(), &control).unwrap();
         let (answer, work) = collect(&query, &provider, QueryRequest::Instant { time_ms: 60_000 });
         assert_eq!(
             floats(&answer.series[0]),

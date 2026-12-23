@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
-    eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
+    eval::execution::{CompiledQuery, EngineOptions, ExecutionError, QueryRequest},
     model::result::CollectedResult,
     plan::rules::EvaluationError,
     storage::{Control, LabelRef, StorageError, validate_labels},
@@ -62,11 +62,9 @@ fn provider_field_boundaries_are_byte_lengths_and_not_labelset_lengths() {
 
 #[test]
 fn oversized_provider_metadata_fails_before_any_raw_cursor() {
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(b"counter_total", EngineOptions::default(), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"counter_total", EngineOptions::default(), &control).unwrap();
     for oversized_name in [false, true] {
         let mut provider = FixtureProvider::new(1, 1, 1);
         let field = &mut provider.series[0].labels[1];
@@ -96,7 +94,6 @@ fn oversized_provider_metadata_fails_before_any_raw_cursor() {
 
 #[test]
 fn label_operations_check_only_the_materialized_fields() {
-    let engine = Engine::default();
     let control = Control::default();
     for added in [0, 1, 2] {
         let mut provider = FixtureProvider::new(1, 1, 1);
@@ -104,9 +101,8 @@ fn label_operations_check_only_the_materialized_fields() {
         let separator = "x".repeat(added);
         let source =
             format!("label_join(counter_total,\"out\",\"{separator}\",\"job\",\"missing\")");
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
         let report =
             query.collect_reported(&provider, QueryRequest::Instant { time_ms: 1000 }, &control);
         if added == 0 {
@@ -128,7 +124,6 @@ fn label_operations_check_only_the_materialized_fields() {
 
 #[test]
 fn absence_materializes_after_provisional_set_and_delete() {
-    let engine = Engine::default();
     let control = Control::default();
     let provider = FixtureProvider::new(0, 1, 0);
     let value = "v".repeat(BOUNDARY);
@@ -137,9 +132,8 @@ fn absence_materializes_after_provisional_set_and_delete() {
             "absent(m{{k=\"{value}\"{}}})",
             if remove { ",k=\"x\"" } else { "" }
         );
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
         let report =
             query.collect_reported(&provider, QueryRequest::Instant { time_ms: 0 }, &control);
         if remove {
@@ -156,7 +150,6 @@ fn absence_materializes_after_provisional_set_and_delete() {
 
 #[test]
 fn generated_names_are_validated_before_count_grouping() {
-    let engine = Engine::default();
     let control = Control::default();
     let provider = FixtureProvider::new(1, 1, 1);
     for length in [BOUNDARY - 1, BOUNDARY, BOUNDARY + 1] {
@@ -167,9 +160,9 @@ fn generated_names_are_validated_before_count_grouping() {
             } else {
                 format!("label_join(counter_total,\"{name}\",\"\",\"job\")")
             };
-            let query = engine
-                .compile(source.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let report = query.collect_reported(
                 &provider,
                 QueryRequest::Instant { time_ms: 1000 },
@@ -196,7 +189,6 @@ fn generated_names_are_validated_before_count_grouping() {
 
 #[test]
 fn replacements_validate_generated_fields_but_allow_unmatched_strings_and_deletions() {
-    let engine = Engine::default();
     let control = Control::default();
     let provider = FixtureProvider::new(1, 1, 1);
     for length in [BOUNDARY - 1, BOUNDARY, BOUNDARY + 1] {
@@ -209,9 +201,9 @@ fn replacements_validate_generated_fields_but_allow_unmatched_strings_and_deleti
                 }
                 _ => format!("label_replace(counter_total,\"{bytes}\",\"\",\"job\",\"worker\")"),
             };
-            let query = engine
-                .compile(source.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let report = query.collect_reported(
                 &provider,
                 QueryRequest::Instant { time_ms: 1000 },

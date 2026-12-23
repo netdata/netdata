@@ -29,7 +29,7 @@
     "numbers": "Sixteen hexadecimal digits encode binary64 bits; no JSON-number conversion.",
     "inputs": "Ordered series and strictly increasing mixed float/integer-histogram/float-histogram sample timelines, with optional start timestamps.",
     "outputs": "Scalar, string, vector, matrix or error; complete float histograms, rows and diagnostics captured before query Close.",
-    "boundary": "Internal test interchange only. Production ABI, API and Cloud transport are separate contracts."
+    "boundary": "Internal test interchange only. The production interface, API and Cloud transport are separate contracts."
   },
   "mandatory_corpora": {
     "upstream_evaluation": {
@@ -67,24 +67,24 @@
     }
   },
   "approved_core_runtime": {
-    "storage": "Typed C cursors; one raw page per active cursor, chronological operator state and exact replay; common single-selector schedules reuse the held page. Exact temporal sorting uses engine RAM; DBengine cache reuse belongs to the separately qualified Netdata provider.",
-    "output": "Synchronous incremental borrowed chunks, provisional until final success; independently owned convenience collector.",
+    "storage": "Typed cursors; one raw page per active cursor, chronological operator state and exact replay; common single-selector schedules reuse the held page. Exact temporal sorting uses engine RAM; DBengine cache reuse belongs to the separately qualified Netdata provider.",
+    "output": "Synchronous incremental borrowed chunks, provisional until final success.",
     "observations": "Cumulative samples, work and provider calls, the peak of owned sample units, active/peak executions and per-query elapsed time; no byte figures.",
     "regex_matcher": "Approved option 8.C: retain the qualified matcher.",
     "enforcement": "All engine resource caps disabled for now. Caller cancellation/deadlines remain explicit.",
     "future_policy": "Device-adaptive enforcement remains a later runtime/integration design; no fixed profile or adaptive formula selected.",
-    "status": "Implemented independent Rust/C-interface expression runtime; finite native/foreign, ownership and C caller cohorts retain their actual source and interface versions in core-qualification.json (retired; git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/core-qualification.json). Netdata contexts/DBengine and live API integration is implemented and qualified separately in the containing repository's tests/promql-integration/.",
+    "status": "Implemented Rust expression runtime; finite native/foreign, ownership and C caller cohorts retain their actual source and interface versions in core-qualification.json (retired; git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/core-qualification.json). Netdata contexts/DBengine and live API integration is implemented and qualified separately in the containing repository's tests/promql-integration/.",
     "cooperative_control": {
       "query_walks": "The engine checks the cancellation flag and the deadline at the places that CONTROL_POLLING.md lists: before provider calls, at each evaluation step and operator, every 1,024 points or rows, and at each output chunk. The code between two checks records work and knows no control.",
       "provider_failure_precedence": "An already returned provider failure keeps precedence while transporting its diagnostics; the work of that transport stays counted.",
       "diagnostic_publication": "Formatting uses separate candidate storage before publishing the complete message.",
       "blocking_callbacks": "No preemption of a blocking foreign callback is promised.",
-      "enforcement": "Explicit caller controls only; resource limits and implicit query timeouts remain disabled."
+      "enforcement": "Explicit caller controls only; resource limits remain disabled. The HTTP API gives a query without a deadline 2 minutes."
     },
     "protocol_primitives": {
       "requests": "Additive precise instant/range requests preserve the existing millisecond API and converge into the same checked execution ownership.",
-      "parsing": "Pinned time/duration parsing and owned metric-selector parsing, matcher order, errors, spans, nonempty guard and conjunctions are exposed through Rust and the C ABI.",
-      "formatting": "Pinned sample/scalar float and timestamp text are returned as length-delimited ASCII. The caller owns quoting, envelope JSON and HTTP parameter validation.",
+      "parsing": "Pinned time/duration parsing and owned metric-selector parsing, matcher order, errors, spans, nonempty guard and conjunctions.",
+      "formatting": "Pinned sample/scalar float and timestamp text are ASCII. src/http owns quoting, envelope JSON and HTTP parameter validation.",
       "qualification": "New source-bound protocol and precision cohorts supplement historical complete expression cohorts. The primitives do not qualify an HTTP router, live dbengine provider or response transport."
     },
     "basic_statistics": {

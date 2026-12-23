@@ -7,15 +7,12 @@ use crate::testing::test_storage::counter;
 struct Sink {
     points: Vec<(i64, u64)>,
     committed: bool,
-    aborted: bool,
 }
 
 impl OutputSink for Sink {
-    fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
-        Ok(())
-    }
+    fn begin(&mut self, _: OutputHeader) {}
 
-    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
+    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), ExecutionError> {
         if let OutputChunk::Series { labels, points, .. } = chunk {
             assert!(labels.iter().all(|label| label.name != b"__name__"));
             for point in points {
@@ -28,19 +25,23 @@ impl OutputSink for Sink {
         Ok(())
     }
 
-    fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
+    fn commit(&mut self, _: &QueryObservations) -> Result<(), ExecutionError> {
         self.committed = true;
         Ok(())
     }
 
-    fn abort(&mut self) {
-        self.aborted = true;
+    fn final_identity(
+        &mut self,
+        _: usize,
+        _: usize,
+        _: crate::storage::LabelsRef<'_>,
+    ) -> Result<(), ExecutionError> {
+        unreachable!("no delayed name")
     }
 }
 
 #[test]
 fn label_calls_preserve_selector_values_and_rewrite_each_fixed_or_moving_member() {
-    let engine = Engine::default();
     let control = Control::default();
     for (selector, values) in [
         ("counter_total", [3.0_f64, 4.0, 5.0]),
@@ -49,9 +50,9 @@ fn label_calls_preserve_selector_values_and_rewrite_each_fixed_or_moving_member(
         let expression = format!(
             r#"label_replace(label_join({selector}, "row", "/", "job", "instance"), "__name__", "$1", "row", "(.*)")"#
         );
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(8, 1, 2);
         let report = query.collect_reported(
             &provider,
@@ -97,7 +98,6 @@ fn label_calls_preserve_selector_values_and_rewrite_each_fixed_or_moving_member(
 
 #[test]
 fn a_fixed_literal_map_preserves_filter_values_and_repeats_one_physical_result() {
-    let engine = Engine::default();
     let control = Control::default();
     let request = QueryRequest::Range {
         start_ms: 7000,
@@ -109,9 +109,8 @@ fn a_fixed_literal_map_preserves_filter_values_and_repeats_one_physical_result()
         ("counter_total @ 4 < bool 3", 0.0, false),
         ("(-2) * last_over_time(counter_total[3s] @ 4)", -8.0, false),
     ] {
-        let query = engine
-            .compile(expr.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expr.as_bytes(), EngineOptions::default(), &control).unwrap();
         let provider = FixtureProvider::new(8, 1, 2);
         let output = query
             .collect_reported(&provider, request, &control)
@@ -150,13 +149,12 @@ fn a_fixed_literal_map_preserves_filter_values_and_repeats_one_physical_result()
 #[test]
 fn a_fixed_value_map_reads_each_member_once_and_uses_the_request_output_clock() {
     let control = Control::default();
-    let query = Engine::default()
-        .compile(
-            b"abs(counter_total @ 2 offset 500ms)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"abs(counter_total @ 2 offset 500ms)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let request = QueryRequest::Range {
         start_ms: 6000,
         end_ms: 8399,
@@ -192,21 +190,20 @@ fn a_fixed_direct_clock_uses_the_raw_lookup_and_counts_one_read() {
         ("timestamp(counter_total @ 4 offset -1s)", 4.0_f64),
         ("abs(start_timestamp(counter_total @ 4 offset -1s))", 1.5),
     ] {
-        let query = Engine::default()
-            .compile(
-                expression.as_bytes(),
-                EngineOptions {
-                    parser: ParserOptions {
-                        experimental_functions: true,
-                        ..ParserOptions::default()
-                    },
-                    lookback_ms: 2000,
-                    start_timestamps: true,
-                    ..EngineOptions::default()
+        let query = CompiledQuery::compile(
+            expression.as_bytes(),
+            EngineOptions {
+                parser: ParserOptions {
+                    experimental_functions: true,
+                    ..ParserOptions::default()
                 },
-                &control,
-            )
-            .unwrap();
+                lookback_ms: 2000,
+                start_timestamps: true,
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(8, 2, 1);
         provider.series[0].source.sample = |index| Sample {
             start_time_ms: 1500,
@@ -269,9 +266,9 @@ fn request_clock_maps_evaluate_after_the_fixed_child() {
             3,
         ),
     ] {
-        let query = Engine::default()
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(10, 4, 1);
         if histogram {
             provider.series[0].source.sample = |i| Sample {
@@ -323,16 +320,15 @@ fn fixed_clock_faults_follow_the_lookup_and_the_original_storage_bounds() {
         ("4 offset 1s", 1, true, false),
         ("4 offset -8s", 0, false, false),
     ] {
-        let query = Engine::default()
-            .compile(
-                format!("timestamp(counter_total @ {reference})").as_bytes(),
-                EngineOptions {
-                    lookback_ms: 3000,
-                    ..EngineOptions::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            format!("timestamp(counter_total @ {reference})").as_bytes(),
+            EngineOptions {
+                lookback_ms: 3000,
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(16, 16, 1);
         provider.series[0].source.fail_page = Some(fail_page);
         provider.series[0].source.fail_terminal = fail_terminal;
@@ -353,7 +349,7 @@ fn fixed_clock_faults_follow_the_lookup_and_the_original_storage_bounds() {
                     StorageError::Provider(_)
                 )))
             ));
-            assert!(sink.aborted && sink.points.is_empty());
+            assert!(!sink.committed && sink.points.is_empty());
         }
         provider.assert_closed();
     }
@@ -369,7 +365,6 @@ fn a_fixed_request_boundary_uses_the_requested_time_even_between_output_ticks() 
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     let request = QueryRequest::Range {
         start_ms: 1000,
         end_ms: 4250,
@@ -380,13 +375,12 @@ fn a_fixed_request_boundary_uses_the_requested_time_even_between_output_ticks() 
         ("end()", 5.0),
         ("end() offset 250ms", 4.0),
     ] {
-        let query = engine
-            .compile(
-                format!("abs(counter_total @ {reference})").as_bytes(),
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            format!("abs(counter_total @ {reference})").as_bytes(),
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(5, 1, 1);
         provider.series[0].source.sample = sample;
         let mut sink = Sink::default();
@@ -444,13 +438,15 @@ fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks(
     }
 
     impl OutputSink for HistogramSink {
-        fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
-            Ok(())
-        }
+        fn begin(&mut self, _: OutputHeader) {}
 
-        fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), Vec<u8>> {
+        fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), ExecutionError> {
             if let OutputChunk::Series { labels, points, .. } = chunk {
-                assert!(labels.iter().any(|label| label.name == b"__name__"));
+                // Later chunks of a series may come without its labels.
+                assert!(
+                    labels.iter().any(|label| label.name == b"__name__")
+                        || labels.is_empty() && self.points > 0
+                );
                 for point in points {
                     assert_eq!(point.time_ms, self.first + self.points * 1000);
                     let SampleValueRef::FloatHistogram(h) = point.value else {
@@ -463,19 +459,23 @@ fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks(
             Ok(())
         }
 
-        fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
+        fn commit(&mut self, _: &QueryObservations) -> Result<(), ExecutionError> {
             Ok(())
         }
 
-        fn abort(&mut self) {
-            panic!("fixed histogram aborted")
+        fn final_identity(
+            &mut self,
+            _: usize,
+            _: usize,
+            _: crate::storage::LabelsRef<'_>,
+        ) -> Result<(), ExecutionError> {
+            unreachable!("no delayed name")
         }
     }
 
     let control = Control::default();
-    let query = Engine::default()
-        .compile(b"counter_total @ 1", EngineOptions::default(), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"counter_total @ 1", EngineOptions::default(), &control).unwrap();
     let peaks = [4, 400].map(|ticks| {
         let mut provider = FixtureProvider::new(1, 1, 1);
         provider.series[0].source.sample = histogram;
@@ -505,16 +505,15 @@ fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks(
     assert_eq!(peaks[0], peaks[1]);
 
     // The same disk point is exact at 1s, within lookback at 2s and expired at 3s.
-    let moving = Engine::default()
-        .compile(
-            b"counter_total",
-            EngineOptions {
-                lookback_ms: 1500,
-                ..EngineOptions::default()
-            },
-            &control,
-        )
-        .unwrap();
+    let moving = CompiledQuery::compile(
+        b"counter_total",
+        EngineOptions {
+            lookback_ms: 1500,
+            ..EngineOptions::default()
+        },
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(1, 1, 1);
     provider.series[0].source.sample = histogram;
     let mut sink = HistogramSink {
@@ -539,7 +538,6 @@ fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks(
 #[test]
 fn nested_maps_keep_distinct_rows_with_the_same_intermediate_hash() {
     let control = Control::default();
-    let engine = Engine::default();
     let expression = b"abs(histogram_count({__name__=~\"a|b\"}))";
     let request = QueryRequest::Instant { time_ms: 1000 };
 
@@ -549,16 +547,15 @@ fn nested_maps_keep_distinct_rows_with_the_same_intermediate_hash() {
         b"Bbbbb\x1d\x3d\x12\x15\x19\x40\x4c\x18\xf5ad!",
     ];
     for delayed in [false, true] {
-        let query = engine
-            .compile(
-                expression,
-                EngineOptions {
-                    delayed_name_removal: delayed,
-                    ..Default::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expression,
+            EngineOptions {
+                delayed_name_removal: delayed,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(1, 1, 2);
         for (i, row) in provider.series.iter_mut().enumerate() {
             let name = [b"a", b"b"][i];
@@ -591,7 +588,6 @@ fn nested_maps_keep_distinct_rows_with_the_same_intermediate_hash() {
 #[test]
 fn a_single_map_only_checks_productive_label_hashes_at_their_owner() {
     let control = Control::default();
-    let engine = Engine::default();
     let [first, second] = crate::testing::test_storage::FULL_LABEL_HASH_COLLISION_VALUES;
     let requests = [
         QueryRequest::Instant { time_ms: 1000 },
@@ -607,16 +603,15 @@ fn a_single_map_only_checks_productive_label_hashes_at_their_owner() {
         },
     ];
     for delayed in [false, true] {
-        let query = engine
-            .compile(
-                b"abs({__name__=~\"a|b\"})",
-                EngineOptions {
-                    delayed_name_removal: delayed,
-                    ..Default::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"abs({__name__=~\"a|b\"})",
+            EngineOptions {
+                delayed_name_removal: delayed,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         for request in requests {
             for identical_input in [false, true] {
                 let mut provider = FixtureProvider::new(1, 1, 2);
@@ -642,12 +637,12 @@ fn a_single_map_only_checks_productive_label_hashes_at_their_owner() {
                     ));
                     let uncollapsed = matches!(request, QueryRequest::Range { start_ms, end_ms, .. } if start_ms != end_ms);
                     assert_eq!(sink.points.len(), usize::from(delayed && !uncollapsed));
-                    assert!(sink.aborted && !sink.committed);
+                    assert!(!sink.committed);
                 } else {
                     // Equal hashes do not make distinct projected label sets duplicates.
                     report.result.unwrap();
                     assert_eq!(sink.points.len(), 2);
-                    assert!(sink.committed && !sink.aborted);
+                    assert!(sink.committed);
                 }
 
                 // The second label hash still collides when its sample is stale.
@@ -661,7 +656,7 @@ fn a_single_map_only_checks_productive_label_hashes_at_their_owner() {
                 let report = query.execute_reported(&provider, request, &control, &mut sink);
                 report.result.unwrap();
                 assert_eq!(sink.points, [(1000, 1.0_f64.to_bits())]);
-                assert!(sink.committed && !sink.aborted);
+                assert!(sink.committed);
                 provider.assert_closed();
             }
         }
@@ -672,16 +667,15 @@ fn a_single_map_only_checks_productive_label_hashes_at_their_owner() {
 fn a_late_provider_failure_precedes_a_productive_map_collision() {
     let control = Control::default();
     for delayed in [false, true] {
-        let query = Engine::default()
-            .compile(
-                b"timestamp(counter_total)",
-                EngineOptions {
-                    delayed_name_removal: delayed,
-                    ..Default::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"timestamp(counter_total)",
+            EngineOptions {
+                delayed_name_removal: delayed,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(1, 1, 3);
         provider.series[1].labels = provider.series[0].labels.clone();
         provider.series[2].source.fail_page = Some(0);
@@ -698,7 +692,7 @@ fn a_late_provider_failure_precedes_a_productive_map_collision() {
                 StorageError::Provider(_)
             )))
         ));
-        assert!(sink.aborted && sink.points.is_empty());
+        assert!(!sink.committed && sink.points.is_empty());
         provider.assert_closed();
     }
 }
@@ -706,14 +700,13 @@ fn a_late_provider_failure_precedes_a_productive_map_collision() {
 #[test]
 fn a_late_selector_error_aborts_emitted_clock_values_after_releasing_the_cursor() {
     let control = Control::default();
-    let engine = Engine::default();
     for (expression, first_value) in [
         ("timestamp(counter_total)", 1.0_f64),
         ("timestamp(abs(counter_total))", 1.5_f64),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let request = QueryRequest::Range {
             start_ms: 1500,
             end_ms: 4500,
@@ -731,7 +724,7 @@ fn a_late_selector_error_aborts_emitted_clock_values_after_releasing_the_cursor(
         ));
         assert_eq!(sink.points, [(1500, first_value.to_bits())], "{expression}");
         assert!(!sink.committed);
-        assert!(sink.aborted);
+        assert!(!sink.committed);
         assert_eq!(report.observations.output_samples, 1);
         // Only the first lookup selected its sample.
         assert_eq!(report.observations.statistics.samples.samples_read, 1);
@@ -750,13 +743,12 @@ fn a_late_selector_error_aborts_emitted_clock_values_after_releasing_the_cursor(
 #[test]
 fn direct_clocks_reach_earlier_member_faults_before_reading_later_ticks() {
     let control = Control::default();
-    let query = Engine::default()
-        .compile(
-            b"timestamp(counter_total)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"timestamp(counter_total)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let request = QueryRequest::Range {
         start_ms: 1000,
         end_ms: 4000,
@@ -777,7 +769,7 @@ fn direct_clocks_reach_earlier_member_faults_before_reading_later_ticks() {
     ));
     assert_eq!(sink.points, [(1000, 1.0f64.to_bits())]);
     assert!(!sink.committed);
-    assert!(sink.aborted);
+    assert!(!sink.committed);
     assert_eq!(report.observations.samples_fetched, 1);
     for row in &provider.series {
         assert_eq!(row.source.counters.next_calls.load(Ordering::Relaxed), 1);
@@ -795,13 +787,12 @@ fn direct_clocks_reuse_sparse_predecessors_and_stop_after_the_final_hit() {
     }
 
     let control = Control::default();
-    let query = Engine::default()
-        .compile(
-            b"timestamp(counter_total)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"timestamp(counter_total)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let request = QueryRequest::Range {
         start_ms: 1000,
         end_ms: 4000,
@@ -816,7 +807,7 @@ fn direct_clocks_reuse_sparse_predecessors_and_stop_after_the_final_hit() {
     let report = query.execute_reported(&provider, request, &control, &mut sink);
     report.result.unwrap();
     assert!(sink.committed);
-    assert!(!sink.aborted);
+    assert!(sink.committed);
     let first = 1.0f64.to_bits();
     let last = 4.0f64.to_bits();
     assert_eq!(
@@ -843,7 +834,6 @@ fn direct_clocks_reuse_sparse_predecessors_and_stop_after_the_final_hit() {
 #[test]
 fn a_final_typed_hit_does_not_poll_the_provider_after_its_endpoint() {
     let control = Control::default();
-    let engine = Engine::default();
     let request = QueryRequest::Range {
         start_ms: 1000,
         end_ms: 4000,
@@ -854,9 +844,9 @@ fn a_final_typed_hit_does_not_poll_the_provider_after_its_endpoint() {
         "abs(counter_total)",
         "timestamp(abs(counter_total))",
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.fail_page = Some(4);
         let report = query.collect_reported(&provider, request, &control);
@@ -878,16 +868,15 @@ fn a_sparse_value_selector_delivers_each_forward_point_once_without_seeking() {
     }
 
     let control = Control::default();
-    let query = Engine::default()
-        .compile(
-            b"abs(counter_total)",
-            EngineOptions {
-                lookback_ms: 500,
-                ..Default::default()
-            },
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"abs(counter_total)",
+        EngineOptions {
+            lookback_ms: 500,
+            ..Default::default()
+        },
+        &control,
+    )
+    .unwrap();
     let mut delivered = Vec::new();
     for page_size in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(4, page_size, 1);
@@ -946,9 +935,9 @@ fn histogram_map_errors_follow_the_completed_input_and_the_evaluation_clock() {
         "histogram_stdvar(counter_total)",
         "abs(histogram_stddev(counter_total))",
     ] {
-        let query = Engine::default()
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         for failed_member in [None, Some(0), Some(1)] {
             let mut provider = FixtureProvider::new(3, 1, 2);
             // The first roster member fails arithmetic at 2s, the other at 1s.

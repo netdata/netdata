@@ -23,14 +23,12 @@ fn moving_windows_read_only_as_far_as_the_final_tick_requires() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     for expr in [
         "rate(counter_total[5m])",
         "max_over_time(counter_total[5m])",
     ] {
-        let query = engine
-            .compile(expr.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expr.as_bytes(), EngineOptions::default(), &control).unwrap();
         let cases: [(fn(usize) -> Sample, usize, i64, usize, bool); 5] = [
             (exact, 10, 600_000, 10, true),
             (with_successor, 11, 625_000, 11, true),
@@ -82,7 +80,6 @@ fn moving_histogram_headers_use_the_original_buckets_for_reset_detection() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     for (function, count, sum, avg) in [
         ("irate", 6_f64, 18_f64, 3_f64),
@@ -90,9 +87,9 @@ fn moving_histogram_headers_use_the_original_buckets_for_reset_detection() {
     ] {
         for (header, expected) in [("count", count), ("sum", sum), ("avg", avg)] {
             let expression = format!("histogram_{header}({function}(counter_total[3s]))");
-            let query = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let mut provider = FixtureProvider::new(2, 1, 1);
             provider.series[0].source.sample = sample;
             let (answer, work) = collect(&query, &provider, range(3000, 5000, 1000));
@@ -134,13 +131,12 @@ fn histogram_replay_keeps_the_forward_cursor_after_an_exact_stale_endpoint() {
     }
 
     let control = Control::default();
-    let query = Engine::default()
-        .compile(
-            b"histogram_count(sum_over_time(counter_total[2s]))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"histogram_count(sum_over_time(counter_total[2s]))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(TIMES.len(), 1, 1);
     provider.series[0].source.sample = sample;
     // The point contract carries this through forward delivery: the assertion lives in the
@@ -175,13 +171,12 @@ fn moving_header_replay_keeps_the_first_members_inferred_reset() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     for (function, count) in [("sum", 20.0_f64), ("avg", 10.0)] {
         let expression = format!("histogram_count({function}_over_time(counter_total[2s]))");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         for first in [7000, 8000] {
             let mut provider = FixtureProvider::new(3, 1, 1);
             provider.series[0].source.sample = sample;
@@ -240,16 +235,14 @@ fn moving_sum_and_average_replay_only_the_histogram_suffix_after_a_float() {
         }
     }
 
-    let engine = Engine::default();
     for (name, hist_value, float_value) in [("sum", 12_f64, 96_f64), ("avg", 6_f64, 48_f64)] {
         let expression = format!("{name}_over_time(counter_total[2s])");
-        let query = engine
-            .compile(
-                expression.as_bytes(),
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expression.as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
         for page_size in [1, 4] {
             let mut provider = FixtureProvider::new(6, page_size, 1);
             provider.series[0].source.sample = sample;
@@ -312,13 +305,12 @@ fn float_windows_drain_before_histograms_beyond_a_gap() {
         }
     }
 
-    let query = Engine::default()
-        .compile(
-            b"sum_over_time(counter_total[2s])",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum_over_time(counter_total[2s])",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     // No sample lands on a tick. The last float window ends at 3 s, before the next live sample.
     for page_size in [1, 4, 17] {
         let mut provider = FixtureProvider::new(6, page_size, 1);
@@ -372,7 +364,6 @@ fn moving_histogram_rates_apply_resets_after_subtraction_in_source_order() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     for (name, expected) in [
         ("increase", [6.666666666666666_f64, 8.]),
@@ -380,9 +371,9 @@ fn moving_histogram_rates_apply_resets_after_subtraction_in_source_order() {
         ("delta", [-1.3333333333333328e16_f64, -1.999999999999999e16]),
     ] {
         let expression = format!("{name}(counter_total[4s])");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         for page_size in [1, 17] {
             let mut provider = FixtureProvider::new(4, page_size, 1);
             provider.series[0].source.sample = sample;
@@ -439,15 +430,13 @@ fn moving_instant_rates_require_two_members_in_each_window_and_use_the_last_pair
     }
 
     for (name, expected) in [("irate", 2_f64), ("idelta", -7_f64)] {
-        let engine = Engine::default();
         let expr = format!("{name}(counter_total[3s])");
-        let query = engine
-            .compile(
-                expr.as_bytes(),
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expr.as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = sample;
         let (answer, _) = collect(&query, &provider, range(3000, 7000, 2000));
@@ -491,21 +480,19 @@ fn moving_float_and_scalar_maps_preserve_the_source_start_rate() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     for start_timestamps in [false, true] {
         for delayed_name_removal in [false, true] {
-            let query = engine
-                .compile(
-                    b"round(rate(counter_total[3s]) * 25 * 60) == 3000",
-                    EngineOptions {
-                        start_timestamps,
-                        delayed_name_removal,
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                b"round(rate(counter_total[3s]) * 25 * 60) == 3000",
+                EngineOptions {
+                    start_timestamps,
+                    delayed_name_removal,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
             let mut provider = FixtureProvider::new(1, 1, 1);
             provider.series[0].source.sample = singleton;
             let (answer, cost) = collect(&query, &provider, range(2000, 5000, 1000));
@@ -546,17 +533,15 @@ fn moving_rate_uses_a_single_source_start_only_inside_the_window() {
         }
     }
 
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"rate(counter_total[3s])",
-            EngineOptions {
-                start_timestamps: true,
-                ..Default::default()
-            },
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"rate(counter_total[3s])",
+        EngineOptions {
+            start_timestamps: true,
+            ..Default::default()
+        },
+        &Control::default(),
+    )
+    .unwrap();
     for typed in [false, true] {
         let mut provider = FixtureProvider::new(1, 1, 1);
         provider.series[0].source.sample = if typed { histogram } else { singleton };
@@ -612,17 +597,15 @@ fn moving_histogram_resets_use_the_hint_and_the_enabled_start_timestamp() {
 
     for (starts, expected) in [(false, [1., 1., 0., 0.]), (true, [1., 2., 1., 0.])] {
         let control = Control::default();
-        let engine = Engine::default();
-        let query = engine
-            .compile(
-                b"resets(counter_total[3s])",
-                EngineOptions {
-                    start_timestamps: starts,
-                    ..Default::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"resets(counter_total[3s])",
+            EngineOptions {
+                start_timestamps: starts,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(3, 1, 1);
         provider.series[0].source.sample = histogram;
         let (result, _) = collect(&query, &provider, range(2000, 5000, 1000));
@@ -647,18 +630,16 @@ fn moving_histogram_resets_use_the_hint_and_the_enabled_start_timestamp() {
 #[test]
 fn a_completed_moving_tick_keeps_its_memberships_when_the_next_read_fails() {
     let control = Control::default();
-    let engine = Engine::default();
     for expr in [
         "changes(counter_total[2s])",
         "count_over_time(counter_total[2s])",
         "deriv(counter_total[2s])",
     ] {
-        let query = engine
-            .compile(expr.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expr.as_bytes(), EngineOptions::default(), &control).unwrap();
         let mut provider = FixtureProvider::new(3, 1, 1);
         provider.series[0].source.fail_position = Some(3);
-        let output = EngineAccounting::default().query();
+        let output = QueryAccounting::default();
         let mut sink = Collector::new(&output);
         let report =
             query.execute_reported(&provider, range(2000, 4000, 1000), &control, &mut sink);
@@ -692,7 +673,6 @@ fn a_stored_window_counts_completed_members_and_stages_only_productive_values() 
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     for (fixed, request, ticks) in [
         (false, QueryRequest::Instant { time_ms: 4000 }, 1),
@@ -703,14 +683,13 @@ fn a_stored_window_counts_completed_members_and_stages_only_productive_values() 
         } else {
             "max_over_time(counter_total[3s])"
         };
-        let query = engine
-            .compile(source.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control).unwrap();
         for fail_second in [false, true] {
             let mut provider = FixtureProvider::new(4, 1, 2);
             provider.series[0].source.sample = mixed;
             provider.series[1].source.fail_page = fail_second.then_some(0);
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let report =
                 query.collect_request_reported_in(&provider, request.into(), &control, &account);
             let counts = &provider.series[0].source.counters;
@@ -753,7 +732,6 @@ fn a_stored_window_counts_completed_members_and_stages_only_productive_values() 
 
 #[test]
 fn computed_clock_maps_preserve_the_fixed_child_and_the_request_ticks() {
-    let engine = Engine::default();
     let mut options = EngineOptions {
         start_timestamps: true,
         ..EngineOptions::default()
@@ -771,9 +749,8 @@ fn computed_clock_maps_preserve_the_fixed_child_and_the_request_ticks() {
             false,
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), options, &Control::default())
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), options, &Control::default()).unwrap();
         let provider = FixtureProvider::new(5, 1, 1);
         let (answer, cost) = collect(&query, &provider, range(1500, 3500, 1000));
         assert!(answer.annotations.is_empty(), "{expression}");
@@ -815,17 +792,15 @@ fn a_fixed_prediction_fits_at_each_request_tick_on_one_reader() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"predict_linear(counter_total[2s] @ 8, 300.5)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"predict_linear(counter_total[2s] @ 8, 300.5)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(3, 1, 1);
     provider.series[0].source.sample = sample;
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let report = query.collect_request_reported_in(
         &provider,
         range(8192, 11000, 1237).into(),
@@ -866,9 +841,9 @@ fn a_fixed_prediction_fits_at_each_request_tick_on_one_reader() {
             vec![(9429, 1.0_f64.to_bits()), (10666, 1.0_f64.to_bits())],
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(3, 1, 1);
         provider.series[0].source.sample = sample;
         let (answer, cost) = collect(&query, &provider, range(8192, 11000, 1237));
@@ -894,13 +869,12 @@ fn a_fixed_prediction_fits_at_each_request_tick_on_one_reader() {
 #[test]
 fn a_fixed_histogram_sum_replays_one_handle_and_publishes_once_per_tick() {
     let control = Control::default();
-    let query = Engine::default()
-        .compile(
-            b"sum_over_time(counter_total[3s] @ 4)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum_over_time(counter_total[3s] @ 4)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(4, 1, 2);
     provider.series[0].source.sample = |i| Sample {
         value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
@@ -910,7 +884,7 @@ fn a_fixed_histogram_sum_replays_one_handle_and_publishes_once_per_tick() {
         }),
         ..crate::testing::test_storage::counter(i)
     };
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let report = query.collect_request_reported_in(
         &provider,
         range(6000, 9000, 1000).into(),
@@ -948,18 +922,16 @@ fn a_fixed_histogram_sum_replays_one_handle_and_publishes_once_per_tick() {
 #[test]
 fn moving_windows_check_productive_output_labels_across_metric_names() {
     let control = Control::default();
-    let engine = Engine::default();
     for delayed in [false, true] {
-        let query = engine
-            .compile(
-                br#"sum_over_time({job="worker"}[2s])"#,
-                EngineOptions {
-                    delayed_name_removal: delayed,
-                    ..EngineOptions::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            br#"sum_over_time({job="worker"}[2s])"#,
+            EngineOptions {
+                delayed_name_removal: delayed,
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
         for colliding in [false, true] {
             let mut provider = FixtureProvider::new(4, 1, 2);
             provider.filter_selectors = true;
@@ -973,7 +945,7 @@ fn moving_windows_check_productive_output_labels_across_metric_names() {
                 // At 2, 3 and 4s the first member sums to 3, 5 and 7. Immediate
                 // mode rejects the matrix (engine.go:2512-2515). Delayed cleanup
                 // runs after the body (1249-1252), so those three points have
-                // reached the sink. Abort discards them (netdata-promql.h:648-652).
+                // reached the sink. The error discards them.
                 let provisional = if delayed { 3 } else { 0 };
                 assert_overlapping_window_rows(&query, &provider, request, provisional);
             } else {
@@ -1041,14 +1013,12 @@ fn prepared_range_supplies_the_provider_bounds_and_the_moving_window() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"count_over_time(counter_total[step()*3])",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"count_over_time(counter_total[step()*3])",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = ObservedBounds {
         data: FixtureProvider::new(10, 1, 1),
         bounds: Default::default(),
@@ -1185,14 +1155,12 @@ fn single_windows_credit_each_live_member_once() {
         [native, mixed, stale].map(|data| (format!("{function}(counter_total[8s])"), data))
     });
     for (expression, (sample, read)) in floats.chain(histograms) {
-        let query = Engine::default()
-            .compile(expression.as_bytes(), options, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
         // Page 3 leaves a partial last page.
         for page in [1, 3, 17, 1024] {
             let mut provider = FixtureProvider::new(8, page, 1);
             provider.series[0].source.sample = sample;
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let report = query.collect_request_reported_in(
                 &provider,
                 QueryRequest::Instant { time_ms: 8000 }.into(),
@@ -1228,15 +1196,15 @@ fn single_window_provider_failure_credits_no_read_of_the_failed_window() {
         "min_over_time(counter_total[8s])",
         "deriv(counter_total[8s])",
     ] {
-        let query = Engine::default()
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         // The page that holds the fifth point fails.
         for (page, fail_position) in [(1, 4), (3, 1), (17, 0)] {
             let mut provider = FixtureProvider::new(8, page, 1);
             provider.series[0].source.sample = single_window_float;
             provider.series[0].source.fail_position = Some(fail_position);
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let report = query.collect_request_reported_in(
                 &provider,
                 QueryRequest::Instant { time_ms: 8000 }.into(),
@@ -1266,13 +1234,12 @@ fn single_window_provider_failure_credits_no_read_of_the_failed_window() {
 #[test]
 fn median_counts_overlap_once_per_window_and_opens_one_cursor_per_series() {
     let control = Control::default();
-    let compiled = Engine::default()
-        .compile(
-            b"quantile_over_time(0.5,counter_total[4s])",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let compiled = CompiledQuery::compile(
+        b"quantile_over_time(0.5,counter_total[4s])",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     for (step, units) in [(4000, 12), (2000, 20)] {
         let mut provider = FixtureProvider::new(12, 3, 1);
         provider.series[0].source.sample = |i| Sample {
@@ -1303,7 +1270,6 @@ fn median_counts_overlap_once_per_window_and_opens_one_cursor_per_series() {
 
 #[test]
 fn moving_literal_filters_keep_source_ticks_memberships_and_rate_info() {
-    let engine = Engine::default();
     let control = Control::default();
     let request = range(3000, 5000, 1000);
     for (expression, rows, expected, units, info) in [
@@ -1317,14 +1283,14 @@ fn moving_literal_filters_keep_source_ticks_memberships_and_rate_info() {
             true,
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(5, 1, 2);
         for row in &mut provider.series {
             row.labels[0].1 = b"m".to_vec();
         }
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let report =
             query.collect_request_reported_in(&provider, request.into(), &control, &account);
         let answer = report.result.as_ref().unwrap();
@@ -1367,7 +1333,6 @@ fn moving_literal_filters_keep_source_ticks_memberships_and_rate_info() {
 
 #[test]
 fn parsed_range_folds_and_maps_count_memberships() {
-    let engine = Engine::default();
     let control = Control::default();
     let request = range(600_000, 1_200_000, 15_000);
     let mut fetched: Vec<u64> = Vec::new();
@@ -1376,8 +1341,7 @@ fn parsed_range_folds_and_maps_count_memberships() {
         ("abs((avg_over_time(counter_total[5m])))", true),
     ] {
         fetched.clear();
-        let q = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+        let q = CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         for page_size in [1, 17, 1024] {
             let p = FixtureProvider::new(1_210, page_size, 2);
@@ -1436,13 +1400,12 @@ fn overlapping_increase_expires_each_reset_at_its_left_edge() {
         }
     }
 
-    let query = Engine::default()
-        .compile(
-            b"increase(counter_total[3s])",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"increase(counter_total[3s])",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     for page_size in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(8, page_size, 1);
         provider.series[0].source.sample = sample;
@@ -1466,13 +1429,12 @@ fn overlapping_increase_expires_each_reset_at_its_left_edge() {
 
 #[test]
 fn wider_steps_reduce_average_fold_work_on_the_same_source_span() {
-    let q = Engine::default()
-        .compile(
-            b"avg_over_time(counter_total[5m])",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let q = CompiledQuery::compile(
+        b"avg_over_time(counter_total[5m])",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let p = FixtureProvider::new(1_210, 17, 2);
     let (answer, stats) = collect(&q, &p, range(600_000, 1_200_000, 60_000));
     assert_eq!(answer.series[0].points.len(), 11);
@@ -1484,13 +1446,12 @@ fn wider_steps_reduce_average_fold_work_on_the_same_source_span() {
 
 #[test]
 fn disjoint_instant_rate_releases_raw_history_during_acquisition() {
-    let query = Engine::default()
-        .compile(
-            b"irate(counter_total[32s])",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"irate(counter_total[32s])",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     for page_size in [1, 17, 1024] {
         let provider = FixtureProvider::new(64, page_size, 1);
         let (answer, stats) = collect(&query, &provider, range(32000, 64000, 32000));
@@ -1506,7 +1467,7 @@ fn disjoint_instant_rate_releases_raw_history_during_acquisition() {
 
         // Read the series' pinning cursor directly for the physical lifetime witness.
         let control = Control::default();
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let source = &provider.series[0].source;
         let bounds = TimeBounds {
             start_ms: 1,
@@ -1559,13 +1520,12 @@ fn disjoint_delta_and_regression_fetch_each_input_once() {
         ("deriv(counter_total[32s])", [1.0; 2]),
         ("predict_linear(counter_total[32s], 1)", [33.0, 65.0]),
     ] {
-        let query = Engine::default()
-            .compile(
-                expression.as_bytes(),
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expression.as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
         for page_size in [1, 17, 1024] {
             let provider = FixtureProvider::new(64, page_size, 1);
             let (answer, stats) = collect(&query, &provider, range(32000, 64000, 32000));
@@ -1582,13 +1542,12 @@ fn disjoint_delta_and_regression_fetch_each_input_once() {
 
 #[test]
 fn overlapping_regressions_use_the_request_clock_with_a_source_offset() {
-    let query = Engine::default()
-        .compile(
-            b"predict_linear(counter_total[3s] offset 1s, time())",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"predict_linear(counter_total[3s] offset 1s, time())",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let provider = FixtureProvider::new(8, 17, 1);
     let (answer, stats) = collect(&query, &provider, range(5000, 9000, 2000));
     // At request tick T, the last source time is T-1s. The source value equals
@@ -1644,13 +1603,12 @@ fn windows_expire_counts_pairs_and_first_operands_across_gaps() {
         ("increase", [4.0, 4.0, 2.5, 4.0, 4.0]),
         ("rate", [1.0, 1.0, 0.625, 1.0, 1.0]),
     ] {
-        let query = Engine::default()
-            .compile(
-                format!("{name}(counter_total[4s])").as_bytes(),
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            format!("{name}(counter_total[4s])").as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
         for page_size in [1, 17, 1024] {
             let mut provider = FixtureProvider::new(8, page_size, 1);
             provider.series[0].source.sample = sample;
@@ -1675,13 +1633,12 @@ fn windows_expire_counts_pairs_and_first_operands_across_gaps() {
     // Three identical members contribute 1 each at 4s and 8s. The
     // overlapping schedule also sees 3 * 0.625 at 6s and two more
     // logical participations per member, with the same physical reads.
-    let query = Engine::default()
-        .compile(
-            b"sum(rate(counter_total[4s]))",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum(rate(counter_total[4s]))",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     for (step, units) in [(4000, 6), (2000, 8)] {
         let mut provider = FixtureProvider::new(8, 1, 3);
         for series in &mut provider.series {
@@ -1725,13 +1682,12 @@ fn disjoint_numerical_windows_keep_live_nan_mixed_and_overflow_rules() {
         ("stdvar", 4.0, 0.0),
         ("stddev", 2.0, 0.0),
     ] {
-        let query = Engine::default()
-            .compile(
-                format!("{name}_over_time(counter_total[3s])").as_bytes(),
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            format!("{name}_over_time(counter_total[3s])").as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(12, 1, 1);
         provider.series[0].source.sample = sample;
         let (answer, stats) = collect(&query, &provider, range(3000, 12000, 3000));
@@ -1771,13 +1727,12 @@ fn disjoint_numerical_windows_keep_live_nan_mixed_and_overflow_rules() {
 
 #[test]
 fn disjoint_float_average_reads_gap_points_without_folding_or_replaying_them() {
-    let query = Engine::default()
-        .compile(
-            b"avg_over_time(counter_total[2s])",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"avg_over_time(counter_total[2s])",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     for page_size in [1, 17] {
         let provider = FixtureProvider::new(8, page_size, 1);
         let (answer, stats) = collect(&query, &provider, range(2000, 8000, 3000));
@@ -1824,14 +1779,12 @@ fn overlapping_executions_of_one_compiled_query_keep_their_own_driver_and_grid()
         }
     }
 
-    let engine = Engine::default();
-    let q = engine
-        .compile(
-            b"avg_over_time(counter_total[4s])",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let q = CompiledQuery::compile(
+        b"avg_over_time(counter_total[4s])",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let source = FixtureProvider::new(12, 1, 1);
     let (entered, waiting) = mpsc::sync_channel(1);
     let (resume, paused) = mpsc::sync_channel(1);
@@ -1865,7 +1818,6 @@ fn overlapping_executions_of_one_compiled_query_keep_their_own_driver_and_grid()
             (6000, 4.5_f64.to_bits())
         ]
     );
-    assert_eq!(engine.accounting.snapshot().peak_executions, 2);
     source.assert_closed();
 }
 
@@ -1889,11 +1841,9 @@ fn sparse_counter(i: usize) -> Sample {
 
 #[test]
 fn parsed_rate_preserves_reset_order_gaps_and_non_counter_info() {
-    let engine = Engine::default();
     let control = Control::default();
-    let q = engine
-        .compile(b"abs(rate(m[4s]))", EngineOptions::default(), &control)
-        .unwrap();
+    let q =
+        CompiledQuery::compile(b"abs(rate(m[4s]))", EngineOptions::default(), &control).unwrap();
     let request = range(4000, 12_000, 2000);
     let provider = |size| {
         let mut p = FixtureProvider::new(7, size, 1);
@@ -1954,13 +1904,12 @@ fn moving_timestamp_folds_keep_sample_times_across_types_and_ties() {
         ("ts_of_min_over_time", extrema, true),
         ("ts_of_max_over_time", extrema, true),
     ] {
-        let query = Engine::default()
-            .compile(
-                format!("{name}(counter_total[2s])").as_bytes(),
-                options,
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            format!("{name}(counter_total[2s])").as_bytes(),
+            options,
+            &control,
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(8, 1, 1);
         provider.series[0].source.sample = sample;
         let (answer, obs) = collect(&query, &provider, range(-3000, 4000, 1000));
@@ -2026,16 +1975,15 @@ fn moving_first_shares_a_selected_histogram_until_its_last_window_closes() {
     }
 
     let control = Control::default();
-    let query = Engine::default()
-        .compile(
-            b"first_over_time(counter_total[3s])",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"first_over_time(counter_total[3s])",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(3, 1, 1);
     provider.series[0].source.sample = sample;
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let report = query.collect_request_reported_in(
         &provider,
         range(2000, 5000, 1000).into(),
@@ -2093,12 +2041,11 @@ fn moving_last_owns_the_selected_histogram_across_ticks() {
         ("last_over_time(counter_total[3s])", 30.0),
         ("last_over_time(counter_total[3s]) * 2", 60.0),
     ] {
-        let query = Engine::default()
-            .compile(expr.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expr.as_bytes(), EngineOptions::default(), &control).unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = sample;
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let report = query.collect_request_reported_in(
             &provider,
             range(2000, 5000, 1000).into(),
@@ -2151,16 +2098,15 @@ fn mixed_moving_float_reductions_credit_histogram_only_ticks() {
         ("stdvar_over_time", [0., 0., 0., 16.]),
         ("stddev_over_time", [0., 0., 0., 4.]),
     ] {
-        let query = Engine::default()
-            .compile(
-                format!("{name}(counter_total[2s])").as_bytes(),
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            format!("{name}(counter_total[2s])").as_bytes(),
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(6, 1, 1);
         provider.series[0].source.sample = sample;
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let report = query.collect_request_reported_in(
             &provider,
             range(2000, 6000, 1000).into(),
@@ -2222,13 +2168,12 @@ fn moving_counts_keep_cardinality_and_histogram_weight_across_windows() {
         ("present_over_time", [1.; 5]),
     ] {
         let control = Control::default();
-        let query = Engine::default()
-            .compile(
-                format!("{function}(counter_total[3s])").as_bytes(),
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            format!("{function}(counter_total[3s])").as_bytes(),
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = sample;
         let (answer, stats) = collect(&query, &provider, range(2000, 7000, 1000));
@@ -2266,7 +2211,6 @@ fn singletons_and_stale_points_have_separate_membership_and_read_counts() {
         }
     }
 
-    let engine = Engine::default();
     for function in [
         "min_over_time",
         "max_over_time",
@@ -2277,13 +2221,12 @@ fn singletons_and_stale_points_have_separate_membership_and_read_counts() {
         "delta",
         "irate",
     ] {
-        let q = engine
-            .compile(
-                format!("{function}(counter_total[2s])").as_bytes(),
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
+        let q = CompiledQuery::compile(
+            format!("{function}(counter_total[2s])").as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
         let mut p = FixtureProvider::new(7, 1, 1);
         p.series[0].source.sample = counter;
         let (answer, stats) = collect(&q, &p, range(1000, 7000, 1000));

@@ -88,17 +88,15 @@ fn start_timestamp_preserves_raw_start_time_and_independent_flags() {
         for delayed in [false, true] {
             for enabled in [false, true] {
                 for (sample, expected) in cases {
-                    let engine = Engine::default();
                     let mut provider = FixtureProvider::new(1, page, 1);
                     provider.series[0].source.sample = sample;
                     let control = Control::default();
-                    let query = engine
-                        .compile(
-                            b"start_timestamp((((counter_total))))",
-                            start_options(delayed, enabled),
-                            &control,
-                        )
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        b"start_timestamp((((counter_total))))",
+                        start_options(delayed, enabled),
+                        &control,
+                    )
+                    .unwrap();
                     let (result, _) = query
                         .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                         .unwrap();
@@ -156,7 +154,6 @@ fn start_timestamp_distinguishes_raw_fixed_and_derived_clocks() {
     ];
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
-            let engine = Engine::default();
             let mut provider = FixtureProvider::new(2, page, 1);
             provider.series[0].source.sample = sample;
             let control = Control::default();
@@ -169,7 +166,7 @@ fn start_timestamp_distinguishes_raw_fixed_and_derived_clocks() {
                     } else {
                         expression.to_vec()
                     };
-                    let query = engine.compile(&input, settings, &control).unwrap();
+                    let query = CompiledQuery::compile(&input, settings, &control).unwrap();
                     let (result, _) = query
                         .collect(
                             &provider,
@@ -209,7 +206,6 @@ fn start_timestamp_keeps_child_failures_and_enabled_duplicate_checks() {
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for enabled in [false, true] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let settings = start_options(delayed, enabled);
                 let mut provider = FixtureProvider::new(1, page, 2);
@@ -218,7 +214,7 @@ fn start_timestamp_keeps_child_failures_and_enabled_duplicate_checks() {
                     b"start_timestamp(counter_total)".as_slice(),
                     b"start_timestamp(abs(counter_total))",
                 ] {
-                    let query = engine.compile(expression, settings, &control).unwrap();
+                    let query = CompiledQuery::compile(expression, settings, &control).unwrap();
                     let report = query.collect_reported(
                         &provider,
                         QueryRequest::Instant { time_ms: 1000 },
@@ -242,9 +238,9 @@ fn start_timestamp_keeps_child_failures_and_enabled_duplicate_checks() {
                         (b"instance".to_vec(), b"same".to_vec()),
                     ];
                 }
-                let query = engine
-                    .compile(b"start_timestamp(counter_total)", settings, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(b"start_timestamp(counter_total)", settings, &control)
+                        .unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Instant { time_ms: 1000 },
@@ -267,14 +263,13 @@ fn start_timestamp_keeps_bounded_raw_history_workspace() {
         for delayed in [false, true] {
             let mut peaks = Vec::new();
             for count in [2048, 16_384] {
-                let engine = Engine::default();
                 let provider = FixtureProvider::new(count, page, 2);
                 let control = Control::default();
                 let mut settings = start_options(delayed, true);
                 settings.lookback_ms = 1_000_000_000;
-                let query = engine
-                    .compile(b"start_timestamp(counter_total)", settings, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(b"start_timestamp(counter_total)", settings, &control)
+                        .unwrap();
                 let mut sink = RecordingSink::default();
                 let observed = query
                     .execute(
@@ -286,7 +281,7 @@ fn start_timestamp_keeps_bounded_raw_history_workspace() {
                         &mut sink,
                     )
                     .unwrap();
-                assert!(sink.committed && !sink.aborted);
+                assert!(sink.committed);
                 assert_eq!(observed.output_samples, 2);
                 assert!(observed.samples_fetched >= (2 * count) as u64);
                 peaks.push(observed.statistics.samples.peak_samples);
@@ -319,13 +314,10 @@ fn resets_observes_enabled_start_timestamps_without_changing_changes() {
         let mut provider = FixtureProvider::new(2, page_size, 1);
         provider.series[0].labels = vec![(b"__name__".to_vec(), b"m".to_vec())];
         provider.series[0].source.sample = sample;
-        let engine = Engine::default();
         let control = Control::default();
         for delayed in [false, true] {
             for expression in [&b"resets(m[2s])"[..], &b"changes(m[2s])"[..]] {
-                let query = engine
-                    .compile(expression, options(delayed), &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(expression, options(delayed), &control).unwrap();
                 let (result, _) = query
                     .collect(&provider, QueryRequest::Instant { time_ms: 2000 }, &control)
                     .unwrap();

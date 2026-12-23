@@ -753,7 +753,7 @@ mod emission_tests {
     use super::*;
 
     use crate::{
-        base::accounting::EngineAccounting, base::statistics::OwnedSamples,
+        base::accounting::QueryAccounting, base::statistics::OwnedSamples,
         histogram::FloatHistogram, model::sample_labels::SampleLabels,
         model::value::SampleValueRef, testing::test_storage::group_preparation as fixture,
     };
@@ -975,7 +975,7 @@ mod emission_tests {
                     if k == 8 && members != 5 {
                         continue;
                     }
-                    let account = EngineAccounting::default().query();
+                    let account = QueryAccounting::default();
                     let plan = grouped_plan(operator, 8, members, k, &account);
                     let kept = members.min(k);
                     let mut expected: Vec<_> = (0..8 * members)
@@ -1107,7 +1107,7 @@ mod emission_tests {
                     if histogram && matches!(operator, TokenKind::TOPK | TokenKind::BOTTOMK) {
                         continue;
                     }
-                    let account = EngineAccounting::default().query();
+                    let account = QueryAccounting::default();
                     let fixture = Fixture::new(operator, width, &account);
                     let output = collect(&fixture, histogram, 0, false, &account);
                     let count = if matches!(operator, TokenKind::TOPK | TokenKind::BOTTOMK) {
@@ -1125,7 +1125,7 @@ mod emission_tests {
 
     #[test]
     fn selection_emission_keeps_fresh_values() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let fixture = Fixture::new(TokenKind::TOPK, Some(4096), &account);
         let original = fixture::raw(&fixture.plan.inputs[0].labels);
         let cold = collect(&fixture, false, 0, false, &account);
@@ -1169,7 +1169,7 @@ mod emission_tests {
     #[test]
     fn selection_emission_reports_replay_errors() {
         for scenario in 0..3 {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let fixture = Fixture::new(TokenKind::TOPK, Some(4096), &account);
             let mut step = ready_emit(&fixture, &account);
             if scenario == 1 {
@@ -1199,7 +1199,7 @@ mod preparation_tests {
 
     use super::*;
     use crate::{
-        base::accounting::EngineAccounting, testing::test_storage::group_preparation as fixture,
+        base::accounting::QueryAccounting, testing::test_storage::group_preparation as fixture,
     };
 
     #[test]
@@ -1215,8 +1215,7 @@ mod preparation_tests {
                     for fields in [4, 63, 64, 65, 128] {
                         for without in [false, true] {
                             for width in [16, 4096] {
-                                let engine = EngineAccounting::default();
-                                let account = engine.query();
+                                let account = QueryAccounting::default();
                                 let expression = fixture::expression(
                                     &fixture::query(name, fields, without),
                                     &account,
@@ -1254,8 +1253,7 @@ mod preparation_tests {
     fn preparation_preserves_raw_hash_groups_and_position_bindings() {
         for case in 0..6 {
             for reverse in [false, true] {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
+                let account = QueryAccounting::default();
                 let (rows, groups, bindings, grouping) = fixture::raw_case(case, reverse, &account);
                 let expected = fixture::identities(&rows);
                 let expression = fixture::expression(&format!("topk {grouping}(2,m)"), &account);
@@ -1277,8 +1275,7 @@ mod preparation_tests {
     #[test]
     fn preparation_groups_rows_before_the_parameter_is_validated() {
         for parameter in [0.0, f64::NAN, f64::INFINITY] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let expression = fixture::expression("topk by(job)(2,m)", &account);
             let mut parameters = Parameters::new(true);
             parameters.push(parameter, &account);
@@ -1322,8 +1319,7 @@ mod preparation_tests {
     #[test]
     fn preparation_distinguishes_empty_rows_from_empty_labelsets() {
         for count in [0, 1] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let expression = fixture::expression("topk by(missing)(2,m)", &account);
             let rows = fixture::rows(vec![vec![]; count], &account);
             let mut plan = Plan::new(TokenKind::TOPK);

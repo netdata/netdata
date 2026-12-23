@@ -79,25 +79,23 @@ fn native_range_folds_keep_integer_stale_compensated_and_overflow_outcomes() {
                 let mut provider = FixtureProvider::new(count, page_size, 1);
                 provider.series[0].labels[0].1 = b"m".to_vec();
                 provider.series[0].source.sample = sample;
-                let engine = Engine::default();
                 let control = Control::default();
                 for (function, name) in ["sum_over_time", "avg_over_time"].iter().enumerate() {
                     for fixed in [false, true] {
-                        let query = engine
-                            .compile(
-                                format!(
-                                    "{name}((m[10s]{}))",
-                                    if fixed {
-                                        format!(" @ {count}")
-                                    } else {
-                                        String::new()
-                                    }
-                                )
-                                .as_bytes(),
-                                options(delayed),
-                                &control,
+                        let query = CompiledQuery::compile(
+                            format!(
+                                "{name}((m[10s]{}))",
+                                if fixed {
+                                    format!(" @ {count}")
+                                } else {
+                                    String::new()
+                                }
                             )
-                            .unwrap();
+                            .as_bytes(),
+                            options(delayed),
+                            &control,
+                        )
+                        .unwrap();
                         let request = if fixed {
                             QueryRequest::Range {
                                 start_ms: 1000,
@@ -176,17 +174,15 @@ fn native_range_history_length_does_not_grow_retained_raw_memory() {
             let mut peaks = vec![];
             // Both histories cross a full page while an accumulator is already retained.
             for count in [2048, 100_000] {
-                let engine = Engine::default();
                 let mut provider = FixtureProvider::new(count, page_size, 1);
                 provider.series[0].source.sample = native_range_sample;
                 let control = Control::default();
-                let query = engine
-                    .compile(
-                        format!("{name}(counter_total[{count}s])").as_bytes(),
-                        EngineOptions::default(),
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    format!("{name}(counter_total[{count}s])").as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let (result, observations) = query
                     .collect(
                         &provider,
@@ -267,7 +263,6 @@ fn histogram_statistics_decoding_detects_resets_only_on_safe_paths() {
             let mut provider = FixtureProvider::new(2, page_size, 1);
             provider.series[0].labels[0].1 = b"m".to_vec();
             provider.series[0].source.sample = sample;
-            let engine = Engine::default();
             let control = Control::default();
             for name in ["sum_over_time", "avg_over_time"] {
                 for (outer, expected) in [
@@ -284,9 +279,9 @@ fn histogram_statistics_decoding_detects_resets_only_on_safe_paths() {
                     } else {
                         format!("{outer}({inner})")
                     };
-                    let query = engine
-                        .compile(expression.as_bytes(), options(delayed), &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(expression.as_bytes(), options(delayed), &control)
+                            .unwrap();
                     let (result, _) = query
                         .collect(&provider, QueryRequest::Instant { time_ms: 2000 }, &control)
                         .unwrap();
@@ -346,7 +341,6 @@ fn a_sample_before_the_window_gives_no_reset_warning_when_another_selector_reach
         provider.series[1].labels[0].1 = b"anchor".to_vec();
         provider.series[1].source.sample = anchor;
         provider.series[1].source.count = 1;
-        let engine = Engine::default();
         let control = Control::default();
         for delayed in [false, true] {
             let mut settings = options(delayed);
@@ -357,9 +351,8 @@ fn a_sample_before_the_window_gives_no_reset_warning_when_another_selector_reach
                     if sibling {
                         expression.push_str(" + scalar(anchor @ 0)");
                     }
-                    let query = engine
-                        .compile(expression.as_bytes(), settings, &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(expression.as_bytes(), settings, &control).unwrap();
                     let (result, _) = query
                         .collect(&provider, QueryRequest::Instant { time_ms: 2000 }, &control)
                         .unwrap();
@@ -379,7 +372,6 @@ fn a_sample_before_the_window_gives_no_reset_warning_when_another_selector_reach
 
 #[test]
 fn histogram_statistics_preprocessing_respects_every_bucket_dependency() {
-    let engine = Engine::default();
     let control = Control::default();
     for (expression, expected) in [
         ("histogram_count((sum_over_time(m[10s])))", true),
@@ -395,9 +387,7 @@ fn histogram_statistics_preprocessing_respects_every_bucket_dependency() {
         ("histogram_count(m </ 1)", false),
         ("histogram_count(m >/ 1)", false),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), options(true), &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression.as_bytes(), options(true), &control).unwrap();
         let selectors: Vec<_> = query
             .expression
             .arena
@@ -562,14 +552,13 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
                         step_ms: 1000,
                     },
                 ] {
-                    let engine = Engine::default();
                     let control = Control::default();
                     let mut provider = FixtureProvider::new(2, page, 1);
                     provider.series[0].source.sample = samples;
                     let expression = format!("{function}(counter_total[2s])");
-                    let query = engine
-                        .compile(expression.as_bytes(), options(true), &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(expression.as_bytes(), options(true), &control)
+                            .unwrap();
                     let report = query.collect_reported(&provider, request, &control);
                     if !matches!(&report.result,
                         Err(ExecutionError::Evaluation(EvaluationError::WrappedRuntime(bytes)))
@@ -603,7 +592,6 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
             ),
         ] {
             for operator in ["+", "-"] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(1, page, 2);
                 for ((series, name), sample) in provider
@@ -616,9 +604,8 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
                     series.source.sample = sample;
                 }
                 let expression = format!("h {operator} g");
-                let query = engine
-                    .compile(expression.as_bytes(), options(true), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), options(true), &control).unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Instant { time_ms: 2000 },
@@ -639,6 +626,64 @@ fn native_index_failures_preserve_source_diagnostics_across_query_recovery() {
         failures.is_empty(),
         "source diagnostic differences: {failures:#?}"
     );
+}
+
+#[test]
+fn a_schema_without_bounds_gives_the_error_of_go() {
+    use crate::histogram::{FloatHistogram, Span};
+    use crate::testing::samples::{Sample, SampleValue};
+
+    fn sample<const SCHEMA: i32>(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::FloatHistogram(FloatHistogram {
+                schema: SCHEMA,
+                count: 1.0,
+                sum: 1.0,
+                positive_spans: Some(vec![Span {
+                    offset: 0,
+                    length: 1,
+                }]),
+                positive_buckets: Some(vec![1.0]),
+                ..FloatHistogram::default()
+            }),
+            ..crate::testing::test_storage::counter(index)
+        }
+    }
+
+    let control = Control::default();
+    for (sample, expected) in [
+        (
+            sample::<9> as fn(usize) -> Sample,
+            "unexpected error: runtime error: index out of range [9] with length 9",
+        ),
+        (
+            sample::<{ i32::MIN }>,
+            "unexpected error: runtime error: negative shift amount",
+        ),
+    ] {
+        for expression in [
+            r#"count_values("v", counter_total)"#,
+            "histogram_stdvar(counter_total)",
+            "histogram_quantile(0.5, counter_total)",
+            "histogram_fraction(0, 1, counter_total)",
+            "counter_total </ 1",
+        ] {
+            let mut provider = FixtureProvider::new(1, 1, 1);
+            provider.series[0].source.sample = sample;
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), options(false), &control).unwrap();
+            let request = QueryRequest::Instant { time_ms: 1000 };
+            let report = query.collect_reported(&provider, request, &control);
+            assert!(
+                matches!(&report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::WrappedRuntime(bytes)))
+                    if &**bytes == expected.as_bytes()),
+                "{expression}: {:?}",
+                report.result
+            );
+            provider.assert_closed();
+        }
+    }
 }
 
 #[test]
@@ -732,16 +777,14 @@ fn native_range_diagnostics_keep_original_hints_and_source_precedence() {
                 let mut provider = FixtureProvider::new(*count, page_size, 1);
                 provider.series[0].labels[0].1 = b"m".to_vec();
                 provider.series[0].source.sample = *sample;
-                let engine = Engine::default();
                 let control = Control::default();
                 for name in ["sum_over_time", "avg_over_time"] {
-                    let query = engine
-                        .compile(
-                            format!("{name}((m[10s] @ {count}))").as_bytes(),
-                            options(delayed),
-                            &control,
-                        )
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        format!("{name}((m[10s] @ {count}))").as_bytes(),
+                        options(delayed),
+                        &control,
+                    )
+                    .unwrap();
                     let (result, _) = query
                         .collect(
                             &provider,
@@ -808,16 +851,14 @@ fn numerical_range_history_length_does_not_grow_retained_raw_memory() {
         ] {
             let mut peaks = vec![];
             for count in [1024, 100_000] {
-                let engine = Engine::default();
                 let provider = FixtureProvider::new(count, page_size, 1);
                 let control = Control::default();
-                let query = engine
-                    .compile(
-                        format!("{name}(counter_total[{count}s])").as_bytes(),
-                        EngineOptions::default(),
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    format!("{name}(counter_total[{count}s])").as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let (result, observations) = query
                     .collect(
                         &provider,
@@ -895,13 +936,11 @@ fn histogram_call_replay_keeps_history_independent_raw_workspace() {
                             },
                         ));
                     }
-                    let engine = Engine::default();
                     let control = Control::default();
                     let mut settings = options(delayed);
                     settings.parser.experimental_functions = true;
-                    let query = engine
-                        .compile(source.as_bytes(), settings, &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(source.as_bytes(), settings, &control).unwrap();
                     let (result, observed) = query
                         .collect(
                             &provider,
@@ -957,13 +996,10 @@ fn histogram_call_argument_failure_aborts_and_closes_the_provider() {
             ));
         }
         provider.series[1].source.fail_page = Some(1);
-        let engine = Engine::default();
         let control = Control::default();
         let mut settings = EngineOptions::default();
         settings.parser.experimental_functions = true;
-        let query = engine
-            .compile(source.as_bytes(), settings, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(source.as_bytes(), settings, &control).unwrap();
         let mut sink = RecordingSink::default();
         let error = query
             .execute(
@@ -977,7 +1013,7 @@ fn histogram_call_argument_failure_aborts_and_closes_the_provider() {
             error,
             ExecutionError::Evaluation(EvaluationError::Storage(_))
         ));
-        assert!(sink.begun && sink.aborted && !sink.committed);
+        assert!(sink.begun && !sink.committed);
         provider.assert_closed();
     }
 }
@@ -1002,15 +1038,12 @@ fn histogram_call_cancellation_during_count_replay_closes_the_provider() {
                 },
             ));
         }
-        let engine = Engine::default();
         let control = Control::default();
         let mut settings = EngineOptions::default();
         settings.parser.experimental_functions = true;
-        let query = engine
-            .compile(source.as_bytes(), settings, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(source.as_bytes(), settings, &control).unwrap();
         let mut sink = RecordingSink::default();
-        let account = engine.accounting.query();
+        let account = QueryAccounting::default();
         let complete = query.execute_reported_in(
             &provider,
             QueryRequest::Instant { time_ms: 1000 },
@@ -1026,7 +1059,7 @@ fn histogram_call_cancellation_during_count_replay_closes_the_provider() {
         let mut begun = 0;
         for remaining in 1..total {
             let control = Control::default();
-            let account = engine.accounting.query();
+            let account = QueryAccounting::default();
             let mut sink = RecordingSink::default();
             let (outcome, _) =
                 crate::testing::test_storage::interrupt_after_units(&control, remaining, || {
@@ -1050,10 +1083,7 @@ fn histogram_call_cancellation_during_count_replay_closes_the_provider() {
                 ),
                 "{source}: landing {remaining} of {total}"
             );
-            assert!(
-                sink.aborted && !sink.committed,
-                "{source}: landing {remaining}"
-            );
+            assert!(!sink.committed, "{source}: landing {remaining}");
             begun += usize::from(sink.begun);
             provider.assert_closed();
         }
@@ -1083,14 +1113,10 @@ fn plural_quantiles_keep_duplicate_occurrences_until_the_source_cleanup_phase() 
                     },
                 ));
             }
-            let engine = Engine::default();
             let control = Control::default();
             let mut settings = options(delayed);
             settings.parser.experimental_functions = true;
-            let query = engine
-                .compile(source.as_bytes(), settings, &control)
-                .unwrap();
-            drop(engine);
+            let query = CompiledQuery::compile(source.as_bytes(), settings, &control).unwrap();
             let outcome =
                 query.collect(&provider, QueryRequest::Instant { time_ms: 2000 }, &control);
             if !delayed || parent.is_empty() {
@@ -1137,13 +1163,10 @@ fn empty_plural_destination_errors_only_when_reserved_removal_visits_it() {
                     },
                 ));
             }
-            let engine = Engine::default();
             let control = Control::default();
             let mut settings = options(delayed);
             settings.parser.experimental_functions = true;
-            let query = engine
-                .compile(source.as_bytes(), settings, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(source.as_bytes(), settings, &control).unwrap();
             let outcome =
                 query.collect(&provider, QueryRequest::Instant { time_ms: 2000 }, &control);
             if removes_names {

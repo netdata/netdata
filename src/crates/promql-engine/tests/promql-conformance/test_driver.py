@@ -4,6 +4,7 @@ import ast
 import gc
 import os
 from pathlib import Path
+import shlex
 import shutil
 import tempfile
 import time
@@ -291,18 +292,6 @@ class PlatformTests(unittest.TestCase):
                         toolbox.need("go")
                     self.assertIn("made on linux/amd64 only", str(raised.exception.msg))
 
-    def test_a_missing_tool_skips_or_fails_as_its_input_does(self):
-        # The C program tests use compilers beyond the one `cc` finds; --promql-require must cover them too.
-        for required, outcome in ((set(), pytest.skip.Exception), ({"cc"}, pytest.fail.Exception)):
-            toolbox = Toolbox(Config())
-            toolbox.config.promql_required = required
-            with (self.subTest(required=required), patch.object(conftest.shutil, "which", lambda name: None),
-                  self.assertRaises(outcome) as raised):
-                toolbox.need_tool("clang++", "cc")
-            self.assertEqual(str(raised.exception.msg), "cc: clang++ is not installed")
-        with patch.object(conftest.shutil, "which", lambda name: "/usr/bin/" + name):
-            self.assertIsNone(Toolbox(Config()).need_tool("clang++", "cc"))
-
     def test_linux_amd64_goes_on_to_look_for_go(self):
         with (patch.object(conftest.sys, "platform", "linux"),
               patch.object(conftest.platform, "machine", lambda: "x86_64"),
@@ -371,12 +360,9 @@ class RunGroupTests(unittest.TestCase):
     def test_a_rerun_hint_repeats_the_options_that_change_the_run(self):
         # Following the hint must reproduce the failure: without --promql-helpers it would test other programs.
         # A relative path becomes absolute: the hint is run from the crate directory, this run maybe not.
-        config = Config(promql_helpers="/my helpers", promql_library="lib.a", promql_link_libraries="-lm -ldl",
-                        promql_scratch="/s", promql_pages="17")
-        library = f"--promql-library={Path('lib.a').resolve()}"
-        self.assertEqual(conftest.rerun_options(config),
-                         ["--promql-helpers='/my helpers'", library,
-                          "--promql-link-libraries='-lm -ldl'", "--promql-scratch=/s"])
+        config = Config(promql_helpers="my helpers", promql_scratch="/s", promql_pages="17")
+        options = [f"--promql-helpers={shlex.quote(str(Path('my helpers').resolve()))}", "--promql-scratch=/s"]
+        self.assertEqual(conftest.rerun_options(config), options)
         self.assertEqual(conftest.rerun_options(Config()), [])
         toolbox = toolbox_in_scratch(self)
         toolbox.config = config
@@ -385,9 +371,7 @@ class RunGroupTests(unittest.TestCase):
             with self.subTest(page_size=page_size), self.assertRaises(pytest.fail.Exception) as raised:
                 run_group(toolbox, Group("x", check=lambda run: Verdict(cases=1, failing=("a",)), needs=(),
                                          cases=1), None, [], page_size)
-            self.assertIn(f"{test} --promql-helpers='/my helpers' {library} "
-                          "--promql-link-libraries='-lm -ldl' --promql-scratch=/s --promql-keep",
-                          raised.exception.msg)
+            self.assertIn(f"{test} {' '.join(options)} --promql-keep", raised.exception.msg)
 
     def test_a_failed_check_shows_its_evidence_only_when_the_run_keeps_it(self):
         # F9

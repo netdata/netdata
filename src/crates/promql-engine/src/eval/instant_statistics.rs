@@ -181,7 +181,7 @@ mod tests {
     use crate::storage::Control;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::EngineAccounting,
+        base::accounting::QueryAccounting,
         histogram::{COUNTER_RESET, FloatHistogram, NOT_RESET},
         model::value::STALE_NAN_BITS,
         storage::TimeBounds,
@@ -253,7 +253,7 @@ mod tests {
                 (3, moving, 0),
             ] {
                 let source = GeneratedSeries::new(count, page, sample);
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let result = select(&source, 1000, window(), 4000, &Control::default(), &account)
                     .unwrap()
                     .unwrap();
@@ -297,7 +297,7 @@ mod tests {
 
         for page in [1, 17, 1024] {
             let source = GeneratedSeries::new(4, page, sample);
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let result = select(
                 &source,
                 1000,
@@ -334,7 +334,7 @@ mod tests {
         for page in [1, 17, 1024] {
             for (lookup_ms, exists) in [(1000, true), (1499, true), (1500, false), (5000, false)] {
                 let source = GeneratedSeries::new(1, page, sample);
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let result = select(
                     &source,
                     1000,
@@ -360,7 +360,7 @@ mod tests {
             let mut peaks = Vec::new();
             for count in [1024, 100_000] {
                 let source = GeneratedSeries::new(count, page, counter);
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let result = select(
                     &source,
                     1000,
@@ -388,7 +388,7 @@ mod tests {
             assert_eq!(peaks[0], peaks[1]);
             let mut source = GeneratedSeries::new(100_000, page, counter);
             source.fail_page = Some(1);
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             assert!(matches!(
                 select(
                     &source,

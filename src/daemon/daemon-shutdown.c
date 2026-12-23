@@ -8,7 +8,6 @@
 #include "common.h"
 #ifdef ENABLE_PROMQL
 #include "web/api/promql/operations.h"
-#include "web/api/promql/api.h"
 #endif
 #include "web/api/queries/weights.h"
 
@@ -464,9 +463,6 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
     watcher_step_complete(WATCHER_STEP_ID_REMOVE_PID_FILE);
 
     netdata_ssl_cleanup();
-#ifdef ENABLE_PROMQL
-    promql_api_cleanup();
-#endif
     watcher_step_complete(WATCHER_STEP_ID_FREE_OPENSSL_STRUCTURES);
 
     // last: everything after this (the final status save, the out-of-memory fatal) reads the retained sample.

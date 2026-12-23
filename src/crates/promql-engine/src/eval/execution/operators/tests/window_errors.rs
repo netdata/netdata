@@ -5,17 +5,16 @@ use super::*;
 #[test]
 fn terminal_window_profiles_keep_catalog_and_sample_error_order() {
     let control = Control::default();
-    let query = Engine::default()
-        .compile(
-            b"max_over_time(counter_total[3s])",
-            EngineOptions {
-                start_timestamps: true,
-                delayed_name_removal: true,
-                ..EngineOptions::default()
-            },
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"max_over_time(counter_total[3s])",
+        EngineOptions {
+            start_timestamps: true,
+            delayed_name_removal: true,
+            ..EngineOptions::default()
+        },
+        &control,
+    )
+    .unwrap();
     for request in [
         QueryRequest::Instant { time_ms: 4000 },
         range(3000, 5000, 1000),
@@ -26,7 +25,7 @@ fn terminal_window_profiles_keep_catalog_and_sample_error_order() {
                 provider.series[0].labels[0].0.clear();
             }
             provider.series[1].source.fail_page = Some(0);
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let report =
                 query.collect_request_reported_in(&provider, request.into(), &control, &account);
             let err = report.result.as_ref().unwrap_err();
@@ -65,16 +64,15 @@ fn rejected_range_modifier_precedes_storage_expansion() {
     let control = Control::default();
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
-    let query = Engine::default()
-        .compile(
-            b"predict_linear(counter_total[3s] smoothed, 4)",
-            options,
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"predict_linear(counter_total[3s] smoothed, 4)",
+        options,
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(4, 1, 1);
     provider.series[0].source.fail_page = Some(0);
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let report = query.collect_request_reported_in(
         &provider,
         range(3000, 5000, 1000).into(),
@@ -109,7 +107,6 @@ fn fractional_offsets_keep_physical_membership_and_rate_extrapolation_distinct()
         }
     }
 
-    let engine = Engine::default();
     let mut provider = FixtureProvider::new(6, 1, 1);
     provider.series[0].source.sample = dense;
     // At 1000ms the two physical members are 20 and 23. Go truncates a rate's
@@ -130,13 +127,12 @@ fn fractional_offsets_keep_physical_membership_and_rate_extrapolation_distinct()
         ),
         ("absent_over_time(counter_total[0.0005])", [1., 1., 1.]),
     ] {
-        let query = engine
-            .compile(
-                expression.as_bytes(),
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expression.as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
         for (request, count) in [
             (QueryRequest::Instant { time_ms: 1000 }, 1),
             (range(1000, 1002, 1), 3),
@@ -164,19 +160,17 @@ fn moving_matrix_counts_its_first_live_point_once_across_overlapping_windows() {
         }
     }
 
-    let engine = Engine::default();
     let mut provider = FixtureProvider::new(3, 1, 1);
     provider.series[0].source.sample = sparse;
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
     options.lookback_ms = 2;
-    let query = engine
-        .compile(
-            b"delta(counter_total[0.0025] anchored offset 0.0005)",
-            options,
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"delta(counter_total[0.0025] anchored offset 0.0005)",
+        options,
+        &Control::default(),
+    )
+    .unwrap();
     let (_, observations) = collect(&query, &provider, range(1000, 1002, 1));
     // The widened windows contain {999}, {999, 1001}, then all three points.
     let samples = observations.statistics.samples;
@@ -207,13 +201,12 @@ fn smoothing_factor_errors_follow_member_order_across_ticks() {
     let control = Control::default();
     let mut options = EngineOptions::default();
     options.parser.experimental_functions = true;
-    let query = Engine::default()
-        .compile(
-            b"double_exponential_smoothing(counter_total[1s], time(), .5)",
-            options,
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"double_exponential_smoothing(counter_total[1s], time(), .5)",
+        options,
+        &control,
+    )
+    .unwrap();
     // Go reaches the first series' nonempty window before testing any factor for series two.
     for (first, second, suffix) in [
         (
@@ -226,7 +219,7 @@ fn smoothing_factor_errors_follow_member_order_across_ticks() {
         let mut provider = FixtureProvider::new(6, 1, 2);
         provider.series[0].source.sample = first;
         provider.series[1].source.sample = second;
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let report = query.collect_request_reported_in(
             &provider,
             range(4000, 6000, 1000).into(),
@@ -270,13 +263,12 @@ fn smoothing_fault_priority_follows_matrix_and_scalar_argument_phases() {
         ("m[2s] @ 2", false, 2),
         ("m[2s:1s]", true, 4),
     ] {
-        let query = Engine::default()
-            .compile(
-                format!("double_exponential_smoothing({matrix}, scalar(sf), .5)").as_bytes(),
-                options,
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            format!("double_exponential_smoothing({matrix}, scalar(sf), .5)").as_bytes(),
+            options,
+            &control,
+        )
+        .unwrap();
         for page in [1, 17] {
             for (setup, factor_fails) in [
                 ("ok", true),
@@ -300,7 +292,7 @@ fn smoothing_fault_priority_follows_matrix_and_scalar_argument_phases() {
                 sf.fail_position = factor_fails.then(|| sf.count.div_ceil(page));
                 sf.failure_message = Some(b"factor EOF");
                 let mut sink = Transaction::default();
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let report = query.execute_request_reported_in(
                     &provider,
                     range(2000, 4000, 1000).into(),
@@ -347,7 +339,7 @@ fn smoothing_fault_priority_follows_matrix_and_scalar_argument_phases() {
                     (credits, reads),
                     "{matrix} {setup} {factor_fails} {page}"
                 );
-                assert_eq!((sink.commits, sink.aborts), (0, 1));
+                assert_eq!(sink.commits, 0);
                 provider.assert_closed();
             }
         }
@@ -412,9 +404,7 @@ fn parenthesized_matrix_arguments_fail_in_source_order() {
         } else {
             format!("quantile(scalar({call}), n)")
         };
-        let query = Engine::default()
-            .compile(text.as_bytes(), options, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(text.as_bytes(), options, &control).unwrap();
         for page in [1, 17, 1024] {
             let mut provider = FixtureProvider::new(4, page, 3);
             provider.filter_selectors = true;
@@ -430,7 +420,7 @@ fn parenthesized_matrix_arguments_fail_in_source_order() {
             provider.series[1].source.failure_message = Some(b"scalar fault");
             provider.series[2].labels[0].1 = b"n".to_vec();
             let mut sink = Transaction::default();
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let request = if ranged {
                 range(2000, 4000, 1000).into()
             } else {
@@ -450,7 +440,7 @@ fn parenthesized_matrix_arguments_fail_in_source_order() {
                 other => panic!("{text} page {page}: {other:?}"),
             };
             assert_eq!(found, expected.as_bytes(), "{text} {ranged} page {page}");
-            assert_eq!((sink.commits, sink.aborts), (0, 1));
+            assert_eq!(sink.commits, 0);
             provider.assert_closed();
         }
     }
@@ -479,7 +469,7 @@ fn smoothing_computed_matrix_order_and_late_producer_error() {
     options.parser.experimental_functions = true;
     options.lookback_ms = 1000;
     for (matrix, expected_ordinals) in [("m[1s:1s]", [5, 2]), ("(abs(m))[1s:1s]", [2, 2])] {
-        let query = Engine::default().compile(format!(
+        let query = CompiledQuery::compile(format!(
             "double_exponential_smoothing({matrix}, time() * (time() != bool 3) + .5 * (time() == bool 3), .5)"
         ).as_bytes(), options, &control).unwrap();
         for (reverse, first_invalid) in expected_ordinals.into_iter().enumerate() {
@@ -490,7 +480,7 @@ fn smoothing_computed_matrix_order_and_late_producer_error() {
             provider.series[reverse].source.sample = sparse_a;
             provider.series[reverse].source.count = 2;
             provider.series[1 - reverse].source.sample = sparse_b;
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let report = query.collect_request_reported_in(
                 &provider,
                 range(2000, 5000, 1000).into(),
@@ -518,13 +508,12 @@ fn smoothing_computed_matrix_order_and_late_producer_error() {
     }
 
     options.lookback_ms = 300000;
-    let query = Engine::default()
-        .compile(
-            b"double_exponential_smoothing(m[2s:1s],scalar(sf),.5)",
-            options,
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"double_exponential_smoothing(m[2s:1s],scalar(sf),.5)",
+        options,
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(3, 1, 2);
     provider.filter_selectors = true;
     provider.series[0].labels[0].1 = b"m".to_vec();
@@ -538,7 +527,7 @@ fn smoothing_computed_matrix_order_and_late_producer_error() {
         value: SampleValue::Float(0.5),
     };
     provider.series[1].source.fail_position = Some(1);
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let mut sink = Transaction::default();
     let report = query.execute_request_reported_in(
         &provider,
@@ -559,7 +548,7 @@ fn smoothing_computed_matrix_order_and_late_producer_error() {
         (samples.total_queryable_samples, samples.samples_read),
         (0, 4)
     );
-    assert_eq!((sink.commits, sink.aborts), (0, 1));
+    assert_eq!(sink.commits, 0);
     provider.assert_closed();
 }
 
@@ -585,12 +574,10 @@ fn smoothing_fixed_matrix_and_terminal_argument_precedence() {
             0,
         ),
     ] {
-        let q = Engine::default()
-            .compile(expression.as_bytes(), options, &control)
-            .unwrap();
+        let q = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].labels[0].1 = b"m".to_vec();
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let mut sink = Transaction::default();
         let report = q.execute_request_reported_in(
             &provider,
@@ -614,7 +601,7 @@ fn smoothing_fixed_matrix_and_terminal_argument_precedence() {
             credits,
             "{expression}"
         );
-        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        assert_eq!(sink.commits, 0);
         provider.assert_closed();
     }
 }
@@ -624,17 +611,16 @@ fn failed_single_window_arithmetic_keeps_reads_and_stops_before_the_next_member(
     let control = Control::default();
     let mut options = EngineOptions::default();
     options.parser.experimental_functions = true;
-    let query = Engine::default()
-        .compile(
-            b"double_exponential_smoothing(counter_total[3s], 0, 0.5)",
-            options,
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"double_exponential_smoothing(counter_total[3s], 0, 0.5)",
+        options,
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(4, 1, 2);
     provider.series[1].source.fail_page = Some(0);
     let request = QueryRequest::Instant { time_ms: 4000 };
-    let account = EngineAccounting::default().query();
+    let account = QueryAccounting::default();
     let report = query.collect_request_reported_in(&provider, request.into(), &control, &account);
     assert!(matches!(&report.result,
         Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))

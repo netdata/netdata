@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Storage phase witnesses grounded in pinned populateSeries/checkAndExpandSeriesSet.
 use crate::{
-    eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
+    eval::execution::{CompiledQuery, EngineOptions, ExecutionError, QueryRequest},
     model::annotations::Severity,
     plan::rules::EvaluationError,
     storage::{
@@ -310,15 +310,13 @@ fn info_options() -> EngineOptions {
 fn info_keeps_upfront_selector_syntax_without_expanding_it() {
     let mut source = info_source();
     source.fail_select = Some(1);
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(
-            b"info(m,{__name__=\"target_info\",data=~\".*\"})",
-            info_options(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"info(m,{__name__=\"target_info\",data=~\".*\"})",
+        info_options(),
+        &control,
+    )
+    .unwrap();
     let (result, _) = query.collect(&source, request(), &control).unwrap();
     assert_eq!(result.series.len(), 1);
     assert!(
@@ -357,7 +355,6 @@ fn info_keeps_upfront_selector_syntax_without_expanding_it() {
 #[test]
 fn range_info_preserves_selection_warning_order_with_an_empty_info_roster() {
     let control = Control::default();
-    let engine = Engine::default();
     let raw = br#"PromQL info: incompatible sample types encountered for binary operator "+": histogram + float"#;
     for delayed in [false, true] {
         let options = EngineOptions {
@@ -373,7 +370,7 @@ fn range_info_preserves_selection_warning_order_with_an_empty_info_roster() {
                 value: crate::testing::samples::SampleValue::FloatHistogram(Default::default()),
             };
             source.notes.push((1, Severity::Warning, raw.to_vec()));
-            let query = engine.compile(expr.as_bytes(), options, &control).unwrap();
+            let query = CompiledQuery::compile(expr.as_bytes(), options, &control).unwrap();
             let report = query.collect_reported(&source, request(), &control);
             assert!(report.result.is_ok(), "{:?}", report.result);
             let notes: Vec<_> = report
@@ -415,11 +412,8 @@ fn info_implicit_failures_are_bare_and_discard_unreturned_warnings() {
                 &b"raw-failed"[..]
             }
         };
-        let engine = Engine::default();
         let control = Control::default();
-        let query = engine
-            .compile(b"info(m)", info_options(), &control)
-            .unwrap();
+        let query = CompiledQuery::compile(b"info(m)", info_options(), &control).unwrap();
         let report = query.collect_reported(&source, request(), &control);
         assert!(
             matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &bytes[..] == expected)
@@ -434,11 +428,8 @@ fn info_metadata_cancellation_closes_the_provider() {
     let mut source = info_source();
     source.cancel_metadata = Some((1, 1));
     source.notes = vec![(0, Severity::Warning, b"base-warning".to_vec())];
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(b"info(m)", info_options(), &control)
-        .unwrap();
+    let query = CompiledQuery::compile(b"info(m)", info_options(), &control).unwrap();
     let report = query.collect_reported(&source, request(), &control);
     assert!(matches!(
         &report.result,
@@ -470,11 +461,8 @@ fn label_runtime_validation_precedes_child_expansion_but_follows_all_selects() {
         let mut source = Source::new();
         source.fail_select = Some(1);
         source.notes = vec![(0, Severity::Warning, b"unfinished-left".to_vec())];
-        let engine = Engine::default();
         let control = Control::default();
-        let query = engine
-            .compile(expression, EngineOptions::default(), &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression, EngineOptions::default(), &control).unwrap();
         let report = query.collect_reported(&source, request(), &control);
         let Err(ExecutionError::Evaluation(EvaluationError::Runtime(message))) = &report.result
         else {
@@ -516,15 +504,13 @@ fn label_projection_waits_for_late_child_failure_and_drops_pending_regex_on_canc
         } else {
             source.fail_cursor = Some((0, 1));
         }
-        let engine = Engine::default();
         let control = Control::default();
-        let query = engine
-            .compile(
-                b"label_replace(m,\"instance\",\"\",\"instance\",\".*\")",
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"label_replace(m,\"instance\",\"\",\"instance\",\".*\")",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let report = query.collect_reported(&source, request(), &control);
         if cancelled {
             assert!(matches!(
@@ -555,15 +541,13 @@ fn label_projection_waits_for_late_child_failure_and_drops_pending_regex_on_canc
 #[test]
 fn selection_sites_open_in_syntax_order_before_metadata_and_only_once() {
     let source = Source::new();
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(
-            b"sum(m)+scalar(last_over_time(n[1s]))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum(m)+scalar(last_over_time(n[1s]))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let result = query.collect(&source, request(), &control).unwrap();
     drop(result);
     source.assert_closed();
@@ -585,15 +569,13 @@ fn selection_sites_open_in_syntax_order_before_metadata_and_only_once() {
 #[test]
 fn identical_syntactic_selectors_keep_distinct_query_owned_sites() {
     let source = Source::new();
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(
-            b"scalar(sum(m))+scalar(sum(m))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"scalar(sum(m))+scalar(sum(m))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let result = query.collect(&source, request(), &control).unwrap();
     drop(result);
     source.assert_closed();
@@ -603,15 +585,13 @@ fn identical_syntactic_selectors_keep_distinct_query_owned_sites() {
 #[test]
 fn whole_selector_metadata_expands_before_any_raw_cursor() {
     let source = Source::new();
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(
-            b"sum({__name__=~\"m|n\"})",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum({__name__=~\"m|n\"})",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let result = query
         .collect(&source, QueryRequest::Instant { time_ms: 1000 }, &control)
         .unwrap();
@@ -642,11 +622,10 @@ fn whole_selector_metadata_expands_before_any_raw_cursor() {
 fn deferred_select_failure_still_opens_later_ast_sites() {
     let mut source = Source::new();
     source.fail_select = Some(0);
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(b"sum(m)+scalar(sum(n))", EngineOptions::default(), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"sum(m)+scalar(sum(n))", EngineOptions::default(), &control)
+            .unwrap();
     let result = query.collect(&source, request(), &control);
     assert!(result.is_err());
     drop(result);
@@ -662,11 +641,10 @@ fn ordinary_raw_series_finish_steps_before_the_next_series_and_direct_clocks_kee
         "timestamp(({__name__=~\"m|n\"}))",
     ] {
         let source = Source::new();
-        let engine = Engine::default();
         let control = Control::default();
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         drop(query.collect(&source, request(), &control).unwrap());
         source.assert_closed();
         let reads: Vec<_> = source
@@ -700,15 +678,13 @@ fn ordinary_raw_series_finish_steps_before_the_next_series_and_direct_clocks_kee
 #[test]
 fn original_query_bounds_reach_open_before_adjusted_lookup_clocks() {
     let source = Source::new();
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(
-            b"last_over_time(m[2s] offset 1s)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"last_over_time(m[2s] offset 1s)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     drop(query.collect(&source, request(), &control).unwrap());
     assert!(matches!(
         source.events.borrow()[0],
@@ -728,11 +704,8 @@ fn opaque_terminal_annotations_keep_bytes_and_explicit_severity_after_scope_rele
         (0, Severity::Warning, b"bytes\0\xff\n".to_vec()),
         (0, Severity::Info, b"provider-information".to_vec()),
     ];
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(b"m", EngineOptions::default(), &control)
-        .unwrap();
+    let query = CompiledQuery::compile(b"m", EngineOptions::default(), &control).unwrap();
     let report = query.collect_reported(&source, request(), &control);
     assert!(report.result.is_ok());
     source.assert_closed();
@@ -766,11 +739,10 @@ fn expansion_failure_notes_are_local_and_plain_raw_failure_discards_unfinished_n
             (0, Severity::Warning, b"own".to_vec()),
             (1, Severity::Warning, b"later".to_vec()),
         ];
-        let engine = Engine::default();
         let control = Control::default();
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let report =
             query.collect_reported(&source, QueryRequest::Instant { time_ms: 1000 }, &control);
         assert!(
@@ -789,11 +761,8 @@ fn expansion_failure_notes_are_local_and_plain_raw_failure_discards_unfinished_n
     let mut source = Source::new();
     source.notes = vec![(0, Severity::Warning, b"unfinished".to_vec())];
     source.fail_cursor = Some((0, 0));
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(b"m", EngineOptions::default(), &control)
-        .unwrap();
+    let query = CompiledQuery::compile(b"m", EngineOptions::default(), &control).unwrap();
     let report = query.collect_reported(&source, request(), &control);
     assert!(report.result.is_err());
     assert!(report.annotations.is_empty());
@@ -813,11 +782,10 @@ fn opaque_and_generated_notes_use_the_same_key_with_the_incoming_owner() {
             Severity::Warning,
             raw.to_vec(),
         )];
-        let engine = Engine::default();
         let control = Control::default();
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let report =
             query.collect_reported(&source, QueryRequest::Instant { time_ms: 2000 }, &control);
         assert!(report.result.is_ok(), "{expression}: {:?}", report.result);
@@ -841,11 +809,9 @@ fn opaque_and_generated_notes_use_the_same_key_with_the_incoming_owner() {
 fn deferred_errors_and_a_cancelled_partial_catalog_close_the_provider() {
     let mut source = Source::new();
     source.fail_select = Some(0);
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(b"scalar(m)+scalar(n)", EngineOptions::default(), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"scalar(m)+scalar(n)", EngineOptions::default(), &control).unwrap();
     let report = query.collect_reported(&source, request(), &control);
     assert!(report.result.is_err());
     source.assert_closed();
@@ -855,9 +821,8 @@ fn deferred_errors_and_a_cancelled_partial_catalog_close_the_provider() {
     source.cancel_metadata = Some((0, 1));
     source.notes = vec![(0, Severity::Warning, b"unfinished".to_vec())];
     let control = Control::default();
-    let query = engine
-        .compile(b"{__name__=~\"m|n\"}", EngineOptions::default(), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"{__name__=~\"m|n\"}", EngineOptions::default(), &control).unwrap();
     let report = query.collect_reported(&source, request(), &control);
     assert!(matches!(
         report.result,

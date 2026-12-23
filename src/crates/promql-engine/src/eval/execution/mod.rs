@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Synchronous query ownership, incremental output and ordinary-panic containment.
+#[cfg(any(test, feature = "fixtures"))]
+use crate::model::result::{CollectedResult, Collector};
 #[cfg(test)]
 use crate::plan::rules::metadata;
 pub use crate::plan::time::{PreciseQueryRequest, Timestamp};
 use crate::{
-    base::accounting::{EngineAccounting, QueryAccounting, QueryObservations},
+    base::accounting::{QueryAccounting, QueryObservations},
     frontend::{
         ast::{Expr, NodeId, ParseError, ParsedExpression, ParserOptions, ValueType},
         parser, token as tokens,
@@ -12,9 +14,7 @@ use crate::{
     functions::label_functions::{self, LabelOperation},
     functions::range::reduce::RangeFunction,
     model::annotations::{AnnotationBuilder, Annotations},
-    model::result::{
-        CollectedResult, Collector, OutputChunk, OutputError, OutputHeader, OutputSink,
-    },
+    model::result::{OutputChunk, OutputHeader, OutputSink},
     model::value::SampleRef,
     plan::catalog::Catalog,
     plan::descriptors::MergeGuard,
@@ -32,18 +32,13 @@ fn emit_series_point<S: OutputSink>(
     labels: &[crate::storage::LabelRef<'_>],
     point: SampleRef<'_>,
     control: &Control,
-    account: &QueryAccounting,
 ) -> Result<(), ExecutionError> {
-    sink.chunk_checked(
-        OutputChunk::Series {
-            series_id,
-            labels,
-            points: &[point],
-        },
-        control,
-        account,
-    )
-    .map_err(ExecutionError::from)
+    control.check()?;
+    sink.chunk(OutputChunk::Series {
+        series_id,
+        labels,
+        points: &[point],
+    })
 }
 
 mod operators;
@@ -93,11 +88,6 @@ impl Default for EngineOptions {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Engine {
-    pub accounting: EngineAccounting,
-}
-
 #[derive(Debug)]
 pub enum CompileError {
     InvalidOption(&'static str),
@@ -126,22 +116,6 @@ impl ExecutionError {
     }
 }
 
-impl From<OutputError> for ExecutionError {
-    fn from(error: OutputError) -> Self {
-        match error {
-            OutputError::Failure(bytes) => Self::Sink(bytes),
-            OutputError::DuplicateSeries => {
-                EvaluationError::Invalid(crate::histogram::call::DUPLICATE_LABELSET).into()
-            }
-            OutputError::FinalIdentityUnavailable => {
-                EvaluationError::Unsupported("output sink lacks final series identity support")
-                    .into()
-            }
-            OutputError::Interrupted(error) => error.into(),
-        }
-    }
-}
-
 impl From<EvaluationError> for ExecutionError {
     fn from(value: EvaluationError) -> Self {
         Self::Evaluation(value)
@@ -164,10 +138,18 @@ impl From<Interrupted> for ExecutionError {
 pub struct ExecutionReport<T> {
     pub result: Result<T, ExecutionError>,
     pub observations: QueryObservations,
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "read by tests and helpers; the sink gets the annotations of a result"
+        )
+    )]
     pub annotations: Annotations,
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg(any(test, feature = "fixtures"))]
 pub enum QueryRequest {
     Instant {
         time_ms: i64,
@@ -184,7 +166,6 @@ pub struct CompiledQuery {
     preprocessing: crate::plan::preprocess::Preprocessing,
     timestamp_selectors: Vec<bool>,
     options: EngineOptions,
-    engine: EngineAccounting,
 }
 
 #[derive(Clone, Copy)]
@@ -193,9 +174,8 @@ struct EvaluationScope<'a> {
     data_bounds: TimeBounds,
 }
 
-impl Engine {
+impl CompiledQuery {
     pub(crate) fn compile_accounted(
-        &self,
         source: &[u8],
         mut options: EngineOptions,
         control: &Control,
@@ -228,18 +208,12 @@ impl Engine {
                 preprocessing,
                 timestamp_selectors,
                 options,
-                engine: self.accounting.clone(),
             })
         }))
         .unwrap_or(Err(CompileError::Internal))
     }
-}
 
-impl CompiledQuery {
-    pub(crate) fn execution_accounting(&self) -> QueryAccounting {
-        self.engine.query()
-    }
-
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn source(&self) -> &[u8] {
         &self.expression.source
     }
@@ -272,7 +246,7 @@ impl CompiledQuery {
                 step_ms,
             },
         };
-        let account = self.engine.query();
+        let account = QueryAccounting::default();
         let prepared = Prepared::new(
             &self.expression,
             &self.preprocessing,
@@ -298,7 +272,7 @@ impl CompiledQuery {
         request: QueryRequest,
     ) -> Result<serde_json::Value, EvaluationError> {
         use serde_json::json;
-        let account = self.engine.query();
+        let account = QueryAccounting::default();
         let header = self.header(request)?;
         let prepared = Prepared::new(
             &self.expression,
@@ -360,7 +334,7 @@ impl CompiledQuery {
         control: &Control,
         sink: &mut S,
     ) -> ExecutionReport<()> {
-        let account = self.execution_accounting();
+        let account = QueryAccounting::default();
         self.execute_reported_in(provider, request, control, sink, &account)
     }
 
@@ -409,6 +383,7 @@ impl CompiledQuery {
         report.result.map(|result| (result, report.observations))
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn collect_reported_in<P: Provider>(
         &self,
         provider: &P,
@@ -419,6 +394,7 @@ impl CompiledQuery {
         self.collect_request_reported_in(provider, request.into(), control, account)
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn collect_precise_reported_in<P: Provider>(
         &self,
         provider: &P,
@@ -429,6 +405,7 @@ impl CompiledQuery {
         self.collect_request_reported_in(provider, request.into(), control, account)
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     fn collect_request_reported_in<P: Provider>(
         &self,
         provider: &P,
@@ -494,7 +471,7 @@ impl CompiledQuery {
                 account,
             );
             let plan = operators::PreparedQuery::prepare(self, &prepared, account)?;
-            sink.begin_checked(prepared.header, control, account)?;
+            sink.begin(prepared.header);
             {
                 control.check().map_err(EvaluationError::from)?;
                 account.provider_call();
@@ -521,13 +498,14 @@ impl CompiledQuery {
                 drop(evaluation_phase);
             }
             if !annotations.is_empty() {
-                sink.chunk_checked(OutputChunk::Annotations(annotations), control, account)?;
+                control.check()?;
+                sink.chunk(OutputChunk::Annotations(annotations))?;
             }
             drop(execution_phase);
             let mut observations = account.snapshot();
             observations.elapsed = observations.elapsed.saturating_add(observation.elapsed());
-            sink.commit_checked(&observations, control, account)?;
-            Ok(())
+            control.check()?;
+            sink.commit(&observations)
         }))
         .unwrap_or(Err(ExecutionError::Internal))
         .map_err(|error| match error {
@@ -545,9 +523,6 @@ impl CompiledQuery {
             }
             error => error,
         });
-        if outcome.is_err() && catch_unwind(AssertUnwindSafe(|| sink.abort())).is_err() {
-            return Err(ExecutionError::Internal);
-        }
         drop(observation);
         outcome.map(|()| account.snapshot())
     }
@@ -557,6 +532,7 @@ impl CompiledQuery {
         request: TimedRequest,
     ) -> Result<(OutputHeader, Timing), EvaluationError> {
         match request {
+            #[cfg(any(test, feature = "fixtures"))]
             TimedRequest::Milliseconds(request) => {
                 let header = self.header(request)?;
                 Ok((header, Timing::milliseconds(header)))
@@ -583,6 +559,7 @@ impl CompiledQuery {
         }
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     fn header(&self, request: QueryRequest) -> Result<OutputHeader, EvaluationError> {
         let value_type = self.expression.arena[self.expression.root].value_type;
         match request {

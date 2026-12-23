@@ -392,21 +392,17 @@ impl<'p> ScalarPlan<'p> {
         let plan = match &mut self.0 {
             Program::Numeric(plan) => plan,
             Program::String(value) => {
-                sink.chunk_checked(
-                    OutputChunk::String {
-                        time_ms: clock.start_ms,
-                        value,
-                    },
-                    control,
-                    account,
-                )?;
+                control.check()?;
+                sink.chunk(OutputChunk::String {
+                    time_ms: clock.start_ms,
+                    value,
+                })?;
                 account.output(1);
                 return Ok(());
             }
         };
         let mut traversal = Traversal::new(clock.into(), plan.shortcut);
         while let Some((time_ms, _)) = traversal.current() {
-            // A step without a value delivers nothing, so the output does not check for it.
             control.check()?;
             let values = {
                 let _inner = account.phase(Phase::Inner);
@@ -414,11 +410,7 @@ impl<'p> ScalarPlan<'p> {
             };
             if let Some(value) = values.stack[0] {
                 match clock.value_type {
-                    ValueType::Scalar => sink.chunk_checked(
-                        OutputChunk::Scalar { time_ms, value },
-                        control,
-                        account,
-                    )?,
+                    ValueType::Scalar => sink.chunk(OutputChunk::Scalar { time_ms, value })?,
                     _ => emit_series_point(
                         sink,
                         0,
@@ -429,7 +421,6 @@ impl<'p> ScalarPlan<'p> {
                             value: SampleValueRef::Float(value),
                         },
                         control,
-                        account,
                     )?,
                 }
                 account.output(1);
@@ -705,7 +696,9 @@ fn arithmetic(operator: TokenKind) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        eval::execution::{Engine, EngineOptions, PreciseQueryRequest, QueryRequest, Timestamp},
+        eval::execution::{
+            CompiledQuery, EngineOptions, PreciseQueryRequest, QueryRequest, Timestamp,
+        },
         frontend::ast::ParserOptions,
         model::result::{CollectedResult, ResultSeries},
         plan::time::Request,
@@ -714,19 +707,18 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     fn compile(expression: &str, control: &Control) -> CompiledQuery {
-        Engine::default()
-            .compile(
-                expression.as_bytes(),
-                EngineOptions {
-                    parser: ParserOptions {
-                        experimental_functions: true,
-                        ..ParserOptions::default()
-                    },
-                    ..EngineOptions::default()
+        CompiledQuery::compile(
+            expression.as_bytes(),
+            EngineOptions {
+                parser: ParserOptions {
+                    experimental_functions: true,
+                    ..ParserOptions::default()
                 },
-                control,
-            )
-            .unwrap()
+                ..EngineOptions::default()
+            },
+            control,
+        )
+        .unwrap()
     }
 
     fn collect(expression: &str, request: impl Into<Request>) -> CollectedResult {
@@ -737,7 +729,7 @@ mod tests {
             &provider,
             request.into(),
             &control,
-            &query.execution_accounting(),
+            &QueryAccounting::default(),
         );
         provider.assert_closed();
         assert_eq!(provider.counts.scopes_opened.load(Ordering::Relaxed), 1);
@@ -919,7 +911,7 @@ mod tests {
                 &provider,
                 request,
                 &control,
-                &query.execution_accounting(),
+                &QueryAccounting::default(),
             );
             let error = report.result.unwrap_err();
             assert!(matches!(

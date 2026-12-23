@@ -68,11 +68,10 @@ jobs:
             pytest==9.1.1 pytest-xdist==3.9.0 PyYAML==6.0.5 \
             execnet==2.1.2 iniconfig==2.3.1 packaging==26.4 pluggy==1.7.0 Pygments==2.21.0
       - name: Check the tools
-        # The run fails on a missing tool by itself; this step fails first, names every missing tool at once and
-        # checks the sanitizer runtime.
+        # The run fails on a missing tool by itself; this step fails first and names every missing tool at once.
         run: |
           missing=()
-          for tool in cargo rustc rustfmt go cc gcc g++ clang clang++ nm; do
+          for tool in cargo rustc rustfmt go; do
             command -v "${tool}" > /dev/null || missing+=("${tool}")
           done
           if [ "${#missing[@]}" -gt 0 ]; then
@@ -82,14 +81,6 @@ jobs:
           rustc --version
           rustfmt --version
           go version
-          gcc --version | head -n 1
-          clang --version | head -n 1
-          probe="${RUNNER_TEMP}/sanitizer-probe"
-          printf 'int main(void) { return 0; }\n' > "${probe}.c"
-          if ! clang -fsanitize=address,undefined "${probe}.c" -o "${probe}" || ! "${probe}"; then
-            echo "::error::clang cannot build and run a program with -fsanitize=address,undefined"
-            exit 1
-          fi
       - name: Download the Prometheus module and its dependencies
         # The harness builds offline (GOPROXY=off) from the default module cache of this Go. The oracle needs the
         # modules of its go.mod; the captures run Prometheus's own tests, which need the modules of Prometheus's go.mod.

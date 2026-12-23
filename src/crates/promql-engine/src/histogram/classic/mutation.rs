@@ -249,7 +249,7 @@ impl Mutation {
 #[cfg(feature = "fixtures")]
 pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
     use crate::{
-        base::accounting::EngineAccounting,
+        base::accounting::QueryAccounting,
         histogram::classic::replay::{self, Replay},
     };
     use serde_json::json;
@@ -258,8 +258,7 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
         f64::from_bits(u64::from_str_radix(value.as_str().expect("expected bits"), 16).unwrap())
     };
     let inputs = request["buckets"].as_array().map_or(&[][..], Vec::as_slice);
-    let engine = EngineAccounting::default();
-    let account = engine.query();
+    let account = QueryAccounting::default();
     let mut bounds = Vec::new();
     for (ordinal, bucket) in inputs.iter().enumerate() {
         bounds.push(Bound {
@@ -365,15 +364,14 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
 mod tests {
     use super::*;
     use crate::{
-        base::accounting::EngineAccounting,
+        base::accounting::QueryAccounting,
         histogram::classic::replay::{self, Replay},
     };
 
     #[test]
     fn terminal_result_transfers_through_prepared_replay_without_a_duplicate_owner() {
         for q in [NAN, -1.0, 2.0] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
+            let account = QueryAccounting::default();
             let mut producers = Producers::new(&account);
             let mut bounds = [Bound {
                 upper_bound: 1.0,
@@ -453,8 +451,7 @@ mod tests {
 
     #[test]
     fn repeated_quantiles_preserve_the_original_length_and_mutated_tail() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut producers = Producers::new(&account);
         let mut bounds = [
             Bound {
@@ -491,8 +488,7 @@ mod tests {
 
     #[test]
     fn singletons_are_never_cached_and_equal_zero_keeps_previous_source() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut producers = Producers::new(&account);
         let mut bounds = [
             Bound {
@@ -517,8 +513,7 @@ mod tests {
 
     #[test]
     fn invalid_quantile_leaves_the_buckets_untouched() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut producers = Producers::new(&account);
         let mut bounds = [
             Bound {

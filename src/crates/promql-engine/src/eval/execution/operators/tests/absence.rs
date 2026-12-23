@@ -5,7 +5,6 @@ use super::*;
 #[test]
 fn computed_absence_uses_productive_values_and_keeps_child_memberships() {
     let control = Control::default();
-    let engine = Engine::default();
     for (expression, missing, memberships) in [
         (
             "absent(counter_total{job=\"worker\"} > 2)",
@@ -19,9 +18,9 @@ fn computed_absence_uses_productive_values_and_keeps_child_memberships() {
             4,
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(4, 1, 1);
         let (answer, cost) = collect(&query, &provider, range(1000, 4000, 1000));
         assert_eq!(answer.series.len(), 1, "{expression}");
@@ -43,15 +42,14 @@ fn computed_absence_uses_productive_values_and_keeps_child_memberships() {
 #[test]
 fn instant_absence_publishes_without_a_tick_major_range() {
     let control = Control::default();
-    let engine = Engine::default();
     for expression in [
         "absent(nonexistent)",
         "absent(rate(nonexistent[2s]))",
         "absent_over_time(nonexistent[1s])",
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(1, 1, 1);
         let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 5000 });
         assert_eq!(answer.series.len(), 1, "{expression}");
@@ -68,23 +66,20 @@ fn instant_absence_publishes_without_a_tick_major_range() {
 #[test]
 fn absence_finishes_every_series_before_publishing_a_gap() {
     let control = Control::default();
-    let engine = Engine::default();
     for expression in [
         b"absent(counter_total)".as_slice(),
         b"absent_over_time(counter_total[1s])",
         b"absent(counter_total > 0)",
         b"absent(last_over_time(counter_total[1s]) > 0)",
     ] {
-        let query = engine
-            .compile(expression, EngineOptions::default(), &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression, EngineOptions::default(), &control).unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         let request = range(1000, 4000, 1000);
         let (answer, _) = collect(&query, &provider, request);
         assert!(answer.series.is_empty());
         drop(answer);
         provider.series[1].source.fail_page = Some(2);
-        let output = EngineAccounting::default().query();
+        let output = QueryAccounting::default();
         let mut sink = Collector::new(&output);
         let report = query.execute_reported(&provider, request, &control, &mut sink);
         assert!(matches!(report.result, Err(ExecutionError::Evaluation(
@@ -101,7 +96,6 @@ fn absent_over_time_of_a_subquery_accepts_rows_that_differ_only_in_their_name() 
     // Go answers before it checks the matrix for equal label sets (engine.go:2473, 2512).
     // Expected answers: Prometheus v0.315.0 through the conformance oracle.
     let control = Control::default();
-    let engine = Engine::default();
     let both = r#"{__name__=~"m|n"}"#;
     let one = |time| Some(vec![(time, 1f64.to_bits())]);
     for page in [1, 17, 1024] {
@@ -121,9 +115,9 @@ fn absent_over_time_of_a_subquery_accepts_rows_that_differ_only_in_their_name() 
                 one(3000),
             ),
         ] {
-            let query = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let mut provider = FixtureProvider::new(3, page, 2);
             for (series, name) in provider.series.iter_mut().zip([b"m", b"n"]) {
                 series.labels = vec![(b"__name__".to_vec(), name.to_vec())];
@@ -142,13 +136,12 @@ fn absent_over_time_of_a_subquery_accepts_rows_that_differ_only_in_their_name() 
 #[test]
 fn sum_consumes_absence_once_after_all_window_members() {
     let control = Control::default();
-    let query = Engine::default()
-        .compile(
-            b"sum(absent_over_time(counter_total[4s]))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum(absent_over_time(counter_total[4s]))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     for members in [0, 2] {
         let provider = FixtureProvider::new(4, 1, members);
         let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000));
@@ -171,11 +164,10 @@ fn sum_consumes_absence_once_after_all_window_members() {
 #[test]
 fn absence_consumes_the_binary_result_at_each_tick() {
     let control = Control::default();
-    let engine = Engine::default();
     for expression in ["absent(a + on(job) b)", "absent(a and on(job) b)"] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = binary_provider(3, 1, &[b"a", b"b"]);
         provider.series[1].source.sample = |index| {
             let mut sample = crate::testing::test_storage::counter(index);
@@ -197,16 +189,15 @@ fn absence_consumes_the_binary_result_at_each_tick() {
 #[test]
 fn raw_absence_consumes_aggregate_membership_on_each_root_tick() {
     let control = Control::default();
-    let engine = Engine::default();
     for aggregate in ["sum", "max"] {
         for fixed in [false, true] {
             let modifier = if fixed { " @ 1" } else { "" };
             let expression = format!(
                 "absent({aggregate}(nonexistent{{job=\"testjob\",instance=\"testinstance\"}}{modifier}))"
             );
-            let query = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let provider = FixtureProvider::new(1, 1, 0);
             let request = if fixed {
                 range(2000, 4000, 1000)
@@ -235,9 +226,9 @@ fn raw_absence_consumes_aggregate_membership_on_each_root_tick() {
     for fixed in [false, true] {
         let modifier = if fixed { " @ 1" } else { "" };
         let expression = format!("absent(sum(counter_total{modifier}))");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(3, 17, 2);
         let request = if fixed {
             range(2000, 4000, 1000)
@@ -250,16 +241,15 @@ fn raw_absence_consumes_aggregate_membership_on_each_root_tick() {
         provider.assert_closed();
     }
 
-    let query = engine
-        .compile(
-            b"absent(sum by(instance)(counter_total))",
-            EngineOptions {
-                lookback_ms: 1000,
-                ..EngineOptions::default()
-            },
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"absent(sum by(instance)(counter_total))",
+        EngineOptions {
+            lookback_ms: 1000,
+            ..EngineOptions::default()
+        },
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(1, 1, 2);
     provider.series[0].source.sample = |_| Sample {
         time_ms: 1000,
@@ -284,7 +274,6 @@ fn raw_absence_consumes_aggregate_membership_on_each_root_tick() {
 #[test]
 fn direct_window_absence_scans_all_members_with_equal_projected_labels() {
     let control = Control::default();
-    let engine = Engine::default();
     let mut provider = FixtureProvider::new(1, 1, 2);
     for (ordinal, series) in provider.series.iter_mut().enumerate() {
         series.labels[0].1 = vec![b'a' + ordinal as u8];
@@ -301,13 +290,12 @@ fn direct_window_absence_scans_all_members_with_equal_projected_labels() {
             } else {
                 r#"{job="worker"}[1s]"#
             };
-            let query = engine
-                .compile(
-                    format!("absent_over_time({selector})").as_bytes(),
-                    options,
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                format!("absent_over_time({selector})").as_bytes(),
+                options,
+                &control,
+            )
+            .unwrap();
             let (answer, work) = collect(&query, &provider, range(1000, 3000, 1000));
             if fixed {
                 assert!(answer.series.is_empty());
@@ -332,17 +320,15 @@ fn direct_window_absence_scans_all_members_with_equal_projected_labels() {
 #[test]
 fn computed_window_absence_uses_the_union_of_inner_points() {
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"absent_over_time(counter_total[2s:1s])",
-            EngineOptions {
-                lookback_ms: 500,
-                ..Default::default()
-            },
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"absent_over_time(counter_total[2s:1s])",
+        EngineOptions {
+            lookback_ms: 500,
+            ..Default::default()
+        },
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(1, 1, 2);
     for (tick, missing) in [(5000, true), (1000, false)] {
         let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: tick });

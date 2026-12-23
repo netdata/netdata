@@ -226,16 +226,34 @@ impl Monotonicity {
 pub struct AnnotationRef<'a> {
     #[cfg_attr(
         not(any(test, feature = "fixtures")),
-        expect(
-            dead_code,
-            reason = "read by unit tests; the C interface reports the severity"
-        )
+        expect(dead_code, reason = "read by tests; the answer has the severity")
     )]
     pub kind: AnnotationKind,
     pub severity: Severity,
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "read by tests and helpers; the answer has the message"
+        )
+    )]
     pub raw_message: &'a [u8],
     pub message: &'a [u8],
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "read by tests and helpers; the answer has the message"
+        )
+    )]
     pub span: Option<Span>,
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "read by tests and helpers; the answer has the message"
+        )
+    )]
     pub occurrences: i64,
 }
 
@@ -319,8 +337,9 @@ pub struct Annotations {
 }
 
 impl Annotations {
+    #[cfg(test)]
     pub(crate) fn get(&self, index: usize) -> Option<AnnotationRef<'_>> {
-        self.entries.as_deref()?.get(index).map(Annotation::as_ref)
+        self.iter().nth(index)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = AnnotationRef<'_>> {
@@ -335,6 +354,7 @@ impl Annotations {
         self.entries.is_none()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.as_ref().map_or(0, |entries| entries.len())
     }
@@ -779,12 +799,11 @@ fn write_position_suffix_with(
 mod tests {
 
     use super::*;
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     #[test]
     fn deferred_callbacks_visit_only_the_warnings_that_they_count_on_later_ticks() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut callbacks = CallbackAnnotations::deferred();
         let span = Span { start: 0, end: 1 };
         for metric in [b"a", b"b", b"a"] {
@@ -811,8 +830,7 @@ mod tests {
 
     #[test]
     fn histogram_generic_notes_keep_last_position_and_quoted_bucket_bytes() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut builder = AnnotationBuilder::new();
         for start in [0, 2] {
             let span = Span {
@@ -837,8 +855,7 @@ mod tests {
 
     #[test]
     fn monotonicity_keeps_the_original_position_and_precise_payload() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let query = b"a+b+c";
         let mut builder = AnnotationBuilder::new();
         builder.add_monotonicity(
@@ -876,8 +893,7 @@ mod tests {
 
     #[test]
     fn monotonicity_strict_comparisons_and_empty_query_retain_original_bits() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut builder = AnnotationBuilder::new();
         let payload = f64::from_bits(0x7ff8_0000_0000_0042);
         for details in [
@@ -897,8 +913,7 @@ mod tests {
 
     #[test]
     fn opaque_replacement_restarts_the_monotonicity_payload() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut builder = AnnotationBuilder::new();
         let query = b"a+b+c";
         builder.add_monotonicity(
@@ -932,8 +947,7 @@ mod tests {
 
     #[test]
     fn a_generated_text_replaces_the_same_text_of_a_provider_at_the_same_place() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut builder = AnnotationBuilder::new();
         let (kind, span) = (
             AnnotationKind::PossibleNonCounter,
@@ -964,8 +978,7 @@ mod tests {
 
     #[test]
     fn opaque_overlap_text_is_replaced_by_a_new_generated_overlap() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut builder = AnnotationBuilder::new();
         let query = b"a+b+c";
         for start in [0, 2] {
@@ -1023,8 +1036,7 @@ mod tests {
 
     #[test]
     fn histogram_operation_notes_deduplicate_without_the_metric_name() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut builder = AnnotationBuilder::new();
         for (metric, start) in [(&b"a"[..], 0), (&b"b"[..], 2)] {
             for kind in [
@@ -1063,8 +1075,7 @@ mod tests {
 
     #[test]
     fn raw_dedup_keeps_last_generic_position_and_first_overlap_position() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let query = b"a\n\xc3\xa9b";
         let mut first = AnnotationBuilder::new();
         let mut second = AnnotationBuilder::new();

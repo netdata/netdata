@@ -831,7 +831,7 @@ fn reservation_hash(signature: usize, hash: u64) -> u64 {
 mod tests {
 
     use super::*;
-    use crate::{base::accounting::EngineAccounting, storage::LabelRef};
+    use crate::{base::accounting::QueryAccounting, storage::LabelRef};
 
     #[test]
     fn matching_signatures_borrow_bytes() {
@@ -840,8 +840,7 @@ mod tests {
                 for collapsed in [false, true] {
                     for reverse in [false, true] {
                         for width in [16, 4096] {
-                            let engine = EngineAccounting::default();
-                            let account = engine.query();
+                            let account = QueryAccounting::default();
                             let mut matching = VectorMatching::default();
                             if mode != 0 {
                                 let mut names = Vec::new();
@@ -932,8 +931,7 @@ mod tests {
 
     #[test]
     fn rows_that_come_later_match_as_if_they_were_there_at_the_start() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut names = Vec::new();
         let name = b"job".to_vec();
         names.push(name);
@@ -1007,8 +1005,7 @@ mod tests {
 
     #[test]
     fn matching_signature_ids_keep_mixed_views_and_reject_late_selected_fields() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut names = Vec::new();
         for name in [b"a", b"c"] {
             let field = name.to_vec();

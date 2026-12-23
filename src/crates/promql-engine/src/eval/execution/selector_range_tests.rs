@@ -37,16 +37,13 @@ fn answer(
     request: QueryRequest,
     lookback_ms: i64,
 ) -> (Vec<(i64, f64)>, u64, usize) {
-    let engine = Engine::default();
     let mut options = EngineOptions {
         lookback_ms,
         ..EngineOptions::default()
     };
     options.parser.experimental_functions = true;
     let control = Control::default();
-    let query = engine
-        .compile(source.as_bytes(), options, &control)
-        .unwrap();
+    let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
     let (result, observations) = query.collect(provider, request, &control).unwrap();
     let notes = result.annotations.iter().count();
     assert!(result.series.len() <= 1, "{source}");

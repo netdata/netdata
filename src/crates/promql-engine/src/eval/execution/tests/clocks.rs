@@ -68,18 +68,16 @@ fn fractional_rate_offset_does_not_cross_the_source_alert_threshold() {
         ] {
             let mut provider = FixtureProvider::new(3, page, 1);
             provider.series[0].source.sample = make_sample;
-            let engine = Engine::default();
             let control = Control::default();
-            let query = engine
-                .compile(
-                    expression,
-                    EngineOptions {
-                        start_timestamps: true,
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                expression,
+                EngineOptions {
+                    start_timestamps: true,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
             let (output, _) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 3500 }, &control)
                 .unwrap();
@@ -103,7 +101,6 @@ fn fixed_fractional_offsets_preserve_scan_and_original_storage_bounds() {
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(7, page, 1);
         provider.series[0].source.sample = sample;
-        let engine = Engine::default();
         let control = Control::default();
         for (expression, expected) in [
             (
@@ -120,9 +117,8 @@ fn fixed_fractional_offsets_preserve_scan_and_original_storage_bounds() {
                 9.999,
             ),
         ] {
-            let query = engine
-                .compile(expression, EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression, EngineOptions::default(), &control).unwrap();
             let (output, _) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 3500 }, &control)
                 .unwrap();
@@ -133,13 +129,12 @@ fn fixed_fractional_offsets_preserve_scan_and_original_storage_bounds() {
             );
             assert_eq!(output.series[0].points[0].time_ms, 3500);
         }
-        let query = engine
-            .compile(
-                b"counter_total[4s] @10 offset 0.0015",
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"counter_total[4s] @10 offset 0.0015",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let (output, _) = query
             .collect(&provider, QueryRequest::Instant { time_ms: 3500 }, &control)
             .unwrap();
@@ -158,7 +153,6 @@ fn fixed_fractional_offsets_preserve_scan_and_original_storage_bounds() {
 #[test]
 fn evaluation_clock_conversion_preserves_the_original_preprocessing_context() {
     let provider = FixtureProvider::new(0, 1, 0);
-    let engine = Engine::default();
     let control = Control::default();
     let options = EngineOptions {
         parser: ParserOptions {
@@ -179,7 +173,7 @@ fn evaluation_clock_conversion_preserves_the_original_preprocessing_context() {
             (b"start()".as_slice(), time_ms as f64 / 1000.0),
             (b"end()".as_slice(), time_ms as f64 / 1000.0),
         ] {
-            let query = engine.compile(expression, options, &control).unwrap();
+            let query = CompiledQuery::compile(expression, options, &control).unwrap();
             let (output, _) = query
                 .collect(&provider, QueryRequest::Instant { time_ms }, &control)
                 .unwrap();
@@ -195,13 +189,11 @@ fn evaluation_clock_conversion_preserves_the_original_preprocessing_context() {
 fn wrapped_duration_dispatch_keeps_raw_and_evaluator_clocks_separate() {
     // Pinned engine.go instant dispatch tests raw endpoints and the converted duration.
     let provider = FixtureProvider::new(0, 1, 0);
-    let engine = Engine::default();
     let control = Control::default();
     for step_ms in [1_i64 << 58, i64::MAX] {
         for expression in [b"time()".as_slice(), b"vector(time())".as_slice()] {
-            let query = engine
-                .compile(expression, EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression, EngineOptions::default(), &control).unwrap();
             let (output, _) = query
                 .collect(
                     &provider,
@@ -249,15 +241,12 @@ fn wrapped_duration_dispatch_keeps_raw_and_evaluator_clocks_separate() {
 fn root_activation_keeps_empty_bounds_and_division_before_child_errors() {
     // Pinned evaluator.eval returns an empty range before computing numSteps.
     let provider = FixtureProvider::new(0, 1, 0);
-    let engine = Engine::default();
     let control = Control::default();
     for expression in [
         b"vector(time())".as_slice(),
         b"label_replace(vector(time()),\"dst\",\"$1\",\"id\",\"(\")".as_slice(),
     ] {
-        let query = engine
-            .compile(expression, EngineOptions::default(), &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression, EngineOptions::default(), &control).unwrap();
         let failure = query
             .collect(
                 &provider,
@@ -310,15 +299,13 @@ fn range_parameter_exhaustion_uses_completed_scalar_length() {
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(1, page, 1);
         provider.series[0].source.sample = singleton;
-        let engine = Engine::default();
         let control = Control::default();
-        let query = engine
-            .compile(
-                b"predict_linear(counter_total[1ms],time())",
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"predict_linear(counter_total[1ms],time())",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let failure = query
             .collect(
                 &provider,
@@ -343,13 +330,12 @@ fn range_parameter_exhaustion_uses_completed_scalar_length() {
 
 #[test]
 fn default_subquery_interval_requires_positive_milliseconds() {
-    let engine = Engine::default();
     for interval in [0, -1, -(1_i64 << 62), i64::MIN, 1, 60_000] {
         let options = EngineOptions {
             no_step_subquery_interval_ms: interval,
             ..EngineOptions::default()
         };
-        let result = engine.compile(b"vector(time())[2ms:]", options, &Control::default());
+        let result = CompiledQuery::compile(b"vector(time())[2ms:]", options, &Control::default());
         if interval > 0 {
             result.unwrap();
         } else {
@@ -380,18 +366,16 @@ fn direct_timestamp_keeps_the_generic_singleton_shortcut() {
             b"timestamp(counter_total)[1ms:]".as_slice(),
             b"timestamp((counter_total))[1ms:]",
         ] {
-            let engine = Engine::default();
             let control = Control::default();
-            let query = engine
-                .compile(
-                    expression,
-                    EngineOptions {
-                        no_step_subquery_interval_ms: 1,
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                expression,
+                EngineOptions {
+                    no_step_subquery_interval_ms: 1,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
             let (output, _) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 0 }, &control)
                 .unwrap();
@@ -419,7 +403,6 @@ fn fixed_direct_clocks_freeze_wrapped_lookups_at_the_scope_start() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
@@ -446,9 +429,8 @@ fn fixed_direct_clocks_freeze_wrapped_lookups_at_the_scope_start() {
                         } else {
                             format!("{function}({argument})")
                         };
-                        let query = engine
-                            .compile(source.as_bytes(), settings, &control)
-                            .unwrap();
+                        let query =
+                            CompiledQuery::compile(source.as_bytes(), settings, &control).unwrap();
                         let (result, _) = query
                             .collect(
                                 &provider,
@@ -488,7 +470,6 @@ fn a_fixed_clock_whose_lookup_wraps_selects_nothing() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(3, page, 2);
@@ -516,9 +497,9 @@ fn a_fixed_clock_whose_lookup_wraps_selects_nothing() {
                             format!("{clock} + scalar(anchor @0)*0"),
                             format!("{clock} + on() anchor @0"),
                         ] {
-                            let query = engine
-                                .compile(source.as_bytes(), settings, &control)
-                                .unwrap();
+                            let query =
+                                CompiledQuery::compile(source.as_bytes(), settings, &control)
+                                    .unwrap();
                             let (result, _) = query
                                 .collect(
                                     &provider,
@@ -557,7 +538,6 @@ fn a_fixed_time_at_the_first_millisecond_has_an_empty_range() {
 
     let mut provider = FixtureProvider::new(1, 1, 1);
     provider.series[0].source.sample = sample;
-    let engine = Engine::default();
     let control = Control::default();
     let options = EngineOptions {
         start_timestamps: true,
@@ -567,7 +547,7 @@ fn a_fixed_time_at_the_first_millisecond_has_an_empty_range() {
         b"count_over_time(counter_total[10s] @start())".as_slice(),
         b"timestamp(counter_total @start())",
     ] {
-        let query = engine.compile(expression, options, &control).unwrap();
+        let query = CompiledQuery::compile(expression, options, &control).unwrap();
         let (output, _) = query
             .collect(
                 &provider,
@@ -587,7 +567,6 @@ fn a_fixed_time_at_the_first_millisecond_has_an_empty_range() {
 fn fixed_timestamp_offsets_preserve_lookup_and_original_storage_scopes() {
     for page in [1, 17, 1024] {
         let provider = FixtureProvider::new(6, page, 1);
-        let engine = Engine::default();
         let control = Control::default();
         for delayed in [false, true] {
             let options = EngineOptions {
@@ -619,9 +598,7 @@ fn fixed_timestamp_offsets_preserve_lookup_and_original_storage_scopes() {
                 ),
                 ("timestamp(counter_total offset 1701ms)", Some(2.0)),
             ] {
-                let query = engine
-                    .compile(source.as_bytes(), options, &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
                 let (result, _) = query
                     .collect(
                         &provider,
@@ -663,7 +640,6 @@ fn fixed_range_calls_emit_one_logical_overlap_and_every_output_step() {
         let mut provider = FixtureProvider::new(4, page_size, 1);
         provider.series[0].labels = vec![(b"__name__".to_vec(), b"m".to_vec())];
         provider.series[0].source.sample = overlap;
-        let engine = Engine::default();
         let control = Control::default();
         for delayed in [false, true] {
             for expression in [
@@ -674,9 +650,7 @@ fn fixed_range_calls_emit_one_logical_overlap_and_every_output_step() {
                 &b"sum(rate(((m[4s] @ end()))))"[..],
                 &b"rate(((m[4s] @ 4)))"[..],
             ] {
-                let query = engine
-                    .compile(expression, options(delayed), &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(expression, options(delayed), &control).unwrap();
                 let (result, _) = query
                     .collect(
                         &provider,
@@ -744,18 +718,16 @@ fn zero_lookback_uses_the_source_default_and_fractional_rate_keeps_threshold_bit
     }
 
     let mut provider = FixtureProvider::new(1, 1, 1);
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(
-            b"counter_total",
-            EngineOptions {
-                lookback_ms: 0,
-                ..EngineOptions::default()
-            },
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"counter_total",
+        EngineOptions {
+            lookback_ms: 0,
+            ..EngineOptions::default()
+        },
+        &control,
+    )
+    .unwrap();
     assert_eq!(
         query
             .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
@@ -769,13 +741,12 @@ fn zero_lookback_uses_the_source_default_and_fractional_rate_keeps_threshold_bit
     provider.series[0].source.count = 2;
     provider.series[0].source.sample = fractional;
     for delayed in [false, true] {
-        let query = engine
-            .compile(
-                b"rate(m_total[1118ms]) > 1.0554561717352413",
-                options(delayed),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"rate(m_total[1118ms]) > 1.0554561717352413",
+            options(delayed),
+            &control,
+        )
+        .unwrap();
         let (result, _) = query
             .collect(&provider, QueryRequest::Instant { time_ms: 1118 }, &control)
             .unwrap();
@@ -787,16 +758,13 @@ fn zero_lookback_uses_the_source_default_and_fractional_rate_keeps_threshold_bit
 
 #[test]
 fn duration_preparation_errors_precede_storage_and_keep_their_messages() {
-    let engine = Engine::default();
     let provider = FixtureProvider::new(10, 1, 1);
     let control = Control::default();
     for source in [
         &b"count_over_time(counter_total[1s/(1-1)])"[..],
         &b"counter_total[step()*1:step()*1]"[..],
     ] {
-        let query = engine
-            .compile(source, EngineOptions::default(), &control)
-            .unwrap();
+        let query = CompiledQuery::compile(source, EngineOptions::default(), &control).unwrap();
         let mut sink = RecordingSink::default();
         let error = query
             .execute(
@@ -811,10 +779,9 @@ fn duration_preparation_errors_precede_storage_and_keep_their_messages() {
             ExecutionError::Evaluation(EvaluationError::Preparation(_))
         ));
         assert!(!sink.begun);
-        assert!(sink.aborted);
+        assert!(!sink.committed);
         assert!(!sink.committed);
         assert_eq!(provider.counts.scopes_opened.load(Ordering::Relaxed), 0);
-        assert_eq!(engine.accounting.snapshot().active_executions, 0);
     }
     provider.assert_closed();
 }

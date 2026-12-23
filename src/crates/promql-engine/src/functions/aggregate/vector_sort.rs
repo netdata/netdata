@@ -244,12 +244,11 @@ fn natural_before(a: &[u8], b: &[u8], account: &QueryAccounting) -> bool {
 mod tests {
 
     use super::*;
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     #[test]
     fn natural_order_preserves_source_nonstrict_and_overflow_cases() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         for (left, right, before) in [
             (b"".as_slice(), b"v1".as_slice(), false),
             (b"v1", b"", false),

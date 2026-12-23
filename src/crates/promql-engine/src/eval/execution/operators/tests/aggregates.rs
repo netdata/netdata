@@ -40,7 +40,6 @@ fn a_group_of_groups_moves_to_the_place_of_its_first_member() {
         ..Default::default()
     };
     let control = Control::default();
-    let engine = Engine::default();
     for page in [1, 17, 1024] {
         let mut provider = FixtureProvider::new(9, page, 3);
         for (index, (series, (group, count, sample))) in
@@ -56,9 +55,7 @@ fn a_group_of_groups_moves_to_the_place_of_its_first_member() {
         }
         for (input, expected) in cases {
             let expression = format!("last_over_time(({input})[10s:1s])");
-            let query = engine
-                .compile(expression.as_bytes(), options, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
             let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 9000 });
             let rows: Vec<_> = answer
                 .series
@@ -76,7 +73,6 @@ fn a_group_of_groups_moves_to_the_place_of_its_first_member() {
 #[test]
 fn general_aggregate_nested_fixed_and_dynamic_rules() {
     let control = Control::default();
-    let engine = Engine::default();
     for fixed in [false, true] {
         let modifier = if fixed { " @ 1" } else { "" };
         let cases: [(String, f64); 4] = [
@@ -92,9 +88,9 @@ fn general_aggregate_nested_fixed_and_dynamic_rules() {
             (format!("avg(counter_total{modifier})"), 1.0),
         ];
         for (expression, expected) in cases {
-            let query = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let provider = FixtureProvider::new(3, 17, 2);
             let request = if fixed {
                 range(2000, 4000, 1000)
@@ -119,9 +115,9 @@ fn general_aggregate_nested_fixed_and_dynamic_rules() {
         ("bottomk by(instance)(time(),counter_total)", 1.0, 2.0),
         ("quantile by(job)(time()/2000,counter_total)", 1.0, 2.0),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(3, 17, 2);
         let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
         let mut values: Vec<_> = answer
@@ -155,7 +151,6 @@ fn general_aggregate_nested_fixed_and_dynamic_rules() {
 #[test]
 fn general_aggregate_selection_quantile_and_generated_labels() {
     let control = Control::default();
-    let engine = Engine::default();
     for (expression, expected, rows) in [
         ("topk by(instance)(1,counter_total)", 1.0, 2),
         ("bottomk by(instance)(1,counter_total)", 1.0, 2),
@@ -163,19 +158,18 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
         ("limitk(2,counter_total)", 1.0, 2),
         ("limit_ratio(1,counter_total)", 1.0, 2),
     ] {
-        let query = engine
-            .compile(
-                expression.as_bytes(),
-                EngineOptions {
-                    parser: crate::frontend::ast::ParserOptions {
-                        experimental_functions: true,
-                        ..Default::default()
-                    },
+        let query = CompiledQuery::compile(
+            expression.as_bytes(),
+            EngineOptions {
+                parser: crate::frontend::ast::ParserOptions {
+                    experimental_functions: true,
                     ..Default::default()
                 },
-                &control,
-            )
-            .unwrap();
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         let provider = FixtureProvider::new(1, 1, 2);
         let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
         let maximum: f64 = answer
@@ -194,13 +188,12 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
         provider.assert_closed();
     }
 
-    let query = engine
-        .compile(
-            b"count_values(\"value\",counter_total)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"count_values(\"value\",counter_total)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(1, 1, 2);
     provider.series[1].source.sample = two_counter;
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
@@ -230,13 +223,12 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
     drop(query);
     provider.assert_closed();
 
-    let query = engine
-        .compile(
-            b"quantile by(job)(0.5,counter_total)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"quantile by(job)(0.5,counter_total)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(1, 1, 1);
     provider.series[0]
         .labels
@@ -372,12 +364,9 @@ fn one_step_aggregations_order_groups_by_their_first_present_series() {
         ),
     ];
     let control = Control::default();
-    let engine = Engine::default();
     for page in [1, 17, 1024] {
         for (expression, request, expected) in cases {
-            let query = engine
-                .compile(expression.as_bytes(), options, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
             let members = provider(page);
             let (answer, _) = collect(&query, &members, request);
             let rows: Vec<_> = answer
@@ -409,14 +398,12 @@ fn one_step_aggregations_order_groups_by_their_first_present_series() {
 #[test]
 fn ranking_validates_the_complete_parameter_series_after_required_body_reads() {
     let control = Control::default();
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"topk((2 - time()) / 0, counter_total)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"topk((2 - time()) / 0, counter_total)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     // At 1s the rank is +Inf. At 2s it is NaN, which Go tests before overflow in rangeEvalAgg.
     for (request, fault_page, error_text) in [
         (
@@ -444,7 +431,7 @@ fn ranking_validates_the_complete_parameter_series_after_required_body_reads() {
             result => panic!("unexpected ranking result: {result:?}"),
         };
         assert_eq!(&**message, error_text.as_bytes());
-        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        assert_eq!(sink.commits, 0);
         provider.assert_closed();
     }
 }
@@ -452,12 +439,11 @@ fn ranking_validates_the_complete_parameter_series_after_required_body_reads() {
 #[test]
 fn general_aggregate_selection_reads_body_before_parameter_errors() {
     let control = Control::default();
-    let engine = Engine::default();
     for parameter in ["0", "NaN", "Inf", "9223372036854774784"] {
         let expression = format!("topk({parameter},counter_total)");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(1, 1, 2);
         provider.series[1].source.fail_open = true;
         let mut sink = Transaction::default();
@@ -473,7 +459,7 @@ fn general_aggregate_selection_reads_body_before_parameter_errors() {
                 StorageError::Provider(_)
             )))
         ));
-        assert_eq!((sink.commits, sink.aborts), (0, 1), "{expression}");
+        assert_eq!(sink.commits, 0, "{expression}");
         provider.assert_closed();
     }
 }
@@ -481,7 +467,6 @@ fn general_aggregate_selection_reads_body_before_parameter_errors() {
 #[test]
 fn general_aggregate_window_inputs_include_typed_pending_values() {
     let control = Control::default();
-    let engine = Engine::default();
     for expression in [
         "sum by(job)(avg_over_time(counter_total[4s]))",
         "min without(instance)(rate(counter_total[4s]))",
@@ -489,9 +474,9 @@ fn general_aggregate_window_inputs_include_typed_pending_values() {
         "topk by(job)(1,avg_over_time(counter_total[4s]))",
         "count_values(\"value\",avg_over_time(counter_total[4s]))",
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(24, 2, 3);
         let request = range(4000, 8000, 1000);
         let (answer, observations) = collect(&query, &provider, request);
@@ -499,13 +484,12 @@ fn general_aggregate_window_inputs_include_typed_pending_values() {
         provider.assert_closed();
     }
 
-    let query = engine
-        .compile(
-            b"sum by(job)(last_over_time(counter_total[2s]))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum by(job)(last_over_time(counter_total[2s]))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(3, 17, 2);
     for series in &mut provider.series {
         series.source.sample = native_counter;
@@ -522,15 +506,14 @@ fn general_aggregate_window_inputs_include_typed_pending_values() {
 #[test]
 fn general_aggregate_rebinds_generated_and_histogram_parent_identities() {
     let control = Control::default();
-    let engine = Engine::default();
     for expression in [
         "sum(count_values(\"value\",counter_total))",
         "count_values(\"outer\",count_values(\"inner\",counter_total))",
         "label_replace(count_values(\"value\",counter_total),\"job\",\"rewritten\",\"job\",\".*\")",
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(3, 17, 1);
         let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
         let points: Vec<_> = answer
@@ -564,9 +547,9 @@ fn general_aggregate_rebinds_generated_and_histogram_parent_identities() {
         "sum(histogram_quantile(0.5,counter_total))",
         "topk(1,histogram_quantile(0.5,counter_total))",
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = FixtureProvider::new(3, 17, 2);
         for series in &mut provider.series {
             series.source.sample = native_counter;
@@ -581,28 +564,25 @@ fn general_aggregate_rebinds_generated_and_histogram_parent_identities() {
 #[test]
 fn computed_aggregates_bind_the_initial_child_cardinality() {
     let control = Control::default();
-    let engine = Engine::default();
 
-    let query = engine
-        .compile(
-            b"count(topk(1000,counter_total))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"count(topk(1000,counter_total))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(3, 17, 2);
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
     provider.assert_closed();
     drop(query);
 
-    let query = engine
-        .compile(
-            b"count(topk(1000,counter_total @ 1))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"count(topk(1000,counter_total @ 1))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(3, 17, 2);
     let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000));
     assert_eq!(
@@ -624,13 +604,12 @@ fn computed_aggregates_bind_the_initial_child_cardinality() {
         }
     }
 
-    let query = engine
-        .compile(
-            b"count(topk(1000,counter_total))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"count(topk(1000,counter_total))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(1, 17, 2);
     for series in &mut provider.series {
         series.source.sample = late_counter;
@@ -640,13 +619,12 @@ fn computed_aggregates_bind_the_initial_child_cardinality() {
     provider.assert_closed();
     drop(query);
 
-    let query = engine
-        .compile(
-            b"count(quantile by(instance)(0.5,counter_total))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"count(quantile by(instance)(0.5,counter_total))",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(3, 17, 2);
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
@@ -656,14 +634,13 @@ fn computed_aggregates_bind_the_initial_child_cardinality() {
 #[test]
 fn computed_aggregate_map_parents_grow_collision_tables() {
     let control = Control::default();
-    let engine = Engine::default();
     for expression in [
         "avg(topk(11,counter_total)) - 52",
         "avg(topk(11,counter_total @ 1)) - 52",
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(3, 17, 2);
         let fixed = expression.contains('@');
         let request = if fixed {
@@ -686,7 +663,6 @@ fn computed_aggregate_map_parents_grow_collision_tables() {
 #[test]
 fn raw_outer_arithmetic_composes_selector_aggregate_and_map_nodes() {
     let control = Control::default();
-    let engine = Engine::default();
     let cases: [(&str, &str, &[f64]); 7] = [
         ("sum", "{child} - 2", &[0.0, 2.0, 4.0]),
         ("sum", "2 - {child}", &[0.0, -2.0, -4.0]),
@@ -709,9 +685,9 @@ fn raw_outer_arithmetic_composes_selector_aggregate_and_map_nodes() {
             let modifier = if fixed { " @ 1" } else { "" };
             let child = format!("{aggregate} by(job)(counter_total{modifier})");
             let expression = template.replace("{child}", &child);
-            let query = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let provider = FixtureProvider::new(3, 17, 2);
             let request = if fixed {
                 range(2000, 4000, 1000)
@@ -740,9 +716,9 @@ fn raw_outer_arithmetic_composes_selector_aggregate_and_map_nodes() {
     for fixed in [false, true] {
         let modifier = if fixed { " @ 1" } else { "" };
         let expression = format!("sum by(job)(counter_total{modifier}) > 3");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(3, 17, 2);
         let request = if fixed {
             range(2000, 4000, 1000)
@@ -766,15 +742,13 @@ fn raw_outer_arithmetic_composes_selector_aggregate_and_map_nodes() {
 #[test]
 fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     let control = Control::default();
-    let engine = Engine::default();
 
-    let query = engine
-        .compile(
-            b"-sum by(__name__)(counter_total)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"-sum by(__name__)(counter_total)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(1, 1, 1);
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, (-1f64).to_bits())]);
@@ -789,13 +763,12 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     drop(query);
     provider.assert_closed();
 
-    let query = engine
-        .compile(
-            b"sum by(__name__)(counter_total) > 0",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum by(__name__)(counter_total) > 0",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(1, 1, 1);
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 1f64.to_bits())]);
@@ -810,13 +783,12 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     drop(query);
     provider.assert_closed();
 
-    let query = engine
-        .compile(
-            b"sum by(__name__)(counter_total) + 1",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum by(__name__)(counter_total) + 1",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let provider = FixtureProvider::new(1, 1, 1);
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
@@ -831,13 +803,12 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     drop(query);
     provider.assert_closed();
 
-    let query = engine
-        .compile(
-            b"-sum by(job)(counter_total)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"-sum by(job)(counter_total)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(1, 1, 1);
     provider.series[0].source.sample = |_| Sample {
         time_ms: 1000,
@@ -859,13 +830,12 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     drop(query);
     provider.assert_closed();
 
-    let query = engine
-        .compile(
-            b"count by(job,instance)(counter_total)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"count by(job,instance)(counter_total)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(1, 1, 1);
     provider.series[0]
         .labels
@@ -894,13 +864,12 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     drop(query);
     provider.assert_closed();
 
-    let query = engine
-        .compile(
-            br#"sum by(__name__)({job="worker"}) == bool 0"#,
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        br#"sum by(__name__)({job="worker"}) == bool 0"#,
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = FixtureProvider::new(1, 1, 2);
     provider.series[1]
         .labels
@@ -921,21 +890,20 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
             "vector cannot contain metrics with the same labelset"
         )))
     ));
-    assert_eq!((sink.commits, sink.aborts), (0, 1));
+    assert_eq!(sink.commits, 0);
     provider.assert_closed();
 }
 
 #[test]
 fn raw_count_and_group_empty_and_disappearing_membership() {
     let control = Control::default();
-    let engine = Engine::default();
     for operator in ["count", "group"] {
         for fixed in [false, true] {
             let modifier = if fixed { " @ 1" } else { "" };
             let expression = format!("{operator} by(instance)(counter_total{modifier})");
-            let query = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let provider = FixtureProvider::new(0, 1, 2);
             let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000));
             assert!(answer.series.is_empty(), "{expression}");
@@ -945,16 +913,15 @@ fn raw_count_and_group_empty_and_disappearing_membership() {
         }
 
         let expression = format!("{operator} by(instance)(counter_total)");
-        let query = engine
-            .compile(
-                expression.as_bytes(),
-                EngineOptions {
-                    lookback_ms: 1000,
-                    ..EngineOptions::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expression.as_bytes(),
+            EngineOptions {
+                lookback_ms: 1000,
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(1, 1, 2);
         provider.series[0].source.sample = |_| Sample {
             time_ms: 1000,
@@ -978,7 +945,6 @@ fn raw_count_and_group_empty_and_disappearing_membership() {
 #[test]
 fn ranking_and_label_updates_consume_grouped_window_rows() {
     let control = Control::default();
-    let engine = Engine::default();
     let mut provider = FixtureProvider::new(4, 1, 2);
     provider.series[1].source.sample = doubled_counter;
     let group = "sum by (__name__,job)(rate(counter_total[3s]))";
@@ -999,7 +965,7 @@ fn ranking_and_label_updates_consume_grouped_window_rows() {
             ),
             (format!("sum by (job)(abs({group}))"), None),
         ] {
-            let query = engine.compile(expr.as_bytes(), options, &control).unwrap();
+            let query = CompiledQuery::compile(expr.as_bytes(), options, &control).unwrap();
             let (answer, cost) = collect(&query, &provider, range(3_000, 4_000, 1_000));
             let [row] = &*answer.series else {
                 panic!("expected one grouped series for {expr}")

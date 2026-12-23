@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "provider-internal.h"
-#include "api-internal.h"
+#include "api.h"
+#include "body.h"
+#include "operations.h"
 #include "database/sqlite/sqlite_functions.h"
 #include "database/sqlite/sqlite_metadata.h"
 
@@ -81,8 +83,7 @@ static int unavailable_response(RRDHOST *host, bool metadata, bool zero_limit) {
     PROMQL_BODY *body = client->response.promql_body;
     char text[1024];
     uint64_t length = promql_body_length(body);
-    int io = 0;
-    if(body && length < sizeof(text) && promql_body_read(body, 0, text, (size_t)length, NULL, &io)) {
+    if(body && length < sizeof(text) && promql_body_read(body, 0, text, (size_t)length)) {
         text[length] = 0;
         errors += !strstr(text, "initial host metadata load is unavailable");
     }
@@ -98,7 +99,7 @@ static int unavailable_discovery(RRDHOST *host) {
 }
 
 typedef struct {
-    PROMQL_PROVIDER_QUERY query;
+    PROMQL_PROVIDER provider;
     RRDHOST *host;
     PROMQL_HOST *first, *alias;
     bool duplicate;
@@ -106,10 +107,10 @@ typedef struct {
 
 static int acquire_references(HOST_REFERENCES *references) {
     bool busy;
-    references->first = promql_host_acquire(&references->query, references->host, &busy);
+    references->first = promql_host_acquire(&references->provider, references->host, &busy);
     int errors = !references->first || busy;
     if(references->duplicate) {
-        references->alias = promql_host_acquire(&references->query, references->host, &busy);
+        references->alias = promql_host_acquire(&references->provider, references->host, &busy);
         errors += references->alias != references->first || busy;
     }
     return errors;
@@ -125,11 +126,11 @@ static int query_references_case(RRDHOST *host) {
     HOST_REFERENCES references[2] = {{.host = host, .duplicate = true}, {.host = host}};
     int errors = acquire_references(&references[0]) + acquire_references(&references[1]);
     errors += write_available(host, false);
-    promql_host_release(&references[0].query, references[0].first);
+    promql_host_release(&references[0].provider, references[0].first);
     errors += write_available(host, false);
-    promql_host_release(&references[0].query, references[0].alias);
+    promql_host_release(&references[0].provider, references[0].alias);
     errors += write_available(host, false);
-    promql_host_release(&references[1].query, references[1].first);
+    promql_host_release(&references[1].provider, references[1].first);
     errors += write_available(host, true);
     printf("{\"host_readiness_case\":\"query-references\",\"errors\":%d}\n", errors);
     fflush(stdout);
@@ -216,8 +217,7 @@ static void metadata_waiter(void *data) {
     PROMQL_BODY *body = client->response.promql_body;
     char text[1024];
     uint64_t length = promql_body_length(body);
-    int io = 0;
-    if(body && length < sizeof(text) && promql_body_read(body, 0, text, (size_t)length, NULL, &io)) {
+    if(body && length < sizeof(text) && promql_body_read(body, 0, text, (size_t)length)) {
         text[length] = 0;
         errors += waiter->expected == 499 ? !strstr(text, "\"errorType\":\"canceled\"") :
             waiter->expected == 200 ? strcmp(text, "{\"status\":\"success\",\"data\":[]}") != 0 :
@@ -307,8 +307,6 @@ static int waiter_case(const char *name, RRDHOST *host, RRDHOST_ACQUIRED *item,
     if(thread) errors += nd_thread_join(thread) != 0;
     errors += waiter.errors || !waiter.done || promql_operations_active() ||
         dictionary_acquired_item_references((const DICTIONARY_ITEM *)item) != baseline;
-    netdata_promql_engine_observations_t observed = {0};
-    errors += promql_api_observations(&observed) != NETDATA_PROMQL_OK || observed.active_executions != 0;
     pthread_mutex_destroy(&waiter.lock);
     printf("{\"host_readiness_case\":\"%s\",\"errors\":%d,\"acquired\":%s}\n", name, errors, acquired ? "true" : "false");
     fflush(stdout);

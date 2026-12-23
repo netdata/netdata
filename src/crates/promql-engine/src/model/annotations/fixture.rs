@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Fixtures-only observations of generated and opaque annotation owners.
 use super::{AnnotationBuilder, AnnotationKind, Monotonicity, Severity};
-use crate::{base::accounting::EngineAccounting, frontend::Span, storage::ProviderDiagnosticRef};
+use crate::{base::accounting::QueryAccounting, frontend::Span, storage::ProviderDiagnosticRef};
 use serde_json::{Value, json};
 
 fn bytes(value: &Value, key: &str) -> Result<Vec<u8>, String> {
@@ -45,8 +45,7 @@ pub fn result(id: &str, input: &[u8]) -> Result<Value, String> {
         .and_then(Value::as_array)
         .ok_or("missing annotation events")?;
     let query = bytes(&request, "query")?;
-    let engine = EngineAccounting::default();
-    let account = engine.query();
+    let account = QueryAccounting::default();
     let mut parent = AnnotationBuilder::new();
     let mut child = AnnotationBuilder::new();
     for event in events {

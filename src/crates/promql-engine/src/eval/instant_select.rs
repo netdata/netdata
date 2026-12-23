@@ -407,7 +407,7 @@ mod tests {
     use crate::storage::Control;
     use crate::testing::samples::{Sample, SampleValue};
     use crate::{
-        base::accounting::EngineAccounting,
+        base::accounting::QueryAccounting,
         eval::execution::ExecutionError,
         histogram::FloatHistogram,
         model::result::OwnedValue,
@@ -486,7 +486,7 @@ mod tests {
     #[test]
     fn exclusive_lookback_and_available_bounds_do_not_select_future_points() {
         for page_size in [1, 17, 1024] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let series = GeneratedSeries::new(20, page_size, counter);
             let control = Control::default();
             for (lookup, lookback, available, expected) in [
@@ -531,7 +531,7 @@ mod tests {
     #[test]
     fn stale_points_clear_prior_values_and_histograms_can_be_projected_without_copying() {
         for page_size in [1, 17, 1024] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let series = GeneratedSeries::new(5, page_size, mixed);
             let control = Control::default();
             for (lookup, expected) in [
@@ -578,7 +578,7 @@ mod tests {
         for page_size in [1, 17, 1024] {
             let mut previous = None;
             for count in [2048, 100_000] {
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let series = GeneratedSeries::new(count, page_size, counter);
                 let end = count as i64 * 1000;
                 let selected = owned(
@@ -604,7 +604,7 @@ mod tests {
     #[test]
     fn page_failure_and_mid_read_cancellation_release_projection_and_cursor() {
         for cancelled in [false, true] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let control = Control::default();
             let mut series = GeneratedSeries::new(10_000, 17, histogram);
             if !cancelled {
@@ -630,7 +630,7 @@ mod tests {
     #[test]
     fn exact_endpoint_does_not_read_an_armed_terminal_failure() {
         for page_size in [1, 17, 1024] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let mut series = GeneratedSeries::new(1, page_size, counter);
             series.fail_page = Some(1);
             let selected = owned(
@@ -655,7 +655,7 @@ mod tests {
     #[test]
     fn required_future_and_eof_failures_precede_predecessor_fallback() {
         for count in [1, 2] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let mut series = GeneratedSeries::new(count, 1, counter);
             series.fail_page = Some(1);
             let result = owned(

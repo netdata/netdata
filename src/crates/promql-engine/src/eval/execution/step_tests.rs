@@ -61,15 +61,12 @@ fn provider(page: usize) -> FixtureProvider {
 fn evaluate(source: &str, request: QueryRequest, check: impl Fn(&CollectedResult, u64)) {
     for page in [1, 17, 1024] {
         let provider = provider(page);
-        let engine = Engine::default();
         let options = EngineOptions {
             lookback_ms: 1000,
             ..EngineOptions::default()
         };
         let control = Control::default();
-        let query = engine
-            .compile(source.as_bytes(), options, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
         let (result, observations) = query
             .collect(&provider, request, &control)
             .unwrap_or_else(|error| panic!("{source}: {error:?}"));
@@ -386,13 +383,12 @@ fn a_failed_read_below_a_scalar_operation_returns_its_error() {
             step_ms: 500,
         };
         let control = Control::default();
-        let query = Engine::default()
-            .compile(
-                b"1 >/ sum_over_time(m[2s])",
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"1 >/ sum_over_time(m[2s])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         match query.collect(&provider, request, &control) {
             Ok((result, _)) => assert!(floats(&result).is_empty()),
             Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(

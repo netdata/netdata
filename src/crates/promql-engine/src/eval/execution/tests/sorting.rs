@@ -42,11 +42,10 @@ fn sort_preserves_owned_and_parent_input_order() {
                 [b"positive".as_slice(), b"zero", b"negative"],
             ),
         ] {
-            let engine = Engine::default();
             let control = Control::default();
-            let query = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let mut provider = FixtureProvider::new(1, page_size, 3);
             for (series, (name, generator)) in provider.series.iter_mut().zip([
                 (b"positive".as_slice(), positive as fn(usize) -> Sample),
@@ -91,7 +90,6 @@ fn nested_sort_range_avoids_repeated_permutation_prefixes() {
     ] {
         for page in [1, 17, 1024] {
             for count in [32, 128] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut input = FixtureProvider::new(3, page, count);
                 for series in &mut input.series {
@@ -103,19 +101,18 @@ fn nested_sort_range_avoids_repeated_permutation_prefixes() {
                     };
                 }
                 input.series.reverse();
-                let query = engine
-                    .compile(
-                        expression.as_bytes(),
-                        EngineOptions {
-                            parser: ParserOptions {
-                                experimental_functions: true,
-                                ..ParserOptions::default()
-                            },
-                            ..EngineOptions::default()
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions {
+                        parser: ParserOptions {
+                            experimental_functions: true,
+                            ..ParserOptions::default()
                         },
-                        &control,
-                    )
-                    .unwrap();
+                        ..EngineOptions::default()
+                    },
+                    &control,
+                )
+                .unwrap();
                 let report = query.collect_reported(
                     &input,
                     QueryRequest::Range {
@@ -215,27 +212,25 @@ fn nested_sort_prefix_preserves_preparation_reset_suffix_and_selected_failures()
         step_ms: 1000,
     };
     for page in [1, 17, 1024] {
-        let engine = Engine::default();
         let control = Control::default();
-        let compiled = engine
-            .compile(
-                b"abs(sort(counter_total))",
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let compiled = CompiledQuery::compile(
+            b"abs(sort(counter_total))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         for (phase, target) in [("none", 0), ("first", 2), ("suffix", 3)] {
             let mut input = provider(page);
             if phase != "none" {
                 input.series[target].source.fail_page = Some(0);
             }
-            let account = compiled.execution_accounting();
+            let account = QueryAccounting::default();
             let mut sink = RecordingSink::default();
             let mut report =
                 compiled.execute_reported_in(&input, request, &control, &mut sink, &account);
             if phase == "none" {
                 report.result.as_ref().unwrap();
-                assert!(sink.begun && sink.committed && !sink.aborted);
+                assert!(sink.begun && sink.committed);
                 assert_eq!(sink.chunks, 5);
                 assert_eq!(report.observations.output_samples, 4);
                 assert_eq!(
@@ -265,7 +260,7 @@ fn nested_sort_prefix_preserves_preparation_reset_suffix_and_selected_failures()
                 assert!(
                     matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes == b"injected page failure")
                 );
-                assert!(sink.begun && sink.aborted && !sink.committed);
+                assert!(sink.begun && !sink.committed);
                 assert_eq!(report.observations.output_samples, 0);
                 drop(std::mem::take(&mut report.annotations));
                 report.observations = account.snapshot();
@@ -280,7 +275,6 @@ fn completed_sort_emission_preserves_first_suffix_and_warm_selected_failures() {
     for page in [1, 17, 1024] {
         for descending in [false, true] {
             for phase in ["none", "suffix", "selected"] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(3, page, 43);
                 for (index, series) in provider.series.iter_mut().enumerate() {
@@ -305,9 +299,9 @@ fn completed_sort_emission_preserves_first_suffix_and_warm_selected_failures() {
                 };
                 let mut options = EngineOptions::default();
                 options.parser.experimental_functions = true;
-                let query = engine.compile(expression, options, &control).unwrap();
+                let query = CompiledQuery::compile(expression, options, &control).unwrap();
                 let mut sink = RecordingSink::default();
-                let account = query.execution_accounting();
+                let account = QueryAccounting::default();
                 let mut report = query.execute_reported_in(
                     &provider,
                     QueryRequest::Range {
@@ -321,7 +315,7 @@ fn completed_sort_emission_preserves_first_suffix_and_warm_selected_failures() {
                 );
                 if phase == "none" {
                     report.result.as_ref().unwrap();
-                    assert!(sink.committed && !sink.aborted);
+                    assert!(sink.committed);
                     assert_eq!(sink.chunks, 130);
                     assert_eq!(report.annotations.len(), 1);
                     assert_eq!(report.observations.output_samples, 129);
@@ -340,7 +334,7 @@ fn completed_sort_emission_preserves_first_suffix_and_warm_selected_failures() {
                             StorageError::Provider(bytes)
                         ))) if &**bytes == b"injected page failure"
                     ));
-                    assert!(sink.begun && sink.aborted && !sink.committed);
+                    assert!(sink.begun && !sink.committed);
                     let preceding = if phase == "selected" { 43 } else { 0 };
                     assert_eq!(sink.chunks, preceding);
                     assert_eq!(report.observations.output_samples, preceding as u64);
@@ -358,7 +352,6 @@ fn sort_child_and_comparator_failures_precede_pending_duplicate_publication() {
     for page in [1, 17, 1024] {
         for function in ["sort", "sort_desc", "sort_by_label", "sort_by_label_desc"] {
             for phase in ["distinct-alias", "duplicate", "scan"] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(1, page, 43);
                 for (index, series) in provider.series.iter_mut().enumerate() {
@@ -384,9 +377,8 @@ fn sort_child_and_comparator_failures_precede_pending_duplicate_publication() {
                 };
                 let mut settings = EngineOptions::default();
                 settings.parser.experimental_functions = true;
-                let query = engine
-                    .compile(expression.as_bytes(), settings, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), settings, &control).unwrap();
                 let mut sink = RecordingSink::default();
                 let report = query.execute_reported(
                     &provider,
@@ -397,7 +389,7 @@ fn sort_child_and_comparator_failures_precede_pending_duplicate_publication() {
                 if phase == "distinct-alias" {
                     assert!(report.result.is_ok());
                     assert_eq!(report.observations.output_samples, 43);
-                    assert!(sink.committed && !sink.aborted);
+                    assert!(sink.committed);
                 } else {
                     if phase == "duplicate" {
                         assert!(is_duplicate(report.result.as_ref().unwrap_err()));
@@ -409,7 +401,7 @@ fn sort_child_and_comparator_failures_precede_pending_duplicate_publication() {
                             ))) if &**bytes == b"injected page failure"
                         ));
                     }
-                    assert!(sink.begun && sink.aborted && !sink.committed);
+                    assert!(sink.begun && !sink.committed);
                     assert_eq!(report.observations.output_samples, 0);
                 }
                 // Sorting uses current-tick values. Each reached child has exactly one point.

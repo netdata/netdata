@@ -5,7 +5,6 @@ use super::*;
 #[test]
 fn label_calls_see_the_range_result_before_delayed_name_removal() {
     let control = Control::default();
-    let engine = Engine::default();
     for delayed in [false, true] {
         let options = EngineOptions {
             delayed_name_removal: delayed,
@@ -14,9 +13,7 @@ fn label_calls_see_the_range_result_before_delayed_name_removal() {
         for selector in [r#"{job="worker"}[2s]"#, r#"{job="worker"}[2s] @ 3"#] {
             let expression =
                 format!(r#"label_replace(rate({selector}), "source", "$1", "__name__", "(.+)")"#);
-            let query = engine
-                .compile(expression.as_bytes(), options, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
             let mut provider = FixtureProvider::new(4, 1, 2);
             for (member, name) in provider.series.iter_mut().zip([b"a_total", b"b_total"]) {
                 member.labels[0].1 = name.to_vec();
@@ -76,13 +73,12 @@ fn labels_with_the_same_delimited_hash_keep_their_distinct_rows() {
         (b"a".to_vec(), b"x".to_vec()),
         (b"b".to_vec(), b"y".to_vec()),
     ]);
-    let q = Engine::default()
-        .compile(
-            b"abs(rate(counter_total[4s]))",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let q = CompiledQuery::compile(
+        b"abs(rate(counter_total[4s]))",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let request = range(4000, 9000, 1000);
     let (answer, cost) = collect(&q, &p, request);
     assert_eq!(answer.series.len(), 2);
@@ -113,47 +109,40 @@ fn labels_with_the_same_delimited_hash_keep_their_distinct_rows() {
 }
 
 #[test]
-fn projected_labels_are_reused_only_for_an_interning_sink_and_a_delivered_id() {
-    let engine = Engine::default();
+fn projected_labels_are_reused_only_for_a_delivered_id() {
     let control = Control::default();
-    let query = engine
-        .compile(
-            b"avg_over_time(counter_total[1s])",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
-    for retain_labels in [false, true] {
-        let mut provider = FixtureProvider::new(3, 1, 3);
-        // The middle ordinal first appears at 2s. ID 2 cannot prove ID 1 was sent.
-        provider.series[1].source.count = 2;
-        provider.series[1].source.sample = |i| crate::testing::test_storage::counter(i + 1);
-        let mut sink = Transaction {
-            retain_labels,
-            label_events: Some(Vec::new()),
-            ..Default::default()
-        };
-        let report =
-            query.execute_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
-        report.result.unwrap();
-        provider.assert_closed();
-        // Average removes the metric name and keeps instance and job.
-        let repeat = if retain_labels { 0 } else { 2 };
-        assert_eq!(
-            sink.label_events.unwrap(),
-            [
-                (0, 2),
-                (2, 2),
-                (0, repeat),
-                (1, 2),
-                (2, 2),
-                (0, repeat),
-                (1, repeat),
-                (2, repeat),
-            ]
-        );
-        assert_eq!((sink.commits, sink.aborts), (1, 0));
-    }
+    let query = CompiledQuery::compile(
+        b"avg_over_time(counter_total[1s])",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
+    let mut provider = FixtureProvider::new(3, 1, 3);
+    // The middle ordinal first appears at 2s. ID 2 cannot prove ID 1 was sent.
+    provider.series[1].source.count = 2;
+    provider.series[1].source.sample = |i| crate::testing::test_storage::counter(i + 1);
+    let mut sink = Transaction {
+        label_events: Some(Vec::new()),
+        ..Default::default()
+    };
+    let report = query.execute_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
+    report.result.unwrap();
+    provider.assert_closed();
+    // Average removes the metric name and keeps instance and job.
+    assert_eq!(
+        sink.label_events.unwrap(),
+        [
+            (0, 2),
+            (2, 2),
+            (0, 0),
+            (1, 2),
+            (2, 2),
+            (0, 0),
+            (1, 0),
+            (2, 0),
+        ]
+    );
+    assert_eq!(sink.commits, 1);
 }
 
 #[test]
@@ -162,7 +151,6 @@ fn publication_group_keys_preserve_the_name_mode_and_point_overlap() {
     // (engine.go:1645-1667). Cleanup then merges disjoint series or rejects their overlap (4316-4328, 4345-4396).
     // Without the delay the map's own output is merged or rejected, with the same answer.
     let control = Control::default();
-    let engine = Engine::default();
     for operator in ["count", "group"] {
         for (operand, mapped) in [("", false), ("+0", true)] {
             for delayed in [false, true] {
@@ -173,9 +161,8 @@ fn publication_group_keys_preserve_the_name_mode_and_point_overlap() {
                     lookback_ms: 1000,
                     ..EngineOptions::default()
                 };
-                let query = engine
-                    .compile(expression.as_bytes(), options, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
                 for disjoint in [false, true] {
                     let mut provider = FixtureProvider::new(1, 1, 2);
                     for (series, name) in provider.series.iter_mut().zip([b"a", b"b"]) {
@@ -252,7 +239,6 @@ fn publication_group_keys_preserve_the_name_mode_and_point_overlap() {
 #[test]
 fn direct_label_merges_and_negation_join_disjoint_points_and_finish_the_child_on_overlap() {
     let control = Control::default();
-    let engine = Engine::default();
     for delayed in [false, true] {
         for (expr, sign) in [
             (
@@ -266,17 +252,16 @@ fn direct_label_merges_and_negation_join_disjoint_points_and_finish_the_child_on
             ),
             (r#"-{job="worker"}"#, -1.0),
         ] {
-            let query = engine
-                .compile(
-                    expr.as_bytes(),
-                    EngineOptions {
-                        delayed_name_removal: delayed,
-                        lookback_ms: 500,
-                        ..Default::default()
-                    },
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                expr.as_bytes(),
+                EngineOptions {
+                    delayed_name_removal: delayed,
+                    lookback_ms: 500,
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
             let members = |count| {
                 let mut provider = binary_provider(count, 1, &[b"a", b"b"]);
                 for member in &mut provider.series {
@@ -326,7 +311,7 @@ fn direct_label_merges_and_negation_join_disjoint_points_and_finish_the_child_on
                         report.result
                     );
                 }
-                assert_eq!((sink.commits, sink.aborts), (0, 1));
+                assert_eq!(sink.commits, 0);
                 overlap.assert_closed();
             }
         }
@@ -405,7 +390,6 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
     let negated = [3.0_f64, -3.0, 5.0, -5.0, 7.0, -7.0];
     let selector = r#"{__name__=~"a|b"}"#;
     let control = Control::default();
-    let engine = Engine::default();
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             let options = EngineOptions {
@@ -461,9 +445,8 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
                     // Only the default profile's bare subquery was checked against the oracle.
                     continue;
                 }
-                let query = engine
-                    .compile(expression.as_bytes(), options, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
                 let members = provider(page, alternate_a, alternate_b, 6);
                 let (answer, observations) = collect(&query, &members, request);
                 let [series] = &answer.series[..] else {
@@ -497,9 +480,9 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
                 members.assert_closed();
             }
             // The same labels at one step are an error, as in Go.
-            let query = engine
-                .compile(format!("abs({selector})").as_bytes(), options, &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(format!("abs({selector})").as_bytes(), options, &control)
+                    .unwrap();
             let members = provider(page, every_a, alternate_b, 6);
             let report = query.collect_reported(&members, range(0, 6000, 1000), &control);
             assert!(
@@ -515,17 +498,16 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
             members.assert_closed();
         }
         // Delayed cleanup keeps a float and a histogram of one step in their own lanes.
-        let query = engine
-            .compile(
-                format!("{selector}*1").as_bytes(),
-                EngineOptions {
-                    delayed_name_removal: true,
-                    lookback_ms: 300_000,
-                    ..Default::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            format!("{selector}*1").as_bytes(),
+            EngineOptions {
+                delayed_name_removal: true,
+                lookback_ms: 300_000,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         let members = provider(page, every_a, every_b_histogram, 7);
         let (answer, _) = collect(&query, &members, range(0, 6000, 1000));
         let [series] = &answer.series[..] else {
@@ -631,7 +613,6 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
     let merged = [1.0_f64, 3.0, 3.0, 5.0, 5.0, 7.0, 7.0];
     let window = r#"abs(last_over_time({__name__=~"a|b"}[1s]))"#;
     let control = Control::default();
-    let engine = Engine::default();
     for page in [1, 17, 1024] {
         for (expression, delayed, request, first) in [
             (window.to_string(), false, range(0, 6000, 1000), 0),
@@ -648,9 +629,8 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
                 1,
             ),
         ] {
-            let query = engine
-                .compile(expression.as_bytes(), options(delayed), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), options(delayed), &control).unwrap();
             let members = provider(page, alternate_a);
             let (answer, observations) = collect(&query, &members, request);
             let [series] = &answer.series[..] else {
@@ -705,9 +685,8 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
                 false,
             ),
         ] {
-            let query = engine
-                .compile(expression.as_bytes(), options(delayed), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), options(delayed), &control).unwrap();
             let members = provider(page, a);
             let report = query.collect_reported(&members, range(0, 6000, 1000), &control);
             if error {
@@ -816,9 +795,8 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
             ),
         ]);
         for (expression, delayed, a, request, fault, expected) in rows {
-            let query = engine
-                .compile(expression.as_bytes(), options(delayed), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), options(delayed), &control).unwrap();
             let mut members = provider(page, a);
             if fault {
                 // The page that holds a's sample at 6s.
@@ -861,7 +839,6 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
 #[test]
 fn graph_roots_preserve_empty_selection_results_and_notes() {
     let control = Control::default();
-    let engine = Engine::default();
     let instant = QueryRequest::Instant { time_ms: 2_000 };
     let window = range(2_000, 4_000, 1_000);
     for delayed in [false, true] {
@@ -893,9 +870,7 @@ fn graph_roots_preserve_empty_selection_results_and_notes() {
             "missing[2s]",
             "(missing)[2s:1s]",
         ] {
-            let query = engine
-                .compile(expression.as_bytes(), options, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
             for request in [instant, window] {
                 let moving = matches!(request, QueryRequest::Range { .. });
                 if moving && expression.ends_with(']') {
@@ -945,9 +920,7 @@ fn graph_roots_preserve_empty_selection_results_and_notes() {
             ("4", 4.0, true),
             ("vector(4)", 4.0, false),
         ] {
-            let query = engine
-                .compile(expression.as_bytes(), options, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
             for request in [instant, window] {
                 let provider = FixtureProvider::new(0, 1, 0);
                 let (answer, cost) = collect(&query, &provider, request);
@@ -996,23 +969,21 @@ fn a_delayed_sum_uses_the_contributors_to_its_last_emitted_tick() {
         sample
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     for rate_first in [false, true] {
         let raw = r#"counter_total{instance="0"}"#;
         let rate = r#"rate(counter_total{instance="1"}[2s])"#;
         let (left, right) = if rate_first { (rate, raw) } else { (raw, rate) };
         let expression = format!("sum by (__name__) ({left} or {right})");
-        let query = engine
-            .compile(
-                expression.as_bytes(),
-                EngineOptions {
-                    delayed_name_removal: true,
-                    ..EngineOptions::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expression.as_bytes(),
+            EngineOptions {
+                delayed_name_removal: true,
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         provider.filter_selectors = true;
         provider.series[0].source.sample = raw_for_delayed_sum;
@@ -1045,53 +1016,6 @@ fn a_delayed_sum_uses_the_contributors_to_its_last_emitted_tick() {
 }
 
 #[test]
-fn a_sink_without_final_identity_receives_no_provisional_points_for_a_changing_name() {
-    let control = Control::default();
-    let engine = Engine::default();
-    let mut provider = FixtureProvider::new(4, 1, 2);
-    provider.filter_selectors = true;
-    for (expression, needs_identity) in [
-        ("counter_total", false),
-        // The two instance labels remain distinct. The match sets the name for
-        // ordinal 0 on every tick; no future row can choose its representative.
-        (
-            r#"label_replace(abs(counter_total), "__name__", "new", "instance", "0")"#,
-            false,
-        ),
-        (
-            r#"sum by (__name__) (counter_total{instance="0"} or rate(counter_total{instance="1"}[2s]))"#,
-            true,
-        ),
-    ] {
-        let query = engine
-            .compile(
-                expression.as_bytes(),
-                EngineOptions {
-                    delayed_name_removal: true,
-                    ..EngineOptions::default()
-                },
-                &control,
-            )
-            .unwrap();
-        let mut sink = Transaction::default();
-        let report =
-            query.execute_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
-        if needs_identity {
-            assert!(matches!(
-                report.result,
-                Err(ExecutionError::Evaluation(EvaluationError::Unsupported(
-                    "output sink lacks final series identity support"
-                )))
-            ));
-            assert_eq!((sink.points, sink.commits, sink.aborts), (0, 0, 1));
-        } else {
-            assert!(report.result.is_ok());
-            assert_eq!((sink.points, sink.commits, sink.aborts), (6, 1, 0));
-        }
-    }
-}
-
-#[test]
 fn filters_and_sets_inherit_the_completed_aggregate_name() {
     fn raw(i: usize) -> Sample {
         Sample {
@@ -1100,7 +1024,6 @@ fn filters_and_sets_inherit_the_completed_aggregate_name() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     let mut provider = FixtureProvider::new(2, 1, 2);
     provider.filter_selectors = true;
@@ -1113,16 +1036,15 @@ fn filters_and_sets_inherit_the_completed_aggregate_name() {
         format!("topk(1, {first})"),
         format!("({group}) and on() (vector(time()) < 2)"),
     ] {
-        let q = engine
-            .compile(
-                expr.as_bytes(),
-                EngineOptions {
-                    delayed_name_removal: true,
-                    ..EngineOptions::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let q = CompiledQuery::compile(
+            expr.as_bytes(),
+            EngineOptions {
+                delayed_name_removal: true,
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
         let (answer, _) = collect(&q, &provider, range(1000, 2000, 1000));
         // Only the raw 10 survives the parent at 1s. The inner group gains a
         // marked rate at 2s, so Go drops its name for both points of that group.
@@ -1166,29 +1088,26 @@ fn a_label_merge_applies_its_new_representative_to_the_current_subquery_tick() {
 
     let control = Control::default();
     let matched = r#"(last_over_time((label_join(label_replace(label_replace(sum_over_time(m[1s]), "__name__", "", "env", "A"), "__type__", "gauge", "", ".*"), "env", "", "missing"))[1s:1s])) and on(__type__) label_replace(vector(1), "__type__", "gauge", "", ".*")"#;
-    let engine = Engine::default();
     let options = EngineOptions {
         lookback_ms: 1000,
         ..EngineOptions::default()
     };
-    let q = engine
-        .compile(
-            format!("sum(({matched}) or on() vector(-1))").as_bytes(),
-            options,
-            &control,
-        )
-        .unwrap();
-    let delayed = engine
-        .compile(
-            matched.as_bytes(),
-            EngineOptions {
-                delayed_name_removal: true,
-                start_timestamps: true,
-                ..options
-            },
-            &control,
-        )
-        .unwrap();
+    let q = CompiledQuery::compile(
+        format!("sum(({matched}) or on() vector(-1))").as_bytes(),
+        options,
+        &control,
+    )
+    .unwrap();
+    let delayed = CompiledQuery::compile(
+        matched.as_bytes(),
+        EngineOptions {
+            delayed_name_removal: true,
+            start_timestamps: true,
+            ..options
+        },
+        &control,
+    )
+    .unwrap();
     for live in [false, true] {
         let mut provider = FixtureProvider::new(8, 1, 2);
         for (row, env) in provider.series.iter_mut().zip([b"A", b"B"]) {
@@ -1240,7 +1159,6 @@ fn oversized_label_calls_preserve_the_other_members_dense_ordinals() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     let mut provider = binary_provider(1, 1, &[b"m", b"m", b"r", b"bucket", b"bucket", b"bucket"]);
     provider.filter_selectors = true;
@@ -1289,9 +1207,8 @@ fn oversized_label_calls_preserve_the_other_members_dense_ordinals() {
             '$',
             &format!(r#"label_replace({child}, "part", "", "", "")"#),
         );
-        let query = engine
-            .compile(query.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(query.as_bytes(), EngineOptions::default(), &control).unwrap();
         for live in [false, true] {
             for i in [0, 3] {
                 provider.series[i].source.sample = if live {
@@ -1300,7 +1217,7 @@ fn oversized_label_calls_preserve_the_other_members_dense_ordinals() {
                     stale
                 };
             }
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let mut sink = Collector::new(&account);
             let report =
                 query.execute_reported(&provider, range(1000, 1000, 1000), &control, &mut sink);
@@ -1329,19 +1246,17 @@ fn oversized_label_calls_preserve_the_other_members_dense_ordinals() {
 #[test]
 fn label_merge_checks_float_and_histogram_overlap_in_their_own_lanes() {
     let control = Control::default();
-    let engine = Engine::default();
     for delayed in [false, true] {
         let options = EngineOptions {
             delayed_name_removal: delayed,
             ..EngineOptions::default()
         };
-        let query = engine
-            .compile(
-                br#"label_join({job="worker"}, "__name__", "", "job")"#,
-                options,
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            br#"label_join({job="worker"}, "__name__", "", "job")"#,
+            options,
+            &control,
+        )
+        .unwrap();
         let mut provider = binary_provider(2, 1, &[b"a", b"b"]);
         for series in &mut provider.series {
             series.labels.retain(|(name, _)| name != b"instance");
@@ -1391,7 +1306,6 @@ fn subquery_over_label_merge_keeps_both_sample_kinds_at_one_time() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     let mut provider = binary_provider(3, 1, &[b"a", b"b"]);
     for (series, unit) in provider
         .series
@@ -1418,16 +1332,15 @@ fn subquery_over_label_merge_keeps_both_sample_kinds_at_one_time() {
         for delayed_name_removal in [false, true] {
             for function in ["irate", "idelta"] {
                 let expression = format!("{function}(({rewrite})[2s:1s])");
-                let query = engine
-                    .compile(
-                        expression.as_bytes(),
-                        EngineOptions {
-                            delayed_name_removal,
-                            ..EngineOptions::default()
-                        },
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions {
+                        delayed_name_removal,
+                        ..EngineOptions::default()
+                    },
+                    &control,
+                )
+                .unwrap();
                 let (answer, _) = collect(&query, &provider, range(2000, 3000, 1000));
                 let [series] = &*answer.series else {
                     panic!("expected exactly one output series");
@@ -1455,7 +1368,6 @@ fn subquery_over_label_merge_keeps_both_sample_kinds_at_one_time() {
 #[test]
 fn delayed_stored_root_merges_distinct_sample_kinds() {
     let control = Control::default();
-    let engine = Engine::default();
     let mut provider = binary_provider(3, 1, &[b"a", b"b"]);
     for series in &mut provider.series {
         series.labels.retain(|(name, _)| name != b"instance");
@@ -1475,16 +1387,15 @@ fn delayed_stored_root_merges_distinct_sample_kinds() {
             sum.clone(),
             format!(r#"label_join({sum}, "copied", "", "job") * 1"#),
         ] {
-            let query = engine
-                .compile(
-                    expression.as_bytes(),
-                    EngineOptions {
-                        delayed_name_removal: true,
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                expression.as_bytes(),
+                EngineOptions {
+                    delayed_name_removal: true,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
             let (answer, _) = collect(&query, &provider, request);
             let [series] = &*answer.series else {
                 panic!("expected the final labels to identify one series");
@@ -1520,7 +1431,6 @@ fn delayed_stored_root_merges_distinct_sample_kinds() {
 #[test]
 fn failed_invariant_unwrap_preserves_completed_logical_samples() {
     let control = Control::default();
-    let engine = Engine::default();
     let label_join = r#"label_join({__name__=~"a|b"} @ 2, "__name__", "", "job")"#;
     let nested = format!("timestamp({label_join})");
     for delayed_name_removal in [false, true] {
@@ -1545,9 +1455,8 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
                 (format!("c + scalar({nested})"), 26),
                 (format!("last_over_time(({nested})[2s:1s])"), 0),
             ] {
-                let query = engine
-                    .compile(expression.as_bytes(), options, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
                 let report = query.collect_reported(&provider, range(2000, 3000, 1000), &control);
                 assert!(
                     matches!(
@@ -1576,9 +1485,7 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
                 provider.assert_closed();
             }
             provider.series[1].source.sample = crate::testing::test_storage::counter;
-            let query = engine
-                .compile(nested.as_bytes(), options, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(nested.as_bytes(), options, &control).unwrap();
             let report = query.collect_reported(&provider, range(2000, 3000, 1000), &control);
             assert!(matches!(
                 report.result,
@@ -1610,9 +1517,9 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
         (format!("c or {nested}"), 2, 2, 1),
     ] {
         provider.series[failed].source.fail_position = Some(position);
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let report = query.collect_reported(&provider, range(2000, 3000, 1000), &control);
         assert!(
             matches!(
@@ -1651,9 +1558,9 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
     ] {
         provider.series[later].source.fail_open = fail_open;
         provider.series[later].source.fail_position = (!fail_open).then_some(0);
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let report = query.collect_reported(&provider, range(2000, 3000, 1000), &control);
         assert!(
             matches!(
@@ -1682,9 +1589,8 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
     provider.series[2].source.fail_position = Some(2);
     provider.series[3].source.fail_open = true;
     let expr = format!("histogram_fraction(scalar(c), scalar({nested}), d)");
-    let query = engine
-        .compile(expr.as_bytes(), EngineOptions::default(), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(expr.as_bytes(), EngineOptions::default(), &control).unwrap();
     let report = query.collect_reported(&provider, range(2000, 3000, 1000), &control);
     assert!(matches!(
         report.result,
@@ -1732,29 +1638,26 @@ fn label_merge_keeps_the_first_productive_inputs_name_mark() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     let expression = br#"label_join(label_replace(sum_over_time(counter_total[1s]), "__name__", "counter_total", "instance", "0"), "instance", "", "missing")"#;
-    let query = engine
-        .compile(
-            expression,
-            EngineOptions {
-                delayed_name_removal: true,
-                ..EngineOptions::default()
-            },
-            &control,
-        )
-        .unwrap();
-    let filtered = engine
-        .compile(
-            format!("({}) == 1", std::str::from_utf8(expression).unwrap()).as_bytes(),
-            EngineOptions {
-                delayed_name_removal: true,
-                ..EngineOptions::default()
-            },
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        expression,
+        EngineOptions {
+            delayed_name_removal: true,
+            ..EngineOptions::default()
+        },
+        &control,
+    )
+    .unwrap();
+    let filtered = CompiledQuery::compile(
+        format!("({}) == 1", std::str::from_utf8(expression).unwrap()).as_bytes(),
+        EngineOptions {
+            delayed_name_removal: true,
+            ..EngineOptions::default()
+        },
+        &control,
+    )
+    .unwrap();
     for live in [false, true] {
         let mut provider = FixtureProvider::new(2, 1, 2);
         provider.series[0].source.sample = if live { first } else { stale };
@@ -1826,7 +1729,6 @@ fn name_dropping_maps_drop_a_name_that_a_label_call_wrote() {
         ),
     ];
     let control = Control::default();
-    let engine = Engine::default();
     for delayed in [false, true] {
         let options = EngineOptions {
             delayed_name_removal: delayed,
@@ -1838,9 +1740,7 @@ fn name_dropping_maps_drop_a_name_that_a_label_call_wrote() {
                 if delayed && source.starts_with("sum") {
                     continue;
                 }
-                let query = engine
-                    .compile(source.as_bytes(), options, &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
                 let provider = FixtureProvider::new(3, page, 2);
                 let (answer, _) = collect(&query, &provider, *request);
                 let mut series: Vec<_> = answer
@@ -1930,7 +1830,6 @@ fn label_calls_keep_the_reserved_labels_that_a_label_call_wrote() {
         ),
     ];
     let control = Control::default();
-    let engine = Engine::default();
     for delayed in [false, true] {
         let options = EngineOptions {
             delayed_name_removal: delayed,
@@ -1942,9 +1841,7 @@ fn label_calls_keep_the_reserved_labels_that_a_label_call_wrote() {
                     Some(rows) if delayed => rows,
                     _ => expected,
                 };
-                let query = engine
-                    .compile(source.as_bytes(), options, &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
                 let provider = FixtureProvider::new(3, page, 2);
                 let (answer, _) = collect(&query, &provider, *request);
                 let mut series: Vec<_> = answer
@@ -2085,7 +1982,6 @@ fn histogram_functions_keep_a_type_that_a_label_call_wrote() {
         ),
     ];
     let control = Control::default();
-    let engine = Engine::default();
     for delayed in [false, true] {
         let options = EngineOptions {
             delayed_name_removal: delayed,
@@ -2103,9 +1999,7 @@ fn histogram_functions_keep_a_type_that_a_label_call_wrote() {
                 series.source.sample = native;
             }
             for (source, request, expected, expected_delayed) in &cases {
-                let query = engine
-                    .compile(source.as_bytes(), options, &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
                 let (answer, _) = collect(&query, &provider, *request);
                 let expected = if delayed { expected_delayed } else { expected };
                 assert_eq!(
@@ -2208,7 +2102,6 @@ fn an_empty_named_label_fails_no_label_call_or_binary_operation() {
         ),
     ];
     let control = Control::default();
-    let engine = Engine::default();
     for delayed in [false, true] {
         let mut options = EngineOptions {
             delayed_name_removal: delayed,
@@ -2235,9 +2128,7 @@ fn an_empty_named_label_fails_no_label_call_or_binary_operation() {
                     (true, Some(rows)) => rows,
                     (true, None) => continue,
                 };
-                let query = engine
-                    .compile(source.as_bytes(), options, &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
                 let (answer, _) =
                     collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
                 assert_eq!(
@@ -2265,7 +2156,6 @@ fn a_parameter_lookup_past_the_stored_end_selects_nothing() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     let options = EngineOptions {
         lookback_ms: 1,
         ..EngineOptions::default()
@@ -2278,13 +2168,12 @@ fn a_parameter_lookup_past_the_stored_end_selects_nothing() {
     };
     for page in [1, 17, 1024] {
         // At 2s the lookup is 2.5s, past the 2s end: quantile's parameter is NaN there.
-        let query = engine
-            .compile(
-                b"quantile(scalar(q @ 1.5) / 10, counter_total)",
-                options,
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"quantile(scalar(q @ 1.5) / 10, counter_total)",
+            options,
+            &control,
+        )
+        .unwrap();
         let members = provider(page);
         let (answer, _) = collect(&query, &members, range(1000, 2000, 1000));
         let points: Vec<_> = answer.series.iter().map(floats).collect();
@@ -2304,9 +2193,7 @@ fn a_parameter_lookup_past_the_stored_end_selects_nothing() {
                 range(1000, 2000, 1000),
             ),
         ] {
-            let query = engine
-                .compile(source.as_bytes(), options, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(source.as_bytes(), options, &control).unwrap();
             let members = provider(page);
             let mut sink = Transaction::default();
             let report = query.execute_reported(&members, request, &control, &mut sink);
@@ -2318,7 +2205,7 @@ fn a_parameter_lookup_past_the_stored_end_selects_nothing() {
                 );
             };
             assert_eq!(&**message, b"Parameter value is NaN", "{source}/{page}");
-            assert_eq!((sink.commits, sink.aborts), (0, 1));
+            assert_eq!(sink.commits, 0);
             members.assert_closed();
         }
     }

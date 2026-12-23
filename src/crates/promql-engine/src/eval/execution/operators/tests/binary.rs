@@ -5,19 +5,17 @@ use super::*;
 #[test]
 fn binary_offsets_bind_each_lookup_and_publish_on_the_request_tick() {
     let control = Control::default();
-    let engine = Engine::default();
     // Two samples are selected at each of three ticks. A fixed lookup reads them once.
     for (modifier, first, left, right, reads) in [
         ("", 5_000, [4, 5, 6], [2, 3, 4], 6),
         (" @ 5", -3_000, [4, 4, 4], [2, 2, 2], 2),
     ] {
-        let query = engine
-            .compile(
-                format!("a{modifier} offset 1s or b{modifier} offset 3s").as_bytes(),
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            format!("a{modifier} offset 1s or b{modifier} offset 3s").as_bytes(),
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let mut provider = binary_provider(7, 1, &[b"a", b"b"]);
         provider.filter_selectors = true;
         let (answer, cost) = collect(&query, &provider, range(first, first + 2_000, 1_000));
@@ -39,13 +37,12 @@ fn binary_offsets_bind_each_lookup_and_publish_on_the_request_tick() {
 
     // Neither 4s nor 5s has a point. The 3s predecessor supplies both ticks or suppresses both.
     for stale in [false, true] {
-        let query = engine
-            .compile(
-                b"a offset 1s or missing",
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"a offset 1s or missing",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let mut provider = binary_provider(2, 1, &[b"a"]);
         provider.filter_selectors = true;
         provider.series[0].source.sample = if stale {
@@ -84,9 +81,9 @@ fn binary_offsets_bind_each_lookup_and_publish_on_the_request_tick() {
             [10.0, 11.0, 12.0],
         ),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = binary_provider(4, 1, &[b"m_total"]);
         provider.series[0].source.sample = if first == 0 {
             // Samples at 3..6s give three two-point windows with differences 2, 4 and 8.
@@ -127,20 +124,18 @@ fn binary_offsets_bind_each_lookup_and_publish_on_the_request_tick() {
 #[test]
 fn binary_source_free_vectors_keep_presence_and_the_request_clock() {
     let control = Control::default();
-    let engine = Engine::default();
     for (rhs, times) in [
         ("vector(1)", &[1, 2, 3][..]),
         ("(vector(-1) == 1)", &[][..]),
         ("vector(0 / 0)", &[1, 2, 3][..]),
         ("(vector(time()) > 1)", &[2, 3][..]),
     ] {
-        let query = engine
-            .compile(
-                format!("a and on() {rhs}").as_bytes(),
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            format!("a and on() {rhs}").as_bytes(),
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let provider = binary_provider(3, 1, &[b"a"]);
         let (answer, cost) = collect(&query, &provider, range(1_000, 3_000, 1_000));
         // AND keeps the left point whenever the right vector has a member, including NaN.
@@ -161,9 +156,9 @@ fn binary_source_free_vectors_keep_presence_and_the_request_clock() {
         // The two UTC seconds straddle midnight on February 29 and March 1, 2016.
         let expression =
             format!("month(vector({timestamp})) + day_of_month(vector({timestamp})) / 100");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = FixtureProvider::new(0, 1, 0);
         let (answer, cost) = collect(&query, &provider, range(0, 2_000, 1_000));
         assert_eq!(answer.series.len(), 1);
@@ -181,7 +176,6 @@ fn binary_source_free_vectors_keep_presence_and_the_request_clock() {
 #[test]
 fn fixed_child_credits_precede_delayed_duplicate_cleanup() {
     let control = Control::default();
-    let engine = Engine::default();
     for expression in [
         r#"ceil({__name__=~"a|b"} @ 1)"#,
         r#"changes({__name__=~"a|b"}[1s] @ 1)"#,
@@ -190,9 +184,7 @@ fn fixed_child_credits_precede_delayed_duplicate_cleanup() {
             delayed_name_removal: true,
             ..Default::default()
         };
-        let query = engine
-            .compile(expression.as_bytes(), options, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
         for (request, steps) in [
             (QueryRequest::Instant { time_ms: 1000 }, 1),
             (range(1000, 3000, 1000), 3),
@@ -218,7 +210,7 @@ fn fixed_child_credits_precede_delayed_duplicate_cleanup() {
                 (2 * steps, 2),
                 "{expression}"
             );
-            assert_eq!((sink.commits, sink.aborts), (0, 1));
+            assert_eq!(sink.commits, 0);
             provider.assert_closed();
         }
     }
@@ -227,7 +219,6 @@ fn fixed_child_credits_precede_delayed_duplicate_cleanup() {
 #[test]
 fn binary_matching_failure_consumes_both_operand_matrices() {
     let control = Control::default();
-    let engine = Engine::default();
 
     fn ends_stale(index: usize) -> Sample {
         let mut sample = crate::testing::test_storage::counter(index);
@@ -239,9 +230,9 @@ fn binary_matching_failure_consumes_both_operand_matrices() {
 
     for (expression, duplicate_right) in [("lhs > on(job) rhs", false), ("rhs > on(job) lhs", true)]
     {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         for (request, stale, logical) in [
             (QueryRequest::Instant { time_ms: 1000 }, false, 3),
             (range(1000, 3000, 1000), false, 9),
@@ -271,7 +262,7 @@ fn binary_matching_failure_consumes_both_operand_matrices() {
                 logical,
                 "{expression}"
             );
-            assert_eq!((sink.commits, sink.aborts), (0, 1));
+            assert_eq!(sink.commits, 0);
             provider.assert_closed();
         }
         let mut provider = binary_provider(3, 1, &[b"lhs", b"lhs", b"rhs"]);
@@ -286,7 +277,7 @@ fn binary_matching_failure_consumes_both_operand_matrices() {
             "{expression}: {:?}",
             report.result
         );
-        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        assert_eq!(sink.commits, 0);
         provider.assert_closed();
     }
 }
@@ -307,7 +298,6 @@ fn set_matching_uses_full_delayed_labels_and_the_first_productive_mark() {
         }
     }
 
-    let engine = Engine::default();
     let control = Control::default();
     let options = EngineOptions {
         delayed_name_removal: true,
@@ -332,9 +322,7 @@ fn set_matching_uses_full_delayed_labels_and_the_first_productive_mark() {
         ("((m > 0) + 1) or m", falling, false, [3.0, 0.0]),
     ] {
         provider.series[0].source.sample = sample;
-        let query = engine
-            .compile(expression.as_bytes(), options, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
         let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
         assert_eq!(answer.series.len(), 1, "{expression}");
         let result = &answer.series[0];
@@ -356,7 +344,6 @@ fn set_matching_uses_full_delayed_labels_and_the_first_productive_mark() {
 #[test]
 fn delayed_root_wrappers_preserve_the_selected_members_name_mark() {
     let control = Control::default();
-    let engine = Engine::default();
     let mut provider = binary_provider(2, 1, &[b"m"]);
     provider.series[0].labels = [
         ("__name__", "m"),
@@ -390,9 +377,7 @@ fn delayed_root_wrappers_preserve_the_selected_members_name_mark() {
         ),
         ("(m + 1)[2s:1s]", false, true),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), options, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
         let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 2000 });
         assert_eq!(answer.series.len(), 1, "{expression}");
         let row = &answer.series[0];
@@ -426,7 +411,6 @@ fn delayed_root_wrappers_preserve_the_selected_members_name_mark() {
 
 #[test]
 fn delayed_set_publication_merges_float_and_histogram_lanes() {
-    let engine = Engine::default();
     let control = Control::default();
     let mut provider = binary_provider(2, 1, &[b"a", b"b"]);
     for (series, unit) in provider
@@ -456,16 +440,15 @@ fn delayed_set_publication_merges_float_and_histogram_lanes() {
             true,
         ),
     ] {
-        let query = engine
-            .compile(
-                expression.as_bytes(),
-                EngineOptions {
-                    delayed_name_removal: true,
-                    ..Default::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expression.as_bytes(),
+            EngineOptions {
+                delayed_name_removal: true,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         let (answer, _) = collect(&query, &provider, request);
         assert_eq!(answer.series.len(), 1);
         let series = &answer.series[0];
@@ -504,7 +487,6 @@ fn delayed_set_publication_merges_float_and_histogram_lanes() {
 #[test]
 fn histogram_pointwise_identity_checks_only_productive_members() {
     let control = Control::default();
-    let engine = Engine::default();
     for delayed in [false, true] {
         let options = EngineOptions {
             parser: ParserOptions {
@@ -518,9 +500,7 @@ fn histogram_pointwise_identity_checks_only_productive_members() {
             r#"histogram_count({__name__=~"a|b"})"#,
             r#"abs(histogram_count({__name__=~"a|b"} >/ 2))"#,
         ] {
-            let query = engine
-                .compile(expression.as_bytes(), options, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
             let mut provider = binary_provider(1, 1, &[b"a", b"b"]);
             provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
             provider.series[0].source.sample = zero_histogram;
@@ -542,7 +522,7 @@ fn histogram_pointwise_identity_checks_only_productive_members() {
                 "{expression} delayed={delayed}: {:?}",
                 report.result
             );
-            assert_eq!((sink.commits, sink.aborts), (0, 1));
+            assert_eq!(sink.commits, 0);
             provider.assert_closed();
             provider.series[1].source.sample = crate::testing::test_storage::counter;
             let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
@@ -569,7 +549,6 @@ fn computed_range_identity_is_checked_after_the_outer_window() {
     }
 
     let control = Control::default();
-    let engine = Engine::default();
     let mut provider = binary_provider(2, 1, &[b"m_total", b"m_total"]);
     provider.series[1].source.sample = gauge;
     for (series, kind) in provider
@@ -580,17 +559,16 @@ fn computed_range_identity_is_checked_after_the_outer_window() {
         series.labels[1] = (b"__type__".to_vec(), kind.to_vec());
     }
     for delayed in [false, true] {
-        let query = engine
-            .compile(
-                br#"avg_over_time((sum by (__type__,job)(last_over_time(m_total[2s])))[2s:1s])"#,
-                EngineOptions {
-                    lookback_ms: 500,
-                    delayed_name_removal: delayed,
-                    ..Default::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            br#"avg_over_time((sum by (__type__,job)(last_over_time(m_total[2s])))[2s:1s])"#,
+            EngineOptions {
+                lookback_ms: 500,
+                delayed_name_removal: delayed,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         let request = range(4000, 6000, 1000);
         if delayed {
             let (answer, _) = collect(&query, &provider, request);
@@ -619,7 +597,7 @@ fn computed_range_identity_is_checked_after_the_outer_window() {
                 "{:?}",
                 report.result
             );
-            assert_eq!((sink.commits, sink.aborts), (0, 1));
+            assert_eq!(sink.commits, 0);
             provider.assert_closed();
         }
     }
@@ -640,18 +618,16 @@ fn assert_binary_matches_reference(
 
 #[test]
 fn vector_binary_arithmetic_comparisons_and_parent_composition() {
-    let engine = Engine::default();
     let control = Control::default();
     let mut provider = binary_provider(3, 17, &[b"left", b"right"]);
     provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
 
-    let query = engine
-        .compile(
-            b"left + on(instance,job) right",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"left + on(instance,job) right",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
     assert_eq!(
         floats(&answer.series[0]),
@@ -680,9 +656,9 @@ fn vector_binary_arithmetic_comparisons_and_parent_composition() {
         "abs(left + on(instance,job) right)",
         "(left + on(instance,job) right) * 2",
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         assert_binary_matches_reference(&query, &provider, range(1000, 3000, 1000), None);
     }
     for delayed in [false, true] {
@@ -690,16 +666,15 @@ fn vector_binary_arithmetic_comparisons_and_parent_composition() {
             "left == bool on(instance,job) right",
             "(left == bool on(instance,job) right) or on(job) right",
         ] {
-            let query = engine
-                .compile(
-                    expression.as_bytes(),
-                    EngineOptions {
-                        delayed_name_removal: delayed,
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                expression.as_bytes(),
+                EngineOptions {
+                    delayed_name_removal: delayed,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
             let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
             assert_eq!(answer.series.len(), 1, "{expression}");
             assert!(
@@ -719,7 +694,6 @@ fn vector_binary_arithmetic_comparisons_and_parent_composition() {
 
 #[test]
 fn binary_positions_follow_the_filtered_tick_on_both_sides() {
-    let engine = Engine::default();
     let mut provider = binary_provider(2, 1, &[b"left", b"left", b"right", b"right"]);
 
     // Only instance 1 survives on the left at 1s and only instance 0 at 2s.
@@ -742,13 +716,12 @@ fn binary_positions_follow_the_filtered_tick_on_both_sides() {
         "(left > 0) + on(instance) right",
         "right + on(instance) (left > 0)",
     ] {
-        let query = engine
-            .compile(
-                expr.as_bytes(),
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expr.as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
         let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
         // Matrix order is by output labels. Instance 0 has 4+20, instance 1 has 3+10.
         assert_eq!(answer.series.len(), 2);
@@ -759,7 +732,6 @@ fn binary_positions_follow_the_filtered_tick_on_both_sides() {
 
 #[test]
 fn vector_binary_set_matching_grouping_and_fill_forms() {
-    let engine = Engine::default();
     let control = Control::default();
     let mut sets = binary_provider(3, 1, &[b"left", b"left", b"right", b"right"]);
     sets.series[2].labels[1].1 = b"1".to_vec();
@@ -770,9 +742,9 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
         "left unless on(instance) right",
         "left + on(instance) right",
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         assert_binary_matches_reference(
             &query,
             &sets,
@@ -790,9 +762,9 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
         "left * on(job) group_left right",
         "left * on(job) group_left(source) right",
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let (answer, _) = collect(&query, &left_many, QueryRequest::Instant { time_ms: 3000 });
         assert_eq!(answer.series.len(), 2, "{expression}");
         assert!(answer.series.iter().all(|series| {
@@ -816,13 +788,12 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
     let mut right_many = binary_provider(3, 17, &[b"left", b"right", b"right"]);
     right_many.series[1].labels[1].1 = b"1".to_vec();
     right_many.series[2].labels[1].1 = b"2".to_vec();
-    let query = engine
-        .compile(
-            b"left * on(job) group_right right",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"left * on(job) group_right right",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let (answer, _) = collect(&query, &right_many, QueryRequest::Instant { time_ms: 3000 });
     assert_eq!(answer.series.len(), 2);
     assert!(answer.series.iter().all(|series| {
@@ -854,9 +825,7 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
         "left + on(instance) fill(0) right",
         "left + on(instance) fill_left(5) fill_right(7) right",
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), options, &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
         let (answer, _) = collect(&query, &fills, QueryRequest::Instant { time_ms: 3000 });
         assert_eq!(answer.series.len(), 2, "{expression}");
         drop(answer);
@@ -871,20 +840,18 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
 
 #[test]
 fn vector_binary_native_histogram_arithmetic_and_diagnostics() {
-    let engine = Engine::default();
     let control = Control::default();
     let mut provider = binary_provider(3, 17, &[b"left", b"right"]);
     provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
     for series in &mut provider.series {
         series.source.sample = native_counter;
     }
-    let query = engine
-        .compile(
-            b"left + on(instance,job) right",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"left + on(instance,job) right",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
     let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
         panic!("expected native arithmetic")
@@ -920,16 +887,15 @@ fn vector_binary_native_histogram_arithmetic_and_diagnostics() {
 
 #[test]
 fn vector_binary_fixed_moving_clocks_and_generated_identity_growth() {
-    let engine = Engine::default();
     let control = Control::default();
     for (expression, expected) in [
         ("left @ 1 + on(instance,job) right @ 2", [3f64, 3.0, 3.0]),
         ("left @ 1 + on(instance,job) right", [2.0, 3.0, 4.0]),
         ("left + on(instance,job) right @ 2", [3.0, 4.0, 5.0]),
     ] {
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let request = if expression.starts_with("left @ 1 + on(instance,job) right @") {
             range(3000, 5000, 1000)
         } else {
@@ -959,13 +925,12 @@ fn vector_binary_fixed_moving_clocks_and_generated_identity_growth() {
         );
     }
 
-    let query = engine
-        .compile(
-            b"sum by(job)(count_values by(job)(\"value\",left) * on(job) group_left right)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum by(job)(count_values by(job)(\"value\",left) * on(job) group_left right)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     for page in [1, 17, 1024] {
         let provider = binary_provider(3, page, &[b"left", b"right"]);
         let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
@@ -984,17 +949,15 @@ fn vector_binary_fixed_moving_clocks_and_generated_identity_growth() {
 
 #[test]
 fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
-    let engine = Engine::default();
     let control = Control::default();
     let mut duplicates = binary_provider(3, 1, &[b"left", b"left", b"right"]);
     duplicates.series[1].labels[1].1 = duplicates.series[0].labels[1].1.clone();
-    let query = engine
-        .compile(
-            b"left > bool on(job) group_left right",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"left > bool on(job) group_left right",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut sink = Transaction::default();
     let report = query.execute_reported(
         &duplicates,
@@ -1008,22 +971,21 @@ fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
             "vector cannot contain metrics with the same labelset"
         )))
     ));
-    assert_eq!((sink.commits, sink.aborts), (0, 1));
+    assert_eq!(sink.commits, 0);
     duplicates.assert_closed();
     drop(query);
 
     let mut delayed = binary_provider(3, 1, &[b"left", b"other", b"right"]);
     delayed.series[1].labels[1].1 = delayed.series[0].labels[1].1.clone();
-    let query = engine
-        .compile(
-            br#"{__name__=~"left|other"} > bool on(job) group_left right"#,
-            EngineOptions {
-                delayed_name_removal: true,
-                ..EngineOptions::default()
-            },
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        br#"{__name__=~"left|other"} > bool on(job) group_left right"#,
+        EngineOptions {
+            delayed_name_removal: true,
+            ..EngineOptions::default()
+        },
+        &control,
+    )
+    .unwrap();
     let mut sink = Transaction::default();
     let report = query.execute_reported(
         &delayed,
@@ -1037,7 +999,7 @@ fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
             "vector cannot contain metrics with the same labelset"
         )))
     ));
-    assert_eq!((sink.commits, sink.aborts), (0, 1));
+    assert_eq!(sink.commits, 0);
     delayed.assert_closed();
     drop(query);
 
@@ -1056,13 +1018,12 @@ fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
                 series.source.fail_page = Some(0);
             }
         }
-        let query = engine
-            .compile(
-                b"left + on(instance,job) right",
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"left + on(instance,job) right",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let mut sink = Transaction::default();
         let report =
             query.execute_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
@@ -1072,19 +1033,18 @@ fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
                 StorageError::Provider(message)
             ))) if &message[..] == b"left binary failure"
         ));
-        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        assert_eq!(sink.commits, 0);
         provider.assert_closed();
     }
 
     let mut provider = binary_provider(3, 1, &[b"left", b"right"]);
     provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
-    let query = engine
-        .compile(
-            b"left + on(instance,job) right",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"left + on(instance,job) right",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let cancel = Control::default();
     let mut sink = Transaction {
         cancel_on_chunk: Some(cancel.cancellation.clone()),
@@ -1092,7 +1052,7 @@ fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
     };
     let report = query.execute_reported(&provider, range(1000, 3000, 1000), &cancel, &mut sink);
     assert!(report.result.is_err());
-    assert_eq!((sink.points, sink.commits, sink.aborts), (1, 0, 1));
+    assert_eq!((sink.points, sink.commits), (1, 0));
     provider.assert_closed();
     let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
     assert_eq!(answer.series[0].points.len(), 3);
@@ -1100,22 +1060,19 @@ fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
 
 #[test]
 fn vector_binary_right_failure_preserves_the_combined_logical_prefix() {
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(
-            b"sum by(job)(left) + on(job) sum by(job)(right)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum by(job)(left) + on(job) sum by(job)(right)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let mut provider = binary_provider(5, 1, &[b"left", b"right", b"right", b"right", b"right"]);
     provider.series[2].source.count = 2;
     provider.series[2].source.failure_message = Some(b"right middle failure");
     provider.series[2].source.fail_position = Some(2);
-    let right_query = engine
-        .compile(b"sum by(job)(right)", EngineOptions::default(), &control)
-        .unwrap();
+    let right_query =
+        CompiledQuery::compile(b"sum by(job)(right)", EngineOptions::default(), &control).unwrap();
     let mut right_sink = Transaction::default();
     let right_report = right_query.execute_reported(
         &provider,
@@ -1137,10 +1094,7 @@ fn vector_binary_right_failure_preserves_the_combined_logical_prefix() {
             .total_queryable_samples,
         7
     );
-    assert_eq!(
-        (right_sink.points, right_sink.commits, right_sink.aborts),
-        (2, 0, 1)
-    );
+    assert_eq!((right_sink.points, right_sink.commits), (2, 0));
     drop(right_report);
     drop(right_query);
     let mut sink = Transaction::default();
@@ -1161,6 +1115,6 @@ fn vector_binary_right_failure_preserves_the_combined_logical_prefix() {
             .total_queryable_samples,
         10
     );
-    assert_eq!((sink.points, sink.commits, sink.aborts), (2, 0, 1));
+    assert_eq!((sink.points, sink.commits), (2, 0));
     provider.assert_closed();
 }

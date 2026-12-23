@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // UTC wall-clock operations follow pinned Go time.Time; see NOTICE.
-use crate::{model::result::OutputHeader, plan::rules::EvaluationError};
+#[cfg(any(test, feature = "fixtures"))]
+use crate::model::result::OutputHeader;
+use crate::plan::rules::EvaluationError;
 
 const SECOND: i64 = 1_000_000_000;
 const UNIX_TO_INTERNAL: i64 = 62_135_596_800;
@@ -102,10 +104,12 @@ pub enum PreciseQueryRequest {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Request {
+    #[cfg(any(test, feature = "fixtures"))]
     Milliseconds(crate::eval::execution::QueryRequest),
     Precise(PreciseQueryRequest),
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 impl From<crate::eval::execution::QueryRequest> for Request {
     fn from(request: crate::eval::execution::QueryRequest) -> Self {
         Self::Milliseconds(request)
@@ -131,6 +135,7 @@ pub(crate) struct Timing {
 }
 
 impl Timing {
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn milliseconds(header: OutputHeader) -> Self {
         let range = (i128::from(header.end_ms) - i128::from(header.start_ms)) * 1_000_000;
         Self {

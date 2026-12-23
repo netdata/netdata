@@ -34,7 +34,7 @@ GO_VERSION = CONTRACT["rust_frontend"]["reference_go"]
 PROMETHEUS_MODULE = CONTRACT["reference"]["module"]
 HELPERS = ("query", "kernel", "frontend", "protocol")
 # What a run can lack. Each maps to the checks that need it through the `needs` of a test group.
-INPUTS = ("helpers", "go", "prometheus", "testdata", "rustfmt", "library", "cc")
+INPUTS = ("helpers", "go", "prometheus", "testdata", "cargo", "rustfmt")
 # Decoding caches of the comparison modules (module, function). A check run in this process empties them when it
 # ends; full, each holds about 300 MB, which a worker would otherwise keep for the rest of the session.
 CACHES = (("compare", "_bits"), ("compare", "_byte_value"), ("query", "_byte_base64"))
@@ -42,7 +42,7 @@ CACHES = (("compare", "_bits"), ("compare", "_byte_value"), ("query", "_byte_bas
 EXPORTED = ("PATH", "GOROOT", "GOTOOLCHAIN", "GOFLAGS", "NETDATA_PROMQL_TESTDATA_DIR")
 # Options that change what a run builds or reads. A rerun hint repeats them, so that following it reproduces the
 # failure; the hint sets --promql-pages itself where the page size matters.
-RERUN_OPTIONS = ("--promql-helpers", "--promql-library", "--promql-link-libraries", "--promql-scratch")
+RERUN_OPTIONS = ("--promql-helpers", "--promql-scratch")
 # The platform of every stored reference and of the oracle build (build.GO_PROFILE).
 REFERENCE_PLATFORM = ("linux", "amd64")
 # What harness code tried to do when it raised one of these instead of returning; only the driver decides outcomes.
@@ -60,14 +60,8 @@ def pytest_addoption(parser):
     group.addoption("--promql-helpers", default=os.environ.get("NETDATA_PROMQL_HELPERS"),
                     help="directory holding the promql-*-fixture helper programs; "
                          "default: build them with cargo in the dev profile")
-    group.addoption("--promql-library", default=os.environ.get("NETDATA_PROMQL_LIBRARY"),
-                    help="the engine's static library (libnetdata_promql_engine.a) the C programs link; "
-                         "default: build it with cargo in the dev profile. Needs --promql-link-libraries")
-    group.addoption("--promql-link-libraries", default=os.environ.get("NETDATA_PROMQL_LINK_LIBRARIES"),
-                    help="the native libraries --promql-library needs, as rustc prints them for "
-                         "--print native-static-libs; write it as --promql-link-libraries='-lm -ldl ...'")
     group.addoption("--promql-keep", action="store_true",
-                    help="keep what this run builds in the scratch directory (captures, evidence, C programs)")
+                    help="keep what this run builds in the scratch directory (captures, evidence)")
     group.addoption("--promql-scratch", default=os.environ.get("NETDATA_PROMQL_SCRATCH"),
                     help="directory for everything the harness builds and captures; "
                          "default: promql-conformance under cargo's target directory of the workspace")
@@ -99,10 +93,8 @@ def rerun_options(config):
     for name in RERUN_OPTIONS:
         value = config.getoption(name, None)
         if value:
-            if name != "--promql-link-libraries":
-                # The hint is run from the crate directory; a relative path of this run may not start there.
-                value = Path(value).resolve()
-            words.append(f"{name}={shlex.quote(str(value))}")
+            # The hint is run from the crate directory; a relative path of this run may not start there.
+            words.append(f"{name}={shlex.quote(str(Path(value).resolve()))}")
     return words
 
 
@@ -231,22 +223,6 @@ class Toolbox:
         missing = [f"{name}: {state.reason}" for name, state in found.items() if isinstance(state, Missing)]
         if missing:
             pytest.skip("; ".join(missing))
-
-    def need_tool(self, tool, owner):
-        """Let the calling test run only when the program `tool` is installed; `owner` is the input it belongs to.
-
-        The C program tests use more compilers and tools than the one the input `cc` finds. A missing one skips its
-        test, or fails it when `owner` was required, as a missing input does.
-        """
-        if shutil.which(tool) is None:
-            self.lack(owner, f"{tool} is not installed")
-
-    def lack(self, owner, what):
-        """Skip the calling test, or fail it when the input `owner` was required."""
-        reason = f"{owner}: {what}"
-        if owner in self.config.promql_required:
-            pytest.fail(reason, pytrace=False)
-        pytest.skip(reason)
 
     def find(self, name):
         if name not in self._found:
@@ -413,64 +389,11 @@ class Toolbox:
         self.env["NETDATA_PROMQL_TESTDATA_DIR"] = str(directory)
         return {"directory": directory}
 
+    def _find_cargo(self):
+        return {} if shutil.which("cargo") else Missing("cargo is not installed")
+
     def _find_rustfmt(self):
         return {} if shutil.which("rustfmt") else Missing("rustfmt is not installed")
-
-    def _find_library(self):
-        """The engine's static library, the native libraries it needs, and the same build as an rlib."""
-        from c_embedding import Library
-
-        archive = self.config.getoption("--promql-library")
-        link = self.config.getoption("--promql-link-libraries")
-        if (archive is None) != (link is None):
-            return Broken("--promql-library and --promql-link-libraries go together")
-        if archive is not None:
-            if not Path(archive).is_file():
-                return Broken(f"--promql-library: {archive} is not a file")
-            return Library.beside(archive, shlex.split(link))
-        if shutil.which("cargo") is None:
-            return Missing("cargo is not installed and --promql-library was not given")
-        # One command builds the library and reports its native libraries. Cargo replays the report when the
-        # build is fresh. No color: CARGO_TERM_COLOR=always would put escape codes into the reported libraries.
-        build = subprocess.run(
-            ["cargo", "rustc", "--color=never", "--locked", "--lib", "--message-format=json-render-diagnostics",
-             "--", "--print", "native-static-libs"],
-            cwd=layout.CRATE, capture_output=True, text=True, timeout=1800)
-        if build.returncode:
-            return Broken("building the engine library failed:\n" + build.stderr[-4000:])
-        files, dependencies = [], set()
-        for line in build.stdout.splitlines():
-            try:
-                message = json.loads(line)
-            except ValueError:
-                continue
-            if message.get("reason") != "compiler-artifact":
-                continue
-            if message["target"]["name"] == "netdata_promql_engine":
-                files = [Path(name) for name in message["filenames"]]
-            else:
-                dependencies.update(Path(name).parent for name in message["filenames"] if name.endswith(".rlib"))
-        archive = next((path for path in files if path.suffix == ".a"), None)
-        rlib = next((path for path in files if path.suffix == ".rlib"), None)
-        link = re.search(r"native-static-libs: (.*)", build.stderr)
-        if archive is None or rlib is None or link is None:
-            return Broken("cargo did not report the engine's static library, rlib and native libraries:\n"
-                          + build.stderr[-4000:])
-        # Another cargo command in the same target directory replaces these two files while the tests run.
-        # Links in this run's directory keep the build that was just made.
-        kept = self.scratch("library")
-        for path in (archive, rlib):
-            try:
-                os.link(path, kept / path.name)
-            except OSError:
-                shutil.copy2(path, kept / path.name)
-        return Library(kept / archive.name, shlex.split(link[1]), kept / rlib.name, sorted(dependencies))
-
-    def _find_cc(self):
-        command = shlex.split(os.environ.get("CC") or "cc")
-        if not command or shutil.which(command[0]) is None:
-            return Missing(f"no C compiler: {command[0] if command else 'CC'} is not installed (set CC)")
-        return {"command": command}
 
     # -- running ----------------------------------------------------------------------------------------------
 

@@ -12,6 +12,5 @@ int api_v1_promql_labels(RRDHOST *host, struct web_client *client, char *query_s
 int api_v1_promql_label_values(RRDHOST *host, struct web_client *client, char *query_string);
 int api_v1_promql_series(RRDHOST *host, struct web_client *client, char *query_string);
 int api_v1_promql_metadata(RRDHOST *host, struct web_client *client, char *query_string);
-void promql_api_cleanup(void);
 
 #endif

@@ -5,21 +5,23 @@ The approved expression-engine decisions are in
 The complete Rust library and generic conformance suite are included in the source. Historical qualification
 identities and extraction provenance are preserved.
 
-Netdata owns contexts metadata, dbengine page formats and retained-data projection, counter reconstruction,
-HTTP and transport integration. The [operator guide](README.md) describes the public API.
+The Agent owns contexts metadata, dbengine page formats and retained-data projection, counter reconstruction,
+configuration, access rules and delivery. The crate answers the whole HTTP request, from the parameters to the JSON
+([the boundary](../../../crates/promql-engine/tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent)). The
+[operator guide](README.md) describes the public API.
 Generic expression qualification and Agent integration qualification establish different contracts.
 Alertmanager remains outside this work.
 
 ## Source and build ownership
 
-- The independent engine lives in `src/crates/promql-engine` as ordinary tracked files. Its C header,
-  notices and generic conformance harness ship in the same branch as the C/storage/API integration. There is one
-  edited source authority. The engine is a member of the Cargo workspace in `src/crates`, so it shares the
-  other crates' dependency lock, toolchain minimum, profiles and CI. The C interface is the library boundary.
-- Netdata supplies the typed storage and output callbacks. Versioned tables reject mismatched versions and layouts.
+- The engine lives in `src/crates/promql-engine` as ordinary tracked files. It is a member of the Cargo workspace in
+  `src/crates`, so it shares the other crates' dependency lock, toolchain minimum, profiles and CI.
+- `api.c` calls the crate once for each request. `provider.c` and `metadata.c` implement the reader that the crate calls
+  back, and `body.c` takes the answer. The build makes their header, `netdata-promql.h`, from the crate, so the two
+  sides cannot differ.
 - PromQL is enabled by default when DBengine is enabled. Custom CMake or installer builds can explicitly opt out.
 - Rust 1.91 is the minimum. Cargo builds use the workspace lockfile. Every build unwinds on panic, including MinSizeRel.
-  Ordinary Rust panics are contained at the C boundary; an actual allocator OOM can remain process-fatal.
+  Ordinary Rust panics do not reach C; an actual allocator OOM can remain process-fatal.
 - The pinned engine targets the retained Go AMD64/FMA-on arithmetic route on all supported devices. The library
   design records numerical tolerance, deterministic ordering and explicit upstream-bug exceptions.
 
@@ -117,20 +119,23 @@ A float `rate` window needs its first value and the shared last value. For exact
 - Five v1 routes expose instant/range evaluation and labels/values/series discovery through the existing metrics
   ACL and anonymous-data permission. Base routes include retained fleet hosts; explicit host/node prefixes scope
   one host. GET and form POST are supported, except label values is GET-only.
-- Original URI and body bytes are parsed independently of the dashboard query parser. Form body precedence,
+- The crate parses the original URI and body bytes, independently of the dashboard query parser. Form body precedence,
   escaped separators, embedded bytes and singular/repeated fields follow the pinned API contract.
 - Successful bodies, annotations and optional statistics are completed and sealed before publication. A failed
   query publishes its error envelope, rather than a partial successful body.
 - Response lengths and offsets are 64-bit. Provisional rows and response blocks are held in RAM.
-  The sink frees each row after serialization, and gzip frees plaintext blocks as it consumes them.
+  The crate frees each series as it writes it. Gzip runs while the body arrives (`promql_body_append`, `body.c`), so
+  the uncompressed text is never complete in RAM.
   Local HTTP retains bounded send state and releases its response reference on keepalive reuse or disconnect.
 - ACLK sends one exact MQTT PUBLISH, retaining its bounded source through QoS1 acknowledgement or discard.
   Broker and MQTT packet ceilings return an explicit oversized-result error. This does not establish distributed
   Cloud expression execution or a live Cloud deployment qualification.
-- Query operations retain owned controls and copied IDs. The one-second cancellation watcher observes socket
-  retirement without retaining web-client or SSL pointers; registry retirement precedes descriptor reuse.
+- Each running request is in the list of `operations.c`, with an ID, its socket and its stop flag. The one-second
+  cancellation watcher observes socket retirement without retaining web-client or SSL pointers; a request leaves the
+  list before its descriptor can be reused.
   Caller and explicit URI deadlines preserve the earlier deadline. A query with neither gets the 2 minutes of
-  Prometheus (`PROMQL_DEFAULT_TIMEOUT_SECONDS`); an explicit `timeout` can be longer, which Prometheus does not allow.
+  Prometheus (`DEFAULT_TIMEOUT`, `src/http/mod.rs` of the crate); an explicit `timeout` can be longer, which Prometheus
+  does not allow.
   Blocking native SQL is not claimed to have fixed cancellation latency.
 - Shutdown closes admission, cancels outstanding work and drains transport/query owners before DBengine closes.
 
@@ -151,19 +156,17 @@ Distributed Cloud execution and a separate rule evaluation engine remain subsequ
 - `promql_metadata_describe` (`metadata.c`) walks the contexts catalogue of each host and skips deleted entries. It
   reads the description of each instance (`rrdcontext_promql_description`) and no chart labels, retained spans or
   samples. A description does not promise that data is retained.
-- The response deduplicates through the discovery output's index and sorts the unique keys with its own
-  fallible heapsort (`description_sort`, `discovery.c`): this runs outside the engine's callbacks, so it has no
-  callback control for `netdata_promql_callback_sort_indices`. Discovery and query output keep the engine's
-  pinned sorter. There is no second catalogue, persistent cache or C interface change.
-- Tests: `promql_description_sort_fixture` (`discovery.c`, run from `provider-test.c`), with its cost and key
-  fixtures.
+- The crate keeps the distinct descriptions in an ordered set until the walk ends, then applies the limits (`metadata`,
+  `src/http/discovery.rs`). There is no second catalogue or persistent cache. Pinned by
+  `descriptions_are_grouped_by_metric` (`src/http/tests.rs`).
 
 ## Metric-name discovery
 
 Decision66.A permits `/api/v1/label/__name__/values` to validate only metadata relevant to a names-only selection.
-The C adapter qualifies each union component from its borrowed matcher roster, retaining full metadata when a
+The crate marks such a request (`Read::names_only`). `selection_open` (`provider.c`) then checks the matchers of each
+selector, retaining full metadata when a
 predicate uses any other label. Qualified selections use existing contexts and the first actual retained-tier
 witness, then skip the remaining dimensions of that context. Context-wide first/last envelopes are insufficient:
 a requested interval can lie between separate dimensions' retention. Names-only lookup avoids unrelated chart-label
 loads and their errors. Existing name references, aliases, Rust matching and output sorting/deduplication
-remain in use; no second catalogue, persistent cache or C ABI extension is introduced.
+remain in use; there is no second catalogue or persistent cache.

@@ -14,11 +14,13 @@ fn derived_binary_completed_clocks_preserve_results_and_bounded_reads() {
                 ("max_over_time((m/n)[8s:1s] @ 16)", 1.0),
                 ("max_over_time((m/n)[8s:1s] offset 1s)", 1.0),
             ] {
-                let engine = Engine::default();
                 let control = Control::default();
-                let query = engine
-                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let mut provider = ordered_binary_provider(page, count);
                 for series in &mut provider.series {
                     series.source.count = 16;
@@ -82,20 +84,18 @@ fn derived_binary_completed_clocks_preserve_results_and_bounded_reads() {
 fn derived_binary_completed_clocks_preserve_required_read_failures() {
     let request = QueryRequest::Instant { time_ms: 3000 };
     for page in [1, 17, 1024] {
-        let engine = Engine::default();
         let control = Control::default();
-        let query = engine
-            .compile(
-                b"max_over_time((m/n)[2s:1s])",
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"max_over_time((m/n)[2s:1s])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let provider = ordered_binary_provider(page, 2);
         let mut sink = RecordingSink::default();
         let report = query.execute_reported(&provider, request, &control, &mut sink);
         assert!(report.result.is_ok());
-        assert!(sink.begun && sink.committed && !sink.aborted);
+        assert!(sink.begun && sink.committed);
         provider.assert_closed();
         let last = provider
             .series
@@ -113,7 +113,7 @@ fn derived_binary_completed_clocks_preserve_required_read_failures() {
                 assert!(
                     matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes == b"injected page failure")
                 );
-                assert!(sink.begun && sink.aborted && !sink.committed);
+                assert!(sink.begun && !sink.committed);
                 assert_eq!(
                     provider.series[position]
                         .source
@@ -143,19 +143,17 @@ fn ordered_binary_consumers_check_complete_results_before_bounded_reads() {
         for delayed in [false, true] {
             for page in [17, 1024] {
                 for count in [2, 4, 8, 16] {
-                    let engine = Engine::default();
                     let control = Control::default();
                     let provider = ordered_binary_provider(page, count);
-                    let query = engine
-                        .compile(
-                            expression.as_bytes(),
-                            EngineOptions {
-                                delayed_name_removal: delayed,
-                                ..EngineOptions::default()
-                            },
-                            &control,
-                        )
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        expression.as_bytes(),
+                        EngineOptions {
+                            delayed_name_removal: delayed,
+                            ..EngineOptions::default()
+                        },
+                        &control,
+                    )
+                    .unwrap();
                     let report = query.collect_reported(
                         &provider,
                         QueryRequest::Range {
@@ -274,7 +272,6 @@ fn root_delayed_join_keeps_simultaneous_and_disjoint_name_aliases() {
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for separate in [false, true] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = ordered_binary_provider(page, 2);
                 if separate {
@@ -286,9 +283,8 @@ fn root_delayed_join_keeps_simultaneous_and_disjoint_name_aliases() {
                         };
                     }
                 }
-                let compiled = engine
-                    .compile(expression, options(delayed), &control)
-                    .unwrap();
+                let compiled =
+                    CompiledQuery::compile(expression, options(delayed), &control).unwrap();
                 let report = compiled.collect_reported(
                     &provider,
                     QueryRequest::Range {
@@ -411,10 +407,8 @@ fn check_ordered_binary_inner_phases(
     expected_value: impl Fn(usize, i64) -> f64,
 ) {
     for page in [1, 17, 1024] {
-        let engine = Engine::default();
-        let compiled = engine
-            .compile(expression, options(delayed), &Control::default())
-            .unwrap();
+        let compiled =
+            CompiledQuery::compile(expression, options(delayed), &Control::default()).unwrap();
         let provider = make_provider(page);
         let (answer, _) = compiled
             .collect(
@@ -474,7 +468,7 @@ fn check_ordered_binary_inner_phases(
                 assert!(matches!(&report.result, Err(ExecutionError::Sink(bytes))
                     if &**bytes == b"sink failure"));
             }
-            assert!(sink.begun && sink.aborted && !sink.committed);
+            assert!(sink.begun && !sink.committed);
             provider.assert_closed();
         }
         drop(compiled);
@@ -508,11 +502,10 @@ fn mapped_completed_windows_preserve_actual_final_read_errors_and_cancellation()
                 "1000<sum by(instance)(counter_total)",
             ] {
                 let expression = format!("avg_over_time(({body})[4s:1s])");
-                let engine = Engine::default();
                 let control = Control::default();
-                let query = engine
-                    .compile(expression.as_bytes(), options(delayed), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), options(delayed), &control)
+                        .unwrap();
                 let input = FixtureProvider::new(8, page, 1);
                 let report = query.collect_reported(&input, request, &control);
                 assert!(report.result.is_ok());
@@ -531,7 +524,7 @@ fn mapped_completed_windows_preserve_actual_final_read_errors_and_cancellation()
                     assert!(matches!(&report.result,
                         Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes))))
                         if &**bytes == b"injected page failure"));
-                    assert!(sink.aborted && !sink.committed);
+                    assert!(!sink.committed);
                     assert_eq!(
                         input.series[0]
                             .source
@@ -556,7 +549,7 @@ fn mapped_completed_windows_preserve_actual_final_read_errors_and_cancellation()
                         )))
                     ));
                     assert_eq!(sink.chunks, 2);
-                    assert!(sink.aborted && !sink.committed);
+                    assert!(!sink.committed);
                     input.assert_closed();
                 }
             }
@@ -592,18 +585,16 @@ fn computed_group_final_read_failures(expression: &str, delayed: bool) {
         step_ms: 1000,
     };
     for page in [1, 17, 1024] {
-        let engine = Engine::default();
         let control = Control::default();
-        let query = engine
-            .compile(
-                expression.as_bytes(),
-                EngineOptions {
-                    delayed_name_removal: delayed,
-                    ..Default::default()
-                },
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            expression.as_bytes(),
+            EngineOptions {
+                delayed_name_removal: delayed,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
         for position in 0..4 {
             let mut input = input_provider(page);
             input.series[position].source.fail_page = Some(0);
@@ -616,7 +607,7 @@ fn computed_group_final_read_failures(expression: &str, delayed: bool) {
                 matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes == b"injected page failure")
             );
             assert_eq!(sink.chunks, 0);
-            assert!(sink.aborted && !sink.committed);
+            assert!(!sink.committed);
             input.assert_closed();
         }
         // All four rows at the first clock may share already-completed source points.
@@ -648,7 +639,7 @@ fn computed_group_final_read_failures(expression: &str, delayed: bool) {
             matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes == b"injected page failure")
         );
         assert_eq!(sink.chunks, 4);
-        assert!(sink.aborted && !sink.committed);
+        assert!(!sink.committed);
         input.assert_closed();
     }
 }
@@ -679,19 +670,17 @@ fn completed_selector_pages_preserve_results_and_required_failure_boundaries() {
                 "time()-max by(instance)(timestamp(counter_total))",
                 "sum by(instance)(counter_total)/on() group_left sum(counter_total)",
             ] {
-                let engine = Engine::default();
                 let control = Control::default();
-                let query = engine
-                    .compile(
-                        expression.as_bytes(),
-                        EngineOptions {
-                            delayed_name_removal: delayed,
-                            start_timestamps: true,
-                            ..Default::default()
-                        },
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions {
+                        delayed_name_removal: delayed,
+                        start_timestamps: true,
+                        ..Default::default()
+                    },
+                    &control,
+                )
+                .unwrap();
                 for outside in [false, true] {
                     let end = if outside { page + 2 } else { 2 };
                     let request = QueryRequest::Range {
@@ -742,7 +731,7 @@ fn completed_selector_pages_preserve_results_and_required_failure_boundaries() {
                             "{expression}, page={page}, outside={outside}, source={position}"
                         );
                         assert_eq!(sink.chunks, 0);
-                        assert!(sink.aborted && !sink.committed);
+                        assert!(!sink.committed);
                         provider.assert_closed();
                     }
                     let mut landmarks = Vec::new();
@@ -757,7 +746,7 @@ fn completed_selector_pages_preserve_results_and_required_failure_boundaries() {
                         assert!(matches!(&report.result, Err(ExecutionError::Sink(bytes))
                             if &**bytes == b"sink failure"));
                         assert_eq!(sink.chunks, outputs);
-                        assert!(sink.aborted && !sink.committed);
+                        assert!(!sink.committed);
                         landmarks.push(acquisitions(&provider));
                         provider.assert_closed();
                     }
@@ -777,7 +766,7 @@ fn completed_selector_pages_preserve_results_and_required_failure_boundaries() {
                             Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes))))
                             if &**bytes == b"injected page failure"));
                         assert_eq!(sink.chunks, 4);
-                        assert!(sink.aborted && !sink.committed);
+                        assert!(!sink.committed);
                         provider.assert_closed();
                     } else {
                         assert_eq!(
@@ -839,18 +828,16 @@ fn joins_below_a_function_or_parentheses_keep_values() {
             ),
         ] {
             for delayed in [false, true] {
-                let engine = Engine::default();
                 let control = Control::default();
-                let compiled = engine
-                    .compile(
-                        expression.as_bytes(),
-                        EngineOptions {
-                            delayed_name_removal: delayed,
-                            ..EngineOptions::default()
-                        },
-                        &control,
-                    )
-                    .unwrap();
+                let compiled = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions {
+                        delayed_name_removal: delayed,
+                        ..EngineOptions::default()
+                    },
+                    &control,
+                )
+                .unwrap();
                 let mut provider = float_map_join_unit_provider(page);
                 for (index, row) in provider.series.iter_mut().enumerate() {
                     row.labels[0].1 = if index < 4 { b"a_total" } else { b"b_total" }.to_vec();
@@ -895,7 +882,7 @@ fn assert_source_page_failure(
         matches!(&report.result,Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes==b"injected page failure")
     );
     assert_eq!(report.observations.output_samples, prior);
-    assert!(sink.begun && sink.aborted && !sink.committed);
+    assert!(sink.begun && !sink.committed);
     input.assert_closed();
 }
 
@@ -929,13 +916,11 @@ fn window_join_failures(function: &str, normalize_fold: bool) {
             } else {
                 template.replace("rate(", &format!("{function}("))
             };
-            let engine = Engine::default();
             let control = Control::default();
             let mut options = EngineOptions::default();
             options.parser.experimental_functions = normalize_fold;
-            let compiled = engine
-                .compile(expression.as_bytes(), options, &control)
-                .unwrap();
+            let compiled =
+                CompiledQuery::compile(expression.as_bytes(), options, &control).unwrap();
             for outputs in [1, 2] {
                 let input = provider(page);
                 let mut sink = RecordingSink {
@@ -945,7 +930,7 @@ fn window_join_failures(function: &str, normalize_fold: bool) {
                 let report = compiled.execute_reported(&input, request, &control, &mut sink);
                 assert!(matches!(&report.result, Err(ExecutionError::Sink(bytes))
                     if &**bytes == b"sink failure"));
-                assert!(sink.begun && sink.aborted && !sink.committed);
+                assert!(sink.begun && !sink.committed);
                 assert_eq!(sink.chunks, outputs);
                 assert_eq!(report.observations.output_samples, outputs as u64 - 1);
                 input.assert_closed();
@@ -1076,11 +1061,13 @@ fn grouped_aggregate_joins_keep_cold_nonmember_and_warm_selected_errors() {
                 .replace("{metric}", "b_total");
             let expression = format!("({left}+1) / on(instance) ({right}+1)");
             for page in [1, 17, 1024] {
-                let engine = Engine::default();
                 let control = Control::default();
-                let compiled = engine
-                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
+                let compiled = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 for outputs in [1, 2] {
                     let input = provider(page);
                     let mut sink = RecordingSink {
@@ -1091,7 +1078,7 @@ fn grouped_aggregate_joins_keep_cold_nonmember_and_warm_selected_errors() {
                     assert!(
                         matches!(&report.result, Err(ExecutionError::Sink(bytes)) if &**bytes == b"sink failure")
                     );
-                    assert!(sink.begun && sink.aborted && !sink.committed);
+                    assert!(sink.begun && !sink.committed);
                     assert_eq!(sink.chunks, outputs);
                     assert_eq!(report.observations.output_samples, outputs as u64 - 1);
                     input.assert_closed();
@@ -1123,7 +1110,7 @@ fn grouped_aggregate_joins_keep_cold_nonmember_and_warm_selected_errors() {
                             Interrupted::Cancelled
                         )))
                     ));
-                    assert!(sink.begun && sink.aborted && !sink.committed);
+                    assert!(sink.begun && !sink.committed);
                     assert_eq!(sink.chunks, 2);
                     input.assert_closed();
                 }
@@ -1250,11 +1237,13 @@ fn completed_float_map_join_preserves_cold_pair_and_warm_selected_failures() {
                     input
                 };
                 let expression = format!("{left} / on(instance) {right}");
-                let engine = Engine::default();
                 let control = Control::default();
-                let compiled = engine
-                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
+                let compiled = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 for (phase, target) in [("none", 0), ("left", 2), ("right", 7)] {
                     let mut input = provider();
                     if phase != "none" {
@@ -1264,7 +1253,7 @@ fn completed_float_map_join_preserves_cold_pair_and_warm_selected_failures() {
                     let report = compiled.execute_reported(&input, request, &control, &mut sink);
                     if phase == "none" {
                         report.result.as_ref().unwrap();
-                        assert!(sink.committed && !sink.aborted);
+                        assert!(sink.committed);
                         assert_eq!(sink.chunks, 12);
                         assert_eq!(report.observations.output_samples, 12);
                         assert_eq!(
@@ -1282,7 +1271,7 @@ fn completed_float_map_join_preserves_cold_pair_and_warm_selected_failures() {
                             matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(
                         StorageError::Provider(bytes)))) if &**bytes == b"injected page failure")
                         );
-                        assert!(sink.begun && sink.aborted && !sink.committed);
+                        assert!(sink.begun && !sink.committed);
                         assert_eq!(sink.chunks, 0);
                         assert_eq!(report.observations.output_samples, 0);
                     }
@@ -1341,12 +1330,11 @@ fn completed_float_map_join_preserves_empty_populated_empty_scopes_and_nan_prese
                     [(1000, 0.0), (2000, 1.0), (3000, 0.0)].as_slice(),
                 ),
             ] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let input = float_map_join_unit_provider(page);
-                let compiled = engine
-                    .compile(expression.as_bytes(), options(delayed), &control)
-                    .unwrap();
+                let compiled =
+                    CompiledQuery::compile(expression.as_bytes(), options(delayed), &control)
+                        .unwrap();
                 let report = compiled.collect_reported(&input, request, &control);
                 let output = report.result.as_ref().unwrap();
                 assert_eq!(output.series.len(), 4, "{expression} page{page}");
@@ -1396,11 +1384,10 @@ fn completed_float_map_join_preserves_faults_across_empty_scope_replacement() {
             "(a > .5+(time()-2)^2) / on(instance) b",
             "((.5+(time()-2)^2) < a) / on(instance) b",
         ] {
-            let engine = Engine::default();
             let control = Control::default();
-            let compiled = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let compiled =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             for fail_after in [Some(1), Some(4), None] {
                 let input = float_map_join_unit_provider(page);
                 let mut sink = RecordingSink {
@@ -1411,12 +1398,12 @@ fn completed_float_map_join_preserves_faults_across_empty_scope_replacement() {
                 if let Some(outputs) = fail_after {
                     assert!(matches!(&report.result, Err(ExecutionError::Sink(bytes))
                     if &**bytes == b"sink failure"));
-                    assert!(sink.begun && sink.aborted && !sink.committed);
+                    assert!(sink.begun && !sink.committed);
                     assert_eq!(sink.chunks, outputs);
                     assert_eq!(report.observations.output_samples, outputs as u64 - 1);
                 } else {
                     report.result.as_ref().unwrap();
-                    assert!(sink.committed && !sink.aborted);
+                    assert!(sink.committed);
                     assert_eq!(sink.chunks, 4);
                     assert_eq!(report.observations.output_samples, 4);
                 }
@@ -1466,11 +1453,10 @@ fn grouped_count_and_native_results_and_cancellation() {
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
             for cancel in [false, true] {
-                let engine = Engine::default();
                 let control = Control::default();
-                let query = engine
-                    .compile(expression.as_bytes(), options(delayed), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), options(delayed), &control)
+                        .unwrap();
                 let provider = native_group_provider::<true>(page, 4);
                 if cancel {
                     let mut sink = RecordingSink {
@@ -1484,7 +1470,7 @@ fn grouped_count_and_native_results_and_cancellation() {
                             Interrupted::Cancelled
                         )))
                     ));
-                    assert!(sink.begun && sink.aborted && !sink.committed);
+                    assert!(sink.begun && !sink.committed);
                     assert_eq!(sink.chunks, 2);
                 } else {
                     let report = query.collect_reported(&provider, request, &control);
@@ -1517,11 +1503,10 @@ fn comparison_set_discovery_preserves_filtered_and_bool_values() {
             ("(0 < m_total) unless on(instance) (n_total < 0)", false),
             ("(0 < bool m_total) or on(instance) (n_total < 0)", true),
         ] {
-            let engine = Engine::default();
             let control = Control::default();
-            let query = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let provider = comparison_set_provider(page);
             let report = query.collect_reported(
                 &provider,
@@ -1609,11 +1594,10 @@ fn set_discovery_final_acquisitions_with_count(expression: &str, expected_count:
         step_ms: 1000,
     };
     for page in [1, 17, 1024] {
-        let engine = Engine::default();
         let control = Control::default();
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let healthy = comparison_set_provider(page);
         let report = query.collect_reported(&healthy, request, &control);
         assert_eq!(report.result.as_ref().unwrap().series.len(), expected_count);
@@ -1632,7 +1616,7 @@ fn set_discovery_final_acquisitions_with_count(expression: &str, expected_count:
             for acquisition in 1..=end {
                 let mut input = comparison_set_provider(page);
                 input.series[index].source.fail_acquisition = Some(acquisition);
-                let account = query.execution_accounting();
+                let account = QueryAccounting::default();
                 let mut sink = RecordingSink::default();
                 let report =
                     query.execute_reported_in(&input, request, &control, &mut sink, &account);
@@ -1640,7 +1624,7 @@ fn set_discovery_final_acquisitions_with_count(expression: &str, expected_count:
                     matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes == b"injected page failure"),
                     "page={page},series={index},acquisition={acquisition}"
                 );
-                assert!(sink.begun && sink.aborted && !sink.committed);
+                assert!(sink.begun && !sink.committed);
                 assert_eq!(
                     input.series[index]
                         .source
@@ -1683,11 +1667,10 @@ fn window_set_discovery_preserves_sparse_values_and_zero_members() {
                     &[0.0, 0.0, 0.0, 0.0][..],
                 ),
             ] {
-                let engine = Engine::default();
                 let control = Control::default();
-                let query = engine
-                    .compile(expression.as_bytes(), options(delayed), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), options(delayed), &control)
+                        .unwrap();
                 let mut provider = comparison_set_provider(page);
                 for row in &mut provider.series[..4] {
                     row.source.sample = |index| {
@@ -1775,15 +1758,13 @@ fn binary_cache_retains_false_first_writer_across_range_steps() {
             provider.series[1].source.sample = point::<false, { 7.0f64.to_bits() }>;
             provider.series[2].source.sample = point::<true, { 4.0f64.to_bits() }>;
             provider.series[3].source.sample = point::<false, { 5.0f64.to_bits() }>;
-            let engine = Engine::default();
             let control = Control::default();
-            let query = engine
-                .compile(
-                    b"a > on() group_left(k) sum by(k)(b)",
-                    options(delayed),
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                b"a > on() group_left(k) sum by(k)(b)",
+                options(delayed),
+                &control,
+            )
+            .unwrap();
             for range in [true, false] {
                 let request = if range {
                     QueryRequest::Range {
@@ -1827,18 +1808,16 @@ fn binary_history_replay_keeps_one_cursor_and_constant_raw_workspace() {
             let mut peaks = Vec::new();
             for count in [2048, 16384] {
                 let provider = FixtureProvider::new(count, page, 2);
-                let engine = Engine::default();
                 let control = Control::default();
-                let query = engine
-                    .compile(
-                        expression,
-                        EngineOptions {
-                            lookback_ms: 1_000_000_000,
-                            ..EngineOptions::default()
-                        },
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression,
+                    EngineOptions {
+                        lookback_ms: 1_000_000_000,
+                        ..EngineOptions::default()
+                    },
+                    &control,
+                )
+                .unwrap();
                 let mut sink = RecordingSink::default();
                 let observed = query
                     .execute(
@@ -1850,7 +1829,7 @@ fn binary_history_replay_keeps_one_cursor_and_constant_raw_workspace() {
                         &mut sink,
                     )
                     .unwrap();
-                assert!(sink.committed && !sink.aborted);
+                assert!(sink.committed);
                 assert_eq!(observed.output_samples, 1);
                 // A set operand keeps both selectors' two members open. Instant
                 // rate finishes one stored matrix before opening the next member.
@@ -1904,15 +1883,13 @@ fn binary_histogram_pairs_do_not_retain_a_vector_of_native_payloads() {
         for series in &mut provider.series {
             series.source.sample = sample;
         }
-        let engine = Engine::default();
         let control = Control::default();
-        let query = engine
-            .compile(
-                b"histogram_sum(counter_total + on(instance) counter_total)",
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"histogram_sum(counter_total + on(instance) counter_total)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let mut sink = RecordingSink::default();
         let observed = query
             .execute(
@@ -1923,7 +1900,7 @@ fn binary_histogram_pairs_do_not_retain_a_vector_of_native_payloads() {
             )
             .unwrap();
         assert_eq!(observed.output_samples, metrics as u64);
-        assert!(sink.committed && !sink.aborted);
+        assert!(sink.committed);
         // Each selector occurrence opens one cursor for every matched member.
         assert_eq!(
             provider.series[0]
@@ -1946,11 +1923,8 @@ fn empty_nested_binaries_evaluate_without_recursion() {
     source.extend_from_slice(b"missing");
     source.extend(std::iter::repeat_n(b')', DEPTH));
     let provider = FixtureProvider::new(0, 1, 0);
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(&source, EngineOptions::default(), &control)
-        .unwrap();
+    let query = CompiledQuery::compile(&source, EngineOptions::default(), &control).unwrap();
     let (result, _) = query
         .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
         .unwrap();
@@ -1966,15 +1940,13 @@ fn binary_late_child_failure_precedes_matching_and_sink_failures_close_the_provi
         series.labels[0].1 = if index < 2 { b"a" } else { b"b" }.to_vec();
     }
     provider.series[3].source.fail_page = Some(1);
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(
-            b"a + on(job) group_left b",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"a + on(job) group_left b",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let report = query.collect_reported(
         &provider,
         QueryRequest::Range {
@@ -1997,13 +1969,12 @@ fn binary_late_child_failure_precedes_matching_and_sink_failures_close_the_provi
         for failure in 0..3 {
             let provider = FixtureProvider::new(2, 1, 2);
             let control = Control::default();
-            let query = engine
-                .compile(
-                    b"counter_total + on(instance) counter_total",
-                    options(delayed),
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                b"counter_total + on(instance) counter_total",
+                options(delayed),
+                &control,
+            )
+            .unwrap();
             let mut sink = RecordingSink {
                 fail_after: (failure == 0).then_some(1),
                 cancel: (failure == 1).then(|| control.cancellation.clone()),
@@ -2033,7 +2004,7 @@ fn binary_late_child_failure_precedes_matching_and_sink_failures_close_the_provi
                 2 => assert!(matches!(&report.result, Err(ExecutionError::Internal))),
                 _ => unreachable!(),
             }
-            assert!(sink.begun && sink.aborted && !sink.committed);
+            assert!(sink.begun && !sink.committed);
             provider.assert_closed();
         }
     }
@@ -2044,7 +2015,6 @@ fn singleton_label_filters_avoid_quadratic_skipped_ordinal_walks() {
     let mut work = Vec::new();
     let mut nested_work = Vec::new();
     for count in [256, 1024] {
-        let engine = Engine::default();
         let provider = FixtureProvider::new(1, 1, count);
         let control = Control::default();
         let mut costs = Vec::new();
@@ -2052,8 +2022,7 @@ fn singleton_label_filters_avoid_quadratic_skipped_ordinal_walks() {
             b"count(label_join(counter_total,\"x\",\"/\",\"job\",\"instance\"))".as_slice(),
             b"count(label_join(label_join(counter_total,\"x\",\"/\",\"job\",\"instance\"),\"y\",\"/\",\"x\",\"instance\"))",
         ] {
-            let query = engine
-                .compile(expression, EngineOptions::default(), &control)
+            let query = CompiledQuery::compile(expression, EngineOptions::default(), &control)
                 .unwrap();
             let (result, observed) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
@@ -2106,7 +2075,6 @@ fn scalar_requires_one_float_and_ignores_histograms_in_either_encounter_order() 
             (b"type".to_vec(), b"histogram".to_vec()),
         ];
         provider.series[2].source.sample = histogram;
-        let engine = Engine::default();
         let control = Control::default();
         for reverse in [false, true] {
             if reverse {
@@ -2118,9 +2086,8 @@ fn scalar_requires_one_float_and_ignores_histograms_in_either_encounter_order() 
                     (&b"scalar({type=\"histogram\"})"[..], None),
                     (&b"scalar(metric)"[..], None),
                 ] {
-                    let query = engine
-                        .compile(expression, options(delayed), &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(expression, options(delayed), &control).unwrap();
                     let request = QueryRequest::Instant { time_ms: 1000 };
                     for report in [
                         query.collect_reported(&provider, request, &control),
@@ -2145,7 +2112,6 @@ fn scalar_requires_one_float_and_ignores_histograms_in_either_encounter_order() 
 #[test]
 fn scalar_and_vector_binary_ranges_have_stable_rows() {
     let provider = FixtureProvider::new(1, 1, 1);
-    let engine = Engine::default();
     let control = Control::default();
     let request = QueryRequest::Range {
         start_ms: 1000,
@@ -2153,9 +2119,7 @@ fn scalar_and_vector_binary_ranges_have_stable_rows() {
         step_ms: 1000,
     };
     for expression in [&b"time() / 2 >= bool 1"[..], &b"1 / -0"[..]] {
-        let query = engine
-            .compile(expression, EngineOptions::default(), &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression, EngineOptions::default(), &control).unwrap();
         let (result, _) = query.collect(&provider, request, &control).unwrap();
         assert_eq!(result.series.len(), 1);
         assert!(result.series[0].labels.0.is_empty());
@@ -2178,9 +2142,7 @@ fn scalar_and_vector_binary_ranges_have_stable_rows() {
         );
     }
     for expression in [&b"counter_total * 1"[..], &b"scalar(counter_total * 1)"[..]] {
-        let query = engine
-            .compile(expression, EngineOptions::default(), &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression, EngineOptions::default(), &control).unwrap();
         let (result, _) = query.collect(&provider, request, &control).unwrap();
         assert_eq!(result.series.len(), 1);
         assert_eq!(result.series[0].points.len(), 4);
@@ -2198,15 +2160,13 @@ fn left_child_finishes_before_a_right_scalar_is_read() {
     provider.series[0].source.fail_page = Some(0);
     provider.series[1].labels = vec![(b"__name__".to_vec(), b"other_total".to_vec())];
     provider.series[1].source.sample = panic_sample;
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(
-            b"counter_total + scalar(other_total)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"counter_total + scalar(other_total)",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     assert!(matches!(
         query.collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control),
         Err(ExecutionError::Evaluation(EvaluationError::Storage(

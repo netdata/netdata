@@ -1,8 +1,9 @@
 # PromQL engine design
 
-This crate is a Rust implementation of PromQL behind a C interface (`include/netdata-promql.h`). The Netdata Agent
-links it as its PromQL engine; the Agent's side (names, labels, counter pages, paged dbengine reads, HTTP API) is
-described in [the Agent's integration design](../../../../web/api/promql/DESIGN.md).
+This crate is a Rust implementation of PromQL and of the Prometheus HTTP API over it. The Netdata Agent links it and
+gives it each request ([The boundary with the Agent](#the-boundary-with-the-agent)); the Agent's side (names, labels,
+counter pages, paged dbengine reads, delivery) is described in
+[the Agent's integration design](../../../../web/api/promql/DESIGN.md).
 
 Each section below states a decision or a contract, the reason for it, and the code and the tests that pin it.
 Paths are relative to the crate directory, `src/crates/promql-engine`, unless they start with `src/web` or `tests/`
@@ -25,12 +26,13 @@ of the repository.
 | The workflow and rules for an engine change | [the conformance workflow](../../../../../.agents/skills/tests-promql-conformance/SKILL.md) |
 | The pinned reference, the profiles and the numerical contract as data | [contract.json](contract.json) |
 | Where the engine checks its control | [CONTROL_POLLING.md](CONTROL_POLLING.md) |
-| The Agent's provider, API and storage decisions | [the Agent's integration design](../../../../web/api/promql/DESIGN.md) |
+| What C and Rust share, each type and function | the comments of `src/agent/interface.rs` |
+| The Agent's provider and storage decisions | [the Agent's integration design](../../../../web/api/promql/DESIGN.md) |
 | Change records, measurements, earlier qualification runs | git history. The earlier 6,186-line version of this file holds them: `git show 716d5007da:src/crates/promql-engine/tests/promql-conformance/DESIGN.md` |
 
 ## How a query runs
 
-1. **Compile** (`Engine::compile_accounted`, `eval/execution/mod.rs`). `frontend::parser::parse_in` lexes, parses and
+1. **Compile** (`CompiledQuery::compile_accounted`, `eval/execution/mod.rs`). `frontend::parser::parse_in` lexes, parses and
    validates the source and compiles each regex matcher (`go_regex::Selector`, the crate `src/crates/go-compat/go-regex`).
    `histogram::stats::configure` marks the selectors under `histogram_count`, `histogram_sum` or `histogram_avg`
    whose histogram buckets need not be decoded (`skip_histogram_buckets`).
@@ -46,7 +48,7 @@ of the repository.
 3. **Select.** The output sink begins. `Provider::open` opens the provider's query with the data bounds.
    `plan::catalog::Catalog::new` selects the series of each selector and keeps their labels and ordinals
    (`plan/descriptors.rs`), never their samples. The provider MAY prefilter; the engine applies every matcher itself
-   (`storage::matches_checked`; the header's provider contract). Pinned by
+   (`storage::matches_checked`). Pinned by
    `narrow_selection_retains_only_matches_from_a_large_unfiltered_catalog`.
 4. **Evaluate.** `Graph::run` and `GraphRun::execute` (`operators/graph/graph_run/`) advance the root evaluation
    clock one tick at a time. The graph's operators work per tick and keep no time-indexed storage
@@ -75,8 +77,8 @@ of the repository.
    (`eval/series/cursor/`); a computed series keeps its completed values in a ring
    (`eval/series/memory.rs`). Instant selection (`eval/instant_select.rs`) resumes from the point it held at the
    previous tick (`ResumePoint`).
-6. **Publish.** Annotations are written, the observations are taken, then the sink commits. Any failure aborts the
-   sink instead (see [Provisional output](#provisional-output)).
+6. **Publish.** Annotations are written, the observations are taken, then the sink commits. A query
+   that fails never commits (see [Provisional output](#provisional-output)).
 
 ## Compatibility contract
 
@@ -167,9 +169,9 @@ of the repository.
 - **UTF-8 validation** runs in 1,024-byte batches; a scalar that crosses a batch edge is decoded whole, and malformed
   input charges work up to its first invalid byte (`frontend/work.rs`, `Work::valid_utf8`). Pinned by the
   `utf8_validation_*` tests in that file.
-- **Printability.** `netdata_promql_api_rune_is_print` exports the generated Go 1.27.1 `strconv.IsPrint` table
-  (`go_regex::is_print`) that the frontend's quoting uses, so the Agent quotes diagnostics the same way
-  (`src/web/api/promql/json.c`). Pinned by `native_diagnostic_printability_checks_pinned_boundaries_and_pointer_shape`.
+- **Printability.** Messages quote text as Go does (`frontend/quote.rs`), with the generated Go 1.27.1
+  `strconv.IsPrint` table (`go_regex::is_print`). `refresh.py unicode-print-ranges` makes the table again. Its limits
+  are not pinned by a test.
 
 ### Grouping labels
 
@@ -339,12 +341,12 @@ of the repository.
 - **Replay.** The consumer can replay any part of `[keep_from, scanned_to]` and gets the same timestamps, sample
   types, values and gaps in the same order. A replay moves neither anchor. A release raises `keep_from` and is
   final.
-- **Provider side.** The header's cursor contract owns the C form: `cursor_next`, `cursor_release`, `cursor_window`
-  and `cursor_window_next` work on inclusive `[from, to]` anchors, one point per call, with no page envelope. The
-  provider chooses how to serve a replay (keep pages pinned, use its cache, reacquire the selected storage within the
-  anchors), and a failure it returns stays the query's error. Pinned by
+- **Provider side.** `VectorCursor` (`storage/mod.rs`) is the contract, and the cursor functions of `Reader`
+  (`agent/interface.rs`) are its C form. They work on inclusive `[from, to]` anchors, one point per call, with no page
+  envelope. The provider chooses how to serve a replay (keep pages pinned, use its cache, reacquire the selected
+  storage within the anchors), and a failure it returns stays the query's error. Pinned by
   `raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms` (`operators/tests/selector_groups.rs`: a failed
-  `window` ends the query with the provider's message and aborts the output) and
+  `window` ends the query with the provider's message and without a commit) and
   `a_failed_replay_closes_only_its_reader_and_reports_the_error` (`eval/series/tests.rs`).
 - **Computed series** keep their completed values in a fixed-capacity ring that releases from its lower
   bound (`eval/series/memory.rs`).
@@ -365,20 +367,20 @@ of the repository.
   - **Code.** `BoundedSeries::accept_labels` (`storage/bounded.rs`): the first read of every series' labels.
     `OwnedLabels::set` (`model/result.rs`) deletes a label that a function sets to "". So no label set inside a query
     has an empty value, and the other code does not look for one. A debug assertion checks each copy of a label.
-  - **Pinned by** `a_label_with_an_empty_value_is_no_label`,
-    `metadata_discovery_drops_labels_with_an_empty_value` and the case list `empty_label`.
+  - **Pinned by** `a_label_with_an_empty_value_is_no_label` and the case list `empty_label`, for evaluation. Not pinned
+    by a test for metadata discovery.
 - **A selector sees only its own time range.** No sample outside the range of a selector reaches its readers, as a TSDB
   gives none (`promql/engine.go`, `getTimeRangesForSelector`; `tsdb/querier.go`, `selectSeriesSet`). The bounds of the
   whole query are wider when another selector reads more, and Prometheus's evaluator can look past the range of a
   selector: a fixed `@` below the parameter of an aggregation moves with the step, and `timestamp()` of a selector
   with `@` ignores its offset. The provider's cursor opens with the common part of the reader's bounds and the
   selector's range; where they share no time, no cursor opens.
-  - A series whose provider reports a record width (`series_selector_span`) keeps the wider start: a record that ends
+  - A series whose provider reports a record width (`native_selector_span`) keeps the wider start: a record that ends
     before the range can still be the selected one.
   - **Code.** `selection_sites` (`plan/bounds.rs`) computes the ranges; `BoundedSeries::vector_cursor`
     (`storage/bounded.rs`) is the only place that opens a provider's cursor, and holds the rule.
-  - **Pinned by** `eval/execution/selector_range_tests.rs`, `a_foreign_cursor_opens_with_the_range_of_its_selector`
-    (the C interface), `a_cursor_with_wider_bounds_serves_only_the_range_of_its_selector`,
+  - **Pinned by** `eval/execution/selector_range_tests.rs`,
+    `a_cursor_with_wider_bounds_serves_only_the_range_of_its_selector`,
     `a_record_wider_than_the_lookback_is_served_before_the_range`,
     `a_sample_before_the_window_gives_no_reset_warning_when_another_selector_reaches_it` and the case lists, whose
     oracle serves the same ranges (`oracle/wire/source.go`, `Querier`).
@@ -391,8 +393,7 @@ of the repository.
 
 - **What is observed.** Each query counts provider calls, fetched samples, work units and output samples, keeps the
   sample counts and phase timings of [Query statistics](#query-statistics), and measures its elapsed time
-  (`QueryObservations`, `base/accounting.rs`). The engine counts active, peak and completed executions and adds up
-  their elapsed time (`EngineObservations`). There are no byte figures.
+  (`QueryObservations`, `base/accounting.rs`). There are no byte figures.
 - **Owned sample units.** `QueryAccounting::resize_samples` updates the units that the query owns now and raises their
   peak before it returns, so no peak is missed. Moving units between owners changes neither figure. Pinned by
   `transfers_preserve_peaks_and_unwind_releases_owned_values`.
@@ -400,8 +401,9 @@ of the repository.
   the raw samples a query holds ([Raw samples are paged](#raw-samples-are-paged-across-metrics-and-time)); the other
   buffers grow with the data.
 - **No caps.** The engine enforces no limit on memory, samples, work, regex size, cardinality, output, concurrency or
-  time. Cancellation and the caller's deadline are the only controls (`contract.json`, `approved_core_runtime`). Not
-  pinned by a test.
+  time. Cancellation and the deadline are the only controls (`contract.json`, `approved_core_runtime`). Not pinned by a
+  test. The HTTP API gives a query without a deadline the 2 minutes of Prometheus (`DEFAULT_TIMEOUT`, `http/mod.rs`).
+  Pinned by `the_earlier_of_two_deadlines_counts`.
   - Reason: one fixed profile is too much for a small device and too little for a large Parent; the user chose to
     set no limits. An allocator out-of-memory can still end the process.
 
@@ -416,39 +418,41 @@ of the repository.
     make them fail, and the clock then needed a budget to stay cheap. The clients' own cancellation takes about a
     second to arrive, so a finer check gains nothing. Prometheus also checks at a few places.
 - **Concurrent executions.** A compiled query is immutable: several threads MAY execute one `CompiledQuery`
-  (`eval/execution/mod.rs`) at the same time, each execution with its own context, and a control MAY be cancelled
-  from another thread while they run. `Engine`, `CompiledQuery` and `CoreControl` are `Send + Sync`. The release of a
-  handle MUST NOT race any use of it (the header). Not pinned by a test.
-- **Control ownership.** A control that `netdata_promql_control_create` makes lives until its own release
-  (`c_abi/mod.rs`): a query of another engine MAY use it, also after the engine that created it is released.
-- Pinned by `concurrent_c_queries_share_a_plan_and_keep_the_cancellation_creator_owner` (`c_abi/tests/ownership.rs`),
-  which runs one compiled query on several threads with one control of a second engine and cancels it during the run.
-- A provider or output failure that has returned keeps precedence over a later cancellation (header, output
-  contract). Pinned by `checked_output_preserves_returned_error_and_successful_commit_precedence` and
-  `provider_errors_preserve_upstream_phase_precedence_and_scratch_lifetimes`.
-- Controls cannot interrupt a blocking foreign callback; the provider polls the control itself
-  (`netdata_promql_callback_control_state`).
+  (`eval/execution/mod.rs`) at the same time, each execution with its own context. Pinned by
+  `immutable_dynamic_plan_preserves_original_contexts_during_concurrent_executions`. Requests of the Agent share
+  nothing: each has its own plan, counters and control (`query`, `http/mod.rs`). Not pinned by a test.
+- A provider or output failure that has returned keeps precedence over a later cancellation. Pinned by
+  `checked_output_preserves_returned_error_and_successful_commit_precedence`,
+  `provider_failure_keeps_its_bytes_despite_concurrent_cancellation` and
+  `a_failed_read_wins_over_a_stop_at_the_same_time`.
+- A control cannot interrupt a provider call that blocks. The provider watches the flag and its own clock
+  ([The boundary with the Agent](#the-boundary-with-the-agent)).
 
 ### Provisional output
 
-- **Rule.** Output callbacks run synchronously on the caller's thread. `begin` and `chunk` are provisional, `commit`
-  makes the output final, and any failure calls `abort` exactly once, so a failed query publishes no partial answer
-  (the header's output contract; `execute_accounted`).
-- **Owned answers.** The `Collector` (`model/result.rs`) can own the complete answer until its release; it grows
-  with the answer. Pinned by `collected_sample_ownership_survives_execution_and_releases_with_result`.
+- **Rule.** The sink (`OutputSink`, `model/result.rs`) gets `begin` and `chunk` while the query runs, on the same
+  thread, and `commit` at the end. What it gets before `commit` is provisional: a query that fails never commits, and
+  returns the error (`execute_accounted`).
+- **The HTTP API** keeps the points until `commit`, then writes and sends the JSON (`http/output.rs`). An error after
+  that replaces the body (`Response::restart`), so a client never gets a part of an answer. Pinned by
+  `an_answer_that_fails_late_is_replaced_by_the_error`.
 - **Pinned by:**
   - `grouped_raw_selector_failure_drains_every_remaining_tick` (a provider failure) and
-    `vector_binary_duplicate_output_left_error_priority_and_cancellation` (a cancellation after a provisional chunk)
-    count one abort and no commit;
+    `vector_binary_duplicate_output_left_error_priority_and_cancellation` (a cancellation after a provisional chunk),
+    without a commit;
   - `a_panic_after_provisional_chunks_aborts_and_releases_the_context` and
-    `direct_subquery_aborts_provisional_output_on_failure_cancellation_and_panic` check that a failure, a
-    cancellation or a panic after provisional chunks aborts and does not commit.
+    `direct_subquery_aborts_provisional_output_on_failure_cancellation_and_panic`: a failure, a cancellation or a panic
+    after provisional chunks does not commit.
 
 ### Panic containment
 
-- **Rule.** An ordinary Rust panic MUST NOT unwind into C. Every C export runs inside `contain` (`c_abi/mod.rs`),
-  which catches the panic, drops its payload and returns `NETDATA_PROMQL_INTERNAL_ERROR`; execution also catches it
-  and aborts the output (`execute_accounted`).
+- **Rule.** An ordinary Rust panic MUST NOT unwind into C.
+  - A panic of the engine or of the HTTP API becomes the answer 500, "internal PromQL error" (`execute_accounted`;
+    `respond`, `http/mod.rs`).
+  - The one exported function runs inside `contain` (`agent/mod.rs`), which catches what is left, drops its payload
+    and returns 0.
+  - C calls Rust back in one place, for each metric description. A panic there is caught, and continues when the C
+    function has returned (`describe`, `agent/reader.rs`).
 - **Unwind builds.** Containment needs `panic=unwind`: `lib.rs` refuses to compile with `panic=abort`. The
   workspace's `release-min` profile aborts, so a `release-min` build MUST set `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.
 - **Upstream runtime errors.** A fault that Prometheus recovers from a Go panic keeps its runtime-error form
@@ -457,24 +461,47 @@ of the repository.
   shift amount").
 - **Outside containment:** allocator aborts, invalid foreign pointers, foreign unwinding or `longjmp`, and a panic
   during a panic.
-- **Pinned by** `test_panic_abort_does_not_compile` (`test_c_programs.py`),
-  `whole_export_containment_cleans_a_panicking_panic_payload`, `panic_discards_context_and_later_execution_still_works`.
+- **Pinned by** `test_panic_abort_does_not_compile` (`test_build.py`), `a_panic_stays_inside`,
+  `a_panic_does_not_cross_the_c_frames_of_a_description`, `panic_discards_context_and_later_execution_still_works`.
 
-## The C interface
+## The boundary with the Agent
 
-- **Version.** `NETDATA_PROMQL_ABI_VERSION` stays 1 until the engine's first release or merge; after that an
-  incompatible change takes the next number. Input tables start with `{abi_version, struct_size}`, and the engine
-  refuses another version or a smaller size before reading them (`c_abi/checked.rs`, `versioned`). Output structs
-  carry no size, so only the version protects their layout. The header's "Interface version" comment owns the rule
-  and says what is incompatible.
-  - Pinned by `prefixes_of_another_version_are_rejected_before_table_access` and
-    `provider_tables_of_another_version_or_a_short_size_are_rejected`; the C programs rebuild real C and C++ callers
-    (`test_c_programs.py`).
-  - A caller MUST check `netdata_promql_abi_version()` first. Not pinned by a test.
-- **Handles and lifetimes.** The header owns the contracts of each handle, callback and borrowed view, including
-  metadata discovery (`netdata_promql_discover`: label-only rows, no sample cursor). Discovery is pinned by
-  `metadata_discovery_streams_selector_union_without_cursor_calls` and the other tests of
-  `c_abi/tests/discovery.rs`.
+- **One call.** The Agent answers a request with one call of `netdata_promql_respond(request, reader, response)`, on the
+  thread of the request (`answer`, `src/web/api/promql/api.c`). It returns the HTTP status code, or 0 when the body is
+  not complete; the Agent then answers with a short error of its own. Nothing outlives the call.
+- **Who does what.**
+
+  | Side | Owns |
+  |---|---|
+  | C, `src/web/api/promql` | configuration, access rules, the web client and the ACLK, the list of running requests, reading contexts and dbengine, the body and its gzip |
+  | Rust, `src/http` | the Prometheus HTTP API: form, parameters, evaluation, sort, limit, statistics, JSON, error texts |
+  | Rust, `src/agent` | the types and the call, the reader as the engine's storage, the response as the body |
+
+  C handles, callbacks and the calls of C stay in `src/agent`. `src/http` takes two plain structs from it,
+  `Settings` and `Usage`, and otherwise works over the traits `Store` and `Body`, so Rust tests reach all of it.
+- **Lifetimes.** C owns the bytes that it gives, and they stay valid as the comments in `agent/interface.rs` say. Rust
+  closes once what it opened through the reader, also after a failure or a panic (`Owner` and `Opened`,
+  `agent/reader.rs`). Pinned by `every_status_of_every_function_ends_the_request`: the reader of `agent/tests.rs`
+  checks after each request that nothing is open.
+- **Stop.** `Request::stop` is a flag of the Agent that another thread sets. Rust and the C reader both read it
+  atomically (`Cancellation::from_ptr`, `storage/mod.rs`; `promql_read_status`, `read-frame.h`).
+- **Deadline.** A time crosses the boundary only as the time that is left, because each side has its own clock:
+  `Request::timeout_us` from the client's limit, and `Read::timeout_us` for the reader, after Rust applied the parameter
+  `timeout` or its default. Stop and deadline are pinned by `the_flag_and_the_time_of_the_agent_stop_a_request` and
+  `the_reader_learns_what_the_request_needs`.
+- **The header.** `src/agent/interface.rs` holds every shared type and the exported function. `build.rs` makes
+  `netdata-promql.h` from it with `cbindgen`, in Cargo's output directory and in `NETDATA_PROMQL_HEADER_DIR`, which the
+  Agent's CMake build sets. The header is not in the source tree. You MUST NOT edit it: edit `interface.rs`. CMake copies
+  the header only when its content changed, and then compiles the C files that include it (`NetdataDaemon.cmake`).
+- **To add a field or a function:**
+  1. Add it to `interface.rs`, with a comment that says what C must know. A shared type is a `pub struct` with
+     `#[repr(C)]`, or a `pub type`; `build.rs` makes its C name. A constant that only C uses needs an `expect(dead_code)`.
+  2. Fill it on the other side: `answer` (`api.c`) for a request, `promql_provider` (`provider.c`) for a reader. The C
+     compiler does not report a field that you forget. It is zero, and a forgotten function is a null pointer that Rust
+     calls.
+  3. Use it in `src/agent`, and give it to the reader of `agent/tests.rs`.
+- **Metadata discovery** visits one series at a time and opens no cursor (`visit_series`, `http/discovery.rs`). Not pinned
+  by a test.
 
 ## Annotations
 
@@ -545,37 +572,28 @@ of the repository.
   also for a native histogram, as pinned Go does (`ClockMember`, `eval/series/selector.rs`). Pinned by
   `a_timestamp_selector_holds_one_unit_for_a_histogram_of_any_size`.
 - **Timings.** The engine reports five of Prometheus's six timing fields; `exec_queue_time` is always 0 because there
-  is no admission queue. The sixth, `resultSortTime`, times the caller's sort of a matrix result: the Agent sorts and
-  times it (`src/web/api/promql/output.c`). The observations are taken before the output commits. Pinned by
+  is no admission queue. The sixth, `resultSortTime`, is the sort of a matrix result, which the HTTP API does and
+  adds to both totals (`http/output.rs`). The observations are taken before the output commits. Pinned by
   `primary_logical_windows_exclude_output_replay_and_compose_subqueries` (queue time 0, the committed statistics
   equal the reported ones).
 - **Weights.** `weight` gives the `peak_samples` units of the table. Pinned by
   `weights_use_admitted_slice_lengths_and_conversion_fields`.
 - **Float predecessors.** A float that replaces a float takes over the predecessor's sample units instead of adding
   new ones, and the copy completes before the units move (`functions/range/reduce.rs`). Pinned by
-  `previous_float_owners_are_reused_and_keep_output` and
-  `failed_float_predecessor_construction_does_not_raise_sample_peak`.
+  `previous_float_owners_are_reused_and_keep_output`.
 - **Failed queries** keep the participation they reached. Pinned by the `failed_statistics_*` and
   `cancelled_statistics_*` tests in `eval/execution/tests/statistics.rs`.
 - These are sample units, and no limit uses them.
 
-## Backed matrix ordering
+## The order of a matrix
 
-- **Rule.** `netdata_promql_callback_sort_indices` (`c_abi/sort.rs`) sorts a caller-owned index array with the
-  caller's comparisons, running the pinned Go sort program (`go_std::sort`, the crate `src/crates/go-compat/go-std`): the
-  same comparisons and swaps as Go, so rows with equal keys keep their Go order.
-- **Reason.** Grouping or projection can leave distinct rows with equal displayed labels. A stable secondary order,
-  or another sort, changes which of them comes first.
-- **Contract.** The comparator MUST NOT access the index array, which the engine borrows for the sort. Not pinned by
-  a test. A comparison error owns its bytes in a child report and wins over a cancellation raised by the same
-  callback. A failed sort can leave a partial permutation; the enclosing output transaction discards it. An empty
-  array calls no comparator.
-- **Users.** The Agent sorts matrix results (`src/web/api/promql/output.c`) and discovery entries
-  (`src/web/api/promql/discovery.c`) with it.
-- **Pinned by** `ties_and_comparator_trace_reuse_existing_go_program`,
-  `callback_error_owns_bytes_and_precedes_its_cancellation`, `cancelled_and_empty_arrays_do_not_call_comparator`,
-  `shapes_and_overlapping_report_slot_are_rejected_before_mutation`; the group `go_sort`; the C program mode
-  `c_embedding --sort-only`.
+- **Rule.** The HTTP API sorts the series of a matrix by their label sets with the pinned Go sort program
+  (`go_std::sort`, the crate `src/crates/go-compat/go-std`): the same comparisons and swaps as Go, so series with equal
+  label sets keep their Go order (`Sink::write`, `http/output.rs`). The limit applies after the sort.
+- **Reason.** A result can have several series with equal labels. A stable order, or another sort, changes which of them
+  comes first.
+- **Pinned by** the group `go_sort`, `label_keys_have_the_order_of_the_label_sets` and
+  `a_matrix_is_sorted_and_its_limit_keeps_the_first_series`.
 
 ## Reset hints after a matrix seek
 

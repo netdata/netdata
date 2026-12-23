@@ -380,7 +380,7 @@ mod tests {
     }
 
     use crate::{
-        base::accounting::EngineAccounting, frontend::ast::ParserOptions,
+        base::accounting::QueryAccounting, frontend::ast::ParserOptions,
         plan::preprocess::preprocess,
     };
 
@@ -403,8 +403,7 @@ mod tests {
             arena: parsed.arena,
             root: parsed.root.unwrap(),
         };
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let preprocessing = preprocess(&expression, &account);
         let prepared = Prepared::new(
             &expression,

@@ -5,7 +5,7 @@ use crate::{
     frontend::ast::{Expr, MatchType, NodeId, ParsedExpression},
     plan::preparation::{Prepared, SelectorReference},
     plan::rules::EvaluationOptions,
-    storage::{SelectionHints, TimeBounds},
+    storage::{SelectionHints, TierPlan, TimeBounds},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -69,22 +69,13 @@ pub(crate) struct SelectionSite<'a> {
     pub(crate) hints: SelectionHints<'a>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct TierResolution {
-    pub(crate) ceiling_ms: i64,
-    pub(crate) last_ms: i64,
-    pub(crate) counter: bool,
-    pub(crate) average: bool,
-}
-
 /// The native provider shares a series across selector sites, so settle its constraints before expansion.
 pub(crate) fn tier_resolution(
     expression: &ParsedExpression,
     sites: &[SelectionSite<'_>],
     options: EvaluationOptions,
-    native_lookback: bool,
     account: &QueryAccounting,
-) -> Option<TierResolution> {
+) -> Option<TierPlan> {
     let mut ceiling = options.step_ms;
     if ceiling < 1000 || sites.is_empty() {
         return None;
@@ -146,7 +137,7 @@ pub(crate) fn tier_resolution(
             ceiling = ceiling.min(width / 5);
         }
     }
-    if instant && (!native_lookback || counter || average) {
+    if instant {
         ceiling = ceiling.min(options.lookback_ms);
     }
     if ceiling >= 1000 && !(counter && average) {
@@ -156,9 +147,9 @@ pub(crate) fn tier_resolution(
             .filter(|span| *span >= 0)
         {
             let last = options.end_ms - span % options.step_ms;
-            return Some(TierResolution {
-                ceiling_ms: ceiling,
-                last_ms: last,
+            return Some(TierPlan {
+                coarsest_ms: ceiling,
+                last_evaluation_ms: last,
                 counter,
                 average,
             });
@@ -380,7 +371,7 @@ pub(crate) fn find(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{base::accounting::EngineAccounting, frontend::ast::ParserOptions};
+    use crate::{base::accounting::QueryAccounting, frontend::ast::ParserOptions};
 
     #[test]
     fn native_resolution_uses_all_selector_roles_and_the_last_evaluated_time() {
@@ -428,7 +419,7 @@ mod tests {
                 arena: parsed.arena,
                 root: parsed.root.unwrap(),
             };
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let prep = crate::plan::preprocess::preprocess(&expression, &account);
             let prepared = Prepared::new(
                 &expression,
@@ -444,24 +435,17 @@ mod tests {
             )
             .unwrap();
             let sites = selection_sites(&expression, options, &prepared, 60_000, &account);
-            for tier_lookback in [false, true] {
-                let observed =
-                    tier_resolution(&expression, &sites, options, tier_lookback, &account);
-                let expected_plan = expected.map(|(ceiling_ms, counter, average)| TierResolution {
-                    ceiling_ms: if tier_lookback && !counter && !average {
-                        options.step_ms
-                    } else {
-                        ceiling_ms
-                    },
-                    last_ms: 1_800_000,
-                    counter,
-                    average,
-                });
-                assert_eq!(
-                    observed, expected_plan,
-                    "{query}, tier lookback {tier_lookback}"
-                );
-            }
+            let expected = expected.map(|(coarsest_ms, counter, average)| TierPlan {
+                coarsest_ms,
+                last_evaluation_ms: 1_800_000,
+                counter,
+                average,
+            });
+            assert_eq!(
+                tier_resolution(&expression, &sites, options, &account),
+                expected,
+                "{query}"
+            );
         }
     }
 
@@ -490,7 +474,7 @@ mod tests {
                 arena: parsed.arena,
                 root: parsed.root.unwrap(),
             };
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let preprocessing = crate::plan::preprocess::preprocess(&expression, &account);
             let prepared = Prepared::new(
                 &expression,
@@ -560,7 +544,7 @@ mod tests {
                 arena: parsed.arena,
                 root: parsed.root.unwrap(),
             };
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let preprocessing = crate::plan::preprocess::preprocess(&expression, &account);
             let prepared = Prepared::new(
                 &expression,

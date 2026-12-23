@@ -5,7 +5,6 @@ use super::*;
 #[test]
 fn instant_info_uses_source_time_and_preserves_or_drops_the_base_name() {
     let control = Control::default();
-    let engine = Engine::default();
     for delayed in [false, true] {
         let options = EngineOptions {
             parser: ParserOptions {
@@ -19,7 +18,7 @@ fn instant_info_uses_source_time_and_preserves_or_drops_the_base_name() {
             ("info(metric @ 2)", true, 4.0_f64),
             ("info(metric * 2)", false, 8.0),
         ] {
-            let query = engine.compile(expr.as_bytes(), options, &control).unwrap();
+            let query = CompiledQuery::compile(expr.as_bytes(), options, &control).unwrap();
             let mut provider = binary_provider(1, 1, &[b"metric", b"target_info", b"target_info"]);
             provider.filter_selectors = true;
             provider.series[0].source.sample = |i| doubled_counter(i + 1);
@@ -65,7 +64,6 @@ fn instant_info_uses_source_time_and_preserves_or_drops_the_base_name() {
 
 #[test]
 fn range_info_keeps_a_carried_base_and_credits_the_selected_candidates() {
-    let engine = Engine::default();
     let options = EngineOptions {
         parser: ParserOptions {
             experimental_functions: true,
@@ -88,9 +86,7 @@ fn range_info_keeps_a_carried_base_and_credits_the_selected_candidates() {
     provider.series[2].source.sample = |i| doubled_counter(i + 1);
     // This histogram belongs to an instance the base never selects.
     provider.series[3].source.sample = native_counter;
-    let query = engine
-        .compile(b"info(metric)", options, &Control::default())
-        .unwrap();
+    let query = CompiledQuery::compile(b"info(metric)", options, &Control::default()).unwrap();
     let (answer, cost) = collect(&query, &provider, range(1000, 3000, 1000));
     assert_eq!(answer.series.len(), 2);
     for series in &answer.series {
@@ -119,7 +115,6 @@ fn range_info_keeps_a_carried_base_and_credits_the_selected_candidates() {
 
 #[test]
 fn range_info_checks_candidate_errors_against_the_completed_base() {
-    let engine = Engine::default();
     let options = EngineOptions {
         parser: ParserOptions {
             experimental_functions: true,
@@ -128,7 +123,7 @@ fn range_info_checks_candidate_errors_against_the_completed_base() {
         ..Default::default()
     };
     let control = Control::default();
-    let query = engine.compile(b"info(metric)", options, &control).unwrap();
+    let query = CompiledQuery::compile(b"info(metric)", options, &control).unwrap();
     for late_base in [false, true] {
         for open_fault in [false, true] {
             let mut provider = binary_provider(1, 1, &[b"metric", b"metric", b"target_info"]);
@@ -167,10 +162,10 @@ fn range_info_checks_candidate_errors_against_the_completed_base() {
                         report.result
                     );
                 }
-                assert_eq!((sink.commits, sink.aborts), (0, 1));
+                assert_eq!(sink.commits, 0);
             } else {
                 report.result.unwrap();
-                assert_eq!((sink.commits, sink.aborts), (1, 0));
+                assert_eq!(sink.commits, 1);
             }
             // Instance 0 appears twice. Instance 1 first appears at the final tick, if at all.
             // Go rejects an info histogram before charging it, and an unopened series contributes zero.
@@ -189,7 +184,6 @@ fn range_info_checks_candidate_errors_against_the_completed_base() {
 
 #[test]
 fn range_info_builds_identifying_patterns_before_charging_candidates() {
-    let engine = Engine::default();
     let control = Control::default();
     let options = EngineOptions {
         parser: ParserOptions {
@@ -198,7 +192,7 @@ fn range_info_builds_identifying_patterns_before_charging_candidates() {
         },
         ..Default::default()
     };
-    let query = engine.compile(b"info(metric)", options, &control).unwrap();
+    let query = CompiledQuery::compile(b"info(metric)", options, &control).unwrap();
     let mut provider = binary_provider(1, 1, &[b"metric", b"target_info"]);
     provider.filter_selectors = true;
     for member in &mut provider.series {
@@ -221,14 +215,13 @@ fn range_info_builds_identifying_patterns_before_charging_candidates() {
             .total_queryable_samples,
         2
     );
-    assert_eq!((sink.commits, sink.aborts), (0, 1));
+    assert_eq!(sink.commits, 0);
     provider.assert_closed();
 }
 
 #[test]
 fn instant_info_reads_all_candidates_before_reporting_a_timestamp_conflict() {
     let control = Control::default();
-    let engine = Engine::default();
     let settings = EngineOptions {
         parser: ParserOptions {
             experimental_functions: true,
@@ -236,7 +229,7 @@ fn instant_info_reads_all_candidates_before_reporting_a_timestamp_conflict() {
         },
         ..Default::default()
     };
-    let query = engine.compile(b"info(metric)", settings, &control).unwrap();
+    let query = CompiledQuery::compile(b"info(metric)", settings, &control).unwrap();
     for histogram in [false, true] {
         let mut provider = binary_provider(
             1,
@@ -278,14 +271,13 @@ fn instant_info_reads_all_candidates_before_reporting_a_timestamp_conflict() {
                 .total_queryable_samples,
             if histogram { 3 } else { 4 }
         );
-        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        assert_eq!(sink.commits, 0);
         provider.assert_closed();
     }
 }
 
 #[test]
 fn aggregate_groups_the_enriched_instant_row() {
-    let engine = Engine::default();
     let opts = EngineOptions {
         parser: ParserOptions {
             experimental_functions: true,
@@ -303,9 +295,7 @@ fn aggregate_groups_the_enriched_instant_row() {
         ("sum(info(metric))", false),
         ("sum by(version)(info(metric))", true),
     ] {
-        let query = engine
-            .compile(expr.as_bytes(), opts, &Control::default())
-            .unwrap();
+        let query = CompiledQuery::compile(expr.as_bytes(), opts, &Control::default()).unwrap();
         let (answer, cost) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
         let [series] = &answer.series[..] else {
             panic!("one base value")
@@ -331,7 +321,6 @@ fn aggregate_groups_the_enriched_instant_row() {
 
 #[test]
 fn instant_info_uses_the_absent_rows_identifying_labels_and_reference_time() {
-    let engine = Engine::default();
     let opts = EngineOptions {
         parser: ParserOptions {
             experimental_functions: true,
@@ -342,9 +331,7 @@ fn instant_info_uses_the_absent_rows_identifying_labels_and_reference_time() {
     const FAR: i64 = (1_i64 << 53) + 2;
     for (reference, far) in [("2", false), ("9007199254740.994", true)] {
         let expr = format!(r#"info(absent(missing{{instance="0",job="worker"}} @ {reference}))"#);
-        let query = engine
-            .compile(expr.as_bytes(), opts, &Control::default())
-            .unwrap();
+        let query = CompiledQuery::compile(expr.as_bytes(), opts, &Control::default()).unwrap();
         let mut provider = binary_provider(1, 1, &[b"target_info"]);
         provider.filter_selectors = true;
         provider.series[0].source.sample = if far {

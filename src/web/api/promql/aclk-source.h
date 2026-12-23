@@ -13,7 +13,8 @@ typedef struct {
     int version, code;
 } PROMQL_ACLK_ENVELOPE;
 
-/* Borrows inputs during construction; the returned source owns a body reference and its copied prefix. */
-struct mqtt_payload_source *promql_aclk_source(PROMQL_BODY *body, const PROMQL_ACLK_ENVELOPE *envelope, int *error);
+/* Borrows inputs during construction; the returned source owns a body reference and its copied prefix.
+ * Returns NULL on failure. */
+struct mqtt_payload_source *promql_aclk_source(PROMQL_BODY *body, const PROMQL_ACLK_ENVELOPE *envelope);
 
 #endif

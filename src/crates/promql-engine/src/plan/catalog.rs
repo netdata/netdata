@@ -79,24 +79,10 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
     ) -> Result<Self, EvaluationError> {
         let requests =
             bounds::selection_sites(expression, options, prepared, no_step_interval_ms, account);
-        let native_lookback = query.can_use_tier_lookback();
         if query.requests_tier_plan()
-            && let Some(plan) =
-                bounds::tier_resolution(expression, &requests, options, native_lookback, account)
+            && let Some(plan) = bounds::tier_resolution(expression, &requests, options, account)
         {
-            let implicit_first = if native_lookback && !plan.counter && !plan.average {
-                // DBengine starts at Unix second one. Zero disables the native age in this hook.
-                options.start_ms.max(1000)
-            } else {
-                0
-            };
-            query.set_tier_plan_with_lookback(
-                plan.ceiling_ms,
-                plan.last_ms,
-                plan.counter,
-                plan.average,
-                implicit_first,
-            );
+            query.set_tier_plan(plan);
         }
         let mut sites = Vec::new();
         for node in &expression.arena.nodes {
@@ -118,7 +104,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
                 SelectionRequest {
                     matchers: &selector.matchers,
                     bounds: request.bounds,
-                    hints: request.hints,
                 },
                 control,
             );
@@ -329,7 +314,7 @@ fn expansion_error(
 #[cfg(test)]
 mod tests {
     use crate::{
-        eval::execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
+        eval::execution::{CompiledQuery, EngineOptions, ExecutionError, QueryRequest},
         model::result::OwnedValue,
         plan::rules::EvaluationError,
         storage::{Control, StorageError},
@@ -365,18 +350,16 @@ mod tests {
                                 ("counter_total{instance=~\"0|1\"}", count.min(2)),
                             ] {
                                 let provider = provider(count, width, page);
-                                let engine = Engine::default();
                                 let control = Control::default();
-                                let query = engine
-                                    .compile(
-                                        source.as_bytes(),
-                                        EngineOptions {
-                                            delayed_name_removal: delayed,
-                                            ..EngineOptions::default()
-                                        },
-                                        &control,
-                                    )
-                                    .unwrap();
+                                let query = CompiledQuery::compile(
+                                    source.as_bytes(),
+                                    EngineOptions {
+                                        delayed_name_removal: delayed,
+                                        ..EngineOptions::default()
+                                    },
+                                    &control,
+                                )
+                                .unwrap();
                                 let request = if range {
                                     QueryRequest::Range {
                                         start_ms: 1000,
@@ -476,15 +459,13 @@ mod tests {
                     }
                     _ => provider.series[0].labels.swap(0, 1),
                 }
-                let engine = Engine::default();
                 let control = Control::default();
-                let query = engine
-                    .compile(
-                        b"counter_total{instance=\"absent\"}",
-                        EngineOptions::default(),
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    b"counter_total{instance=\"absent\"}",
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Instant { time_ms: 3000 },

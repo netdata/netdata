@@ -8,10 +8,12 @@
 #include "database/engine/demand.h"
 #include "database/engine/rrdengineapi.h"
 
-static inline void promql_provider_count(PROMQL_PROVIDER_CONTEXT *context, uint64_t *counter, uint64_t amount) {
+_Static_assert(RRD_STORAGE_TIERS == NETDATA_PROMQL_MAX_TIERS, "the engine reports every storage tier");
+
+static inline void promql_provider_count(PROMQL_PROVIDER *provider, uint64_t *counter, uint64_t amount) {
     if(amount > UINT64_MAX - *counter) {
         *counter = UINT64_MAX;
-        context->counters_overflowed = true;
+        provider->usage.overflowed = true;
     }
     else *counter += amount;
 }
@@ -27,7 +29,7 @@ typedef struct promql_host {
 } PROMQL_HOST;
 
 typedef struct promql_physical {
-    struct promql_provider_query *query;
+    PROMQL_PROVIDER *provider;
     PROMQL_HOST *host;
     nd_uuid_t uuid;
     size_t references;
@@ -39,19 +41,6 @@ typedef struct promql_physical {
     uint32_t span_count;
     RRDENG_READ_PROMISE promises[];
 } PROMQL_PHYSICAL;
-
-typedef struct promql_provider_query {
-    PROMQL_PROVIDER_CONTEXT *context;
-    netdata_promql_bounds_t bounds;
-    time_t first, last;
-    bool empty;
-    PROMQL_HOST *hosts;
-    struct promql_cursor *cursors;
-    PROMQL_PHYSICAL **physical;
-    size_t capacity, used, tombstones;
-    RRDENG_READ_RESOLUTION resolution;
-    bool resolution_counter, resolution_average;
-} PROMQL_PROVIDER_QUERY;
 
 static inline int64_t promql_ceil_seconds(int64_t milliseconds) {
     return milliseconds / 1000 + (milliseconds % 1000 > 0);
@@ -71,7 +60,7 @@ static inline bool promql_storage_interval(netdata_promql_bounds_t bounds, time_
 }
 
 typedef struct {
-    PROMQL_PROVIDER_QUERY *query;
+    PROMQL_PROVIDER *provider;
     struct dictionary_foreach hosts;
     RRDCONTEXT_PROMQL_CURSOR catalogue;
     PROMQL_LABEL_SET *chart_labels;
@@ -91,17 +80,16 @@ typedef struct {
 } PROMQL_SERIES;
 
 int promql_label_compare(netdata_promql_bytes_t a, netdata_promql_bytes_t b);
-void promql_labels_sort(netdata_promql_label_t *labels, size_t count);
-PROMQL_HOST *promql_host_acquire(PROMQL_PROVIDER_QUERY *query, RRDHOST *host, bool *busy);
-void promql_host_release(PROMQL_PROVIDER_QUERY *query, PROMQL_HOST *host);
+PROMQL_HOST *promql_host_acquire(PROMQL_PROVIDER *provider, RRDHOST *host, bool *busy);
+void promql_host_release(PROMQL_PROVIDER *provider, PROMQL_HOST *host);
 void promql_physical_release(PROMQL_PHYSICAL *physical);
-uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *frame,
-                              netdata_promql_series_open_t *out, netdata_promql_bytes_t *error);
+netdata_promql_status_t promql_metadata_next(PROMQL_SELECTION *selection, netdata_promql_series_t *out);
+netdata_promql_status_t promql_metadata_describe(void *context, netdata_promql_bytes_t metric,
+                                                 netdata_promql_describe_t describe, void *data);
 void promql_selection_destroy(PROMQL_SELECTION *selection);
-void promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_matchers_t matchers);
-uint32_t promql_provider_error(PROMQL_PROVIDER_CONTEXT *context, const char *message,
-                               netdata_promql_bytes_t *error);
-uint32_t promql_storage_error(PROMQL_PROVIDER_CONTEXT *context, const PROMQL_READ_FRAME *frame,
-                              RRDENG_READ_ERROR failure, netdata_promql_bytes_t *error);
+void promql_selection_prefilters(PROMQL_SELECTION *selection, const netdata_promql_matcher_t *matchers, size_t count);
+// Both keep the reason for the reader's `failure`.
+netdata_promql_status_t promql_provider_error(PROMQL_PROVIDER *provider, const char *message);
+netdata_promql_status_t promql_storage_error(PROMQL_PROVIDER *provider, RRDENG_READ_ERROR failure);
 
 #endif

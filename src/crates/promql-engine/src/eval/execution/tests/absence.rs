@@ -49,13 +49,10 @@ fn absent_infers_labels_with_source_matcher_history() {
         (b"absent(abs(m{job=\"worker\"}))", &[]),
     ];
     for delayed in [false, true] {
-        let engine = Engine::default();
         let provider = FixtureProvider::new(0, 1, 0);
         let control = Control::default();
         for (expression, expected) in cases {
-            let query = engine
-                .compile(expression, options(delayed), &control)
-                .unwrap();
+            let query = CompiledQuery::compile(expression, options(delayed), &control).unwrap();
             let (result, _) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                 .unwrap();
@@ -118,7 +115,6 @@ fn absent_label_inference_respects_visited_argument_edges() {
                     step_ms: 1000,
                 },
             ] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(2, page, 3);
                 provider.filter_selectors = true;
@@ -133,9 +129,8 @@ fn absent_label_inference_respects_visited_argument_edges() {
                 let instant = matches!(request, QueryRequest::Instant { .. });
                 let ticks: &[i64] = if instant { &[2000] } else { &[1000, 2000] };
                 for (expression, kind) in cases {
-                    let query = engine
-                        .compile(expression, options(delayed), &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(expression, options(delayed), &control).unwrap();
                     let (result, observations) =
                         query.collect(&provider, request, &control).unwrap();
                     let identities = match kind {
@@ -242,15 +237,14 @@ fn absent_counts_every_nonstale_kind_and_exhausts_its_child() {
                 (histogram, true),
                 (stale, false),
             ] {
-                let engine = Engine::default();
                 let mut provider = FixtureProvider::new(1, page_size, 2);
                 for series in &mut provider.series {
                     series.source.sample = sample;
                 }
                 let control = Control::default();
-                let query = engine
-                    .compile(b"absent(counter_total)", options(delayed), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(b"absent(counter_total)", options(delayed), &control)
+                        .unwrap();
                 let (result, _) = query
                     .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                     .unwrap();
@@ -260,13 +254,12 @@ fn absent_counts_every_nonstale_kind_and_exhausts_its_child() {
                 }
                 provider.assert_closed();
             }
-            let engine = Engine::default();
             let mut provider = FixtureProvider::new(1, page_size, 2);
             provider.series[1].source.fail_page = Some(0);
             let control = Control::default();
-            let query = engine
-                .compile(b"absent(counter_total)", options(delayed), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(b"absent(counter_total)", options(delayed), &control)
+                    .unwrap();
             let report = query.collect_reported(
                 &provider,
                 QueryRequest::Instant { time_ms: 1000 },
@@ -293,16 +286,18 @@ fn absent_range_checks_all_input_ordinals_at_each_step() {
 
     for page_size in [1, 17, 1024] {
         for delayed in [false, true] {
-            let engine = Engine::default();
             let mut provider = FixtureProvider::new(1, page_size, 2);
             provider.series[0].source.sample = early;
             provider.series[1].source.sample = late;
             let control = Control::default();
             let mut settings = options(delayed);
             settings.lookback_ms = 1000;
-            let query = engine
-                .compile(b"absent(counter_total{job=\"worker\"})", settings, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(
+                b"absent(counter_total{job=\"worker\"})",
+                settings,
+                &control,
+            )
+            .unwrap();
             let (result, _) = query
                 .collect(
                     &provider,
@@ -333,9 +328,8 @@ fn absent_range_checks_all_input_ordinals_at_each_step() {
             assert_eq!(series.labels.0.len(), 1);
             assert_eq!(&*series.labels.0[0].name, b"job");
             assert_eq!(&*series.labels.0[0].value, b"worker");
-            let query = engine
-                .compile(b"timestamp(absent(missing))", settings, &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(b"timestamp(absent(missing))", settings, &control).unwrap();
             let (result, _) = query
                 .collect(
                     &provider,
@@ -383,7 +377,6 @@ fn absent_over_time_combines_windows_and_infers_labels() {
 
     for page_size in [1, 17, 1024] {
         for delayed in [false, true] {
-            let engine = Engine::default();
             let mut provider = FixtureProvider::new(1, page_size, 3);
             for (series, sample) in
                 provider
@@ -405,9 +398,7 @@ fn absent_over_time_combines_windows_and_infers_labels() {
                 ),
                 (b"absent_over_time(counter_total[1s] @ 3)", &[][..]),
             ] {
-                let query = engine
-                    .compile(expression, options(delayed), &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(expression, options(delayed), &control).unwrap();
                 let (result, _) = query
                     .collect(
                         &provider,
@@ -441,7 +432,7 @@ fn absent_over_time_combines_windows_and_infers_labels() {
                     }
                 }
             }
-            let query = engine.compile(b"absent_over_time(missing{__type__=\"gauge\",__unit__=\"bytes\",job=\"worker\"}[1s])", options(delayed), &control).unwrap();
+            let query = CompiledQuery::compile(b"absent_over_time(missing{__type__=\"gauge\",__unit__=\"bytes\",job=\"worker\"}[1s])", options(delayed), &control).unwrap();
             let (result, _) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                 .unwrap();
@@ -461,7 +452,6 @@ fn absent_over_time_validates_all_series_before_global_presence() {
     for page_size in [1, 17, 1024] {
         for delayed in [false, true] {
             for invalid_metadata in [false, true] {
-                let engine = Engine::default();
                 let mut provider = FixtureProvider::new(3, page_size, 2);
                 provider.series[if invalid_metadata { 0 } else { 1 }]
                     .source
@@ -470,13 +460,12 @@ fn absent_over_time_validates_all_series_before_global_presence() {
                     provider.series[1].labels[0].0.clear();
                 }
                 let control = Control::default();
-                let query = engine
-                    .compile(
-                        b"absent_over_time(counter_total[1s])",
-                        options(delayed),
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    b"absent_over_time(counter_total[1s])",
+                    options(delayed),
+                    &control,
+                )
+                .unwrap();
                 let report = query.collect_reported(
                     &provider,
                     QueryRequest::Range {
@@ -513,16 +502,14 @@ fn absent_over_time_replays_long_raw_windows_without_retaining_history() {
         for delayed in [false, true] {
             let mut peaks = Vec::new();
             for count in [2048, 16_384] {
-                let engine = Engine::default();
                 let provider = FixtureProvider::new(count, page_size, 2);
                 let control = Control::default();
-                let query = engine
-                    .compile(
-                        b"absent_over_time(counter_total[1000000s])",
-                        options(delayed),
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    b"absent_over_time(counter_total[1000000s])",
+                    options(delayed),
+                    &control,
+                )
+                .unwrap();
                 let mut sink = RecordingSink::default();
                 let observed = query
                     .execute(
@@ -534,7 +521,7 @@ fn absent_over_time_replays_long_raw_windows_without_retaining_history() {
                         &mut sink,
                     )
                     .unwrap();
-                assert!(sink.committed && !sink.aborted);
+                assert!(sink.committed);
                 assert_eq!(observed.output_samples, 0);
                 assert!(observed.samples_fetched >= (2 * count) as u64);
                 peaks.push(observed.statistics.samples.peak_samples);
@@ -558,15 +545,13 @@ fn empty_absence_reaches_its_late_negative_output_capacity() {
     // Pinned engine.go:2262 expands first. At 2473-2496 steps = 1 + (2 - 0) / -1 = -1
     // and the empty result reserves steps minus zero points.
     let provider = FixtureProvider::new(0, 1, 0);
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(
-            b"absent_over_time(counter_total[1ms])",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"absent_over_time(counter_total[1ms])",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     let failure = query
         .collect(
             &provider,

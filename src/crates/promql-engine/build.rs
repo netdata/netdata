@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Makes the header for the Agent's C code from `src/agent/interface.rs`.
+use std::{collections::HashMap, env, fs, path::PathBuf};
+
+const INTERFACE: &str = "src/agent/interface.rs";
+/// Where the Agent's build expects the header. Without it, only Cargo's own output directory gets one.
+const DIRECTORY: &str = "NETDATA_PROMQL_HEADER_DIR";
+
+/// `TierPlan` is `netdata_promql_tier_plan_t` in C.
+fn c_name(name: &str) -> String {
+    let mut out = String::from("netdata_promql");
+    for letter in name.chars() {
+        if letter.is_ascii_uppercase() {
+            out.push('_');
+        }
+        out.push(letter.to_ascii_lowercase());
+    }
+    out + "_t"
+}
+
+fn main() {
+    println!("cargo:rerun-if-changed={INTERFACE}");
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed={DIRECTORY}");
+
+    let source = fs::read_to_string(INTERFACE).expect("the interface");
+    let rename: HashMap<_, _> = source
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("pub struct ")
+                .or(line.strip_prefix("pub type "))
+        })
+        .filter_map(|rest| rest.split([' ', ';']).next())
+        .map(|name| (name.to_owned(), c_name(name)))
+        .collect();
+
+    let config = cbindgen::Config {
+        language: cbindgen::Language::C,
+        include_guard: Some("NETDATA_PROMQL_H".into()),
+        header: Some("// SPDX-License-Identifier: GPL-3.0-or-later".into()),
+        autogen_warning: Some(format!(
+            "// Made from src/crates/promql-engine/{INTERFACE}. Do not edit."
+        )),
+        usize_is_size_t: true,
+        documentation_style: cbindgen::DocumentationStyle::C99,
+        line_length: 120,
+        export: cbindgen::ExportConfig {
+            prefix: Some("NETDATA_PROMQL_".into()),
+            rename,
+            renaming_overrides_prefixing: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let bindings = cbindgen::Builder::new()
+        .with_config(config)
+        .with_src(INTERFACE)
+        .generate()
+        .expect("a header from the interface");
+
+    let mut directories = vec![PathBuf::from(env::var_os("OUT_DIR").expect("run by Cargo"))];
+    directories.extend(env::var_os(DIRECTORY).map(PathBuf::from));
+    for directory in directories {
+        // An unchanged header keeps its time, so nothing that includes it is compiled again.
+        bindings.write_to_file(directory.join("netdata-promql.h"));
+    }
+}

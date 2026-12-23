@@ -4,16 +4,14 @@ use super::*;
 
 #[test]
 fn compilation_counts_into_the_account_it_is_given() {
-    let engine = Engine::default();
-    let account = engine.accounting.query();
-    engine
-        .compile_accounted(
-            b"sum(counter_total)",
-            EngineOptions::default(),
-            &Control::default(),
-            &account,
-        )
-        .unwrap();
+    let account = QueryAccounting::default();
+    CompiledQuery::compile_accounted(
+        b"sum(counter_total)",
+        EngineOptions::default(),
+        &Control::default(),
+        &account,
+    )
+    .unwrap();
     assert_ne!(account.snapshot().work, 0);
 }
 
@@ -41,11 +39,9 @@ fn provider_failure_keeps_its_bytes_despite_concurrent_cancellation() {
     let provider = FailingOpen {
         error: RefCell::new(Some(bytes)),
     };
-    let engine = Engine::default();
-    let query = engine
-        .compile(b"1", EngineOptions::default(), &Control::default())
-        .unwrap();
-    let account = query.execution_accounting();
+    let query =
+        CompiledQuery::compile(b"1", EngineOptions::default(), &Control::default()).unwrap();
+    let account = QueryAccounting::default();
     let control = Control::default();
     let report = query.collect_reported_in(
         &provider,
@@ -61,26 +57,20 @@ fn provider_failure_keeps_its_bytes_despite_concurrent_cancellation() {
     };
     assert_eq!(&*error, b"provider\0\xfffailure");
     assert_eq!(error.as_ptr(), pointer);
-    assert_eq!(engine.accounting.snapshot().completed_executions, 1);
-    assert_eq!(engine.accounting.snapshot().active_executions, 0);
     drop((report.annotations, query, provider, control));
     assert_eq!(&*error, b"provider\0\xfffailure");
 }
 
 #[test]
 fn every_sink_failure_phase_returns_the_error_bytes_of_the_sink() {
-    for phase in 0..3 {
-        let engine = Engine::default();
+    for phase in 0..2 {
         let control = Control::default();
-        let query = engine
-            .compile(b"1", EngineOptions::default(), &control)
-            .unwrap();
-        let account = query.execution_accounting();
+        let query = CompiledQuery::compile(b"1", EngineOptions::default(), &control).unwrap();
+        let account = QueryAccounting::default();
         let provider = FixtureProvider::new(1, 1, 1);
         let mut sink = RecordingSink {
-            fail_begin: phase == 0,
-            fail_after: (phase == 1).then_some(1),
-            fail_commit: phase == 2,
+            fail_after: (phase == 0).then_some(1),
+            fail_commit: phase == 1,
             ..RecordingSink::default()
         };
         let report = query.execute_reported_in(
@@ -95,13 +85,8 @@ fn every_sink_failure_phase_returns_the_error_bytes_of_the_sink() {
         };
         assert_eq!(
             &*error,
-            [
-                b"sink begin failure".as_slice(),
-                b"sink failure",
-                b"sink commit failure"
-            ][phase]
+            [b"sink failure".as_slice(), b"sink commit failure"][phase]
         );
-        assert!(sink.aborted);
         assert!(!sink.committed);
         provider.assert_closed();
         drop((report.annotations, query, provider, sink));
@@ -114,16 +99,16 @@ fn checked_output_preserves_returned_error_and_successful_commit_precedence() {
         control: &'a Control,
         phase: usize,
         fail: bool,
-        calls: [usize; 4],
+        calls: [usize; 2],
     }
 
     impl Sink<'_> {
-        fn callback(&mut self, phase: usize) -> Result<(), Vec<u8>> {
+        fn callback(&mut self, phase: usize) -> Result<(), ExecutionError> {
             self.calls[phase] += 1;
             if phase == self.phase {
                 self.control.cancellation.cancel();
                 if self.fail {
-                    return Err(b"output\0\xfffailure".to_vec());
+                    return Err(ExecutionError::Sink(b"output\0\xfffailure".to_vec()));
                 }
             }
             Ok(())
@@ -131,35 +116,35 @@ fn checked_output_preserves_returned_error_and_successful_commit_precedence() {
     }
 
     impl OutputSink for Sink<'_> {
-        fn begin(&mut self, _: OutputHeader) -> Result<(), Vec<u8>> {
+        fn begin(&mut self, _: OutputHeader) {}
+
+        fn chunk(&mut self, _: OutputChunk<'_>) -> Result<(), ExecutionError> {
             self.callback(0)
         }
 
-        fn chunk(&mut self, _: OutputChunk<'_>) -> Result<(), Vec<u8>> {
+        fn commit(&mut self, _: &QueryObservations) -> Result<(), ExecutionError> {
             self.callback(1)
         }
 
-        fn commit(&mut self, _: &QueryObservations) -> Result<(), Vec<u8>> {
-            self.callback(2)
-        }
-
-        fn abort(&mut self) {
-            self.calls[3] += 1;
+        fn final_identity(
+            &mut self,
+            _: usize,
+            _: usize,
+            _: crate::storage::LabelsRef<'_>,
+        ) -> Result<(), ExecutionError> {
+            unreachable!("no delayed name")
         }
     }
 
-    for (phase, fail) in [(0, true), (1, true), (2, true), (2, false)] {
-        let engine = Engine::default();
+    for (phase, fail) in [(0, true), (1, true), (1, false)] {
         let control = Control::default();
-        let query = engine
-            .compile(b"1", EngineOptions::default(), &control)
-            .unwrap();
+        let query = CompiledQuery::compile(b"1", EngineOptions::default(), &control).unwrap();
         let provider = FixtureProvider::new(1, 1, 1);
         let mut sink = Sink {
             control: &control,
             phase,
             fail,
-            calls: [0; 4],
+            calls: [0; 2],
         };
         let report = query.execute_reported(
             &provider,
@@ -176,32 +161,20 @@ fn checked_output_preserves_returned_error_and_successful_commit_precedence() {
         } else {
             assert!(report.result.is_ok(), "successful commit is final");
         }
-        assert_eq!(
-            sink.calls,
-            [
-                1,
-                usize::from(phase >= 1),
-                usize::from(phase >= 2),
-                usize::from(fail)
-            ]
-        );
+        assert_eq!(sink.calls, [1, phase]);
         provider.assert_closed();
-        assert_eq!(engine.accounting.snapshot().active_executions, 0);
-        assert_eq!(engine.accounting.snapshot().completed_executions, 1);
     }
 }
 
 #[test]
 fn failed_compilation_returns_the_regex_error_bytes() {
-    let engine = Engine::default();
-    let error = engine
-        .compile(
-            b"counter_total{good=~\"a[^0-9]+c\",bad=~\"(\"}",
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .err()
-        .unwrap();
+    let error = CompiledQuery::compile(
+        b"counter_total{good=~\"a[^0-9]+c\",bad=~\"(\"}",
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .err()
+    .unwrap();
     let CompileError::Parse(errors) = &error else {
         panic!("expected parse error")
     };
@@ -214,7 +187,6 @@ fn narrow_selection_retains_only_matches_from_a_large_unfiltered_catalog() {
     use std::sync::atomic::Ordering;
     for wanted in ["000000", "absent"] {
         for metrics in [100, 100_000] {
-            let engine = Engine::default();
             let mut provider = FixtureProvider::new(1, 1, metrics);
             for (index, series) in provider.series.iter_mut().enumerate() {
                 series.labels[1].1 = format!("{index:06}").into_bytes();
@@ -224,9 +196,9 @@ fn narrow_selection_retains_only_matches_from_a_large_unfiltered_catalog() {
             }
             let source = format!("counter_total{{instance=\"{wanted}\"}}");
             let control = Control::default();
-            let query = engine
-                .compile(source.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(source.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
             let (result, _) = query
                 .collect(
                     &provider,
@@ -266,7 +238,6 @@ fn narrow_selection_retains_only_matches_from_a_large_unfiltered_catalog() {
 #[test]
 fn provider_and_core_regex_filtering_do_not_count_as_compilation() {
     for filter in [false, true] {
-        let engine = Engine::default();
         let mut provider = FixtureProvider::new(1, 1, 4);
         provider.filter_selectors = filter;
         for (series, instance) in provider.series.iter_mut().zip([
@@ -278,15 +249,14 @@ fn provider_and_core_regex_filtering_do_not_count_as_compilation() {
             series.labels[1].1 = instance.to_vec();
         }
         let control = Control::default();
-        let account = engine.accounting.query();
-        let query = engine
-            .compile_accounted(
-                b"counter_total{instance=~\"a[^0-9]+c\"}",
-                EngineOptions::default(),
-                &control,
-                &account,
-            )
-            .unwrap();
+        let account = QueryAccounting::default();
+        let query = CompiledQuery::compile_accounted(
+            b"counter_total{instance=~\"a[^0-9]+c\"}",
+            EngineOptions::default(),
+            &control,
+            &account,
+        )
+        .unwrap();
         let compiled = account.snapshot();
         let (result, _) = query
             .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
@@ -302,21 +272,17 @@ fn provider_and_core_regex_filtering_do_not_count_as_compilation() {
 }
 
 #[test]
-fn sink_failures_abort_and_sink_panics_become_internal_errors() {
-    for stage in 0..7 {
-        let engine = Engine::default();
+fn sink_failures_and_panics_end_the_query() {
+    for stage in 0..5 {
         let provider = FixtureProvider::new(10, 1, 1);
         let control = Control::default();
-        let query = engine
-            .compile(b"counter_total", EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(b"counter_total", EngineOptions::default(), &control).unwrap();
         let mut sink = RecordingSink {
-            fail_begin: stage == 1,
-            fail_after: (stage == 2 || stage == 5).then_some(1),
-            fail_commit: stage == 3,
-            panic_after: (stage == 4).then_some(1),
-            panic_abort: stage == 5,
-            cancel: (stage == 6).then(|| control.cancellation.clone()),
+            fail_after: (stage == 1).then_some(1),
+            fail_commit: stage == 2,
+            panic_after: (stage == 3).then_some(1),
+            cancel: (stage == 4).then(|| control.cancellation.clone()),
             ..RecordingSink::default()
         };
         let report = query.execute_reported(
@@ -330,8 +296,8 @@ fn sink_failures_abort_and_sink_panics_become_internal_errors() {
             &mut sink,
         );
         assert_eq!(report.result.is_ok(), stage == 0);
-        assert_eq!(sink.aborted, stage != 0);
-        if stage == 4 || stage == 5 {
+        assert_eq!(sink.committed, stage == 0);
+        if stage == 3 {
             assert!(matches!(report.result, Err(ExecutionError::Internal)));
         }
         provider.assert_closed();
@@ -340,18 +306,16 @@ fn sink_failures_abort_and_sink_panics_become_internal_errors() {
 
 #[test]
 fn cancellation_precedes_parse_errors_and_follows_invalid_range_times() {
-    let engine = Engine::default();
     let control = Control::default();
     assert!(matches!(
-        engine.compile(b"(", EngineOptions::default(), &control),
+        CompiledQuery::compile(b"(", EngineOptions::default(), &control),
         Err(CompileError::Parse(_))
     ));
-    let query = engine
-        .compile(b"counter_total", EngineOptions::default(), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"counter_total", EngineOptions::default(), &control).unwrap();
     control.cancellation.cancel();
     assert!(matches!(
-        engine.compile(b"(", EngineOptions::default(), &control),
+        CompiledQuery::compile(b"(", EngineOptions::default(), &control),
         Err(CompileError::Interrupted(Interrupted::Cancelled))
     ));
     let provider = FixtureProvider::new(1, 1, 1);
@@ -444,7 +408,6 @@ fn provider_failures_and_panics_close_every_opened_scope() {
     }
 
     for failure in 0..6 {
-        let engine = Engine::default();
         let control = Control::default();
         let mut provider = HeldProvider {
             inner: FixtureProvider::new(1, 1, 1),
@@ -461,9 +424,7 @@ fn provider_failures_and_panics_close_every_opened_scope() {
         } else {
             b"counter_total"
         };
-        let query = engine
-            .compile(expression, EngineOptions::default(), &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression, EngineOptions::default(), &control).unwrap();
         let report =
             query.collect_reported(&provider, QueryRequest::Instant { time_ms: 1000 }, &control);
         assert_eq!(report.result.is_ok(), failure == 0);
@@ -483,15 +444,13 @@ fn provider_failures_and_panics_close_every_opened_scope() {
 #[cfg(feature = "fixtures")]
 #[test]
 fn preparation_entries_report_a_failed_step_expression() {
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(
-            b"counter_total[step()*1:step()*1]",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"counter_total[step()*1:step()*1]",
+        EngineOptions::default(),
+        &control,
+    )
+    .unwrap();
     for selection in [false, true] {
         let request = QueryRequest::Instant { time_ms: 4000 };
         let result = if selection {
@@ -506,12 +465,10 @@ fn preparation_entries_report_a_failed_step_expression() {
 #[test]
 fn provisional_output_aborts_after_sink_failure_or_cancellation() {
     for cancel in [false, true] {
-        let engine = Engine::default();
         let provider = FixtureProvider::new(10, 1, 1);
         let control = Control::default();
-        let query = engine
-            .compile(b"counter_total", EngineOptions::default(), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(b"counter_total", EngineOptions::default(), &control).unwrap();
         let mut sink = RecordingSink {
             fail_after: if cancel { None } else { Some(2) },
             cancel: cancel.then(|| control.cancellation.clone()),
@@ -533,9 +490,8 @@ fn provisional_output_aborts_after_sink_failure_or_cancellation() {
         );
         assert_eq!(sink.chunks, 2);
         assert!(!sink.committed);
-        assert!(sink.aborted);
+        assert!(!sink.committed);
         provider.assert_closed();
-        assert_eq!(engine.accounting.snapshot().active_executions, 0);
     }
 }
 
@@ -546,13 +502,11 @@ fn panic_discards_context_and_later_execution_still_works() {
         crate::testing::test_storage::counter(index)
     }
 
-    let engine = Engine::default();
     let mut provider = FixtureProvider::new(10, 1, 1);
     provider.series[0].source.sample = sample;
     let control = Control::default();
-    let query = engine
-        .compile(b"counter_total", EngineOptions::default(), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"counter_total", EngineOptions::default(), &control).unwrap();
     let mut sink = RecordingSink::default();
     assert!(matches!(
         query.execute(
@@ -567,7 +521,7 @@ fn panic_discards_context_and_later_execution_still_works() {
         ),
         Err(ExecutionError::Internal)
     ));
-    assert!(sink.aborted && !sink.committed);
+    assert!(!sink.committed);
     provider.assert_closed();
     let (result, _) = query
         .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
@@ -578,12 +532,10 @@ fn panic_discards_context_and_later_execution_still_works() {
 
 #[test]
 fn a_panic_after_provisional_chunks_aborts_and_releases_the_context() {
-    let engine = Engine::default();
     let provider = FixtureProvider::new(10, 1, 1);
     let control = Control::default();
-    let query = engine
-        .compile(b"counter_total", EngineOptions::default(), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"counter_total", EngineOptions::default(), &control).unwrap();
     let mut sink = RecordingSink {
         panic_after: Some(2),
         ..RecordingSink::default()
@@ -602,9 +554,8 @@ fn a_panic_after_provisional_chunks_aborts_and_releases_the_context() {
         Err(ExecutionError::Internal)
     ));
     assert_eq!(sink.chunks, 2);
-    assert!(sink.aborted && !sink.committed);
+    assert!(!sink.committed);
     provider.assert_closed();
-    assert_eq!(engine.accounting.snapshot().active_executions, 0);
     assert!(
         query
             .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
@@ -652,15 +603,20 @@ fn immutable_dynamic_plan_preserves_original_contexts_during_concurrent_executio
         resume: Mutex::new(resume_rx),
         opens: std::sync::atomic::AtomicUsize::new(0),
     });
-    let engine = Engine::default();
     let control = Control::default();
     let query = Arc::new(
-        engine
-            .compile(b"sum(count_over_time(counter_total[step()+1s])) + start() + end() + range() + step()", EngineOptions {
-                parser: ParserOptions { experimental_functions: true, ..ParserOptions::default() },
+        CompiledQuery::compile(
+            b"sum(count_over_time(counter_total[step()+1s])) + start() + end() + range() + step()",
+            EngineOptions {
+                parser: ParserOptions {
+                    experimental_functions: true,
+                    ..ParserOptions::default()
+                },
                 ..EngineOptions::default()
-            }, &control)
-            .unwrap(),
+            },
+            &control,
+        )
+        .unwrap(),
     );
     let other_query = query.clone();
     let other_provider = provider.clone();
@@ -699,8 +655,6 @@ fn immutable_dynamic_plan_preserves_original_contexts_during_concurrent_executio
             expected
         );
     }
-    assert_eq!(engine.accounting.snapshot().peak_executions, 2);
-    assert_eq!(engine.accounting.snapshot().active_executions, 0);
     provider.provider.assert_closed();
 }
 
@@ -734,11 +688,9 @@ fn native_points_are_copied_into_histograms_that_outlive_the_provider() {
 
     let mut provider = FixtureProvider::new(2, 1, 1);
     provider.series[0].source.sample = native;
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(b"counter_total[2s]", EngineOptions::default(), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"counter_total[2s]", EngineOptions::default(), &control).unwrap();
     let (result, _) = query
         .collect(&provider, QueryRequest::Instant { time_ms: 2000 }, &control)
         .unwrap();

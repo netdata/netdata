@@ -171,15 +171,15 @@ limit of the product.
   reader must end the storage query of every case.
 - The provider cases read counters across many forced page boundaries, up to 2,049 pages, as native and legacy
   series, with resets, gaps and negative legacy values. Each sum must be exact.
-- The moving counter window cases (`prefix_cost`, six repeats each) store 256 one-second points for a native counter,
+- The moving counter window cases (`prefix_cost`) store 256 one-second points for a native counter,
   a legacy counter and a gauge, then open 255 cursors in one query, each over a two-point window: every cursor must
   return two points, a counter must fold from the query's common origin (2 + 3 + ... + 256 positions in all), and the
   gauge must not fold.
 - The collection checks use real chart and dimension owners, the live contexts bridge, tier seams and replay,
-  discovery bounds, form parsing, native handlers and ordinary API dispatch. Output checks cover plain and gzip
+  discovery bounds, native handlers and ordinary API dispatch. Body checks cover plain and gzip
   bodies, partial writes, retries and pooled-client release. Controlled MQTT and ACLK sources
   cover short writes, packet ceilings, acknowledgement and discard ownership. Operation checks cover socket
-  retirement, copied IDs, descriptor reuse, deadline precedence, watcher retirement and shutdown.
+  retirement, copied IDs, descriptor reuse, watcher retirement and shutdown.
 - The restart cases include ordinary one-sample pages whose sampling interval was not stored. They check the
   metric-interval and profile-default fallback across all five tiers and tier-0 journal reads after catalogue
   eviction.

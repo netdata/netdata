@@ -46,15 +46,13 @@ fn mixed_alias_provider(page: usize) -> FixtureProvider {
 fn mixed_aliases_keep_typed_matrix_lists_and_distinct_vector_consumption() {
     for page in [1, 17, 1024] {
         let provider = mixed_alias_provider(page);
-        let engine = Engine::default();
         let control = Control::default();
         for delayed in [false, true] {
             let mut settings = options(delayed);
             settings.lookback_ms = 500;
             for expression in ["-({job=\"x\"})", "+(-({job=\"x\"}))", "-(-({job=\"x\"}))"] {
-                let query = engine
-                    .compile(expression.as_bytes(), settings, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), settings, &control).unwrap();
                 let (instant, _) = query
                     .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                     .unwrap();
@@ -91,9 +89,8 @@ fn mixed_aliases_keep_typed_matrix_lists_and_distinct_vector_consumption() {
                 ("(-({job=\"x\"})) * 2", 1, 4),
                 ("scalar(-({job=\"x\"}))", 3, 3),
             ] {
-                let query = engine
-                    .compile(expression.as_bytes(), settings, &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(expression.as_bytes(), settings, &control).unwrap();
                 let (range, _) = query
                     .collect(
                         &provider,
@@ -120,7 +117,6 @@ fn mixed_aliases_keep_typed_matrix_lists_and_distinct_vector_consumption() {
 fn highest_invariant_boundary_checks_a_mixed_row_after_enclosing_consumers() {
     for page in [1, 17, 1024] {
         let provider = mixed_alias_provider(page);
-        let engine = Engine::default();
         let control = Control::default();
         for delayed in [false, true] {
             for source in [
@@ -130,9 +126,8 @@ fn highest_invariant_boundary_checks_a_mixed_row_after_enclosing_consumers() {
                 "-({job=\"x\"} @ start())",
                 "(-({job=\"x\"} @ 1))*time()",
             ] {
-                let query = engine
-                    .compile(source.as_bytes(), options(delayed), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(source.as_bytes(), options(delayed), &control).unwrap();
                 for request in [
                     QueryRequest::Instant { time_ms: 1000 },
                     QueryRequest::Range {
@@ -167,9 +162,8 @@ fn highest_invariant_boundary_checks_a_mixed_row_after_enclosing_consumers() {
                 ("(-({job=\"x\"} @ 1))*2", false),
                 ("scalar(-({job=\"x\"} @ 1))", false),
             ] {
-                let query = engine
-                    .compile(source.as_bytes(), options(delayed), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(source.as_bytes(), options(delayed), &control).unwrap();
                 let (result, _) = query
                     .collect(
                         &provider,
@@ -183,9 +177,12 @@ fn highest_invariant_boundary_checks_a_mixed_row_after_enclosing_consumers() {
                     .unwrap();
                 assert_eq!(result.series.is_empty(), empty, "{source}/{delayed}");
             }
-            let query = engine
-                .compile(b"timestamp(-({job=\"x\"} @ 1))", options(delayed), &control)
-                .unwrap();
+            let query = CompiledQuery::compile(
+                b"timestamp(-({job=\"x\"} @ 1))",
+                options(delayed),
+                &control,
+            )
+            .unwrap();
             let error = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                 .unwrap_err();
@@ -236,7 +233,6 @@ fn vector_consumers_keep_histograms_before_the_first_collision_and_block_later_h
         let mut provider = mixed_alias_provider(page);
         provider.series[0].source.sample = float;
         provider.series[1].source.sample = histogram;
-        let engine = Engine::default();
         let control = Control::default();
         let mut settings = options(false);
         settings.lookback_ms = 500;
@@ -248,9 +244,7 @@ fn vector_consumers_keep_histograms_before_the_first_collision_and_block_later_h
                 &[-1.0, 0.0][..],
             ),
         ] {
-            let query = engine
-                .compile(source.as_bytes(), settings, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(source.as_bytes(), settings, &control).unwrap();
             let (result, _) = query
                 .collect(
                     &provider,
@@ -284,16 +278,15 @@ fn vector_consumers_keep_histograms_before_the_first_collision_and_block_later_h
 
 #[test]
 fn pointwise_calls_check_output_duplicates_in_both_query_modes() {
-    let engine = Engine::default();
     let control = Control::default();
     let mut provider = FixtureProvider::new(1, 1, 2);
     provider.series[1].labels = provider.series[0].labels.clone();
     provider.series[0].labels[0].1 = b"a".to_vec();
     provider.series[1].labels[0].1 = b"b".to_vec();
     for delayed in [false, true] {
-        let query = engine
-            .compile(b"timestamp({job=\"worker\"})", options(delayed), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(b"timestamp({job=\"worker\"})", options(delayed), &control)
+                .unwrap();
         assert!(matches!(
             query.collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control),
             Err(ExecutionError::Evaluation(EvaluationError::Invalid(
@@ -326,9 +319,8 @@ fn range_hash_collisions_wait_for_later_provider_errors_and_observe_controls() {
         for prefix in [0, 2] {
             for mixed in [false, true] {
                 for fail_later in [false, true] {
-                    let engine = Engine::default();
                     let control = Control::default();
-                    let account = engine.accounting.query();
+                    let account = QueryAccounting::default();
                     assert_ne!(FIRST, SECOND);
                     for value in [FIRST, SECOND] {
                         let mut labels = crate::model::result::OwnedLabels::new();
@@ -360,9 +352,12 @@ fn range_hash_collisions_wait_for_later_provider_errors_and_observe_controls() {
                     if fail_later {
                         provider.series[prefix + 2].source.fail_position = Some(0);
                     }
-                    let query = engine
-                        .compile(b"avg_over_time(m[5m])", EngineOptions::default(), &control)
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        b"avg_over_time(m[5m])",
+                        EngineOptions::default(),
+                        &control,
+                    )
+                    .unwrap();
                     let request = QueryRequest::Instant { time_ms: 2000 };
                     let mut sink = RecordingSink::default();
                     let report = query.execute_reported(&provider, request, &control, &mut sink);
@@ -386,11 +381,11 @@ fn range_hash_collisions_wait_for_later_provider_errors_and_observe_controls() {
                         ));
                     }
                     if fail_later || prefix != 0 {
-                        assert!(sink.begun && sink.aborted && !sink.committed);
+                        assert!(sink.begun && !sink.committed);
                         assert_eq!(sink.chunks, 0);
                         assert_eq!(report.observations.output_samples, 0);
                     } else {
-                        assert!(sink.begun && sink.committed && !sink.aborted);
+                        assert!(sink.begun && sink.committed);
                     }
                     assert!(report.annotations.is_empty());
                     for series in &provider.series[..prefix + 2] {
@@ -418,7 +413,7 @@ fn range_hash_collisions_wait_for_later_provider_errors_and_observe_controls() {
                                 StorageError::Interrupted(Interrupted::Cancelled)
                             )))
                         ));
-                        assert!(sink.begun && sink.aborted && !sink.committed);
+                        assert!(sink.begun && !sink.committed);
                         assert_eq!(sink.chunks, 0);
                         provider.assert_closed();
                     }
@@ -458,8 +453,7 @@ fn unequal_labels_with_the_same_full_hash_keep_separate_timelines() {
         }
     }
 
-    let engine = Engine::default();
-    let account = engine.accounting.query();
+    let account = QueryAccounting::default();
     let control = Control::default();
     for value in [first_value, second_value] {
         let mut labels = crate::model::result::OwnedLabels::new();
@@ -485,16 +479,15 @@ fn unequal_labels_with_the_same_full_hash_keep_separate_timelines() {
                 provider.series[0].source.sample = first;
                 provider.series[1].source.sample = second;
             }
-            let query = engine
-                .compile(
-                    b"label_replace({id=~\".+\"},\"id\",\"\",\"id\",\".*\")",
-                    EngineOptions {
-                        lookback_ms: 1500,
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                b"label_replace({id=~\".+\"},\"id\",\"\",\"id\",\".*\")",
+                EngineOptions {
+                    lookback_ms: 1500,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
             let result = query.collect(
                 &provider,
                 QueryRequest::Range {
@@ -573,7 +566,6 @@ fn histogram_hash_aliases_preserve_call_and_publication_boundaries() {
     }
 
     let values = crate::testing::test_storage::FULL_LABEL_HASH_COLLISION_VALUES;
-    let engine = Engine::default();
     let control = Control::default();
     for expression in [
         b"histogram_quantile(1,{__name__=~\"n.+\"})".as_slice(),
@@ -596,17 +588,16 @@ fn histogram_hash_aliases_preserve_call_and_publication_boundaries() {
                             second
                         };
                     }
-                    let compiled = engine
-                        .compile(
-                            expression,
-                            EngineOptions {
-                                lookback_ms: 1500,
-                                delayed_name_removal: delayed,
-                                ..EngineOptions::default()
-                            },
-                            &control,
-                        )
-                        .unwrap();
+                    let compiled = CompiledQuery::compile(
+                        expression,
+                        EngineOptions {
+                            lookback_ms: 1500,
+                            delayed_name_removal: delayed,
+                            ..EngineOptions::default()
+                        },
+                        &control,
+                    )
+                    .unwrap();
                     let request = QueryRequest::Range {
                         start_ms: 1000,
                         end_ms: 4000,
@@ -661,12 +652,9 @@ fn a_label_with_an_empty_value_is_no_label() {
     ];
     provider.series[1].labels = vec![label(b"__name__", b"m"), label(b"id", b"2")];
     provider.series[1].source.sample = second_value;
-    let engine = Engine::default();
     let control = Control::default();
     let collect = |provider: &FixtureProvider, expression: &[u8], delayed| {
-        let query = engine
-            .compile(expression, options(delayed), &control)
-            .unwrap();
+        let query = CompiledQuery::compile(expression, options(delayed), &control).unwrap();
         query
             .collect(provider, QueryRequest::Instant { time_ms: 1000 }, &control)
             .map(|(result, _)| {
@@ -723,16 +711,13 @@ fn child_duplicate_errors_cannot_be_hidden_by_a_fold_or_filter() {
         ];
     }
     provider.series[1].source.sample = second_value;
-    let engine = Engine::default();
     let control = Control::default();
     for delayed in [false, true] {
         for (expression, output) in [
             (&b"sum({__name__=~\"a|b\",job=\"x\"}+0)"[..], Some(3.0)),
             (&b"sum(({__name__=~\"a|b\",job=\"x\"}+0)>100)"[..], None),
         ] {
-            let query = engine
-                .compile(expression, options(delayed), &control)
-                .unwrap();
+            let query = CompiledQuery::compile(expression, options(delayed), &control).unwrap();
             let result =
                 query.collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control);
             if !delayed {
@@ -813,7 +798,6 @@ fn mapped_range_order_is_deterministic_but_instant_and_fixed_order_are_preserved
                 } else {
                     negative_zero
                 };
-                let engine = Engine::default();
                 let control = Control::default();
                 let mapped = if native {
                     "histogram_sum(counter_total)"
@@ -852,9 +836,9 @@ fn mapped_range_order_is_deterministic_but_instant_and_fixed_order_are_preserved
                         1.0,
                     ),
                 ] {
-                    let query = engine
-                        .compile(expression.as_bytes(), options(delayed), &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(expression.as_bytes(), options(delayed), &control)
+                            .unwrap();
                     let (result, _) = query.collect(&provider, request, &control).unwrap();
                     assert_eq!(result.series.len(), 1, "{expression}");
                     assert!(
@@ -919,16 +903,14 @@ fn mapped_ranges_merge_disjoint_projected_aliases_at_the_source_boundary() {
                 provider.series[0].source.sample = early;
                 provider.series[1].source.sample = late;
                 provider.series[1].source.count = 1;
-                let engine = Engine::default();
                 let control = Control::default();
                 // Pinned Go rangeEval and unary cleanup merge aliases only at their owners.
                 for (expression, negative) in [
                     (&b"histogram_sum({job=\"x\"})"[..], false),
                     (&b"-(histogram_sum({job=\"x\"}))"[..], true),
                 ] {
-                    let query = engine
-                        .compile(expression, options(delayed), &control)
-                        .unwrap();
+                    let query =
+                        CompiledQuery::compile(expression, options(delayed), &control).unwrap();
                     let (result, _) = query
                         .collect(
                             &provider,
@@ -973,16 +955,14 @@ fn range_function_duplicate_detection_includes_disjoint_timelines() {
     }
     provider.series[0].source.sample = early_rate;
     provider.series[1].source.sample = late_rate;
-    let engine = Engine::default();
     let control = Control::default();
     for delayed in [false, true] {
-        let query = engine
-            .compile(
-                b"sum(rate({__name__=~\"a|b\"}[1s]))",
-                options(delayed),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"sum(rate({__name__=~\"a|b\"}[1s]))",
+            options(delayed),
+            &control,
+        )
+        .unwrap();
         let report = query.collect_reported(
             &provider,
             QueryRequest::Range {
@@ -1038,7 +1018,6 @@ fn source_group_hash_delimiters_can_merge_distinct_byte_labelsets() {
         (b"id".to_vec(), b"two".to_vec()),
     ];
     provider.series[1].source.sample = second_value;
-    let engine = Engine::default();
     let control = Control::default();
     for delayed in [false, true] {
         // Both selected keys encode as a FF b FF c FF d FF. The first
@@ -1049,9 +1028,8 @@ fn source_group_hash_delimiters_can_merge_distinct_byte_labelsets() {
             "sum by(a,c)(abs(m))",
             "sum without(id)(abs(m))",
         ] {
-            let query = engine
-                .compile(expression.as_bytes(), options(delayed), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(expression.as_bytes(), options(delayed), &control).unwrap();
             let (result, _) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
                 .unwrap();
@@ -1124,7 +1102,6 @@ fn a_group_first_productive_later_still_precedes_a_first_step_group() {
         ];
         series.source.sample = sample;
     }
-    let engine = Engine::default();
     let control = Control::default();
     for (delayed, inner) in [false, true].into_iter().flat_map(|delayed| {
         [
@@ -1135,13 +1112,12 @@ fn a_group_first_productive_later_still_precedes_a_first_step_group() {
         ]
         .map(|q| (delayed, q))
     }) {
-        let query = engine
-            .compile(
-                format!("min({inner})").as_bytes(),
-                options(delayed),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            format!("min({inner})").as_bytes(),
+            options(delayed),
+            &control,
+        )
+        .unwrap();
         let (result, _) = query
             .collect(
                 &provider,
@@ -1178,11 +1154,9 @@ fn delayed_cleanup_merges_disjoint_output_chunks_into_one_series() {
     }
     provider.series[0].source.sample = early_rate;
     provider.series[1].source.sample = late_rate;
-    let engine = Engine::default();
     let control = Control::default();
-    let query = engine
-        .compile(b"rate({__name__=~\"a|b\"}[1s])", options(true), &control)
-        .unwrap();
+    let query =
+        CompiledQuery::compile(b"rate({__name__=~\"a|b\"}[1s])", options(true), &control).unwrap();
     let (result, _) = query
         .collect(
             &provider,

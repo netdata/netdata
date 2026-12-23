@@ -268,15 +268,10 @@ impl MovingScan {
         row: &mut Row,
         member: impl FnMut(&SampleRef<'_>, i64, Grid, &Row) -> Result<Option<i64>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        #[cfg(feature = "netdata-provider")]
-        row.callback.released_through.set(0);
-        let result = self.advance_forward(reader, tick, row, member);
-        #[cfg(feature = "netdata-provider")]
-        {
-            let through = row.callback.released_through.replace(-1);
-            if through > 0 {
-                reader.acknowledge_release(through);
-            }
+        let (result, released) =
+            row.releasing(|row| self.advance_forward(reader, tick, row, member));
+        if let Some(through) = released {
+            reader.acknowledge_release(through);
         }
         result
     }
@@ -839,7 +834,7 @@ fn source_starts(operator: WindowOperator) -> bool {
 #[cfg(test)]
 mod expiry_tests {
     use super::*;
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     #[test]
     fn membership_clips_at_the_last_opening_and_the_end_of_the_grid() {
@@ -875,7 +870,7 @@ mod expiry_tests {
 
     #[test]
     fn expiry_recovers_after_saturation_and_exact_edge_deferral() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let mut credits = WindowUnits::<1>::new(3).unwrap();
         credits.receive(u64::MAX - 3, 0..1, &account);
         credits.receive(3, 0..2, &account);

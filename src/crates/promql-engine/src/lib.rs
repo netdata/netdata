@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Standalone typed PromQL expression core, qualified against a pinned reference.
-//! Includes bounded typed storage, partial paged evaluation and independently owned output.
-//! Source-bound qualification and the C boundary are described in tests/promql-conformance.
+//! The PromQL engine of the Netdata Agent and its Prometheus HTTP API, qualified against a pinned Prometheus.
+//! The design is in tests/promql-conformance/DESIGN.md.
 
-// The Agent links only the C interface, so the modules are private and the compiler reports
-// code that no C function reaches. The conformance helper programs need the Rust API and get
+// The Agent calls one function (`agent::interface`), so the modules are private and the compiler reports
+// code that it does not reach. The conformance helper programs need the Rust API and get
 // public modules with the `fixtures` feature. A development build fails on such code; a release
 // build only warns, so a newer compiler that finds more cannot break a packaged build.
 #![cfg_attr(
@@ -20,14 +19,11 @@
 #[cfg(panic = "abort")]
 compile_error!("PromQL requires panic=unwind for containment at its C boundary");
 
+mod agent;
 #[cfg(feature = "fixtures")]
 pub mod base;
 #[cfg(not(feature = "fixtures"))]
 mod base;
-#[cfg(feature = "fixtures")]
-pub mod c_abi;
-#[cfg(not(feature = "fixtures"))]
-mod c_abi;
 #[cfg(feature = "fixtures")]
 pub mod eval;
 #[cfg(not(feature = "fixtures"))]
@@ -44,6 +40,7 @@ mod functions;
 pub mod histogram;
 #[cfg(not(feature = "fixtures"))]
 mod histogram;
+mod http;
 #[cfg(feature = "fixtures")]
 pub mod model;
 #[cfg(not(feature = "fixtures"))]
@@ -62,14 +59,6 @@ pub mod support;
 mod support;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod testing;
-
-/// The C interface's Rust layouts and constants, which the C-program harness's layout probe
-/// compares with the header in the product library (tests/promql-conformance/c_embedding.py).
-/// Every item exported here is exempt from the dead-code guard, so export nothing else.
-#[doc(hidden)]
-pub mod abi_layout {
-    pub use crate::c_abi::types;
-}
 
 #[cfg(feature = "fixtures")]
 pub use functions::aggregate::topk::ratio_sampler_fixture;

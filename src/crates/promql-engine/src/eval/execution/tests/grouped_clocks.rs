@@ -180,13 +180,15 @@ fn nested_grouped_clocks_unequal_members() {
     for page in [1, 17, 1024] {
         for groups in [4, 16] {
             for leaf in ["m_total", "rate(m_total[3s])"] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let expression =
                     format!("max_over_time((sum by(id)(sum by(id,member)({leaf})))[8s:1s])");
-                let query = engine
-                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let mut provider = FixtureProvider::new(16, page, groups * 3);
                 provider.filter_selectors = true;
                 for (position, series) in provider.series.iter_mut().enumerate() {
@@ -233,13 +235,15 @@ fn projected_grouped_clocks_results() {
                     "label_join({group},\"service\",\"\",\"id\")",
                     "label_replace({group},\"service\",\"$1\",\"id\",\"(.*)\")",
                 ] {
-                    let engine = Engine::default();
                     let control = Control::default();
                     let body = call.replace("{group}", &format!("sum by(id)({leaf})"));
                     let expression = format!("max_over_time(({body})[8s:1s])");
-                    let query = engine
-                        .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        expression.as_bytes(),
+                        EngineOptions::default(),
+                        &control,
+                    )
+                    .unwrap();
                     let provider = grouped_subquery_provider(page, count);
                     let report = query.collect_reported(
                         &provider,
@@ -292,7 +296,6 @@ fn grouped_selector_clocks_results_case(nested: bool) {
     ] {
         for page in [1, 17, 1024] {
             for count in [4, 16] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let child = if nested {
                     "max by(id,member)(m_total)"
@@ -300,9 +303,12 @@ fn grouped_selector_clocks_results_case(nested: bool) {
                     "m_total"
                 };
                 let expression = format!("max_over_time(({aggregate} by(id)({child}))[8s:1s])");
-                let query = engine
-                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let provider = grouped_subquery_provider(page, count);
                 let report = query.collect_reported(
                     &provider,
@@ -461,7 +467,6 @@ fn value_mapped_grouped_clocks_filtering() {
                 ("-clamp({child},10,2)", true),
                 ("+(clamp(({child}),NaN,100))", false),
             ] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let group = "sum by(id)(rate(m_total[3s]))";
                 let child = if ratio {
@@ -471,9 +476,12 @@ fn value_mapped_grouped_clocks_filtering() {
                 };
                 let body = template.replace("{child}", &child);
                 let expression = format!("last_over_time(({body})[8s:1s])");
-                let query = engine
-                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let provider = if ratio {
                     grouped_ratio_provider(page, 4)
                 } else {
@@ -625,7 +633,6 @@ fn value_mapped_grouped_clocks_results() {
         for count in [4, 16] {
             for ratio in [false, true] {
                 for &(template, expected) in cases {
-                    let engine = Engine::default();
                     let control = Control::default();
                     let group = "sum by(id)(rate(m_total[3s]))";
                     let child = if ratio {
@@ -635,9 +642,12 @@ fn value_mapped_grouped_clocks_results() {
                     };
                     let body = template.replace("{child}", &child);
                     let expression = format!("last_over_time(({body})[8s:1s])");
-                    let query = engine
-                        .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        expression.as_bytes(),
+                        EngineOptions::default(),
+                        &control,
+                    )
+                    .unwrap();
                     let provider = if ratio {
                         grouped_ratio_provider(page, count)
                     } else {
@@ -851,7 +861,6 @@ fn grouped_arithmetic_clocks_results() {
         for count in [4, 16] {
             for ratio in [false, true] {
                 for &(operator, scalar_left, expected) in cases {
-                    let engine = Engine::default();
                     let control = Control::default();
                     let group = "sum by(id)(rate(m_total[3s]))";
                     let child = if ratio {
@@ -865,9 +874,12 @@ fn grouped_arithmetic_clocks_results() {
                         format!("({child}) {operator} 2")
                     };
                     let expression = format!("last_over_time(({body})[8s:1s])");
-                    let query = engine
-                        .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                        .unwrap();
+                    let query = CompiledQuery::compile(
+                        expression.as_bytes(),
+                        EngineOptions::default(),
+                        &control,
+                    )
+                    .unwrap();
                     let provider = if ratio {
                         grouped_ratio_provider(page, count)
                     } else {
@@ -943,7 +955,6 @@ fn grouped_arithmetic_clocks_nonfinite_samples_remain_present() {
                 ("*", false, 0.0),
                 ("/", true, 0.0),
             ] {
-                let engine = Engine::default();
                 let control = Control::default();
                 let group = "sum by(id)(rate(m_total[3s]))";
                 let child = if ratio {
@@ -957,9 +968,12 @@ fn grouped_arithmetic_clocks_nonfinite_samples_remain_present() {
                     format!("({child}) {operator} 0")
                 };
                 let expression = format!("last_over_time(({body})[8s:1s])");
-                let query = engine
-                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    expression.as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
                 let provider = if ratio {
                     grouped_ratio_provider(page, 4)
                 } else {
@@ -1034,7 +1048,6 @@ fn grouped_comparison_clocks_results() {
             for ratio in [false, true] {
                 for boolean in [false, true] {
                     for scalar_left in [false, true] {
-                        let engine = Engine::default();
                         let control = Control::default();
                         let group = "sum by(id)(rate(m_total[3s]))";
                         let child = if ratio {
@@ -1055,9 +1068,12 @@ fn grouped_comparison_clocks_results() {
                             "count_over_time"
                         };
                         let expression = format!("{function}(({comparison})[8s:1s])");
-                        let query = engine
-                            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                            .unwrap();
+                        let query = CompiledQuery::compile(
+                            expression.as_bytes(),
+                            EngineOptions::default(),
+                            &control,
+                        )
+                        .unwrap();
                         let provider = if ratio {
                             grouped_ratio_provider(page, count)
                         } else {
@@ -1216,9 +1232,8 @@ fn grouped_histogram_discovery_preserves_changing_results_and_paged_reads_case(
                 .skip(if full_matrix { 0 } else { 1 })
                 .take(if full_matrix { 3 } else { 1 })
                 {
-                    let engine = Engine::default();
                     let control = Control::default();
-                    let query = engine.compile(
+                    let query = CompiledQuery::compile(
                         format!("{function}_over_time((histogram_quantile(.5,{aggregate} by(id,le)({rate_function}(duration_bucket[3s]))))[8s:1s])").as_bytes(),
                         options(delayed), &control,
                     ).unwrap();
@@ -1291,9 +1306,8 @@ fn grouped_histogram_discovery_preserves_every_required_delivery_read_failure_ca
     for &(rate_function, _) in grouped_clock_rates(full_matrix) {
         let request = QueryRequest::Instant { time_ms: 8000 };
         for &page in grouped_clock_pages(full_matrix) {
-            let engine = Engine::default();
             let control = Control::default();
-            let query = engine.compile(
+            let query = CompiledQuery::compile(
                 format!("max_over_time((histogram_quantile(.5,{aggregate} by(id,le)({rate_function}(duration_bucket[3s]))))[4s:1s])").as_bytes(),
                 EngineOptions::default(), &control,
             ).unwrap();
@@ -1301,7 +1315,7 @@ fn grouped_histogram_discovery_preserves_every_required_delivery_read_failure_ca
             let mut sink = RecordingSink::default();
             let report = query.execute_reported(&provider, request, &control, &mut sink);
             assert!(report.result.is_ok());
-            assert!(sink.begun && sink.committed && !sink.aborted);
+            assert!(sink.begun && sink.committed);
             let last = provider
                 .series
                 .iter()
@@ -1319,7 +1333,7 @@ fn grouped_histogram_discovery_preserves_every_required_delivery_read_failure_ca
                     assert!(
                         matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes == b"injected page failure")
                     );
-                    assert!(sink.begun && sink.aborted && !sink.committed);
+                    assert!(sink.begun && !sink.committed);
                     assert_eq!(
                         provider.series[position]
                             .source
@@ -1355,14 +1369,13 @@ fn grouped_histogram_discovery_keeps_cold_completion_fresh_reads_and_clearing_ca
         _ => 5.0 / 7.0,
     };
     for &page in grouped_clock_pages(full_matrix) {
-        let engine = Engine::default();
         let control = Control::default();
         let expression = format!(
             "max_over_time((histogram_quantile(.5,{aggregate} by(id,le)(rate(duration_bucket[3s]))))[4s:1s])"
         );
-        let compiled = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let compiled =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let provider = grouped_histogram_provider(page, 2);
         let (answer, _) = compiled
             .collect(&provider, QueryRequest::Instant { time_ms: 8000 }, &control)
@@ -1408,14 +1421,16 @@ fn grouped_ratio_clocks_preserve_results_statistics_and_paged_reads_case(
                     .into_iter()
                     .take(if full_matrix { 4 } else { 1 })
                     {
-                        let engine = Engine::default();
                         let control = Control::default();
                         let expression = format!(
                             "{function}(({aggregate} by(id)({rate_function}(m_total[3s])) / {aggregate} by(id)({rate_function}(n_total[3s])))[8s:1s])"
                         );
-                        let query = engine
-                            .compile(expression.as_bytes(), options(delayed), &control)
-                            .unwrap();
+                        let query = CompiledQuery::compile(
+                            expression.as_bytes(),
+                            options(delayed),
+                            &control,
+                        )
+                        .unwrap();
                         let provider = grouped_ratio_provider(page, count);
                         let report = query.collect_reported(
                             &provider,
@@ -1559,10 +1574,8 @@ fn grouped_ratio_clocks_preserve_every_required_delivery_read_failure_case_with_
     for &(rate_function, _) in grouped_clock_rates(full_matrix) {
         let request = QueryRequest::Instant { time_ms: 8000 };
         for &page in grouped_clock_pages(full_matrix) {
-            let engine = Engine::default();
             let control = Control::default();
-            let query = engine
-                .compile(
+            let query = CompiledQuery::compile(
                     grouped_map_test_expression(format!("max_over_time(({aggregate} by(id)({rate_function}(m_total[3s])) / {aggregate} by(id)({rate_function}(n_total[3s])))[4s:1s])"), wrapper)
                         .as_bytes(),
                     EngineOptions { delayed_name_removal: delayed, ..EngineOptions::default() },
@@ -1573,7 +1586,7 @@ fn grouped_ratio_clocks_preserve_every_required_delivery_read_failure_case_with_
             let mut sink = RecordingSink::default();
             let report = query.execute_reported(&provider, request, &control, &mut sink);
             assert!(report.result.is_ok());
-            assert!(sink.begun && sink.committed && !sink.aborted);
+            assert!(sink.begun && sink.committed);
             let last = provider
                 .series
                 .iter()
@@ -1592,7 +1605,7 @@ fn grouped_ratio_clocks_preserve_every_required_delivery_read_failure_case_with_
                         matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes))))
                         if &**bytes == b"injected page failure")
                     );
-                    assert!(sink.begun && sink.aborted && !sink.committed);
+                    assert!(sink.begun && !sink.committed);
                     assert_eq!(
                         provider.series[position]
                             .source
@@ -1638,14 +1651,16 @@ fn grouped_subquery_clocks_preserve_results_statistics_and_paged_reads_case(
                     .into_iter()
                     .take(if full_matrix { 4 } else { 1 })
                     {
-                        let engine = Engine::default();
                         let control = Control::default();
                         let expression = format!(
                             "{function}(({aggregate} by(id)({rate_function}(m_total[3s])))[8s:1s])"
                         );
-                        let query = engine
-                            .compile(expression.as_bytes(), options(delayed), &control)
-                            .unwrap();
+                        let query = CompiledQuery::compile(
+                            expression.as_bytes(),
+                            options(delayed),
+                            &control,
+                        )
+                        .unwrap();
                         let provider = grouped_subquery_provider(page, count);
                         let report = query.collect_reported(
                             &provider,
@@ -1768,18 +1783,16 @@ fn dry_progress_preserves_first_final_and_later_child_failures() {
 
     for page in [1, 17, 1024] {
         for delayed in [false, true] {
-            let engine = Engine::default();
             let control = Control::default();
-            let query = engine
-                .compile(
-                    b"quantile_over_time(.5,(sum by(instance)(counter_total))[4s:1s])",
-                    EngineOptions {
-                        delayed_name_removal: delayed,
-                        ..Default::default()
-                    },
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                b"quantile_over_time(.5,(sum by(instance)(counter_total))[4s:1s])",
+                EngineOptions {
+                    delayed_name_removal: delayed,
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
             let request = QueryRequest::Range {
                 start_ms: 4000,
                 end_ms: 12000,
@@ -1809,7 +1822,7 @@ fn dry_progress_preserves_first_final_and_later_child_failures() {
                         "page={page} delayed={delayed} position={position} acquisition={acquisition} total={total}: {:?}",
                         report.result
                     );
-                    assert!(sink.begun && sink.aborted && !sink.committed);
+                    assert!(sink.begun && !sink.committed);
                     provider.assert_closed();
                 }
             }
@@ -1864,21 +1877,24 @@ fn grouped_subquery_clocks_preserve_every_required_delivery_read_failure_case_wi
         let wrapper = wrapper.as_deref();
         let request = QueryRequest::Instant { time_ms: 8000 };
         for &page in grouped_clock_pages(full_matrix) {
-            let engine = Engine::default();
             let control = Control::default();
-            let query = engine
-                .compile(
-                    grouped_map_test_expression(format!("max_over_time(({aggregate} by(id)({rate_function}(m_total[3s])))[4s:1s])"), wrapper)
-                        .as_bytes(),
-                    settings,
-                    &control,
+            let query = CompiledQuery::compile(
+                grouped_map_test_expression(
+                    format!(
+                        "max_over_time(({aggregate} by(id)({rate_function}(m_total[3s])))[4s:1s])"
+                    ),
+                    wrapper,
                 )
-                .unwrap();
+                .as_bytes(),
+                settings,
+                &control,
+            )
+            .unwrap();
             let provider = grouped_subquery_provider(page, 2);
             let mut sink = RecordingSink::default();
             let report = query.execute_reported(&provider, request, &control, &mut sink);
             assert!(report.result.is_ok());
-            assert!(sink.begun && sink.committed && !sink.aborted);
+            assert!(sink.begun && sink.committed);
             let last = provider
                 .series
                 .iter()
@@ -1897,7 +1913,7 @@ fn grouped_subquery_clocks_preserve_every_required_delivery_read_failure_case_wi
                         matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes))))
                         if &**bytes == b"injected page failure")
                     );
-                    assert!(sink.begun && sink.aborted && !sink.committed);
+                    assert!(sink.begun && !sink.committed);
                     assert_eq!(
                         provider.series[position]
                             .source
@@ -1954,10 +1970,8 @@ fn grouped_ratio_clocks_keep_group_and_pair_completion_separate_case_with_delaye
             .copied()
             .flat_map(|page| [(page, "none"), (page, "right"), (page, "both")])
         {
-            let engine = Engine::default();
             let control = Control::default();
-            let compiled = engine
-                .compile(
+            let compiled = CompiledQuery::compile(
                     grouped_map_test_expression(format!("max_over_time(({aggregate} by(id)({rate_function}(m_total[3s])) / {aggregate} by(id)({rate_function}(n_total[3s])))[4s:1s])"), wrapper)
                         .as_bytes(),
                     EngineOptions { delayed_name_removal: delayed, ..EngineOptions::default() },
@@ -2053,12 +2067,11 @@ fn projected_grouped_clocks_validation_errors() {
             true,
         ),
     ] {
-        let engine = Engine::default();
         let control = Control::default();
         let expression = format!("max_over_time(({body})[4s:1s])");
-        let compiled = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
+        let compiled =
+            CompiledQuery::compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
         let mut provider = grouped_subquery_provider(17, 2);
         if invalid_pattern {
             for row in &mut provider.series {
@@ -2093,7 +2106,7 @@ fn projected_grouped_clocks_validation_errors() {
                 )))
             ));
         }
-        assert!(sink.begun && sink.aborted && !sink.committed);
+        assert!(sink.begun && !sink.committed);
         provider.assert_closed();
     }
 }
@@ -2239,7 +2252,6 @@ fn grouped_clocks_completion_case_with_options(
 ) {
     for &(rate_function, _) in grouped_clock_rates(full_matrix) {
         for &page in grouped_clock_pages(full_matrix) {
-            let engine = Engine::default();
             let control = Control::default();
             let leaf = format!("{rate_function}(m_total[3s])");
             let leaf = if nested {
@@ -2247,17 +2259,16 @@ fn grouped_clocks_completion_case_with_options(
             } else {
                 leaf
             };
-            let compiled = engine
-                .compile(
-                    grouped_map_test_expression(
-                        format!("max_over_time(({aggregate} by(id)({leaf}))[4s:1s])"),
-                        wrapper,
-                    )
-                    .as_bytes(),
-                    settings,
-                    &control,
+            let compiled = CompiledQuery::compile(
+                grouped_map_test_expression(
+                    format!("max_over_time(({aggregate} by(id)({leaf}))[4s:1s])"),
+                    wrapper,
                 )
-                .unwrap();
+                .as_bytes(),
+                settings,
+                &control,
+            )
+            .unwrap();
             let mut provider = grouped_subquery_provider(page, 2);
             if fault {
                 provider.series[0].source.fail_page = Some(0);

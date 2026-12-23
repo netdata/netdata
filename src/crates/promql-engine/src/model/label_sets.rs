@@ -428,7 +428,7 @@ pub(crate) fn write_checked(
 #[cfg(test)]
 mod projection_tests {
     use super::*;
-    use crate::base::accounting::EngineAccounting;
+    use crate::base::accounting::QueryAccounting;
 
     fn labels(values: &[(&[u8], &[u8])]) -> OwnedLabels {
         let mut result = OwnedLabels::new();
@@ -459,8 +459,7 @@ mod projection_tests {
 
     #[test]
     fn matching_views_keep_canonical_identity_raw_order_and_interleaved_omissions() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let inputs: &[&[(&[u8], &[u8])]] = &[
             &[],
             &[(b"__name__", b"m")],
@@ -545,8 +544,7 @@ mod projection_tests {
 
     #[test]
     fn matching_views_agree_whether_or_not_labels_are_filtered() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let mut matching = matching(b"a");
         let name = b"c".to_vec();
         matching.labels.as_mut().unwrap().push(name);
@@ -569,8 +567,7 @@ mod projection_tests {
 
     #[test]
     fn matching_views_validate_selected_fields_and_leave_omitted_fields_unencoded() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let matching = matching(b"keep");
         let base = labels(&[(b"keep", b"value")]);
         let (expected, hash) = matching_view(&base, &matching, &account).unwrap();
@@ -595,8 +592,7 @@ mod projection_tests {
 
     #[test]
     fn borrowed_keys_keep_canonical_boundaries_split_aliases_and_complete_bytes() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let empty = OwnedLabels::new();
         for (width, prefix) in [
             (1, &[1][..]),
@@ -664,8 +660,7 @@ mod projection_tests {
 
     #[test]
     fn byte_comparisons_count_the_bytes_they_compare() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         for width in [0, 1, 1023, 1024, 1025, 2049] {
             let left = vec![b'x'; width];
             let mut changed = left.clone();
@@ -694,8 +689,7 @@ mod projection_tests {
 
     #[test]
     fn shared_label_equality_handles_empty_sets_and_pairs() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let empty = OwnedLabels::new();
         let value = vec![255; 4097];
         let source = labels(&[(b"first", b"x"), (b"value", &value)]);
@@ -710,8 +704,7 @@ mod projection_tests {
 
     #[test]
     fn borrowed_key_comparisons_count_their_work_in_batches() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         for width in [1, 254, 255, 1023, 1024, 1025, 32769] {
             let value = vec![b'x'; width];
             let left = labels(&[(b"a", &value)]);
@@ -776,8 +769,7 @@ mod projection_tests {
         // name is no failure.
         for operator in [TokenKind::DIV, TokenKind::EQLC] {
             for drop_name in [false, true] {
-                let engine = EngineAccounting::default();
-                let account = engine.query();
+                let account = QueryAccounting::default();
                 let source = labels(&[
                     (b"", b"generated"),
                     (b"__name__", b"m"),
@@ -797,8 +789,7 @@ mod projection_tests {
 
     #[test]
     fn compact_projection_keeps_matching_and_group_include_semantics() {
-        let engine = EngineAccounting::default();
-        let account = engine.query();
+        let account = QueryAccounting::default();
         let source = labels(&[
             (b"__name__", b"m"),
             (b"__type__", b"gauge"),

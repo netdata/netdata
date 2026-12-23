@@ -31,7 +31,6 @@ fn native_maps_preserve_results_and_apply_source_copy_between_operators() {
         let mut provider = FixtureProvider::new(3, page, 1);
         provider.series[0].source.sample = sample;
         provider.series[0].labels = vec![(b"__name__".to_vec(), b"m".to_vec())];
-        let engine = Engine::default();
         let control = Control::default();
         for delayed in [false, true] {
             for (source, zero, count, sum) in [
@@ -44,9 +43,8 @@ fn native_maps_preserve_results_and_apply_source_copy_between_operators() {
                 ("-m", -0.0, -3.0, -5.0),
                 ("-(-m)", -0.0, 3.0, 5.0),
             ] {
-                let query = engine
-                    .compile(source.as_bytes(), options(delayed), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(source.as_bytes(), options(delayed), &control).unwrap();
                 for request in [
                     QueryRequest::Instant { time_ms: 3500 },
                     QueryRequest::Range {
@@ -84,9 +82,8 @@ fn native_maps_preserve_results_and_apply_source_copy_between_operators() {
                     "PromQL info: incompatible sample types encountered for binary operator \"/\": float / histogram (1:1)",
                 ),
             ] {
-                let query = engine
-                    .compile(source.as_bytes(), options(delayed), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(source.as_bytes(), options(delayed), &control).unwrap();
                 let (result, _) = query
                     .collect(&provider, QueryRequest::Instant { time_ms: 3500 }, &control)
                     .unwrap();
@@ -151,15 +148,13 @@ fn native_projections_filter_floats_and_preserve_source_metadata_policy() {
                 ("histogram_stdvar", 1.0),
                 ("histogram_stddev", 1.0),
             ] {
-                let engine = Engine::default();
                 let control = Control::default();
-                let query = engine
-                    .compile(
-                        format!("{function}(m)").as_bytes(),
-                        options(delayed),
-                        &control,
-                    )
-                    .unwrap();
+                let query = CompiledQuery::compile(
+                    format!("{function}(m)").as_bytes(),
+                    options(delayed),
+                    &control,
+                )
+                .unwrap();
                 for time_ms in [1000, 2000, 3500, 4000] {
                     let (result, _) = query
                         .collect(&provider, QueryRequest::Instant { time_ms }, &control)
@@ -182,7 +177,6 @@ fn native_projections_filter_floats_and_preserve_source_metadata_policy() {
                     }
                 }
             }
-            let engine = Engine::default();
             let control = Control::default();
             for (source, expected) in [
                 ("timestamp(m)", 3.0f64),
@@ -192,9 +186,8 @@ fn native_projections_filter_floats_and_preserve_source_metadata_policy() {
                 ("timestamp(histogram_sum(m))", 3.5),
                 ("timestamp(last_over_time((m[3s])))", 3.5),
             ] {
-                let query = engine
-                    .compile(source.as_bytes(), options(delayed), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(source.as_bytes(), options(delayed), &control).unwrap();
                 let (result, _) = query
                     .collect(&provider, QueryRequest::Instant { time_ms: 3500 }, &control)
                     .unwrap();
@@ -224,18 +217,16 @@ fn numeric_map_parameters_keep_history_independent_working_memory() {
         for count in [2048, 100_000] {
             let mut provider = FixtureProvider::new(count, page, 1);
             provider.series[0].source.sample = sample;
-            let engine = Engine::default();
             let control = Control::default();
-            let query = engine
-                .compile(
-                    b"round(abs(counter_total),scalar(vector(0.5)))",
-                    EngineOptions {
-                        lookback_ms: 200_000_000,
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
+            let query = CompiledQuery::compile(
+                b"round(abs(counter_total),scalar(vector(0.5)))",
+                EngineOptions {
+                    lookback_ms: 200_000_000,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
             let (result, observations) = query
                 .collect(
                     &provider,

@@ -6,6 +6,13 @@ pub const STALE_NAN_BITS: u64 = 0x7ff0_0000_0000_0002;
 #[derive(Clone, Copy, Debug)]
 pub enum SampleValueRef<'a> {
     Float(f64),
+    #[cfg_attr(
+        not(any(test, feature = "fixtures")),
+        expect(
+            dead_code,
+            reason = "made by the storage of tests and helpers; the Agent stores only floats"
+        )
+    )]
     IntegerHistogram(IntegerHistogramRef<'a>),
     FloatHistogram(FloatHistogramRef<'a>),
 }

@@ -27,10 +27,8 @@ fn aggregate_parameter_and_extended_windows_stop_on_later_ticks_when_cancelled()
         "max(changes(counter_total[50s] anchored @ 100))".to_string(),
     ] {
         for page in [1, 17, 1024] {
-            let engine = Engine::default();
-            let query = engine
-                .compile(source.as_bytes(), options, &Control::default())
-                .unwrap();
+            let query =
+                CompiledQuery::compile(source.as_bytes(), options, &Control::default()).unwrap();
             let mut provider = FixtureProvider::new(400, page, 3);
             provider.series[2].labels[0].1 = b"p".to_vec();
             provider.series[2].source.sample = p_sample;
@@ -57,7 +55,7 @@ fn aggregate_parameter_and_extended_windows_stop_on_later_ticks_when_cancelled()
             // Most of the work is the 200 ticks after the first, so the cancellation lands there.
             for remaining in [work / 2, work * 3 / 4] {
                 let control = Control::default();
-                let account = engine.accounting.query();
+                let account = QueryAccounting::default();
                 let report = crate::testing::test_storage::interrupt_after_work(
                     &account,
                     &control,
@@ -153,25 +151,23 @@ fn dense_point(index: usize) -> Sample {
 
 /// The largest work charged after a cancellation, over landing points spread over the query.
 fn cancellation_overshoot(
-    engine: &Engine,
     query: &CompiledQuery,
     provider: &FixtureProvider,
     request: QueryRequest,
     landings: u64,
 ) -> u64 {
-    cancellation_overshoot_with(engine, provider, landings, |control, account| {
+    cancellation_overshoot_with(provider, landings, |control, account| {
         query.collect_reported_in(provider, request, control, account)
     })
 }
 
 /// The same measure for any way of running the query, such as through a particular sink.
 fn cancellation_overshoot_with<T>(
-    engine: &Engine,
     provider: &FixtureProvider,
     landings: u64,
     run: impl Fn(&Control, &QueryAccounting) -> ExecutionReport<T>,
 ) -> u64 {
-    let complete = run(&Control::default(), &engine.accounting.query());
+    let complete = run(&Control::default(), &QueryAccounting::default());
     assert!(complete.result.is_ok(), "{:?}", complete.result.err());
     let total = complete.observations.work;
     drop(complete);
@@ -180,7 +176,7 @@ fn cancellation_overshoot_with<T>(
     for landing in 1..=landings {
         let remaining = (total * landing / (landings + 1)).max(1);
         let control = Control::default();
-        let account = engine.accounting.query();
+        let account = QueryAccounting::default();
         let (report, after) =
             crate::testing::test_storage::interrupt_after_units(&control, remaining, || {
                 run(&control, &account)
@@ -215,7 +211,6 @@ fn dense_provider(points: usize, series: usize) -> FixtureProvider {
 
 #[test]
 fn computed_window_replay_observes_cancellation_inside_the_window() {
-    let engine = Engine::default();
     let mut provider = dense_provider(8_000, 3);
     provider.series[2].labels[0].1 = b"p".to_vec();
     let body = r#"(counter_total{instance="0"} * 0 or counter_total{instance="1"} * 0 + 10)"#;
@@ -223,22 +218,19 @@ fn computed_window_replay_observes_cancellation_inside_the_window() {
         format!("quantile(scalar(sum_over_time(p[7s:1ms] @ 7.99)) / 1e12, {body})"),
         format!("quantile(scalar(rate(p[7s:1ms] @ 7.99)) / 1e3, {body})"),
     ] {
-        let query = engine
-            .compile(
-                source.as_bytes(),
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
-        let worst =
-            cancellation_overshoot(&engine, &query, &provider, range(8_000, 9_000, 1000), 16);
+        let query = CompiledQuery::compile(
+            source.as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+        let worst = cancellation_overshoot(&query, &provider, range(8_000, 9_000, 1000), 16);
         assert!(worst <= WORK_PER_STRIDE, "{source}: {worst}");
     }
 }
 
 #[test]
 fn aggregated_window_routes_observe_cancellation_inside_a_member_window() {
-    let engine = Engine::default();
     let provider = dense_provider(40_000, 2);
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
@@ -247,35 +239,30 @@ fn aggregated_window_routes_observe_cancellation_inside_a_member_window() {
         "sum(rate(counter_total[39s] @ 39.99))",
         "sum(quantile_over_time(0.5, counter_total[39s]))",
     ] {
-        let query = engine
-            .compile(source.as_bytes(), options, &Control::default())
-            .unwrap();
-        let worst =
-            cancellation_overshoot(&engine, &query, &provider, range(40_000, 42_000, 1000), 64);
+        let query =
+            CompiledQuery::compile(source.as_bytes(), options, &Control::default()).unwrap();
+        let worst = cancellation_overshoot(&query, &provider, range(40_000, 42_000, 1000), 64);
         assert!(worst <= WORK_PER_STRIDE, "{source}: {worst}");
     }
 }
 
 #[test]
 fn changing_stored_window_observes_cancellation_inside_a_member_window() {
-    let engine = Engine::default();
     // Re-evaluated at every tick over the matrix read at the first tick.
     let provider = dense_provider(40_000, 2);
     let source = "sum(predict_linear(counter_total[39s] @ 39.99, 1))";
-    let query = engine
-        .compile(
-            source.as_bytes(),
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
-    let worst = cancellation_overshoot(&engine, &query, &provider, range(40_000, 44_000, 1000), 64);
+    let query = CompiledQuery::compile(
+        source.as_bytes(),
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let worst = cancellation_overshoot(&query, &provider, range(40_000, 44_000, 1000), 64);
     assert!(worst <= WORK_PER_STRIDE, "{source}: {worst}");
 }
 
 #[test]
 fn range_steps_over_many_members_observe_cancellation_inside_a_step() {
-    let engine = Engine::default();
     // Every member's page is resident after the first step; later steps load no page.
     let provider = FixtureProvider::new(8, 8, 4000);
     for source in [
@@ -283,36 +270,36 @@ fn range_steps_over_many_members_observe_cancellation_inside_a_step() {
         "counter_total * 2",
         "topk(5, counter_total)",
     ] {
-        let query = engine
-            .compile(
-                source.as_bytes(),
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
-        let worst = cancellation_overshoot(&engine, &query, &provider, range(1000, 8000, 1000), 64);
+        let query = CompiledQuery::compile(
+            source.as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+        // The sort of a collected result has no check, so this needs a sink that does no work.
+        let request = range(1000, 8000, 1000);
+        let worst = cancellation_overshoot_with(&provider, 64, |control, account| {
+            let mut sink = Transaction::default();
+            query.execute_reported_in(&provider, request, control, &mut sink, account)
+        });
         assert!(worst <= 4000 * WORK_PER_SERIES, "{source}: {worst}");
     }
 }
 
 #[test]
 fn half_interval_range_steps_observe_cancellation_inside_a_step_without_points() {
-    let engine = Engine::default();
     // Samples every second and steps every half second: at every other step no member delivers
     // a point, and each member re-uses the point it holds.
     let provider = FixtureProvider::new(8, 8, 4000);
     let request = range(1000, 8000, 500);
     for source in ["counter_total", "sum(counter_total)"] {
-        let query = engine
-            .compile(
-                source.as_bytes(),
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
-        // The collecting sink checks at each point it stores, which would hide the gap; this
-        // sink does no work per point, as a streaming C consumer.
-        let worst = cancellation_overshoot_with(&engine, &provider, 64, |control, account| {
+        let query = CompiledQuery::compile(
+            source.as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+        let worst = cancellation_overshoot_with(&provider, 64, |control, account| {
             let mut sink = Transaction::default();
             query.execute_reported_in(&provider, request, control, &mut sink, account)
         });
@@ -332,7 +319,6 @@ fn window_quantile_sort_observes_cancellation_inside_the_sort() {
         }
     }
 
-    let engine = Engine::default();
     let mut provider = FixtureProvider::new(20_000, 20_000, 1);
     provider.series[0].source.sample = signed_zero_point;
     let mut options = EngineOptions::default();
@@ -341,11 +327,9 @@ fn window_quantile_sort_observes_cancellation_inside_the_sort() {
         "quantile_over_time(0.5, counter_total[20s])",
         "mad_over_time(counter_total[20s])",
     ] {
-        let query = engine
-            .compile(source.as_bytes(), options, &Control::default())
-            .unwrap();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), options, &Control::default()).unwrap();
         let worst = cancellation_overshoot(
-            &engine,
             &query,
             &provider,
             QueryRequest::Instant { time_ms: 19_999 },
@@ -357,7 +341,6 @@ fn window_quantile_sort_observes_cancellation_inside_the_sort() {
 
 #[test]
 fn no_operator_works_long_without_a_check() {
-    let engine = Engine::default();
     let mut options = EngineOptions::default();
     options.parser.experimental_functions = true;
     options.parser.extended_range_selectors = true;
@@ -374,18 +357,83 @@ fn no_operator_works_long_without_a_check() {
         ),
     ] {
         for source in SHAPES {
-            let query = engine
-                .compile(source.as_bytes(), options, &Control::default())
-                .unwrap();
-            let account = engine.accounting.query();
+            let query =
+                CompiledQuery::compile(source.as_bytes(), options, &Control::default()).unwrap();
+            let account = QueryAccounting::default();
             let control = Control::default();
             let (report, longest) = crate::testing::test_storage::longest_stretch(|| {
-                query.collect_reported_in(&provider, request, &control, &account)
+                let mut sink = Transaction::default();
+                query.execute_reported_in(&provider, request, &control, &mut sink, &account)
             });
             assert!(report.result.is_ok(), "{source}: {:?}", report.result.err());
             assert!(longest <= bound, "{source}: {longest}");
-            drop(report);
             provider.assert_closed();
+        }
+    }
+}
+
+#[test]
+fn every_operator_closes_its_series_when_the_query_fails() {
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    let request = range(3000, 8000, 1000);
+    for delayed in [false, true] {
+        options.delayed_name_removal = delayed;
+        for page_size in [1, 17] {
+            for source in SHAPES.iter().filter(|source| **source != "vector(1)") {
+                let query = CompiledQuery::compile(source.as_bytes(), options, &Control::default())
+                    .unwrap();
+                for stopped in [false, true] {
+                    // The read of the last sample of the last series, or of its only page.
+                    let page = Some(7 / page_size);
+                    let mut provider = FixtureProvider::new(8, page_size, 4);
+                    let series = &mut provider.series[3].source;
+                    if stopped {
+                        series.cancel_position = page;
+                    } else {
+                        series.fail_position = page;
+                    }
+                    let report = query.collect_reported(&provider, request, &Control::default());
+                    assert!(
+                        match &report.result {
+                            Err(ExecutionError::Evaluation(
+                                EvaluationError::Interrupted(_)
+                                | EvaluationError::Storage(StorageError::Interrupted(_)),
+                            )) => stopped,
+                            Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                                StorageError::Provider(_),
+                            ))) => !stopped,
+                            _ => false,
+                        },
+                        "{source}: {:?}",
+                        report.result.as_ref().err()
+                    );
+                    provider.assert_closed();
+                }
+                if delayed {
+                    continue;
+                }
+
+                let provider = FixtureProvider::new(8, page_size, 4);
+                for (fail_on_chunk, expected) in [(true, "chunk"), (false, "commit")] {
+                    let mut sink = Transaction {
+                        fail_on_chunk,
+                        fail_on_commit: true,
+                        ..Transaction::default()
+                    };
+                    let control = Control::default();
+                    let report = query.execute_reported(&provider, request, &control, &mut sink);
+                    // An operator without a result fails only at the end.
+                    let expected = if sink.points == 0 { "commit" } else { expected };
+                    assert!(
+                        matches!(&report.result, Err(ExecutionError::Sink(bytes))
+                            if &**bytes == expected.as_bytes()),
+                        "{source}: {:?}",
+                        report.result.as_ref().err()
+                    );
+                    provider.assert_closed();
+                }
+            }
         }
     }
 }
@@ -393,7 +441,6 @@ fn no_operator_works_long_without_a_check() {
 /// The steps check even if they have no value, and so do the windows that one point is folded into.
 #[test]
 fn many_steps_do_not_work_long_without_a_check() {
-    let engine = Engine::default();
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
     // Three seeds that each fill 20,000 windows at the first step.
@@ -434,10 +481,9 @@ fn many_steps_do_not_work_long_without_a_check() {
             "changes(counter_total[2s] anchored)",
         ),
     ] {
-        let query = engine
-            .compile(source.as_bytes(), options, &Control::default())
-            .unwrap();
-        let account = engine.accounting.query();
+        let query =
+            CompiledQuery::compile(source.as_bytes(), options, &Control::default()).unwrap();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let (report, longest) = crate::testing::test_storage::longest_stretch(|| {
             query.collect_reported_in(provider, request, &control, &account)
@@ -451,15 +497,13 @@ fn many_steps_do_not_work_long_without_a_check() {
 }
 
 fn checks_of(source: &str, provider: &FixtureProvider, request: QueryRequest) -> u64 {
-    let engine = Engine::default();
-    let query = engine
-        .compile(
-            source.as_bytes(),
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
-    let (control, account) = (Control::default(), engine.accounting.query());
+    let query = CompiledQuery::compile(
+        source.as_bytes(),
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let (control, account) = (Control::default(), QueryAccounting::default());
     let (report, checks) = crate::testing::test_storage::control_checks(|| {
         query.collect_reported_in(provider, request, &control, &account)
     });

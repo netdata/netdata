@@ -377,7 +377,7 @@ mod tests {
     use crate::eval::series::{Point, Row, checked_point};
     use crate::testing::samples::{IntegerHistogram, Sample, SampleValue};
     use crate::{
-        base::accounting::EngineAccounting,
+        base::accounting::QueryAccounting,
         eval::series::computed_floats,
         histogram::Span,
         model::value::{STALE_NAN_BITS, SampleValueRef},
@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn projected_smoothing_uses_the_retained_lower_endpoint_for_reset_inference() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let mut row = Row::new(&control, &account);
         let series = GeneratedSeries::new(3, 1, |index| {
@@ -489,7 +489,7 @@ mod tests {
                 (1500, 501, Some(1000)),
                 (2000, 0, Some(2000)),
             ] {
-                let account = EngineAccounting::default().query();
+                let account = QueryAccounting::default();
                 let mut selected = Vec::new();
                 scan_series(
                     &series,
@@ -578,7 +578,7 @@ mod tests {
 
     #[test]
     fn the_newest_sample_owns_its_rollup_lookback() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let pages = [counter(0), counter(1)];
         let intervals = [3600, 1];
         let releases = RefCell::new(Vec::new());
@@ -645,7 +645,7 @@ mod tests {
 
         for page_size in [1, 17, 1024] {
             let series = GeneratedSeries::new(6, page_size, sample);
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let mut selected = Vec::new();
             scan_series(
                 &series,
@@ -743,7 +743,7 @@ mod tests {
                 }),
             })
             .collect();
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let reader = SeriesReader::new(
             ComputedSamples {
                 samples: &histograms,
@@ -806,7 +806,7 @@ mod tests {
         }
 
         for cancel in [false, true] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let control = Control::default();
             let mut series = GeneratedSeries::new(1, 1, histogram);
             series.fail_terminal = !cancel;
@@ -857,7 +857,7 @@ mod tests {
         for page_size in [1, 17, 1024] {
             let mut series = GeneratedSeries::new(COUNT, page_size, counter);
             series.fail_page = Some(COUNT.div_ceil(page_size));
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let mut seen = 0;
             scan_series(
                 &series,
@@ -899,7 +899,7 @@ mod tests {
         }
 
         for page in [1, 17] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let control = Control::default();
             let mut row = Row::new(&control, &account);
             let series = GeneratedSeries::new(3, page, wide);
@@ -933,7 +933,7 @@ mod tests {
     fn computed_selector_keeps_the_same_peak_for_short_and_long_inputs() {
         const STEP: i64 = 60_000;
         let peaks = [4, 32_768].map(|count| {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let last = count * STEP;
             let input = bounds(0, last + STEP);
             let mut seen = 0;
@@ -979,7 +979,7 @@ mod tests {
             (1000, true, None),
             (1500, true, None),
         ] {
-            let account = EngineAccounting::default().query();
+            let account = QueryAccounting::default();
             let input = bounds(0, 2000);
             let mut seen = Vec::new();
             let result = scan_computed(
@@ -1022,7 +1022,7 @@ mod tests {
 
     #[test]
     fn computed_selector_stops_its_producer_on_callback_cancellation() {
-        let account = EngineAccounting::default().query();
+        let account = QueryAccounting::default();
         let control = Control::default();
         let input = bounds(1000, 3000);
         let produced = Cell::new(0);

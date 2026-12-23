@@ -1,6 +1,6 @@
 ---
 name: tests-promql-conformance
-description: "Required when changing the PromQL frontend, evaluator, C ABI, query statistics or compatibility claims. Use before selecting qualification or declaring same-input compatibility, and when running, extending or refreshing the PromQL conformance harness (test groups, case lists, known differences, stored references)."
+description: "Required when changing the PromQL frontend, evaluator, HTTP API, the interface with C, query statistics or compatibility claims. Use before selecting qualification or declaring same-input compatibility, and when running, extending or refreshing the PromQL conformance harness (test groups, case lists, known differences, stored references)."
 ---
 # PromQL conformance workflow
 
@@ -11,9 +11,9 @@ Keep the engine's answers equal to the pinned Prometheus, and keep the evidence 
 Paths below are relative to the repository root. Run Cargo and conformance commands from the crate directory,
 `src/crates/promql-engine`. Root instructions govern authorization and review.
 
-- Use for `src/crates/promql-engine/src/`, `src/crates/go-compat/`, `src/crates/promql-engine/include/netdata-promql.h`,
-  Cargo profiles and `src/crates/promql-engine/tests/promql-conformance/`.
-- Netdata metadata, dbengine formats, HTTP transports and rule scheduling are caller integration work
+- Use for `src/crates/promql-engine/src/`, `src/crates/go-compat/`, Cargo profiles and
+  `src/crates/promql-engine/tests/promql-conformance/`.
+- Netdata metadata, dbengine formats, the delivery of answers and rule scheduling are caller integration work
   (`tests/promql-integration/`).
 
 ## Owners
@@ -25,8 +25,8 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
 | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md` | engine decisions and contracts, one section each, with the code and tests that pin them |
 | `src/crates/promql-engine/tests/promql-conformance/CONTROL_POLLING.md` | the places where the engine checks its control, and their tests |
 | `src/crates/promql-engine/tests/promql-conformance/known_differences.json` | recorded differences from Prometheus and their classes |
-| `src/crates/promql-engine/include/netdata-promql.h` | the C ABI (`NETDATA_PROMQL_ABI_VERSION`) |
-| `src/crates/promql-engine/src/storage/mod.rs`, `src/crates/promql-engine/src/c_abi/` | provider, ownership and control contracts |
+| `src/crates/promql-engine/src/agent/interface.rs` | what C and Rust share; the build makes the C header from it |
+| `src/crates/promql-engine/src/storage/mod.rs`, `src/crates/promql-engine/src/agent/` | provider, ownership and control contracts |
 
 ## Task router
 
@@ -52,8 +52,8 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
 - Raw history MUST stay paged on both axes (metrics and time). Exact `quantile_over_time` and `mad_over_time` rank
   the current window in replay passes; only when ranks cannot select the value do they sort its float bits in
   active-window RAM.
-- The C ABI's version is `NETDATA_PROMQL_ABI_VERSION`; the header says when it changes. It owns explicit handles,
-  borrows callback buffers and commits provisional output only after successful evaluation.
+- The Agent answers a request with one call into the crate. `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent`
+  owns the rules of that boundary and how to change it.
 - Ordinary C-boundary panics MUST unwind. `src/crates/promql-engine/src/lib.rs` rejects an abort build; the harness
   test `test_panic_abort_does_not_compile` checks it.
 - Row order at the map boundaries Prometheus leaves unspecified is first-insertion order
@@ -76,7 +76,7 @@ Enforced by the harness (a run fails):
 
 Rules with no code owner:
 
-- Conformance: any change to the frontend, evaluator, C interface or query statistics MUST pass the complete conformance
+- Conformance: any change to the frontend, evaluator, HTTP API or query statistics MUST pass the complete conformance
   run, `python3 -m pytest tests/promql-conformance --promql-require all` from the crate directory, before you claim it
   works. The controls of every engine path are tests of that run. You MUST NOT weaken a check, a count or a recorded
   difference to make the run pass.
@@ -111,8 +111,6 @@ Rules with no code owner:
   from runtime allocations and RSS: the sizes before and after, the absolute and relative change, the target and
   profile, the cumulative growth against a named baseline, and the measured benefit. Discuss a material trade-off with
   the user. This policy does not relax correctness, paging or query-memory requirements.
-- A C consumer linked outside the harness MUST link an archive built with `--lib` from the source it claims; a `--bin`
-  build can leave the top-level static archive stale.
 
 ## Engine changes
 
@@ -121,7 +119,8 @@ Rules with no code owner:
    the repository root. Their contracts hold unless the user approves a change.
    - Keep `DESIGN.md` true in the same change:
      `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#keeping-this-document-true`.
-2. Trace the affected core and C callback owners, including error and cancellation cleanup.
+2. Trace the affected core and reader owners (`src/crates/promql-engine/src/agent/reader.rs`), including error and
+   cancellation cleanup.
 3. Keep these properties on every evaluator path:
    - Callback, error and control phases: a returned provider failure keeps precedence; cancellation is checked
      before size-dependent copies; an interrupted query publishes no partial output.
@@ -135,9 +134,8 @@ Rules with no code owner:
    directory for owned core behavior.
 5. Use the conformance tests that cover the area while you work (case lists are named after their modules), then the
    complete run of the Conformance rule. All page sizes (1, 17, 1024) run by default; keep them.
-6. When the ABI or a header layout changes, the C program tests rebuild real C and C++ callers
-   (`src/crates/promql-engine/tests/promql-conformance/test_c_programs.py`). When the user asks for a release library,
-   check it with `src/crates/promql-engine/tests/promql-conformance/c_embedding.py`.
+6. When `src/crates/promql-engine/src/agent/` changes, or what it asks of the reader, build the Agent and run the tests
+   of `tests/promql-integration/` too: the conformance run has no C code.
 7. Keep a run's evidence with `--promql-keep` when you need it for a report.
 
 ## Path invariants
@@ -147,21 +145,17 @@ Rules with no code owner:
 | Path | Owner |
 |---|---|
 | Shared UTF-8 validation | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#an-own-parser-and-regex-frontend` |
-| Native protocol quoting (Unicode printability table) | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#an-own-parser-and-regex-frontend` |
-| Metadata discovery | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#the-c-interface` |
+| Quoting in messages (Unicode printability table) | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#an-own-parser-and-regex-frontend` |
+| The call of the Agent, the header, metadata discovery | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent` |
 | Basic statistics | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#query-statistics` |
-| Observation and layout roster (statistics, histogram visitors) | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#the-c-interface` |
-| Callback index sorting, its checks | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#backed-matrix-ordering` |
+| The order of a matrix answer | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#the-order-of-a-matrix` |
 | Common-prefix rank jumps | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#raw-samples-are-paged-across-metrics-and-time` |
 | Copied grouping keys | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#grouping-labels` |
 | Float predecessor owner reuse | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#query-statistics` |
 | Resumable grouped raw-selector `sum`/`avg` | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#how-a-query-runs` |
 
-Rules for your own qualification work:
-
-- Qualify selector backends with anchored-selector originals; unanchored Find endpoints do not establish
-  whole-subject acceptance.
-- When observation or layout structures change, the C program tests must rebuild real callers (step 6 above).
+Qualify selector backends with anchored-selector originals; unanchored Find endpoints do not establish whole-subject
+acceptance.
 
 ## Update rules
 

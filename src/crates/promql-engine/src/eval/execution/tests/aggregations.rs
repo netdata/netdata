@@ -6,15 +6,13 @@ use super::*;
 fn complete_grouped_rate_threshold_pages() {
     for page_size in [1, 17, 1024] {
         let provider = FixtureProvider::new(10_000, page_size, 2);
-        let engine = Engine::default();
         let control = Control::default();
-        let query = engine
-            .compile(
-                b"sum by(job)(rate(counter_total[10000s])) >= bool 2",
-                EngineOptions::default(),
-                &control,
-            )
-            .unwrap();
+        let query = CompiledQuery::compile(
+            b"sum by(job)(rate(counter_total[10000s])) >= bool 2",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
         let (result, observations) = query
             .collect(
                 &provider,
@@ -63,12 +61,9 @@ fn nested_aggregations_evaluate_without_recursion() {
     let mut source = b"sum(".repeat(DEPTH);
     source.extend_from_slice(b"counter_total");
     source.extend(std::iter::repeat_n(b')', DEPTH));
-    let engine = Engine::default();
     let provider = FixtureProvider::new(1, 1, 1);
     let control = Control::default();
-    let query = engine
-        .compile(&source, EngineOptions::default(), &control)
-        .unwrap();
+    let query = CompiledQuery::compile(&source, EngineOptions::default(), &control).unwrap();
     let (result, _) = query
         .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
         .unwrap();
@@ -118,7 +113,6 @@ fn aggregation_diagnostics_use_the_preprocessed_binary_child_span() {
     }
     provider.series[0].source.sample = point::<true>;
     provider.series[1].source.sample = point::<false>;
-    let engine = Engine::default();
     let control = Control::default();
     for delayed in [false, true] {
         for (operator, position) in [
@@ -134,9 +128,8 @@ fn aggregation_diagnostics_use_the_preprocessed_binary_child_span() {
             }
             let source =
                 format!("{operator} by(__name__)((m{{id=\"derived\"}}*1 or m{{id=\"raw\"}}))");
-            let query = engine
-                .compile(source.as_bytes(), options(delayed), &control)
-                .unwrap();
+            let query =
+                CompiledQuery::compile(source.as_bytes(), options(delayed), &control).unwrap();
             let report = query.collect_reported(
                 &provider,
                 QueryRequest::Instant { time_ms: 2000 },
@@ -168,7 +161,6 @@ fn native_vector_aggregations_preserve_owned_payloads_and_ignored_input_infos() 
                 series.labels[0].1 = b"m".to_vec();
                 series.source.sample = native_range_sample;
             }
-            let engine = Engine::default();
             let control = Control::default();
             for (source, count, sum, floats, ignored) in [
                 ("sum(m)", 24.0, 6.0, None, false),
@@ -180,9 +172,8 @@ fn native_vector_aggregations_preserve_owned_payloads_and_ignored_input_infos() 
                 ("stdvar(m)", 0.0, 0.0, None, true),
                 ("stddev(m)", 0.0, 0.0, None, true),
             ] {
-                let query = engine
-                    .compile(source.as_bytes(), options(delayed), &control)
-                    .unwrap();
+                let query =
+                    CompiledQuery::compile(source.as_bytes(), options(delayed), &control).unwrap();
                 let (result, _) = query
                     .collect(
                         &provider,
@@ -233,9 +224,7 @@ fn native_vector_aggregations_preserve_owned_payloads_and_ignored_input_infos() 
                 provider.assert_closed();
             }
             // The collected native payload remains valid after the provider is gone.
-            let query = engine
-                .compile(b"sum(m)", options(delayed), &control)
-                .unwrap();
+            let query = CompiledQuery::compile(b"sum(m)", options(delayed), &control).unwrap();
             let (result, _) = query
                 .collect(&provider, QueryRequest::Instant { time_ms: 2000 }, &control)
                 .unwrap();
@@ -281,12 +270,10 @@ fn a_group_with_only_ignored_samples_at_one_step_has_a_result_at_the_next() {
         ];
         series.source.sample = sample;
     }
-    let engine = Engine::default();
     let control = Control::default();
     for expression in ["min by (group) (m)", "max by (group) (m)"] {
-        let query = engine
-            .compile(expression.as_bytes(), options(false), &control)
-            .unwrap();
+        let query =
+            CompiledQuery::compile(expression.as_bytes(), options(false), &control).unwrap();
         let request = QueryRequest::Range {
             start_ms: 0,
             end_ms: 1000,

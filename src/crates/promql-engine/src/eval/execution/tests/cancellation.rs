@@ -55,19 +55,17 @@ fn failed_selection_positions_count_work_without_replacing_provider_error() {
         }
     }
 
-    let engine = Engine::default();
     let source = format!("{}counter_total", " ".repeat(32_768));
-    let query = engine
-        .compile(
-            source.as_bytes(),
-            EngineOptions::default(),
-            &Control::default(),
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        source.as_bytes(),
+        EngineOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
     let mut work = Vec::new();
     for position in [0, 32_768] {
         let control = Control::default();
-        let account = query.execution_accounting();
+        let account = QueryAccounting::default();
         let report = query.collect_reported_in(
             &FailedSelection { position },
             QueryRequest::Instant { time_ms: 0 },
@@ -113,9 +111,8 @@ fn cancellation_while_labels_are_read_stops_the_query() {
                 .labels
                 .push((format!("z{index:05}").into_bytes(), b"v".to_vec()));
         }
-        let engine = Engine::default();
         let control = Control::default();
-        let query = engine.compile(source, options(true), &control).unwrap();
+        let query = CompiledQuery::compile(source, options(true), &control).unwrap();
         let mut sink = RecordingSink::default();
         let (result, reads) = observe_label_reads(&control, None, || {
             query.execute(
@@ -131,7 +128,7 @@ fn cancellation_while_labels_are_read_stops_the_query() {
         drop((query, sink));
         for cancel_at in (2..reads).step_by(provider.series[0].labels.len()) {
             let control = Control::default();
-            let query = engine.compile(source, options(true), &control).unwrap();
+            let query = CompiledQuery::compile(source, options(true), &control).unwrap();
             let mut sink = RecordingSink::default();
             let (result, observed) = observe_label_reads(&control, Some(cancel_at), || {
                 query.execute(
@@ -149,7 +146,7 @@ fn cancellation_while_labels_are_read_stops_the_query() {
                         StorageError::Interrupted(Interrupted::Cancelled)
                     ))
             ));
-            assert!(sink.begun && sink.aborted && !sink.committed);
+            assert!(sink.begun && !sink.committed);
             provider.assert_closed();
             drop((error, query, sink));
             // A label set is read to its end; the query stops at the check after it.
@@ -195,15 +192,12 @@ fn selection_input_cancellation_and_partial_output_close_the_provider() {
             for series in &mut provider.series {
                 series.source.sample = if native { native_sample } else { sample };
             }
-            let engine = Engine::default();
             let control = Control::default();
             let parameter = if operator == "limit_ratio" { "-1" } else { "8" };
             let source = format!("{operator}({parameter},counter_total)");
             let mut settings = EngineOptions::default();
             settings.parser.experimental_functions = true;
-            let query = engine
-                .compile(source.as_bytes(), settings, &control)
-                .unwrap();
+            let query = CompiledQuery::compile(source.as_bytes(), settings, &control).unwrap();
             let mut sink = RecordingSink {
                 fail_after: (!cancel).then_some(2),
                 ..RecordingSink::default()
@@ -233,7 +227,7 @@ fn selection_input_cancellation_and_partial_output_close_the_provider() {
             } else {
                 assert!(matches!(error, ExecutionError::Sink(_)));
             }
-            assert!(sink.begun && sink.aborted && !sink.committed);
+            assert!(sink.begun && !sink.committed);
             provider.assert_closed();
         }
     }
@@ -242,19 +236,17 @@ fn selection_input_cancellation_and_partial_output_close_the_provider() {
 #[test]
 fn raw_sample_walk_observes_deadline_mid_walk() {
     // One long walk without per-sample clock reads must still stop at an expired deadline.
-    let engine = Engine::default();
     let control = Control {
         deadline: Some(std::time::Instant::now() + std::time::Duration::from_millis(2)),
         ..Control::default()
     };
     let provider = FixtureProvider::new(4_000_000, 1024, 1);
-    let query = engine
-        .compile(
-            b"sum_over_time(counter_total[4000000s])",
-            options(false),
-            &control,
-        )
-        .unwrap();
+    let query = CompiledQuery::compile(
+        b"sum_over_time(counter_total[4000000s])",
+        options(false),
+        &control,
+    )
+    .unwrap();
     let report = query.collect_reported(
         &provider,
         QueryRequest::Instant {

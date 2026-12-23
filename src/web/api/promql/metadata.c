@@ -30,7 +30,7 @@ static void label_set_release(PROMQL_LABEL_SET *set) {
 }
 
 int promql_label_compare(netdata_promql_bytes_t a, netdata_promql_bytes_t b) {
-    size_t common = (size_t)MIN(a.len, b.len);
+    size_t common = MIN(a.len, b.len);
     int comparison = common ? memcmp(a.data, b.data, common) : 0;
     return comparison ? comparison : (a.len > b.len) - (a.len < b.len);
 }
@@ -45,7 +45,7 @@ static void label_heap(netdata_promql_label_t *labels, size_t root, size_t count
     }
 }
 
-void promql_labels_sort(netdata_promql_label_t *labels, size_t count) {
+static void labels_sort(netdata_promql_label_t *labels, size_t count) {
     for(size_t root = count / 2; root; root--) label_heap(labels, root - 1, count);
     for(size_t remaining = count; remaining > 1; remaining--) {
         SWAP(labels[0], labels[remaining - 1]);
@@ -53,17 +53,15 @@ void promql_labels_sort(netdata_promql_label_t *labels, size_t count) {
     }
 }
 
-uint32_t promql_provider_error(PROMQL_PROVIDER_CONTEXT *context, const char *message,
-                               netdata_promql_bytes_t *error) {
-    snprintfz(context->error, sizeof(context->error) - 1, "%s", message);
-    *error = promql_bytes(context->error);
-    return NETDATA_PROMQL_PROVIDER_ERROR;
+netdata_promql_status_t promql_provider_error(PROMQL_PROVIDER *provider, const char *message) {
+    snprintfz(provider->error, sizeof(provider->error) - 1, "%s", message);
+    return NETDATA_PROMQL_FAILED;
 }
 
 // NULL without busy means that the host's initial metadata load is unavailable.
-PROMQL_HOST *promql_host_acquire(PROMQL_PROVIDER_QUERY *query, RRDHOST *host, bool *busy) {
+PROMQL_HOST *promql_host_acquire(PROMQL_PROVIDER *provider, RRDHOST *host, bool *busy) {
     *busy = false;
-    for(PROMQL_HOST *owner = query->hosts; owner; owner = owner->next) {
+    for(PROMQL_HOST *owner = provider->hosts; owner; owner = owner->next) {
         if(owner->host != host) continue;
         owner->references++;
         return owner;
@@ -79,14 +77,14 @@ PROMQL_HOST *promql_host_acquire(PROMQL_PROVIDER_QUERY *query, RRDHOST *host, bo
         if(host->db[tier].mode == RRD_DB_MODE_DBENGINE && host->db[tier].si)
             owner->tier_count = tier + 1;
     owner->references = 1;
-    owner->next = query->hosts;
-    query->hosts = owner;
+    owner->next = provider->hosts;
+    provider->hosts = owner;
     return owner;
 }
 
-void promql_host_release(PROMQL_PROVIDER_QUERY *query, PROMQL_HOST *host) {
+void promql_host_release(PROMQL_PROVIDER *provider, PROMQL_HOST *host) {
     if(!host || --host->references) return;
-    PROMQL_HOST **previous = &query->hosts;
+    PROMQL_HOST **previous = &provider->hosts;
     while(*previous != host) previous = &(*previous)->next;
     *previous = host->next;
     label_set_release(host->labels);
@@ -100,31 +98,31 @@ static size_t physical_hash(RRDHOST *host, const nd_uuid_t uuid) {
     return (size_t)(hash ^ (hash >> 32));
 }
 
-static size_t physical_slot(PROMQL_PROVIDER_QUERY *query, RRDHOST *host, const nd_uuid_t uuid) {
-    size_t slot = physical_hash(host, uuid) & (query->capacity - 1), removed = SIZE_MAX;
+static size_t physical_slot(PROMQL_PROVIDER *provider, RRDHOST *host, const nd_uuid_t uuid) {
+    size_t slot = physical_hash(host, uuid) & (provider->capacity - 1), removed = SIZE_MAX;
     for(;;) {
-        PROMQL_PHYSICAL *item = query->physical[slot];
+        PROMQL_PHYSICAL *item = provider->physical[slot];
         if(!item) return removed == SIZE_MAX ? slot : removed;
         if(item == PHYSICAL_REMOVED) { if(removed == SIZE_MAX) removed = slot; }
         else if(item->host->host == host && nd_uuid_eq(item->uuid, uuid)) return slot;
-        slot = (slot + 1) & (query->capacity - 1);
+        slot = (slot + 1) & (provider->capacity - 1);
     }
 }
 
-static void physical_capacity(PROMQL_PROVIDER_QUERY *query) {
-    if(query->capacity && query->used + query->tombstones < query->capacity / 2) return;
-    size_t capacity = query->capacity ? query->capacity : 16;
-    if(query->used >= capacity / 4) capacity *= 2;
+static void physical_capacity(PROMQL_PROVIDER *provider) {
+    if(provider->capacity && provider->used + provider->tombstones < provider->capacity / 2) return;
+    size_t capacity = provider->capacity ? provider->capacity : 16;
+    if(provider->used >= capacity / 4) capacity *= 2;
     PROMQL_PHYSICAL **slots = callocz(capacity, sizeof(*slots));
-    PROMQL_PHYSICAL **previous = query->physical;
-    size_t old_capacity = query->capacity;
-    query->physical = slots;
-    query->capacity = capacity;
-    query->tombstones = 0;
+    PROMQL_PHYSICAL **previous = provider->physical;
+    size_t old_capacity = provider->capacity;
+    provider->physical = slots;
+    provider->capacity = capacity;
+    provider->tombstones = 0;
     for(size_t i = 0; i < old_capacity; i++) {
         PROMQL_PHYSICAL *item = previous[i];
         if(item && item != PHYSICAL_REMOVED)
-            slots[physical_slot(query, item->host->host, item->uuid)] = item;
+            slots[physical_slot(provider, item->host->host, item->uuid)] = item;
     }
     freez(previous);
 }
@@ -138,18 +136,18 @@ static void physical_destroy(PROMQL_PHYSICAL *physical) {
     label_set_release(physical->host_labels);
     string_freez(physical->dimension_id);
     string_freez(physical->dimension_name);
-    promql_host_release(physical->query, physical->host);
+    promql_host_release(physical->provider, physical->host);
     freez(physical);
 }
 
 void promql_physical_release(PROMQL_PHYSICAL *physical) {
     if(!physical || --physical->references) return;
-    PROMQL_PROVIDER_QUERY *query = physical->query;
-    size_t slot = physical_slot(query, physical->host->host, physical->uuid);
-    internal_fatal(query->physical[slot] != physical, "PromQL physical descriptor is not indexed");
-    query->physical[slot] = PHYSICAL_REMOVED;
-    query->used--;
-    query->tombstones++;
+    PROMQL_PROVIDER *provider = physical->provider;
+    size_t slot = physical_slot(provider, physical->host->host, physical->uuid);
+    internal_fatal(provider->physical[slot] != physical, "PromQL physical descriptor is not indexed");
+    provider->physical[slot] = PHYSICAL_REMOVED;
+    provider->used--;
+    provider->tombstones++;
     physical_destroy(physical);
 }
 
@@ -233,7 +231,7 @@ static PROMQL_LABEL_SET *acquire_labels(PROMQL_LABEL_SET **current, PROMQL_READ_
     set->references = 1;
     LABEL_WALK build = {.set = set, .frame = frame, .host = host};
     if(!walk_labels(&build, fixed, count, labels)) goto fail;
-    promql_labels_sort(set->labels, set->count);
+    labels_sort(set->labels, set->count);
     for(size_t i = 1; i < set->count; i++) {
         if(promql_label_compare(set->labels[i - 1].name, set->labels[i].name)) continue;
         *duplicate = true;
@@ -258,26 +256,26 @@ static bool bytes_equal(netdata_promql_bytes_t bytes, const char *text) {
     return !promql_label_compare(bytes, promql_bytes(text));
 }
 
-void promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_matchers_t matchers) {
-    size_t count = 0;
-    for(uint64_t i = 0; i < matchers.len; i++) {
-        const netdata_promql_matcher_t *matcher = &matchers.data[i];
+void promql_selection_prefilters(PROMQL_SELECTION *selection, const netdata_promql_matcher_t *matchers, size_t count) {
+    size_t used = 0;
+    for(size_t i = 0; i < count; i++) {
+        const netdata_promql_matcher_t *matcher = &matchers[i];
         if(matcher->kind <= NETDATA_PROMQL_MATCH_NOT_EQUAL &&
            (bytes_equal(matcher->name, "__name__") || bytes_equal(matcher->name, "netdata_context") ||
             bytes_equal(matcher->name, "netdata_host_id") || bytes_equal(matcher->name, "netdata_dimension_id") ||
-            bytes_equal(matcher->name, "netdata_dimension_name"))) count++;
+            bytes_equal(matcher->name, "netdata_dimension_name"))) used++;
     }
-    if(!count) return;
-    selection->prefilters = callocz(count, sizeof(*selection->prefilters));
-    for(uint64_t i = 0; i < matchers.len; i++) {
-        const netdata_promql_matcher_t *matcher = &matchers.data[i];
+    if(!used) return;
+    selection->prefilters = callocz(used, sizeof(*selection->prefilters));
+    for(size_t i = 0; i < count; i++) {
+        const netdata_promql_matcher_t *matcher = &matchers[i];
         if(matcher->kind > NETDATA_PROMQL_MATCH_NOT_EQUAL ||
            !(bytes_equal(matcher->name, "__name__") || bytes_equal(matcher->name, "netdata_context") ||
              bytes_equal(matcher->name, "netdata_host_id") || bytes_equal(matcher->name, "netdata_dimension_id") ||
              bytes_equal(matcher->name, "netdata_dimension_name"))) continue;
         netdata_promql_matcher_t *copy = &selection->prefilters[selection->prefilter_count++];
         copy->kind = matcher->kind;
-        copy->name.data = mallocz((size_t)matcher->name.len);
+        copy->name.data = mallocz(matcher->name.len);
         // A sanitized metric name cannot contain a dot. Names such as
         // a_b can refer to both a_b and a.b and still need the full walk.
         bool indexed = !selection->catalogue.exact_context && matcher->kind == NETDATA_PROMQL_MATCH_EQUAL &&
@@ -285,10 +283,10 @@ void promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_mat
                        !memchr(matcher->value.data, 0, matcher->value.len) &&
                        (bytes_equal(matcher->name, "netdata_context") ||
                         (bytes_equal(matcher->name, "__name__") && memchr(matcher->value.data, '.', matcher->value.len)));
-        uint8_t *value = mallocz((size_t)matcher->value.len + 1);
+        uint8_t *value = mallocz(matcher->value.len + 1);
         copy->value.data = value;
-        memcpy((void *)copy->name.data, matcher->name.data, (size_t)matcher->name.len);
-        if(matcher->value.len) memcpy(value, matcher->value.data, (size_t)matcher->value.len);
+        memcpy((void *)copy->name.data, matcher->name.data, matcher->name.len);
+        if(matcher->value.len) memcpy(value, matcher->value.data, matcher->value.len);
         if(indexed) {
             value[matcher->value.len] = 0;
             selection->catalogue.exact_context = (const char *)value;
@@ -339,20 +337,20 @@ static bool dimension_prefilter(PROMQL_SELECTION *selection, const RRDCONTEXT_PR
     return true;
 }
 
-static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *frame,
-                                        uint32_t *status, netdata_promql_bytes_t *error) {
-    PROMQL_PROVIDER_QUERY *query = selection->query;
+static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, netdata_promql_status_t *status) {
+    PROMQL_PROVIDER *provider = selection->provider;
+    PROMQL_READ_FRAME *frame = &provider->frame;
     RRDCONTEXT_PROMQL_CURSOR *catalogue = &selection->catalogue;
     RRDHOST *host = selection->host->host;
     for(;;) {
         if(!promql_read_poll(frame)) { *status = frame->interrupted; return NULL; }
         RRDCONTEXT_PROMQL_METRIC_VIEW metric;
         if(!rrdcontext_promql_metric_lock(catalogue, &metric)) {
-            *status = promql_provider_error(query->context, "metric metadata changed during selection", error);
+            *status = promql_provider_error(provider, "metric metadata changed during selection");
             return NULL;
         }
-        if(query->capacity) {
-            PROMQL_PHYSICAL *known = query->physical[physical_slot(query, host, metric.uuid)];
+        if(provider->capacity) {
+            PROMQL_PHYSICAL *known = provider->physical[physical_slot(provider, host, metric.uuid)];
             if(known && known != PHYSICAL_REMOVED) {
                 known->references++;
                 rrdcontext_promql_metric_unlock(catalogue);
@@ -367,7 +365,7 @@ static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, PROMQL_READ
             rrdcontext_promql_metric_unlock(catalogue);
             if(!rrdcontext_promql_load_labels(catalogue, promql_read_poll, frame)) {
                 *status = frame->interrupted != NETDATA_PROMQL_OK ? frame->interrupted :
-                    promql_provider_error(query->context, "cannot load archived chart labels into contexts", error);
+                    promql_provider_error(provider, "cannot load archived chart labels into contexts");
                 return NULL;
             }
             continue;
@@ -376,7 +374,7 @@ static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, PROMQL_READ
         uint32_t tiers = selection->host->tier_count;
         size_t bytes = sizeof(PROMQL_PHYSICAL) + tiers * sizeof(RRDENG_READ_PROMISE);
         PROMQL_PHYSICAL *physical = callocz(1, bytes);
-        physical->query = query;
+        physical->provider = provider;
         physical->host = selection->host;
         physical->host->references++;
         physical->references = 1;
@@ -403,7 +401,7 @@ static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, PROMQL_READ
         if(!copied) {
             physical_destroy(physical);
             *status = frame->interrupted != NETDATA_PROMQL_OK ? frame->interrupted :
-                promql_provider_error(query->context, duplicate ? "duplicate mapped label name" : "cannot copy metric metadata", error);
+                promql_provider_error(provider, duplicate ? "duplicate mapped label name" : "cannot copy metric metadata");
             return NULL;
         }
         if(!selection->names_only) {
@@ -416,33 +414,33 @@ static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, PROMQL_READ
             if(!physical->host_labels) {
                 physical_destroy(physical);
                 *status = frame->interrupted != NETDATA_PROMQL_OK ? frame->interrupted :
-                    promql_provider_error(query->context, duplicate ? "duplicate mapped label name" : "cannot copy host labels", error);
+                    promql_provider_error(provider, duplicate ? "duplicate mapped label name" : "cannot copy host labels");
                 return NULL;
             }
         }
         for(uint32_t tier = 0; tier < tiers; tier++)
-            if((!query->context->tier_forced || tier == query->context->forced_tier) &&
+            if((provider->read.tier < 0 || tier == (uint32_t)provider->read.tier) &&
                host->db[tier].mode == RRD_DB_MODE_DBENGINE && host->db[tier].si)
                 physical->metrics[tier] = (METRIC *)rrdeng_metric_get_by_uuid(host->db[tier].si, &physical->uuid);
         const RRDENG_READ_RESOLUTION *resolution = NULL;
-        if(query->resolution.max_cadence && (!query->resolution_counter || physical->incremental) &&
-           (!query->resolution_average || !physical->incremental))
-            resolution = &query->resolution;
-        RRDENG_READ_OPERATION operation = {.context = frame, .poll = promql_read_poll};
+        if(provider->resolution.max_cadence && (!provider->resolution_counter || physical->incremental) &&
+           (!provider->resolution_average || !physical->incremental))
+            resolution = &provider->resolution;
+        RRDENG_READ_OPERATION operation = promql_read_operation(frame);
         RRDENG_READ_ERROR failure;
         if(!rrdeng_read_freeze_tiers(physical->metrics, tiers, physical->promises,
-                                   query->first, query->last, physical->incremental, resolution, physical->spans, &physical->span_count,
+                                   provider->first, provider->last, physical->incremental, resolution, physical->spans, &physical->span_count,
                                    &operation, &failure)) {
             physical_destroy(physical);
-            *status = promql_storage_error(query->context, frame, failure, error);
+            *status = promql_storage_error(provider, failure);
             return NULL;
         }
         if(!physical->span_count) { physical_destroy(physical); return NULL; }
-        physical_capacity(query);
-        size_t slot = physical_slot(query, host, physical->uuid);
-        if(query->physical[slot] == PHYSICAL_REMOVED) query->tombstones--;
-        query->physical[slot] = physical;
-        query->used++;
+        physical_capacity(provider);
+        size_t slot = physical_slot(provider, host, physical->uuid);
+        if(provider->physical[slot] == PHYSICAL_REMOVED) provider->tombstones--;
+        provider->physical[slot] = physical;
+        provider->used++;
         return physical;
     }
 }
@@ -460,25 +458,16 @@ static void *traverse_next(struct dictionary_foreach *iterator) {
     return value;
 }
 
-static RRDHOST *scoped_host(PROMQL_PROVIDER_CONTEXT *context) {
-    switch(context->scope) {
-        case PROMQL_HOST_GUID: return rrdhost_find_by_guid(context->host);
-        case PROMQL_HOST_NODE: return rrdhost_find_by_node_id(context->host);
-        case PROMQL_HOST_NAME: return rrdhost_find_by_hostname(context->host);
-        default: return NULL;
-    }
-}
-
-static uint32_t selection_host(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *frame, netdata_promql_bytes_t *error) {
-    PROMQL_PROVIDER_QUERY *query = selection->query;
-    uint32_t status = promql_read_status(frame);
+static netdata_promql_status_t selection_host(PROMQL_SELECTION *selection) {
+    PROMQL_PROVIDER *provider = selection->provider;
+    netdata_promql_status_t status = promql_read_status(&provider->frame);
     if(status != NETDATA_PROMQL_OK) return status;
     if(unlikely(exit_initiated_get()))
-        return promql_provider_error(query->context, "host metadata selection interrupted by shutdown", error);
+        return promql_provider_error(provider, "host metadata selection interrupted by shutdown");
     rrd_rdlock();
     RRDHOST *host;
-    if(query->context->scope != PROMQL_FLEET) {
-        host = selection->scoped_done ? NULL : scoped_host(query->context);
+    if(provider->host) {
+        host = selection->scoped_done ? NULL : rrdhost_find_by_guid(provider->host);
     }
     else if(!selection->hosts_started) {
         host = traverse_start(&selection->hosts, rrdhost_root_index);
@@ -488,25 +477,25 @@ static uint32_t selection_host(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *f
     for(;;) {
         if(!host) { rrd_rdunlock(); return NETDATA_PROMQL_END; }
         // A dictionary item retains its name, but the global lookup retains the host until its guard is acquired.
-        if(query->context->scope == PROMQL_FLEET && rrdhost_find_by_guid(selection->hosts.name) != host) {
+        if(!provider->host && rrdhost_find_by_guid(selection->hosts.name) != host) {
             host = traverse_next(&selection->hosts);
             continue;
         }
         bool busy;
-        selection->host = promql_host_acquire(query, host, &busy);
+        selection->host = promql_host_acquire(provider, host, &busy);
         if(!busy) {
             selection->scoped_done = true;
             rrd_rdunlock();
             if(!selection->host)
-                return promql_provider_error(query->context, "initial host metadata load is unavailable", error);
+                return promql_provider_error(provider, "initial host metadata load is unavailable");
             return NETDATA_PROMQL_OK;
         }
         rrd_rdunlock();
-        status = promql_read_status(frame);
+        status = promql_read_status(&provider->frame);
         if(status != NETDATA_PROMQL_OK) return status;
         sleep_usec(1000);
         rrd_rdlock();
-        host = query->context->scope == PROMQL_FLEET ? rrdhost_find_by_guid(selection->hosts.name) : scoped_host(query->context);
+        host = rrdhost_find_by_guid(provider->host ? provider->host : selection->hosts.name);
     }
 }
 
@@ -530,46 +519,48 @@ static PROMQL_SERIES *series_create(PROMQL_PHYSICAL *physical, bool alias) {
         *next++ = (netdata_promql_label_t){promql_bytes("netdata_dimension_name"), promql_bytes(string2str(physical->dimension_name))};
     }
     *next = (netdata_promql_label_t){promql_bytes("__name__"), promql_bytes(alias ? chart->alias : physical_name(physical))};
-    promql_labels_sort(series->labels, count);
+    labels_sort(series->labels, count);
     return series;
 }
 
-static uint32_t describe_instance(RRDCONTEXT_PROMQL_CURSOR *catalogue,
-                                  const char *name, const char *alias, netdata_promql_bytes_t wanted,
-                                  PROMQL_READ_FRAME *frame, PROMQL_DESCRIPTION_VISITOR visit, void *data,
-                                  netdata_promql_bytes_t *error) {
+// Returns END when the visitor wants no more.
+static netdata_promql_status_t describe_instance(PROMQL_SELECTION *selection, const char *name, const char *alias,
+                                                 netdata_promql_bytes_t wanted,
+                                                 netdata_promql_describe_t describe, void *data) {
+    PROMQL_READ_FRAME *frame = &selection->provider->frame;
     RRDCONTEXT_PROMQL_DESCRIPTION fields;
-    if(!rrdcontext_promql_description(catalogue, promql_read_poll, frame, &fields)) return frame->interrupted;
+    if(!rrdcontext_promql_description(&selection->catalogue, promql_read_poll, frame, &fields)) return frame->interrupted;
     unsigned types = (fields.counter ? 1U : 0U) | (fields.gauge ? 2U : 0U);
     if(!types) return NETDATA_PROMQL_OK;
-    uint32_t status = NETDATA_PROMQL_OK;
-    PROMQL_DESCRIPTION description = {.help = promql_bytes(string2str(fields.title)), .unit = promql_bytes(string2str(fields.units))};
+    netdata_promql_status_t status = NETDATA_PROMQL_OK;
+    netdata_promql_description_t description = {.help = promql_bytes(string2str(fields.title)),
+                                                .unit = promql_bytes(string2str(fields.units))};
     const char *names[] = {name, alias};
     for(size_t i = 0; status == NETDATA_PROMQL_OK && i < 2; i++) {
         if((i && !strcmp(name, alias)) || (wanted.len && !bytes_equal(wanted, names[i]))) continue;
         description.name = promql_bytes(names[i]);
         for(unsigned type = 1; status == NETDATA_PROMQL_OK && type <= 2; type <<= 1) {
             if(!(types & type)) continue;
-            if(!promql_read_poll(frame)) { status = frame->interrupted; break; }
-            description.type = promql_bytes(type == 1 ? "counter" : "gauge");
-            status = visit(data, &description, frame, error);
+            status = promql_read_status(frame);
+            if(status != NETDATA_PROMQL_OK) break;
+            description.kind = promql_bytes(type == 1 ? "counter" : "gauge");
+            if(!describe(data, &description)) status = NETDATA_PROMQL_END;
         }
     }
     string_freez(fields.title); string_freez(fields.units);
     return status;
 }
 
-uint32_t promql_metadata_describe(PROMQL_PROVIDER_CONTEXT *context, netdata_promql_bytes_t metric,
-                                  PROMQL_READ_FRAME *frame, PROMQL_DESCRIPTION_VISITOR visit, void *data,
-                                  netdata_promql_bytes_t *error) {
-    PROMQL_PROVIDER_QUERY query = {.context = context};
+netdata_promql_status_t promql_metadata_describe(void *context, netdata_promql_bytes_t metric,
+                                                 netdata_promql_describe_t describe, void *data) {
+    PROMQL_PROVIDER *provider = context;
     PROMQL_SELECTION *selection = callocz(1, sizeof(*selection));
-    selection->query = &query;
+    selection->provider = provider;
     char *alias = NULL;
-    uint32_t status;
-    while((status = selection_host(selection, frame, error)) == NETDATA_PROMQL_OK) {
+    netdata_promql_status_t status;
+    while((status = selection_host(selection)) == NETDATA_PROMQL_OK) {
         RRDHOST *host = selection->host->host;
-        status = promql_read_status(frame);
+        status = promql_read_status(&provider->frame);
         if(status != NETDATA_PROMQL_OK) goto done;
         RRDCONTEXT_PROMQL_ITEM item = rrdcontext_promql_next(&selection->catalogue, host, RRDCONTEXT_PROMQL_CONTEXT);
         while(item.level != RRDCONTEXT_PROMQL_END) {
@@ -584,62 +575,58 @@ uint32_t promql_metadata_describe(PROMQL_PROVIDER_CONTEXT *context, netdata_prom
             }
             // The context owns the name until this walk reaches the next context.
             for(;;) {
-                status = promql_read_status(frame);
+                status = promql_read_status(&provider->frame);
                 if(status != NETDATA_PROMQL_OK) goto done;
                 item = rrdcontext_promql_next(&selection->catalogue, host, deepest);
                 if(item.level != RRDCONTEXT_PROMQL_INSTANCE) break;
                 if(item.deleted) continue;
-                status = describe_instance(&selection->catalogue, name, alias, metric, frame, visit, data, error);
+                status = describe_instance(selection, name, alias, metric, describe, data);
                 if(status != NETDATA_PROMQL_OK) goto done;
             }
             freez(alias);
             alias = NULL;
         }
-        promql_host_release(&query, selection->host); selection->host = NULL;
+        promql_host_release(provider, selection->host); selection->host = NULL;
     }
-    if(status == NETDATA_PROMQL_END) status = NETDATA_PROMQL_OK;
 done:
     freez(alias);
     promql_selection_destroy(selection);
-    return status;
+    return status == NETDATA_PROMQL_END ? NETDATA_PROMQL_OK : status;
 }
 
-uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *frame,
-                              netdata_promql_series_open_t *out, netdata_promql_bytes_t *error) {
-    if(selection->query->empty) return NETDATA_PROMQL_END;
-    PROMQL_PROVIDER_CONTEXT *owner = selection->query->context;
-    PROMQL_SELECTION_STATS *stats = owner->selection_stats;
+netdata_promql_status_t promql_metadata_next(PROMQL_SELECTION *selection, netdata_promql_series_t *out) {
+    PROMQL_PROVIDER *provider = selection->provider;
+    if(provider->empty) return NETDATA_PROMQL_END;
+    netdata_promql_selection_usage_t *stats = provider->read.count_selection ? &provider->usage.selection : NULL;
     if(selection->pending_alias) {
         PROMQL_PHYSICAL *physical = selection->pending_alias;
         selection->pending_alias = NULL;
         PROMQL_SERIES *series = series_create(physical, true);
-        *out = (netdata_promql_series_open_t){series, {series->labels, series->label_count}};
-        if(stats) promql_provider_count(owner, &stats->aliases_emitted, 1);
+        *out = (netdata_promql_series_t){series, series->labels, series->label_count};
+        if(stats) promql_provider_count(provider, &stats->aliases_emitted, 1);
         return NETDATA_PROMQL_OK;
     }
     RRDCONTEXT_PROMQL_LEVEL deepest = selection->context_represented ? RRDCONTEXT_PROMQL_CONTEXT : RRDCONTEXT_PROMQL_METRIC;
     selection->context_represented = false;
     for(;;) {
-        if(!promql_read_poll(frame)) return frame->interrupted;
-        if(!selection->host) {
-            uint32_t status = selection_host(selection, frame, error);
-            if(status != NETDATA_PROMQL_OK) return status;
-        }
+        netdata_promql_status_t status = promql_read_status(&provider->frame);
+        if(status == NETDATA_PROMQL_OK && !selection->host) status = selection_host(selection);
+        if(status != NETDATA_PROMQL_OK) return status;
         RRDCONTEXT_PROMQL_ITEM item = rrdcontext_promql_next(&selection->catalogue, selection->host->host, deepest);
         deepest = RRDCONTEXT_PROMQL_METRIC;
         if(item.level == RRDCONTEXT_PROMQL_END) {
             label_set_release(selection->chart_labels);
             selection->chart_labels = NULL;
-            promql_host_release(selection->query, selection->host);
+            promql_host_release(provider, selection->host);
             selection->host = NULL;
             continue;
         }
         if(item.level == RRDCONTEXT_PROMQL_CONTEXT) {
-            if(stats) promql_provider_count(owner, &stats->contexts_visited, 1);
+            if(stats) promql_provider_count(provider, &stats->contexts_visited, 1);
             if(!context_prefilter(selection, item.context_id))
                 deepest = RRDCONTEXT_PROMQL_CONTEXT;
             else if(stats) {
-                promql_provider_count(owner, &stats->contexts_admitted, 1);
+                promql_provider_count(provider, &stats->contexts_admitted, 1);
                 selection->context_selected = false;
             }
             continue;
@@ -648,14 +635,13 @@ uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *fr
             label_set_release(selection->chart_labels);
             selection->chart_labels = NULL;
             if(stats) {
-                promql_provider_count(owner, &stats->instances_visited, 1);
+                promql_provider_count(provider, &stats->instances_visited, 1);
                 selection->instance_selected = false;
             }
             continue;
         }
-        uint32_t status = NETDATA_PROMQL_OK;
-        if(stats) promql_provider_count(owner, &stats->metrics_visited, 1);
-        PROMQL_PHYSICAL *physical = physical_create(selection, frame, &status, error);
+        if(stats) promql_provider_count(provider, &stats->metrics_visited, 1);
+        PROMQL_PHYSICAL *physical = physical_create(selection, &status);
         if(status != NETDATA_PROMQL_OK) return status;
         if(!physical) continue;
         selection->context_represented = selection->names_only;
@@ -665,12 +651,12 @@ uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *fr
             selection->pending_alias = physical;
         }
         if(stats) {
-            promql_provider_count(owner, &stats->metrics_selected, 1);
-            if(!selection->context_selected) promql_provider_count(owner, &stats->contexts_selected, 1);
-            if(!selection->instance_selected) promql_provider_count(owner, &stats->instances_selected, 1);
+            promql_provider_count(provider, &stats->metrics_selected, 1);
+            if(!selection->context_selected) promql_provider_count(provider, &stats->contexts_selected, 1);
+            if(!selection->instance_selected) promql_provider_count(provider, &stats->instances_selected, 1);
             selection->context_selected = selection->instance_selected = true;
         }
-        *out = (netdata_promql_series_open_t){series, {series->labels, series->label_count}};
+        *out = (netdata_promql_series_t){series, series->labels, series->label_count};
         return NETDATA_PROMQL_OK;
     }
 }
@@ -680,7 +666,7 @@ void promql_selection_destroy(PROMQL_SELECTION *selection) {
     label_set_release(selection->chart_labels);
     rrdcontext_promql_close(&selection->catalogue);
     if(selection->hosts_started) dictionary_foreach_done(&selection->hosts);
-    promql_host_release(selection->query, selection->host);
+    promql_host_release(selection->provider, selection->host);
     for(size_t i = 0; i < selection->prefilter_count; i++) {
         freez((void *)selection->prefilters[i].name.data);
         freez((void *)selection->prefilters[i].value.data);

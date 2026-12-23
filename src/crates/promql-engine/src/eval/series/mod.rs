@@ -173,7 +173,6 @@ impl<S: SeriesSource> SeriesReader<S> {
         );
     }
 
-    #[cfg(feature = "netdata-provider")]
     pub(crate) fn acknowledge_release(&mut self, through: i64) {
         // A later live point or a completed scan may already have advanced these clocks.
         // Even a failed read can have released a prefix before reaching the failure.
@@ -192,7 +191,6 @@ impl<S: SeriesSource> SeriesReader<S> {
         (self.clock_valid & PREVIOUS_VALID != 0).then_some(self.previous)
     }
 
-    #[cfg(any(test, feature = "netdata-provider"))]
     fn set_previous(&mut self, value: Option<i64>) {
         Self::update_clock(
             value,
@@ -355,8 +353,7 @@ impl<S: SeriesSource> SeriesReader<S> {
             return Err(StorageError::Invalid("release outside examined stream interval").into());
         }
         // A skipped stale marker can leave an older acknowledgement in this scan.
-        #[cfg(feature = "netdata-provider")]
-        if time_ms > 0 && row.callback.released_through.get() == time_ms {
+        if row.released_through(time_ms) {
             self.set_released_through(Some(time_ms));
             return Ok(());
         }

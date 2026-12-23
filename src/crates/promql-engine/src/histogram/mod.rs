@@ -99,7 +99,6 @@ fn retain_optional_with<T: Copy>(
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[repr(C)]
 pub struct Span {
     pub offset: i32,
     pub length: u32,
