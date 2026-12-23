@@ -101,9 +101,8 @@ groups:
             name: "403"
           - selector: http_404
             name: "404"
-          # The original collector published the 416 counter under this name.
           - selector: http_416
-            name: "419"
+            name: "416"
           - selector: http_499
             name: "499"
           - selector: http_500
