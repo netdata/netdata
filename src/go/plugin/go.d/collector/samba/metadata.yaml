@@ -13,6 +13,12 @@ modules:
       keywords:
         - samba
         - smb
+        - smbd
+        - smbstatus
+        - cifs
+        - smb2
+        - smb3
+        - file server
         - file sharing
       related_resources:
         integrations:
@@ -21,73 +27,95 @@ modules:
         description: ""
     overview:
       data_collection:
-        metrics_description: >
-          Monitor call rates and data transfer rates for Samba system calls and SMB2 operations.
-        method_description: >
-          The collector runs [`smbstatus -P`](https://www.samba.org/samba/docs/current/man-html/smbstatus.1.html)
-          through Netdata's `ndsudo` helper to read the local Samba profiling counters.
+        metrics_description: |
+          Monitor the load on a Samba file server: the requests of its SMB clients, and the system calls that Samba makes to serve them.
+
+          - **SMB2 calls**: the rate of each type of client request, such as `create`, `read`, and `find`, and the data received and sent with it. SMB3 clients use the same calls.
+          - **System calls**: the rate of each file system operation, such as `openat` and `fstat`, and the data that it reads or writes.
+
+          The rates show what keeps the server busy, for example whether clients mostly read and write files, or mostly list directories.
+        method_description: |
+          At every collection, the collector runs [`smbstatus -P`](https://www.samba.org/samba/docs/current/man-html/smbstatus.1.html), which prints the profile of the Samba server: counters that all `smbd` processes keep together. Samba counts only when profiling is enabled, see Prerequisites.
+
+          Netdata runs the command as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed. The collector only gets the counters. It never sees shares, files, or users, and never changes Samba.
       supported_platforms:
-        include: []
+        include: [Linux, BSD, macOS]
         exclude: []
       multi_instance: false
       additional_permissions:
         description: ""
       default_behavior:
         auto_detection:
-          description: >
-            The default job checks the local Samba profile at startup. Collection starts when
-            `smbstatus -P` reports syscall or SMB2 counters.
+          description: |
+            The stock configuration has one job, `samba`, that collects from the Samba server on the host. It starts if Samba supports profiling and `smbd` has run on the host at least once, even when profiling is off.
+
+            If you install Samba while Netdata is running, the job does not start on its own. Restart Netdata, or set `autodetection_retry` to have Netdata try again regularly.
         limits:
-          description: >
-            The first successful profile determines which operations appear on the dashboard.
-            Missing counters leave gaps. Restart the job to detect new operations.
+          description: |
+            - While profiling is off, which is the Samba default, all charts stay at zero.
+            - Samba reports every call that it supports, also the ones that no client uses. This makes about 100 charts, and many of them can stay at zero.
+            - The counters are for the whole server. Netdata cannot show the activity of a single share, user, or client.
+            - The requests of SMB1 clients are not charted, only the system calls that they cause.
+            - The charts do not show whether Samba is running. When it is stopped, they show zero.
+            - Netdata collects only from the server that uses the default Samba configuration file. A second Samba server with its own configuration file on the same host cannot be monitored.
         performance_impact:
           description: ""
     setup:
       prerequisites:
         list:
-          - title: "Verifying and Enabling Profiling for SMBd"
+          - title: Check that Samba supports profiling
             description: |
-              1. **Check for Profiling Support**
+              Samba has profiling only if it was built with it. To check, run this command on the Netdata host:
 
-                  Before enabling profiling, it's important to verify if `smbd` was compiled with profiling capabilities. Run the following command as root user (using `sudo`) to check:
+              ```bash
+              sudo smbd -b | grep WITH_PROFILE
+              ```
 
-                  ```bash
-                  $ sudo smbd --build-options | grep WITH_PROFILE
-                  WITH_PROFILE
-                  ```
+              If it prints `WITH_PROFILE`, continue with the next step. The Samba packages of most distributions, such as Debian, Ubuntu, Fedora, and AlmaLinux, support profiling. The Alpine Linux package does not.
 
-                  If the command outputs `WITH_PROFILE`, profiling is supported. If not, you'll need to recompile `smbd` with profiling enabled (refer to Samba documentation for specific instructions).
+              If it prints nothing, Netdata cannot monitor this Samba server. Install a Samba that is built with the `--with-profiling-data` option.
+          - title: Enable profiling in Samba
+            description: |
+              1. Set the profiling level in the `[global]` section of `smb.conf`, usually `/etc/samba/smb.conf`:
 
-              2. **Enable Profiling**
+                 ```text
+                 [global]
+                     smbd profiling level = count
+                 ```
 
-                  Once you've confirmed profiling support, you can enable it using one of the following methods:
+                 The level `on` also works. It makes Samba measure the duration of the calls too, which Netdata does not use.
 
-                  - **Command-Line Option**
-                      Start smbd with the `-P 1` option when invoking it directly from the command line.
-                  - **Configuration File**
-                      Modify the `smb.conf` configuration file located at `/etc/samba/smb.conf` (the path might vary slightly depending on your system). Add the following line to the `[global]` section:
+              2. Samba reads this option only when it starts. To enable profiling now, without a restart that disconnects the clients, run:
 
-                      ```bash
-                      smbd profiling level = count
-                      ```
-              3. **Restart the Samba service**
+                 ```bash
+                 sudo smbcontrol all profile count
+                 ```
+
+              3. Check that Samba counts. Open a file on a share, wait a few seconds, and run this command. The number must not be `0`:
+
+                 ```bash
+                 sudo smbstatus -P | grep smb2_create_count
+                 ```
       configuration:
         file:
           name: go.d/samba.conf
         options:
           description: |
-            The following options can be defined globally: update_every.
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection interval, measured in seconds.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
             - name: timeout
-              description: Timeout for executing the binary, specified in seconds.
+              description: Command execution timeout, in seconds.
               default_value: 2
               required: false
         examples:
@@ -95,27 +123,69 @@ modules:
             title: Config
             enabled: true
           list:
-            - name: Custom update_every
-              description: Allows you to override the default data collection interval.
+            - name: Basic
+              description: The stock configuration. One job collects from the Samba server on the host.
               config: |
                 jobs:
                   - name: samba
-                    update_every: 5  # Collect statistics every 5 seconds
+            - name: Samba that is installed after Netdata starts
+              description: Retries every 60 seconds until Samba is installed and running.
+              config: |
+                jobs:
+                  - name: samba
+                    autodetection_retry: 60
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: No Samba charts appear, although Samba is running
+            cause: The job failed when Netdata started, for example because Samba was not installed yet, or does not support profiling. By default, it does not try again, and the stock `samba` job does not log the reason.
+            fix: Check that Samba supports profiling, as described in Prerequisites, and restart Netdata. If there are still no charts, run the collector in debug mode (see Diagnostics) and find the message it prints on this page.
+          - error: All Samba charts show zero
+            cause: Profiling is off, which is the Samba default, or it was enabled only for new client connections, for example with `smbcontrol smbd profile count`.
+            fix: Enable profiling as described in Prerequisites. `sudo smbcontrol smbd profilelevel` prints the current level.
+          - error: "run smbstatus: RunNDSudo: `ndsudo` smbstatus-profile: exit status 4 (stderr: smbstatus : not available in PATH.)"
+            cause: "Samba is not installed, or its `smbstatus` command is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`, and on macOS also in `/opt/homebrew/bin` and `/opt/homebrew/sbin`. If Netdata runs in a container, `smbstatus` is missing in the container."
+            fix: |
+              Run Netdata on the host that runs Samba. If Samba is installed in another directory, such as `/usr/local/samba/bin`, link the command to one that Netdata looks in, then restart Netdata:
+
+              ```bash
+              sudo ln -s /usr/local/samba/bin/smbstatus /usr/local/bin/smbstatus
+              ```
+          - error: "run smbstatus: RunNDSudo: `ndsudo` smbstatus-profile: exit status 1 (stderr: Failed to initialise profile memory)"
+            cause: "`smbstatus` cannot open the file where Samba keeps the counters, usually because `smbd` has never run on this host."
+            fix: Start Samba, then restart Netdata.
+          - error: "run smbstatus: RunNDSudo: `ndsudo` smbstatus-profile: exit status 1 (stderr: `message`)"
+            when: The message is not the one above.
+            cause: "`smbstatus` failed for the reason in the message, for example `mkdir failed on directory` when the `cache directory` that is set in `smb.conf` cannot be created."
+            fix: Run `sudo smbstatus -P`, and fix what it reports until it prints counters.
+          - error: smbstatus reported no counters (is Samba built with profiling support?)
+            cause: Samba was built without profiling support. `smbstatus -P` prints `Profile data unavailable` and no counters.
+            fix: Install a Samba that supports profiling, as described in Prerequisites. If `sudo smbstatus -P` does print lines such as `smb2_read_count`, report the output in a Netdata issue.
+          - error: "run smbstatus: RunNDSudo: `ndsudo` smbstatus-profile: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
+            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+          - error: "run smbstatus: RunNDSudo: `ndsudo` smbstatus-profile: context deadline exceeded (stderr: )"
+            cause: "`smbstatus` did not finish within `timeout`, because the server is busy or its disk is slow."
+            fix: Run `time sudo smbstatus -P` to see how long it takes, and set `timeout` to a higher value.
+          - error: "run smbstatus: RunNDSudo: `ndsudo` smbstatus-profile: a previous run that timed out has not exited (stderr: )"
+            when: The previous error appears first.
+            cause: An earlier `smbstatus` timed out and is still running. It runs as root, so Netdata cannot stop it, and does not run it again until it exits.
+            fix: Fix the cause of the previous error. If the message repeats after that, find the command with `pgrep -af 'smbstatus -P'` and stop it with `sudo kill` and its process ID.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        Samba decides which calls exist, so the list depends on its version. Failed calls are counted too.
+
+        If the counters cannot be read, the charts have a gap, not a zero.
       availability: []
       scopes:
         - name: syscall
-          description: Each instance represents one system call.
+          description: A system call that Samba makes to serve its clients.
           labels:
             - name: syscall
-              description: Syscall name
+              description: Name of the system call in Samba, for example `openat` or `asys_pread`. Names that start with `asys_` are asynchronous calls.
           metrics:
             - name: samba.syscall_calls
               description: Syscalls Count
@@ -130,10 +200,10 @@ modules:
               dimensions:
                 - name: transferred
         - name: smb2call
-          description: Each instance represents one SMB2 call.
+          description: A type of request that clients send with the SMB2 or SMB3 protocol.
           labels:
             - name: smb2call
-              description: SMB2 call name
+              description: Name of the call in Samba, for example `create`, `read`, or `find`.
           metrics:
             - name: samba.smb2_call_calls
               description: SMB2 Calls Count

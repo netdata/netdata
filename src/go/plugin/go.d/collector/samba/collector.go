@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux || freebsd || openbsd || netbsd || dragonfly || darwin
+
 package samba
 
 import (
@@ -15,6 +17,9 @@ import (
 //go:embed config_schema.json
 var configSchema string
 
+//go:embed charts.yaml
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("samba", collectorapi.Creator{
 		JobConfigSchema: configSchema,
@@ -27,11 +32,14 @@ func init() {
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
+
 	return &Collector{
 		Config: Config{
 			Timeout: confopt.Duration(2 * time.Second),
 		},
-		store: metrix.NewCollectorStore(),
+		store:   store,
+		metrics: newProfileMetrics(store),
 	}
 }
 
@@ -39,34 +47,28 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	exec    smbStatusBinary
 	store   metrix.CollectorStore
-	metrics *profileMetrics
+	metrics profileMetrics
+
+	smbstatus smbstatusCLI
 }
 
 func (c *Collector) Configuration() any { return c.Config }
 
+func (c *Collector) Init(context.Context) error {
+	c.smbstatus = &ndsudoSmbstatus{
+		Logger:  c.Logger,
+		timeout: c.Timeout.Duration(),
+	}
+	return nil
+}
+
+func (c *Collector) Check(ctx context.Context) error { return c.check(ctx) }
+
+func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }
+
+func (c *Collector) Cleanup(context.Context) {}
+
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
 func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
-
-func (c *Collector) Init(context.Context) error {
-	c.exec = newSmbStatusBinary(c.Timeout.Duration(), c.Logger)
-	return nil
-}
-
-func (c *Collector) Check(ctx context.Context) error {
-	_, err := c.readProfile(ctx)
-	return err
-}
-
-func (c *Collector) Collect(ctx context.Context) error {
-	values, err := c.readProfile(ctx)
-	if err != nil {
-		return err
-	}
-	c.metrics.write(values)
-	return nil
-}
-
-func (c *Collector) Cleanup(context.Context) {}
