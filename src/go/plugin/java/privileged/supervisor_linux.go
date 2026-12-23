@@ -12,9 +12,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func supervise(ctx context.Context, cmd *exec.Cmd, exchange func()) error {
+func supervise(ctx context.Context, cmd *exec.Cmd, credentials *syscall.Credential, exchange func()) error {
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
 		return err
+	}
+	// The worker runs in a separate session. Keep its lifetime bounded even
+	// if the supervisor dies before it can enforce the attachment deadline.
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Setsid:     true,
+		Pdeathsig:  syscall.SIGKILL,
+		Credential: credentials,
 	}
 	if err := cmd.Start(); err != nil {
 		return err
