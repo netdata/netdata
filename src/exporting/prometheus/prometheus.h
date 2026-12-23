@@ -3,11 +3,12 @@
 #ifndef NETDATA_EXPORTING_PROMETHEUS_H
 #define NETDATA_EXPORTING_PROMETHEUS_H 1
 
-#include "exporting/exporting_engine.h"
-
+// defined before the include, remote_write.h sizes its per instance state with them
 #define PROMETHEUS_ELEMENT_MAX  256
 #define PROMETHEUS_LABELS_MAX   1024
 #define PROMETHEUS_VARIABLE_MAX 256
+
+#include "exporting/exporting_engine.h"
 
 typedef enum prometheus_output_flags {
     PROMETHEUS_OUTPUT_NONE       = 0,

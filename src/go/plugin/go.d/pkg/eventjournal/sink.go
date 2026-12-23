@@ -18,6 +18,8 @@ import (
 
 const streamLockName = "eventjournal"
 
+var newSDKLog = sdkjournal.NewLog // replaced by tests that make the deletions of machine retention fail
+
 // sdkSink writes one stream through the journal SDK. The worker owns append,
 // sync and retention. Writer.Close joins the worker before closing the sink.
 type sdkSink struct {
@@ -31,6 +33,7 @@ type sdkSink struct {
 	observedAge         *observedAgeRetention
 	evictions           retentionEvictions
 	inventoriedFiles    map[retentionFileKey]uint64
+	inUse               *inUseFiles
 	binaryEncodedFields atomic.Uint64
 }
 
@@ -76,7 +79,16 @@ func openSDKSink(
 	}()
 
 	ownerRetention := scope == OwnerRetention
-	sink := &sdkSink{lease: lease, host: host}
+	sink := &sdkSink{lease: lease, host: host, inUse: newInUseFiles()}
+	if sink.inUse.refusesInUse {
+		err := sink.inUse.find(dir)
+		if err == nil {
+			err = sink.inUse.deleteSetAside()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("clean journal stream directory %s: %w", dir, err)
+		}
+	}
 	if ownerRetention {
 		inventory, err := inspectRecoveredStream(ctx, dir, source)
 		if err != nil {
@@ -143,7 +155,11 @@ func openSDKSink(
 		logCfg.RetentionPolicy.MaxAge = nil
 		logCfg.RotationPolicy = logCfg.RotationPolicy.WithMaxDuration(time.Duration(sink.observedAge.rotation) * time.Microsecond)
 	}
-	log, err := sdkjournal.NewLog(dir, logCfg)
+	log, err := newSDKLog(dir, logCfg)
+	// With machine retention, the sequence numbers start again if this removes the newest file of the chain.
+	for sink.inUse.resolve(err) == refusalSetAside {
+		log, err = newSDKLog(dir, logCfg)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open journal log %s: %w", dir, err)
 	}
@@ -151,7 +167,7 @@ func openSDKSink(
 	sink.log = log
 	if ownerRetention {
 		sink.checkRetention = true
-		if err := sink.implicitRetentionError(); err != nil {
+		if err := sink.finishImplicitRetention(); err != nil {
 			return nil, errors.Join(err, log.CloseWithoutRetention())
 		}
 	}
@@ -233,6 +249,24 @@ func (s *sdkSink) implicitRetentionError() error {
 	return nil
 }
 
+// finishImplicitRetention runs the retention pass again if a file in use interrupted the SDK's pass.
+func (s *sdkSink) finishImplicitRetention() error {
+	err := s.implicitRetentionError()
+	if _, refused := s.inUse.refusedDeletion(err); !refused {
+		return err
+	}
+	if err := s.enforceRetention(); err != nil {
+		return fmt.Errorf("enforce journal retention: %w", err)
+	}
+	return nil
+}
+
+func (s *sdkSink) enforceRetention() error {
+	_, err := s.inUse.enforce(s.log.EnforceRetention)
+	s.checkRetention = false // Explicit retention already returns its result.
+	return err
+}
+
 func inspectRecoveredStream(ctx context.Context, dir, source string) (sdkjournal.RootRetentionInventory, error) {
 	inventory, err := sdkjournal.InspectRootRetention(dir, source)
 	if err != nil {
@@ -285,13 +319,20 @@ func (s *sdkSink) writeRaw(payloads [][]byte, binaryFields int, realtimeUsec, mo
 		}
 	}
 
-	err := s.log.AppendRaw(payloads, sdkjournal.EntryOptions{
+	opts := sdkjournal.EntryOptions{
 		RealtimeUsec:     realtime,
 		RealtimeUsecSet:  true,
 		MonotonicUsec:    uint64(monotonicUsec),
 		MonotonicUsecSet: true,
 		BootID:           s.host.BootID(),
-	})
+	}
+	err := s.log.AppendRaw(payloads, opts)
+	if _, refused := s.inUse.refusedDeletion(err); refused {
+		// Machine retention failed after the rotation and before the append. The SDK does not repeat it for this file.
+		if err = s.enforceRetention(); err == nil {
+			err = s.log.AppendRaw(payloads, opts)
+		}
+	}
 	if err == nil {
 		if s.ownerCursor != nil {
 			s.ownerCursor.latest = realtime
@@ -307,7 +348,7 @@ func (s *sdkSink) writeRaw(payloads [][]byte, binaryFields int, realtimeUsec, mo
 		}
 	}
 	checkSize := s.checkRetention
-	if retentionErr := s.implicitRetentionError(); retentionErr != nil {
+	if retentionErr := s.finishImplicitRetention(); retentionErr != nil {
 		return errors.Join(err, retentionErr)
 	}
 	if err == nil && checkSize {
@@ -320,7 +361,12 @@ func (s *sdkSink) binaryFieldCount() uint64 {
 	return s.binaryEncodedFields.Load()
 }
 
+func (s *sdkSink) filesInUse() bool { return s.inUse.pending() }
+
 func (s *sdkSink) sweepRetention() error {
+	if err := s.inUse.sweep(time.Now()); err != nil {
+		return err
+	}
 	if s.observedAge != nil {
 		if err := s.maintainObservedAge(time.Now()); err != nil {
 			return err
@@ -329,9 +375,7 @@ func (s *sdkSink) sweepRetention() error {
 	if s.ownerMaxSize > 0 {
 		return s.enforceOwnerSize()
 	}
-	err := s.log.EnforceRetention()
-	s.checkRetention = false // Explicit retention already returns its result.
-	return err
+	return s.enforceRetention()
 }
 
 func (s *sdkSink) sync() error {
@@ -351,8 +395,12 @@ func (s *sdkSink) sync() error {
 
 func (s *sdkSink) close() error {
 	dir, source := s.log.ConfiguredDirectory(), s.log.Source()
+	// The next open finishes a retention pass that a file in use interrupts here.
 	err := s.closeLog()
-	if retentionErr := s.implicitRetentionError(); retentionErr != nil {
+	if s.inUse.resolve(err) != refusalOther {
+		err = nil
+	}
+	if retentionErr := s.implicitRetentionError(); retentionErr != nil && s.inUse.resolve(retentionErr) == refusalOther {
 		err = errors.Join(err, retentionErr)
 	}
 	if r := s.observedAge; r != nil {
@@ -360,6 +408,9 @@ func (s *sdkSink) close() error {
 			err = s.pruneClosed(dir, source, time.Now())
 		}
 		err = errors.Join(err, r.syncRemoved())
+	}
+	if setAsideErr := s.inUse.deleteSetAside(); setAsideErr != nil {
+		err = errors.Join(err, setAsideErr)
 	}
 	s.log = nil
 	if releaseErr := s.lease.Unlock(streamLockName); releaseErr != nil {

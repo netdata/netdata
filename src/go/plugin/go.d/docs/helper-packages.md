@@ -545,8 +545,9 @@ Do not open and seek log files manually unless the collector's source is not a n
 Use `src/go/plugin/go.d/pkg/eventjournal` for a collector that keeps its own event history as journal files and serves
 it through a logs Function, such as received SNMP traps.
 
-- Layout: one stream per owner under `<log dir>/<namespace>/<owner>`. The owner is normally a job; it can also be a
-  whole collector whose jobs share one stream. The owner MUST be a validated single path segment.
+- Layout: one stream per owner under `<log dir>/<namespace>/<owner>`, where `<log dir>` is `pluginconfig.LogDir()`. The
+  owner is normally a job; it can also be a whole collector whose jobs share one stream. The owner MUST be a validated
+  single path segment.
 - Writing: call `OpenWriter(ctx, cfg)` only when the collector owns its active runtime. For an event receiver,
   use `CollectorV2Runner.Run` after predecessor cleanup. `OpenWriter` acquires an exclusive filesystem lease for
   the dedicated owner directory. Call `Start` before `Write` and `Close` on shutdown or a failed startup.
@@ -559,6 +560,8 @@ it through a logs Function, such as received SNMP traps.
 - Retention: embed `RetentionConfig` and pass a positive default byte count to `Policy`. The default storage
   mode covers all machine IDs for an owner. The SNMP traps adapter selects the legacy machine-local mode to
   preserve existing filename and eviction behavior.
+  On Windows, a file that a query still reads is renamed to `deleted-*`, so running queries do not stop recording. It is
+  deleted after the query ends, or at the next open if the writer closed before that.
 - Reading: `NewLogsHandler` answers one raw logs method over the namespace directory, with one source per owner.
   `LogsConfig.CompareColumns` declares column pairs that hold an earlier and a later version of one value, so the
   dashboard can offer a comparison (`compare_with`). `LogsConfig.SQLColumns` declares columns that hold SQL text (the

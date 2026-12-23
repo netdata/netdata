@@ -45,8 +45,12 @@ const DefaultVarLibDir = "/var/lib/netdata"
 // VarLibDir is the path to the Netdata persistent state directory.
 var VarLibDir = DefaultVarLibDir
 
+// DefaultLogDir is the fallback Netdata log directory when builds or runtime
+// environment do not provide a configured value.
+const DefaultLogDir = "/var/log/netdata"
+
 // LogDir is the path to the Netdata log directory.
-var LogDir = "/var/log/netdata"
+var LogDir = DefaultLogDir
 
 // Info returns all build information as a single line of space-delimited
 // key=value pairs using snake_case keys.
