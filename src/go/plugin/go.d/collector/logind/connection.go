@@ -28,7 +28,8 @@ type logindConn interface {
 }
 
 // openConnection returns the current connection to logind. It opens a new one if there is none or if the bus has closed
-// it, for example because the D-Bus daemon was restarted.
+// it, for example because the D-Bus daemon was restarted. A failed or slow request does not lead to a new connection:
+// connecting has no timeout, so it could block on a bus that does not answer.
 func (c *Collector) openConnection() (logindConn, error) {
 	if c.conn != nil && !c.conn.Connected() {
 		c.closeConnection()
@@ -58,16 +59,16 @@ func isGone(err error) bool {
 
 // systemBusConn talks to logind over the D-Bus system bus. Every request has its own timeout.
 type systemBusConn struct {
-	conn    *login1.Conn
-	timeout time.Duration
+	conn           *login1.Conn
+	requestTimeout time.Duration
 }
 
-func connectToLogind(timeout time.Duration) (logindConn, error) {
+func connectToLogind(requestTimeout time.Duration) (logindConn, error) {
 	conn, err := login1.New()
 	if err != nil {
 		return nil, err
 	}
-	return &systemBusConn{conn: conn, timeout: timeout}, nil
+	return &systemBusConn{conn: conn, requestTimeout: requestTimeout}, nil
 }
 
 func (s *systemBusConn) Connected() bool { return s.conn.Connected() }
@@ -75,7 +76,7 @@ func (s *systemBusConn) Connected() bool { return s.conn.Connected() }
 func (s *systemBusConn) Close() { s.conn.Close() }
 
 func (s *systemBusConn) ListSessions(ctx context.Context) ([]login1.Session, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	ctx, cancel := context.WithTimeout(ctx, s.requestTimeout)
 	defer cancel()
 
 	return s.conn.ListSessionsContext(ctx)
@@ -85,14 +86,14 @@ func (s *systemBusConn) GetSessionProperties(
 	ctx context.Context,
 	path dbus.ObjectPath,
 ) (map[string]dbus.Variant, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	ctx, cancel := context.WithTimeout(ctx, s.requestTimeout)
 	defer cancel()
 
 	return s.conn.GetSessionPropertiesContext(ctx, path)
 }
 
 func (s *systemBusConn) ListUsers(ctx context.Context) ([]login1.User, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	ctx, cancel := context.WithTimeout(ctx, s.requestTimeout)
 	defer cancel()
 
 	return s.conn.ListUsersContext(ctx)
@@ -103,7 +104,7 @@ func (s *systemBusConn) GetUserProperty(
 	path dbus.ObjectPath,
 	property string,
 ) (*dbus.Variant, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	ctx, cancel := context.WithTimeout(ctx, s.requestTimeout)
 	defer cancel()
 
 	return s.conn.GetUserPropertyContext(ctx, path, property)

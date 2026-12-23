@@ -34,9 +34,9 @@ modules:
           - on a console, graphical, or of another type
           - active, online, or closing
 
-          A separate chart shows the users by state. The charts show only totals, not the names of the users. To see who is logged in, run `loginctl list-sessions` on the host.
+          A separate chart shows the users by state. The charts show only totals, not the names of the users.
         method_description: |
-          Every second by default, Netdata asks systemd-logind for the current sessions and users, over the D-Bus system bus of the host. systemd-logind is the systemd service that manages user logins. You see the same data with `loginctl list-sessions` and `loginctl list-users`.
+          Every second by default, Netdata asks systemd-logind for the current sessions and users, over the D-Bus system bus of the host. systemd-logind is the systemd service that manages user logins. To see the same data with the names of the users, run `loginctl list-sessions` and `loginctl list-users`.
 
           Netdata only reads this data. It never ends a session or changes a user.
       supported_platforms:
@@ -143,6 +143,12 @@ modules:
               ```
 
               For a container, see Prerequisites. If the host does not use systemd, this integration has nothing to monitor.
+          - error: "connect to logind: An AppArmor policy prevents this sender from sending this message to this recipient; ..."
+            when: Netdata runs in a container on a host with AppArmor, such as Ubuntu.
+            cause: |
+              AppArmor blocks D-Bus for the container.
+            fix: |
+              Create the container again with both options from Prerequisites.
           - error: "connect to logind: read unix @->/run/dbus/system_bus_socket: recvmsg: connection reset by peer"
             when: Netdata runs in a container that does not let it use root privileges, for example with `--user` or `--security-opt no-new-privileges`.
             cause: |
@@ -186,12 +192,12 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        On systemd 256 and later, a logged-in user usually has one more session than you expect. It belongs to the service manager of the user, and counts as `local` and `other`. For example, one SSH login shows as two sessions.
+        On systemd 256 and later, the service manager of a user is also a session. It counts as `local`, `other`, and `active`. For example, one SSH login usually shows as two sessions. A lingering user has one session even when nobody is logged in.
 
         | Dimension | Sessions by type |
         |---|---|
         | `console` | Text logins, for example on a terminal or over SSH |
-        | `graphical` | Desktop sessions (X11, Wayland, or Mir) |
+        | `graphical` | Desktop sessions (X11, Wayland, or Mir), including the graphical login screen |
         | `other` | All other sessions, for example of cron jobs or web consoles |
 
         | Dimension | Sessions by state |

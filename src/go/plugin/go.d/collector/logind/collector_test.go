@@ -68,7 +68,6 @@ func TestCollector_ReconnectsAfterBusDropsConnection(t *testing.T) {
 	assert.Zero(t, (*conns)[1].closed)
 }
 
-// Connecting has no timeout, so a slow bus must not make the collector connect again.
 func TestCollector_KeepsConnectionAfterFailedRequest(t *testing.T) {
 	c, conns := newTestCollectorWithNewConns(t)
 	_, err := collecttest.CollectScalarSeries(c)
@@ -197,6 +196,28 @@ func TestCollector_FailsWhenLogindCannotBeRead(t *testing.T) {
 			got, err := collecttest.CollectScalarSeries(c)
 			require.NoError(t, err)
 			assert.Equal(t, oneUserCounts(), got)
+		})
+	}
+}
+
+// Only an object that no longer exists may be left out of the counts.
+func TestCollector_FailsOnOtherDBusErrorReplies(t *testing.T) {
+	noReply := dbus.Error{Name: "org.freedesktop.DBus.Error.NoReply", Body: []any{"no reply"}}
+	tests := map[string]struct {
+		breakConn func(*mockConn)
+	}{
+		"get session properties": {breakConn: func(m *mockConn) { m.sessionPropsErr = noReply }},
+		"get user state":         {breakConn: func(m *mockConn) { m.userStateErr = noReply }},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			conn := newMockConnWithOneUser()
+			test.breakConn(conn)
+			c := newTestCollector(t, conn)
+
+			_, err := collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, name+": no reply")
 		})
 	}
 }
