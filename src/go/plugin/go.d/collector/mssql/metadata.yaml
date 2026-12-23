@@ -805,6 +805,9 @@ modules:
                 Recording goes on by itself when there is free space.
               - A file of the history was damaged, for example by a power failure. Netdata goes on without the samples in
                 that file, and its log names the file.
+              - Netdata cannot read a file of the history, for example because of its permissions. Its log names the
+                file. Until the file can be read again, or you delete it, nothing is recorded, and old rows stay longer
+                than `functions.session_history.retention.max_duration`.
             fix: |
               Follow [Record blocked processes while Netdata is down](#record-blocked-processes-while-netdata-is-down), so
               that later gaps are filled. A past time cannot be filled when SQL Server wrote no reports.
