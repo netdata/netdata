@@ -34,6 +34,7 @@ type queryColumn struct {
 	defaultSort    bool   // Is this the default sort option
 	IsIdentity     bool   // Is this an identity column (query_hash, query_text, etc.)
 	NeedsAvg       bool   // Needs weighted average calculation (avg_* columns)
+	expression     string // SQL over the aggregated rows of Query Store, instead of the one that DBColumn implies
 }
 
 // queryColumns defines ALL possible columns, keyed to both statistics sources.
@@ -730,9 +731,10 @@ type queryChartGroup struct {
 var queryChartGroups = []queryChartGroup{
 	{key: "Calls", title: "Number of Calls", columns: []string{"calls"}, defaultChart: true},
 	{key: "Time", title: "Execution Time", columns: []string{"totalTime", "avgTime", "lastTime", "minTime", "maxTime", "stdevTime"}, defaultChart: true},
-	{key: "CPU", title: "CPU Time", columns: []string{"avgCpu", "lastCpu", "minCpu", "maxCpu", "stdevCpu"}},
-	{key: "LogicalIO", title: "Logical I/O", columns: []string{"avgReads", "lastReads", "minReads", "maxReads", "stdevReads", "avgWrites", "lastWrites", "minWrites", "maxWrites", "stdevWrites"}},
+	{key: "CPU", title: "CPU Time", columns: []string{"totalCpu", "avgCpu", "lastCpu", "minCpu", "maxCpu", "stdevCpu"}},
+	{key: "LogicalIO", title: "Logical I/O", columns: []string{"totalReads", "avgReads", "lastReads", "minReads", "maxReads", "stdevReads", "avgWrites", "lastWrites", "minWrites", "maxWrites", "stdevWrites"}},
 	{key: "PhysicalIO", title: "Physical Reads", columns: []string{"avgPhysReads", "lastPhysReads", "minPhysReads", "maxPhysReads", "stdevPhysReads"}},
+	{key: "Waits", title: "Wait Time", columns: []string{"totalWait", "totalLockWait"}},
 	{key: "CLR", title: "CLR Time", columns: []string{"avgClr", "lastClr", "minClr", "maxClr", "stdevClr"}},
 	{key: "DOP", title: "Parallelism", columns: []string{"avgDop", "lastDop", "minDop", "maxDop", "stdevDop"}},
 	{key: "Memory", title: "Memory Grant", columns: []string{"avgMemory", "lastMemory", "minMemory", "maxMemory", "stdevMemory"}},

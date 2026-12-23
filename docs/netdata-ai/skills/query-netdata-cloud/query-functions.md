@@ -263,12 +263,14 @@ when active: `<collector>:top-queries`, `<collector>:running-queries`,
 `<collector>:deadlock-info`, `<collector>:error-info` -- e.g.
 `postgres:top-queries`, `mysql:top-queries`, `mssql:deadlock-info`.
 The listing endpoint reports them when the collector is enabled.
-`mssql:query-history` lists the queries that finished between `after`
-and `before`, the last hour when both are absent, from SQL Server Query
-Store. Its counts and times can be totals of whole Query Store intervals,
-1 hour by default, not only of the requested range.
-A query that finished both before and after the range in one interval is
-listed too, because Query Store does not tell whether it also did in between.
+`mssql:query-history` lists the queries that ran between `after` and
+`before`, the last hour when both are absent, from SQL Server Query Store.
+Rank them with `__sort`, for example `totalCpu`, `totalReads` or
+`totalLockWait`. The numbers are totals of whole Query Store intervals,
+1 hour by default: `Interval Start` and `Interval End` tell which time a
+row covers. `null` means not available, not zero. Rows with severity
+`warning` in `rowOptions` come first and are not queries: their `Query`
+names the databases whose data is missing, and why.
 `mssql:running-queries` lists the running requests, and the idle sessions
 that block others or hold an open transaction. `Blocked By` names every
 session a row waits for, `Parent` holds the `Row ID` of the first one, and

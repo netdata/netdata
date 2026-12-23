@@ -107,13 +107,17 @@ Set `MSSQL_DSN` for a test SQL Server with metric collection and Function read p
 
 ```bash
 go test -tags=integration -race -count=1 -p 1 -v \
-  -run 'TestIntegration_(TopQueriesSQL|RunningQueries|SessionTotals|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
+  -run 'TestIntegration_(TopQueriesSQL|QueryHistory|RunningQueries|SessionTotals|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
   ./plugin/go.d/collector/mssql/...
 ```
 
 The SQL tests execute the production aggregation and event-file queries with controlled input rows. The event-file
 cases cover Windows, Linux and Azure-style paths and overlapping filename prefixes; wildcard matching alone does not
 isolate a session's rollover files. These cases validate SQL behavior, not live Azure Storage access.
+
+The query-history tests need a `sysadmin` login: they create databases and a login with names of their own and drop them
+when they end. They hold a lock for several seconds and compare the totals of CPU, reads and waits with statements of
+their own.
 
 The running-queries test needs a `sysadmin` login: it creates a database and logins with names of their own and drops
 them when it ends. It holds real locks and checks which session each blocked one is nested under, what an idle blocker
