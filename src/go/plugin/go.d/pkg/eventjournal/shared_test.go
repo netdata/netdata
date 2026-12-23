@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -177,10 +178,14 @@ func TestSharedWriterReopensAfterFailure(t *testing.T) {
 	}
 }
 
-// A failed open is returned to the producer; a later Write opens the stream once the cause is gone.
+// A failed open is returned to the producer. The writer tries again after a wait, so that a cause such as a full disk
+// does not cause an open for each entry.
 func TestSharedWriterOpenFailureRecovers(t *testing.T) {
-	dir := t.TempDir()
-	var hostErr atomic.Pointer[error]
+	dir := filepath.Join(t.TempDir(), "stream")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	var hostErr error
+	var opens int
+	now := time.Now()
 	sw := NewSharedWriter(SharedWriterConfig[*testEvent]{
 		Writer: WriterConfig[*testEvent]{
 			Dir:     dir,
@@ -189,33 +194,91 @@ func TestSharedWriterOpenFailureRecovers(t *testing.T) {
 			Encoder: testEncoder{},
 		},
 		Host: func() (Host, error) {
-			if err := hostErr.Load(); err != nil {
-				return nil, *err
-			}
-			return newTestHost(), nil
+			opens++
+			return newTestHost(), hostErr
 		},
 	})
+	sw.now = func() time.Time { return now }
 	defer func() { assert.NoError(t, sw.Close()) }()
 
 	errHost := errors.New("host identity unavailable")
-	hostErr.Store(&errHost)
+	hostErr = errHost
 	assert.ErrorIs(t, sw.Write(t.Context(), newTestEvent("no host")), errHost)
-	hostErr.Store(nil)
+	hostErr = nil
+	now = now.Add(reopenInterval - time.Nanosecond)
+	assert.ErrorIs(t, sw.Write(t.Context(), newTestEvent("waiting")), errHost)
+	assert.ErrorIs(t, sw.Open(t.Context()), errHost)
+	assert.ErrorIs(t, sw.OpenExisting(t.Context()), errHost)
+	assert.Equal(t, 1, opens)
 
-	other, err := OpenWriter(t.Context(), WriterConfig[*testEvent]{
-		Dir:     dir,
-		Source:  testSource,
-		Policy:  testPolicy,
-		Host:    newTestHost(),
-		Encoder: testEncoder{},
-	})
-	require.NoError(t, err)
-	assert.ErrorIs(t, sw.Write(t.Context(), newTestEvent("busy")), ErrStreamBusy)
-	require.NoError(t, other.Close())
+	require.NoError(t, os.Remove(dir))
+	require.NoError(t, os.WriteFile(dir, nil, 0o600)) // Not a directory.
+	now = now.Add(time.Nanosecond)
+	errOpen := sw.Write(t.Context(), newTestEvent("no directory"))
+	require.Error(t, errOpen)
+	require.NoError(t, os.Remove(dir))
+	assert.Equal(t, errOpen, sw.Write(t.Context(), newTestEvent("waiting")))
 
+	now = now.Add(reopenInterval)
 	require.NoError(t, sw.Write(t.Context(), newTestEvent("recovered")))
+	assert.Equal(t, 3, opens)
 	require.NoError(t, sw.Close())
 	assert.EqualValues(t, 1, streamEntries(t, dir))
+}
+
+// After a restart, the old process can still hold the stream for a moment. That must not cost 10 seconds of events.
+func TestSharedWriterTakesOverBusyStream(t *testing.T) {
+	dir := t.TempDir()
+	first := newTestSharedWriter(dir, testPolicy, nil, nil)
+	require.NoError(t, first.Write(t.Context(), newTestEvent("first")))
+
+	second := newTestSharedWriter(dir, testPolicy, nil, nil)
+	require.ErrorIs(t, second.Write(t.Context(), newTestEvent("lost")), ErrStreamBusy)
+	require.NoError(t, first.Close())
+	require.NoError(t, second.Write(t.Context(), newTestEvent("second")))
+	require.NoError(t, second.Close())
+}
+
+// A producer that stops waiting does not make the others wait.
+func TestSharedWriterIgnoresCanceledOpen(t *testing.T) {
+	sw := newTestSharedWriter(t.TempDir(), testPolicy, nil, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, sw.Write(ctx, newTestEvent("canceled")), context.Canceled)
+	require.NoError(t, sw.Write(t.Context(), newTestEvent("other producer")))
+	require.NoError(t, sw.Close())
+}
+
+func TestSharedWriterOpenCreatesStream(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "traps", "local")
+	var opens atomic.Int64
+	sw := newTestSharedWriter(dir, testPolicy, nil, &opens)
+	require.NoError(t, sw.Open(t.Context()))
+	assert.DirExists(t, dir)
+	require.NoError(t, sw.Open(t.Context()))
+	require.NoError(t, sw.Write(t.Context(), newTestEvent("event")))
+	assert.EqualValues(t, 1, opens.Load())
+	require.NoError(t, sw.Close())
+	assert.ErrorIs(t, sw.Open(t.Context()), ErrClosed)
+}
+
+func TestSharedWriterCountsBinaryFieldsOverAllWriters(t *testing.T) {
+	failed := make(chan error, 1)
+	sw := newTestSharedWriter(t.TempDir(), testPolicy, func(err error) { failed <- err }, nil)
+	assert.Zero(t, sw.BinaryEncodedFields())
+	binary := newTestEvent("binary")
+	binary.kind = "two\nlines"
+	require.NoError(t, sw.Write(t.Context(), binary))
+	bad := newTestEvent("bad")
+	bad.err = errors.New("bad entry")
+	require.NoError(t, sw.Write(t.Context(), bad))
+	<-failed
+	require.EqualValues(t, 1, sw.BinaryEncodedFields())
+
+	require.NoError(t, sw.Write(t.Context(), binary), "this replaces the writer")
+	assert.GreaterOrEqual(t, sw.BinaryEncodedFields(), uint64(1), "the counter never goes back")
+	require.NoError(t, sw.Close())
+	assert.EqualValues(t, 2, sw.BinaryEncodedFields())
 }
 
 // Close racing producers: each Write returns nil or ErrClosed, and every accepted entry is stored.

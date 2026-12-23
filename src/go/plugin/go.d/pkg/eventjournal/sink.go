@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -34,6 +35,7 @@ type sdkSink struct {
 	evictions           retentionEvictions
 	inventoriedFiles    map[retentionFileKey]uint64
 	inUse               *inUseFiles
+	damaged             *damagedFiles
 	binaryEncodedFields atomic.Uint64
 }
 
@@ -79,7 +81,7 @@ func openSDKSink(
 	}()
 
 	ownerRetention := scope == OwnerRetention
-	sink := &sdkSink{lease: lease, host: host, inUse: newInUseFiles()}
+	sink := &sdkSink{lease: lease, host: host, inUse: newInUseFiles(), damaged: newDamagedFiles(scope, policy)}
 	if sink.inUse.refusesInUse {
 		err := sink.inUse.find(dir)
 		if err == nil {
@@ -89,31 +91,19 @@ func openSDKSink(
 			return nil, fmt.Errorf("clean journal stream directory %s: %w", dir, err)
 		}
 	}
+	if err := sink.damaged.find(dir); err != nil {
+		return nil, fmt.Errorf("find damaged journal files in %s: %w", dir, err)
+	}
+	sink.damaged.expire(time.Now())
+
+	var lost chainPosition
 	if ownerRetention {
-		inventory, err := inspectRecoveredStream(ctx, dir, source)
-		if err != nil {
-			return nil, err
-		}
-		if uniqueOwnerRealtime {
-			var tail uint64
-			for _, file := range inventory.Files {
-				if file.Entries > 0 {
-					tail = max(tail, file.TailRealtime)
-				}
-			}
-			if tail > maxJournalRealtime {
-				return nil, fmt.Errorf("invalid recovered journal cursor %d in %s", tail, dir)
-			}
-			sink.ownerCursor, err = restoreOwnerCursor(dir, tail)
-			if err != nil {
-				return nil, err
-			}
-			// A process can leave readable entries whose last sync is unknown.
-			// Protect their cursor before the first inventory can expose it.
-			if err := sink.ownerCursor.checkpoint(); err != nil {
-				return nil, err
-			}
-		}
+		lost, err = sink.recoverOwnerStream(ctx, dir, source, uniqueOwnerRealtime)
+	} else {
+		lost, err = sink.recoverMachineStream(ctx, filepath.Join(dir, host.MachineID().String()), source)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -155,10 +145,12 @@ func openSDKSink(
 		logCfg.RetentionPolicy.MaxAge = nil
 		logCfg.RotationPolicy = logCfg.RotationPolicy.WithMaxDuration(time.Duration(sink.observedAge.rotation) * time.Microsecond)
 	}
-	log, err := newSDKLog(dir, logCfg)
+	openCfg := logCfg
+	lost.continueIn(&openCfg.Options) // not in logCfg, which also serves later rotations
+	log, err := newSDKLog(dir, openCfg)
 	// With machine retention, the sequence numbers start again if this removes the newest file of the chain.
 	for sink.inUse.resolve(err) == refusalSetAside {
-		log, err = newSDKLog(dir, logCfg)
+		log, err = newSDKLog(dir, openCfg)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open journal log %s: %w", dir, err)
@@ -267,21 +259,6 @@ func (s *sdkSink) enforceRetention() error {
 	return err
 }
 
-func inspectRecoveredStream(ctx context.Context, dir, source string) (sdkjournal.RootRetentionInventory, error) {
-	inventory, err := sdkjournal.InspectRootRetention(dir, source)
-	if err != nil {
-		return sdkjournal.RootRetentionInventory{}, fmt.Errorf("inspect journal stream %s: %w", dir, err)
-	}
-	for _, file := range inventory.Files {
-		if file.Active {
-			if err := sdkjournal.VerifyIndex(ctx, file.Path); err != nil {
-				return sdkjournal.RootRetentionInventory{}, fmt.Errorf("verify recovered journal %s: %w", file.Path, err)
-			}
-		}
-	}
-	return inventory, nil
-}
-
 func rotationPolicy(p Policy) sdkjournal.RotationPolicy {
 	policy := sdkjournal.RotationPolicy{}
 	if p.RotationSize > 0 {
@@ -367,6 +344,7 @@ func (s *sdkSink) sweepRetention() error {
 	if err := s.inUse.sweep(time.Now()); err != nil {
 		return err
 	}
+	s.damaged.expire(time.Now())
 	if s.observedAge != nil {
 		if err := s.maintainObservedAge(time.Now()); err != nil {
 			return err

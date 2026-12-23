@@ -117,7 +117,7 @@ The **SNMP trap processing errors** chart shows per-job error rates. Some errors
 | `inform_response_failed` | The receiver failed to send an INFORM acknowledgement. This is non-blocking: the trap can still continue through the receiver. Check the local socket and network path back to the sender. |
 | `binary_encoded` | Structured fields were written with binary journal encoding for CWE-117 log-injection protection. Applies to the direct-journal path; OTLP-only jobs keep this counter at zero. A low background rate can be normal with known binary varbinds, but the default `snmp_trap_binary_encoded_fields` alert warns on any sustained non-zero rate over 10 minutes. Tune or silence that alert for known steady-state binary sources; investigate new or rising rates by checking profile labels, rendered varbind values with control characters, invalid UTF-8, or binary payload values. |
 | `profile_load_failed` | Trap profile loading or lookup failed. Check custom profile YAML and profile directories. |
-| `journal_write_failed` | Direct journal write failed. Check disk space, permissions, and the per-job journal directory. |
+| `journal_write_failed` | Direct journal write failed. Check disk space, permissions, and the per-job journal directory. The journal records again by itself after you fix the cause. |
 | `otlp_export_failed` | OTLP export failed. Check endpoint, credentials, TLS, queue pressure, and network path. |
 | `listener_read_failed` | The listener failed to read from a bound UDP socket. Check operating-system socket errors and listener lifecycle logs. |
 

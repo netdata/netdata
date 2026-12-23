@@ -3,6 +3,7 @@
 package jobruntime
 
 import (
+	"errors"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
@@ -13,6 +14,8 @@ import (
 const (
 	listenerReadErrorLogEvery     = time.Hour
 	listenerReadErrorLogKeyPrefix = "snmp_traps:listener_read_failed:"
+	journalWriteErrorLogEvery     = time.Hour
+	journalWriteErrorLogKeyPrefix = "snmp_traps:journal_write_failed:"
 )
 
 func (j *Job) attachTelemetry(bindEvents []receiver.Event) *telemetry.Job {
@@ -39,6 +42,21 @@ func (j *Job) handleOutputOutcome(jobTelemetry *telemetry.Job, outcome output.Ou
 	if outcome.Authoritative {
 		jobTelemetry.PipelineWriteFailed(outcome.FailedEntries)
 	}
+}
+
+// reportWriteFailure logs why the journal refuses traps, which can differ from why it stopped. The journal writes again
+// when the cause is gone.
+func (j *Job) reportWriteFailure(err error) {
+	if j.trapWriteFailureDim() != writeFailureJournal || errors.Is(err, output.ErrQueueFull) || errors.Is(err, output.ErrClosed) {
+		return
+	}
+	j.deps.Log.warnLimited(
+		journalWriteErrorLogKeyPrefix+j.policy.jobName,
+		journalWriteErrorLogEvery,
+		"SNMP trap journal of job %q does not record traps: %v",
+		j.policy.jobName,
+		err,
+	)
 }
 
 func (j *Job) warnPlaintextOTLP() {

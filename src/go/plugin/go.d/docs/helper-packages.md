@@ -551,7 +551,13 @@ it through a logs Function, such as received SNMP traps.
 - Writing: call `OpenWriter(ctx, cfg)` only when the collector owns its active runtime. For an event receiver,
   use `CollectorV2Runner.Run` after predecessor cleanup. `OpenWriter` acquires an exclusive filesystem lease for
   the dedicated owner directory. Call `Start` before `Write` and `Close` on shutdown or a failed startup.
-  A full queue returns `ErrQueueFull`. Size the queue from the producer's rate and entry size.
+  A full queue returns `ErrQueueFull`. Size the queue from the producer's rate and entry size. The first write
+  error, such as a full disk, stops a `Writer` for good.
+- Recovery: a `SharedWriter` opens the stream again on a later `Write`, at most every 10 seconds after a failed open.
+  Use it for each stream that has to outlive a full disk, also when only one job writes it. Call its `Open` at job
+  start to report a configuration error, and let `IsDiskFull` errors pass if the job MUST start on a full disk.
+- Damaged files: opening a stream sets a file aside that an unclean exit damaged, with one warning, and goes on in a
+  new file. An error that does not prove damage, such as a missing permission, is returned and changes nothing.
 - Shared stream: when every job of a collector writes one stream, build one `SharedWriter` at module composition
   (`collector.NewRegistry`), pass it to jobs through the module `Creator`, and close it from a process-service
   finalizer at plugin shutdown. Jobs only call `Write`, and treat `ErrClosed` as expected: the finalizer runs

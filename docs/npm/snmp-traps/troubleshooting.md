@@ -338,6 +338,10 @@ Common causes:
 - Retention or rotation removed older rows.
 - The job is OTLP-only, so local journal files are intentionally absent.
 
+While the disk is full, the job keeps running, but the journal does not store the traps it receives. It records again by itself when there is free space and a new trap arrives, at most 10 seconds after the last attempt. You do not need to restart the job.
+
+If the Netdata Agent or the host stopped uncleanly and damaged the newest journal file, Netdata renames that file to `*.journal~` and continues in a new one. The logs Function still shows the rows it can read from the renamed file. Retention deletes that file before the others.
+
 For journal querying and local source behavior, see [Journal and Querying](/docs/npm/snmp-traps/journal-and-querying.md).
 
 ## OTLP export failures

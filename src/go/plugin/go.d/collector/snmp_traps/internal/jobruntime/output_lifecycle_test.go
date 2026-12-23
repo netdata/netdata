@@ -4,20 +4,21 @@ package jobruntime
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
+	"runtime"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/dedup"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/model"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/telemetry"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-type recordingOutputStarter struct {
-	name  string
-	order *[]string
-	err   error
-}
 
 type cleanupOrderWriter struct {
 	order   []string
@@ -37,34 +38,76 @@ func (w *cleanupOrderWriter) Close() error {
 	return nil
 }
 
-func (s recordingOutputStarter) Start() error {
-	*s.order = append(*s.order, s.name)
-	return s.err
-}
-
-func TestStartOutputBackendsStartsOTLPBeforeJournal(t *testing.T) {
-	var order []string
-	require.NoError(t, startOutputBackends(
-		recordingOutputStarter{name: "otlp", order: &order},
-		recordingOutputStarter{name: "journal", order: &order},
-	))
-	assert.Equal(t, []string{"otlp", "journal"}, order)
-}
-
-func TestStartOutputBackendsStopsAfterFailure(t *testing.T) {
-	var order []string
-	wantErr := errors.New("start failed")
-	err := startOutputBackends(
-		recordingOutputStarter{name: "otlp", order: &order, err: wantErr},
-		recordingOutputStarter{name: "journal", order: &order},
-	)
-	require.ErrorIs(t, err, wantErr)
-	assert.Equal(t, []string{"otlp"}, order)
-}
-
-func TestPreparedOutputsStartIgnoresTypedNilBackend(t *testing.T) {
+func TestPreparedOutputsStartWithoutOTLP(t *testing.T) {
 	prepared := &preparedOutputs{}
 	require.NoError(t, prepared.start())
+}
+
+// logRecorder keeps the rendered log lines of a job, and the keys of its limited lines.
+type logRecorder struct {
+	lines []string
+	keys  []string
+}
+
+func (r *logRecorder) logger() Logger {
+	return Logger{
+		Warningf: func(format string, args ...any) { r.lines = append(r.lines, fmt.Sprintf(format, args...)) },
+		WarnLimited: func(key string, _ time.Duration, format string, args ...any) {
+			r.keys = append(r.keys, key)
+			r.lines = append(r.lines, fmt.Sprintf(format, args...))
+		},
+	}
+}
+
+// Nothing starts the job again when its start fails, so it would never record traps after a full disk.
+func TestJobStartsOnFullDisk(t *testing.T) {
+	diskFull := error(syscall.ENOSPC)
+	if runtime.GOOS == "windows" {
+		diskFull = syscall.Errno(112) // ERROR_DISK_FULL
+	}
+	var log logRecorder
+	job := &Job{policy: NewPolicy(PolicyConfig{JobName: "local"}), deps: Dependencies{Log: log.logger()}}
+
+	require.NoError(t, job.checkJournalOpen(nil))
+	assert.Empty(t, log.lines)
+	require.NoError(t, job.checkJournalOpen(fmt.Errorf("create journal: %w", &fs.PathError{Op: "write", Path: "x", Err: diskFull})))
+	require.Len(t, log.lines, 1)
+	assert.Contains(t, log.lines[0], `SNMP trap journal of job "local" cannot record traps until there is free disk space: create journal`)
+
+	assert.ErrorIs(t, job.checkJournalOpen(eventjournal.ErrStreamBusy), eventjournal.ErrStreamBusy)
+	assert.ErrorIs(t, job.checkJournalOpen(fs.ErrPermission), fs.ErrPermission)
+	assert.Len(t, log.lines, 1)
+}
+
+func TestReportWriteFailure(t *testing.T) {
+	errDisk := errors.New("disk is full")
+	tests := map[string]struct {
+		err       error
+		dim       telemetry.ErrorKind
+		wantLines []string
+	}{
+		"journal does not record": {
+			err:       errDisk,
+			dim:       writeFailureJournal,
+			wantLines: []string{`SNMP trap journal of job "local" does not record traps: disk is full`},
+		},
+		"queue is full":  {err: output.ErrQueueFull, dim: writeFailureJournal},
+		"job stops":      {err: output.ErrClosed, dim: writeFailureJournal},
+		"no journal job": {err: errDisk, dim: writeFailureOTLP},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var log logRecorder
+			job := &Job{
+				policy:          NewPolicy(PolicyConfig{JobName: "local"}),
+				deps:            Dependencies{Log: log.logger()},
+				writeFailureDim: test.dim,
+			}
+			job.reportWriteFailure(test.err)
+			assert.Equal(t, test.wantLines, log.lines)
+			assert.Len(t, log.keys, len(test.wantLines), "the line is limited")
+		})
+	}
 }
 
 func TestHandleOutputOutcomePreservesBackendAuthorityMetrics(t *testing.T) {

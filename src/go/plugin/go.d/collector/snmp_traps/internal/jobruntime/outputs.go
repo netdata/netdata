@@ -30,14 +30,23 @@ func (j *Job) openJournal(ctx context.Context, prepared *preparedOutputs) error 
 		return err
 	}
 	prepared.journalHost = host
-	prepared.journal, err = journal.Prepare(
-		ctx,
+	prepared.journal = journal.New(
 		journal.Root(j.policy.jobName),
 		j.policy.journal,
 		host,
 		journal.Options{Report: j.reportOutput},
 	)
-	return err
+	return j.checkJournalOpen(prepared.journal.Open(ctx))
+}
+
+// checkJournalOpen lets the job start on a full disk. The journal tries again by itself, but a job that fails to start
+// does not, unless autodetection_retry is set.
+func (j *Job) checkJournalOpen(err error) error {
+	if !eventjournal.IsDiskFull(err) {
+		return err
+	}
+	j.deps.Log.warningf("SNMP trap journal of job %q cannot record traps until there is free disk space: %v", j.policy.jobName, err)
+	return nil
 }
 
 func (p *preparedOutputs) coordinator(report output.OutcomeReporter) (output.Writer, telemetry.ErrorKind) {
@@ -57,32 +66,10 @@ func (p *preparedOutputs) coordinator(report output.OutcomeReporter) (output.Wri
 }
 
 func (p *preparedOutputs) start() error {
-	var otlpStarter, journalStarter outputStarter
-	if p.otlp != nil {
-		otlpStarter = p.otlp
+	if p.otlp == nil {
+		return nil
 	}
-	if p.journal != nil {
-		journalStarter = p.journal
-	}
-	return startOutputBackends(otlpStarter, journalStarter)
-}
-
-type outputStarter interface {
-	Start() error
-}
-
-func startOutputBackends(otlpBackend, journalBackend outputStarter) error {
-	if otlpBackend != nil {
-		if err := otlpBackend.Start(); err != nil {
-			return err
-		}
-	}
-	if journalBackend != nil {
-		if err := journalBackend.Start(); err != nil {
-			return err
-		}
-	}
-	return nil
+	return p.otlp.Start()
 }
 
 func (p *preparedOutputs) close() {

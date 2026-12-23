@@ -249,6 +249,14 @@ func (r *observedAgeRetention) cachedArchiveRange(file sdkjournal.RootRetentionF
 }
 
 func readObservedRange(path string) (bounds observedRange, err error) {
+	err = catchFault(func() error {
+		bounds, err = readMappedObservedRange(path)
+		return err
+	})
+	return bounds, err
+}
+
+func readMappedObservedRange(path string) (bounds observedRange, err error) {
 	reader, err := sdkjournal.OpenFile(path)
 	if err != nil {
 		return bounds, fmt.Errorf("open journal for observed age %s: %w", path, err)

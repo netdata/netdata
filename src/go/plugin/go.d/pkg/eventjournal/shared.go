@@ -9,7 +9,11 @@ import (
 	"io/fs"
 	"os"
 	"sync"
+	"time"
 )
+
+// reopenInterval spaces the attempts to open a stream, so that a full disk does not cause one for each entry.
+const reopenInterval = 10 * time.Second
 
 // SharedWriterConfig configures a SharedWriter.
 type SharedWriterConfig[T any] struct {
@@ -23,21 +27,31 @@ type SharedWriterConfig[T any] struct {
 }
 
 // SharedWriter is one stream written by several producers of a process, such as every job of one collector. The
-// stream does not follow producer lifecycles: it opens on the first Write (or OpenExisting) and stays open until
-// Close, normally called once at plugin shutdown. After the stream fails, the next Write replaces it.
+// stream does not follow producer lifecycles: it opens on the first Write (or Open, or OpenExisting) and stays open
+// until Close, normally called once at plugin shutdown. After the stream fails, the next Write replaces it. If that
+// fails, too, a Write tries again 10 seconds later, and until then Write returns the error of the last attempt. A stream
+// that another writer holds (ErrStreamBusy) is tried on every Write.
 //
-// Write, OpenExisting and Close are safe for concurrent use. They share one lock, so a Write that opens the stream
-// makes other producers wait.
+// It also serves a single producer that has to record again after a failure without a restart.
+//
+// All methods are safe for concurrent use. They share one lock, so a Write that opens the stream makes other producers
+// wait.
 type SharedWriter[T any] struct {
 	cfg  WriterConfig[T]
 	host func() (Host, error)
+	now  func() time.Time
 
 	mu     sync.Mutex
 	writer *Writer[T]
 	closed bool
+
+	openErr error // of the last attempt, if it failed
+	retryAt time.Time
+
+	binaryEncodedFields uint64 // of closed writers
 }
 
-// NewSharedWriter returns a writer that opens nothing until the first Write or OpenExisting.
+// NewSharedWriter returns a writer that opens nothing until the first Write, Open or OpenExisting.
 func NewSharedWriter[T any](cfg SharedWriterConfig[T]) *SharedWriter[T] {
 	if cfg.Host == nil {
 		panic("eventjournal: nil shared writer host source")
@@ -48,6 +62,7 @@ func NewSharedWriter[T any](cfg SharedWriterConfig[T]) *SharedWriter[T] {
 	return &SharedWriter[T]{
 		cfg:  cfg.Writer,
 		host: cfg.Host,
+		now:  time.Now,
 	}
 }
 
@@ -70,13 +85,28 @@ func (s *SharedWriter[T]) Write(ctx context.Context, entry T) error {
 		}
 		// Only a worker failure gets here. Close returns that failure again, joined with any close error, and always
 		// releases the lease. The close result is dropped: a problem it leaves on disk fails the reopen below.
-		_ = s.writer.Close()
-		s.writer = nil
+		_ = s.closeWriter()
 	}
 	if err := s.open(ctx); err != nil {
 		return err
 	}
 	return s.writer.Write(entry)
+}
+
+// Open opens the stream now, creating its directory if needed, so that a problem shows before the first Write. After an
+// error the caller can go on: a later Write tries again. It returns nil when a writer is open, and ErrClosed after
+// Close.
+func (s *SharedWriter[T]) Open(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return ErrClosed
+	}
+	if s.writer != nil {
+		return nil
+	}
+	return s.open(ctx)
 }
 
 // OpenExisting opens the stream when its directory already exists, so retention runs after a restart even when no
@@ -102,8 +132,20 @@ func (s *SharedWriter[T]) OpenExisting(ctx context.Context) error {
 	return s.open(ctx)
 }
 
+// BinaryEncodedFields returns how many written values (MESSAGE excluded) the journal stored in binary form, over all
+// writers of the stream since NewSharedWriter.
+func (s *SharedWriter[T]) BinaryEncodedFields() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.writer == nil {
+		return s.binaryEncodedFields
+	}
+	return s.binaryEncodedFields + s.writer.BinaryEncodedFields()
+}
+
 // Close writes the queued entries, syncs and closes the stream, and returns its result. Later calls return nil;
-// Write and OpenExisting return ErrClosed.
+// Write, Open and OpenExisting return ErrClosed.
 func (s *SharedWriter[T]) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -115,23 +157,41 @@ func (s *SharedWriter[T]) Close() error {
 	if s.writer == nil {
 		return nil
 	}
+	return s.closeWriter()
+}
+
+func (s *SharedWriter[T]) closeWriter() error {
 	err := s.writer.Close()
+	s.binaryEncodedFields += s.writer.BinaryEncodedFields()
 	s.writer = nil
 	return err
 }
 
 func (s *SharedWriter[T]) open(ctx context.Context) error {
-	host, err := s.host()
-	if err != nil {
-		return err
+	if s.openErr != nil && s.now().Before(s.retryAt) {
+		return s.openErr
 	}
-	cfg := s.cfg
-	cfg.Host = host
-	w, err := OpenWriter(ctx, cfg)
+	w, err := s.openWriter(ctx)
+	s.openErr, s.retryAt = err, s.now().Add(reopenInterval)
 	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, ErrStreamBusy) {
+			// Do not wait. A canceled producer says nothing about the stream, and a busy stream, normally one that an
+			// ending process still closes, is cheap to try.
+			s.openErr = nil
+		}
 		return err
 	}
 	_ = w.Start() // Start fails only on a closed writer.
 	s.writer = w
 	return nil
+}
+
+func (s *SharedWriter[T]) openWriter(ctx context.Context) (*Writer[T], error) {
+	host, err := s.host()
+	if err != nil {
+		return nil, err
+	}
+	cfg := s.cfg
+	cfg.Host = host
+	return OpenWriter(ctx, cfg)
 }
