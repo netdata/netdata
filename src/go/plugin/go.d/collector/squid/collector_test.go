@@ -3,6 +3,7 @@
 package squid
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -140,6 +141,11 @@ func TestCollector_Errors(t *testing.T) {
 		},
 		"unrelated response": {
 			handler:    respond([]byte("<html><body>Welcome</body></html>")),
+			wantErr:    noCounters,
+			wantPublic: noCounters,
+		},
+		"unrelated response with a long line": {
+			handler:    respond(bytes.Repeat([]byte("x"), 100_000)),
 			wantErr:    noCounters,
 			wantPublic: noCounters,
 		},

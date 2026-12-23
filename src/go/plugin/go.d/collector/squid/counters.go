@@ -4,6 +4,7 @@ package squid
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"slices"
 	"strconv"
@@ -48,5 +49,11 @@ func (c *Collector) parseCounters(report io.Reader) (counterValues, error) {
 		}
 		counters[name] = metrix.SampleValue(value)
 	}
-	return counters, sc.Err()
+
+	err := sc.Err()
+	if errors.Is(err, bufio.ErrTooLong) {
+		// The lines of the report are short, so this is a page of another server.
+		return nil, nil
+	}
+	return counters, err
 }
