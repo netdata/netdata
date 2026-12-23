@@ -694,6 +694,12 @@ int promql_live_provider_fixture(void) {
         {"timestamp-own-range", "timestamp(fixture_provider{netdata_dimension_id=\"gauge\"} @ 1700002805 offset 1s)+0*fixture_provider{netdata_dimension_id=\"gauge\"}", .value = "1700002804", 5, 2},
         // Two selectors of one legacy counter with ranges of their own, 10s apart, reconstruct from one basis.
         {"ranges-common-basis", "fixture_provider{netdata_dimension_id=\"legacy\"}-fixture_provider{netdata_dimension_id=\"legacy\"} offset 10s", .value = "-20", 20, 1},
+        // The two windows share a cursor. It starts after the first sample of the counter and is read twice.
+        // A legacy counter starts at the first point of the query, here second 5: -2, -4, -6, -8.
+        {"legacy-window", "sum_over_time(fixture_provider{netdata_dimension_id=\"legacy\"}[4s])", .value = "-20", 8, 30},
+        {"two-windows", "sum_over_time(fixture_provider{netdata_dimension_id=\"legacy\"}[2s])+sum_over_time(fixture_provider{netdata_dimension_id=\"legacy\"}[4s])", .value = "-34", 8, 30},
+        {"two-windows-anchor", "sum_over_time(fixture_provider{netdata_dimension_id=\"negative\"}[4s])+sum_over_time(fixture_provider{netdata_dimension_id=\"negative\"}[2s])", .value = "82", 8, 30, .anchor_pins = true},
+        {"two-windows-seam", "sum_over_time(fixture_provider{netdata_dimension_id=\"seam\"}[15s])+sum_over_time(fixture_provider{netdata_dimension_id=\"seam\"}[25s])", .value = "400", 40, 50},
         // (3s, 8s] still contains two live fives. Its last three seconds contain no live samples.
         {"last-across-stale", "last_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s])", .value = "5", 8, 30},
         {"timestamp-of-last", "timestamp(last_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s]))", .value = "1700002808", 8, 30},

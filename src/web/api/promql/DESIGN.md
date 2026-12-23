@@ -91,7 +91,9 @@ Alertmanager remains outside this work.
   from the first page it reads: a native counter page starts from its stored anchor, a legacy one from zero. A cursor
   opens with the bounds of its own selector, but a counter cursor always starts at the first page of the query's
   range, so all selectors and aliases of a query agree. A gauge cursor starts at its own lower bound. Pinned by the
-  provider cases `ranges-common-basis` and `timestamp-own-range` (`provider-test.c`). A release saves the lower
+  provider cases `ranges-common-basis` and `timestamp-own-range` (`provider-test.c`). A counter cursor whose own bounds
+  start later first moves its lower position there (`skip_to`, `provider.c`), because nothing before them stays
+  readable. Pinned by the provider cases `two-windows*`. A release saves the lower
   position with its accumulated value, and a replay folds again from there. No per-page record list or file exists, so
   a longer history does not grow a cursor's state. Failed opens release their partial cursor/reference owners. DBengine page formats, interpolation, units and streaming are
   unchanged.

@@ -43,7 +43,7 @@ PROVIDER_CASES = {
     "empty-units", "coarse-fine",
     "average-sparse", "average-sparse-overlap", "minimum-sparse-reset", "stale-selector",
     "before-stale", "after-stale", "timestamp-before-stale", "timestamp-after-stale",
-    "timestamp-own-range", "ranges-common-basis",
+    "timestamp-own-range", "ranges-common-basis", "legacy-window", "two-windows", "two-windows-anchor", "two-windows-seam",
     "last-across-stale", "timestamp-of-last", "present-across-stale", "count-across-stale",
     "present-only-stale", "count-only-stale", "changes-across-stale", "resets-across-stale",
     "gap-prefix", "reset-gap-prefix", "fine-coarse-fine", "fine-coarse-first", "fine-coarse-last",

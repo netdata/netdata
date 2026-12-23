@@ -653,6 +653,21 @@ static inline void split_lower(PROMQL_CURSOR *cursor) {
         cursor->from = cursor->forward.pos;
 }
 
+// Reads forward to the first point at or after from_ms, which stays unread, and starts every later replay there.
+static netdata_promql_status_t skip_to(PROMQL_CURSOR *cursor, int64_t from_ms) {
+    while(!cursor->forward.pos.ended) {
+        netdata_promql_sample_t point;
+        netdata_promql_status_t status = project_next(cursor, &cursor->forward, before_timestamp(from_ms), false, &point);
+        if(status == NETDATA_PROMQL_OK) continue;
+        if(status == NETDATA_PROMQL_BEFORE_NEXT || status == NETDATA_PROMQL_END) break;
+        return status;
+    }
+    cursor->from = cursor->forward.pos;
+    // A coarse slot may end before from_ms. Never reopen those discarded seconds.
+    cursor->from.next = MAX(cursor->from.next, (time_t)promql_ceil_seconds(from_ms));
+    return NETDATA_PROMQL_OK;
+}
+
 static netdata_promql_status_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t until_ms, int64_t *released,
                                                  netdata_promql_sample_t *out) {
     if(cursor->error_status) return cursor->error_status;
@@ -717,6 +732,12 @@ static netdata_promql_status_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t 
         }
     }
     split_lower(cursor);
+    // All cursors of a counter start at the same sample, so that they count alike. One with a later start of its own
+    // must leave that part behind, because its readers retain nothing of it.
+    if(cursor->from.next < forward->wanted) {
+        netdata_promql_status_t status = skip_to(cursor, cursor->from_ms);
+        if(status != NETDATA_PROMQL_OK) return status;
+    }
     if(cursor->pending_marker) {
         if(cursor->pending_marker_ms > until_ms) {
             cursor->to_ms = until_ms;
@@ -801,16 +822,9 @@ static netdata_promql_status_t cursor_release(void *handle, int64_t from_ms) {
         cursor->from = cursor->forward.pos;
     }
     else if(from_ms > cursor->to_ms) {
-        // Fold up to the first unread successor. The point at from stays in the forward decoder.
-        while(!cursor->forward.pos.ended) {
-            netdata_promql_sample_t point;
-            netdata_promql_status_t status = project_next(cursor, &cursor->forward, before_timestamp(from_ms), false, &point);
-            if(status == NETDATA_PROMQL_OK) continue;
-            if(status == NETDATA_PROMQL_BEFORE_NEXT || status == NETDATA_PROMQL_END) break;
-            return status;
-        }
+        netdata_promql_status_t status = skip_to(cursor, from_ms);
+        if(status != NETDATA_PROMQL_OK) return status;
         cursor->to_ms = before_timestamp(from_ms);
-        cursor->from = cursor->forward.pos;
     }
     else if(gauge_lower_after_point(cursor, first)) {
         cursor->from = cursor->forward.pos;
