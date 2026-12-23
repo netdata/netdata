@@ -254,9 +254,7 @@ impl<'a> FloatBucketIterator<'a> {
         work: crate::histogram::work::HistogramWork<'_>,
     ) -> Option<usize> {
         work.step(1);
-        let Some(mut span) = self.layout.spans.get(self.span_index).copied() else {
-            return None;
-        };
+        let mut span = self.layout.spans.get(self.span_index).copied()?;
         self.current_index = if self.bucket_index == 0 {
             span.offset
         } else {
@@ -269,9 +267,7 @@ impl<'a> FloatBucketIterator<'a> {
             work.step(1);
             self.within_span = 0;
             self.span_index += 1;
-            let Some(next) = self.layout.spans.get(self.span_index).copied() else {
-                return None;
-            };
+            let next = self.layout.spans.get(self.span_index).copied()?;
             span = next;
             self.current_index = self.current_index.wrapping_add(span.offset);
         }

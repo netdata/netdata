@@ -5,7 +5,6 @@ use crate::histogram::layout::{
     compact_float_pair_with, reduce_float_copy_with, reduce_float_in_place_with,
     reduce_kahan_copy_with, reduce_kahan_in_place_with,
 };
-use crate::histogram::polled_copy::PolledCopy;
 use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
 use crate::histogram::{
     CUSTOM_BUCKETS_SCHEMA, FloatHistogram, FloatHistogramRef, GAUGE, HistogramBounds,
@@ -85,17 +84,17 @@ impl FloatHistogram {
                 &mut self.positive_spans,
                 Some(&mut correction.positive_buckets),
                 0,
-                |units| work.step(units),
+                work,
             );
             compact_float_pair_with(
                 &mut self.negative_buckets,
                 &mut self.negative_spans,
                 Some(&mut correction.negative_buckets),
                 0,
-                |units| work.step(units),
+                work,
             );
         } else {
-            self.compact_with(0, |units| work.step(units));
+            self.compact_with(0, work);
         }
         Ok(())
     }
@@ -457,15 +456,8 @@ impl FloatHistogram {
 }
 
 fn zeros_with(len: usize, work: HistogramWork<'_>) -> Vec<f64> {
-    work.step(1);
-    let mut result = Vec::with_capacity(len);
-    while result.len() < len {
-        let end = result.len() + (len - result.len()).min(1024);
-        work.step(end - result.len());
-        result.resize(end, 0.0);
-    }
-    work.step(1);
-    result
+    work.step(len);
+    vec![0.0; len]
 }
 
 fn clone_spans_with(
@@ -503,7 +495,7 @@ fn insert_float_bucket(
     work: HistogramWork<'_>,
 ) -> Result<(), HistogramEvaluationError> {
     // The source appends before evaluating the destination and source slices, in that order.
-    buckets.push_copy_with(0.0, |units| work.step(units));
+    buckets.push(0.0);
     let length = buckets.len();
     let destination = index.wrapping_add(1);
     for address in [destination, index] {
@@ -522,9 +514,9 @@ fn insert_float_bucket(
     }
     let index = usize::try_from(index).expect("checked source slice address");
     let destination = usize::try_from(destination).expect("checked destination slice address");
-    buckets.copy_within_with(index..length - 1, destination, |units| work.step(units));
+    buckets.copy_within(index..length - 1, destination);
     buckets[index] = value;
-    work.step(1);
+    work.step(length - index);
     Ok(())
 }
 
@@ -628,13 +620,13 @@ fn merge_buckets(
                             spans_a[0].offset = spans_a[0].offset.wrapping_sub(1);
                             break 'process;
                         }
-                        spans_a.insert_copy_with(
+                        work.step(spans_a.len());
+                        spans_a.insert(
                             0,
                             Span {
                                 offset: index_b,
                                 length: 1,
                             },
-                            |units| work.step(units),
                         );
                         if spans_a.len() > 1 {
                             spans_a[1].offset =
@@ -728,13 +720,13 @@ fn merge_buckets(
                                     .offset
                                     .wrapping_sub(delta.wrapping_add(1));
                             }
-                            spans_a.insert_copy_with(
+                            work.step(spans_a.len());
+                            spans_a.insert(
                                 span_a as usize,
                                 Span {
                                     offset: delta,
                                     length: 1,
                                 },
-                                |units| work.step(units),
                             );
                         }
                         break 'process;
@@ -890,17 +882,14 @@ fn map_custom(
             let span = dest_spans.last_mut().unwrap();
             span.length = span.length.wrapping_add(1);
         } else {
-            dest_spans.push_copy_with(
-                Span {
-                    offset: if dest_spans.is_empty() {
-                        index
-                    } else {
-                        index.wrapping_sub(last_index).wrapping_sub(1)
-                    },
-                    length: 1,
+            dest_spans.push(Span {
+                offset: if dest_spans.is_empty() {
+                    index
+                } else {
+                    index.wrapping_sub(last_index).wrapping_sub(1)
                 },
-                |units| work.step(units),
-            );
+                length: 1,
+            });
         }
         last_index = index;
     }

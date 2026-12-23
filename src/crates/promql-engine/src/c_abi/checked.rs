@@ -138,11 +138,6 @@ pub(crate) unsafe fn returned_error(
     account: &QueryAccounting,
 ) -> Result<Vec<u8>, Invalid> {
     let value = unsafe { bytes(value) }?;
-    let mut result = Vec::new();
-    // A returned callback error wins over concurrent cancellation, including while its bytes are retained.
-    for chunk in value.chunks(1024) {
-        account.work(chunk.len() as u64);
-        result.extend_from_slice(chunk);
-    }
-    Ok(result)
+    account.work(value.len() as u64);
+    Ok(value.to_vec())
 }

@@ -99,9 +99,6 @@ impl PointwiseFunction {
                 let variance = crate::histogram::functions::histogram_stdvar_with(
                     histogram,
                     HistogramWork::new(account),
-                    || {
-                        account.work(1);
-                    },
                 )?;
                 if matches!(self, Self::HistogramStdDev) {
                     go_std::math::sqrt(variance)

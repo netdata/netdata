@@ -16,7 +16,6 @@ use crate::{
     plan::descriptors::Descriptor,
     plan::preparation::Prepared,
     plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions, drop_reserved, metadata},
-    support::heap_sort,
     support::position_index::{PositionIndex, SignatureIndex},
 };
 use go_std::strconv::{FloatTextStyle, float_text};
@@ -234,7 +233,7 @@ impl Plan {
         Ok(result)
     }
 
-    fn resolve_native(&mut self, group: usize, account: &QueryAccounting) -> () {
+    fn resolve_native(&mut self, group: usize, account: &QueryAccounting) {
         if self.native_pending.is_empty() {
             return;
         }
@@ -261,7 +260,7 @@ impl Plan {
         }
     }
 
-    fn record_native(&mut self, position: usize, key: Vec<u8>, account: &QueryAccounting) -> () {
+    fn record_native(&mut self, position: usize, key: Vec<u8>, account: &QueryAccounting) {
         let (group, _) = lookup_group(&self.keys, &self.key_index, &key, account);
         if let Some(group) = group {
             self.metadata[position].native_group = Some(group);
@@ -782,7 +781,7 @@ impl<'a> Step<'a> {
     }
     fn enumerate_groups(&mut self, account: &QueryAccounting) {
         // Freeze each source enumeration before its emitted groups drop metadata.
-        heap_sort::sort(&mut self.groups, account, |left, right| {
+        self.groups.sort_unstable_by(|left, right| {
             compare_stored(
                 &self.plan.groups[left.group].labels,
                 left.dropped,
@@ -1575,10 +1574,8 @@ mod tests {
             let after = account.snapshot();
             assert_eq!(group, count.checked_sub(1));
             assert_eq!(hash, 0);
-            assert_eq!(
-                after.work - before.work,
-                key.len() as u64 + if count == 2 { 1024 } else { 0 }
-            );
+            // One comparison per key.
+            assert_eq!(after.work - before.work, (count * key.len()) as u64);
         }
     }
 

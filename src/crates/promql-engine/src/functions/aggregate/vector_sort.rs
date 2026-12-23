@@ -194,12 +194,9 @@ fn chunk_integer(value: &[u8], account: &QueryAccounting) -> Option<i64> {
         if !byte.is_ascii_digit() {
             return None;
         }
-        let Some(next) = number
+        let next = number
             .checked_mul(10)
-            .and_then(|n| n.checked_add(i64::from(byte - b'0')))
-        else {
-            return None;
-        };
+            .and_then(|n| n.checked_add(i64::from(byte - b'0')))?;
         number = next;
     }
     Some(number)

@@ -23,7 +23,7 @@ class ReplayReferenceTests(unittest.TestCase):
                 "expected": {"panicked": False, "result": result},
             }
         ]
-        self.output = [{"id": "q", "actual": {"panicked": False, "result": result, "reads": 5, "polls": 10}}]
+        self.output = [{"id": "q", "actual": {"panicked": False, "result": result, "reads": 5, "steps": 10}}]
 
     def test_scalar_notes_compositions_and_id_changes_cannot_pass(self):
         self.assertTrue(compare_outcomes(self.cases, self.output)["bitwise_pass"])
@@ -39,7 +39,7 @@ class ReplayReferenceTests(unittest.TestCase):
             compare_outcomes(self.cases, self.output * 2)
 
     def test_read_bounds_and_nonboolean_types_are_rejected(self):
-        for key, value in (("reads", 13), ("reads", True), ("reads", -1), ("polls", -1), ("panicked", 0)):
+        for key, value in (("reads", 13), ("reads", True), ("reads", -1), ("steps", -1), ("panicked", 0)):
             changed = copy.deepcopy(self.output)
             changed[0]["actual"][key] = value
             self.assertFalse(compare_outcomes(self.cases, changed)["bitwise_pass"])

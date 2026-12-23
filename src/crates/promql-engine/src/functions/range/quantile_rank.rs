@@ -130,7 +130,6 @@ impl Selector {
     fn receive_inner(&mut self, value: f64, work: impl FnOnce()) {
         let shift = 60 - 4 * self.nibble;
         let mask = self.mask();
-        // No control or fallible operation separates these three work units.
         work();
         let key = ordered_key(value);
         let digit = ((key >> shift) & 15) as usize;
@@ -174,7 +173,7 @@ impl Selector {
             self.prefixes[lane] = (representative & mask) | (digit as u64) << shift;
         }
         self.nibble += 1;
-        // Both ordinary rank/control validations precede this completed-population proof.
+        // Only after both ranks are found: a pass that lost its samples must fail, not end here.
         if self.seen == 3 && self.common_length == 64 {
             return Ok(Some(representatives));
         }

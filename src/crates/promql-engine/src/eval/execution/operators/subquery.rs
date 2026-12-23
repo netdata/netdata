@@ -353,12 +353,7 @@ struct ComputedInstant {
 }
 
 impl ComputedInstant {
-    fn receive(
-        &mut self,
-        sample: SampleRef<'_>,
-        live: usize,
-        row: &crate::eval::series::Row,
-    ) -> () {
+    fn receive(&mut self, sample: SampleRef<'_>, live: usize, row: &crate::eval::series::Row) {
         self.tails.receive_with(
             &sample,
             crate::histogram::work::HistogramWork::streaming(row),
@@ -698,7 +693,7 @@ impl SubqueryState {
         &mut self,
         runs: &graph_run::Runs<'_, '_, Q>,
         account: &QueryAccounting,
-    ) -> () {
+    ) {
         let child = runs[self.child].as_ref().expect("subquery producer");
         if child.emits_matrix_order() {
             return;
@@ -716,9 +711,8 @@ impl SubqueryState {
                 self.order.push(ring);
             }
             let keys = &self.keys;
-            crate::support::heap_sort::sort(&mut self.order, account, |&a, &b| {
-                (keys[a], a).cmp(&(keys[b], b))
-            });
+            account.work(self.order.len() as u64);
+            self.order.sort_unstable_by_key(|&ring| (keys[ring], ring));
         }
     }
 

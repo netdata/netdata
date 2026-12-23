@@ -246,7 +246,7 @@ impl NumericStep {
         self.receive_with(sample, HistogramWork::new(account))
     }
 
-    pub(crate) fn receive_with(&mut self, sample: SampleRef<'_>, work: HistogramWork<'_>) -> () {
+    pub(crate) fn receive_with(&mut self, sample: SampleRef<'_>, work: HistogramWork<'_>) {
         if sample.value.is_stale() {
             return;
         }

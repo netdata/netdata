@@ -243,11 +243,11 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
                     let result = value
                         .accept_labels(account)
                         .map_err(EvaluationError::from)
-                        .and_then(|labels| {
+                        .map(|labels| {
                             if let Some(matchers) = matchers {
-                                Ok(matches_checked(&labels, matchers, Some(account)))
+                                matches_checked(&labels, matchers, Some(account))
                             } else {
-                                Ok(true)
+                                true
                             }
                         });
                     match result {
@@ -317,11 +317,8 @@ fn expansion_error(
         return StorageError::Provider(message).into();
     }
     let mut output = b"expanding series: ".to_vec();
-    for bytes in message.chunks(1024) {
-        // Formatting an already returned failure cannot replace it with later cancellation.
-        account.work(bytes.len() as u64);
-        output.extend_from_slice(bytes);
-    }
+    account.work(message.len() as u64);
+    output.extend_from_slice(&message);
     EvaluationError::Expansion(output)
 }
 

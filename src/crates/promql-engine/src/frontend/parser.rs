@@ -644,9 +644,7 @@ impl<'a, 'w> Parser<'a, 'w> {
         };
         let mut span = item.span;
         let mut matchers = if item.kind == LEFT_BRACE || self.peek().kind == LEFT_BRACE {
-            let Some((matchers, end)) = self.matchers() else {
-                return None;
-            };
+            let (matchers, end) = self.matchers()?;
             span.end = end;
             matchers
         } else {
@@ -690,9 +688,7 @@ impl<'a, 'w> Parser<'a, 'w> {
 
     /// None: the next token does not fit, and the caller reports it.
     fn fill_value(&mut self) -> Option<f64> {
-        if self.accept(LEFT_PAREN).is_none() {
-            return None;
-        }
+        self.accept(LEFT_PAREN)?;
         let sign = if matches!(self.peek().kind, ADD | SUB) {
             Some(self.take().kind)
         } else {
@@ -704,9 +700,7 @@ impl<'a, 'w> Parser<'a, 'w> {
         }
         self.take();
         let id = self.literal(item);
-        if self.accept(RIGHT_PAREN).is_none() {
-            return None;
-        }
+        self.accept(RIGHT_PAREN)?;
         let Expr::Number { mut value, .. } = self.arena[id].expression else {
             unreachable!()
         };
@@ -741,9 +735,7 @@ impl<'a, 'w> Parser<'a, 'w> {
         let first = self.peek().kind;
         if matches!(first, FILL | FILL_LEFT | FILL_RIGHT) {
             self.take();
-            let Some(value) = self.fill_value() else {
-                return None;
-            };
+            let value = self.fill_value()?;
             if first != FILL_RIGHT {
                 matching.fill_left = Some(value);
             }
@@ -755,9 +747,7 @@ impl<'a, 'w> Parser<'a, 'w> {
                 || (first == FILL_RIGHT && second == FILL_LEFT)
             {
                 self.take();
-                let Some(value) = self.fill_value() else {
-                    return None;
-                };
+                let value = self.fill_value()?;
                 if second == FILL_LEFT {
                     matching.fill_left = Some(value);
                 } else {

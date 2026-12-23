@@ -314,12 +314,12 @@ impl FoldRun<'_> {
         std::mem::replace(self.notes, AnnotationBuilder::new())
     }
 
-    fn merge_notes(&mut self, later: AnnotationBuilder) -> () {
+    fn merge_notes(&mut self, later: AnnotationBuilder) {
         self.notes
             .merge(later, &self.compiled.expression.source, self.account);
     }
 
-    fn window_notes(&mut self, kinds: &[Option<AnnotationKind>], metric: &[u8]) -> () {
+    fn window_notes(&mut self, kinds: &[Option<AnnotationKind>], metric: &[u8]) {
         let span = self.argument_span(self.plan.argument);
         for kind in kinds.iter().copied().flatten() {
             self.notes.add(
@@ -342,7 +342,7 @@ impl FoldRun<'_> {
         }
     }
 
-    fn group_annotation(&mut self, root: NodeId, kind: AnnotationKind, metric: &[u8]) -> () {
+    fn group_annotation(&mut self, root: NodeId, kind: AnnotationKind, metric: &[u8]) {
         let expression = &self.compiled.expression;
         let Expr::Aggregate {
             expression: Some(child),
@@ -370,7 +370,7 @@ impl FoldRun<'_> {
         result: &crate::functions::range::step::Output,
         quantile: Option<f64>,
         metric: &[u8],
-    ) -> () {
+    ) {
         if !result.invalid_quantile && result.annotations.iter().all(Option::is_none) {
             return;
         }

@@ -17,7 +17,7 @@ use crate::{
     plan::preparation::{Prepared, SelectorReference},
     plan::rules::{EvaluationError, EvaluationOptions},
     storage::{QueryProvider, SelectionHints, SelectionRequest, Series, StorageError, TimeBounds},
-    support::{heap_sort, position_index::PositionIndex},
+    support::position_index::PositionIndex,
 };
 use go_regex::Selector;
 use std::io::Write;
@@ -325,7 +325,7 @@ impl Plan {
         name_matchers: &[Option<Matcher>],
         replaces: impl FnOnce(&Descriptor) -> bool,
         account: &QueryAccounting,
-    ) -> () {
+    ) {
         let row = &self.rows[position];
         let name = row.labels.get_checked(NAME, account);
         let mut ignore = true;
@@ -374,9 +374,7 @@ impl Plan {
         }
         let mut matchers = Vec::new();
         for (name, mut values) in IDS.into_iter().zip(values.map(|set| set.values)) {
-            heap_sort::sort(&mut values, account, |a, b| {
-                label_sets::compare(a, b, account)
-            });
+            values.sort_unstable_by(|a, b| label_sets::compare(a, b, account));
             let mut pattern = Vec::new();
             for (index, value) in values.iter().enumerate() {
                 if index != 0 {
@@ -505,14 +503,12 @@ fn matcher(
 }
 
 fn quote_meta(target: &mut Vec<u8>, value: &[u8], account: &QueryAccounting) {
-    for bytes in value.chunks(1024) {
-        account.work(bytes.len() as u64);
-        for byte in bytes {
-            if b"\\.+*?()|[]{}^$".contains(byte) {
-                target.push(b'\\');
-            }
-            target.push(*byte);
+    account.work(value.len() as u64);
+    for byte in value {
+        if b"\\.+*?()|[]{}^$".contains(byte) {
+            target.push(b'\\');
         }
+        target.push(*byte);
     }
 }
 
@@ -684,7 +680,7 @@ impl<'a> Step<'a> {
                 self.matches.push(winner.row);
             }
         }
-        heap_sort::sort(&mut self.matches, account, |a, b| {
+        self.matches.sort_unstable_by(|a, b| {
             self.plan.info[*a]
                 .labels
                 .compare_checked(&self.plan.info[*b].labels, account)

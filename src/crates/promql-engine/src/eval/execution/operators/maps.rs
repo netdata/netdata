@@ -148,7 +148,7 @@ impl<'a> MapEffects<'a> {
         result
     }
 
-    fn prepare_operand(&mut self, node: NodeId, prepared: &Prepared<'_>) -> () {
+    fn prepare_operand(&mut self, node: NodeId, prepared: &Prepared<'_>) {
         if self
             .operands
             .iter()
@@ -324,7 +324,7 @@ impl<'a> MapEffects<'a> {
         Ok(())
     }
 
-    fn graph_quantile_note(&mut self, depth: usize, parameter: NodeId, q: f64) -> () {
+    fn graph_quantile_note(&mut self, depth: usize, parameter: NodeId, q: f64) {
         if (0.0..=1.0).contains(&q) {
             return;
         }

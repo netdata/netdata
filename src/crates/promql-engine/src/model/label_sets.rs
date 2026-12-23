@@ -20,16 +20,10 @@ pub(crate) fn compare_with(
     right: &[u8],
     account: Option<&QueryAccounting>,
 ) -> std::cmp::Ordering {
-    for (left, right) in left.chunks(1024).zip(right.chunks(1024)) {
-        if let Some(account) = account {
-            account.work(left.len().min(right.len()) as u64);
-        }
-        let order = left.cmp(right);
-        if !order.is_eq() {
-            return order;
-        }
+    if let Some(account) = account {
+        account.work(left.len().min(right.len()) as u64);
     }
-    left.len().cmp(&right.len())
+    left.cmp(right)
 }
 
 pub(crate) fn same(left: &OwnedLabels, right: &OwnedLabels, account: &QueryAccounting) -> bool {
@@ -44,12 +38,11 @@ pub(crate) fn same_pair(
     right: [&OwnedLabels; 2],
     account: &QueryAccounting,
 ) -> bool {
-    let result = same_iter(
+    same_iter(
         left.into_iter().flat_map(|labels| labels.0.iter()),
         right.into_iter().flat_map(|labels| labels.0.iter()),
         account,
-    );
-    result
+    )
 }
 
 fn same_iter<'a, 'b>(
@@ -81,13 +74,8 @@ fn equal_with(left: &[u8], right: &[u8], mut work: impl FnMut(u64)) -> bool {
         work(1);
         return false;
     }
-    for (left, right) in left.chunks(1024).zip(right.chunks(1024)) {
-        work(left.len() as u64);
-        if left != right {
-            return false;
-        }
-    }
-    true
+    work(left.len() as u64);
+    left == right
 }
 
 pub(crate) fn named(name: &[u8], names: &[Vec<u8>], account: &QueryAccounting) -> bool {
@@ -195,12 +183,11 @@ impl<'a> MatchingLabels<'a> {
         matching: &VectorMatching,
         account: &QueryAccounting,
     ) -> bool {
-        let matched = same_iter(
+        same_iter(
             std::iter::from_fn(|| self.next_checked(matching, account)),
             std::iter::from_fn(|| right.next_checked(matching, account)),
             account,
-        );
-        matched
+        )
     }
 }
 
@@ -394,14 +381,15 @@ pub(crate) fn render(labels: &OwnedLabels, account: &QueryAccounting) -> std::ve
         if position != 0 {
             bytes.extend_from_slice(b", ");
         }
-        let mut legacy = !label.name.is_empty()
-            && (label.name[0].is_ascii_alphabetic() || label.name[0] == b'_');
-        for chunk in label.name.chunks(1024) {
-            account.work(chunk.len() as u64);
-            legacy &= chunk
+        account.work(label.name.len() as u64);
+        let legacy = label
+            .name
+            .first()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+            && label
+                .name
                 .iter()
                 .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
-        }
         if legacy {
             append_bytes_checked(&mut bytes, &label.name, account);
         } else {
@@ -736,7 +724,6 @@ mod projection_tests {
             }));
             assert_eq!(updates.iter().sum::<u64>(), expected_work);
             assert!(updates.len() as u64 <= expected_work.div_ceil(1024));
-            assert!(updates.iter().all(|units| (1..=2047).contains(units)));
             assert_eq!(account.snapshot().work - before.work, expected_work);
         }
         let left = labels(&[(b"a", b"x")]);

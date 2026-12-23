@@ -104,7 +104,7 @@ impl Replay {
         operation: Operation,
         bounds: &mut [Bound],
         account: &QueryAccounting,
-        mut poll: impl FnMut(),
+        mut step: impl FnMut(),
     ) -> Self {
         let mut replay = Self::initial(operation, account);
         if let Operation::Quantile(q) = operation {
@@ -126,7 +126,7 @@ impl Replay {
         sort_by_with(
             bounds,
             |a, b| bound_order(a.upper_bound, b.upper_bound),
-            &mut poll,
+            &mut step,
         );
         // Source tests exercise empty helper panics; actual query groups are nonempty.
         if bounds[bounds.len() - 1].upper_bound != f64::INFINITY {
@@ -135,7 +135,7 @@ impl Replay {
         }
         replay.groups = 1;
         for index in 1..bounds.len() {
-            poll();
+            step();
             if bounds[index].upper_bound != bounds[index - 1].upper_bound {
                 replay.groups += 1;
             }
@@ -190,10 +190,10 @@ impl Replay {
     }
 
     /// Resume through the evaluator's frame loop, rather than a recursive count callback.
-    pub(crate) fn next(&mut self, bounds: &[Bound], mut poll: impl FnMut()) -> Action {
+    pub(crate) fn next(&mut self, bounds: &[Bound], mut step: impl FnMut()) -> Action {
         assert!(!self.waiting, "count request has not completed");
         loop {
-            poll();
+            step();
             if self.phase == Phase::Done {
                 return Action::Done(self.take_result());
             }
@@ -483,14 +483,14 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
     let engine = crate::base::accounting::EngineAccounting::default();
     let account = engine.query();
     let mut reads = 0usize;
-    let mut polls = 0usize;
+    let mut steps = 0usize;
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut poll = || {
-            polls += 1;
+        let mut step = || {
+            steps += 1;
         };
-        let mut replay = Replay::new(operation, &mut bounds, &account, &mut poll);
+        let mut replay = Replay::new(operation, &mut bounds, &account, &mut step);
         loop {
-            match replay.next(&bounds, &mut poll) {
+            match replay.next(&bounds, &mut step) {
                 Action::Count(ordinal) => {
                     reads += 1;
                     replay.receive(
@@ -517,7 +517,7 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
             "positive_reciprocal_infinite":reciprocal == f64::INFINITY,
             "less_than_positive_infinity":value < f64::INFINITY,"quantile":quantile})
     });
-    json!({"panicked":outcome.is_err(),"result":result,"reads":reads,"polls":polls})
+    json!({"panicked":outcome.is_err(),"result":result,"reads":reads,"steps":steps})
 }
 
 #[cfg(test)]
@@ -769,15 +769,15 @@ mod tests {
             upper_bound: f64::INFINITY,
             ordinal: 100_001,
         });
-        let poll = || query.work(1);
+        let step = || query.work(1);
         for operation in [
             Operation::Quantile(0.5),
             Operation::Fraction(25_000.0, 75_000.0),
         ] {
-            let mut replay = Box::new(Replay::new(operation, &mut bounds, &query, poll));
+            let mut replay = Box::new(Replay::new(operation, &mut bounds, &query, step));
             let mut reads = 0usize;
             let result = loop {
-                match replay.next(&bounds, poll) {
+                match replay.next(&bounds, step) {
                     Action::Count(ordinal) => {
                         reads += 1;
                         replay.receive(

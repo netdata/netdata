@@ -143,7 +143,10 @@ impl Step {
         match self {
             Self::Float { step, .. } => step.receive_with(*sample, work),
             Self::Native(step) => step.receive_with(*sample, work),
-            Self::Instant(step) => Ok(step.receive_with(sample, work)),
+            Self::Instant(step) => {
+                step.receive_with(sample, work);
+                Ok(())
+            }
         }
     }
 
@@ -903,7 +906,7 @@ impl InstantStep {
         self.receive_with(&sample, HistogramWork::new(account))
     }
 
-    pub(crate) fn receive_with(&mut self, sample: &SampleRef<'_>, work: HistogramWork<'_>) -> () {
+    pub(crate) fn receive_with(&mut self, sample: &SampleRef<'_>, work: HistogramWork<'_>) {
         if sample.value.is_stale() {
             return;
         }
@@ -1671,8 +1674,8 @@ mod tests {
                         histogram.custom_values = Some(vec![1.0].into());
                     }
                     "empty" => {
-                        histogram.negative_spans = (index % 4 < 2).then(|| Vec::new());
-                        histogram.negative_buckets = (index % 4 < 2).then(|| Vec::new());
+                        histogram.negative_spans = (index % 4 < 2).then(Vec::new);
+                        histogram.negative_buckets = (index % 4 < 2).then(Vec::new);
                     }
                     _ => unreachable!(),
                 }

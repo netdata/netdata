@@ -383,23 +383,17 @@ impl OwnedHistogram {
         self.payload.value.div(divisor);
     }
     pub(crate) fn mul_with_work(&mut self, factor: f64, work: HistogramWork<'_>) {
-        self.payload.value.mul_with(factor, || {
-            work.step(1);
-        })
+        self.payload.value.mul_with(factor, work)
     }
 
     pub(crate) fn div_with_work(&mut self, divisor: f64, work: HistogramWork<'_>) {
-        self.payload.value.div_with(divisor, || {
-            work.step(1);
-        })
+        self.payload.value.div_with(divisor, work)
     }
 
     pub(crate) fn compact_checked(&mut self, account: &QueryAccounting) {
         let mut mutation = self.mutation();
         let payload = &mut *mutation;
-        payload.value.compact_with(0, |work| {
-            account.work(work as u64);
-        })
+        payload.value.compact_with(0, HistogramWork::new(account))
     }
     pub(crate) fn set_reset_hint(&mut self, hint: u8) {
         self.payload.value.reset_hint = hint;
@@ -491,7 +485,6 @@ impl OwnedValue {
         work: crate::histogram::work::HistogramWork<'_>,
     ) -> Self {
         if let SampleValueRef::Float(value) = value {
-            // A constant-time copy leaves deadline cadence to the enclosing loop.
             work.step(1);
             return Self::Float(value);
         }

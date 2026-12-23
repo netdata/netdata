@@ -83,7 +83,7 @@ impl Step {
         &mut self,
         sample: SampleRef<'_>,
         work: crate::histogram::work::HistogramWork<'_>,
-    ) -> () {
+    ) {
         if sample.value.is_stale() {
             return;
         }

@@ -251,14 +251,14 @@ where
         let mut row = Row::new(control, account);
         Self::dispatch(&ctx, &mut initial, &mut runs, None, root, None, &mut row)?;
         let (slot, children) = runs.split_last_mut().expect("root slot");
-        let result = slot.as_mut().expect("initialized root").drive(
+
+        slot.as_mut().expect("initialized root").drive(
             &ctx,
             &mut initial,
             children,
             completed_body,
             sink,
-        );
-        result
+        )
     }
 
     fn enter(
@@ -1326,7 +1326,7 @@ where
         }
     }
 
-    fn finish_marks(&mut self, runs: &Runs<'r, 'q, Q>) -> () {
+    fn finish_marks(&mut self, runs: &Runs<'r, 'q, Q>) {
         if self.group_marks.is_some() {
             for index in 0..self.states.len() {
                 let Some(mut marks) = self.group_marks.as_mut().expect("group marks")[index].take()

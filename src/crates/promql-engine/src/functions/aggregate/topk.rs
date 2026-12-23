@@ -244,7 +244,7 @@ impl Plan {
         expression: &ParsedExpression,
         node: NodeId,
         account: &QueryAccounting,
-    ) -> () {
+    ) {
         let Expr::Aggregate {
             grouping, without, ..
         } = &expression.arena[node].expression
@@ -429,7 +429,7 @@ impl<'a> Step<'a> {
             ordinal: &self.plan.inputs[input].ordinal,
         }
     }
-    pub(crate) fn receive(&mut self, sample: EvaluatedSample<'a>, account: &QueryAccounting) -> () {
+    pub(crate) fn receive(&mut self, sample: EvaluatedSample<'a>, account: &QueryAccounting) {
         account.work(1);
         let input = self.expected.expect("requested selection input");
         self.plan.inputs[input].debug_assert_own_sample(&sample);
@@ -485,9 +485,7 @@ impl<'a> Step<'a> {
             .expect("completed selection snapshot");
         loop {
             account.work(1);
-            let Some((_, heap)) = snapshot.heaps.get(self.emit_group) else {
-                return None;
-            };
+            let (_, heap) = snapshot.heaps.get(self.emit_group)?;
             let Some(&input) = heap.indices.get(self.emit_position) else {
                 self.emit_group += 1;
                 self.emit_position = 0;

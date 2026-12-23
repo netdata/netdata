@@ -48,7 +48,7 @@ impl Plan {
         node: NodeId,
         groups: &mut Vec<GroupDescriptor>,
         account: &QueryAccounting,
-    ) -> () {
+    ) {
         let Expr::Aggregate {
             grouping, without, ..
         } = &expression.arena[node].expression
@@ -226,7 +226,7 @@ impl<'a> Step<'a> {
             ordinal: &self.plan.inputs[input].ordinal,
         }
     }
-    pub(crate) fn receive(&mut self, sample: EvaluatedSample<'_>, account: &QueryAccounting) -> () {
+    pub(crate) fn receive(&mut self, sample: EvaluatedSample<'_>, account: &QueryAccounting) {
         account.work(1);
         let input = self.expected.expect("requested quantile input");
         self.plan.inputs[input].debug_assert_own_sample(&sample);

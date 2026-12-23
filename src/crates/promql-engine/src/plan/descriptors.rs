@@ -2,7 +2,7 @@
 //! Whole-query descriptors retain labels and ordinals, never raw sample timelines.
 use crate::{
     base::accounting::QueryAccounting, model::label_hash, model::result::OwnedLabels,
-    plan::rules::EvaluatedSample, storage::LabelRef, support::heap_sort,
+    plan::rules::EvaluatedSample, storage::LabelRef,
 };
 
 pub(crate) struct GroupDescriptor {
@@ -46,7 +46,8 @@ pub(crate) struct MergeGuard {
 }
 impl MergeGuard {
     pub(crate) fn new(mut hashes: Vec<u64>, account: &QueryAccounting) -> Self {
-        heap_sort::sort(&mut hashes, account, u64::cmp);
+        account.work(hashes.len() as u64);
+        hashes.sort_unstable();
         let (mut position, mut end) = (0, 0);
         while position < hashes.len() {
             let hash = hashes[position];
@@ -99,10 +100,9 @@ pub(crate) fn copy_group_key(
     without: bool,
     account: &QueryAccounting,
 ) -> OwnedLabels {
-    let result = labels.copy_filtered_checked(account, |label| {
+    labels.copy_filtered_checked(account, |label| {
         crate::model::label_sets::keep_name(&label.name, grouping, without, account)
-    });
-    result
+    })
 }
 
 pub(crate) fn group_hash(
@@ -201,12 +201,11 @@ impl<'a> PreparedGroupKey<'a> {
         match self.labels {
             PreparedGroupLabels::Copied(labels) => labels,
             PreparedGroupLabels::Selected { source, mut bits } => {
-                let labels = source.copy_filtered_checked(account, |_| {
+                source.copy_filtered_checked(account, |_| {
                     let keep = bits & 1 != 0;
                     bits >>= 1;
                     keep
-                });
-                labels
+                })
             }
         }
     }

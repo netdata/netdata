@@ -363,13 +363,10 @@ impl FirstSeen {
             previous = Some(rank);
         }
         if !sorted {
-            crate::support::heap_sort::sort(&mut row.samples, account, |a, b| {
-                if self.ranks.is_empty() {
-                    a.ordinal.cmp(&b.ordinal)
-                } else {
-                    let rank = |sample: &TickSample| (self.ranks[sample.ordinal], sample.ordinal);
-                    rank(a).cmp(&rank(b))
-                }
+            account.work(row.samples.len() as u64);
+            row.samples.sort_unstable_by_key(|sample| {
+                let rank = self.ranks.get(sample.ordinal).copied();
+                (rank, sample.ordinal)
             });
         }
     }
@@ -1449,7 +1446,6 @@ impl CollisionState {
             return false;
         }
         if self.stamps[class] == self.generation {
-            // Match the evaluator's completed-comparison cancellation boundary.
             return true;
         }
         self.stamps[class] = self.generation;
@@ -2641,23 +2637,11 @@ impl<'q> Graph<'q> {
                 }
                 let key =
                     |sample: &TickSample| Self::matrix_key(nodes, states, index, sample.ordinal);
-                let result = (|| {
-                    let mut previous = 0;
-                    let mut sorted = true;
-                    for sample in &output.samples {
-                        let key = key(sample);
-                        sorted &= previous <= key;
-                        previous = key;
-                    }
-                    if !sorted {
-                        crate::support::heap_sort::sort(&mut output.samples, account, |a, b| {
-                            key(a).cmp(&key(b))
-                        });
-                    }
-                    Ok::<_, Interrupted>(())
-                })();
+                if !output.samples.is_sorted_by_key(key) {
+                    account.work(output.samples.len() as u64);
+                    output.samples.sort_by_key(key);
+                }
                 states[owner].restore_output(output);
-                result?;
             }
             _ => {}
         }
@@ -4952,7 +4936,7 @@ impl<'q> Graph<'q> {
             previous_collisions.filter(|state| !grew || state.growth.is_some())
         {
             if grew {
-                collisions.append_available(count, available, hash, |a, b| same(a, b), account)?;
+                collisions.append_available(count, available, hash, &same, account)?;
             }
             collisions
         } else {
@@ -5225,7 +5209,7 @@ impl<'q> Graph<'q> {
         compiled: &CompiledQuery,
         account: &QueryAccounting,
         annotations: &mut Annotations,
-    ) -> () {
+    ) {
         let mut notes = AnnotationBuilder::new();
         let mut merge = |resource: &mut graph_run::ChainResources| {
             let child = std::mem::replace(&mut resource.notes, AnnotationBuilder::new());

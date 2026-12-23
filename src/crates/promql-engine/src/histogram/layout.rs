@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Sparse layout algorithms derive from Prometheus model/histogram; see NOTICE.
 use crate::histogram::Span;
-use crate::histogram::polled_copy::PolledCopy;
 use crate::histogram::work::{HistogramEvaluationError, HistogramWork};
 use crate::support::numerical::compensated_add;
 use go_std::math::source_add;
@@ -89,7 +88,8 @@ impl<T: Copy> ReductionBuffer<T> for Copied<'_, T> {
     fn write(&mut self, index: usize, value: T, work: HistogramWork<'_>) {
         let target = self.target.get_or_insert_default();
         if index == target.len() {
-            target.push_copy_with(value, |units| work.step(units));
+            work.step(1);
+            target.push(value);
         } else {
             target[index] = value;
         }
@@ -258,9 +258,9 @@ pub(crate) fn compact_float_pair_with(
     spans: &mut Option<Vec<Span>>,
     correction: Option<&mut Option<Vec<f64>>>,
     max_empty: i64,
-    mut poll: impl FnMut(usize),
+    work: HistogramWork<'_>,
 ) {
-    poll(1);
+    work.step(1);
     let (mut absent_buckets, mut absent_spans) = (Vec::new(), Vec::new());
     let buckets = buckets.as_mut().unwrap_or(&mut absent_buckets);
     let spans = spans.as_mut().unwrap_or(&mut absent_spans);
@@ -274,7 +274,7 @@ pub(crate) fn compact_float_pair_with(
     }
     let mut has_zero = false;
     for &bucket in buckets.iter() {
-        poll(1);
+        work.step(1);
         if bucket == 0.0 {
             has_zero = true;
             break;
@@ -283,7 +283,7 @@ pub(crate) fn compact_float_pair_with(
     if !has_zero {
         let mut unchanged = true;
         for span in spans.iter() {
-            poll(1);
+            work.step(1);
             if i64::from(span.offset) <= max_empty || span.length == 0 {
                 unchanged = false;
                 break;
@@ -296,7 +296,7 @@ pub(crate) fn compact_float_pair_with(
     let (mut bucket, mut span_index, mut position) = (0, 0, 0u32);
     if spans.len() > 1 {
         for n in 1..spans.len() {
-            poll(1);
+            work.step(1);
             let span = spans[n];
             if span.offset == 0 {
                 spans[span_index].length = spans[span_index].length.wrapping_add(span.length);
@@ -309,7 +309,7 @@ pub(crate) fn compact_float_pair_with(
         span_index = 0;
     }
     for n in 0..spans.len() {
-        poll(1);
+        work.step(1);
         let span = spans[n];
         if span.length == 0 {
             if n + 1 < spans.len() {
@@ -330,7 +330,7 @@ pub(crate) fn compact_float_pair_with(
         return;
     }
     while bucket < buckets.len() && span_index < spans.len() {
-        poll(1);
+        work.step(1);
         let mut empty = 0usize;
         let mut value = buckets[bucket];
         let mut compensation = correction.as_ref().map_or(0.0, |values| values[bucket]);
@@ -338,7 +338,7 @@ pub(crate) fn compact_float_pair_with(
             && value == 0.0
             && compensation == 0.0
         {
-            poll(1);
+            work.step(1);
             empty += 1;
             if empty + bucket >= buckets.len() {
                 break;
@@ -357,14 +357,17 @@ pub(crate) fn compact_float_pair_with(
                 position += empty as u32;
                 continue;
             }
-            buckets.remove_copy_range_with(bucket, empty, &mut poll);
+            buckets.drain(bucket..bucket + empty);
+            work.step(buckets.len() - bucket);
             if let Some(values) = correction.as_mut() {
-                values.remove_copy_range_with(bucket, empty, &mut poll);
+                values.drain(bucket..bucket + empty);
+                work.step(values.len() - bucket);
             }
             if position == 0 {
                 if empty == spans[span_index].length as usize {
                     let offset = spans[span_index].offset;
-                    spans.remove_copy_range_with(span_index, 1, &mut poll);
+                    spans.remove(span_index);
+                    work.step(spans.len() - span_index);
                     if span_index < spans.len() {
                         spans[span_index].offset = spans[span_index]
                             .offset
@@ -389,7 +392,8 @@ pub(crate) fn compact_float_pair_with(
                     spans[span_index].offset = spans[span_index].offset.wrapping_add(empty as i32);
                 }
             } else {
-                spans.insert_copy_with(span_index, next, &mut poll);
+                spans.insert(span_index, next);
+                work.step(spans.len() - span_index);
             }
             continue;
         }
@@ -406,7 +410,7 @@ pub(crate) fn compact_float_pair_with(
     bucket = spans[0].length as usize;
     span_index = 1;
     while span_index < spans.len() {
-        poll(1);
+        work.step(1);
         let span = spans[span_index];
         if i64::from(span.offset) > max_empty {
             bucket += span.length as usize;
@@ -418,23 +422,13 @@ pub(crate) fn compact_float_pair_with(
             .length
             .wrapping_add(offset as u32)
             .wrapping_add(span.length);
-        spans.remove_copy_range_with(span_index, 1, &mut poll);
-        let old_len = buckets.len();
-        // Reuse this payload instead of holding an additional complete bucket array.
-        buckets.resize_copy_with(old_len + offset, 0.0, &mut poll);
-        buckets.copy_within_with(bucket..old_len, bucket + offset, &mut poll);
-        for chunk in buckets[bucket..bucket + offset].chunks_mut(1024) {
-            poll(chunk.len());
-            chunk.fill(0.0);
-        }
+        spans.remove(span_index);
+        work.step(spans.len() - span_index);
+        buckets.splice(bucket..bucket, std::iter::repeat_n(0.0, offset));
+        work.step(buckets.len() - bucket);
         if let Some(values) = correction.as_mut() {
-            let old_len = values.len();
-            values.resize_copy_with(old_len + offset, 0.0, &mut poll);
-            values.copy_within_with(bucket..old_len, bucket + offset, &mut poll);
-            for chunk in values[bucket..bucket + offset].chunks_mut(1024) {
-                poll(chunk.len());
-                chunk.fill(0.0);
-            }
+            values.splice(bucket..bucket, std::iter::repeat_n(0.0, offset));
+            work.step(values.len() - bucket);
         }
         bucket += offset + span.length as usize;
     }
@@ -562,7 +556,8 @@ pub(crate) fn reduce_kahan_in_place_with(
     if let Some(values) = correction {
         values.truncate(bucket_count);
     }
-    Ok(work.step(1))
+    work.step(1);
+    Ok(())
 }
 
 struct ZeroCopied {
@@ -584,7 +579,8 @@ impl ReductionBuffer<f64> for ZeroCopied {
     fn write(&mut self, index: usize, value: f64, work: HistogramWork<'_>) {
         let target = self.target.get_or_insert_default();
         if index == target.len() {
-            target.push_copy_with(value, |units| work.step(units));
+            work.step(1);
+            target.push(value);
         } else {
             target[index] = value;
         }

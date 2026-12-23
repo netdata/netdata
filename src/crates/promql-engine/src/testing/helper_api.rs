@@ -216,14 +216,14 @@ impl FloatHistogram {
             &mut self.positive_spans,
             Some(&mut correction.positive_buckets),
             max_empty,
-            |_| (),
+            inert(),
         );
         compact_float_pair_with(
             &mut self.negative_buckets,
             &mut self.negative_spans,
             Some(&mut correction.negative_buckets),
             max_empty,
-            |_| (),
+            inert(),
         );
     }
 
@@ -233,14 +233,14 @@ impl FloatHistogram {
             &mut self.positive_spans,
             None,
             max_empty_buckets,
-            |_| (),
+            inert(),
         );
         compact_float_pair_with(
             &mut self.negative_buckets,
             &mut self.negative_spans,
             None,
             max_empty_buckets,
-            |_| (),
+            inert(),
         );
     }
 
@@ -300,11 +300,11 @@ impl FloatHistogram {
     }
 
     pub fn mul(&mut self, factor: f64) {
-        self.mul_with(factor, || ());
+        self.mul_with(factor, inert());
     }
 
     pub fn div(&mut self, divisor: f64) {
-        self.div_with(divisor, || ());
+        self.div_with(divisor, inert());
     }
 
     pub fn trim_buckets(&mut self, threshold: f64, upper_trim: bool) -> &mut Self {
@@ -409,7 +409,7 @@ pub fn custom_bounds_match(left: Option<&[f64]>, right: Option<&[f64]>) -> bool 
 }
 
 pub fn histogram_quantile(q: f64, h: FloatHistogramRef<'_>) -> HistogramFunctionResult {
-    histogram_quantile_with(q, h, inert(), || ()).unwrap()
+    histogram_quantile_with(q, h, inert()).unwrap()
 }
 
 pub fn histogram_fraction(
@@ -417,11 +417,11 @@ pub fn histogram_fraction(
     upper: f64,
     h: FloatHistogramRef<'_>,
 ) -> HistogramFunctionResult {
-    histogram_fraction_with(lower, upper, h, inert(), || ()).unwrap()
+    histogram_fraction_with(lower, upper, h, inert()).unwrap()
 }
 
 pub fn histogram_stdvar(h: FloatHistogramRef<'_>) -> f64 {
-    histogram_stdvar_with(h, inert(), || ()).unwrap()
+    histogram_stdvar_with(h, inert()).unwrap()
 }
 
 pub fn histogram_stddev(h: FloatHistogramRef<'_>) -> f64 {

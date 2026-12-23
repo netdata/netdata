@@ -796,7 +796,7 @@ impl InstantTail {
         live: usize,
         start_timestamps: bool,
         row: &Row,
-    ) -> () {
+    ) {
         let expired = self.points[0].take();
         let removed_float = expired.as_ref().is_some_and(InstantPoint::is_float);
         let current = InstantPoint::capture_with(

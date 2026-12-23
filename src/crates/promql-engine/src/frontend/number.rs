@@ -49,12 +49,9 @@ fn integer(mut input: &[u8], work: Work<'_>) -> Option<i64> {
         if d >= base {
             return None;
         }
-        let Some(next) = value
+        let next = value
             .checked_mul(u64::from(base))
-            .and_then(|value| value.checked_add(u64::from(d)))
-        else {
-            return None;
-        };
+            .and_then(|value| value.checked_add(u64::from(d)))?;
         value = next;
         if value > limit {
             return None;

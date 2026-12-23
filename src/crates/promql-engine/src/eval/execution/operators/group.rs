@@ -1736,7 +1736,7 @@ where
         self.roster.len()
     }
 
-    fn notes(run: &mut FoldRun<'_>, kinds: &[Option<AnnotationKind>], name: &[u8]) -> () {
+    fn notes(run: &mut FoldRun<'_>, kinds: &[Option<AnnotationKind>], name: &[u8]) {
         for kind in kinds.iter().copied().flatten() {
             run.notes.add(
                 kind,
@@ -2431,7 +2431,8 @@ impl GroupFold {
                 self.reached
                     .extend((0..self.groups.len()).filter(|&i| self.groups[i].is_reached()));
             } else {
-                crate::support::heap_sort::sort(&mut self.reached, run.account, Ord::cmp);
+                run.account.work(self.reached.len() as u64);
+                self.reached.sort_unstable();
             }
         }
         for &i in &self.reached {
@@ -2636,7 +2637,7 @@ impl ComputedAggregateState {
         &mut self,
         children: Vec<crate::plan::descriptors::Descriptor>,
         run: &mut FoldRun<'_>,
-    ) -> () {
+    ) {
         let Memberships::Owned(membership) = &mut self.membership else {
             unreachable!("computed names are owned");
         };
@@ -3130,7 +3131,7 @@ impl Plan {
         membership: &mut Vec<Membership<Vec<u8>>>,
         positions: &mut crate::support::position_index::PositionIndex,
         run: &mut FoldRun<'_>,
-    ) -> () {
+    ) {
         let Expr::Aggregate {
             grouping, without, ..
         } = &run.compiled.expression.arena[root].expression

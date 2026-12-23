@@ -50,7 +50,8 @@ impl<T> StepGroups<T> {
         account: &QueryAccounting,
     ) -> Vec<(usize, T)> {
         if !follow_presence && !self.reached.is_sorted_by_key(|(group, _)| *group) {
-            crate::support::heap_sort::sort(&mut self.reached, account, |a, b| a.0.cmp(&b.0));
+            account.work(self.reached.len() as u64);
+            self.reached.sort_unstable_by_key(|(group, _)| *group);
         }
         self.reached
     }

@@ -75,7 +75,7 @@ impl Mutation {
         q: f64,
         bounds: &mut [Bound],
         account: &QueryAccounting,
-        mut poll: impl FnMut(),
+        mut step: impl FnMut(),
     ) -> Self {
         let mut state = Self {
             phase: Phase::Done,
@@ -107,7 +107,7 @@ impl Mutation {
         sort_by_with(
             bounds,
             |a, b| bound_order(a.upper_bound, b.upper_bound),
-            &mut poll,
+            &mut step,
         );
         if bounds[bounds.len() - 1].upper_bound != f64::INFINITY {
             state.result_samples.resize(1);
@@ -124,11 +124,11 @@ impl Mutation {
         bounds: &mut [Bound],
         producers: &mut Producers,
         row_base: usize,
-        mut poll: impl FnMut(),
+        mut step: impl FnMut(),
     ) -> Result<Action, EvaluationError> {
         assert!(!self.waiting, "mutation count request has not completed");
         loop {
-            poll();
+            step();
             match self.phase {
                 Phase::Done => {
                     let empty = crate::base::statistics::OwnedSamples::new(
@@ -268,13 +268,13 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
     for q in request["quantiles"].as_array().expect("quantile list") {
         let q = number(q);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut poll = || {
+            let mut step = || {
                 account.work(1);
             };
-            let mut mutation = Mutation::new(q, &mut bounds, &account, &mut poll);
+            let mut mutation = Mutation::new(q, &mut bounds, &account, &mut step);
             let (length, result) = loop {
                 match mutation
-                    .next(&mut bounds, &mut producers, inputs.len(), &mut poll)
+                    .next(&mut bounds, &mut producers, inputs.len(), &mut step)
                     .unwrap()
                 {
                     Action::Count(reference) => {
@@ -295,7 +295,7 @@ pub fn fixture(request: &serde_json::Value) -> serde_json::Value {
             };
             let mut replay = Replay::from_prepared(q, &bounds[..length], result);
             loop {
-                match replay.next(&bounds[..length], &mut poll) {
+                match replay.next(&bounds[..length], &mut step) {
                     replay::Action::Count(reference) => {
                         let value = if reference < inputs.len() {
                             reads += 1;

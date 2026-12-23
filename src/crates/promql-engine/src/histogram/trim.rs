@@ -83,7 +83,7 @@ impl FloatHistogram {
         if trimmed {
             self.count = count;
             self.sum = sum;
-            self.compact_with(0, |units| work.step(units));
+            self.compact_with(0, work);
         }
         Ok(self)
     }

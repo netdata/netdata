@@ -47,13 +47,10 @@ pub(crate) fn matrix_argument(
     else {
         return None;
     };
-    let Some(position) = function
+    let position = function
         .arguments
         .iter()
-        .position(|kind| *kind == ValueType::Matrix)
-    else {
-        return None;
-    };
+        .position(|kind| *kind == ValueType::Matrix)?;
     Some((
         position,
         prepared
@@ -86,9 +83,7 @@ pub(crate) fn matrix_modifier_error(
     node: NodeId,
     account: &QueryAccounting,
 ) -> Option<MatrixModifierError> {
-    let Some((_, argument)) = matrix_argument(expression, prepared, node, account) else {
-        return None;
-    };
+    let (_, argument) = matrix_argument(expression, prepared, node, account)?;
     let Expr::Matrix { selector, .. } = expression.arena[argument].expression else {
         return None;
     };

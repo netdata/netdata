@@ -220,7 +220,7 @@ impl State {
         account: &QueryAccounting,
         expression: &ParsedExpression,
         node: NodeId,
-    ) -> () {
+    ) {
         self.positions
             .resize(self.positions.len() + rows.len(), usize::MAX);
         match &mut self.kind {

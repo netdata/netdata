@@ -11,7 +11,6 @@ mod equality;
 pub(crate) mod functions;
 pub(crate) mod iterator;
 pub(crate) mod layout;
-pub(crate) mod polled_copy;
 pub(crate) mod stats;
 pub(crate) mod text;
 mod trim;
@@ -214,20 +213,20 @@ impl FloatHistogram {
         }
     }
 
-    pub(crate) fn compact_with(&mut self, max_empty_buckets: i64, mut poll: impl FnMut(usize)) {
+    pub(crate) fn compact_with(&mut self, max_empty_buckets: i64, work: HistogramWork<'_>) {
         compact_float_pair_with(
             &mut self.positive_buckets,
             &mut self.positive_spans,
             None,
             max_empty_buckets,
-            &mut poll,
+            work,
         );
         compact_float_pair_with(
             &mut self.negative_buckets,
             &mut self.negative_spans,
             None,
             max_empty_buckets,
-            poll,
+            work,
         )
     }
 
@@ -248,17 +247,17 @@ impl FloatHistogram {
         result
     }
 
-    pub(crate) fn mul_with(&mut self, factor: f64, mut poll: impl FnMut()) {
-        poll();
+    pub(crate) fn mul_with(&mut self, factor: f64, work: HistogramWork<'_>) {
+        work.step(1);
         self.zero_count = source_mul(self.zero_count, factor);
         self.count = source_mul(self.count, factor);
         self.sum = source_mul(self.sum, factor);
         for bucket in self.positive_buckets.iter_mut().flatten() {
-            poll();
+            work.step(1);
             *bucket = source_mul(*bucket, factor);
         }
         for bucket in self.negative_buckets.iter_mut().flatten() {
-            poll();
+            work.step(1);
             *bucket = source_mul(*bucket, factor);
         }
         if factor < 0.0 {
@@ -266,8 +265,8 @@ impl FloatHistogram {
         }
     }
 
-    pub(crate) fn div_with(&mut self, divisor: f64, mut poll: impl FnMut()) {
-        poll();
+    pub(crate) fn div_with(&mut self, divisor: f64, work: HistogramWork<'_>) {
+        work.step(1);
         self.zero_count = source_div(self.zero_count, divisor);
         self.count = source_div(self.count, divisor);
         self.sum = source_div(self.sum, divisor);
@@ -280,11 +279,11 @@ impl FloatHistogram {
             return;
         }
         for bucket in self.positive_buckets.iter_mut().flatten() {
-            poll();
+            work.step(1);
             *bucket = source_div(*bucket, divisor);
         }
         for bucket in self.negative_buckets.iter_mut().flatten() {
-            poll();
+            work.step(1);
             *bucket = source_div(*bucket, divisor);
         }
         if divisor < 0.0 {
@@ -411,11 +410,8 @@ impl<'a> FloatHistogramRef<'a> {
         self.copy_fields_to_with(destination, work);
         // Retaining a provider view requires ownership independent of the page.
         destination.custom_values = if self.schema == CUSTOM_BUCKETS_SCHEMA {
-            if let Some(values) = self.custom_values {
-                Some(HistogramBounds::from_slice_with(values, work))
-            } else {
-                None
-            }
+            self.custom_values
+                .map(|values| HistogramBounds::from_slice_with(values, work))
         } else {
             None
         };
@@ -523,11 +519,8 @@ impl IntegerHistogramRef<'_> {
     ) {
         self.convert_fields_to_with(destination, work);
         destination.custom_values = if self.schema == CUSTOM_BUCKETS_SCHEMA {
-            if let Some(values) = self.custom_values {
-                Some(HistogramBounds::from_slice_with(values, work))
-            } else {
-                None
-            }
+            self.custom_values
+                .map(|values| HistogramBounds::from_slice_with(values, work))
         } else {
             None
         };

@@ -12,7 +12,6 @@ use crate::{
     model::result::{OwnedLabels, OwnedValue, append_bytes_checked},
     plan::preparation::Prepared,
     plan::rules::{EvaluatedSample, EvaluationError, EvaluationOptions},
-    support::heap_sort,
     support::position_index::PositionIndex,
 };
 use std::cell::RefCell;
@@ -82,9 +81,7 @@ impl Plan {
             append_bytes_checked(&mut copy, &destination, account);
             names.push(copy);
         }
-        heap_sort::sort(&mut names, account, |left, right| {
-            label_sets::compare(left, right, account)
-        });
+        names.sort_unstable_by(|left, right| label_sets::compare(left, right, account));
         Ok(Self {
             destination,
             grouping: names,
@@ -302,9 +299,8 @@ impl<'a> Step<'a> {
             for group in &mut *self.groups {
                 group.full_hash = label_hash::full(&group.labels, account)?;
             }
-            heap_sort::sort(&mut self.groups, account, |left, right| {
-                left.full_hash.cmp(&right.full_hash)
-            });
+            account.work(self.groups.len() as u64);
+            self.groups.sort_unstable_by_key(|group| group.full_hash);
             for pair in self.groups.windows(2) {
                 account.work(1);
                 if pair[0].full_hash == pair[1].full_hash {
@@ -315,7 +311,8 @@ impl<'a> Step<'a> {
             }
         }
         if !options.delayed_name_removal || options.start_ms != options.end_ms {
-            heap_sort::sort(&mut self.groups, account, |a, b| a.ordinal.cmp(&b.ordinal));
+            account.work(self.groups.len() as u64);
+            self.groups.sort_unstable_by_key(|group| group.ordinal);
         }
         for group in &mut *self.groups {
             let mut cache = preparation.cache.borrow_mut();

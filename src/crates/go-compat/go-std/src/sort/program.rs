@@ -298,7 +298,7 @@ impl Program {
         self.returned = result;
         Operation::Step
     }
-    /// The caller polls each transition, services Less once, and applies Swap before resuming.
+    /// The caller answers Less once, and applies Swap before it resumes.
     pub fn next(&mut self, reply: Option<bool>) -> Operation {
         assert_eq!(self.waiting, reply.is_some(), "comparison reply lifecycle");
         self.waiting = false;

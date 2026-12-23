@@ -65,7 +65,7 @@ enum Instruction {
 impl Instruction {
     fn constant_parameter(self) -> bool {
         use TokenKind::*;
-        // Fold operations with no source effects or runtime errors; arithmetic polls at preparation.
+        // Operations that read no source and cannot fail are folded when the query is prepared.
         match self {
             Self::Literal(_)
             | Self::Negate
@@ -339,9 +339,7 @@ impl<'p> ScalarPlan<'p> {
                     "min_of" => Some(Instruction::Binary(MIN)),
                     "max_of" => Some(Instruction::Binary(MAX)),
                     name => {
-                        let Some(function) = FloatFunction::parse(name) else {
-                            return None;
-                        };
+                        let function = FloatFunction::parse(name)?;
                         match arguments.len() {
                             0 if matches!(function, FloatFunction::Calendar(_)) => {
                                 Some(Instruction::Calendar(function))

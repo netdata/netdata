@@ -575,9 +575,7 @@ impl From<Interrupted> for FoldError {
 }
 impl From<HistogramEvaluationError> for FoldError {
     fn from(error: HistogramEvaluationError) -> Self {
-        match error {
-            error => Self::Storage(error.into()),
-        }
+        Self::Storage(error.into())
     }
 }
 #[cfg(test)]

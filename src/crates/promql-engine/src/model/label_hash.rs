@@ -103,10 +103,8 @@ impl Digest {
         avalanche(h)
     }
     fn field(&mut self, bytes: &[u8], account: &QueryAccounting) {
-        for chunk in bytes.chunks(32 * 1024) {
-            account.work(chunk.len() as u64);
-            self.write(chunk);
-        }
+        account.work(bytes.len() as u64);
+        self.write(bytes);
     }
     fn grouping_label(&mut self, label: LabelRef<'_>, account: &QueryAccounting) {
         self.field(label.name, account);

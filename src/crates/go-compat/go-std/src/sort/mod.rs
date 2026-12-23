@@ -23,18 +23,18 @@ pub fn sort_by_with<T>(
     );
 }
 
-/// Sorts `data` and calls `poll` before each step. An error of `poll` or `compare` ends the sort and leaves every item in
+/// Sorts `data` and calls `step` before each step. An error of `step` or `compare` ends the sort and leaves every item in
 /// `data`, in some order.
 pub fn try_sort_by_with<T, E>(
     data: &mut [T],
     mut compare: impl FnMut(&T, &T) -> Result<Ordering, E>,
-    mut poll: impl FnMut() -> Result<(), E>,
+    mut step: impl FnMut() -> Result<(), E>,
 ) -> Result<(), E> {
     run_program(
         data,
         Program::sort(data.len() as u64),
         &mut compare,
-        &mut poll,
+        &mut step,
     )
 }
 
@@ -42,11 +42,11 @@ fn run_program<T, E>(
     data: &mut [T],
     mut program: Program,
     compare: &mut impl FnMut(&T, &T) -> Result<Ordering, E>,
-    poll: &mut impl FnMut() -> Result<(), E>,
+    step: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<(), E> {
     let mut reply = None;
     loop {
-        poll()?;
+        step()?;
         match program.next(reply.take()) {
             Operation::Step => (),
             Operation::Less(a, b) => {
@@ -81,7 +81,7 @@ mod tests {
                 .map(|ordinal| (64 - ordinal, ordinal))
                 .collect();
             let mut visits = 0;
-            let mut poll = || {
+            let mut step = || {
                 visits += 1;
                 if visits == 2 { Err("stop") } else { Ok(()) }
             };
@@ -90,7 +90,7 @@ mod tests {
                 &mut data,
                 Program::phase(phase, 64, 32),
                 &mut compare,
-                &mut poll,
+                &mut step,
             );
             assert_eq!(result, Err("stop"), "{phase}");
             assert_eq!(visits, 2, "{phase}");
@@ -116,13 +116,13 @@ mod tests {
     }
 
     #[test]
-    fn a_large_sort_polls_and_keeps_every_item() {
+    fn a_large_sort_steps_and_keeps_every_item() {
         let mut data: Vec<_> = (0..100_000usize)
             .map(|ordinal| (((ordinal as u64 * 65537) % 100_003) as usize, ordinal))
             .collect();
-        let mut polls = 0;
-        sort_by_with(&mut data, |a, b| a.0.cmp(&b.0), || polls += 1);
-        assert!(polls >= data.len());
+        let mut steps = 0;
+        sort_by_with(&mut data, |a, b| a.0.cmp(&b.0), || steps += 1);
+        assert!(steps >= data.len());
         assert!(data.windows(2).all(|items| items[0].0 < items[1].0));
         for &(bound, ordinal) in &data {
             assert_eq!(bound, ((ordinal as u64 * 65537) % 100_003) as usize);

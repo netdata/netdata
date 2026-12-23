@@ -500,7 +500,7 @@ impl OutputSink for Sink {
             )
         };
         if status == types::OK {
-            // Publication is final; no cancellation poll or fallible setup can follow it.
+            // Publication is final: nothing after it may fail.
             self.finished = true;
             Ok(())
         } else {

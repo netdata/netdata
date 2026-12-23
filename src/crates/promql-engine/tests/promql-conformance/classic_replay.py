@@ -126,15 +126,15 @@ def compare_outcomes(cases, output):
             raise ValueError("unknown or duplicate replay identity")
         seen.add(identity)
         actual, source = row["actual"], expected[identity]
-        fields(actual, ("panicked", "result", "reads", "polls"))
+        fields(actual, ("panicked", "result", "reads", "steps"))
         count = len(source["request"]["buckets"] or [])
         bound = (
             2 * count
             if source["request"]["operation"]["kind"] == "fraction"
             else count * (2 + (count - 1).bit_length())
         )
-        if (type(actual["panicked"]) is not bool or type(actual["reads"]) is not int or type(actual["polls"]) is not int
-                or not 0 <= actual["reads"] <= bound or actual["polls"] < 0):
+        if (type(actual["panicked"]) is not bool or type(actual["reads"]) is not int or type(actual["steps"]) is not int
+                or not 0 <= actual["reads"] <= bound or actual["steps"] < 0):
             failures.append({"id": identity, "path": "actual", "reason": "invalid shape or count-read bound"})
             continue
         try:

@@ -720,15 +720,13 @@ fn position(
     }
     let start = start as usize;
     let (mut line, mut column) = (1, start + 1);
-    for (chunk_index, bytes) in query[..start].chunks(1024).enumerate() {
-        if let Some(account) = account {
-            account.work(bytes.len() as u64);
-        }
-        for (index, &byte) in bytes.iter().enumerate() {
-            if byte == b'\n' {
-                line += 1;
-                column = start - (chunk_index * 1024 + index);
-            }
+    if let Some(account) = account {
+        account.work(start as u64);
+    }
+    for (index, &byte) in query[..start].iter().enumerate() {
+        if byte == b'\n' {
+            line += 1;
+            column = start - index;
         }
     }
     Some((line, column))

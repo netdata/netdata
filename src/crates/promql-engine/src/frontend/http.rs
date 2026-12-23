@@ -27,7 +27,7 @@ pub fn parse_time(input: &[u8], account: &QueryAccounting) -> Result<Timestamp, 
     if let Some(value) = match input {
         b"-292273086-05-16T16:47:06Z" => Some(MIN_TIME),
         b"292277025-08-18T07:12:54.999999999Z" => Some(MAX_TIME),
-        _ => rfc3339(input, work),
+        _ => rfc3339(input),
     } {
         return Ok(value);
     }
@@ -114,96 +114,85 @@ fn digits(input: &[u8], begin: usize, count: usize) -> Option<u32> {
     Some(value)
 }
 
-fn rfc3339(input: &[u8], work: Work<'_>) -> Option<Timestamp> {
-    (|| {
-        if input.get(4) != Some(&b'-')
-            || input.get(7) != Some(&b'-')
-            || input.get(10) != Some(&b'T')
-        {
-            return None;
-        }
-        let year = digits(input, 0, 4)?;
-        let month = digits(input, 5, 2)?;
-        let day = digits(input, 8, 2)?;
-        if !(1..=12).contains(&month) {
-            return None;
-        }
-        let leap =
-            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-        let days_in_month = [
-            31,
-            28 + u32::from(leap),
-            31,
-            30,
-            31,
-            30,
-            31,
-            31,
-            30,
-            31,
-            30,
-            31,
-        ];
-        if day == 0 || day > days_in_month[(month - 1) as usize] {
-            return None;
-        }
-        let hour_width = if input.get(12) == Some(&b':') { 1 } else { 2 };
-        let colon = 11 + hour_width;
-        if input.get(colon) != Some(&b':') || input.get(colon + 3) != Some(&b':') {
-            return None;
-        }
-        let hour = digits(input, 11, hour_width)?;
-        let minute = digits(input, colon + 1, 2)?;
-        let second = digits(input, colon + 4, 2)?;
-        if hour > 23 || minute > 59 || second > 59 {
-            return None;
-        }
-        let mut index = colon + 6;
-        let mut nanoseconds = 0;
-        if matches!(input.get(index), Some(b'.' | b',')) {
-            index += 1;
-            let start = index;
-            while input.get(index).is_some_and(u8::is_ascii_digit) {
-                if (index - start).is_multiple_of(1024) {
-                    work.step(1024.min(input.len() - index));
-                }
-                if index - start < 9 {
-                    nanoseconds = nanoseconds * 10 + u32::from(input[index] - b'0');
-                }
-                index += 1;
+fn rfc3339(input: &[u8]) -> Option<Timestamp> {
+    if input.get(4) != Some(&b'-') || input.get(7) != Some(&b'-') || input.get(10) != Some(&b'T') {
+        return None;
+    }
+    let year = digits(input, 0, 4)?;
+    let month = digits(input, 5, 2)?;
+    let day = digits(input, 8, 2)?;
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days_in_month = [
+        31,
+        28 + u32::from(leap),
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if day == 0 || day > days_in_month[(month - 1) as usize] {
+        return None;
+    }
+    let hour_width = if input.get(12) == Some(&b':') { 1 } else { 2 };
+    let colon = 11 + hour_width;
+    if input.get(colon) != Some(&b':') || input.get(colon + 3) != Some(&b':') {
+        return None;
+    }
+    let hour = digits(input, 11, hour_width)?;
+    let minute = digits(input, colon + 1, 2)?;
+    let second = digits(input, colon + 4, 2)?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let mut index = colon + 6;
+    let mut nanoseconds = 0;
+    if matches!(input.get(index), Some(b'.' | b',')) {
+        index += 1;
+        let start = index;
+        while input.get(index).is_some_and(u8::is_ascii_digit) {
+            if index - start < 9 {
+                nanoseconds = nanoseconds * 10 + u32::from(input[index] - b'0');
             }
-            if index == start {
+            index += 1;
+        }
+        if index == start {
+            return None;
+        }
+        for _ in (index - start).min(9)..9 {
+            nanoseconds *= 10;
+        }
+    }
+    let offset = match input.get(index)? {
+        b'Z' if index + 1 == input.len() => 0,
+        sign @ (b'+' | b'-') if index + 6 == input.len() && input.get(index + 3) == Some(&b':') => {
+            let hours = digits(input, index + 1, 2)?;
+            let minutes = digits(input, index + 4, 2)?;
+            // Go's fallback parser admits 24 hours and 60 minutes.
+            if hours > 24 || minutes > 60 {
                 return None;
             }
-            for _ in (index - start).min(9)..9 {
-                nanoseconds *= 10;
-            }
+            let value = i64::from(hours * 3600 + minutes * 60);
+            if *sign == b'-' { -value } else { value }
         }
-        let offset = match input.get(index)? {
-            b'Z' if index + 1 == input.len() => 0,
-            sign @ (b'+' | b'-')
-                if index + 6 == input.len() && input.get(index + 3) == Some(&b':') =>
-            {
-                let hours = digits(input, index + 1, 2)?;
-                let minutes = digits(input, index + 4, 2)?;
-                // Go's fallback parser admits 24 hours and 60 minutes.
-                if hours > 24 || minutes > 60 {
-                    return None;
-                }
-                let value = i64::from(hours * 3600 + minutes * 60);
-                if *sign == b'-' { -value } else { value }
-            }
-            _ => return None,
-        };
-        let previous_year = i64::from(year) - 1;
-        let days_before_year = 365 * previous_year + previous_year.div_euclid(4)
-            - previous_year.div_euclid(100)
-            + previous_year.div_euclid(400);
-        let days_before_month: u32 = days_in_month[..(month - 1) as usize].iter().sum();
-        let days = days_before_year + i64::from(days_before_month + day - 1) - 719_162;
-        Some(Timestamp {
-            unix_seconds: days * 86_400 + i64::from(hour * 3600 + minute * 60 + second) - offset,
-            nanoseconds,
-        })
-    })()
+        _ => return None,
+    };
+    let previous_year = i64::from(year) - 1;
+    let days_before_year = 365 * previous_year + previous_year.div_euclid(4)
+        - previous_year.div_euclid(100)
+        + previous_year.div_euclid(400);
+    let days_before_month: u32 = days_in_month[..(month - 1) as usize].iter().sum();
+    let days = days_before_year + i64::from(days_before_month + day - 1) - 719_162;
+    Some(Timestamp {
+        unix_seconds: days * 86_400 + i64::from(hour * 3600 + minute * 60 + second) - offset,
+        nanoseconds,
+    })
 }

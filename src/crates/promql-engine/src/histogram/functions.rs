@@ -23,12 +23,9 @@ impl Distribution {
         account: &QueryAccounting,
     ) -> Result<HistogramFunctionResult, StorageError> {
         let work = HistogramWork::new(account);
-        let poll = || {
-            account.work(1);
-        };
         match self {
-            Self::Quantile(q) => histogram_quantile_with(q, histogram, work, poll),
-            Self::Fraction(lo, hi) => histogram_fraction_with(lo, hi, histogram, work, poll),
+            Self::Quantile(q) => histogram_quantile_with(q, histogram, work),
+            Self::Fraction(lo, hi) => histogram_fraction_with(lo, hi, histogram, work),
         }
     }
 }
@@ -81,7 +78,6 @@ pub(crate) fn histogram_quantile_with(
     q: f64,
     h: FloatHistogramRef<'_>,
     work: HistogramWork<'_>,
-    mut poll: impl FnMut(),
 ) -> Result<HistogramFunctionResult, StorageError> {
     if q < 0.0 {
         return Ok(HistogramFunctionResult::scalar(f64::NEG_INFINITY));
@@ -103,7 +99,7 @@ pub(crate) fn histogram_quantile_with(
     let mut count = 0.0;
     let mut bucket = Bucket::default();
     while iterator.advance_with(work).map_err(StorageError::from)? {
-        poll();
+        work.step(1);
         bucket = iterator.at();
         if bucket.count == 0.0 {
             continue;
@@ -148,7 +144,7 @@ pub(crate) fn histogram_quantile_with(
     if h.sum.is_nan() {
         // Pinned NaN-skew traversal overwrites the interpolation bucket as it finishes.
         while iterator.advance_with(work).map_err(StorageError::from)? {
-            poll();
+            work.step(1);
             bucket = iterator.at();
             // Unlike the main scan, Go keeps the old accumulator as the destination here.
             count = source_add(count, bucket.count);
@@ -192,7 +188,6 @@ pub(crate) fn histogram_fraction_with(
     upper: f64,
     h: FloatHistogramRef<'_>,
     work: HistogramWork<'_>,
-    mut poll: impl FnMut(),
 ) -> Result<HistogramFunctionResult, StorageError> {
     if h.count == 0.0 || lower.is_nan() || upper.is_nan() {
         return Ok(HistogramFunctionResult::scalar(NAN));
@@ -204,7 +199,7 @@ pub(crate) fn histogram_fraction_with(
     let (mut lower_set, mut upper_set) = (false, false);
     let mut iterator = AllFloatBucketIterator::new(h, false);
     while iterator.advance_with(work).map_err(StorageError::from)? {
-        poll();
+        work.step(1);
         let mut bucket = iterator.at();
         count = add_bucket_count(count, bucket.count);
         let zero = bucket.lower <= 0.0 && bucket.upper >= 0.0;
@@ -247,7 +242,7 @@ pub(crate) fn histogram_fraction_with(
     let mut info = None;
     if h.sum.is_nan() {
         while iterator.advance_with(work).map_err(StorageError::from)? {
-            poll();
+            work.step(1);
             count = add_bucket_count(count, iterator.at().count);
         }
         if count < h.count {
@@ -288,13 +283,12 @@ pub fn histogram_avg(h: FloatHistogramRef<'_>) -> f64 {
 pub(crate) fn histogram_stdvar_with(
     h: FloatHistogramRef<'_>,
     work: HistogramWork<'_>,
-    mut poll: impl FnMut(),
 ) -> Result<f64, StorageError> {
     let mean = source_div(h.sum, h.count);
     let (mut variance, mut compensation) = (0.0, 0.0);
     let mut iterator = AllFloatBucketIterator::new(h, false);
     while iterator.advance_with(work).map_err(StorageError::from)? {
-        poll();
+        work.step(1);
         let bucket = iterator.at();
         if bucket.count == 0.0 {
             continue;
