@@ -22,7 +22,7 @@
 
 use netdata_plugin_protocol::{
     ChartLine, ChartOptions, DimensionAlgorithm, DimensionLine, DimensionOptions, LabelSource,
-    write_begin, write_chart, write_clabel, write_clabel_commit, write_dimension, write_end,
+    write_begin, write_chart, write_clabel, write_clabel_commit, write_dimension, write_end_timed,
     write_set_empty, write_set_int,
 };
 
@@ -169,10 +169,10 @@ pub struct DimensionValue {
 /// is the slot's start boundary, already floored to `update_every` by
 /// chart.rs.
 ///
-/// BEGIN carries the interval in microseconds: the agent uses it as the
-/// time since the previous update. END carries `slot_timestamp +
-/// update_every` — the slot's end boundary — because the agent timestamps
-/// the point at END: a point at time T covers `[T - update_every, T]`.
+/// END carries `slot_timestamp + update_every` — the slot's end boundary —
+/// because the agent timestamps the point at END: a point at time T covers
+/// `[T - update_every, T]`. The END is timed, so the agent places the slot
+/// there however late it is written; BEGIN's interval does not place it.
 pub fn write_data_slot(
     buf: &mut Vec<u8>,
     chart_id: &str,
@@ -190,5 +190,5 @@ pub fn write_data_slot(
         }
     }
 
-    write_end(buf, slot_timestamp + update_every);
+    write_end_timed(buf, slot_timestamp + update_every);
 }

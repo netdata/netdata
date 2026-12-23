@@ -1022,7 +1022,7 @@ mod tests {
              DIMENSION GET 'GET' absolute 1 1000\n\
              BEGIN http.requests.42 1000000\n\
              SET GET = 1500\n\
-             END 101\n"
+             END 101 0 1\n"
         );
     }
 
@@ -1210,7 +1210,7 @@ mod tests {
             assert_eq!(sets.len(), 1);
             assert_eq!(sets[0].0, "dim1");
             assert_eq!(sets[0].1, Some(42.0));
-            assert!(text(&buf).contains("END 1\n")); // slot 0 + interval 1
+            assert!(text(&buf).contains("END 1 0 1\n")); // slot 0 + interval 1
         }
 
         #[test]
@@ -1250,7 +1250,7 @@ mod tests {
             buf.clear();
             emit(&mut chart, 3, &mut buf);
             assert!(!buf.is_empty());
-            assert!(text(&buf).contains("END 2\n")); // gap-fill slot 1 + interval 1
+            assert!(text(&buf).contains("END 2 0 1\n")); // gap-fill slot 1 + interval 1
             assert_eq!(last_dim_value(text(&buf), "dim1"), Some(42.0));
         }
 
@@ -1262,12 +1262,12 @@ mod tests {
             chart.ingest("dim1", 1.0, ms(500), 0);
             let mut buf = Vec::new();
             emit(&mut chart, 2, &mut buf);
-            assert!(text(&buf).contains("END 1\n")); // slot 0 + interval 1
+            assert!(text(&buf).contains("END 1 0 1\n")); // slot 0 + interval 1
 
             // Next tick with no data and zero grace -> gap-fill slot 1.
             buf.clear();
             emit(&mut chart, 3, &mut buf);
-            assert!(text(&buf).contains("END 2\n")); // gap-fill slot 1 + interval 1
+            assert!(text(&buf).contains("END 2 0 1\n")); // gap-fill slot 1 + interval 1
         }
 
         #[test]
@@ -1321,7 +1321,7 @@ mod tests {
             buf.clear();
             emit(&mut chart, 3, &mut buf);
             assert!(!buf.is_empty());
-            assert!(text(&buf).contains("END 2\n")); // gap-fill slot 1 + interval 1
+            assert!(text(&buf).contains("END 2 0 1\n")); // gap-fill slot 1 + interval 1
             assert_eq!(last_dim_value(text(&buf), "dim1"), Some(42.0));
         }
 
@@ -1500,9 +1500,9 @@ mod tests {
             assert_eq!(count_sets(text(&buf)), 3);
 
             // Verify END timestamps (slot + interval 10).
-            assert!(text(&buf).contains("END 20\n"));
-            assert!(text(&buf).contains("END 30\n"));
-            assert!(text(&buf).contains("END 40\n"));
+            assert!(text(&buf).contains("END 20 0 1\n"));
+            assert!(text(&buf).contains("END 30 0 1\n"));
+            assert!(text(&buf).contains("END 40 0 1\n"));
 
             // The data slot at 30 must have the NEW value (2.0), not a
             // gap-fill. This verifies that catchup slots don't consume
@@ -1526,18 +1526,18 @@ mod tests {
             emit(&mut chart, 5, &mut buf);
             assert_eq!(count_begins(text(&buf)), 1);
             assert_eq!(count_sets(text(&buf)), 1);
-            assert!(text(&buf).contains("END 2\n")); // gap-fill slot 1 + interval 1
+            assert!(text(&buf).contains("END 2 0 1\n")); // gap-fill slot 1 + interval 1
             assert_eq!(last_dim_value(text(&buf), "dim1"), Some(1.0));
 
             buf.clear();
             emit(&mut chart, 5, &mut buf);
             assert_eq!(count_begins(text(&buf)), 1);
-            assert!(text(&buf).contains("END 3\n")); // gap-fill slot 2 + interval 1
+            assert!(text(&buf).contains("END 3 0 1\n")); // gap-fill slot 2 + interval 1
             assert_eq!(last_dim_value(text(&buf), "dim1"), Some(1.0));
 
             buf.clear();
             emit(&mut chart, 5, &mut buf);
-            assert!(text(&buf).contains("END 4\n")); // gap-fill slot 3 + interval 1
+            assert!(text(&buf).contains("END 4 0 1\n")); // gap-fill slot 3 + interval 1
             assert_eq!(last_dim_value(text(&buf), "dim1"), Some(1.0));
         }
 
@@ -1552,7 +1552,7 @@ mod tests {
 
             assert_eq!(count_begins(text(&buf)), 1);
             assert_eq!(count_sets(text(&buf)), 1);
-            assert!(text(&buf).contains("END 101\n")); // slot 100 + interval 1
+            assert!(text(&buf).contains("END 101 0 1\n")); // slot 100 + interval 1
         }
 
         #[test]
@@ -1598,8 +1598,8 @@ mod tests {
             // 1 catchup + 1 data = 2 BEGIN/SET/END blocks.
             assert_eq!(count_begins(text(&buf)), 2);
             assert_eq!(count_sets(text(&buf)), 2);
-            assert!(text(&buf).contains("END 20\n")); // catchup slot 10 + interval 10
-            assert!(text(&buf).contains("END 30\n")); // data slot 20 + interval 10
+            assert!(text(&buf).contains("END 20 0 1\n")); // catchup slot 10 + interval 10
+            assert!(text(&buf).contains("END 30 0 1\n")); // data slot 20 + interval 10
         }
 
         /// Without the third word of `END`, the agent ignores the time of
@@ -1674,8 +1674,8 @@ mod tests {
             // 1 catchup + 1 data = 2 BEGIN/SET/END blocks.
             assert_eq!(count_begins(text(&buf)), 2);
             assert_eq!(count_sets(text(&buf)), 2);
-            assert!(text(&buf).contains("END 20\n")); // catchup slot 10 + interval 10
-            assert!(text(&buf).contains("END 30\n")); // data slot 20 + interval 10
+            assert!(text(&buf).contains("END 20 0 1\n")); // catchup slot 10 + interval 10
+            assert!(text(&buf).contains("END 30 0 1\n")); // data slot 20 + interval 10
 
             // Data slot: delta 5 / update_every 10 = 0.5/s.
             assert_eq!(last_dim_value(text(&buf), "dim1"), Some(0.5));
@@ -1709,8 +1709,8 @@ mod tests {
 
             // 1 catchup + 1 data = 2 BEGIN/SET/END blocks.
             assert_eq!(count_begins(text(&buf)), 2);
-            assert!(text(&buf).contains("END 20\n")); // catchup slot 10 + interval 10
-            assert!(text(&buf).contains("END 30\n")); // data slot 20 + interval 10
+            assert!(text(&buf).contains("END 20 0 1\n")); // catchup slot 10 + interval 10
+            assert!(text(&buf).contains("END 30 0 1\n")); // data slot 20 + interval 10
 
             // Data slot: delta = 150 - 100 = 50, divided by update_every (10) = 5.0/s.
             assert_eq!(last_dim_value(text(&buf), "dim1"), Some(5.0));
@@ -1777,8 +1777,8 @@ mod tests {
 
             // Two slots emitted: slot 0 + slot 1.
             assert_eq!(count_begins(text(&buf)), 2);
-            assert!(text(&buf).contains("END 1\n")); // slot 0 + interval 1
-            assert!(text(&buf).contains("END 2\n")); // slot 1 + interval 1
+            assert!(text(&buf).contains("END 1 0 1\n")); // slot 0 + interval 1
+            assert!(text(&buf).contains("END 2 0 1\n")); // slot 1 + interval 1
 
             // Last emitted block reflects the last finalize (slot 1).
             assert_eq!(last_dim_value(text(&buf), "dim1"), Some(5.0));
@@ -1908,8 +1908,8 @@ mod tests {
             // Slot 0 + slot 10 = 2 BEGIN blocks.
             assert_eq!(count_begins(text(&buf)), 2);
 
-            assert!(text(&buf).contains("END 10\n")); // slot 0 + interval 10
-            assert!(text(&buf).contains("END 20\n")); // slot 10 + interval 10
+            assert!(text(&buf).contains("END 10 0 1\n")); // slot 0 + interval 10
+            assert!(text(&buf).contains("END 20 0 1\n")); // slot 10 + interval 10
         }
     }
 
