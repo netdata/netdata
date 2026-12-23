@@ -340,12 +340,14 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
             promql_api_bad_data(request, "step", "zero or negative query resolution step widths are not accepted. Try a positive integer"); return false;
         }
     }
+    uint32_t status;
     if(promql_form_value(request->form, PROMQL_PARAM_TIMEOUT).len) {
         int64_t timeout;
         if(!parse_duration(request, PROMQL_PARAM_TIMEOUT, "timeout", &timeout)) return false;
-        uint32_t status = promql_operation_timeout(&request->operation, request->engine, timeout);
-        if(status != NETDATA_PROMQL_OK) { promql_api_report_failure(request, status, NULL, (netdata_promql_bytes_t){0}); return false; }
+        status = promql_operation_timeout(&request->operation, request->engine, timeout);
     }
+    else status = promql_operation_default_timeout(&request->operation, request->engine);
+    if(status != NETDATA_PROMQL_OK) { promql_api_report_failure(request, status, NULL, (netdata_promql_bytes_t){0}); return false; }
     int64_t lookback = 0;
     if(promql_form_value(request->form, PROMQL_PARAM_LOOKBACK).len) {
         if(!parse_duration(request, PROMQL_PARAM_LOOKBACK, NULL, &lookback)) {
@@ -357,7 +359,7 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     if(!parse_storage_tier(request)) return false;
     netdata_promql_bytes_t source = promql_form_value(request->form, PROMQL_PARAM_QUERY);
     netdata_promql_report_t *report = NULL;
-    uint32_t status = netdata_promql_compile(request->engine, source, request->operation.control, &request->query, &report);
+    status = netdata_promql_compile(request->engine, source, request->operation.control, &request->query, &report);
     promql_api_replace_report(request, report);
     if(status != NETDATA_PROMQL_OK) { promql_api_report_failure(request, status, "query", source); return false; }
     if(range) {

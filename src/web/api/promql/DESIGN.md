@@ -93,7 +93,7 @@ Alertmanager remains outside this work.
   position with its accumulated value, and a replay folds again from there. No per-page record list or file exists, so
   a longer history does not grow a cursor's state. Failed opens release their partial cursor/reference owners. DBengine page formats, interpolation, units and streaming are
   unchanged.
-- Implicit resource caps are disabled pending device-adaptive policy. Explicit deadlines and cancellation remain
+- Implicit resource caps are disabled pending device-adaptive policy. Deadlines and cancellation remain
   active. Aggregation, matching, metadata references and result indexes can still grow with cardinality.
 
 The target evaluator uses one operator interface for DBengine samples and computed samples held in RAM.
@@ -129,8 +129,9 @@ A float `rate` window needs its first value and the shared last value. For exact
   Cloud expression execution or a live Cloud deployment qualification.
 - Query operations retain owned controls and copied IDs. The one-second cancellation watcher observes socket
   retirement without retaining web-client or SSL pointers; registry retirement precedes descriptor reuse.
-  Caller and explicit URI deadlines preserve the earlier deadline. Blocking native SQL is not claimed to have
-  fixed cancellation latency.
+  Caller and explicit URI deadlines preserve the earlier deadline. A query with neither gets the 2 minutes of
+  Prometheus (`PROMQL_DEFAULT_TIMEOUT_SECONDS`); an explicit `timeout` can be longer, which Prometheus does not allow.
+  Blocking native SQL is not claimed to have fixed cancellation latency.
 - Shutdown closes admission, cancels outstanding work and drains transport/query owners before DBengine closes.
 
 ## Qualification boundaries

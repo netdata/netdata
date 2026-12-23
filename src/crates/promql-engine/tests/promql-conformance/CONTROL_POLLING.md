@@ -50,7 +50,8 @@ a loop over all series that does expensive work for each of them outside a step.
 
 - `src/web/api/promql/operations.c` sets the flag when the client has gone (it looks once per second) and when the
   Agent shuts down; a cancel message of Netdata Cloud sets it too. The deadline comes from the `timeout` parameter or
-  from the request; the earlier of the two applies. Without either there is no deadline.
+  from the request; the earlier of the two applies. A query without either gets 2 minutes; discovery and metadata
+  requests without a deadline have none.
 - `netdata_promql_control_state` and `netdata_promql_callback_control_state` report the status and the time left from
   one observation of the clock. The Agent calls them through `promql_read_status` and `promql_read_poll`
   (`read-frame.h`): at the entry of its provider callbacks, in its metadata loops, in its output sink and encoders,

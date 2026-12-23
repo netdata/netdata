@@ -48,6 +48,13 @@ uint32_t promql_operation_timeout(PROMQL_OPERATION *operation, netdata_promql_en
     return NETDATA_PROMQL_OK;
 }
 
+uint32_t promql_operation_default_timeout(PROMQL_OPERATION *operation, netdata_promql_engine_t *engine) {
+    netdata_promql_control_state_t state;
+    uint32_t status = netdata_promql_control_state(operation->control, &state);
+    if(status != NETDATA_PROMQL_OK || state.deadline_present) return status;
+    return promql_operation_timeout(operation, engine, PROMQL_DEFAULT_TIMEOUT_SECONDS * INT64_C(1000000000));
+}
+
 void promql_operation_activate(PROMQL_OPERATION *operation) {
     pthread_mutex_lock(&operations_lock);
     netdata_promql_control_t *old = NULL;

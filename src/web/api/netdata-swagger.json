@@ -135,7 +135,7 @@
             "name": "timeout",
             "in": "query",
             "required": false,
-            "description": "Explicit duration deadline; an earlier caller deadline wins.",
+            "description": "Maximum time for the query, in seconds or PromQL duration syntax. The default is 2 minutes, unless the caller sets a deadline. An earlier caller deadline wins.",
             "schema": {
               "type": "string"
             }
@@ -250,7 +250,7 @@
             "name": "timeout",
             "in": "query",
             "required": false,
-            "description": "Explicit duration deadline; an earlier caller deadline wins.",
+            "description": "Maximum time for the query, in seconds or PromQL duration syntax. The default is 2 minutes, unless the caller sets a deadline. An earlier caller deadline wins.",
             "schema": {
               "type": "string"
             }
@@ -316,7 +316,7 @@
                   },
                   "timeout": {
                     "type": "string",
-                    "description": "Explicit duration deadline; an earlier caller deadline wins."
+                    "description": "Maximum time for the query, in seconds or PromQL duration syntax. The default is 2 minutes, unless the caller sets a deadline. An earlier caller deadline wins."
                   },
                   "lookback_delta": {
                     "type": "string",
@@ -405,7 +405,7 @@
             "name": "timeout",
             "in": "query",
             "required": false,
-            "description": "Explicit duration deadline; an earlier caller deadline wins.",
+            "description": "Maximum time for the query, in seconds or PromQL duration syntax. The default is 2 minutes, unless the caller sets a deadline. An earlier caller deadline wins.",
             "schema": {
               "type": "string"
             }
@@ -538,7 +538,7 @@
             "name": "timeout",
             "in": "query",
             "required": false,
-            "description": "Explicit duration deadline; an earlier caller deadline wins.",
+            "description": "Maximum time for the query, in seconds or PromQL duration syntax. The default is 2 minutes, unless the caller sets a deadline. An earlier caller deadline wins.",
             "schema": {
               "type": "string"
             }
@@ -627,7 +627,7 @@
                   },
                   "timeout": {
                     "type": "string",
-                    "description": "Explicit duration deadline; an earlier caller deadline wins."
+                    "description": "Maximum time for the query, in seconds or PromQL duration syntax. The default is 2 minutes, unless the caller sets a deadline. An earlier caller deadline wins."
                   },
                   "lookback_delta": {
                     "type": "string",

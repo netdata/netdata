@@ -83,6 +83,32 @@ static int deadline_case(netdata_promql_engine_t *engine, bool caller_first) {
     return operation_result(caller_first ? "caller-deadline-first" : "uri-deadline-first", errors);
 }
 
+static int default_timeout_case(netdata_promql_engine_t *engine) {
+    PROMQL_OPERATION operation;
+    netdata_promql_control_state_t state = {0};
+    int errors = promql_operation_begin(&operation, engine, -1, NULL) != NETDATA_PROMQL_OK;
+    errors += promql_operation_default_timeout(&operation, engine) != NETDATA_PROMQL_OK;
+    promql_operation_activate(&operation);
+    errors += netdata_promql_control_state(operation.control, &state) != NETDATA_PROMQL_OK ||
+        state.status != NETDATA_PROMQL_OK || !state.deadline_present ||
+        state.remaining.seconds > PROMQL_DEFAULT_TIMEOUT_SECONDS ||
+        state.remaining.seconds < PROMQL_DEFAULT_TIMEOUT_SECONDS - 10;
+    promql_operation_end(&operation);
+
+    // The caller's deadline replaces the default, even if it is later.
+    netdata_promql_control_options_t options;
+    errors += netdata_promql_control_options_default(&options) != NETDATA_PROMQL_OK;
+    options.deadline_present = 1;
+    options.seconds = PROMQL_DEFAULT_TIMEOUT_SECONDS * 5;
+    errors += promql_operation_begin(&operation, engine, -1, &options) != NETDATA_PROMQL_OK;
+    errors += promql_operation_default_timeout(&operation, engine) != NETDATA_PROMQL_OK || operation.pending != NULL;
+    promql_operation_activate(&operation);
+    errors += netdata_promql_control_state(operation.control, &state) != NETDATA_PROMQL_OK ||
+        state.remaining.seconds <= PROMQL_DEFAULT_TIMEOUT_SECONDS;
+    promql_operation_end(&operation);
+    return operation_result("default-timeout", errors);
+}
+
 static int cancel_pending_case(netdata_promql_engine_t *engine) {
     PROMQL_OPERATION operation;
     int errors = promql_operation_begin(&operation, engine, -1, NULL) != NETDATA_PROMQL_OK;
@@ -153,6 +179,7 @@ int promql_operations_fixture(netdata_promql_engine_t *engine) {
     errors += retired_id_case(engine);
     errors += deadline_case(engine, true);
     errors += deadline_case(engine, false);
+    errors += default_timeout_case(engine);
     errors += cancel_pending_case(engine);
     errors += concurrent_retire_case(engine);
     errors += shutdown_case(engine);

@@ -125,7 +125,7 @@ paths:
         - name: timeout
           in: query
           required: false
-          description: Explicit duration deadline; an earlier caller deadline wins.
+          description: Maximum time for the query, in seconds or PromQL duration syntax. The default is 2 minutes, unless the caller sets a deadline. An earlier caller deadline wins.
           schema:
             type: string
         - name: lookback_delta
@@ -205,7 +205,7 @@ paths:
         - name: timeout
           in: query
           required: false
-          description: Explicit duration deadline; an earlier caller deadline wins.
+          description: Maximum time for the query, in seconds or PromQL duration syntax. The default is 2 minutes, unless the caller sets a deadline. An earlier caller deadline wins.
           schema:
             type: string
         - name: lookback_delta
@@ -255,7 +255,7 @@ paths:
                   description: Unix seconds or RFC3339 evaluation time; defaults to now.
                 timeout:
                   type: string
-                  description: Explicit duration deadline; an earlier caller deadline wins.
+                  description: Maximum time for the query, in seconds or PromQL duration syntax. The default is 2 minutes, unless the caller sets a deadline. An earlier caller deadline wins.
                 lookback_delta:
                   type: string
                   description: Positive lookback override, in seconds or PromQL duration syntax.
@@ -316,7 +316,7 @@ paths:
         - name: timeout
           in: query
           required: false
-          description: Explicit duration deadline; an earlier caller deadline wins.
+          description: Maximum time for the query, in seconds or PromQL duration syntax. The default is 2 minutes, unless the caller sets a deadline. An earlier caller deadline wins.
           schema:
             type: string
         - name: lookback_delta
@@ -408,7 +408,7 @@ paths:
         - name: timeout
           in: query
           required: false
-          description: Explicit duration deadline; an earlier caller deadline wins.
+          description: Maximum time for the query, in seconds or PromQL duration syntax. The default is 2 minutes, unless the caller sets a deadline. An earlier caller deadline wins.
           schema:
             type: string
         - name: lookback_delta
@@ -473,7 +473,7 @@ paths:
                   description: PromQL expression.
                 timeout:
                   type: string
-                  description: Explicit duration deadline; an earlier caller deadline wins.
+                  description: Maximum time for the query, in seconds or PromQL duration syntax. The default is 2 minutes, unless the caller sets a deadline. An earlier caller deadline wins.
                 lookback_delta:
                   type: string
                   description: Positive lookback override, in seconds or PromQL duration syntax.

@@ -198,6 +198,7 @@ OPERATION_CASES = {
     "retired-id-same-fd",
     "caller-deadline-first",
     "uri-deadline-first",
+    "default-timeout",
     "cancel-before-activation",
     "watcher-retirement",
     "shutdown-admission",

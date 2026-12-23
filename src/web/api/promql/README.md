@@ -71,7 +71,7 @@ keeps that metric's labels. The catalogue requires no additional persistent memo
 | `query` | query, query_range | Required PromQL expression |
 | `time` | query | Evaluation timestamp; defaults to now |
 | `start`, `end`, `step` | query_range | Required inclusive evaluation interval and positive step |
-| `timeout` | query, query_range | Explicit execution deadline; an earlier caller deadline still wins |
+| `timeout` | query, query_range | Maximum time for the query; the default is 2 minutes. An earlier caller deadline still wins |
 | `lookback_delta` | query, query_range | Positive lookback override; default is 5 minutes |
 | `tier` | query, query_range | Read only this configured storage tier. Tier indices start at zero. |
 | `limit` | query, query_range, labels, label values, series | Maximum returned series or discovery entries; omitted or zero means no output limit |
@@ -179,9 +179,10 @@ The `[promql]` section in `netdata.conf` has these settings:
 | `delayed metric name removal` | no |
 
 Duration expressions are enabled. The optional language switches follow the pinned engine's upstream feature
-contracts. The Agent counts samples and storage work for each query. Implicit sample, memory, work,
-concurrency and time limits are disabled. Explicit request and caller deadlines still apply. Native request-size
-and transport packet ceilings remain in force.
+contracts. The Agent counts samples and storage work for each query. Implicit sample, memory, work
+and concurrency limits are disabled. A query without a `timeout` and without a caller deadline stops after 2 minutes.
+To let a query run longer, set a longer `timeout`. Discovery and metadata requests have no default time limit. Native
+request-size and transport packet ceilings remain in force.
 
 Raw samples are read in bounded pages rather than loading a complete series or time-by-series dataset. Retained
 metadata references, aggregation state and result indexes still grow with query cardinality.
