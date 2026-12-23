@@ -87,7 +87,10 @@ type WriterConfig[T any] struct {
 
 // journalSink is the journal file layer the worker drives; tests replace it.
 type journalSink interface {
-	writeRaw(payloads [][]byte, binaryFields int, realtimeUsec, monotonicUsec int64) error
+	// A nil error means the entry was appended. Account for it before
+	// running any pending maintenance, which may archive the file or fail.
+	appendRaw(payloads [][]byte, binaryFields int, realtimeUsec, monotonicUsec int64) (maintenanceDue bool, err error)
+	maintainAfterAppend() error
 	sync() error
 	sweepRetention() error
 	filesInUse() bool
@@ -301,16 +304,20 @@ func (w *Writer[T]) writeOne(entry T) error {
 	if !w.fields.timeSet {
 		return errMissingTimestamp
 	}
-	if err := w.sink.writeRaw(
+	maintenanceDue, err := w.sink.appendRaw(
 		w.fields.payloads,
 		w.fields.binaryFields,
 		w.fields.realtimeUsec,
 		w.fields.monotonicUsec,
-	); err != nil {
+	)
+	if err != nil {
 		return err
 	}
 	w.unsynced.add(w.lost)
 	w.lost = EntryCounts{}
+	if maintenanceDue {
+		return w.sink.maintainAfterAppend()
+	}
 	return nil
 }
 

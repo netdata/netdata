@@ -49,11 +49,12 @@ func newTestEvent(message string) *testEvent {
 
 type discardSink struct{}
 
-func (discardSink) writeRaw([][]byte, int, int64, int64) error { return nil }
-func (discardSink) sync() error                                { return nil }
-func (discardSink) sweepRetention() error                      { return nil }
-func (discardSink) filesInUse() bool                           { return false }
-func (discardSink) close() error                               { return nil }
+func (discardSink) appendRaw([][]byte, int, int64, int64) (bool, error) { return false, nil }
+func (discardSink) maintainAfterAppend() error                          { return nil }
+func (discardSink) sync() error                                         { return nil }
+func (discardSink) sweepRetention() error                               { return nil }
+func (discardSink) filesInUse() bool                                    { return false }
+func (discardSink) close() error                                        { return nil }
 func (discardSink) inspectRetention() (RetentionInventory, error) {
 	return RetentionInventory{}, nil
 }
@@ -76,7 +77,7 @@ type recordingSink struct {
 	inUse   bool
 }
 
-func (s *recordingSink) writeRaw(payloads [][]byte, binaryFields int, realtime, monotonic int64) error {
+func (s *recordingSink) appendRaw(payloads [][]byte, binaryFields int, realtime, monotonic int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.entries = append(s.entries, recordedEntry{
@@ -85,8 +86,10 @@ func (s *recordingSink) writeRaw(payloads [][]byte, binaryFields int, realtime, 
 		realtime:     realtime,
 		monotonic:    monotonic,
 	})
-	return nil
+	return false, nil
 }
+
+func (s *recordingSink) maintainAfterAppend() error { return nil }
 
 func (s *recordingSink) sync() error {
 	s.mu.Lock()
@@ -122,7 +125,7 @@ func (s *recordingSink) snapshot() (entries []recordedEntry, syncs, sweeps, clos
 	return append([]recordedEntry(nil), s.entries...), s.syncs, s.sweeps, s.closes
 }
 
-// blockingSink blocks writeRaw until release is closed, after signaling entered.
+// blockingSink blocks appendRaw until release is closed, after signaling entered.
 type blockingSink struct {
 	discardSink
 	entered chan struct{}
@@ -130,10 +133,10 @@ type blockingSink struct {
 	once    sync.Once
 }
 
-func (s *blockingSink) writeRaw([][]byte, int, int64, int64) error {
+func (s *blockingSink) appendRaw([][]byte, int, int64, int64) (bool, error) {
 	s.once.Do(func() { close(s.entered) })
 	<-s.release
-	return nil
+	return false, nil
 }
 
 // gatedSink counts writes and syncs. The write of each gated entry index reports the index on entered, waits for its
@@ -152,7 +155,7 @@ type gatedSink struct {
 	closes       int
 }
 
-func (s *gatedSink) writeRaw([][]byte, int, int64, int64) error {
+func (s *gatedSink) appendRaw([][]byte, int, int64, int64) (bool, error) {
 	s.mu.Lock()
 	idx := s.writes
 	s.writes++
@@ -160,9 +163,9 @@ func (s *gatedSink) writeRaw([][]byte, int, int64, int64) error {
 	if gate, ok := s.gates[idx]; ok {
 		s.entered <- idx
 		<-gate
-		return s.writeErr
+		return false, s.writeErr
 	}
-	return nil
+	return false, nil
 }
 
 func (s *gatedSink) sync() error {
@@ -380,7 +383,7 @@ type refillingSink struct {
 	writesAtFirstSync int
 }
 
-func (s *refillingSink) writeRaw([][]byte, int, int64, int64) error {
+func (s *refillingSink) appendRaw([][]byte, int, int64, int64) (bool, error) {
 	s.mu.Lock()
 	s.writes++
 	refill := !s.stopped && s.writes < s.maxWrites
@@ -388,7 +391,7 @@ func (s *refillingSink) writeRaw([][]byte, int, int64, int64) error {
 	if refill {
 		_ = s.writer.Write(newTestEvent("refill"))
 	}
-	return nil
+	return false, nil
 }
 
 func (s *refillingSink) sync() error {
@@ -644,11 +647,11 @@ func TestWriterCountsEntriesWrittenDuringFailure(t *testing.T) {
 // negativeTimestampSink applies the SDK sink's timestamp check without a journal.
 type negativeTimestampSink struct{ discardSink }
 
-func (negativeTimestampSink) writeRaw(_ [][]byte, _ int, realtime, monotonic int64) error {
+func (negativeTimestampSink) appendRaw(_ [][]byte, _ int, realtime, monotonic int64) (bool, error) {
 	if realtime < 0 || monotonic < 0 {
-		return errNegativeTimestamp
+		return false, errNegativeTimestamp
 	}
-	return nil
+	return false, nil
 }
 
 func TestWriterSweepsRetention(t *testing.T) {

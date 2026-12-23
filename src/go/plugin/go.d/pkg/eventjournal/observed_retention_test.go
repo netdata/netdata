@@ -528,5 +528,9 @@ func writeObservedTestRow(t *testing.T, sink *sdkSink, observed time.Time, messa
 	fields := Fields{}
 	fields.AddString("MESSAGE", message)
 	fields.AddInt(sourceRealtimeField, observed.UnixMicro())
-	require.NoError(t, sink.writeRaw(fields.Payloads(), fields.BinaryFields(), observed.UnixMicro(), 1000))
+	maintenanceDue, err := sink.appendRaw(fields.Payloads(), fields.BinaryFields(), observed.UnixMicro(), 1000)
+	require.NoError(t, err)
+	if maintenanceDue {
+		require.NoError(t, sink.maintainAfterAppend())
+	}
 }

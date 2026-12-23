@@ -218,7 +218,8 @@ func (s *sdkSink) inspectRetention() (RetentionInventory, error) {
 }
 
 // The SDK syncs the old file before reporting either event, even when
-// creating the successor fails. The triggering append is still in flight.
+// creating the successor fails. The worker tracks only entries already
+// appended to the file being archived.
 func (s *sdkSink) observeArchive(event sdkjournal.LogLifecycleEvent) {
 	if s.onArchive == nil {
 		return
@@ -296,9 +297,9 @@ func retentionPolicy(p Policy) sdkjournal.RetentionPolicy {
 	return policy
 }
 
-func (s *sdkSink) writeRaw(payloads [][]byte, binaryFields int, realtimeUsec, monotonicUsec int64) error {
+func (s *sdkSink) appendRaw(payloads [][]byte, binaryFields int, realtimeUsec, monotonicUsec int64) (bool, error) {
 	if realtimeUsec < 0 || monotonicUsec < 0 {
-		return errNegativeTimestamp
+		return false, errNegativeTimestamp
 	}
 	observedUsec := uint64(realtimeUsec)
 	realtime := observedUsec
@@ -307,7 +308,7 @@ func (s *sdkSink) writeRaw(payloads [][]byte, binaryFields int, realtimeUsec, mo
 	}
 	if r := s.observedAge; r != nil && r.needsObservedRotation(observedUsec, realtime) {
 		if err := s.reopenAfterArchiving(); err != nil {
-			return err
+			return false, err
 		}
 	}
 
@@ -325,28 +326,32 @@ func (s *sdkSink) writeRaw(payloads [][]byte, binaryFields int, realtimeUsec, mo
 			err = s.log.AppendRaw(payloads, opts)
 		}
 	}
-	if err == nil {
-		if s.ownerCursor != nil {
-			s.ownerCursor.latest = realtime
+	if err != nil {
+		if retentionErr := s.finishImplicitRetention(); retentionErr != nil {
+			err = errors.Join(err, retentionErr)
 		}
-		if r := s.observedAge; r != nil {
-			if !r.active.valid {
-				r.activeHead = realtime
-			}
-			r.active.add(observedUsec)
+		return false, err
+	}
+	if s.ownerCursor != nil {
+		s.ownerCursor.latest = realtime
+	}
+	if r := s.observedAge; r != nil {
+		if !r.active.valid {
+			r.activeHead = realtime
 		}
-		if binaryFields > 0 {
-			s.binaryEncodedFields.Add(uint64(binaryFields))
-		}
+		r.active.add(observedUsec)
 	}
-	checkSize := s.checkRetention
-	if retentionErr := s.finishImplicitRetention(); retentionErr != nil {
-		return errors.Join(err, retentionErr)
+	if binaryFields > 0 {
+		s.binaryEncodedFields.Add(uint64(binaryFields))
 	}
-	if err == nil && checkSize {
-		return s.enforceOwnerSize()
+	return s.checkRetention, nil
+}
+
+func (s *sdkSink) maintainAfterAppend() error {
+	if err := s.finishImplicitRetention(); err != nil {
+		return err
 	}
-	return err
+	return s.enforceOwnerSize()
 }
 
 func (s *sdkSink) binaryFieldCount() uint64 {
