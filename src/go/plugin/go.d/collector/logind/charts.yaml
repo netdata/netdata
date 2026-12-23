@@ -55,7 +55,6 @@ groups:
 
   - family: users
     metrics:
-      - users_state_offline
       - users_state_closing
       - users_state_online
       - users_state_lingering
@@ -68,8 +67,6 @@ groups:
         type: stacked
         priority: 70003
         dimensions:
-          - selector: users_state_offline
-            name: offline
           - selector: users_state_closing
             name: closing
           - selector: users_state_online

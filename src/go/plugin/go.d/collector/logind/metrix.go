@@ -46,7 +46,6 @@ func newSessionMetrics(meter metrix.SnapshotMeter) sessionMetrics {
 }
 
 type userMetrics struct {
-	offline   metrix.SnapshotGauge
 	lingering metrix.SnapshotGauge
 	online    metrix.SnapshotGauge
 	active    metrix.SnapshotGauge
@@ -55,7 +54,6 @@ type userMetrics struct {
 
 func newUserMetrics(meter metrix.SnapshotMeter) userMetrics {
 	return userMetrics{
-		offline:   meter.Gauge("users_state_offline"),
 		lingering: meter.Gauge("users_state_lingering"),
 		online:    meter.Gauge("users_state_online"),
 		active:    meter.Gauge("users_state_active"),
