@@ -10,7 +10,6 @@ import (
 )
 
 type userCounts struct {
-	offline   int
 	lingering int
 	online    int
 	active    int
@@ -39,10 +38,9 @@ func (c *Collector) countUsers(ctx context.Context, conn logindConn) (userCounts
 
 // countUser adds one user to the counts. The states are described in
 // https://www.freedesktop.org/software/systemd/man/latest/sd_uid_get_state.html.
+// The state "offline" is missing here, because logind does not list users in that state.
 func (c *Collector) countUser(counts *userCounts, state string) {
 	switch state {
-	case "offline":
-		counts.offline++
 	case "lingering":
 		counts.lingering++
 	case "online":

@@ -23,7 +23,6 @@ func (m *sessionMetrics) write(counts sessionCounts) {
 }
 
 func (m *userMetrics) write(counts userCounts) {
-	m.offline.Observe(float64(counts.offline))
 	m.lingering.Observe(float64(counts.lingering))
 	m.online.Observe(float64(counts.online))
 	m.active.Observe(float64(counts.active))

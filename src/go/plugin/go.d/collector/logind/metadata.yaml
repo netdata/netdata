@@ -212,7 +212,6 @@ modules:
         | `online` | Users with sessions, but none of them is active |
         | `lingering` | Users who are not logged in, but their services run, because `loginctl enable-linger` allows it |
         | `closing` | Users who logged out, but some of their processes still run |
-        | `offline` | Always 0, because systemd-logind lists no users in this state |
 
         For a short time, a new session or user is in the state `opening`. The charts by state do not show it.
       availability: []
@@ -249,7 +248,6 @@ modules:
               unit: users
               chart_type: stacked
               dimensions:
-                - name: offline
                 - name: closing
                 - name: online
                 - name: lingering
