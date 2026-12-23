@@ -24,12 +24,9 @@ def directory(path):
 
 
 def scratch_root(*parts):
-    """
-    The harness's scratch directory, or a directory below it: build products, captures and evidence.
-
-    It sits with cargo's build output, outside the source tree. NETDATA_PROMQL_SCRATCH names another place; the
-    pytest driver sets that variable from --promql-scratch, and the helper programs read it too.
-    """
+    """The harness's scratch directory, or a directory below it: build products, captures and evidence."""
+    # It sits with cargo's build output, outside the source tree. NETDATA_PROMQL_SCRATCH names another place; the
+    # pytest driver sets that variable from --promql-scratch, and the helper programs read it too.
     root = Path(os.environ.get("NETDATA_PROMQL_SCRATCH") or layout.WORKSPACE / "target/promql-conformance", *parts)
     root.mkdir(parents=True, exist_ok=True)
     return directory(root)
@@ -60,11 +57,8 @@ def run(command, cwd, env, timeout=1800):
 
 
 def formatted_rust(name, text, output):
-    """
-    Return generated Rust text in the formatting the committed files use.
-
-    Formatting runs on a copy in a temporary directory below `output`, with the workspace's edition.
-    """
+    """Return generated Rust text in the formatting the committed files use."""
+    # Formatting runs on a copy in a temporary directory below `output`, with the workspace's edition.
     import tomllib
 
     crate = directory(layout.CRATE)
@@ -83,12 +77,9 @@ def formatted_rust(name, text, output):
 
 
 def generated_rust(files, output):
-    """
-    Check committed generated Rust files; return {name: whether it is current}.
-
-    files maps each target path to its generated text, which is formatted below `output` first. refresh.py rewrites
-    the files.
-    """
+    """Check committed generated Rust files; return {name: whether it is current}."""
+    # files maps each target path to its generated text, which is formatted below `output` first. refresh.py rewrites
+    # the files.
     formatted = {target: formatted_rust(target.name, text, output) for target, text in files.items()}
     current = {}
     for target, text in formatted.items():
@@ -113,11 +104,8 @@ ORACLE_BUILD = ("-p", "4", "-buildvcs=false", "-trimpath")
 
 
 def oracle_environment(mod_cache):
-    """
-    The environment of every oracle build: offline, on `mod_cache`, with the pinned Go profile.
-
-    It checks the Go profile and verifies the oracle module's dependencies in the module cache (go mod verify).
-    """
+    """The environment of every oracle build: offline, on `mod_cache`, with the pinned Go profile."""
+    # It checks the Go profile and verifies the oracle module's dependencies in the module cache (go mod verify).
     env = os.environ.copy()
     # GOAMD64=v1 keeps the compiler from fusing x*y+z, which changes results in the last bit; every reference
     # was captured that way. -trimpath keeps the directory out of the build cache's keys: the captures build and
