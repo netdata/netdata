@@ -55,7 +55,9 @@ func (s *sdkSink) recoverOwnerStream(
 	for _, file := range s.damaged.kept {
 		name := strings.TrimPrefix(filepath.Base(file.path), damagedPrefix)
 		if strings.HasPrefix(name, source+journalSuffix+".") || strings.HasPrefix(name, source+"@") {
-			lost.includeFile(machineDir, file.path)
+			if err := lost.includeFile(machineDir, file.path); err != nil {
+				return chainPosition{}, err
+			}
 		}
 	}
 	for {
@@ -80,7 +82,9 @@ func (s *sdkSink) recoverOwnerStream(
 		}
 		// A torn header can prevent inventory even when the sequence
 		// fields are intact. Read them before the file leaves the stream.
-		lost.includeFile(machineDir, damage.path)
+		if err := lost.includeFile(machineDir, damage.path); err != nil {
+			return chainPosition{}, err
+		}
 		if err := s.damaged.setAside(damage.path, damage.err); err != nil {
 			return chainPosition{}, err
 		}
@@ -127,12 +131,16 @@ func isDamage(err error) bool {
 	return errors.As(err, &damage)
 }
 
-func (p *chainPosition) includeFile(machineDir, path string) {
-	if filepath.Dir(path) == machineDir {
-		if _, tail, err := readJournalHeader(path, false); err == nil {
-			p.include(tail)
-		}
+func (p *chainPosition) includeFile(machineDir, path string) error {
+	if filepath.Dir(path) != machineDir {
+		return nil
 	}
+	_, tail, err := readJournalHeader(path, sequenceOnly)
+	if err != nil {
+		return fmt.Errorf("read journal sequence %s: %w", path, err)
+	}
+	p.include(tail)
+	return nil
 }
 
 // Machine files use <source>@<id>-<head>-<time>.journal. A disposed file
@@ -157,6 +165,10 @@ func (s *sdkSink) recoverMachineStream(ctx context.Context, dir, source string, 
 		path string
 		tail uint64
 	}
+	need := chainHeader
+	if checkSize {
+		need = retentionHeaders
+	}
 	var active []activeFile
 	var newest chainPosition
 	for _, entry := range entries {
@@ -165,7 +177,7 @@ func (s *sdkSink) recoverMachineStream(ctx context.Context, dir, source string, 
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		online, tail, err := readJournalHeader(path, checkSize)
+		online, tail, err := readJournalHeader(path, need)
 		if err != nil {
 			return chainPosition{}, fmt.Errorf("read journal header %s: %w", path, err)
 		}
@@ -221,9 +233,17 @@ func archiveRecoveredFile(path string) error {
 	return nil
 }
 
-// readJournalHeader reads the same header as the SDK, keeping the sequence
-// fields even from damaged files. See https://systemd.io/JOURNAL_FILE_FORMAT/.
-func readJournalHeader(path string, checkSize bool) (online bool, tail chainPosition, err error) {
+type headerRequirement uint8
+
+const (
+	sequenceOnly     headerRequirement = iota // retained owner files are outside SDK retention
+	chainHeader                               // the SDK reads the full header to select an append target
+	retentionHeaders                          // byte retention also needs the last object header
+)
+
+// readJournalHeader preserves sequence fields even from damaged files.
+// See https://systemd.io/JOURNAL_FILE_FORMAT/.
+func readJournalHeader(path string, need headerRequirement) (online bool, tail chainPosition, err error) {
 	const (
 		signature          = "LPKSHHRH"
 		stateOffset        = 16
@@ -241,7 +261,11 @@ func readJournalHeader(path string, checkSize bool) (online bool, tail chainPosi
 	}
 	defer func() { _ = f.Close() }()
 	var header [headerSize]byte
-	n, err := f.ReadAt(header[:], 0)
+	buf := header[:]
+	if need == sequenceOnly {
+		buf = buf[:tailSeqnumOffset+8]
+	}
+	n, err := f.ReadAt(buf, 0)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, chainPosition{}, err
 	}
@@ -258,7 +282,7 @@ func readJournalHeader(path string, checkSize bool) (online bool, tail chainPosi
 	// Machine retention reads the last object header to exclude unused
 	// preallocation. On a read error the SDK charges the whole file and
 	// may delete healthy history. A short file is still handled as damage.
-	if checkSize && n == headerSize {
+	if need == retentionHeaders && n == headerSize {
 		offset := int64(binary.LittleEndian.Uint64(header[tailObjectOffset:]))
 		if offset > 0 {
 			var object [objectHeaderSize]byte

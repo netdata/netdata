@@ -41,6 +41,8 @@
 //   - OwnerRetention renames it to damaged-<name>.<number>, which takes it out of the stream. This also applies to an
 //     archived file with a damaged header. Only the newest such file is kept, for max_duration but at most 7 days. It
 //     takes disk space beyond max_size: one file for each stream. A file without any content is deleted at once.
+//     Recovery reads only through the tail sequence number of a retained file on the same machine. A read
+//     error defers the open so a failed replacement cannot cause sequence numbers to be reused.
 //   - MachineRetention renames it to <name>@<time>-<number>.journal~, as journald does. Queries still read it. It
 //     counts in max_size, and retention deletes it before the other files. Recovery includes its tail sequence
 //     number on later attempts and archives any older active file that would reuse those numbers.

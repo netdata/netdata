@@ -45,6 +45,13 @@ func TestOpenKeepsFileInUse(t *testing.T) {
 	}
 }
 
+func lockJournalByte(t *testing.T, f *os.File, offset uint64) {
+	t.Helper()
+	flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK | windows.LOCKFILE_FAIL_IMMEDIATELY)
+	lock := windows.Overlapped{Offset: uint32(offset), OffsetHigh: uint32(offset >> 32)}
+	require.NoError(t, windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, &lock))
+}
+
 // A byte-range lock lets the file open but prevents the header read.
 func TestOpenWaitsForLockedHeader(t *testing.T) {
 	tc := retentionModes["machine"]
@@ -53,8 +60,7 @@ func TestOpenWaitsForLockedHeader(t *testing.T) {
 	f, err := os.Open(active)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = f.Close() })
-	flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK | windows.LOCKFILE_FAIL_IMMEDIATELY)
-	require.NoError(t, windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, &windows.Overlapped{}))
+	lockJournalByte(t, f, 0)
 	_, err = openSDKSink(t.Context(), dir, testSource, Policy{MaxSize: 1}, tc.scope, newTestHost(), false)
 	require.ErrorIs(t, err, windows.ERROR_LOCK_VIOLATION)
 	assert.True(t, IsStorageFailure(err))
@@ -93,9 +99,7 @@ func TestOpenWaitsForArchiveHeaders(t *testing.T) {
 				offset = binary.LittleEndian.Uint64(raw[:])
 				require.Positive(t, offset)
 			}
-			flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK | windows.LOCKFILE_FAIL_IMMEDIATELY)
-			lock := windows.Overlapped{Offset: uint32(offset), OffsetHigh: uint32(offset >> 32)}
-			require.NoError(t, windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, &lock))
+			lockJournalByte(t, f, offset)
 			sink, err = openSDKSink(t.Context(), dir, testSource, policy, tc.scope, newTestHost(), false)
 			require.NoError(t, f.Close())
 			if sink != nil {
@@ -107,6 +111,39 @@ func TestOpenWaitsForArchiveHeaders(t *testing.T) {
 			sink = tc.open(t, dir, policy)
 			require.NoError(t, sink.close())
 			assert.Len(t, streamMessages(t, dir), 4)
+		})
+	}
+}
+
+// A retained owner file is no longer in the SDK inventory. Only its
+// sequence is needed to continue after a failed replacement.
+func TestOwnerRecoveryLockedFile(t *testing.T) {
+	for name, offset := range map[string]uint64{"sequence": 160, "after sequence": 200} {
+		t.Run(name, func(t *testing.T) {
+			tc := retentionModes["owner"]
+			dir, last := failedReplacement(t, tc)
+			path := setAsideFiles(t, dir)[0]
+			f, err := openJournalFile(path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = f.Close() })
+			lockJournalByte(t, f, offset)
+			sink, err := openSDKSink(t.Context(), dir, testSource, testPolicy, tc.scope, newTestHost(), false)
+			require.NoError(t, f.Close())
+			if offset == 160 {
+				if sink != nil {
+					require.NoError(t, sink.close())
+				}
+				require.ErrorIs(t, err, windows.ERROR_LOCK_VIOLATION)
+				sink = tc.open(t, dir, testPolicy)
+			} else {
+				require.NoError(t, err)
+			}
+			writeObservedTestRow(t, sink, time.Now(), "after retry")
+			require.NoError(t, sink.sync())
+			head, tail, _ := journalPosition(t, sink.log.ActivePath())
+			require.NoError(t, sink.close())
+			assert.Equal(t, last.id, tail.id)
+			assert.Equal(t, last.seqnum+1, head)
 		})
 	}
 }

@@ -197,7 +197,7 @@ func TestOpenContinuesAfterDamagedHeader(t *testing.T) {
 					sink := tc.open(t, dir, testPolicy)
 					writeObservedTestRow(t, sink, time.Now(), "new row")
 					require.NoError(t, sink.sync())
-					online, _, err := readJournalHeader(sink.log.ActivePath(), false)
+					online, _, err := readJournalHeader(sink.log.ActivePath(), chainHeader)
 					require.NoError(t, err)
 					assert.True(t, online)
 					require.NoError(t, sink.close())
@@ -616,20 +616,25 @@ func TestOwnerRecoveryKeepsMachineSequence(t *testing.T) {
 	assert.Equal(t, last.seqnum+1, head)
 }
 
+func failedReplacement(t *testing.T, tc retentionTestCase) (string, chainPosition) {
+	t.Helper()
+	dir, active := abandonedStream(t, tc)
+	_, last, _ := journalPosition(t, active)
+	interruptAppend(t, active)
+	orig := newSDKLog
+	t.Cleanup(func() { newSDKLog = orig })
+	newSDKLog = func(string, sdkjournal.LogConfig) (*sdkjournal.Log, error) { return nil, syscall.ENOSPC }
+	_, err := openSDKSink(t.Context(), dir, testSource, testPolicy, tc.scope, newTestHost(), tc.uniqueOwnerRealtime)
+	require.ErrorIs(t, err, syscall.ENOSPC)
+	require.Len(t, setAsideFiles(t, dir), 1)
+	newSDKLog = orig
+	return dir, last
+}
+
 func TestRecoveryAfterFailedReplacement(t *testing.T) {
 	for name, tc := range retentionModes {
 		t.Run(name, func(t *testing.T) {
-			dir, active := abandonedStream(t, tc)
-			_, last, _ := journalPosition(t, active)
-			interruptAppend(t, active)
-			orig := newSDKLog
-			t.Cleanup(func() { newSDKLog = orig })
-			newSDKLog = func(string, sdkjournal.LogConfig) (*sdkjournal.Log, error) { return nil, syscall.ENOSPC }
-			_, err := openSDKSink(t.Context(), dir, testSource, testPolicy, tc.scope, newTestHost(), tc.uniqueOwnerRealtime)
-			require.ErrorIs(t, err, syscall.ENOSPC)
-			require.Len(t, setAsideFiles(t, dir), 1)
-			newSDKLog = orig
-
+			dir, last := failedReplacement(t, tc)
 			sink := tc.open(t, dir, testPolicy)
 			writeObservedTestRow(t, sink, time.Now(), "after retry")
 			require.NoError(t, sink.sync())
