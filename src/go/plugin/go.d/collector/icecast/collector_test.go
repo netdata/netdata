@@ -127,6 +127,7 @@ func TestCollector_Collect(t *testing.T) {
 			c, _ := newTestCollector(t, test.page)
 			require.NoError(t, c.Check(t.Context()))
 			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+			assert.Empty(t, c.sources)
 
 			got, err := collecttest.CollectScalarSeries(c)
 			require.NoError(t, err)

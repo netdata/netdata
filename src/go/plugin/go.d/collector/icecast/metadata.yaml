@@ -59,9 +59,9 @@ modules:
     setup:
       prerequisites:
         list:
-          - title: Use Icecast 2.4.0 or later
+          - title: Use Icecast 2.4.1 or later
             description: |
-              Older versions do not have the JSON status page. Check from the Netdata host that Icecast shows it:
+              Older versions have no JSON status page, or in 2.4.0 one that is often not valid JSON. Check from the Netdata host that Icecast shows it:
 
               ```bash
               curl http://127.0.0.1:8000/status-json.xsl
@@ -260,7 +260,7 @@ modules:
         list:
           - error: "Icecast reports no sources"
             cause: |
-              No stream is running on the Icecast server, or all running streams have hidden mount points. A job cannot start in this state. If the job already runs, its charts have a gap until a stream returns.
+              No stream is running on the Icecast server, or all running streams have hidden mount points. A job cannot start in this state. If the job already runs, its charts have a gap until a stream returns. After many hours without streams, it can take some minutes more, because Netdata asks a failing server less and less often, at the longest every 10 minutes.
             fix: |
               Start a stream, and restart Netdata. To make the job wait for streams instead, set `autodetection_retry`, for example to 60 seconds. If service discovery created the job, first add it to `go.d/icecast.conf` with the name `local` and its `url`.
           - error: "Icecast reports no source with a name"
@@ -280,9 +280,11 @@ modules:
               Shorten the name of the stream that the message shows, or the name of the job.
           - error: "error on parsing response from '`url`/status-json.xsl': invalid character ',' in numeric literal"
             cause: |
-              Icecast before 2.5.0 writes some song titles as invalid JSON, for example a title that is only a hyphen (`-`), or a number with a final dot. The charts of all streams have a gap until the title changes. The character in the message can differ.
+              Icecast before 2.5.0 writes some song titles and stream names as invalid JSON: a single hyphen (`-`), and numbers that start or end with a dot, such as `.977` or `99.`. For a dot at the start, the message ends with `invalid character '.' looking for beginning of value`.
+
+              One such title or name affects all streams of the server. A job cannot start in this state, and the charts of a running job have a gap.
             fix: |
-              Change the song title in the software that sends the stream, or upgrade Icecast to 2.5.0 or later.
+              Change the song title in the software that sends the stream, or rename the stream as Prerequisites shows. Icecast 2.5.0 and later write these values correctly.
           - error: "error on parsing response from '`url`/status-json.xsl': invalid character `'<'` looking for beginning of value"
             cause: |
               Another web server answered with an HTML page: `url` points at a server other than Icecast, or a proxy between them returned its own page, such as a login page.
@@ -359,6 +361,11 @@ modules:
               The value of `url` has no scheme, for example `127.0.0.1:8000`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
             fix: |
               Start `url` with `http://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:8000`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
           - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
             cause: |
               The value of `url` does not start with `http://` or `https://`, for example `localhost:8000`.
@@ -368,7 +375,9 @@ modules:
             cause: |
               The job failed or logged a problem, and it uses a secret reference such as `${env:ICECAST_PROXY_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret.
             fix: |
-              To see the full message, copy the job to `go.d/icecast.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). A made-up password makes the copy fail with HTTP status 401, which is expected. Remove the copy when you have the reason.
+              To see the full message, copy the job to `go.d/icecast.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              If the copy fails only with HTTP status code 401, Netdata reaches the reverse proxy, and the proxy rejects the made-up value. The original job then probably fails for the same reason: check the value of the secret.
     metrics:
       folding:
         title: Metrics
@@ -378,7 +387,7 @@ modules:
       availability: []
       scopes:
         - name: Icecast source
-          description: These metrics refer to the streams with the same name.
+          description: These metrics refer to one stream, identified by its name. Streams with the same name share one chart, see Limits.
           labels:
             - name: source
               description: Name of the stream, as Icecast reports it in `server_name`.
