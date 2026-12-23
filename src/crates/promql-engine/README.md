@@ -30,8 +30,4 @@ Ordinary Rust panics do not reach the C code. Build the library with `panic=unwi
 the workspace's `release-min` profile aborts on panic, so set `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind` for it.
 Rust 1.91 or later is required. Registry dependencies are locked; builds need an existing Cargo cache or network access.
 
-[IMPORT.json](IMPORT.json) binds the historical extraction to the original Netdata source paths and hashes. The
-extracted library history is retained in Netdata's Git history. Historical qualification keeps its actual source and
-binary identity; relocating a file does not turn an earlier execution into a new qualification run.
-
 The library is GPL-3.0-or-later. [NOTICE](NOTICE) and the accompanying licenses retain upstream attribution.

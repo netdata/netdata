@@ -84,7 +84,6 @@ its path:
 Other runtime rules:
 
 - The crate is a member of the workspace in `src/crates`, which owns its edition, MSRV, profiles and dependency lock. Build output goes to `../target`.
-- Historical receipts retain their actual source/binary identities. IMPORT.json records the earlier extraction.
 
 ## Commands
 

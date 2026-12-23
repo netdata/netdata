@@ -715,14 +715,6 @@ The four tools:
 | `build.py` | Builds the oracle. The test run calls it. |
 | `sre_inventory.py` | Makes a private list of expressions from private infrastructure sources. Its output stays private. Run `python3 tests/promql-conformance/sre_inventory.py --help`. |
 
-`../../IMPORT.json` records the original import of this crate into the Netdata repository. It is a record of
-that one time. Many of its paths do not exist now. The qualification record of the move into `src/crates` is in
-the history (see below for how to fetch that commit):
-
-```sh
-git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/extraction-qualification.json
-```
-
 ## Related documents and history
 
 - [DESIGN.md](DESIGN.md): the design decisions and contracts of the engine.
