@@ -162,12 +162,14 @@ func (s *JobStore[T]) maintainStream(ctx context.Context, name string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	if slot.owner.Load() != nil || slot.writer != nil {
-		return nil
+	if slot.writer != nil {
+		return slot.closeFailed()
 	}
 	// A failed first open can leave a reservation without a directory.
 	if _, err := os.Lstat(slot.dir); errors.Is(err, fs.ErrNotExist) {
-		s.forget(name)
+		if slot.owner.Load() == nil {
+			s.forget(name)
+		}
 		return nil
 	} else if err != nil {
 		return err
@@ -182,6 +184,12 @@ func (s *JobStore[T]) maintainStream(ctx context.Context, name string) error {
 	slot.confirmed = false
 	if err := slot.maintainClosed(ctx, s.cfg.Source, s.cfg.DefaultPolicy, host); err != nil {
 		return err
+	}
+	// A producer recovering from failure still owns its directory, even if
+	// no writer is running and the last archive has expired.
+	if slot.owner.Load() != nil {
+		slot.confirmed = true
+		return nil
 	}
 	retired, err := RetireEmptyStream(slot.dir, policyName)
 	if err != nil {
@@ -402,7 +410,7 @@ func (s *JobStream[T]) inspect(ctx context.Context, inventory *RetentionInventor
 			}
 			return err
 		}
-		if !slot.confirmed || slot.owner.Load() != nil {
+		if !slot.confirmed {
 			return ErrJournalReplaced
 		}
 		if inventory == nil {

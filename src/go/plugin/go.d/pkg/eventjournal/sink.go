@@ -74,6 +74,9 @@ func openSink(
 	if host == nil {
 		return nil, errors.New("missing journal host provider")
 	}
+	if source == "" {
+		source = "system" // Match the SDK default when identifying files during recovery.
+	}
 
 	if scope != OwnerRetention && scope != MachineRetention {
 		return nil, fmt.Errorf("eventjournal: invalid retention scope %d", scope)

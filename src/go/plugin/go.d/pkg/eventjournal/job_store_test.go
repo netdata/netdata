@@ -478,6 +478,54 @@ func TestJobStore_CanceledReactivation(t *testing.T) {
 	require.EqualValues(t, 1, inv.Summary().Rows)
 }
 
+func TestJobStore_FailedIdleWriter(t *testing.T) {
+	for _, detect := range []string{"producer", "maintenance"} {
+		t.Run(detect, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				store := newTestJobStore(t, t.TempDir())
+				p := testJobPolicy()
+				p.RotationDuration = time.Second
+				rec := newTestJobRecorder(t, store, "idle", p)
+				require.NoError(t, rec.Write(ctx, newTestEvent("first")))
+				active, err := rec.Stream.Inventory(ctx)
+				require.NoError(t, err)
+				require.Len(t, active.Files, 1)
+				// A temporary inventory error stops the worker between producer cycles.
+				obstruction := filepath.Join(filepath.Dir(active.Files[0].Path), testSource+".journal.notes")
+				require.NoError(t, os.WriteFile(obstruction, []byte("invalid"), 0o600))
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				failure := rec.slot.writer.failure()
+				require.Error(t, failure)
+				require.NoError(t, os.Remove(obstruction))
+				if detect == "producer" {
+					_, err = rec.Open(ctx)
+				} else {
+					err = store.Maintain(ctx)
+				}
+				require.ErrorIs(t, err, failure)
+				lease, err := lockStream(rec.Stream.Dir())
+				require.NoError(t, err)
+				require.NoError(t, lease.Unlock(streamLockName))
+				if detect == "maintenance" {
+					// Even a silent producer has bounded retention.
+					time.Sleep(p.MaxDuration + time.Second)
+					require.NoError(t, store.Maintain(ctx))
+					require.Empty(t, streamFiles(t, rec.Stream.Dir()))
+					require.DirExists(t, rec.Stream.Dir())
+				}
+				reopened, err := rec.Open(ctx)
+				require.NoError(t, err)
+				require.True(t, reopened)
+				require.NoError(t, rec.Write(ctx, newTestEvent("resumed")))
+				require.NoError(t, rec.Flush(ctx))
+				assert.Contains(t, streamMessages(t, rec.Stream.Dir()), "resumed")
+			})
+		})
+	}
+}
+
 func TestJobStore_BusyJobDoesNotDelayExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()

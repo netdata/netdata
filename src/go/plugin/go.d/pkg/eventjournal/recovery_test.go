@@ -400,6 +400,15 @@ func TestDamagedFilesExpire(t *testing.T) {
 	}
 }
 
+func TestDefaultSourceRecovery(t *testing.T) {
+	dir, paths := writeTestStreamFiles(t, "damaged-system.journal.1", "damaged-other.journal.1")
+	sink, err := openSDKSink(t.Context(), dir, "", testPolicy, OwnerRetention, newTestHost(), false)
+	require.NoError(t, err)
+	require.NoError(t, sink.close())
+	assert.NoFileExists(t, paths[0])
+	assert.FileExists(t, paths[1])
+}
+
 func TestDamagedFilesRetryFailedDeletion(t *testing.T) {
 	dir, paths := writeTestStreamFiles(t, "damaged-first.journal.1")
 	files, log := newTestDamagedFiles(Policy{})

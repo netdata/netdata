@@ -112,6 +112,15 @@ func (o *jobSlot[T]) close() error {
 	return err
 }
 
+// A background sync or retention failure can stop a worker between writes.
+// Close reports that failure and releases the lease. A live worker needs no flush.
+func (o *jobSlot[T]) closeFailed() error {
+	if o.writer != nil && o.writer.failure() != nil {
+		return o.close()
+	}
+	return nil
+}
+
 func (o *jobSlot[T]) flush() error {
 	if err := o.writer.Flush(); err != nil {
 		_ = o.close()
@@ -167,6 +176,9 @@ func (r *JobRecorder[T]) open(ctx context.Context) error {
 func (r *JobRecorder[T]) Open(ctx context.Context) (bool, error) {
 	var binding *jobBinding
 	err := r.run(ctx, func() error {
+		if err := r.slot.closeFailed(); err != nil {
+			return err
+		}
 		if r.slot.writer == nil {
 			if err := r.open(ctx); err != nil {
 				return err
