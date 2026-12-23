@@ -3,6 +3,9 @@
 package tomcat
 
 import (
+	"io"
+	"net/http"
+	"sync/atomic"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -23,7 +26,11 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 		reduced = "<status>" + other + "</status>"
 	)
 
-	c, setStatus := newTestCollector(t, full)
+	var status atomic.Value
+	status.Store(full)
+	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, status.Load().(string))
+	})
 	engine := collecttest.NewChartEngine(t, c)
 	first := collecttest.CollectPlan(t, c, engine)
 	var missingContexts, remainingContexts []string
@@ -54,7 +61,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	require.ElementsMatch(t, missingContexts, remainingContexts)
 
 	// An invalid inventory cannot retire charts or replace the last successful snapshot.
-	setStatus("<status/>")
+	status.Store("<status/>")
 	_, err := collecttest.CollectScalarSeries(c)
 	require.Error(t, err)
 	value, ok := c.MetricStore().Read(metrix.ReadRaw()).Value("connector_requests", metrix.Labels{"connector_name": "x"})
@@ -62,7 +69,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	assert.Equal(t, float64(5), value)
 
 	// Retire missing instances immediately, then keep polling past store retention.
-	setStatus(reduced)
+	status.Store(reduced)
 	for i := range 12 {
 		plan := collecttest.CollectPlan(t, c, engine)
 		var removed, updated []string
@@ -82,7 +89,7 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 		assert.ElementsMatch(t, retained, updated)
 	}
 
-	setStatus(full)
+	status.Store(full)
 	var recreated, updated []string
 	for _, action := range collecttest.CollectPlan(t, c, engine).Actions {
 		switch a := action.(type) {

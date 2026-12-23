@@ -1,8 +1,9 @@
 version: v1
 context_namespace: tomcat
 
+# The priorities keep the order that these charts had before.
+# Every status response lists all connectors and memory pools, so the charts of a missing one go away at once.
 groups:
-  # A successful status response lists all active connectors and memory pools.
   - chart_defaults:
       instances:
         by_labels: [connector_name]
@@ -85,7 +86,7 @@ groups:
       - jvm_memory_pool_max
     charts:
       - context: jvm_memory_usage
-        id: jvm_memory_usage
+        id: jvm_memory_usage # the ID that this chart had before; the derived one starts with tomcat_
         title: JVM Memory Usage
         units: bytes
         type: stacked
@@ -106,7 +107,7 @@ groups:
           expire_after_cycles: 1
         dimensions:
           - selector: jvm_memory_pool_committed
-            name: commited
+            name: commited # misspelled, but existing dashboards and alerts use it
           - selector: jvm_memory_pool_used
             name: used
           - selector: jvm_memory_pool_max
