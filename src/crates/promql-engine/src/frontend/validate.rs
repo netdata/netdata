@@ -8,7 +8,7 @@ use super::{
     token::{TokenKind, TokenKind::*},
     work::Work,
 };
-use std::fmt;
+use std::{collections::HashMap, fmt};
 
 #[derive(Clone, Copy)]
 enum Context {
@@ -405,21 +405,27 @@ fn binary(
     if operator.is_set() && matching_value.cardinality == Cardinality::OneToOne {
         matching_value.cardinality = Cardinality::ManyToMany;
     }
-    if matching_value.on {
+    if matching_value.on
+        && let Some(include) = matching_value.include.as_deref()
+    {
+        // Go compares every pair of labels, so a label that is repeated gives an error for each pair.
+        let mut included = HashMap::<&[u8], usize>::new();
+        for label in include {
+            work.step(1);
+            *included.entry(label).or_default() += 1;
+        }
         for label in matching_value.labels.as_deref().unwrap_or_default() {
-            for included in matching_value.include.as_deref().unwrap_or_default() {
-                work.step(1);
-                if work.equal(label, included) {
-                    error_fmt(
-                        errors,
-                        operator_span(),
-                        format_args!(
-                            "label {} must not occur in ON and GROUP clause at once",
-                            quote::quoted(label)
-                        ),
-                        work,
-                    );
-                }
+            work.step(1);
+            for _ in 0..included.get(&**label).copied().unwrap_or_default() {
+                error_fmt(
+                    errors,
+                    operator_span(),
+                    format_args!(
+                        "label {} must not occur in ON and GROUP clause at once",
+                        quote::quoted(label)
+                    ),
+                    work,
+                );
             }
         }
     }

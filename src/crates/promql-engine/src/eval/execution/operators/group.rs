@@ -2701,13 +2701,7 @@ fn first_member_failure(
 }
 
 fn group_error_bypasses_arbiter(error: &ExecutionError) -> bool {
-    matches!(
-        error,
-        ExecutionError::Evaluation(EvaluationError::Interrupted(_))
-            | ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Interrupted(_)))
-            | ExecutionError::Sink(_)
-            | ExecutionError::Internal
-    )
+    error.is_interruption() || matches!(error, ExecutionError::Sink(_) | ExecutionError::Internal)
 }
 
 impl Plan {

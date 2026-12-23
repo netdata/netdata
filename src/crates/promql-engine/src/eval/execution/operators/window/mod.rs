@@ -55,6 +55,8 @@ impl<T> LiveSlots<T> {
     }
 
     pub(super) fn live_mut(&mut self, live: usize) -> impl Iterator<Item = &mut T> {
+        #[cfg(test)]
+        crate::testing::test_storage::stretched(live as u64);
         let (before_head, after_head) = self.slots.split_at_mut(self.head);
         after_head.iter_mut().chain(before_head).take(live)
     }

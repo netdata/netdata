@@ -685,6 +685,7 @@ fn receive<T: FoldSlots>(
     if state.is_none() {
         *state = Some(Box::new(T::open(capacity, kind)?));
     }
+    row.tick_windows(live)?;
     let state = state.as_mut().expect("active fold");
     state.feed(skip..live, kind, sample, units, row);
     work.max_windows = work.max_windows.max(live as u64);

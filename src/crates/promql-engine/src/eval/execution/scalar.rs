@@ -406,6 +406,8 @@ impl<'p> ScalarPlan<'p> {
         };
         let mut traversal = Traversal::new(clock.into(), plan.shortcut);
         while let Some((time_ms, _)) = traversal.current() {
+            // A step without a value delivers nothing, so the output does not check for it.
+            control.check()?;
             let values = {
                 let _inner = account.phase(Phase::Inner);
                 plan.evaluate(time_ms, account)?

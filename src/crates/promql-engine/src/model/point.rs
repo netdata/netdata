@@ -56,10 +56,14 @@ impl<'a> Row<'a> {
         Ok(())
     }
 
-    /// One delivered or replayed point, or one lookup without a point. The only check while a
-    /// window is read.
+    /// One delivered or replayed point, or one lookup without a point.
     pub(crate) fn tick(&self) -> Result<(), Interrupted> {
         self.stride.step()
+    }
+
+    /// The open windows that one point is about to be folded into: one for each step that sees it.
+    pub(crate) fn tick_windows(&self, live: usize) -> Result<(), Interrupted> {
+        self.stride.steps(live)
     }
 
     pub(crate) fn work(&self, amount: u64) {

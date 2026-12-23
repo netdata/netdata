@@ -1437,6 +1437,8 @@ where
                         return Err(error);
                     }
                 }
+                // Counting the samples of an operand walks all operands below it.
+                owner.run.control.check()?;
                 while current.node < owner.nodes.len() {
                     match &mut current.phase {
                         Phase::Begin => {
@@ -1516,11 +1518,11 @@ where
                 Ok(None) => Ok(()),
                 Err(error) => {
                     if let Some(own) = current.own.take() {
-                        // A merge that fails must not hide the error.
-                        let _ = owner.run.merge_notes(own);
+                        owner.run.merge_notes(own);
                     }
                     if matches!(current.phase, Phase::Arguments(..))
                         && owner.run.plan.dynamic_smoothing()
+                        && !error.is_interruption()
                     {
                         let units = owner
                             .count_units(children, owner.run.plan.last, Credit::Arguments(true))

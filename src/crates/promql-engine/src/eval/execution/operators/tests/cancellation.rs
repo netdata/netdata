@@ -386,3 +386,93 @@ fn no_operator_works_long_without_a_check() {
         }
     }
 }
+
+/// The steps check even if they have no value, and so do the windows that one point is folded into.
+#[test]
+fn many_steps_do_not_work_long_without_a_check() {
+    let engine = Engine::default();
+    let mut options = EngineOptions::default();
+    options.parser.extended_range_selectors = true;
+    // Three seeds that each fill 20,000 windows at the first step.
+    let sparse = FixtureProvider::new(8, 8, 3);
+    // 2,000 points at the first step, each in up to 2,000 windows.
+    let dense = dense_provider(4_000, 1);
+    for (provider, request, source) in [
+        (&sparse, range(1, 20_000, 1), "vector(0) > 1"),
+        (
+            &sparse,
+            range(1, 20_000, 1),
+            "rate(counter_total[5s] anchored)",
+        ),
+        (
+            &sparse,
+            range(1, 20_000, 1),
+            "rate(counter_total[5s] smoothed)",
+        ),
+        (
+            &sparse,
+            range(1, 20_000, 1),
+            "changes(counter_total[5s] anchored)",
+        ),
+        (
+            &dense,
+            range(2_000, 4_000, 1),
+            "sum_over_time(counter_total[2s])",
+        ),
+        (&dense, range(2_000, 4_000, 1), "deriv(counter_total[2s])"),
+        (
+            &dense,
+            range(2_000, 4_000, 1),
+            "rate(counter_total[2s] anchored)",
+        ),
+        (
+            &dense,
+            range(2_000, 4_000, 1),
+            "changes(counter_total[2s] anchored)",
+        ),
+    ] {
+        let query = engine
+            .compile(source.as_bytes(), options, &Control::default())
+            .unwrap();
+        let account = engine.accounting.query();
+        let control = Control::default();
+        let (report, longest) = crate::testing::test_storage::longest_stretch(|| {
+            query.collect_reported_in(provider, request, &control, &account)
+        });
+        assert!(report.result.is_ok(), "{source}: {:?}", report.result.err());
+        // At most the windows of one point, and the points of one stride.
+        assert!(longest <= 24_000, "{source}: {longest}");
+        drop(report);
+        provider.assert_closed();
+    }
+}
+
+fn checks_of(source: &str, provider: &FixtureProvider, request: QueryRequest) -> u64 {
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            source.as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let (control, account) = (Control::default(), engine.accounting.query());
+    let (report, checks) = crate::testing::test_storage::control_checks(|| {
+        query.collect_reported_in(provider, request, &control, &account)
+    });
+    assert!(report.result.is_ok(), "{source}: {:?}", report.result.err());
+    checks
+}
+
+/// What follows the last step counts no work, so the test counts the checks.
+#[test]
+fn a_chain_of_operators_checks_for_each_operand_while_it_finishes() {
+    let checks = |operands: usize| {
+        let source = vec!["counter_total"; operands].join(" + ");
+        let request = QueryRequest::Instant { time_ms: 8000 };
+        checks_of(&source, &FixtureProvider::new(8, 8, 0), request)
+    };
+    // Each operand adds 7 checks before the end, and at least one at the end.
+    let (short, long) = (checks(100), checks(200));
+    assert!(long - short >= 800, "{short} {long}");
+}

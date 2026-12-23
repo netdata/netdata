@@ -110,6 +110,18 @@ pub enum ExecutionError {
     Sink(Vec<u8>),
     Internal,
 }
+impl ExecutionError {
+    /// Whether the query was cancelled or passed its deadline.
+    pub(crate) fn is_interruption(&self) -> bool {
+        matches!(
+            self,
+            Self::Evaluation(
+                EvaluationError::Interrupted(_)
+                    | EvaluationError::Storage(StorageError::Interrupted(_))
+            )
+        )
+    }
+}
 impl From<OutputError> for ExecutionError {
     fn from(error: OutputError) -> Self {
         match error {

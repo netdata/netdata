@@ -271,9 +271,17 @@ fn provider_check(control: &Control) -> Result<(), crate::storage::Interrupted> 
 thread_local! {
     /// The work of this thread since the engine last looked at a control, and the most there was.
     static STRETCH: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+    static CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 pub(crate) fn control_checked() {
     STRETCH.set((0, STRETCH.get().1));
+    CHECKS.set(CHECKS.get() + 1);
+}
+/// Returns the operation's result and how often it looked at a control.
+pub(crate) fn control_checks<R>(operation: impl FnOnce() -> R) -> (R, u64) {
+    let before = CHECKS.get();
+    let result = operation();
+    (result, CHECKS.get() - before)
 }
 /// Returns the operation's result and the most work it did without a look at the control.
 pub(crate) fn longest_stretch<R>(operation: impl FnOnce() -> R) -> (R, u64) {
@@ -281,13 +289,17 @@ pub(crate) fn longest_stretch<R>(operation: impl FnOnce() -> R) -> (R, u64) {
     let result = operation();
     (result, STRETCH.get().1)
 }
+/// Adds to the stretch what a loop does without counting it as work.
+pub(crate) fn stretched(amount: u64) {
+    let (stretch, longest) = STRETCH.get();
+    let stretch = stretch.saturating_add(amount);
+    STRETCH.set((stretch, longest.max(stretch)));
+}
 pub(crate) fn units_observed(amount: u64) {
     if UNIT_TRANSFER.get() != 0 {
         return;
     }
-    let (stretch, longest) = STRETCH.get();
-    let stretch = stretch.saturating_add(amount);
-    STRETCH.set((stretch, longest.max(stretch)));
+    stretched(amount);
     UNIT_INTERRUPTION.with_borrow_mut(|entry| {
         let Some(entry) = entry else { return };
         match &mut entry.after {

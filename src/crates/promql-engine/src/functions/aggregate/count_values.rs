@@ -154,7 +154,7 @@ impl Cache {
             |prior| plan.hash(&self.entries[prior].labels, account),
             account,
         );
-        // The index and reserved vector become visible together, before another fallible check.
+        // The index and reserved vector become visible together.
         self.entries.push(binding);
         ordinal
     }

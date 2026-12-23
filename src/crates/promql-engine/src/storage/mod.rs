@@ -113,9 +113,14 @@ impl<'a> ControlStride<'a> {
         }
     }
     pub(crate) fn step(&self) -> Result<(), Interrupted> {
-        let left = self.left.get() - 1;
-        if left != 0 {
-            self.left.set(left);
+        self.steps(1)
+    }
+    /// Checks at most once, however many steps there are.
+    #[inline]
+    pub(crate) fn steps(&self, count: usize) -> Result<(), Interrupted> {
+        let left = self.left.get();
+        if count < left as usize {
+            self.left.set(left - count as u32);
             return Ok(());
         }
         self.left.set(CONTROL_STRIDE);
@@ -519,6 +524,11 @@ mod tests {
             assert_eq!(row.tick(), Ok(()));
         }
         assert_eq!(row.tick(), Err(Interrupted::Cancelled));
+        // The windows that a point is folded into count like points.
+        let stride = CONTROL_STRIDE as usize;
+        assert_eq!(row.tick_windows(stride - 1), Ok(()));
+        assert_eq!(row.tick_windows(1), Err(Interrupted::Cancelled));
+        assert_eq!(row.tick_windows(stride * 5), Err(Interrupted::Cancelled));
         row.end();
     }
 

@@ -75,6 +75,11 @@ where
     }
 
     pub(super) fn record_failure(&self, runs: &Runs<'r, 'q, Q>, time: i64, error: &ExecutionError) {
+        // An interrupted operand has no count of its own, so each operation above it would walk all
+        // operands again. An interrupted query reports what it has counted so far.
+        if error.is_interruption() {
+            return;
+        }
         if let Some(units) = self.failure_units(runs, time) {
             self.run.progress.publish_total(units);
         } else if matches!(

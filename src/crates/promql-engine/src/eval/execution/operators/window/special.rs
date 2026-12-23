@@ -194,6 +194,7 @@ impl Overlap {
             self.slots = Some(LiveSlots::new(capacity, || None)?);
         }
         let live = scan.live_memberships(sample.time_ms, lower, capacity);
+        row.tick_windows(live)?;
         let slots = self.slots.as_mut().expect("special clock slots");
         for (index, slot) in slots.live_mut(live).enumerate() {
             let time = index as i64 * scan.schedule.step_ms;

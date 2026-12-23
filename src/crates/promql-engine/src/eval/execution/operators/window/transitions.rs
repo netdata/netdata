@@ -309,6 +309,7 @@ impl AnchoredTransitions {
             )
             .map_err(fold_error)?
         };
+        row.tick_windows(live)?;
         for (index, window) in self
             .windows
             .as_mut()

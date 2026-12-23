@@ -225,6 +225,7 @@ impl<const STARTS: usize> RateSlots<STARTS> {
                 native
                     .history
                     .receive(&histogram, lower, kind, HistogramWork::streaming(row))?;
+                row.tick_windows(live)?;
                 for window in native.windows.live_mut(live).skip(skip) {
                     window.receive(&histogram, kind);
                 }

@@ -47,6 +47,7 @@ impl MovingRegression {
         let units = crate::base::statistics::weight(sample.value);
         let state = state.as_mut().expect("active regression");
         let predict = window.kind == NumericRangeFunction::PredictLinear;
+        row.tick_windows(live)?;
         for (offset, slot) in state.0.live_mut(live).enumerate().skip(skip) {
             add_units(&mut slot.units, units, row.account);
             if let SampleValueRef::Float(value) = sample.value {

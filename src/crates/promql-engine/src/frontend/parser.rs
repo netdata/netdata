@@ -2176,6 +2176,24 @@ mod tests {
     }
 
     #[test]
+    fn a_label_in_both_clauses_gives_an_error_for_each_pair() {
+        let output = parse(
+            b"up * on(a, b, c, a) group_left(b, a, d, a) up",
+            ParserOptions::default(),
+        );
+        let labels: Vec<_> = output
+            .errors
+            .iter()
+            .map(|error| String::from_utf8(error.message.clone()).unwrap())
+            .collect();
+        let expected = ["a", "a", "b", "a", "a"].map(|label| {
+            format!("label \"{label}\" must not occur in ON and GROUP clause at once")
+        });
+        assert_eq!(labels, expected);
+        expression("up * on(a, b) group_left(c, c) up");
+    }
+
+    #[test]
     fn parenthesized_offsets_retain_source_lookahead_positions() {
         for (query, include_enclosing_close) in [
             ("abs(m offset (1s*1))", true),
