@@ -10,7 +10,10 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/scaleio/client"
 )
@@ -21,12 +24,13 @@ var configSchema string
 func init() {
 	collectorapi.Register("scaleio", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			HTTPConfig: web.HTTPConfig{
@@ -38,8 +42,10 @@ func New() *Collector {
 				},
 			},
 		},
-		charts:  systemCharts.Copy(),
-		charted: make(map[string]bool),
+		store:  store,
+		system: store.Write().SnapshotMeter("").MeasureSetGauge("system", metrix.WithMeasureSetFields(systemFields...)),
+		pools:  make(map[string]poolMetrics),
+		sdcs:   make(map[string]metrix.SnapshotMeasureSetGauge),
 	}
 }
 
@@ -50,25 +56,26 @@ type Config struct {
 	web.HTTPConfig     `       yaml:",inline"                       json:""`
 }
 
-type (
-	Collector struct {
-		collectorapi.Base
-		Config `yaml:",inline" json:""`
+type Collector struct {
+	collectorapi.Base
+	Config `yaml:",inline" json:""`
 
-		charts *collectorapi.Charts
+	client *client.Client
+	store  metrix.CollectorStore
+	system metrix.SnapshotMeasureSetGauge
+	pools  map[string]poolMetrics
+	sdcs   map[string]metrix.SnapshotMeasureSetGauge
 
-		client *client.Client
+	templates             *chartengine.TemplateSet
+	poolCharts, sdcCharts charttpl.Group
 
-		discovered      instances
-		charted         map[string]bool
-		lastDiscoveryOK bool
-		runs            int
-	}
-	instances struct {
-		sdc  map[string]client.Sdc
-		pool map[string]client.StoragePool
-	}
-)
+	discovered *instances
+	runs       int
+}
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
 
 func (c *Collector) Configuration() any {
 	return c.Config
@@ -77,6 +84,10 @@ func (c *Collector) Configuration() any {
 func (c *Collector) Init(ctx context.Context) error {
 	if c.Username == "" || c.Password == "" {
 		return errors.New("config: username and password aren't set")
+	}
+
+	if err := c.initCharts(); err != nil {
+		return err
 	}
 
 	cli, err := client.New(ctx, c.ClientConfig, c.RequestConfig)
@@ -93,33 +104,23 @@ func (c *Collector) Init(ctx context.Context) error {
 
 func (c *Collector) Check(ctx context.Context) error {
 	if err := c.client.Login(ctx); err != nil {
-		return err
+		return fmt.Errorf("login: %w", err)
 	}
-	mx, err := c.collect(ctx)
+	// Probe both API operations and keep the discovered inventory for the first poll.
+	_, err := c.fetchStatistics(ctx)
+	return err
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	stats, err := c.fetchStatistics(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-	return nil
-}
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
-	if err != nil {
-		c.Error(err)
-		return nil
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
+	c.system.ObserveFields(systemValues(stats.System))
+	c.collectStoragePools(stats.StoragePool)
+	c.collectSDCs(stats.Sdc)
+	return ctx.Err()
 }
 
 func (c *Collector) Cleanup(ctx context.Context) {

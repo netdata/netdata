@@ -43,7 +43,6 @@ var query = client.SelectedStatisticsQuery{
 				"numOfVtrees",
 				"numOfThickBaseVolumes",
 				"numOfThinBaseVolumes",
-				"numOfMappedToAllVolumes",
 				"numOfUnmappedVolumes",
 
 				"rebalanceReadBwc",
@@ -62,12 +61,6 @@ var query = client.SelectedStatisticsQuery{
 
 				"primaryReadBwc",
 				"primaryWriteBwc",
-				"secondaryReadBwc",
-				"secondaryWriteBwc",
-				"userDataReadBwc",
-				"userDataWriteBwc",
-				"totalReadBwc",
-				"totalWriteBwc",
 			},
 		},
 		{

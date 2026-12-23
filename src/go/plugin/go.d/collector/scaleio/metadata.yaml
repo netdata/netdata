@@ -428,7 +428,7 @@ modules:
                 - name: read
                 - name: write
             - name: scaleio.sdc_io_size
-              description: IOPS Size
+              description: I/O Size
               unit: KiB
               chart_type: area
               dimensions:

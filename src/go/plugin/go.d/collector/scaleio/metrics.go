@@ -2,125 +2,95 @@
 
 package scaleio
 
-type metrics struct {
-	System      systemMetrics                 `stm:"system"`
-	Sdc         map[string]sdcMetrics         `stm:"sdc"`
-	StoragePool map[string]storagePoolMetrics `stm:"storage_pool"`
+import (
+	"maps"
+	"math"
+	"slices"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/scaleio/client"
+)
+
+// Each writer returns the same fields for every response. Derive their schemas
+// once so a new reading has only one definition in the collector.
+var (
+	systemFields = measureFields(systemValues(client.SystemStatistics{}))
+	poolFields   = measureFields(poolValues(client.StoragePoolStatistics{}, client.StoragePool{}))
+	sdcFields    = measureFields(sdcValues(client.SdcStatistics{}, client.Sdc{}))
+
+	missingPool = missingValues(poolFields)
+	missingSDC  = missingValues(sdcFields)
+)
+
+func measureFields(values map[string]metrix.SampleValue) []metrix.MeasureFieldSpec {
+	fields := make([]metrix.MeasureFieldSpec, 0, len(values))
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		fields = append(fields, metrix.MeasureFieldSpec{
+			Name: name,
+		})
+	}
+	return fields
 }
 
-type capacity struct {
-	MaxCapacity int64 `stm:"max_capacity"`
-	ThickInUse  int64 `stm:"thick_in_use"`
-	ThinInUse   int64 `stm:"thin_in_use"`
-	Snapshot    int64 `stm:"snapshot"`
-	Spare       int64 `stm:"spare"`
-	Decreased   int64 `stm:"decreased"` // not in statistics, should be calculated
-	Unused      int64 `stm:"unused"`
-
-	InUse                        int64 `stm:"in_use"`
-	AvailableForVolumeAllocation int64 `stm:"available_for_volume_allocation"`
-
-	Protected         int64 `stm:"protected"`
-	InMaintenance     int64 `stm:"in_maintenance"`
-	Degraded          int64 `stm:"degraded"`
-	Failed            int64 `stm:"failed"`
-	UnreachableUnused int64 `stm:"unreachable_unused"`
+// Missing statistics must still materialize the charts, even on the first poll.
+func missingValues(fields []metrix.MeasureFieldSpec) metrix.MeasureSetPoint {
+	values := make([]metrix.SampleValue, len(fields))
+	for i := range values {
+		values[i] = math.NaN()
+	}
+	return metrix.MeasureSetPoint{
+		Values: values,
+	}
 }
 
-type (
-	systemMetrics struct {
-		Capacity   systemCapacity   `stm:"capacity"`
-		Workload   systemWorkload   `stm:""`
-		Rebalance  systemRebalance  `stm:"rebalance"`
-		Rebuild    systemRebuild    `stm:"rebuild"`
-		Components systemComponents `stm:"num_of"`
-	}
-	systemCapacity   = capacity
-	systemComponents struct {
-		Devices            int64 `stm:"devices"`
-		FaultSets          int64 `stm:"fault_sets"`
-		ProtectionDomains  int64 `stm:"protection_domains"`
-		RfcacheDevices     int64 `stm:"rfcache_devices"`
-		Sdc                int64 `stm:"sdc"`
-		Sds                int64 `stm:"sds"`
-		Snapshots          int64 `stm:"snapshots"`
-		StoragePools       int64 `stm:"storage_pools"`
-		MappedToAllVolumes int64 `stm:"mapped_to_all_volumes"`
-		ThickBaseVolumes   int64 `stm:"thick_base_volumes"`
-		ThinBaseVolumes    int64 `stm:"thin_base_volumes"`
-		UnmappedVolumes    int64 `stm:"unmapped_volumes"`
-		MappedVolumes      int64 `stm:"mapped_volumes"`
-		Volumes            int64 `stm:"volumes"`
-		VTrees             int64 `stm:"vtrees"`
-	}
-	systemWorkload struct {
-		Total   bwIOPS `stm:"total"`
-		Backend struct {
-			Total     bwIOPS `stm:"total"`
-			Primary   bwIOPS `stm:"primary"`
-			Secondary bwIOPS `stm:"secondary"`
-		} `stm:"backend"`
-		Frontend bwIOPS `stm:"frontend_user_data"`
-	}
-	systemRebalance struct {
-		TimeUntilFinish float64 `stm:"time_until_finish"`
-		bwIOPSPending   `stm:""`
-	}
-	systemRebuild struct {
-		Total    bwIOPSPending `stm:"total"`
-		Forward  bwIOPSPending `stm:"forward"`
-		Backward bwIOPSPending `stm:"backward"`
-		Normal   bwIOPSPending `stm:"normal"`
-	}
-)
+type poolMetrics struct {
+	stats          metrix.SnapshotMeasureSetGauge
+	high, critical metrix.SnapshotGauge
+}
 
-type (
-	sdcMetrics struct {
-		bwIOPS             `stm:""`
-		MappedVolumes      int64 `stm:"num_of_mapped_volumes"`
-		MDMConnectionState bool  `stm:"mdm_connection_state"`
+func newPoolMetrics(meter metrix.SnapshotMeter, prefix string) poolMetrics {
+	return poolMetrics{
+		stats:    meter.MeasureSetGauge(prefix, metrix.WithMeasureSetFields(poolFields...)),
+		high:     meter.Gauge(prefix + "_capacity_alert_high_threshold"),
+		critical: meter.Gauge(prefix + "_capacity_alert_critical_threshold"),
 	}
-)
+}
 
-type (
-	storagePoolMetrics struct {
-		Capacity   storagePoolCapacity `stm:"capacity"`
-		Components struct {
-			Devices   int64 `stm:"devices"`
-			Volumes   int64 `stm:"volumes"`
-			Vtrees    int64 `stm:"vtrees"`
-			Snapshots int64 `stm:"snapshots"`
-		} `stm:"num_of"`
+// The system and pool dashboards calculate unused capacity from the health
+// breakdown. The gateway's UnusedCapacityInKb is a different measurement.
+func capacityValues(s client.CapacityStatistics) map[string]metrix.SampleValue {
+	degraded := s.DegradedFailedCapacityInKb + s.DegradedHealthyCapacityInKb
+	decreased := s.MaxCapacityInKb - s.CapacityLimitInKb
+	used := s.ProtectedCapacityInKb + s.InMaintenanceCapacityInKb + decreased + degraded +
+		s.FailedCapacityInKb + s.SpareCapacityInKb + s.UnreachableUnusedCapacityInKb + s.SnapCapacityInUseOccupiedInKb
+	return map[string]metrix.SampleValue{
+		"capacity_total":                           float64(s.MaxCapacityInKb),
+		"capacity_thick_in_use":                    float64(s.ThickCapacityInUseInKb),
+		"capacity_thin_in_use":                     float64(s.ThinCapacityInUseInKb),
+		"capacity_snapshot":                        float64(s.SnapCapacityInUseOccupiedInKb),
+		"capacity_spare":                           float64(s.SpareCapacityInKb),
+		"capacity_decreased":                       float64(decreased),
+		"capacity_unused":                          float64(s.MaxCapacityInKb - used),
+		"capacity_in_use":                          float64(s.CapacityInUseInKb),
+		"capacity_available_for_volume_allocation": float64(s.CapacityAvailableForVolumeAllocationInKb),
+		"capacity_protected":                       float64(s.ProtectedCapacityInKb),
+		"capacity_in_maintenance":                  float64(s.InMaintenanceCapacityInKb),
+		"capacity_degraded":                        float64(degraded),
+		"capacity_failed":                          float64(s.FailedCapacityInKb),
+		"capacity_unreachable_unused":              float64(s.UnreachableUnusedCapacityInKb),
 	}
-	storagePoolCapacity struct {
-		capacity       `stm:""`
-		Utilization    float64 `stm:"utilization,100,1"` // TODO: only StoragePool (sparePercentage)
-		AlertThreshold struct {
-			Critical int64 `stm:"critical_threshold"`
-			High     int64 `stm:"high_threshold"`
-		} `stm:"alert"`
-	}
-)
+}
 
-type (
-	readWrite struct {
-		Read      float64 `stm:"read,1000,1"`
-		Write     float64 `stm:"write,1000,1"`
-		ReadWrite float64 `stm:"read_write,1000,1"`
-	}
-	bwIOPS struct {
-		BW     readWrite `stm:"bandwidth"`
-		IOPS   readWrite `stm:"iops"`
-		IOSize readWrite `stm:"io_size"`
-	}
-	bwIOPSPending struct {
-		bwIOPS  `stm:""`
-		Pending int64 `stm:"pending_capacity_in_Kb"`
-	}
-)
+// I/O charts display thousandths. Sum unscaled rates before truncation on the wire.
+const ioPrecision = 1000
 
-func (rw *readWrite) set(r, w float64) {
-	rw.Read = r
-	rw.Write = w
-	rw.ReadWrite = r + w
+func bandwidth(b client.Bwc) float64 { return ratio(float64(b.TotalWeightInKb), float64(b.NumSeconds)) }
+func iops(b client.Bwc) float64      { return ratio(float64(b.NumOccured), float64(b.NumSeconds)) }
+func ioSize(b client.Bwc) float64    { return ratio(float64(b.TotalWeightInKb), float64(b.NumOccured)) }
+
+func ratio(n, d float64) float64 {
+	if d == 0 {
+		return 0
+	}
+	return n / d
 }

@@ -2,40 +2,34 @@
 
 package scaleio
 
-import "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/scaleio/client"
+import (
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/scaleio/client"
+)
 
-func (c *Collector) collectStoragePool(ss map[string]client.StoragePoolStatistics) map[string]storagePoolMetrics {
-	ms := make(map[string]storagePoolMetrics, len(ss))
-
-	for id, stats := range ss {
-		pool, ok := c.discovered.pool[id]
-		if !ok {
+func (c *Collector) collectStoragePools(stats map[string]client.StoragePoolStatistics) {
+	for id, m := range c.pools {
+		pool, discovered := c.discovered.pools[id]
+		s, reported := stats[id]
+		if !discovered || !reported {
+			// Leave the last chart variables intact until the pool reports again.
+			m.stats.ObservePoint(missingPool)
 			continue
 		}
-		var pm storagePoolMetrics
-		collectStoragePoolCapacity(&pm, stats, pool)
-		collectStoragePoolComponents(&pm, stats)
-
-		ms[id] = pm
+		m.stats.ObserveFields(poolValues(s, pool))
+		m.high.Observe(float64(pool.CapacityAlertHighThreshold))
+		m.critical.Observe(float64(pool.CapacityAlertCriticalThreshold))
 	}
-	return ms
 }
 
-func collectStoragePoolCapacity(pm *storagePoolMetrics, ps client.StoragePoolStatistics, pool client.StoragePool) {
-	collectCapacity(&pm.Capacity.capacity, ps.CapacityStatistics)
-	pm.Capacity.Utilization = calcCapacityUtilization(ps.CapacityInUseInKb, ps.MaxCapacityInKb, pool.SparePercentage)
-	pm.Capacity.AlertThreshold.Critical = pool.CapacityAlertCriticalThreshold
-	pm.Capacity.AlertThreshold.High = pool.CapacityAlertHighThreshold
-}
-
-func collectStoragePoolComponents(pm *storagePoolMetrics, ps client.StoragePoolStatistics) {
-	pm.Components.Devices = ps.NumOfDevices
-	pm.Components.Snapshots = ps.NumOfSnapshots
-	pm.Components.Volumes = ps.NumOfVolumes
-	pm.Components.Vtrees = ps.NumOfVtrees
-}
-
-func calcCapacityUtilization(inUse int64, max int64, sparePercent int64) float64 {
-	spare := float64(max) / 100 * float64(sparePercent)
-	return divFloat(float64(100*inUse), float64(max)-spare)
+func poolValues(s client.StoragePoolStatistics, pool client.StoragePool) map[string]metrix.SampleValue {
+	values := capacityValues(s.CapacityStatistics)
+	spare := float64(s.MaxCapacityInKb) / 100 * float64(pool.SparePercentage)
+	usedPercent := ratio(float64(100*s.CapacityInUseInKb), float64(s.MaxCapacityInKb)-spare)
+	values["capacity_utilization"] = usedPercent * 100
+	values["num_of_devices"] = float64(s.NumOfDevices)
+	values["num_of_snapshots"] = float64(s.NumOfSnapshots)
+	values["num_of_volumes"] = float64(s.NumOfVolumes)
+	values["num_of_vtrees"] = float64(s.NumOfVtrees)
+	return values
 }
