@@ -15,6 +15,8 @@ import (
 
 // logindConn is the part of the logind D-Bus API that the collector uses.
 type logindConn interface {
+	// Connected reports whether the bus still has the connection open.
+	Connected() bool
 	Close()
 
 	ListSessions(ctx context.Context) ([]login1.Session, error)
@@ -24,8 +26,12 @@ type logindConn interface {
 	GetUserProperty(ctx context.Context, path dbus.ObjectPath, property string) (*dbus.Variant, error)
 }
 
-// openConnection returns the current connection to logind, or a new one if there is none.
+// openConnection returns the current connection to logind. It opens a new one if there is none or if the bus has closed
+// it, for example because the D-Bus daemon was restarted.
 func (c *Collector) openConnection() (logindConn, error) {
+	if c.conn != nil && !c.conn.Connected() {
+		c.closeConnection()
+	}
 	if c.conn == nil {
 		conn, err := c.connect(c.Timeout.Duration())
 		if err != nil {
@@ -56,6 +62,8 @@ func connectToLogind(timeout time.Duration) (logindConn, error) {
 	}
 	return &systemBusConn{conn: conn, timeout: timeout}, nil
 }
+
+func (s *systemBusConn) Connected() bool { return s.conn.Connected() }
 
 func (s *systemBusConn) Close() { s.conn.Close() }
 

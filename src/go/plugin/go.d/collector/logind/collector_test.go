@@ -33,29 +33,54 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 }
 
 func TestCollector_ReusesConnectionUntilCleanup(t *testing.T) {
-	var conns []*mockConn
-	c := New()
-	c.connect = func(time.Duration) (logindConn, error) {
-		conns = append(conns, &mockConn{})
-		return conns[len(conns)-1], nil
-	}
+	c, conns := newTestCollectorWithNewConns(t)
 
 	c.Cleanup(t.Context())
 	require.NoError(t, c.Init(t.Context()))
 	c.Cleanup(t.Context())
-	require.Empty(t, conns, "Init must not connect")
+	require.Empty(t, *conns, "Init must not connect")
 
 	require.NoError(t, c.Check(t.Context()))
 	_, err := collecttest.CollectScalarSeries(c)
 	require.NoError(t, err)
-	require.Len(t, conns, 1)
+	require.Len(t, *conns, 1)
 
 	c.Cleanup(t.Context())
 	c.Cleanup(t.Context())
-	assert.Equal(t, 1, conns[0].closed)
+	assert.Equal(t, 1, (*conns)[0].closed)
 
 	require.NoError(t, c.Check(t.Context()))
-	assert.Len(t, conns, 2)
+	assert.Len(t, *conns, 2)
+}
+
+func TestCollector_ReconnectsAfterBusDropsConnection(t *testing.T) {
+	c, conns := newTestCollectorWithNewConns(t)
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	(*conns)[0].dropped = true
+	_, err = collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	require.Len(t, *conns, 2)
+	assert.Equal(t, 1, (*conns)[0].closed)
+	assert.Zero(t, (*conns)[1].closed)
+}
+
+// Connecting has no timeout, so a slow bus must not make the collector connect again.
+func TestCollector_KeepsConnectionAfterFailedRequest(t *testing.T) {
+	c, conns := newTestCollectorWithNewConns(t)
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	(*conns)[0].listSessionsErr = context.DeadlineExceeded
+	_, err = collecttest.CollectScalarSeries(c)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	(*conns)[0].listSessionsErr = nil
+	_, err = collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Len(t, *conns, 1)
 }
 
 func TestCollector_Collect(t *testing.T) {
@@ -216,6 +241,20 @@ func newTestCollector(t *testing.T, conn *mockConn) *Collector {
 	return c
 }
 
+// newTestCollectorWithNewConns returns a collector whose every connection is a new mock, and the mocks opened so far.
+func newTestCollectorWithNewConns(t *testing.T) (*Collector, *[]*mockConn) {
+	t.Helper()
+
+	var conns []*mockConn
+	c := New()
+	c.connect = func(time.Duration) (logindConn, error) {
+		conn := &mockConn{}
+		conns = append(conns, conn)
+		return conn, nil
+	}
+	return c, &conns
+}
+
 // withCounts returns every metric the collector writes: the given counts, and zero for the others.
 func withCounts(counts map[string]float64) map[string]float64 {
 	all := map[string]float64{
@@ -274,13 +313,24 @@ type mockConn struct {
 	userStateErr    error
 
 	onListUsers func()
+	dropped     bool // the bus has closed the connection
 	closed      int
 }
 
+func (m *mockConn) Connected() bool { return !m.dropped }
+
 func (m *mockConn) Close() { m.closed++ }
 
+// requestErr returns the error of a request that does not reach logind, or the given one.
+func (m *mockConn) requestErr(ctx context.Context, err error) error {
+	if m.dropped {
+		return dbus.ErrClosed
+	}
+	return cmp.Or(ctx.Err(), err)
+}
+
 func (m *mockConn) ListSessions(ctx context.Context) ([]login1.Session, error) {
-	if err := cmp.Or(ctx.Err(), m.listSessionsErr); err != nil {
+	if err := m.requestErr(ctx, m.listSessionsErr); err != nil {
 		return nil, err
 	}
 	var sessions []login1.Session
@@ -291,7 +341,7 @@ func (m *mockConn) ListSessions(ctx context.Context) ([]login1.Session, error) {
 }
 
 func (m *mockConn) GetSessionProperties(ctx context.Context, path dbus.ObjectPath) (map[string]dbus.Variant, error) {
-	if err := cmp.Or(ctx.Err(), m.sessionPropsErr); err != nil {
+	if err := m.requestErr(ctx, m.sessionPropsErr); err != nil {
 		return nil, err
 	}
 	props, ok := m.sessions[path]
@@ -305,7 +355,7 @@ func (m *mockConn) ListUsers(ctx context.Context) ([]login1.User, error) {
 	if m.onListUsers != nil {
 		m.onListUsers()
 	}
-	if err := cmp.Or(ctx.Err(), m.listUsersErr); err != nil {
+	if err := m.requestErr(ctx, m.listUsersErr); err != nil {
 		return nil, err
 	}
 	var users []login1.User
@@ -316,7 +366,7 @@ func (m *mockConn) ListUsers(ctx context.Context) ([]login1.User, error) {
 }
 
 func (m *mockConn) GetUserProperty(ctx context.Context, path dbus.ObjectPath, property string) (*dbus.Variant, error) {
-	if err := cmp.Or(ctx.Err(), m.userStateErr); err != nil {
+	if err := m.requestErr(ctx, m.userStateErr); err != nil {
 		return nil, err
 	}
 	state, ok := m.users[path]
