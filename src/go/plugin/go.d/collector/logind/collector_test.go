@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -139,6 +140,16 @@ func TestCollector_Collect(t *testing.T) {
 				"users_state_lingering": 4,
 				"users_state_active":    5,
 			}),
+		},
+		"sessions and users that end during the poll": {
+			conn: &mockConn{
+				sessions: map[dbus.ObjectPath]map[string]dbus.Variant{"/s1": sessionProps(true, "tty", "active")},
+				users:    map[dbus.ObjectPath]string{"/u1": "active"},
+
+				endedSessions: []dbus.ObjectPath{"/s2", "/s3"},
+				endedUsers:    []dbus.ObjectPath{"/u2", "/u3"},
+			},
+			want: oneUserCounts(),
 		},
 		"no sessions and no users": {
 			conn: &mockConn{},
@@ -306,6 +317,10 @@ type mockConn struct {
 	sessions map[dbus.ObjectPath]map[string]dbus.Variant
 	users    map[dbus.ObjectPath]string
 
+	// These are in the lists, but logind has already removed their objects.
+	endedSessions []dbus.ObjectPath
+	endedUsers    []dbus.ObjectPath
+
 	connectErr      error
 	listSessionsErr error
 	sessionPropsErr error
@@ -334,7 +349,7 @@ func (m *mockConn) ListSessions(ctx context.Context) ([]login1.Session, error) {
 		return nil, err
 	}
 	var sessions []login1.Session
-	for path := range m.sessions {
+	for _, path := range slices.AppendSeq(slices.Clone(m.endedSessions), maps.Keys(m.sessions)) {
 		sessions = append(sessions, login1.Session{Path: path})
 	}
 	return sessions, nil
@@ -359,7 +374,7 @@ func (m *mockConn) ListUsers(ctx context.Context) ([]login1.User, error) {
 		return nil, err
 	}
 	var users []login1.User
-	for path := range m.users {
+	for _, path := range slices.AppendSeq(slices.Clone(m.endedUsers), maps.Keys(m.users)) {
 		users = append(users, login1.User{Path: path})
 	}
 	return users, nil

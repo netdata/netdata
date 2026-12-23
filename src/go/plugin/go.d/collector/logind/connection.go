@@ -6,6 +6,7 @@ package logind
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -47,6 +48,12 @@ func (c *Collector) closeConnection() {
 		c.conn.Close()
 		c.conn = nil
 	}
+}
+
+// isGone reports whether logind has no such object, because the session or user ended after logind listed it.
+func isGone(err error) bool {
+	dbusErr, ok := errors.AsType[dbus.Error](err)
+	return ok && dbusErr.Name == "org.freedesktop.DBus.Error.UnknownObject"
 }
 
 // systemBusConn talks to logind over the D-Bus system bus. Every request has its own timeout.

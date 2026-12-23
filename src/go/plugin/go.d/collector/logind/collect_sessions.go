@@ -33,6 +33,9 @@ func (c *Collector) countSessions(ctx context.Context, conn logindConn) (session
 	var counts sessionCounts
 	for _, session := range sessions {
 		props, err := conn.GetSessionProperties(ctx, session.Path)
+		if isGone(err) {
+			continue
+		}
 		if err != nil {
 			return sessionCounts{}, fmt.Errorf("get session properties: %w", err)
 		}

@@ -26,6 +26,9 @@ func (c *Collector) countUsers(ctx context.Context, conn logindConn) (userCounts
 	var counts userCounts
 	for _, user := range users {
 		state, err := conn.GetUserProperty(ctx, user.Path, "State")
+		if isGone(err) {
+			continue
+		}
 		if err != nil {
 			return userCounts{}, fmt.Errorf("get user state: %w", err)
 		}
