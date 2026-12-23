@@ -129,7 +129,7 @@ func isDamage(err error) bool {
 
 func (p *chainPosition) includeFile(machineDir, path string) {
 	if filepath.Dir(path) == machineDir {
-		if _, tail, err := readJournalHeader(path); err == nil {
+		if _, tail, err := readJournalHeader(path, false); err == nil {
 			p.include(tail)
 		}
 	}
@@ -145,7 +145,7 @@ var machineJournalName = regexp.MustCompile(
 // The stream lease excludes new writers. Check every possible append target
 // before NewLog, which scans again and runs retention before returning.
 // A file that is unreadable now may be visible on that second scan.
-func (s *sdkSink) recoverMachineStream(ctx context.Context, dir, source string) (chainPosition, error) {
+func (s *sdkSink) recoverMachineStream(ctx context.Context, dir, source string, checkSize bool) (chainPosition, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return chainPosition{}, nil
@@ -165,7 +165,7 @@ func (s *sdkSink) recoverMachineStream(ctx context.Context, dir, source string) 
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		online, tail, err := readJournalHeader(path)
+		online, tail, err := readJournalHeader(path, checkSize)
 		if err != nil {
 			return chainPosition{}, fmt.Errorf("read journal header %s: %w", path, err)
 		}
@@ -221,26 +221,28 @@ func archiveRecoveredFile(path string) error {
 	return nil
 }
 
-// readJournalHeader reads the start of the header, which is the same in every version of the format:
-// https://systemd.io/JOURNAL_FILE_FORMAT/. The journal SDK has no function for a file whose content is damaged.
-func readJournalHeader(path string) (online bool, tail chainPosition, err error) {
+// readJournalHeader reads the same header as the SDK, keeping the sequence
+// fields even from damaged files. See https://systemd.io/JOURNAL_FILE_FORMAT/.
+func readJournalHeader(path string, checkSize bool) (online bool, tail chainPosition, err error) {
 	const (
 		signature          = "LPKSHHRH"
 		stateOffset        = 16
 		stateOnline        = 1
 		seqnumIDOffset     = 72
+		tailObjectOffset   = 136
 		tailSeqnumOffset   = 160
 		headRealtimeOffset = 184
-		size               = headRealtimeOffset + 8
+		headerSize         = 272
+		objectHeaderSize   = 16
 	)
 	f, err := openJournalFile(path)
 	if err != nil {
 		return false, chainPosition{}, err
 	}
 	defer func() { _ = f.Close() }()
-	var header [size]byte
-	n, err := io.ReadFull(f, header[:])
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+	var header [headerSize]byte
+	n, err := f.ReadAt(header[:], 0)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return false, chainPosition{}, err
 	}
 	// The SDK cannot append to a file without a journal header. A torn
@@ -250,8 +252,20 @@ func readJournalHeader(path string) (online bool, tail chainPosition, err error)
 	}
 	copy(tail.id[:], header[seqnumIDOffset:])
 	tail.seqnum = binary.LittleEndian.Uint64(header[tailSeqnumOffset:])
-	if n == size {
+	if n >= headRealtimeOffset+8 {
 		tail.headRealtime = binary.LittleEndian.Uint64(header[headRealtimeOffset:])
+	}
+	// Machine retention reads the last object header to exclude unused
+	// preallocation. On a read error the SDK charges the whole file and
+	// may delete healthy history. A short file is still handled as damage.
+	if checkSize && n == headerSize {
+		offset := int64(binary.LittleEndian.Uint64(header[tailObjectOffset:]))
+		if offset > 0 {
+			var object [objectHeaderSize]byte
+			if _, err := f.ReadAt(object[:], offset); err != nil && !errors.Is(err, io.EOF) {
+				return false, chainPosition{}, err
+			}
+		}
 	}
 	return header[stateOffset] == stateOnline, tail, nil
 }

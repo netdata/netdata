@@ -3,6 +3,7 @@
 package eventjournal
 
 import (
+	"encoding/binary"
 	"os"
 	"testing"
 	"time"
@@ -61,6 +62,53 @@ func TestOpenWaitsForLockedHeader(t *testing.T) {
 	require.Equal(t, before, directoryContent(t, dir))
 	sink := tc.open(t, dir, testPolicy)
 	require.NoError(t, sink.close())
+}
+
+// If either header used to size an archive is inaccessible, the SDK
+// falls back to its preallocated length and can prune a healthy archive.
+func TestOpenWaitsForArchiveHeaders(t *testing.T) {
+	for _, part := range []string{"journal", "tail object"} {
+		t.Run(part, func(t *testing.T) {
+			tc := retentionModes["machine"]
+			dir := t.TempDir()
+			policy := Policy{RotationDuration: time.Minute, RotationSize: 8 << 20, MaxSize: 4 << 20}
+			sink := tc.open(t, dir, policy)
+			writeExpiredRows(t, sink, func() {})
+			require.NoError(t, sink.close())
+			files := streamFiles(t, dir)
+			require.Len(t, files, 4)
+			f, err := openJournalFile(files[2])
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = f.Close() })
+			info, err := f.Stat()
+			require.NoError(t, err)
+			require.Greater(t, uint64(info.Size()), policy.MaxSize)
+
+			// Lock a byte beyond the sequence fields or in the last object header.
+			offset := uint64(200)
+			if part == "tail object" {
+				var raw [8]byte
+				_, err = f.ReadAt(raw[:], 136)
+				require.NoError(t, err)
+				offset = binary.LittleEndian.Uint64(raw[:])
+				require.Positive(t, offset)
+			}
+			flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK | windows.LOCKFILE_FAIL_IMMEDIATELY)
+			lock := windows.Overlapped{Offset: uint32(offset), OffsetHigh: uint32(offset >> 32)}
+			require.NoError(t, windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, &lock))
+			sink, err = openSDKSink(t.Context(), dir, testSource, policy, tc.scope, newTestHost(), false)
+			require.NoError(t, f.Close())
+			if sink != nil {
+				require.NoError(t, sink.close())
+			}
+			assert.ErrorIs(t, err, windows.ERROR_LOCK_VIOLATION)
+			assert.True(t, IsStorageFailure(err))
+			require.ElementsMatch(t, files, streamFiles(t, dir))
+			sink = tc.open(t, dir, policy)
+			require.NoError(t, sink.close())
+			assert.Len(t, streamMessages(t, dir), 4)
+		})
+	}
 }
 
 // A damaged file that cannot be renamed yet does not stop the stream for good.

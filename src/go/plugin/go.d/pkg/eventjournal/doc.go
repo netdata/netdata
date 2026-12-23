@@ -45,9 +45,9 @@
 //     counts in max_size, and retention deletes it before the other files. Recovery includes its tail sequence
 //     number on later attempts and archives any older active file that would reuse those numbers.
 //
-// Verification errors other than proven damage leave the file in place. With MachineRetention, a header read
-// error stops the open before the SDK can select an append target or prune history. A file with an absent or
-// invalid signature cannot be an append target. IsStorageFailure includes temporary Windows sharing conflicts.
+// Verification errors other than proven damage leave the file in place. With MachineRetention, open checks
+// the journal headers and, for size retention, the final object headers. An I/O error stops the open before
+// the SDK can select an append target or prune history. IsStorageFailure includes Windows sharing conflicts.
 //
 // Sharing: the lease admits one writer per stream directory, also within one process. When several producers, such
 // as every job of one collector, write one stream, a SharedWriter owned outside the jobs holds the Writer. It opens

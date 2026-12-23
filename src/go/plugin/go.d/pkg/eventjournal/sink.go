@@ -101,7 +101,7 @@ func openSDKSink(
 	if ownerRetention {
 		position, err = sink.recoverOwnerStream(ctx, dir, source, uniqueOwnerRealtime)
 	} else {
-		position, err = sink.recoverMachineStream(ctx, filepath.Join(dir, host.MachineID().String()), source)
+		position, err = sink.recoverMachineStream(ctx, filepath.Join(dir, host.MachineID().String()), source, policy.MaxSize > 0)
 	}
 	if err != nil {
 		return nil, err

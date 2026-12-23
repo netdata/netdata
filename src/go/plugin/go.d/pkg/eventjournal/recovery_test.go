@@ -197,7 +197,7 @@ func TestOpenContinuesAfterDamagedHeader(t *testing.T) {
 					sink := tc.open(t, dir, testPolicy)
 					writeObservedTestRow(t, sink, time.Now(), "new row")
 					require.NoError(t, sink.sync())
-					online, _, err := readJournalHeader(sink.log.ActivePath())
+					online, _, err := readJournalHeader(sink.log.ActivePath(), false)
 					require.NoError(t, err)
 					assert.True(t, online)
 					require.NoError(t, sink.close())
