@@ -1,0 +1,155 @@
+version: v1
+context_namespace: tengine
+
+# Keep the existing chart IDs and default display order.
+groups:
+  - family: bandwidth
+    metrics:
+      - bytes_in
+      - bytes_out
+    charts:
+      - id: bandwidth_total
+        context: bandwidth_total
+        title: Bandwidth
+        units: B/s
+        type: area
+        dimensions:
+          - selector: bytes_in
+            name: in
+          - selector: bytes_out
+            name: out
+            options:
+              multiplier: -1
+
+  - family: connections
+    metrics:
+      - conn_total
+    charts:
+      - id: connections_total
+        context: connections_total
+        title: Connections
+        units: connections/s
+        priority: 70001
+        dimensions:
+          - selector: conn_total
+            name: accepted
+
+  - family: requests
+    metrics:
+      - req_total
+      - http_2xx
+      - http_3xx
+      - http_4xx
+      - http_5xx
+      - http_other_status
+      - http_200
+      - http_206
+      - http_302
+      - http_304
+      - http_403
+      - http_404
+      - http_416
+      - http_499
+      - http_500
+      - http_502
+      - http_503
+      - http_504
+      - http_508
+      - http_other_detail_status
+    charts:
+      - id: requests_total
+        context: requests_total
+        title: Requests
+        units: requests/s
+        priority: 70002
+        dimensions:
+          - selector: req_total
+            name: processed
+      - id: requests_per_response_code_family_total
+        context: requests_per_response_code_family_total
+        title: Requests Per Response Code Family
+        units: requests/s
+        type: stacked
+        priority: 70003
+        dimensions:
+          - selector: http_2xx
+            name: 2xx
+          - selector: http_5xx
+            name: 5xx
+          - selector: http_3xx
+            name: 3xx
+          - selector: http_4xx
+            name: 4xx
+          - selector: http_other_status
+            name: other
+      - id: requests_per_response_code_detailed_total
+        context: requests_per_response_code_detailed_total
+        title: Requests Per Response Code Detailed
+        units: requests/s
+        type: stacked
+        priority: 70004
+        dimensions:
+          - selector: http_200
+            name: "200"
+          - selector: http_206
+            name: "206"
+          - selector: http_302
+            name: "302"
+          - selector: http_304
+            name: "304"
+          - selector: http_403
+            name: "403"
+          - selector: http_404
+            name: "404"
+          # The original collector published the 416 counter under this name.
+          - selector: http_416
+            name: "419"
+          - selector: http_499
+            name: "499"
+          - selector: http_500
+            name: "500"
+          - selector: http_502
+            name: "502"
+          - selector: http_503
+            name: "503"
+          - selector: http_504
+            name: "504"
+          - selector: http_508
+            name: "508"
+          - selector: http_other_detail_status
+            name: other
+
+  - family: upstream
+    metrics:
+      - ups_req
+      - ups_tries
+      - http_ups_4xx
+      - http_ups_5xx
+    charts:
+      - id: requests_upstream_total
+        context: requests_upstream_total
+        title: Number Of Requests Calling For Upstream
+        units: requests/s
+        priority: 70005
+        dimensions:
+          - selector: ups_req
+            name: requests
+      - id: tries_upstream_total
+        context: tries_upstream_total
+        title: Number Of Times Calling For Upstream
+        units: calls/s
+        priority: 70006
+        dimensions:
+          - selector: ups_tries
+            name: calls
+      - id: requests_upstream_per_response_code_family_total
+        context: requests_upstream_per_response_code_family_total
+        title: Upstream Requests Per Response Code Family
+        units: requests/s
+        type: stacked
+        priority: 70007
+        dimensions:
+          - selector: http_ups_4xx
+            name: 4xx
+          - selector: http_ups_5xx
+            name: 5xx

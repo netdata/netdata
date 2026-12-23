@@ -245,9 +245,9 @@ modules:
               chart_type: stacked
               dimensions:
                 - name: 2xx
+                - name: 5xx
                 - name: 3xx
                 - name: 4xx
-                - name: 5xx
                 - name: other
             - name: tengine.requests_per_response_code_detailed_total
               description: Requests Per Response Code Detailed
