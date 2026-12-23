@@ -2,36 +2,22 @@
 
 package squid
 
-import (
-	"math"
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-)
+// counterMetrics has a metric for every charted counter, by the name of the counter.
+type counterMetrics map[string]metrix.SnapshotCounter
 
-var counterFields = []metrix.MeasureFieldSpec{
-	{Name: "client_http.kbytes_in"},
-	{Name: "client_http.kbytes_out"},
-	{Name: "client_http.hit_kbytes_out"},
-	{Name: "client_http.requests"},
-	{Name: "client_http.hits"},
-	{Name: "client_http.errors"},
-	{Name: "server.all.kbytes_in"},
-	{Name: "server.all.kbytes_out"},
-	{Name: "server.all.requests"},
-	{Name: "server.all.errors"},
-}
-
-// Snapshot gauge fields keep missing counters as gaps even on the first poll.
-// The template marks the totals as incremental so the Agent computes rates.
-func newCounters(store metrix.CollectorStore) metrix.SnapshotMeasureSetGauge {
+func newCounterMetrics(store metrix.CollectorStore) counterMetrics {
 	meter := store.Write().SnapshotMeter("")
-	return meter.MeasureSetGauge("counters", metrix.WithMeasureSetFields(counterFields...))
+	metrics := make(counterMetrics, len(chartedCounters))
+	for _, name := range chartedCounters {
+		metrics[name] = meter.Counter(name)
+	}
+	return metrics
 }
 
-func newCounterValues() map[string]metrix.SampleValue {
-	values := make(map[string]metrix.SampleValue, len(counterFields))
-	for _, field := range counterFields {
-		values[field.Name] = math.NaN()
+func (m counterMetrics) observe(counters counterValues) {
+	for name, value := range counters {
+		m[name].ObserveTotal(value)
 	}
-	return values
 }

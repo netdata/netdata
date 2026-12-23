@@ -1,33 +1,32 @@
 version: v1
 context_namespace: squid
 
-# Keep the original chart IDs and display order.
+# Keep the existing chart IDs and default order.
 groups:
   - family: clients
     metrics:
-      - counters_client_http.kbytes_in
-      - counters_client_http.kbytes_out
-      - counters_client_http.hit_kbytes_out
-      - counters_client_http.requests
-      - counters_client_http.hits
-      - counters_client_http.errors
+      - client_http.kbytes_in
+      - client_http.kbytes_out
+      - client_http.hit_kbytes_out
+      - client_http.requests
+      - client_http.hits
+      - client_http.errors
     charts:
       - id: clients_net
         context: clients_net
         title: Squid Client Bandwidth
         units: kilobits/s
         type: area
-        algorithm: incremental
         dimensions:
-          - selector: counters_client_http.kbytes_in
+          - selector: client_http.kbytes_in
             name: in
             options:
               multiplier: 8
-          - selector: counters_client_http.kbytes_out
+          - selector: client_http.kbytes_out
             name: out
             options:
               multiplier: -8
-          - selector: counters_client_http.hit_kbytes_out
+          - selector: client_http.hit_kbytes_out
             name: hits
             options:
               multiplier: -8
@@ -36,23 +35,22 @@ groups:
         title: Squid Client Requests
         units: requests/s
         priority: 70001
-        algorithm: incremental
         dimensions:
-          - selector: counters_client_http.requests
+          - selector: client_http.requests
             name: requests
-          - selector: counters_client_http.hits
+          - selector: client_http.hits
             name: hits
-          - selector: counters_client_http.errors
+          - selector: client_http.errors
             name: errors
             options:
               multiplier: -1
 
   - family: servers
     metrics:
-      - counters_server.all.kbytes_in
-      - counters_server.all.kbytes_out
-      - counters_server.all.requests
-      - counters_server.all.errors
+      - server.all.kbytes_in
+      - server.all.kbytes_out
+      - server.all.requests
+      - server.all.errors
     charts:
       - id: servers_net
         context: servers_net
@@ -60,13 +58,12 @@ groups:
         units: kilobits/s
         type: area
         priority: 70002
-        algorithm: incremental
         dimensions:
-          - selector: counters_server.all.kbytes_in
+          - selector: server.all.kbytes_in
             name: in
             options:
               multiplier: 8
-          - selector: counters_server.all.kbytes_out
+          - selector: server.all.kbytes_out
             name: out
             options:
               multiplier: -8
@@ -75,11 +72,10 @@ groups:
         title: Squid Server Requests
         units: requests/s
         priority: 70003
-        algorithm: incremental
         dimensions:
-          - selector: counters_server.all.requests
+          - selector: server.all.requests
             name: requests
-          - selector: counters_server.all.errors
+          - selector: server.all.errors
             name: errors
             options:
               multiplier: -1
