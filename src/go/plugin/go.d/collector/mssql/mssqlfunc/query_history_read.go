@@ -584,17 +584,10 @@ func missingReason(ctx context.Context, err error) string {
 	case 976, 978, 979, 982, 983:
 		return missingReplica
 	}
-	if deniesDatabase(err) {
+	if isPermissionError(err) {
 		return missingPermission
 	}
 	return fmt.Sprintf("No data from databases that failed with %q", sqlErr.Message)
-}
-
-// deniesDatabase reports whether the login may not read a database. Depending on its other grants, SQL Server says that
-// the permission is missing or that the login cannot access the database.
-func deniesDatabase(err error) bool {
-	var sqlErr mssqlDriver.Error
-	return isPermissionError(err) || errors.As(err, &sqlErr) && sqlErr.Number == 916
 }
 
 // compareNumbers orders the numbers of one column. A missing number is the lowest.
