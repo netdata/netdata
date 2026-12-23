@@ -50,7 +50,6 @@ groups:
       - server.all.kbytes_in
       - server.all.kbytes_out
       - server.all.requests
-      - server.all.errors
     charts:
       - id: servers_net
         context: servers_net
@@ -75,7 +74,3 @@ groups:
         dimensions:
           - selector: server.all.requests
             name: requests
-          - selector: server.all.errors
-            name: errors
-            options:
-              multiplier: -1
