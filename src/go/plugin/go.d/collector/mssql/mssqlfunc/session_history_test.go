@@ -219,6 +219,13 @@ func TestSessionHistory(t *testing.T) {
 		// change the counts of a full analysis.
 		anchored := call(t, `{"anchor":1,`+payload[1:])
 		assert.Empty(t, anchored["data"])
+		// The SDK stamps each response with the wall clock, even for a fixed window.
+		for _, page := range []map[string]any{body, anchored} {
+			chart := page["histogram"].(map[string]any)["chart"].(map[string]any)
+			for _, agent := range chart["agents"].([]any) {
+				delete(agent.(map[string]any), "now")
+			}
+		}
 		assert.Equal(t, body["histogram"], anchored["histogram"])
 		delta := call(t, `{"data_only":true,"delta":true,`+payload[1:])
 		require.Equal(t, sessionhistory.FieldSampleID, delta["histogram_delta"].(map[string]any)["id"])
