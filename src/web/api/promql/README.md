@@ -179,8 +179,8 @@ The `[promql]` section in `netdata.conf` has these settings:
 | `delayed metric name removal` | no |
 
 Write `lookback delta` and `default subquery step` in the same way as the other durations in `netdata.conf`, for example
-`90s`, `5m` or `1h`. A number without a unit is in seconds. The precision is one second. If a value is zero or not
-valid, the Agent writes an error to its log and uses the default.
+`90s`, `5m` or `1h`. A number without a unit is in seconds. The precision is one second: the Agent rounds `500ms` to `1s`.
+The Agent ignores a minus sign. If a value is zero or not valid, the Agent writes an error to its log and uses the default.
 
 Duration expressions are enabled. The optional language switches follow the pinned engine's upstream feature
 contracts. The Agent counts samples and storage work for each query. Implicit sample, memory, work

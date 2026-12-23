@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Everything the Agent's C code and this crate share. The build makes `netdata-promql.h` from this file
-//! (`build.rs`), so a comment on an item here is also the comment that C code gets.
+//! Everything the Agent's C code and this crate share. `build.rs` makes `netdata-promql.h` from `src/agent/interface.rs`,
+//! with all of its comments.
 //!
 //! The rules for both sides:
 //! - One request is one call of `netdata_promql_respond`, on the caller's thread. Nothing outlives the call.

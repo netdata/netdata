@@ -114,9 +114,9 @@ static int respond(struct web_client *client, netdata_promql_endpoint_t endpoint
         promql_body_release(response.body);
         bool stopped = !begun || __atomic_load_n(&operation.stop, __ATOMIC_RELAXED);
         code = stopped ? HTTP_RESP_CLIENT_CLOSED_REQUEST : HTTP_RESP_INTERNAL_SERVER_ERROR;
-        buffer_sprintf(client->response.data, "{\"status\":\"error\",\"errorType\":\"%s\",\"error\":\"%s\"}",
-                       stopped ? "canceled" : "internal",
-                       begun ? "PromQL response construction failed" : "query canceled");
+        buffer_strcat(client->response.data, stopped ?
+            "{\"status\":\"error\",\"errorType\":\"canceled\",\"error\":\"query cancelled\"}" :
+            "{\"status\":\"error\",\"errorType\":\"internal\",\"error\":\"PromQL response construction failed\"}");
     }
 
     if(client->promql_operation_hook) client->promql_operation_hook(client->promql_operation_hook_data, 0);

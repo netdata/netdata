@@ -98,7 +98,7 @@ static int cache_release_case(void) {
 
 // Runs after the shutdown of the operations.
 static int stopping_case(void) {
-    static const char expected[] = "{\"status\":\"error\",\"errorType\":\"canceled\",\"error\":\"query canceled\"}";
+    static const char expected[] = "{\"status\":\"error\",\"errorType\":\"canceled\",\"error\":\"query cancelled\"}";
     size_t native_memory = 0;
     struct web_client *client = web_client_create(&native_memory);
     buffer_strcat(client->url_as_received, "/api/v1/query?query=1&time=1700002804");

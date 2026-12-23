@@ -34,12 +34,19 @@ fn main() {
         .map(|name| (name.to_owned(), c_name(name)))
         .collect();
 
+    // cbindgen leaves out the comment of the file, which has the rules for both sides.
+    let rules: String = source
+        .lines()
+        .filter_map(|line| line.strip_prefix("//!"))
+        .map(|line| format!("\n//{line}"))
+        .collect();
+
     let config = cbindgen::Config {
         language: cbindgen::Language::C,
         include_guard: Some("NETDATA_PROMQL_H".into()),
         header: Some("// SPDX-License-Identifier: GPL-3.0-or-later".into()),
         autogen_warning: Some(format!(
-            "// Made from src/crates/promql-engine/{INTERFACE}. Do not edit."
+            "// Made from src/crates/promql-engine/{INTERFACE}. Do not edit.\n//{rules}"
         )),
         usize_is_size_t: true,
         documentation_style: cbindgen::DocumentationStyle::C99,

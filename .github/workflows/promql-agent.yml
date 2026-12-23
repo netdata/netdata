@@ -54,7 +54,7 @@ jobs:
   agent:
     name: PromQL in the Agent (Debug, internal checks)
     runs-on: ubuntu-latest
-    timeout-minutes: 30 # about 5 minutes locally on 4 logical CPUs; a hosted runner is expected to need 7 to 10
+    timeout-minutes: 45 # two builds of the Agent; a hosted runner is expected to need 15 to 20
     env:
       CARGO_INCREMENTAL: 0
     defaults:
@@ -137,6 +137,21 @@ jobs:
           if-no-files-found: error
           overwrite: true # a re-run of the job uploads under the same name
           retention-days: 7
+      - name: Build the Agent with address and undefined-behaviour checks
+        id: checked
+        if: ${{ !cancelled() && steps.agent.outcome == 'success' }}
+        env:
+          CFLAGS: -O1 -DNETDATA_INTERNAL_CHECKS=1 -DNETDATA_VERIFY_LOCKS=1 -fsanitize=undefined -fno-sanitize-recover=undefined
+        run: |
+          cmake -S . -B build-checked -G Ninja -DENABLE_ADDRESS_SANITIZER=On \
+            -DCMAKE_BUILD_TYPE=Debug -DDEFAULT_FEATURE_STATE=Off \
+            -DENABLE_PLUGIN_SCRIPTS=Off -DENABLE_DASHBOARD=Off -DENABLE_LOG2JOURNAL=Off \
+            -DENABLE_DBENGINE=On -DENABLE_PROMQL=On -DENABLE_UNITTESTS=On
+          cmake --build build-checked --target netdata
+      - name: C and Rust together under these checks
+        if: ${{ !cancelled() && steps.checked.outcome == 'success' }}
+        run: |
+          python3 -m pytest tests/promql-integration/test_agent.py --promql-agent build-checked/netdata --promql-require all
       - name: Generated Go query corpus, PromQL contracts
         # Starts the Agent on a free loopback port in a private directory below the temporary directory, streams
         # two generated children into it and checks the PromQL results against the submitted points.
