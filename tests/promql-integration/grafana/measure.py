@@ -13,7 +13,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from itertools import repeat as repeat_cases
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -150,90 +149,35 @@ def main():
         '--responses', type=Path, help='Existing private directory for complete compressed HTTP response bodies'
     )
     parser.add_argument('--host', action='append', default=[], help='Repeat for selected hosts; omitted means fleet')
-    parser.add_argument('--scope', choices=['host', 'group', 'fleet'])
-    parser.add_argument('--baseline-cohort', help='Named cohort in the frozen baseline manifest')
+    parser.add_argument('--scope', choices=['host', 'group', 'fleet'], required=True)
     parser.add_argument(
         '--select', action='append', default=[], help='Catalogue ID substring; repeat to select a cohort'
     )
-    parser.add_argument('--duration', type=int)
-    parser.add_argument('--step', type=int)
-    parser.add_argument('--deadline', type=int)
-    parser.add_argument('--reference-deadline', type=int, metavar='SECONDS',
-                        help='Replay a frozen cohort for result comparison under a longer deadline')
-    parser.add_argument('--concurrency', type=int, choices=[1, 2, 4, 8])
-    parser.add_argument('--repeats', type=int)
+    parser.add_argument('--duration', type=int, default=900)
+    parser.add_argument('--step', type=int, default=30)
+    parser.add_argument('--deadline', type=int, default=25)
+    parser.add_argument('--concurrency', type=int, choices=[1, 2, 4, 8], default=1)
+    parser.add_argument('--repeats', type=int, default=1)
     parser.add_argument('--end', type=int)
     parser.add_argument('--instant', action='store_true', help='Evaluate all selected expressions as alert instants')
     parser.add_argument('--plan', action='store_true', help='Describe request counts without querying or writing')
     args = parser.parse_args()
-    binding = {}
-    if args.reference_deadline is not None and not args.baseline_cohort:
-        parser.error('--reference-deadline requires a frozen cohort')
-    if args.baseline_cohort:
-        from baseline import manifest
-        if (
-            args.scope
-            or args.select
-            or args.instant
-            or any(
-                value is not None for value in (args.duration, args.step, args.deadline, args.concurrency, args.repeats)
-            )
-        ):
-            parser.error('the frozen cohort supplies scope, selectors, mode, grids, deadlines and concurrency')
-        frozen = manifest(args.end)
-        if args.baseline_cohort not in frozen['cohorts']:
-            parser.error('unknown frozen cohort: ' + args.baseline_cohort)
-        cohort = frozen['cohorts'][args.baseline_cohort]
-        args.scope, args.step, args.deadline = cohort['scope'], cohort['step'], cohort['deadline']
-        args.concurrency, args.repeats = cohort['concurrency'], cohort['repeats']
-        start, end = cohort['start'], cohort['end']
-        args.duration = end - start
-        if len(set(args.host)) != cohort['hosts_selected'] or len(args.host) != cohort['hosts_selected']:
-            parser.error('frozen cohort requires %d distinct hosts' % cohort['hosts_selected'])
-        batches = [[] for _ in range(args.repeats)]
-        for row in cohort['requests']:
-            case = {'id': row['id'], 'title': row['id']}
-            target = {'expr': row['expression'], 'instant': row['instant'],
-                      'rate_interval_seconds': cohort['rate_interval_seconds']}
-            batches[row['repeat']].append((case, target))
-        cases_per_repeat = len(batches[0])
-        completed = len(cohort['requests'])
-        binding = {'baseline_cohort': args.baseline_cohort, 'clock': frozen['clock'],
-                   'manifest_runner_sha256': hashlib.sha256((HERE / 'baseline.py').read_bytes()).hexdigest(),
-                   'manifest_sha256': hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest(),
-                   'host_selection_sha256': hashlib.sha256(json.dumps(args.host).encode()).hexdigest()}
-        if args.reference_deadline is not None:
-            if args.reference_deadline <= cohort['deadline']:
-                parser.error('the reference deadline must exceed the frozen deadline')
-            binding.update(reference_only=True, frozen_deadline=cohort['deadline'])
-            args.deadline = args.reference_deadline
-    else:
-        if not args.scope:
-            parser.error('--scope is required for catalogue runs')
-        args.duration = 900 if args.duration is None else args.duration
-        args.step = 30 if args.step is None else args.step
-        args.deadline = 25 if args.deadline is None else args.deadline
-        args.concurrency = 1 if args.concurrency is None else args.concurrency
-        args.repeats = 1 if args.repeats is None else args.repeats
-        if min(args.duration, args.step, args.deadline, args.repeats) <= 0:
-            parser.error('durations, step, deadline and repeats must be positive')
-        if (args.scope == 'host' and len(args.host) != 1 or args.scope == 'group' and len(args.host) < 2 or
-                args.scope == 'fleet' and args.host):
-            parser.error('scope must agree with host selection')
-        finish = int(time.time()) if args.end is None else args.end
-        end = finish // args.step * args.step
-        start = (end - args.duration) // args.step * args.step
-        cases = workloads(args.select)
-        if not cases:
-            parser.error('no matching workload')
-        cases_per_repeat = len(cases)
-        completed = cases_per_repeat * args.repeats
-        batches = repeat_cases(cases, args.repeats)
+    if min(args.duration, args.step, args.deadline, args.repeats) <= 0:
+        parser.error('durations, step, deadline and repeats must be positive')
+    if (args.scope == 'host' and len(args.host) != 1 or args.scope == 'group' and len(args.host) < 2 or
+            args.scope == 'fleet' and args.host):
+        parser.error('scope must agree with host selection')
+    finish = int(time.time()) if args.end is None else args.end
+    end = finish // args.step * args.step
+    start = (end - args.duration) // args.step * args.step
+    cases = workloads(args.select)
+    if not cases:
+        parser.error('no matching workload')
+    completed = len(cases) * args.repeats
     plan = {'schema': 1, 'scope': args.scope, 'hosts_selected': len(args.host), 'start': start, 'end': end,
             'step': args.step, 'deadline': args.deadline, 'concurrency': args.concurrency,
-            'repeats': args.repeats, 'cases': cases_per_repeat,
-            'instant_override': args.instant or args.baseline_cohort == 'instant-fleet',
-            'rate_scrape_interval_seconds': 1, **binding,
+            'repeats': args.repeats, 'cases': len(cases),
+            'instant_override': args.instant, 'rate_scrape_interval_seconds': 1,
             'response_bodies': args.responses is not None,
             'cache_state': 'uncontrolled live cache; repeated passes are warm candidates, not guaranteed cold/warm',
             'runner_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
@@ -245,31 +189,18 @@ def main():
     if not parent.is_dir() or args.output.suffixes[-2:] != ['.jsonl', '.gz']:
         parser.error('output must be a new .jsonl.gz file under an existing directory')
     cohort_started = time.monotonic()
-    unexercised = []
     with args.output.open('xb') as destination, gzip.GzipFile(fileobj=destination, mode='wb', mtime=0) as compressed:
         def emit(value):
             compressed.write((json.dumps(value, allow_nan=False) + '\n').encode())
             compressed.flush()
             destination.flush()
         emit({'plan': plan})
-        for repeat, cases in enumerate(batches):
+        for repeat in range(args.repeats):
             def run(item, repeat=repeat):
                 case, target = item
-                template = target['expr']
-                if 'rate_interval_seconds' in target:
-                    template = template.replace('$__rate_interval', f"{target['rate_interval_seconds']}s")
-                expression = interpolate(template, args.host, args.step, args.duration)
+                expression = interpolate(target['expr'], args.host, args.step, args.duration)
                 measured = request(args.url, expression, args.instant or target.get('instant', False), start, end,
                                    args.step, args.deadline, responses=args.responses)
-                if args.baseline_cohort in ('controls', 'controls-host') and case['id'] != 'cheap-constant':
-                    stats = (measured.get('stats') or {}).get('netdata', {})
-                    selection = stats.get('selection', {})
-                    if case['id'] == 'broad-metadata':
-                        measured['control_exercised'] = (measured.get('outcome') == 'empty' and
-                                                         selection.get('metricsVisited', 0) > 0)
-                    else:
-                        measured['control_exercised'] = (measured.get('outcome') == 'nonempty' and
-                                                         stats.get('samplesFetched', 0) > 0)
                 return {
                     'id': case['id'],
                     'title': case['title'],
@@ -282,28 +213,16 @@ def main():
                 futures = [pool.submit(run, case) for case in cases]
                 for future in as_completed(futures):
                     record = future.result()
-                    if record.get('control_exercised') is False:
-                        unexercised.append({'id': record['id'], 'repeat': repeat})
                     emit(record)
                     print(
                         json.dumps({key: record.get(key) for key in ['id', 'repeat', 'outcome', 'seconds', 'series']}),
                         flush=True,
                     )
         elapsed = time.monotonic() - cohort_started
-        if args.baseline_cohort and (
-            hashlib.sha256((HERE / 'baseline.py').read_bytes()).hexdigest() != binding['manifest_runner_sha256']
-            or hashlib.sha256(Path(__file__).read_bytes()).hexdigest() != plan['runner_sha256']
-            or frozen != manifest(args.end)
-        ):
-            raise RuntimeError('runner or frozen capture changed during the cohort')
         summary = {'completed_requests': completed, 'seconds': elapsed,
                    'requests_per_second': completed / elapsed}
-        if args.baseline_cohort in ('controls', 'controls-host'):
-            summary['unexercised_controls'] = sorted(unexercised, key=lambda row: (row['repeat'], row['id']))
         emit({'summary': summary})
         print(json.dumps({'summary': summary}), flush=True)
-    if unexercised:
-        parser.exit(1, 'qualification controls missed their declared coverage; see the recorded summary\n')
 
 
 if __name__ == '__main__':

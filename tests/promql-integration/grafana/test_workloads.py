@@ -10,7 +10,6 @@ import unittest
 
 import pytest
 
-from baseline import manifest
 from measure import interpolate, result_fingerprints, semantic_digest, workloads
 import places
 from workloads import EXISTING_DASHBOARDS, HERE, build, catalogue
@@ -38,59 +37,6 @@ class WorkloadTests(unittest.TestCase):
         """The engine's query helper program; skips the test, or fails it when required, when it is missing."""
         self.toolbox.need('helpers')
         return self.toolbox.find('helpers')['query']
-
-    def test_frozen_replay_and_clock(self):
-        frozen = manifest()['cohorts']
-        catalogue = json.loads((HERE / 'workload-catalogue.json').read_text())
-        order = {case['id']: i for i, case in enumerate(catalogue['workloads'])}
-        counts = {'fleet4': 136, 'instant-fleet': 136, 'focus-host': 16, 'focus-group': 16,
-                  'focus-fleet': 16, 'focus-fleet8': 16, 'focus-6h': 8, 'focus-24h': 8, 'focus-7d': 8}
-        self.assertEqual({name: len(frozen[name]['requests']) for name in counts}, counts)
-        self.assertEqual(sum(case['instant'] for case in frozen['fleet4']['requests']), 16)
-        self.assertTrue(all(case['instant'] for case in frozen['instant-fleet']['requests']))
-        self.assertEqual(frozen['focus-fleet8']['concurrency'], 8)
-        self.assertEqual(frozen['focus-group']['hosts_selected'], 2)
-        for name in counts:
-            cases = frozen[name]['requests']
-            sequence = [(case['repeat'], order[case['id']]) for case in cases]
-            self.assertEqual(sequence, sorted(sequence), name)
-            self.assertEqual(len({(case['id'], case['repeat']) for case in cases}), len(cases))
-            self.assertEqual(frozen[name]['deadline'], 25)
-        shifted = manifest(1800000123)['cohorts']
-        self.assertEqual(shifted['focus-7d']['end'], 1800000000)
-        self.assertEqual(shifted['focus-7d']['start'], 1800000000 - 7 * 86400)
-        for name in counts:
-            self.assertEqual(frozen[name]['requests'], shifted[name]['requests'])
-
-    def test_frozen_leaf_sites_and_controls(self):
-        cohorts = manifest(1800000000)['cohorts']
-        for source, seconds in [('fleet4', 31), ('focus-6h', 61), ('focus-24h', 301), ('focus-7d', 1801)]:
-            grid = cohorts['leaves-' + source]
-            average = next(row for row in grid['requests'] if row['id'] == 'service-average')
-            self.assertEqual(average['origin'], 'constructed')
-            self.assertEqual(average['range_window_seconds'], seconds)
-            self.assertIn(f'[{seconds}s]', interpolate(average['expression'], [], grid['step'], 0))
-        outer = cohorts['focus-7d']
-        for window, step in [(300, 30), (300, 60), (1800, 60)]:
-            child = cohorts[f'leaves-focus-7d-child-{window}s-{step}s']
-            self.assertEqual((child['start'], child['end'], child['step']),
-                             (outer['start'] - window + step, outer['end'], step))
-        witness = cohorts['tier-count']['requests'][0]
-        self.assertEqual(witness['origin'], 'constructed')
-        self.assertEqual(len(witness['parents']), 2)
-        self.assertIn('[5m]', witness['expression'])
-        self.assertEqual(witness['range_window_seconds'], 300)
-        self.assertEqual(cohorts['controls-host']['hosts_selected'], 1)
-
-    def test_extended_reference_keeps_the_frozen_workload(self):
-        command = [sys.executable, str(HERE / 'measure.py'), '--baseline-cohort', 'focus-7d',
-                   '--plan', '--url', 'http://127.0.0.1', '--output', 'unused.jsonl.gz']
-        timed = json.loads(subprocess.check_output(command, timeout=SECONDS))
-        reference = json.loads(subprocess.check_output(command + ['--reference-deadline', '90'], timeout=SECONDS))
-        self.assertEqual(timed['deadline'], 25)
-        self.assertEqual(reference, timed | {'deadline': 90, 'reference_only': True, 'frozen_deadline': 25})
-        invalid = subprocess.run(command + ['--reference-deadline', '25'], capture_output=True, timeout=SECONDS)
-        self.assertNotEqual(invalid.returncode, 0)
 
     def test_semantic_digest_covers_diagnostics(self):
         result = {'status': 'success', 'data': {'resultType': 'matrix', 'result': []}, 'infos': ['one']}

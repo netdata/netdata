@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Calibrate the frozen input-free HTTP control across alternating isolated Agent launches."""
+"""Calibrate an input-free HTTP control across alternating isolated Agent launches."""
 
 import argparse
 import hashlib
@@ -10,16 +10,18 @@ import statistics
 import tempfile
 from pathlib import Path
 
-from grafana.baseline import manifest
 from live import qualify, request, target
 from storage import REPO, safe_parent, sha256, source_binding
 
+# The control: a constant over 15 minutes, which reads no stored data.
+CONTROL = {"id": "cheap-constant", "query": "vector(1)", "duration": 900, "step": 30, "timeout": "25s"}
+
 
 def observe(ready, samples):
-    cohort = manifest(ready["base"])["cohorts"]["controls"]
-    case = next(row for row in cohort["requests"] if row["id"] == "cheap-constant")
-    start, end, step = (cohort[key] for key in ("start", "end", "step"))
-    path = target("query_range", {"query": case["expression"], "timeout": f'{cohort["deadline"]}s',
+    step = CONTROL["step"]
+    end = ready["base"] // step * step
+    start = end - CONTROL["duration"]
+    path = target("query_range", {"query": CONTROL["query"], "timeout": CONTROL["timeout"],
                                   "start": start, "end": end, "step": step, "stats": "all", "options": "absolute"})
     expected = {"status": "success", "data": {"resultType": "matrix", "result": [
         {"metric": {}, "values": [[t, "1"] for t in range(start, end + 1, step)]}]}}
@@ -36,7 +38,7 @@ def observe(ready, samples):
         if sample:
             times.append(wire["wire_elapsed_ns"])
     binding = json.dumps([path, expected], sort_keys=True, separators=(",", ":")).encode()
-    return {"case": case["id"], "input_and_result_sha256": hashlib.sha256(binding).hexdigest(),
+    return {"case": CONTROL["id"], "input_and_result_sha256": hashlib.sha256(binding).hexdigest(),
             "samples_ns": times, "p95_ns": p95(times)}
 
 
@@ -45,7 +47,7 @@ def p95(values):
 
 
 def harness_identity():
-    files = ["calibrate.py", "live.py", "storage.py", "grafana/baseline.py"]
+    files = ["calibrate.py", "live.py", "storage.py"]
     return source_binding() | {name: sha256(Path(__file__).parent / name) for name in files}
 
 
