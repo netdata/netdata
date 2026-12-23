@@ -49,7 +49,7 @@ modules:
             The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
 
             - The `net_listeners` discoverer matches a Squid process that listens on port 3128, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
-            - The `docker` discoverer matches containers of an image named `squid`, such as `ubuntu/squid`, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`. By default, Squid in a container rejects requests from outside the container, so allow the address of Netdata first, as Prerequisites shows.
+            - The `docker` discoverer matches containers of an image named `squid` in a namespace or registry, such as `ubuntu/squid`, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`. By default, Squid in a container rejects requests from outside the container, so allow the address of Netdata first, as Prerequisites shows.
 
             The discovered jobs use plain HTTP and no credentials. If your Squid listens on another port, uses HTTPS, or requires a password or a proxy login, add a job to `go.d/squid.conf` as the examples show. A job with the same name replaces the discovered one.
         limits:
@@ -68,6 +68,8 @@ modules:
             ```
 
             If your `squid.conf` has no active `access_log` line, add both lines. With only the first one, Squid writes no access log at all.
+
+            These lines also hide the requests to the cache manager that Squid rejects, so add them when Netdata already collects the counters.
     setup:
       prerequisites:
         list:
@@ -87,7 +89,7 @@ modules:
             description: |
               By default, Squid shows its counters only to requests from `127.0.0.1` and `::1`. It rejects Netdata on another host, Netdata in a container with its own network, and Netdata on the host of a Squid container.
 
-              1. Add these lines to `squid.conf`, usually in `/etc/squid`, above the line `http_access deny manager`:
+              1. Add these lines to `squid.conf`, usually in `/etc/squid`, above the first `http_access` line:
 
                  ```text
                  acl netdata src 192.0.2.10
@@ -96,6 +98,8 @@ modules:
 
                  Replace `192.0.2.10` with the address that Squid sees. If Squid runs in a container and Netdata on its host, this is the gateway of the container network, such as `172.17.0.1`. The access log of Squid shows the address of every rejected request.
 
+                 The rule lets this address read all reports of the cache manager that have no password, not only the counters. It does not let it use the proxy.
+
                  On Debian and Ubuntu, do not use a file in `/etc/squid/conf.d`: Squid reads these files after the line `http_access deny manager`, so the rule has no effect.
 
               2. Reload the configuration, which does not stop Squid:
@@ -103,6 +107,8 @@ modules:
                  ```bash
                  sudo squid -k reconfigure
                  ```
+
+                 For Squid in a container, change the `squid.conf` that you mount into it, and restart the container.
 
               3. Repeat the `curl` command from the previous step.
       configuration:
@@ -121,7 +127,7 @@ modules:
               required: true
               group: Target
               detailed_description: |
-                The address and port in the `http_port` or `https_port` setting of Squid. Leave out the path: Netdata adds `/squid-internal-mgr/counters`.
+                The address and port in the `http_port` or `https_port` setting of Squid. Use a port without `intercept`, and leave out the path: Netdata adds `/squid-internal-mgr/counters`.
             - name: timeout
               description: HTTP request timeout, in seconds.
               default_value: 1
@@ -179,7 +185,7 @@ modules:
               detailed_description: |
                 Who receives `proxy_username` and `proxy_password` depends on `proxy_url`:
 
-                - Without `proxy_url`, Netdata sends them to the monitored Squid. Set them if Squid requires a proxy login.
+                - Without `proxy_url`, Netdata sends them to the monitored Squid. Set them if Squid requires a proxy login. If the proxy environment variables apply to `url`, their proxy receives them instead. To prevent this, add the host of Squid to `NO_PROXY`.
                 - With `proxy_url`, Netdata sends them to that proxy. They replace any credentials in its URL.
             - name: proxy_password
               description: Password for proxy authentication.
@@ -326,7 +332,16 @@ modules:
 
               A job that uses a secret reference logs the message only up to `(HTTP 404 Not Found)`.
             fix: |
-              Set `url` to the address of Squid without a path, for example `http://127.0.0.1:3128`. If `squid.conf` has a `cachemgr_passwd disable` line that lists `counters` or `all`, remove that word, or the whole line if nothing else remains, and reload Squid.
+              Set `url` to the address of Squid without a path, for example `http://127.0.0.1:3128`. If `squid.conf` has a `cachemgr_passwd disable` line for `counters` or `all`, add this line above it, and reload Squid. It opens only the counters, and the other reports stay disabled:
+
+              ```text
+              cachemgr_passwd none counters
+              ```
+          - error: "GET '`url`/squid-internal-mgr/counters' returned HTTP status code: 400"
+            cause: |
+              `url` has a path. Squid then does not recognize the request for its counters.
+            fix: |
+              Set `url` to the address of Squid without a path, for example `http://127.0.0.1:3128`.
           - error: "the response has no Squid counters"
             cause: |
               Another web server answered, or a proxy between Netdata and Squid returned its own page, such as a login page.
@@ -350,9 +365,10 @@ modules:
               Run the `curl` command from Prerequisites with the address in `url`. If it does not finish, check the address, the port, and the firewall. If it succeeds slowly, raise `timeout`.
           - error: "error on HTTP request to '`url`/squid-internal-mgr/counters': Get \"`url`/squid-internal-mgr/counters\": read tcp `address`->`address`: read: connection reset by peer"
             cause: |
-              `url` starts with `http://`, but Squid serves HTTPS on this port (`https_port`).
+              - `url` starts with `http://`, but Squid serves HTTPS on this port (`https_port`).
+              - The port is only for intercepted traffic (`http_port` with `intercept`), and does not answer direct requests.
             fix: |
-              Start `url` with `https://`, or set it to a port from an `http_port` line in `squid.conf`.
+              If the port serves HTTPS, start `url` with `https://`. Otherwise set `url` to a port from an `http_port` line without `intercept` in `squid.conf`. If there is none, add one, for example `http_port 127.0.0.1:3129`, and restart Squid.
           - error: "error on HTTP request to '`url`/squid-internal-mgr/counters': Get \"`url`/squid-internal-mgr/counters\": http: server gave HTTP response to HTTPS client"
             cause: |
               `url` starts with `https://`, but Squid serves plain HTTP on this port (`http_port`).
@@ -407,7 +423,9 @@ modules:
       description: |
         Some dimensions are drawn below zero, so that they are easy to tell apart: `out` and `hits` in the bandwidth charts, and `errors` in the request charts. A value of -10 means 10 per second.
 
-        `hits` is the part that Squid served from its cache. It is included in the client `requests` and `out`. `errors` of the clients are requests that Squid denied or could not complete, and they are included in `requests`.
+        `hits` is the part that Squid served from its cache. It is included in the client `requests` and `out`.
+
+        The client `errors` are requests that Squid denied or could not complete, for example because a server did not respond. They are included in the client `requests`. Current Squid versions do not count the errors of servers separately, so `errors` in Squid Server Requests stays at zero.
       availability: []
       scopes:
         - name: Squid instance
