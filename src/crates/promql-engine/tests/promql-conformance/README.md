@@ -731,7 +731,7 @@ The harness directory, by role:
 | `testdata.sha256` | The SHA-256 of each test data file. |
 | `pytest.ini` | pytest settings. |
 | `DESIGN.md` | The design decisions and contracts of the engine. |
-| `CONTROL_POLLING.md` | The engine's control checks and their deadline clock budget. |
+| `CONTROL_POLLING.md` | The places where the engine checks for a cancellation or a deadline. |
 
 The five tools:
 
@@ -754,7 +754,7 @@ git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/extraction
 ## Related documents and history
 
 - [DESIGN.md](DESIGN.md): the design decisions and contracts of the engine.
-- [CONTROL_POLLING.md](CONTROL_POLLING.md): the control checks and the deadline clock budget.
+- [CONTROL_POLLING.md](CONTROL_POLLING.md): the places where the engine checks for a cancellation or a deadline.
 - `contract.json`: the pinned reference, the profiles and the numerical contract.
 - [The crate's README](../../README.md).
 - [PromQL integration tests](../../../../../tests/promql-integration/README.md): tests with a running Agent.

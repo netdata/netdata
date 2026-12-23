@@ -28,8 +28,8 @@ Use the Netdata root's review and approval rules; source moves do not requalify 
 - `functions/`: kernels by kind: `aggregate/`, `binary/`, `range/`, `info/`, `temporal_quantile/`.
 - `histogram/`: native and classic histogram values and kernels.
 - `storage/`: the provider interface and its point cursor, control, and the bounds the engine puts on what it reads.
-- `base/`: observations (counts, timers, executions), statistics. `support/`: interruptible heap sort,
-  compensated sums, position index.
+- `base/`: observations (counts, timers, executions), statistics. `support/`: compensated sums, position
+  index.
 - What reproduces Go rather than PromQL is in [go-compat](../go-compat), in crates that must not depend on the engine:
   `go-regex` (regexes and the label matcher built on them) and `go-std` (math, number text, sorting, dates).
 - `c_abi/`: the C boundary. `testing/`: test storage, owned samples, fixtures and the helper programs' JSON codec.

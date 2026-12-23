@@ -24,7 +24,7 @@ of the repository.
 | Running the harness, how answers are compared, the known differences | [the harness guide](README.md) |
 | The workflow and rules for an engine change | [the conformance workflow](../../../../../.agents/skills/tests-promql-conformance/SKILL.md) |
 | The pinned reference, the profiles and the numerical contract as data | [contract.json](contract.json) |
-| Control checks and the deadline clock budget, site by site | [CONTROL_POLLING.md](CONTROL_POLLING.md) |
+| Where the engine checks its control | [CONTROL_POLLING.md](CONTROL_POLLING.md) |
 | The Agent's provider, API and storage decisions | [the Agent's integration design](../../../../web/api/promql/DESIGN.md) |
 | Change records, measurements, earlier qualification runs | git history. The earlier 6,186-line version of this file holds them: `git show 716d5007da:src/crates/promql-engine/tests/promql-conformance/DESIGN.md` |
 
@@ -404,12 +404,14 @@ of the repository.
 
 ### Control
 
-- Every loop of the engine whose length depends on the input MUST check the cancellation flag at each item and read
-  the deadline clock at least once per `CONTROL_STRIDE` (1,024) items. The crates under `src/crates/go-compat` know no
-  control; Go's sort calls the caller's check at each step. `Control::check` reads the clock once per `CLOCK_CHECKS`
-  (64) full checks; `Control::check_now` reads it before provider calls (`storage/mod.rs`).
-  [CONTROL_POLLING.md](CONTROL_POLLING.md) owns the sites, the known exceptions and the tests. Those tests pin the
-  listed sites; no test checks the rule for every loop.
+- **Rule.** A query that is cancelled, or whose deadline has passed, MUST end within about a second. The engine checks
+  the flag and the clock together, at a few places: before provider calls, at each evaluation step and operator, every
+  1,024 points or rows, and at each output chunk. The code between two checks MUST NOT take a control or return an
+  interruption. The crates under `src/crates/go-compat` know no control; Go's sort calls the caller at each step.
+  [CONTROL_POLLING.md](CONTROL_POLLING.md) lists the places and the tests.
+  - Reason: checking every item made most functions of the engine able to fail, although only an interruption could
+    make them fail, and the clock then needed a budget to stay cheap. The clients' own cancellation takes about a
+    second to arrive, so a finer check gains nothing. Prometheus also checks at a few places.
 - **Concurrent executions.** A compiled query is immutable: several threads MAY execute one `CompiledQuery`
   (`eval/execution/mod.rs`) at the same time, each execution with its own context, and a control MAY be cancelled
   from another thread while they run. `Engine`, `CompiledQuery` and `CoreControl` are `Send + Sync`. The release of a

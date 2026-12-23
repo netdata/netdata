@@ -75,8 +75,8 @@
     "future_policy": "Device-adaptive enforcement remains a later runtime/integration design; no fixed profile or adaptive formula selected.",
     "status": "Implemented independent Rust/C-interface expression runtime; finite native/foreign, ownership and C caller cohorts retain their actual source and interface versions in core-qualification.json (retired; git show 62d24e4e1c:src/crates/promql-engine/tests/promql-conformance/core-qualification.json). Netdata contexts/DBengine and live API integration is implemented and qualified separately in the containing repository's tests/promql-integration/.",
     "cooperative_control": {
-      "query_walks": "Labels, validation, diagnostic formatting/merging, metadata rosters/filters, task scheduling and parenthesis projection poll existing cancellation/deadline control and record work. Compilation checks each variadic argument before enqueue.",
-      "provider_failure_precedence": "An already returned provider failure keeps precedence while transporting its diagnostics; success/END callbacks poll before diagnostic conversion. Query-prefix work remains counted while later cancellation is suppressed.",
+      "query_walks": "The engine checks the cancellation flag and the deadline at the places that CONTROL_POLLING.md lists: before provider calls, at each evaluation step and operator, every 1,024 points or rows, and at each output chunk. The code between two checks records work and knows no control.",
+      "provider_failure_precedence": "An already returned provider failure keeps precedence while transporting its diagnostics; the work of that transport stays counted.",
       "diagnostic_publication": "Formatting uses separate candidate storage before publishing the complete message.",
       "blocking_callbacks": "No preemption of a blocking foreign callback is promised.",
       "enforcement": "Explicit caller controls only; resource limits and implicit query timeouts remain disabled."

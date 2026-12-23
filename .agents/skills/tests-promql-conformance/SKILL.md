@@ -23,7 +23,7 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
 | `src/crates/promql-engine/tests/promql-conformance/README.md` | how to run, select, read failures, add cases, refresh references; the harness's words |
 | `src/crates/promql-engine/tests/promql-conformance/contract.json` | the reference pin, the profiles, the numerical contract, approved exceptions |
 | `src/crates/promql-engine/tests/promql-conformance/DESIGN.md` | engine decisions and contracts, one section each, with the code and tests that pin them |
-| `src/crates/promql-engine/tests/promql-conformance/CONTROL_POLLING.md` | control checks and the deadline clock budget, site by site |
+| `src/crates/promql-engine/tests/promql-conformance/CONTROL_POLLING.md` | the places where the engine checks its control, and their tests |
 | `src/crates/promql-engine/tests/promql-conformance/known_differences.json` | recorded differences from Prometheus and their classes |
 | `src/crates/promql-engine/include/netdata-promql.h` | the C ABI (`NETDATA_PROMQL_ABI_VERSION`) |
 | `src/crates/promql-engine/src/storage/mod.rs`, `src/crates/promql-engine/src/c_abi/` | provider, ownership and control contracts |
