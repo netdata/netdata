@@ -3,6 +3,7 @@
 package jobruntime
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,11 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/dedup"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/model"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output/journal"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/receiver"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/telemetry"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
+	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -60,23 +65,70 @@ func (r *logRecorder) logger() Logger {
 }
 
 // Nothing starts the job again when its start fails, so it would never record traps after a full disk.
-func TestJobStartsOnFullDisk(t *testing.T) {
+func TestJobStartsWithoutWorkingDisk(t *testing.T) {
 	diskFull := error(syscall.ENOSPC)
 	if runtime.GOOS == "windows" {
 		diskFull = syscall.Errno(112) // ERROR_DISK_FULL
 	}
-	var log logRecorder
-	job := &Job{policy: NewPolicy(PolicyConfig{JobName: "local"}), deps: Dependencies{Log: log.logger()}}
+	tests := map[string]struct {
+		err        error
+		wantStarts bool
+	}{
+		"disk is full": {
+			err:        fmt.Errorf("create journal: %w", &fs.PathError{Op: "write", Path: "x", Err: diskFull}),
+			wantStarts: true,
+		},
+		"disk is full, copy on write": {
+			err:        fmt.Errorf("open journal: %w", errors.Join(sdkjournal.ErrWriterFailed, errors.New("memory fault"))),
+			wantStarts: true,
+		},
+		"no permission":  {err: fs.ErrPermission},
+		"stream is busy": {err: eventjournal.ErrStreamBusy},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			logDir := buildinfo.LogDir
+			t.Cleanup(func() { buildinfo.LogDir = logDir })
+			buildinfo.LogDir = t.TempDir()
+			t.Cleanup(func() { openJournalWriter = (*journal.Writer).Open })
+			openJournalWriter = func(*journal.Writer, context.Context) error { return test.err }
 
-	require.NoError(t, job.checkJournalOpen(nil))
-	assert.Empty(t, log.lines)
-	require.NoError(t, job.checkJournalOpen(fmt.Errorf("create journal: %w", &fs.PathError{Op: "write", Path: "x", Err: diskFull})))
-	require.Len(t, log.lines, 1)
-	assert.Contains(t, log.lines[0], `SNMP trap journal of job "local" cannot record traps until there is free disk space: create journal`)
+			job := newTestJob(NewPolicy(PolicyConfig{
+				JobName:        "local",
+				JournalEnabled: true,
+				Receiver: receiver.NewPolicy(receiver.PolicyConfig{
+					Listen:      testListenPlan(t, freeUDPPort(t)),
+					Versions:    []string{"v1", "v2c"},
+					Communities: []string{"public"},
+				}),
+			}), nil, nil)
+			job.profileIndex = setSingleTestTrap(t, testColdStartTrap("security", "warning", "coldStart"))
+			var log logRecorder
+			job.deps.Log = log.logger()
 
-	assert.ErrorIs(t, job.checkJournalOpen(eventjournal.ErrStreamBusy), eventjournal.ErrStreamBusy)
-	assert.ErrorIs(t, job.checkJournalOpen(fs.ErrPermission), fs.ErrPermission)
-	assert.Len(t, log.lines, 1)
+			err := job.Start(t.Context())
+			if !test.wantStarts {
+				require.ErrorIs(t, err, test.err)
+				assert.Empty(t, log.lines)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, log.lines, 1)
+			assert.Contains(t, log.lines[0], `SNMP trap journal of job "local" cannot record traps until the disk works again`)
+
+			// The disk works again.
+			packet := readColdStartUDPPacket(t)
+			job.handleDatagram(testDatagram(packet.Payload, packet.Peer, nil, nil))
+			job.Cleanup()
+			files, err := sdkjournal.DirectoryFiles(journal.Root("local"))
+			require.NoError(t, err)
+			require.Len(t, files, 1)
+			reader, err := sdkjournal.OpenFile(files[0])
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, reader.Header().NEntries())
+			require.NoError(t, reader.Close())
+		})
+	}
 }
 
 func TestReportWriteFailure(t *testing.T) {
@@ -125,6 +177,22 @@ func TestHandleOutputOutcomePreservesBackendAuthorityMetrics(t *testing.T) {
 	})
 	assertJobMetric(t, metrics, "local", "snmp_trap_errors_otlp_export_failed", 5)
 	assertJobMetric(t, metrics, "local", "snmp_trap_pipeline_write_failed", 3)
+}
+
+func TestHandleOutputOutcomeCountsTrapsLostByJournal(t *testing.T) {
+	var log logRecorder
+	job := &Job{policy: NewPolicy(PolicyConfig{JobName: "local"}), deps: Dependencies{Log: log.logger()}}
+	metrics := newTestJobTelemetry(t, "local", false)
+
+	job.handleOutputOutcome(metrics, output.Outcome{
+		Backend: output.BackendJournal, Stage: output.StageWorker, FailedEntries: 2,
+		Err: errors.New("disk is full"), Authoritative: true,
+	})
+
+	assertJobMetric(t, metrics, "local", "snmp_trap_errors_journal_write_failed", 2)
+	assertJobMetric(t, metrics, "local", "snmp_trap_pipeline_write_failed", 2)
+	assert.Equal(t, []string{`SNMP trap journal of job "local" stopped and lost 2 trap(s): disk is full`}, log.lines)
+	assert.Len(t, log.keys, 1, "the line is limited")
 }
 
 func TestJobCleanupWritesFinalDedupSummaryBeforeClosingOutput(t *testing.T) {

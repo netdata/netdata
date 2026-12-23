@@ -653,6 +653,7 @@ modules:
             description: |
               The journal cannot write, for example because the disk is full. The job keeps running, and traps that arrive meanwhile are not stored in the journal.
               Free disk space or fix the permissions of the per-job journal directory. The journal records again by itself when the next trap arrives, at most 10 seconds after its last attempt.
+              A job that accepts SNMPv3 cannot start while the disk is full, because it saves its engine boots at every start. Restart it when there is free space, or set `autodetection_retry` so that it tries again by itself.
           - name: journal retention eating disk space
             description: |
               The default direct journal retention evicts by size (10 GB) within the job's current machine-ID chain. Files from previous machine IDs remain readable. The default has no time-based age limit.

@@ -12,7 +12,8 @@ import (
 	"time"
 )
 
-// reopenInterval spaces the attempts to open a stream, so that a full disk does not cause one for each entry.
+// reopenInterval spaces the attempts to open a stream again, so that a disk that keeps failing does not cause one, or
+// a new file, for each entry.
 const reopenInterval = 10 * time.Second
 
 // SharedWriterConfig configures a SharedWriter.
@@ -29,8 +30,8 @@ type SharedWriterConfig[T any] struct {
 // SharedWriter is one stream written by several producers of a process, such as every job of one collector. The
 // stream does not follow producer lifecycles: it opens on the first Write (or Open, or OpenExisting) and stays open
 // until Close, normally called once at plugin shutdown. After the stream fails, the next Write replaces it. If that
-// fails, too, a Write tries again 10 seconds later, and until then Write returns the error of the last attempt. A stream
-// that another writer holds (ErrStreamBusy) is tried on every Write.
+// fails, too, or the new stream fails within 10 seconds, a Write tries again when 10 seconds are over, and until then
+// Write returns that error. A stream that another writer holds (ErrStreamBusy) is tried on every Write.
 //
 // It also serves a single producer that has to record again after a failure without a restart.
 //
@@ -45,8 +46,8 @@ type SharedWriter[T any] struct {
 	writer *Writer[T]
 	closed bool
 
-	openErr error // of the last attempt, if it failed
-	retryAt time.Time
+	lastErr error     // of the last attempt to open the stream or of the writer it opened; nil while the stream works
+	retryAt time.Time // the earliest time of the next attempt while lastErr is set
 
 	binaryEncodedFields uint64 // of closed writers
 }
@@ -80,12 +81,14 @@ func (s *SharedWriter[T]) Write(ctx context.Context, entry T) error {
 	if s.writer != nil {
 		err := s.writer.Write(entry)
 		// Decide by the worker state, not the error: a failure error may itself wrap ErrQueueFull.
-		if err == nil || s.writer.failure() == nil {
+		failure := s.writer.failure()
+		if err == nil || failure == nil {
 			return err
 		}
 		// Only a worker failure gets here. Close returns that failure again, joined with any close error, and always
 		// releases the lease. The close result is dropped: a problem it leaves on disk fails the reopen below.
 		_ = s.closeWriter()
+		s.lastErr = failure
 	}
 	if err := s.open(ctx); err != nil {
 		return err
@@ -168,17 +171,20 @@ func (s *SharedWriter[T]) closeWriter() error {
 }
 
 func (s *SharedWriter[T]) open(ctx context.Context) error {
-	if s.openErr != nil && s.now().Before(s.retryAt) {
-		return s.openErr
+	if s.lastErr != nil && s.now().Before(s.retryAt) {
+		return s.lastErr
 	}
 	w, err := s.openWriter(ctx)
-	s.openErr, s.retryAt = err, s.now().Add(reopenInterval)
+	if err != nil && (ctx.Err() != nil || errors.Is(err, ErrStreamBusy)) {
+		// Do not wait. A canceled producer says nothing about the stream, and a busy stream, normally one that an ending
+		// process still closes, is cheap to try.
+		return err
+	}
+	if err != nil || s.lastErr != nil {
+		s.retryAt = s.now().Add(reopenInterval)
+	}
+	s.lastErr = err
 	if err != nil {
-		if ctx.Err() != nil || errors.Is(err, ErrStreamBusy) {
-			// Do not wait. A canceled producer says nothing about the stream, and a busy stream, normally one that an
-			// ending process still closes, is cheap to try.
-			s.openErr = nil
-		}
 		return err
 	}
 	_ = w.Start() // Start fails only on a closed writer.

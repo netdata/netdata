@@ -12,6 +12,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
+var openJournalWriter = (*journal.Writer).Open // replaced by tests that make the disk fail
+
 type preparedOutputs struct {
 	journal     *journal.Writer
 	otlp        *otlp.Writer
@@ -36,17 +38,17 @@ func (j *Job) openJournal(ctx context.Context, prepared *preparedOutputs) error 
 		host,
 		journal.Options{Report: j.reportOutput},
 	)
-	return j.checkJournalOpen(prepared.journal.Open(ctx))
-}
-
-// checkJournalOpen lets the job start on a full disk. The journal tries again by itself, but a job that fails to start
-// does not, unless autodetection_retry is set.
-func (j *Job) checkJournalOpen(err error) error {
-	if !eventjournal.IsDiskFull(err) {
-		return err
+	err = openJournalWriter(prepared.journal, ctx)
+	if eventjournal.IsStorageFailure(err) {
+		// The journal tries again by itself. A job that fails to start does not, unless autodetection_retry is set.
+		j.deps.Log.warningf(
+			"SNMP trap journal of job %q cannot record traps until the disk works again or has free space: %v",
+			j.policy.jobName,
+			err,
+		)
+		return nil
 	}
-	j.deps.Log.warningf("SNMP trap journal of job %q cannot record traps until there is free disk space: %v", j.policy.jobName, err)
-	return nil
+	return err
 }
 
 func (p *preparedOutputs) coordinator(report output.OutcomeReporter) (output.Writer, telemetry.ErrorKind) {

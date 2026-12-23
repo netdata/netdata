@@ -3,9 +3,11 @@
 package eventjournal
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -26,8 +28,8 @@ const (
 	damagedWarnInterval = 24 * time.Hour
 )
 
-// damagedFiles lets a stream go on in a new file when the content of an old one is damaged. It never deletes the
-// damaged file right away, because most of its rows can still be readable.
+// damagedFiles lets a stream go on in a new file when the content of an old one is damaged. It does not delete a file
+// with content right away, because most of its rows can still be readable.
 //
 // With OwnerRetention the file leaves the stream, whose inventory needs an exact set of files. Its new name is
 // damaged-<name>.<number>, where the number is the time of the rename. Only the newest such file is kept, for a limited
@@ -62,6 +64,20 @@ func newDamagedFiles(scope RetentionScope, policy Policy) *damagedFiles {
 // setAside takes a damaged file out of the way of the stream. The caller has established that its content is damaged:
 // a file that cannot be opened or read can be healthy.
 func (f *damagedFiles) setAside(path string, damage error) error {
+	if f.scope == OwnerRetention {
+		// Such a file must not replace one that has rows.
+		empty, err := neverWritten(path)
+		if err != nil {
+			return fmt.Errorf("inspect damaged journal file: %w", err)
+		}
+		if empty {
+			if err := os.Remove(path); err != nil {
+				return fmt.Errorf("delete empty journal file: %w", err)
+			}
+			f.log.Warningf("deleted the journal file %s: its writer stopped before it wrote anything", path)
+			return nil
+		}
+	}
 	now := time.Now()
 	target, fate := f.target(path, now)
 	if err := os.Rename(path, target); err != nil {
@@ -77,6 +93,29 @@ func (f *damagedFiles) setAside(path string, damage error) error {
 		f.expire(now)
 	}
 	return nil
+}
+
+// neverWritten reports whether a file has no content besides the zeros of its reserved space. A file whose header was
+// lost, for example in a power failure, can still have rows.
+func neverWritten(path string) (bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = file.Close() }()
+	buf, zeros := make([]byte, 64<<10), make([]byte, 64<<10)
+	for {
+		n, err := file.Read(buf)
+		if !bytes.Equal(buf[:n], zeros[:n]) {
+			return false, nil
+		}
+		if errors.Is(err, io.EOF) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
 }
 
 func (f *damagedFiles) target(path string, now time.Time) (target, fate string) {

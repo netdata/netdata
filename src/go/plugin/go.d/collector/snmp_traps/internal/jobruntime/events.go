@@ -16,6 +16,7 @@ const (
 	listenerReadErrorLogKeyPrefix = "snmp_traps:listener_read_failed:"
 	journalWriteErrorLogEvery     = time.Hour
 	journalWriteErrorLogKeyPrefix = "snmp_traps:journal_write_failed:"
+	journalStoppedLogKeyPrefix    = "snmp_traps:journal_stopped:"
 )
 
 func (j *Job) attachTelemetry(bindEvents []receiver.Event) *telemetry.Job {
@@ -28,7 +29,14 @@ func (j *Job) attachTelemetry(bindEvents []receiver.Event) *telemetry.Job {
 
 func (j *Job) handleOutputOutcome(jobTelemetry *telemetry.Job, outcome output.Outcome) {
 	if outcome.Backend == output.BackendJournal && outcome.Err != nil {
-		j.deps.Log.warningf("SNMP trap journal writer stopped for job %q: %v", j.policy.jobName, outcome.Err)
+		j.deps.Log.warnLimited(
+			journalStoppedLogKeyPrefix+j.policy.jobName,
+			journalWriteErrorLogEvery,
+			"SNMP trap journal of job %q stopped and lost %d trap(s): %v",
+			j.policy.jobName,
+			outcome.FailedEntries,
+			outcome.Err,
+		)
 	}
 	if jobTelemetry == nil || outcome.FailedEntries == 0 {
 		return

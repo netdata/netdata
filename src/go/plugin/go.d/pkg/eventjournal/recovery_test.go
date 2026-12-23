@@ -177,7 +177,11 @@ func TestOpenContinuesAfterDamagedHeader(t *testing.T) {
 					assert.True(t, online)
 					require.NoError(t, sink.close())
 					if tc.scope == OwnerRetention {
-						assert.Len(t, setAsideFiles(t, dir), 1)
+						setAside := 1
+						if damageName == "empty file" {
+							setAside = 0
+						}
+						assert.Len(t, setAsideFiles(t, dir), setAside)
 						assert.Contains(t, streamMessages(t, dir), "new row")
 					} else {
 						assert.Empty(t, setAsideFiles(t, dir), "the SDK skips files without a header")
@@ -384,6 +388,28 @@ func TestDamagedFilesRetryFailedDeletion(t *testing.T) {
 	files.expire(time.Now())
 	assert.Empty(t, files.kept)
 	assert.Empty(t, machineFiles(t, dir))
+}
+
+// A process can end between the creation of a file and its header. That file must not replace one that has rows.
+func TestOwnerStreamDeletesFileWithoutContent(t *testing.T) {
+	tc := retentionModes["owner"]
+	for name, content := range map[string][]byte{"no space": nil, "reserved space": make([]byte, 8<<20)} {
+		t.Run(name, func(t *testing.T) {
+			dir, active := abandonedStream(t, tc)
+			interruptAppend(t, active)
+			sink := tc.open(t, dir, testPolicy)
+			withRows := setAsideFiles(t, dir)
+			require.Len(t, withRows, 1)
+			require.NoError(t, sink.close())
+
+			require.NoError(t, os.WriteFile(active, content, 0o600))
+			sink = tc.open(t, dir, testPolicy)
+			writeObservedTestRow(t, sink, time.Now(), "new row")
+			assert.Equal(t, withRows, setAsideFiles(t, dir))
+			require.NoError(t, sink.close())
+			assert.Contains(t, streamMessages(t, dir), "new row")
+		})
+	}
 }
 
 // Each unclean exit can leave a damaged file. The next writer replaces the one that an earlier writer set aside.

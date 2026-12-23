@@ -64,8 +64,10 @@ func newPlanHistory(root string, host *eventjournal.HostIdentity) *PlanHistory {
 			Policy:  policy,
 			Encoder: pgfunc.PlanEventEncoder{},
 			Name:    "postgres plan history",
-			OnFailure: func(err error) {
-				h.reportFailure(func() { h.Errorf("plan history journal failed, the next event reopens it: %v", err) })
+			OnFailure: func(err error, lost uint64) {
+				h.reportFailure(func() {
+					h.Errorf("plan history journal failed and lost %d event(s), a later event reopens it: %v", lost, err)
+				})
 			},
 		},
 		Host: host.Fresh,

@@ -25,6 +25,11 @@ func newTestSharedWriter(
 	onFailure func(error),
 	opens *atomic.Int64,
 ) *SharedWriter[*testEvent] {
+	report := func(err error, _ uint64) {
+		if onFailure != nil {
+			onFailure(err)
+		}
+	}
 	return NewSharedWriter(SharedWriterConfig[*testEvent]{
 		Writer: WriterConfig[*testEvent]{
 			Dir:           dir,
@@ -32,7 +37,7 @@ func newTestSharedWriter(
 			Policy:        policy,
 			Encoder:       testEncoder{},
 			QueueCapacity: 16,
-			OnFailure:     onFailure,
+			OnFailure:     report,
 		},
 		Host: func() (Host, error) {
 			if opens != nil {
@@ -237,6 +242,40 @@ func TestSharedWriterTakesOverBusyStream(t *testing.T) {
 	require.NoError(t, first.Close())
 	require.NoError(t, second.Write(t.Context(), newTestEvent("second")))
 	require.NoError(t, second.Close())
+}
+
+// Each open starts a new file. A disk that fails again right after a reopen must not cause one file for each entry.
+func TestSharedWriterWaitsAfterRepeatedFailure(t *testing.T) {
+	failed := make(chan error, 1)
+	var opens atomic.Int64
+	sw := newTestSharedWriter(t.TempDir(), testPolicy, func(err error) { failed <- err }, &opens)
+	now := time.Now()
+	sw.now = func() time.Time { return now }
+	errDisk := errors.New("disk failed")
+	fail := func() {
+		t.Helper()
+		bad := newTestEvent("bad")
+		bad.err = errDisk
+		require.NoError(t, sw.Write(t.Context(), bad))
+		require.ErrorIs(t, <-failed, errDisk)
+	}
+
+	fail()
+	require.NoError(t, sw.Write(t.Context(), newTestEvent("the first failure does not wait")))
+	require.EqualValues(t, 2, opens.Load())
+	fail()
+	for range 3 {
+		assert.ErrorIs(t, sw.Write(t.Context(), newTestEvent("waiting")), errDisk)
+	}
+	assert.EqualValues(t, 2, opens.Load())
+
+	now = now.Add(reopenInterval)
+	require.NoError(t, sw.Write(t.Context(), newTestEvent("recovered")))
+	now = now.Add(reopenInterval)
+	fail()
+	require.NoError(t, sw.Write(t.Context(), newTestEvent("a failure after a while does not wait")))
+	assert.EqualValues(t, 4, opens.Load())
+	require.NoError(t, sw.Close())
 }
 
 // A producer that stops waiting does not make the others wait.

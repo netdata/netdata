@@ -143,6 +143,7 @@ type gatedSink struct {
 	gates    map[int]chan struct{}
 	entered  chan int
 	writeErr error
+	syncErr  error
 	closeErr error
 
 	mu           sync.Mutex
@@ -168,7 +169,7 @@ func (s *gatedSink) sync() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.syncedWrites = s.writes
-	return nil
+	return s.syncErr
 }
 
 func (s *gatedSink) close() error {
@@ -317,7 +318,7 @@ func TestWriterCloseDuringFlushDrain(t *testing.T) {
 	var mu sync.Mutex
 	var reported []error
 	writer := newTestWriter(sink, WriterConfig[*testEvent]{
-		OnFailure: func(err error) {
+		OnFailure: func(err error, _ uint64) {
 			mu.Lock()
 			defer mu.Unlock()
 			reported = append(reported, err)
@@ -529,13 +530,15 @@ func TestWriterWorkerFailure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var mu sync.Mutex
 			var reported []error
+			var reportedLost uint64
 			sink := negativeTimestampSink{}
 			writer := newTestWriter(sink, WriterConfig[*testEvent]{
 				Name: tc.name,
-				OnFailure: func(err error) {
+				OnFailure: func(err error, lost uint64) {
 					mu.Lock()
 					defer mu.Unlock()
 					reported = append(reported, err)
+					reportedLost = lost
 				},
 			})
 			require.NoError(t, writer.Start())
@@ -556,7 +559,85 @@ func TestWriterWorkerFailure(t *testing.T) {
 			defer mu.Unlock()
 			require.Len(t, reported, 1, "OnFailure runs once")
 			assert.EqualError(t, reported[0], tc.wantErr)
+			assert.EqualValues(t, 1, reportedLost)
 		})
+	}
+}
+
+// Producers count the entries that Write accepted, so they have to learn which of them a failure lost.
+func TestWriterReportsLostEntries(t *testing.T) {
+	errDisk := errors.New("disk failed")
+	bad := newTestEvent("bad")
+	bad.err = errDisk
+	good := newTestEvent("good")
+	tests := map[string]struct {
+		syncErr error
+		entries []*testEvent
+		stop    func(*Writer[*testEvent]) error
+		want    uint64
+	}{
+		"the failed entry and the queue": {
+			entries: []*testEvent{good, good, bad, good, good, good},
+			stop:    (*Writer[*testEvent]).Close,
+			want:    4,
+		},
+		"entries that a failed sync leaves uncertain": {
+			syncErr: errDisk,
+			entries: []*testEvent{good, good, good},
+			stop:    (*Writer[*testEvent]).Close,
+			want:    3,
+		},
+		"failure during a flush": {
+			entries: []*testEvent{good, bad, good},
+			stop:    (*Writer[*testEvent]).Flush,
+			want:    2,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			failed := make(chan uint64, 1)
+			gate := make(chan struct{})
+			sink := &gatedSink{
+				gates:   map[int]chan struct{}{0: gate},
+				entered: make(chan int, 1),
+				syncErr: test.syncErr,
+			}
+			writer := newTestWriter(sink, WriterConfig[*testEvent]{
+				OnFailure: func(_ error, lost uint64) { failed <- lost },
+			})
+			require.NoError(t, writer.Start())
+			for _, entry := range test.entries { // The gate keeps the worker at the first one.
+				require.NoError(t, writer.Write(entry))
+			}
+			stopped := make(chan error, 1)
+			go func() { stopped <- test.stop(writer) }()
+			requireEntered(t, sink.entered, 0)
+			close(gate)
+			require.ErrorIs(t, <-stopped, errDisk)
+			assert.Equal(t, test.want, <-failed)
+			_ = writer.Close()
+			assert.Empty(t, failed)
+		})
+	}
+}
+
+// An entry must not get into the queue after the worker discarded it: nobody would count it.
+func TestWriterCountsEntriesWrittenDuringFailure(t *testing.T) {
+	for range 200 {
+		var lost uint64
+		writer := newTestWriter(discardSink{}, WriterConfig[*testEvent]{
+			OnFailure: func(_ error, n uint64) { lost = n },
+		})
+		require.NoError(t, writer.Start())
+		bad := newTestEvent("bad")
+		bad.err = errors.New("disk failed")
+		require.NoError(t, writer.Write(bad))
+		accepted := uint64(1)
+		for writer.Write(newTestEvent("entry")) == nil {
+			accepted++
+		}
+		require.Error(t, writer.Close())
+		require.Equal(t, accepted, lost)
 	}
 }
 

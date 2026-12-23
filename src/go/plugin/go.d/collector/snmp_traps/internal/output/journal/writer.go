@@ -73,10 +73,11 @@ func newWriter(dir string, policy eventjournal.Policy, host eventjournal.Host, o
 			Encoder:        &hotSerializer{},
 			QueueCapacity:  capacity,
 			Name:           writerName,
-			OnFailure: func(err error) {
+			OnFailure: func(err error, lost uint64) {
 				report.Report(output.Outcome{
 					Backend:       output.BackendJournal,
 					Stage:         output.StageWorker,
+					FailedEntries: lost,
 					Err:           writerError(err),
 					Authoritative: true,
 				})

@@ -130,6 +130,7 @@ func TestWriterCloseReturnsWorkerFailure(t *testing.T) {
 	assert.Equal(t, []output.Outcome{{
 		Backend:       output.BackendJournal,
 		Stage:         output.StageWorker,
+		FailedEntries: 1,
 		Err:           errNilEntry,
 		Authoritative: true,
 	}}, outcomes)

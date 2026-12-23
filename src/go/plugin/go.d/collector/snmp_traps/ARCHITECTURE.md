@@ -495,7 +495,7 @@ journal store `src/go/plugin/go.d/pkg/eventjournal`, which owns the files, the w
 | Format | Pure-Go systemd journal *files* via `systemd-journal-sdk` — no journald, no sockets, works on any platform; a missing log root is a startup error, not a silent fallback (the SDK is opened with `LogOpenEager` and `LogIdentityStrict`; both are required). Writing files directly is what lets the entry carry the *device* as `_HOSTNAME`: journald (`sd_journal_sendv`) would stamp the agent host instead |
 | Location | `<log-dir>/traps/<job>/<machine-id>/*.journal` — the job name is a filesystem path segment (hence its strict charset) |
 | Writing | Async: bounded queue (10 000), one worker owning the single reusable serializer (the only `AppendRaw` caller), per-entry append, **fsync batched on a 1 s ticker** and pending entries are synced on close |
-| Failure | The first write/sync error stops the worker and is reported once, without double-counting per-entry failures. The next trap opens the journal again, at most every 10 seconds, so a job recovers by itself when a full disk has space again. Traps that arrive until then are lost for the journal. A job also starts on a full disk; every other error at the first open fails the start |
+| Failure | The first write/sync error stops the worker and is reported once, with the number of accepted traps that it lost: the failed one, the queue, and what a failed sync did not confirm. `journal_write_failed` counts them and every refused trap. The next trap opens the journal again, at most every 10 seconds when that does not help, so a job recovers by itself when a full disk has space again. Traps that arrive until then are lost for the journal. A job also starts when the storage fails at the first open (`eventjournal.IsStorageFailure`: a full disk, or a failed writer on a full Btrfs); every other error at the first open fails the start. An SNMPv3 job writes `engine-boots` at every start, so it does not start on a full disk, and only `autodetection_retry` starts it later |
 | Damaged file | A file that an unclean exit damaged is set aside as `*.journal~`, as journald does, and a new file continues its sequence numbers. The Function still reads it, and retention counts it and deletes it first |
 | Retention | `max_size` (default 10 GB), `max_duration`, `rotation_size`, `rotation_duration` — enforced on the job's current machine-ID chain. Older machine-ID journals remain readable |
 | Injection defense | Values containing newlines/control bytes/invalid UTF-8 are stored as journald binary fields, so `MESSAGE=real\nFAKE_FIELD=x` cannot be queried as `FAKE_FIELD` (CWE-117); the count of such fields is a telemetry gauge |
@@ -585,8 +585,8 @@ journal and its exclusive lease when enabled, and prepares SNMPv3 engine state. 
 journal, which can report a failure as soon as it is open, and starts OTLP and dedup after it. It starts the
 receiver last. Only then can it signal readiness. An accepted DynCfg update
 returns **202** before activation settles. An activation failure reports **Failed** and uses configured startup
-retries. A full disk does not fail the activation: the journal opens later by itself. UDP packets sent between the
-old and new listeners can be lost.
+retries. A full disk does not fail the activation of a job without SNMPv3: the journal opens later by itself. UDP
+packets sent between the old and new listeners can be lost.
 
 `Bind` returns nonfatal buffer events so the job can replay them after attaching telemetry. Once acquisition
 succeeds, the collector commits its catalog manager. It takes the journal's host identity from `Fresh()` at

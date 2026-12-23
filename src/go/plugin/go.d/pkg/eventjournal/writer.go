@@ -61,9 +61,9 @@ type WriterConfig[T any] struct {
 	QueueCapacity int
 	// Name prefixes worker failure messages, such as "<Name> writer panic"; empty means "event journal".
 	Name string
-	// OnFailure, if set, receives the first worker failure once. It runs on the worker or the closing goroutine, so
-	// it MUST NOT block or call Close.
-	OnFailure func(error)
+	// OnFailure, if set, receives the first worker failure once, and the number of entries that Write accepted and the
+	// failure lost. It runs on the worker or the closing goroutine, so it MUST NOT block or call Close.
+	OnFailure func(err error, lost uint64)
 }
 
 // journalSink is the journal file layer the worker drives; tests replace it.
@@ -101,7 +101,11 @@ type Writer[T any] struct {
 	closed    bool
 	failedErr error
 	failedMu  sync.Mutex
-	onFailure func(error)
+	onFailure func(error, uint64)
+
+	// The worker owns these until it has stopped.
+	unsynced uint64 // entries written since the last sync
+	lost     uint64 // accepted entries that did not reach the journal, or that a failed sync did not confirm
 
 	flushInterval time.Duration
 
@@ -168,8 +172,7 @@ func (w *Writer[T]) Start() error {
 func (w *Writer[T]) worker() {
 	defer func() {
 		if v := recover(); v != nil {
-			w.setFailure(fmt.Errorf("%s writer panic: %v", w.name, v))
-			w.drainAndDiscard()
+			w.stop(fmt.Errorf("%s writer panic: %v", w.name, v))
 		}
 		close(w.doneCh)
 	}()
@@ -178,55 +181,39 @@ func (w *Writer[T]) worker() {
 	defer ticker.Stop()
 
 	// Entries are written as they arrive; the durable fsync is batched onto the
-	// flushInterval ticker and the explicit Flush handshake. flushPending marks
-	// that at least one entry has been written but not yet synced.
-	flushPending := false
-
+	// flushInterval ticker and the explicit Flush handshake.
 	for {
 		select {
 		case entry, ok := <-w.queue:
 			if !ok {
 				// Close closed the queue and every entry has been written.
-				if flushPending {
-					if err := w.sink.sync(); err != nil {
-						w.setFailure(err)
-					}
+				if err := w.syncWritten(); err != nil {
+					w.stop(err)
 				}
 				return
 			}
 			if err := w.writeOne(entry); err != nil {
-				w.setFailure(err)
-				w.drainAndDiscard()
+				w.stop(err)
 				return
 			}
-			flushPending = true
 
 		case <-ticker.C:
-			if flushPending {
-				if err := w.sink.sync(); err != nil {
-					w.setFailure(err)
-					w.drainAndDiscard()
-					return
-				}
-				flushPending = false
+			err := w.syncWritten()
+			if err == nil {
+				err = w.maybeSweepRetention(time.Now())
 			}
-			if err := w.maybeSweepRetention(time.Now()); err != nil {
-				w.setFailure(err)
-				w.drainAndDiscard()
+			if err != nil {
+				w.stop(err)
 				return
 			}
 
 		case request := <-w.flushCh:
-			err := w.drainForFlush(len(w.queue), &flushPending)
-			if err == nil && flushPending {
-				err = w.sink.sync()
-				flushPending = false
+			err := w.drainForFlush(len(w.queue))
+			if err == nil {
+				err = w.syncWritten()
 			}
 			if err != nil {
-				w.setFailure(err)
-				w.drainAndDiscard()
-			}
-			if err != nil {
+				w.stop(err)
 				request.reply <- err
 				return
 			}
@@ -238,7 +225,32 @@ func (w *Writer[T]) worker() {
 	}
 }
 
+// syncWritten syncs the entries written since the last sync.
+func (w *Writer[T]) syncWritten() error {
+	if w.unsynced == 0 {
+		return nil
+	}
+	if err := w.sink.sync(); err != nil {
+		w.lost += w.unsynced
+		return err
+	}
+	w.unsynced = 0
+	return nil
+}
+
+// stop records and reports the failure that ends the worker, and discards the queue.
+func (w *Writer[T]) stop(err error) {
+	w.queueMu.Lock() // Write checks for a failure under this lock, so the queue gets no more entries.
+	first := w.recordFailure(err)
+	w.queueMu.Unlock()
+	w.lost += w.discardQueue()
+	if first {
+		w.reportFailure(err)
+	}
+}
+
 func (w *Writer[T]) writeOne(entry T) error {
+	w.lost++ // until the journal has it, also if the encoder panics
 	w.fields.Reset()
 	if err := w.encoder.Encode(entry, &w.fields); err != nil {
 		return err
@@ -246,7 +258,17 @@ func (w *Writer[T]) writeOne(entry T) error {
 	if !w.fields.timeSet {
 		return errMissingTimestamp
 	}
-	return w.sink.writeRaw(w.fields.payloads, w.fields.binaryFields, w.fields.realtimeUsec, w.fields.monotonicUsec)
+	if err := w.sink.writeRaw(
+		w.fields.payloads,
+		w.fields.binaryFields,
+		w.fields.realtimeUsec,
+		w.fields.monotonicUsec,
+	); err != nil {
+		return err
+	}
+	w.lost--
+	w.unsynced++
+	return nil
 }
 
 // retentionSweepInterval paces retention enforcement: half the age limit, between 1s and 1h, and no longer than
@@ -285,27 +307,28 @@ func (w *Writer[T]) maybeSweepRetention(now time.Time) error {
 // drainForFlush writes the n entries queued when the worker took the Flush request. Entries written meanwhile wait
 // for the next sync, so producers that keep the queue busy cannot hold Flush forever. The worker is the only
 // receiver, so those n entries are still queued even if Close has closed the queue; the main loop then finishes.
-func (w *Writer[T]) drainForFlush(n int, flushPending *bool) error {
+func (w *Writer[T]) drainForFlush(n int) error {
 	for range n {
 		if err := w.writeOne(<-w.queue); err != nil {
 			return err
 		}
-		*flushPending = true
 	}
 	return nil
 }
 
-func (w *Writer[T]) drainAndDiscard() {
-	// The writer has already failed. Drain entries that are immediately
-	// available without blocking because Close may not have closed the queue yet.
+// discardQueue empties the queue without blocking, because Close may not have closed it yet, and returns the number of
+// discarded entries.
+func (w *Writer[T]) discardQueue() uint64 {
+	var discarded uint64
 	for {
 		select {
 		case _, ok := <-w.queue:
 			if !ok {
-				return
+				return discarded
 			}
+			discarded++
 		default:
-			return
+			return discarded
 		}
 	}
 }
@@ -424,7 +447,9 @@ func (w *Writer[T]) Close() error {
 		} else {
 			w.closeErr = err
 		}
-		w.setFailure(err)
+		if w.recordFailure(err) {
+			w.reportFailure(err)
+		}
 	}
 	return w.closeErr
 }
@@ -435,15 +460,19 @@ func (w *Writer[T]) failure() error {
 	return w.failedErr
 }
 
-func (w *Writer[T]) setFailure(err error) {
-	var shouldReport bool
+// recordFailure keeps the first failure and reports whether this is it.
+func (w *Writer[T]) recordFailure(err error) bool {
 	w.failedMu.Lock()
-	if w.failedErr == nil {
-		w.failedErr = err
-		shouldReport = true
+	defer w.failedMu.Unlock()
+	if w.failedErr != nil {
+		return false
 	}
-	w.failedMu.Unlock()
-	if shouldReport && w.onFailure != nil {
-		w.onFailure(err)
+	w.failedErr = err
+	return true
+}
+
+func (w *Writer[T]) reportFailure(err error) {
+	if w.onFailure != nil {
+		w.onFailure(err, w.lost)
 	}
 }

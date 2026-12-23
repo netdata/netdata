@@ -19,21 +19,22 @@
 // Call OpenWriter only during active ownership, after predecessor cleanup in a managed collector.
 // Write enqueues and a single worker encodes and appends entries. The worker periodically syncs pending entries
 // and enforces retention. Flush and Close explicitly sync pending entries. The first worker failure stops the
-// stream and is reported once through WriterConfig.OnFailure. Every Close caller receives the same shutdown result.
+// stream and is reported once through WriterConfig.OnFailure, with the number of entries it lost. Every Close caller
+// receives the same shutdown result.
 //
 // Full disk: the journal SDK reserves space before an append changes the file, so a full disk is a worker failure like
-// any other and leaves a file that the next writer can use. IsDiskFull recognizes the error. A writer does not start
-// again by itself: use a SharedWriter, or open a new Writer after a while. On file systems that write to new blocks each
-// time, such as Btrfs, the reservation can be too small. The failure is then sdkjournal.ErrWriterFailed, and the file
-// is treated as described next.
+// any other and leaves a file that the next writer can use. On file systems that write to new blocks each time, such as
+// Btrfs, the reservation can be too small. The failure is then sdkjournal.ErrWriterFailed, and the file is treated as
+// described next. IsStorageFailure recognizes both. A writer does not start again by itself: use a SharedWriter, or
+// open a new Writer after a while.
 //
 // Damaged files: a killed process or a failed writer can leave an active file with an incomplete append. The next open
 // verifies such a file, which takes about a second for 200 MB. If its content is damaged, the open logs one warning,
 // renames the file and starts a new one, so the stream records again and rows of the damaged file can be missing.
-// Nothing deletes or repairs the file at that point:
+// Nothing repairs the file:
 //   - OwnerRetention renames it to damaged-<name>.<number>, which takes it out of the stream. This also applies to an
 //     archived file with a damaged header. Only the newest such file is kept, for max_duration but at most 7 days. It
-//     takes disk space beyond max_size: one file for each stream.
+//     takes disk space beyond max_size: one file for each stream. A file without any content is deleted at once.
 //   - MachineRetention renames it to <name>@<time>-<number>.journal~, as journald does. Queries still read it. It
 //     counts in max_size, and retention deletes it before the other files.
 //
@@ -44,13 +45,14 @@
 // the stream on the first Write, or at process start through OpenExisting when the stream already exists so its
 // retention keeps running, replaces the stream on the next Write after a failure, and closes it only on Close,
 // normally from a plugin-shutdown hook. Producer starts and stops never open or close it. When the stream cannot be
-// opened, for example on a full disk, a Write tries again every 10 seconds at most. A single producer that must record
-// again without a restart can own a SharedWriter, too, and Open it at its start.
+// opened, for example on a full disk, or fails again right after a reopen, a Write tries again every 10 seconds at
+// most. A single producer that must record again without a restart can own a SharedWriter, too, and Open it at its
+// start.
 //
 // Reading: a LogsHandler answers the logs Function of one namespace. Each owner directory is a log source, so a
 // stream stays browsable after its job stops. The journal SDK provides facets, histograms, filters and paging;
-// LogsConfig adds forced-visible columns and compare pairs to the SDK's columns. The SDK maps the files it reads. If the
-// disk cannot read one meanwhile, the query answers with status 503.
+// LogsConfig adds forced-visible columns and compare pairs to the SDK's columns. The SDK maps the files it reads. If
+// the disk cannot read one meanwhile, the query answers with status 503.
 //
 // Retention: RetentionConfig is the user-facing `retention` option block (max_size, max_duration, rotation_size,
 // rotation_duration). Each consumer supplies its own positive default max_size. An omitted, null or empty max_size

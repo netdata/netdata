@@ -9,7 +9,7 @@ import (
 	"syscall"
 )
 
-// IsDiskFull reports whether err means that the disk or the quota has no space left.
-func IsDiskFull(err error) bool {
+// isDiskFull reports whether err means that the disk or the quota has no space left.
+func isDiskFull(err error) bool {
 	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
 }
