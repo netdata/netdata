@@ -331,6 +331,8 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 type brokenStream struct {
 	*sessionhistory.Recorder
 	broken func() bool
+	// failAfterFlush tells when Flush reports an error although the rows are on disk.
+	failAfterFlush func() bool
 }
 
 func (s *brokenStream) write(add func() error) error {
@@ -357,7 +359,13 @@ func (s *brokenStream) AddGap(ctx context.Context, gap sessionhistory.Gap) error
 }
 
 func (s *brokenStream) Flush(ctx context.Context) error {
-	return s.write(func() error { return s.Recorder.Flush(ctx) })
+	return s.write(func() error {
+		err := s.Recorder.Flush(ctx)
+		if err == nil && s.failAfterFlush != nil && s.failAfterFlush() {
+			err = errors.New("no space left on device")
+		}
+		return err
+	})
 }
 
 func TestSessionRecorder_HistoryNotWritable(t *testing.T) {
@@ -416,28 +424,35 @@ func TestSessionRecorder_HistoryNotWritable(t *testing.T) {
 // The journal goes on without a damaged file, so its samples and gaps leave the history while the recorder runs. That
 // time has to become a gap, which can be filled again.
 func TestSessionRecorder_DamagedJournal(t *testing.T) {
-	const (
-		archiveAt = 15 * time.Second // the file with everything before this stays
-		sampleAt  = 70 * time.Second // a fill runs since the sample before this one
-	)
+	const sampleAt = 70 * time.Second // a fill runs since the sample before this one
 	tests := map[string]struct {
+		archived  int // the second of the last sample in an older file, which stays
 		damageAt  time.Duration
 		fillTakes time.Duration
 		failed    bool
 	}{
 		"a write fails, and a fill ends before the journal opens again": {
+			archived:  10,
 			damageAt:  sampleAt,
 			fillTakes: 15 * time.Second,
 			failed:    true,
 		},
 		"a write fails, and a fill ends after the journal opens again": {
+			archived:  10,
 			damageAt:  sampleAt,
 			fillTakes: 25 * time.Second,
 			failed:    true,
 		},
 		"the maintenance opens the journal again between two samples": {
+			archived:  10,
 			damageAt:  sampleAt + time.Second,
 			fillTakes: 25 * time.Second,
+		},
+		"the new gap begins like the one that a fill reads": {
+			archived:  20,
+			damageAt:  sampleAt,
+			fillTakes: 25 * time.Second,
+			failed:    true,
 		},
 	}
 	for name, test := range tests {
@@ -452,7 +467,7 @@ func TestSessionRecorder_DamagedJournal(t *testing.T) {
 				}
 				stream := record()
 				defer stream.Release()
-				time.AfterFunc(archiveAt, func() {
+				time.AfterFunc(time.Duration(test.archived+5)*time.Second, func() {
 					policy.MaxDuration -= time.Hour // other limits open the journal again
 					record()
 				})
@@ -507,25 +522,75 @@ func TestSessionRecorder_DamagedJournal(t *testing.T) {
 				want := []string{
 					"gap -3600--10 open",
 					"gap -3600--10 not filled: test",
-					"sample 0 for 10",
-					"sample 10 for 10",
+				}
+				for at := 0; at <= test.archived; at += 10 {
+					want = append(want, fmt.Sprintf("sample %d for 10", at))
 				}
 				if test.failed {
 					want = append(want, "failed 70: the history could not be written")
 				}
 				assert.Equal(t, append(
 					want,
-					"gap 10-70 open",
-					"gap 10-70 not filled: test",
+					fmt.Sprintf("gap %d-70 open", test.archived),
+					fmt.Sprintf("gap %d-70 not filled: test", test.archived),
 					"sample 80 for 10",
 					"sample 90 for 10",
 					"sample 100 for 10",
 					"sample 110 for 10",
 				), storedRows(t, &stream.Stream, start))
-				assert.Equal(t, []string{"-3600--10", "20-50", "10-70"}, filled)
+				assert.Equal(t, []string{"-3600--10", "20-50", fmt.Sprintf("%d-70", test.archived)}, filled)
 			})
 		})
 	}
+}
+
+// A write can fail after its rows are on disk, for example when a full disk has no space for the checkpoint. The next
+// sample then writes a longer version of the gap, and only that one may be filled: two fills would store every report
+// twice.
+func TestSessionRecorder_GapOfFailedWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := sessionhistorytest.Run(t)
+		stream, err := store.Record(t.Context(), "local", sessionhistory.DefaultPolicy())
+		require.NoError(t, err)
+		defer stream.Release()
+		start := time.Now()
+		var filled []string
+		recorder := &sessionRecorder{
+			Logger: logger.New(),
+			sampler: samplerFunc(func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error) {
+				var err error
+				if elapsed := time.Since(start); elapsed > 5*time.Second && elapsed < 35*time.Second {
+					err = errors.New("dial tcp")
+				}
+				return sessionhistory.Sample{
+					Source:     sessionhistory.SourceAgent,
+					ServerTime: time.Now(),
+				}, nil, err
+			}),
+			stream: &brokenStream{
+				Recorder:       stream,
+				broken:         func() bool { return false },
+				failAfterFlush: func() bool { return time.Since(start) == 40*time.Second },
+			},
+			maxAge: time.Hour,
+			fill: func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+				fills := make([]mssqlfunc.GapFill, len(gaps))
+				for i, gap := range gaps {
+					fills[i] = gap.NotFilled("test")
+					filled = append(filled, fmt.Sprintf(
+						"%.0f-%.0f", gap.From.Sub(start).Seconds(), gap.To.Sub(start).Seconds(),
+					))
+				}
+				return fills, nil
+			},
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
+		defer cancel()
+		recorder.run(ctx)
+
+		assert.Contains(t, storedRows(t, &stream.Stream, start), "gap 0-30 open", "the write that failed has stored it")
+		assert.Equal(t, []string{"-3600--10", "0-40"}, filled)
+	})
 }
 
 // interruptJournal ends the writer and leaves the active file as an interrupted write does: still in use, and with an

@@ -138,6 +138,8 @@ type sessionRecorder struct {
 	gaps     []sessionhistory.Gap // still to fill, in order of time
 
 	filling chan gapFillResult // of the fill that runs now, otherwise nil
+	// outdated tells that the stream can have lost rows since the fill began: its gaps, or samples that it counts.
+	outdated bool
 	// Since the last fill that worked.
 	readFailures, storageFailures int
 	nextFill                      time.Time
@@ -223,6 +225,8 @@ func (r *sessionRecorder) record(ctx context.Context) {
 	}
 	r.last, r.lastAt, r.failure = &sample, at, nil
 	if gap != nil && gap.Result == sessionhistory.GapOpen {
+		// A write that failed can have stored a shorter version of this gap.
+		r.gaps = slices.DeleteFunc(r.gaps, func(g sessionhistory.Gap) bool { return g.From.Equal(gap.From) })
 		r.gaps = append(r.gaps, *gap)
 	}
 }
@@ -231,13 +235,12 @@ func (r *sessionRecorder) record(ctx context.Context) {
 // the rows of the write that failed: a damaged file leaves the history with everything in it.
 func (r *sessionRecorder) resume(ctx context.Context) error {
 	reopened, err := r.stream.Open(ctx)
-	if err != nil {
+	if err != nil || reopened {
+		r.resumed, r.outdated = false, true
+	}
+	if err != nil || r.resumed {
 		return err
 	}
-	if r.resumed && !reopened {
-		return nil
-	}
-	r.resumed = false
 	last, err := r.stream.LastSample(ctx)
 	if err != nil {
 		return err
@@ -272,7 +275,7 @@ func (r *sessionRecorder) store(
 func (r *sessionRecorder) write(ctx context.Context, add func() error) error {
 	err := r.addAndFlush(ctx, add)
 	if err != nil {
-		r.resumed = false
+		r.resumed, r.outdated = false, true
 	}
 	return err
 }
@@ -300,7 +303,7 @@ func (r *sessionRecorder) startFill(ctx context.Context) {
 		return
 	}
 	gaps, filling := slices.Clone(r.gaps), make(chan gapFillResult, 1)
-	r.filling = filling
+	r.filling, r.outdated = filling, false
 	go func() {
 		result := gapFillResult{
 			err: errors.New("internal error"),
@@ -320,15 +323,12 @@ func (r *sessionRecorder) startFill(ctx context.Context) {
 
 // finishFill stores what a fill has read and closes the gaps.
 func (r *sessionRecorder) finishFill(ctx context.Context, result gapFillResult) {
-	if ctx.Err() != nil {
-		return
+	if ctx.Err() != nil || r.outdated {
+		return // the gaps that the stream still has are read again
 	}
 	if result.storageErr != nil {
 		r.fillNotStored(ctx, result.storageErr)
 		return
-	}
-	if !r.resumed {
-		return // whether the history still has these gaps is not known, so they are read again
 	}
 	fills := result.fills
 	if result.err != nil {
@@ -344,10 +344,6 @@ func (r *sessionRecorder) finishFill(ctx context.Context, result gapFillResult) 
 			fills = append(fills, gap.NotFilled("the blocked process reports could not be read: "+reason))
 		}
 	}
-	// A gap that has left the history with a damaged file is part of a new one, which gets its own fill.
-	fills = slices.DeleteFunc(fills, func(fill mssqlfunc.GapFill) bool {
-		return !slices.ContainsFunc(r.gaps, func(gap sessionhistory.Gap) bool { return gap.From.Equal(fill.From) })
-	})
 	if err := r.storeFills(ctx, fills); err != nil {
 		r.fillNotStored(ctx, err)
 		return
