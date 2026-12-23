@@ -1,0 +1,55 @@
+version: v1
+context_namespace: samba
+
+# The measure sets keep gaps for missing totals. The Agent computes rates from the available totals.
+groups:
+  - family: syscalls
+    chart_defaults:
+      instances:
+        by_labels: [syscall]
+    metrics: [syscall_count, syscall_io_bytes]
+    charts:
+      - context: syscall_calls
+        title: Syscalls Count
+        units: calls/s
+        algorithm: incremental
+        dimensions:
+          - selector: syscall_count
+            name: syscalls
+      - context: syscall_transferred_data
+        title: Syscall Transferred Data
+        units: bytes/s
+        type: area
+        priority: 70001
+        algorithm: incremental
+        dimensions:
+          - selector: syscall_io_bytes
+            name: transferred
+
+  - family: smb2 calls
+    chart_defaults:
+      instances:
+        by_labels: [smb2call]
+    metrics: [smb2_count, smb2_inbytes, smb2_outbytes]
+    charts:
+      - context: smb2_call_calls
+        title: SMB2 Calls Count
+        units: calls/s
+        priority: 70002
+        algorithm: incremental
+        dimensions:
+          - selector: smb2_count
+            name: smb2
+      - context: smb2_call_transferred_data
+        title: SMB2 Call Transferred Data
+        units: bytes/s
+        type: area
+        priority: 70003
+        algorithm: incremental
+        dimensions:
+          - selector: smb2_inbytes
+            name: in
+          - selector: smb2_outbytes
+            name: out
+            options:
+              multiplier: -1

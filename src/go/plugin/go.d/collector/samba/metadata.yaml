@@ -22,15 +22,10 @@ modules:
     overview:
       data_collection:
         metrics_description: >
-          This collector monitors Samba syscalls and SMB2 calls.
-          It relies on the [`smbstatus`](https://www.samba.org/samba/docs/current/man-html/smbstatus.1.html) CLI tool but avoids directly executing the binary.
-          Instead, it utilizes `ndsudo`, a Netdata helper specifically designed to run privileged commands securely within the Netdata environment.
-          This approach eliminates the need to use `sudo`, improving security and potentially simplifying permission management.
-
-          Executed commands:
-
-          - `smbstatus -P`
-        method_description: ""
+          Monitor call rates and data transfer rates for Samba system calls and SMB2 operations.
+        method_description: >
+          The collector runs [`smbstatus -P`](https://www.samba.org/samba/docs/current/man-html/smbstatus.1.html)
+          through Netdata's `ndsudo` helper to read the local Samba profiling counters.
       supported_platforms:
         include: []
         exclude: []
@@ -39,9 +34,13 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: >
+            The default job checks the local Samba profile at startup. Collection starts when
+            `smbstatus -P` reports syscall or SMB2 counters.
         limits:
-          description: ""
+          description: >
+            The first successful profile determines which operations appear on the dashboard.
+            Missing counters leave gaps. Restart the job to detect new operations.
         performance_impact:
           description: ""
     setup:
@@ -84,11 +83,11 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, measured in seconds.
               default_value: 10
               required: false
             - name: timeout
-              description: smbstatus binary execution timeout.
+              description: Timeout for executing the binary, specified in seconds.
               default_value: 2
               required: false
         examples:
@@ -113,7 +112,7 @@ modules:
       availability: []
       scopes:
         - name: syscall
-          description: These metrics refer to the the Syscall.
+          description: Each instance represents one system call.
           labels:
             - name: syscall
               description: Syscall name
@@ -125,13 +124,13 @@ modules:
               dimensions:
                 - name: syscalls
             - name: samba.syscall_transferred_data
-              description: Syscalls Transferred Data
+              description: Syscall Transferred Data
               unit: bytes/s
               chart_type: area
               dimensions:
                 - name: transferred
         - name: smb2call
-          description: These metrics refer to the the SMB2 Call.
+          description: Each instance represents one SMB2 call.
           labels:
             - name: smb2call
               description: SMB2 call name
